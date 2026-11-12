@@ -1,0 +1,33 @@
+[package]
+name = "tooncraft-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "ToonCraft on the desktop (Windows, macOS, Linux): a thin egui interface over the same core"
+
+[[bin]]
+name = "tooncraft"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tooncraft-core = { workspace = true }
+log = { workspace = true }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
+egui = { version = "0.37", features = ["default_fonts"] }
+egui-winit = "0.37"
+egui-wgpu = { version = "0.37", default-features = false }
+winit = "0.30"
+# the backends the window's device may use (egui-wgpu's is the same release)
+wgpu = { workspace = true }
+pollster = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[build-dependencies]
+winresource = "0.1"

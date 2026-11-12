@@ -1,0 +1,21 @@
+ToonCraft
+Copyright (c) 2026 ArtCraft Team and the ToonCraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+Third-party material
+
+None bundled yet. Every asset added goes in ATTRIBUTION.md with its author, source and licence.
+
+Libraries
+
+The Android app (android, with crates/core) uses:
+
+- UniFFI (https://github.com/mozilla/uniffi-rs) — MPL-2.0: the uniffi crate in the library, and the
+  generator of the Kotlin bindings (generated at build time, not committed).
+- JNA (https://github.com/java-native-access/jna) — Apache-2.0 (dual-licensed with LGPL-2.1; used
+  under Apache-2.0).
+- AndroidX, Jetpack Compose and Material 3 — Apache-2.0.
+
+The desktop app (desktop, with crates/core) uses egui, egui-winit and egui-wgpu (MIT OR
+Apache-2.0), winit (Apache-2.0) and wgpu (MIT OR Apache-2.0).

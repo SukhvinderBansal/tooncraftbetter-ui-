@@ -8,6 +8,7 @@
 //! - [`blend`] blends two values or colours by a blend mode.
 //! - [`file`] reads and writes a brush and a collection as JSON.
 
+pub mod abr;
 pub mod blend;
 pub mod file;
 pub mod pack;

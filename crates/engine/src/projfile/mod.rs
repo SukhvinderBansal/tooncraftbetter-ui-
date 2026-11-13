@@ -16,7 +16,7 @@
 mod ids;
 pub(crate) mod json;
 mod kept;
-mod png;
+pub mod png;
 mod read;
 mod sqlite;
 mod sqlitewrite;

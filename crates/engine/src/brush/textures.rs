@@ -2,7 +2,7 @@
 //! needed. 8-bit grey, white = paint. Shapes are a stamp's outline; grains tile seamlessly.
 
 use std::f32::consts::{PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 /// What a picture is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,19 +99,94 @@ static TEXTURES: [BrushTexture; 21] = [
     BrushTexture::new("tooncraft.texture.grain.clouds", "Clouds", TextureKind::Grain, clouds),
 ];
 
-/// Every picture, shapes first.
+/// The pictures taken in from other files (an imported brush's shape), added while the app runs
+/// and kept for as long as it does.
+static IMPORTED: RwLock<Vec<&'static BrushTexture>> = RwLock::new(Vec::new());
+
+/// The longest side an imported picture keeps (larger ones are scaled down).
+pub const MAX_IMPORTED_SIDE: usize = 512;
+
+fn no_pixels() -> Vec<u8> {
+    Vec::new()
+}
+
+/// Our own pictures, shapes first.
 pub fn all() -> &'static [BrushTexture] {
     &TEXTURES
 }
 
-/// The pictures of one kind.
-pub fn of_kind(kind: TextureKind) -> impl Iterator<Item = &'static BrushTexture> {
-    TEXTURES.iter().filter(move |t| t.kind == kind)
+/// The imported pictures, oldest first.
+pub fn imported() -> Vec<&'static BrushTexture> {
+    IMPORTED.read().map(|v| v.clone()).unwrap_or_default()
 }
 
-/// The picture of `id`, if it is one of ours.
+/// The pictures of one kind: ours, then the imported ones.
+pub fn of_kind(kind: TextureKind) -> impl Iterator<Item = &'static BrushTexture> {
+    TEXTURES.iter().chain(imported()).filter(move |t| t.kind == kind)
+}
+
+/// The picture of `id`, if it is one of ours or was imported.
 pub fn find(id: &str) -> Option<&'static BrushTexture> {
-    TEXTURES.iter().find(|t| t.id == id)
+    TEXTURES.iter().find(|t| t.id == id).or_else(|| imported().into_iter().find(|t| t.id == id))
+}
+
+/// Takes in a picture of `side` × `side` grey values (white = paint) as `id`, named `name`; the
+/// picture already taken in under that id if there is one. None when the values don't fill the
+/// square.
+pub fn import(id: &str, name: &str, kind: TextureKind, side: usize, pixels: Vec<u8>) -> Option<&'static BrushTexture> {
+    if side == 0 || pixels.len() != side * side {
+        return None;
+    }
+    if let Some(t) = find(id) {
+        return Some(t);
+    }
+    let mut list = IMPORTED.write().ok()?;
+    if let Some(t) = list.iter().find(|t| t.id == id) {
+        return Some(t);
+    }
+    let texture: &'static BrushTexture = Box::leak(Box::new(BrushTexture {
+        id: Box::leak(id.to_owned().into_boxed_str()),
+        name: Box::leak(name.to_owned().into_boxed_str()),
+        kind,
+        make: no_pixels,
+        pixels: OnceLock::from(pixels),
+    }));
+    list.push(texture);
+    Some(texture)
+}
+
+/// A picture of `width` × `height` grey values made square (centred on clear) and scaled down
+/// to at most [`MAX_IMPORTED_SIDE`] by averaging; its side and values.
+pub fn squared(width: usize, height: usize, grey: &[u8]) -> Option<(usize, Vec<u8>)> {
+    if width == 0 || height == 0 || grey.len() != width * height {
+        return None;
+    }
+    let side = width.max(height);
+    let (ox, oy) = ((side - width) / 2, (side - height) / 2);
+    let at = |x: usize, y: usize| -> f32 {
+        if x < ox || y < oy || x >= ox + width || y >= oy + height {
+            return 0.0;
+        }
+        grey.get((y - oy) * width + (x - ox)).map_or(0.0, |v| f32::from(*v))
+    };
+    let out = side.min(MAX_IMPORTED_SIDE);
+    let scale = side as f32 / out as f32;
+    let mut pixels = Vec::with_capacity(out * out);
+    for j in 0..out {
+        let (y0, y1) = ((j as f32 * scale) as usize, (((j + 1) as f32 * scale).ceil() as usize).max(1));
+        for i in 0..out {
+            let (x0, x1) = ((i as f32 * scale) as usize, (((i + 1) as f32 * scale).ceil() as usize).max(1));
+            let (mut sum, mut n) = (0.0, 0.0);
+            for y in y0..y1.min(side) {
+                for x in x0..x1.min(side) {
+                    sum += at(x, y);
+                    n += 1.0;
+                }
+            }
+            pixels.push(if n > 0.0 { (sum / n).round().clamp(0.0, 255.0) as u8 } else { 0 });
+        }
+    }
+    Some((out, pixels))
 }
 
 /// The picture a brush's `id` names, or the kind's first (a hard round, a plain grain) for one we
@@ -119,7 +194,7 @@ pub fn find(id: &str) -> Option<&'static BrushTexture> {
 pub fn find_or_default(id: &str, kind: TextureKind) -> &'static BrushTexture {
     match find(id).filter(|t| t.kind == kind) {
         Some(t) => t,
-        None => of_kind(kind).next().unwrap_or(&TEXTURES[0]),
+        None => TEXTURES.iter().find(|t| t.kind == kind).unwrap_or(&TEXTURES[0]),
     }
 }
 

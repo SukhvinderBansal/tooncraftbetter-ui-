@@ -107,14 +107,84 @@ pub struct Confirm {
 pub enum BrushImportError {
     /// No brush could be read from it.
     NoBrushes,
+    /// A brush file of an old kind that can't be read.
+    OldFormat,
 }
 
 impl std::fmt::Display for BrushImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BrushImportError::NoBrushes => write!(f, "no brushes could be read from it"),
+            BrushImportError::OldFormat => write!(f, "it is a brush file of an old kind that can't be read"),
         }
     }
+}
+
+/// The folder of the brush folder holding imported pictures, and its list of them.
+const TEXTURES: &str = "Textures";
+const TEXTURE_LIST: &str = "textures.json";
+
+/// Takes in the pictures kept in the brush folder `dir` (before its brushes, which name them).
+fn load_textures(dir: &std::path::Path) {
+    let folder = dir.join(TEXTURES);
+    let Some(list) = std::fs::read(folder.join(TEXTURE_LIST))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("textures").and_then(|t| t.as_array()).cloned())
+    else {
+        return;
+    };
+    for t in list {
+        let (Some(id), Some(file)) = (t.get("id").and_then(|v| v.as_str()), t.get("file").and_then(|v| v.as_str()))
+        else {
+            continue;
+        };
+        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+        let kind = if t.get("kind").and_then(|v| v.as_str()) == Some("grain") {
+            textures::TextureKind::Grain
+        } else {
+            textures::TextureKind::Shape
+        };
+        let Some((w, h, rgba)) =
+            std::fs::read(folder.join(file)).ok().and_then(|b| tooncraft_engine::projfile::png::decode(&b))
+        else {
+            log::warn!("an imported picture can't be read: {file}");
+            continue;
+        };
+        if w != h {
+            continue;
+        }
+        let grey: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        textures::import(id, name, kind, w as usize, grey);
+    }
+}
+
+/// Keeps pictures taken in (an id, a name, a square's side and grey values) in the brush folder
+/// `dir`: each a picture file, and the list of them.
+fn keep_textures(dir: &std::path::Path, shapes: &[(String, String, usize, Vec<u8>)]) -> std::io::Result<()> {
+    let folder = dir.join(TEXTURES);
+    std::fs::create_dir_all(&folder)?;
+    let list_path = folder.join(TEXTURE_LIST);
+    let mut list: Vec<serde_json::Value> = std::fs::read(&list_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("textures").and_then(|t| t.as_array()).cloned())
+        .unwrap_or_default();
+    for (id, name, side, grey) in shapes {
+        let file: String =
+            id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        let file = format!("{file}.png");
+        let side32 = u32::try_from(*side).unwrap_or(0);
+        let rgba: Vec<u8> = grey.iter().flat_map(|&v| [v, v, v, 255]).collect();
+        let png = tooncraft_engine::projfile::png::encode(side32, side32, &rgba)
+            .ok_or_else(|| std::io::Error::other("a picture couldn't be packed"))?;
+        crate::write_whole(&folder.join(&file), &png)?;
+        list.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+        list.push(serde_json::json!({"id": id, "name": name, "kind": "shape", "file": file}));
+    }
+    let bytes =
+        serde_json::to_vec_pretty(&serde_json::json!({"v": 1, "textures": list})).map_err(std::io::Error::other)?;
+    crate::write_whole(&list_path, &bytes)
 }
 
 #[uniffi::export]
@@ -407,6 +477,32 @@ fn keep_library(st: &mut State) {
     }
 }
 
+impl Session {
+    /// The brushes of a brush file of the common image editors' kind, as a collection named
+    /// `stem`; their tips become pictures, taken in and kept in the brush folder.
+    fn import_abr(&self, bytes: &[u8], stem: &str) -> Result<pack::Pack, BrushImportError> {
+        use tooncraft_engine::brush::abr;
+        let read = abr::read(bytes).map_err(|e| match e {
+            abr::AbrError::Unsupported { .. } => BrushImportError::OldFormat,
+            _ => BrushImportError::NoBrushes,
+        })?;
+        let made = abr::brushes(&read, tooncraft_engine::projfile::random_uuid);
+        if made.brushes.is_empty() {
+            return Err(BrushImportError::NoBrushes);
+        }
+        for (id, name, side, grey) in &made.shapes {
+            textures::import(id, name, textures::TextureKind::Shape, *side, grey.clone());
+        }
+        if let Some(dir) = self.with(|st| st.brush_dir.clone())
+            && let Err(e) = keep_textures(&dir, &made.shapes)
+        {
+            log::warn!("keeping imported pictures in {}: {e}", dir.display());
+        }
+        let name = if stem.trim().is_empty() { "Unnamed".to_owned() } else { stem.trim().to_owned() };
+        Ok(pack::Pack { collection: Some(name), brushes: made.brushes })
+    }
+}
+
 fn thumbnail(width: u32, height: u32, pixels: Vec<u8>) -> Thumbnail {
     Thumbnail { width, height, pixels }
 }
@@ -417,6 +513,7 @@ impl Session {
     /// there from now on.
     pub fn set_brush_folder(&self, path: String) {
         let dir = PathBuf::from(path);
+        load_textures(&dir);
         let library = BrushLibrary::load(&dir);
         let held: Vec<String> = std::fs::read(dir.join("held.json"))
             .ok()
@@ -506,9 +603,12 @@ impl Session {
     /// Import: a brush file (`.tsbrush`) or collection file (`.tsbrushes`) named `file_name`, its
     /// brushes taken in with ids of their own.
     pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<(), BrushImportError> {
-        let held = pack::read(&bytes).ok_or(BrushImportError::NoBrushes)?;
         let stem =
             std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let held = match pack::read(&bytes) {
+            Some(held) => held,
+            None => self.import_abr(&bytes, &stem)?,
+        };
         self.with(|st| {
             let done = st.editor.import_brushes(held, &stem);
             keep_library(st);
@@ -805,6 +905,63 @@ impl Session {
 mod tests {
     use super::*;
     use crate::Tool;
+
+    /// A brush file of the image editors' kind (version 6.2) holding one raw 3 × 2 tip.
+    fn abr_file() -> Vec<u8> {
+        let mut e = vec![2u8, b'$', b'7'];
+        e.extend(std::iter::repeat_n(0u8, 264));
+        for v in [0u32, 0, 2, 3] {
+            e.extend_from_slice(&v.to_be_bytes());
+        }
+        e.extend_from_slice(&8u16.to_be_bytes());
+        e.push(0);
+        e.extend_from_slice(&[255, 128, 0, 255, 128, 0]);
+        let mut samp = (e.len() as u32).to_be_bytes().to_vec();
+        samp.extend_from_slice(&e);
+        while !samp.len().is_multiple_of(4) {
+            samp.push(0);
+        }
+        let mut f = 6u16.to_be_bytes().to_vec();
+        f.extend_from_slice(&2u16.to_be_bytes());
+        f.extend_from_slice(b"8BIMsamp");
+        f.extend_from_slice(&(samp.len() as u32).to_be_bytes());
+        f.extend_from_slice(&samp);
+        f
+    }
+
+    #[test]
+    fn brush_files_of_the_image_editors_kind_import_as_a_collection_with_their_tips() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-abr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        s.import_brushes(abr_file(), "Inky Tips.abr".into()).unwrap();
+        s.open_brush_library();
+        let lib = s.brush_library();
+        assert_eq!(lib.collections[0].name, "Inky Tips");
+        s.show_brush_collection(0);
+        let lib = s.brush_library();
+        assert_eq!(lib.brushes.len(), 1);
+        assert_eq!(lib.brushes[0].name, "Brush 1");
+        let shape = s.edit(|e| e.library().get(0, 0).map(|b| b.shape.clone())).unwrap();
+        let t = textures::find(&shape).unwrap();
+        assert_eq!((t.kind, t.side()), (textures::TextureKind::Shape, 3));
+        // the tip's top row, under a clear row (made square)
+        assert_eq!(&t.pixels()[3..6], &[255, 128, 0]);
+        assert!(dir.join(TEXTURES).join(TEXTURE_LIST).is_file());
+        // the picture is kept: another run reads it back from the folder
+        let listed = std::fs::read_to_string(dir.join(TEXTURES).join(TEXTURE_LIST)).unwrap();
+        assert!(listed.contains(&shape));
+        // an old kind is refused with its own reason, anything else as holding no brushes
+        let mut old = 1u16.to_be_bytes().to_vec();
+        old.extend(std::iter::repeat_n(0u8, 40));
+        assert_eq!(s.import_brushes(old, "old.abr".into()), Err(BrushImportError::OldFormat));
+        assert_eq!(
+            s.import_brushes(b"nothing here at all, really".to_vec(), "x.abr".into()),
+            Err(BrushImportError::NoBrushes)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_library_follows_the_tool_and_picks_brushes() {

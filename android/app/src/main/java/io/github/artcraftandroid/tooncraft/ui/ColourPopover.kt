@@ -1,69 +1,165 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.ColourPickerView
+import io.github.artcraftandroid.tooncraft.core.ColourState
+import io.github.artcraftandroid.tooncraft.core.ColourTab
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.PaletteAction
+import io.github.artcraftandroid.tooncraft.core.PaletteView
+import io.github.artcraftandroid.tooncraft.core.Phase
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.ValueSlider
+import io.github.artcraftandroid.tooncraft.core.colourSizes
+import io.github.artcraftandroid.tooncraft.core.colourTabIcon
+import io.github.artcraftandroid.tooncraft.core.colourTabLabel
+import io.github.artcraftandroid.tooncraft.core.colourTabs
 import io.github.artcraftandroid.tooncraft.core.hsvRgb
+import io.github.artcraftandroid.tooncraft.core.paletteActionIcon
+import io.github.artcraftandroid.tooncraft.core.paletteActionLabel
+import io.github.artcraftandroid.tooncraft.core.trackKnobX
+import io.github.artcraftandroid.tooncraft.core.trackPosition
+import java.io.File
+import kotlinx.coroutines.launch
 
-private val TABS = listOf("Classic", "Wheel", "Values", "Pick", "Palettes")
+/** The colour picker's sizes and colours, read once from the core. */
+private object ColourLook {
+    val z = colourSizes()
+}
 
-/** Calls [onAt] with the touch's place (0..1 across and down) while the box is dragged. */
-private fun Modifier.dragAt(onAt: (Float, Float) -> Unit): Modifier = pointerInput(Unit) {
-    fun send(o: Offset) = onAt((o.x / size.width).coerceIn(0f, 1f), (o.y / size.height).coerceIn(0f, 1f))
+private const val COLUMNS = 10
+private const val ROWS = 3
+
+/** Reports a press's place in this box (interface units) as it goes down, moves and lifts. */
+private fun Modifier.touches(onTouch: (Phase, Float, Float) -> Unit): Modifier = pointerInput(Unit) {
+    fun send(phase: Phase, o: Offset) = onTouch(phase, o.x / density, o.y / density)
     awaitEachGesture {
         val down = awaitFirstDown()
-        send(down.position)
-        drag(down.id) {
-            send(it.position)
-            it.consume()
+        send(Phase.DOWN, down.position)
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+            if (change == null) {
+                send(Phase.CANCEL, down.position)
+                break
+            }
+            if (!change.pressed) {
+                send(Phase.UP, change.position)
+                break
+            }
+            send(Phase.MOVE, change.position)
+            change.consume()
         }
     }
 }
 
+/** A knob: a disc of [fill] with a white ring, [radius] to its outer edge. */
+private fun DrawScope.knob(at: Offset, radius: Float, fill: UInt) {
+    val ring = ColourLook.z.knobRing * density
+    drawCircle(rgb(fill), radius * density, at)
+    drawCircle(Color.White, radius * density - ring / 2f, at, style = Stroke(ring))
+}
+
+/** A track filling this scope, round ends, showing [stops] evenly along its length. */
+private fun DrawScope.track(stops: List<UInt>) {
+    val colours = stops.map { rgb(it) }
+    val brush = if (colours.size > 1) Brush.horizontalGradient(colours) else SolidColor(colours.firstOrNull() ?: Color.Black)
+    drawRoundRect(brush, cornerRadius = CornerRadius(size.height / 2f))
+}
+
 /**
  * The colour popover, 400 by 718, left of the right bar, its arrow pointing at the colour button
- * whose middle is ([anchorX], [anchorY]): the swatches, the Classic picker, the recent colours,
- * the palette's slots and the tab bar.
+ * whose middle is ([anchorX], [anchorY]): the swatches, the page of the tab chosen (Classic,
+ * Wheel, Values, Palettes), the recent colours and the current palette under the first pages, and
+ * the tab bar; a palette's menu, a held slot's menu and the delete alert over it. Sizes are the
+ * core's (`colours`); what each touch does is the core's.
  */
 @Composable
-fun ColourPopover(s: Session, vm: CanvasViewModel, h: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
     val t = Look.theme
-    val c = remember(vm.version) { s.colourState() }
-    val state by rememberUpdatedState(c)
-    val w = 400f
-    val ht = 718f
-    val left = anchorX - 25f - 24f - w
-    val top = (anchorY - 15.5f).coerceIn(10f, (h - ht - 10f).coerceAtLeast(10f))
+    val z = ColourLook.z
+    val state = remember(vm.version) { s.colourState() }
+    val view = remember(vm.version) { s.colourPicker() }
+    val pw = z.popoverWidth
+    val ph = z.popoverHeight
+    val left = anchorX - 25f - 24f - pw
+    val top = (anchorY - 15.5f).coerceIn(10f, (h - ph - 10f).coerceAtLeast(10f))
+    var menu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
+    var slotMenu by remember { mutableStateOf<Triple<UInt, UInt, Offset>?>(null) }
+    var renaming by remember { mutableStateOf<UInt?>(null) }
+    var confirmDelete by remember { mutableStateOf<UInt?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        for (uri in uris) {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
+                s.importPalette(bytes)
+            } catch (e: Exception) {
+                android.util.Log.e("ToonCraft", "importing a palette", e)
+                message = "The palette couldn't be imported: ${e.message}"
+            }
+        }
+        vm.changed()
+    }
+    val onHold = { p: UInt, k: UInt, at: Offset -> slotMenu = Triple(p, k, at) }
     val source = remember { MutableInteractionSource() }
     Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
-    Box(Modifier.offset(left.dp, top.dp).size(w.dp, ht.dp).popoverCard().blockTouches())
-    At(left + w - 1f, anchorY - 13f, 13f, 26f) {
+    Box(Modifier.offset(left.dp, top.dp).size(pw.dp, ph.dp).popoverCard().blockTouches())
+    At(left + pw - 1f, anchorY - 13f, 13f, 26f) {
         Canvas(Modifier.fillMaxSize()) {
             drawPath(Path().apply {
                 moveTo(0f, 0f)
@@ -75,86 +171,567 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, h: Float, anchorX: Float, anc
     }
     // the grabber
     Box(Modifier.offset((left + 180f).dp, (top + 6.5f).dp).size(40.dp, 6.dp).background(rgb(0x4C4C4Cu), RoundedCornerShape(3.dp)))
-    // the swatches: the secondary behind (a tap swaps them), the primary in front with a white ring
-    At(left + 36f, top + 10.5f, 40f, 40f) {
+    Swatches(s, vm, state, left, top)
+    when (view.tab) {
+        ColourTab.WHEEL -> {
+            Wheel(s, vm, left, top)
+            Recent(s, vm, state.recent, left, top)
+            CurrentPalette(s, vm, view, left, top, onHold)
+        }
+        ColourTab.VALUES -> {
+            Values(s, vm, view, left, top)
+            CurrentPalette(s, vm, view, left, top, onHold)
+        }
+        ColourTab.PALETTES -> Palettes(s, vm, left, top, renaming, { renaming = null }, { p, at -> menu = p to at }, onHold)
+        else -> {
+            Classic(s, vm, state, left, top)
+            Recent(s, vm, state.recent, left, top)
+            CurrentPalette(s, vm, view, left, top, onHold)
+        }
+    }
+    TabBar(s, vm, view.tab, left, top, onClose)
+    menu?.let { (palette, more) ->
+        PaletteMenu(s, vm, palette, more, h, onClose = { menu = null }) { action ->
+            menu = null
+            when (action) {
+                PaletteAction.SET_AS_CURRENT -> s.selectPalette(palette)
+                PaletteAction.RENAME -> renaming = palette
+                PaletteAction.SHARE -> sharePalette(s, palette, context)
+                PaletteAction.IMPORT -> importer.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                PaletteAction.DELETE -> confirmDelete = palette
+            }
+            vm.changed()
+        }
+    }
+    slotMenu?.let { (palette, slot, at) ->
+        SlotMenu(w, at, onClose = { slotMenu = null }) {
+            slotMenu = null
+            s.clearPaletteSlot(palette, slot)
+            vm.changed()
+        }
+    }
+    confirmDelete?.let { palette ->
+        Alert(w, h, "Delete", s.deletePaletteMessage(palette), listOf("Cancel" to false, "Delete" to true)) { i ->
+            confirmDelete = null
+            if (i == 1) s.deletePalette(palette)
+            vm.changed()
+        }
+    }
+    message?.let { m ->
+        Alert(w, h, "Import", m, listOf("OK" to false)) { message = null }
+    }
+}
+
+/** The secondary swatch behind (a tap swaps them), the primary in front with a white ring. */
+@Composable
+private fun Swatches(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float) {
+    val z = ColourLook.z
+    val r = z.swatchRadius
+    At(left + z.swatchX + z.swatchGap - r, top + z.swatchY - r, 2 * r, 2 * r) {
         Canvas(Modifier.fillMaxSize().clickable {
             s.swapColours()
             vm.changed()
         }) {
-            drawCircle(rgb(c.secondary))
+            drawCircle(rgb(state.secondary))
             drawCircle(Color(0xFF555555), style = Stroke(density))
         }
     }
-    At(left + 10f, top + 10.5f, 40f, 40f) {
+    At(left + z.swatchX - r, top + z.swatchY - r, 2 * r, 2 * r) {
         Canvas(Modifier.fillMaxSize()) {
-            drawCircle(rgb(c.primary))
-            drawCircle(Color.White, style = Stroke(2 * density))
+            drawCircle(rgb(state.primary))
+            drawCircle(Color.White, size.minDimension / 2f - density, style = Stroke(2 * density))
         }
     }
-    // Classic: the saturation and brightness square
-    At(left + 10f, top + 64.5f, 380f, 316f) {
-        Canvas(Modifier.fillMaxSize().dragAt { x, y ->
-            s.setColourHsv(state.hue, x, 1f - y)
+}
+
+/** Classic: the saturation and brightness square and the hue bar. */
+@Composable
+private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float) {
+    val z = ColourLook.z
+    val current by rememberUpdatedState(state)
+    At(left + z.left, top + z.top, z.width, z.squareHeight) {
+        Canvas(Modifier.fillMaxSize().touches { _, x, y ->
+            val sat = (x / z.width).coerceIn(0f, 1f)
+            val v = 1f - (y / z.squareHeight).coerceIn(0f, 1f)
+            s.setColourHsv(current.hue, sat, v)
             vm.changed()
         }) {
-            drawRect(Brush.horizontalGradient(listOf(Color.White, rgb(hsvRgb(c.hue, 1f, 1f)))))
-            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
-            val k = Offset(size.width * c.saturation, size.height * (1f - c.brightness))
-            drawCircle(Color.Black.copy(alpha = 0.35f), 6.5f * density, k, style = Stroke(2.5f * density))
-            drawCircle(Color.White, 6.5f * density, k, style = Stroke(1.5f * density))
+            val corner = CornerRadius(z.squareRadius * density)
+            drawRoundRect(Brush.horizontalGradient(listOf(Color.White, rgb(hsvRgb(state.hue, 1f, 1f)))), cornerRadius = corner)
+            drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), cornerRadius = corner)
+            val k = Offset(size.width * state.saturation, size.height * (1f - state.brightness))
+            knob(k, z.knobRadius, state.primary)
         }
     }
-    // the hue bar
-    At(left + 10f, top + 395.5f, 380f, 20f) {
-        Canvas(Modifier.fillMaxSize().dragAt { x, _ ->
-            val r = 10f / 380f
-            s.setColourHsv(((x - r) / (1f - 2 * r)).coerceIn(0f, 1f) * 360f, state.saturation, state.brightness)
+    At(left + z.left, top + z.hueBarTop, z.width, z.track) {
+        Canvas(Modifier.fillMaxSize().touches { _, x, _ ->
+            s.setColourHsv(trackPosition(x, z.width) * 360f, current.saturation, current.brightness)
             vm.changed()
         }) {
-            val stops = (0..12).map { rgb(hsvRgb(it * 30f, 1f, 1f)) }
-            drawRoundRect(Brush.horizontalGradient(stops, startX = size.height / 2, endX = size.width - size.height / 2), cornerRadius = CornerRadius(size.height / 2))
-            val x = size.height / 2 + (size.width - size.height) * (c.hue / 360f)
-            drawCircle(rgb(hsvRgb(c.hue, 1f, 1f)), 11f * density, Offset(x, size.height / 2))
-            drawCircle(Color.White, 11f * density, Offset(x, size.height / 2), style = Stroke(2f * density))
+            track((0..6).map { hsvRgb(it * 60f, 1f, 1f) })
+            val x = trackKnobX(state.hue / 360f, z.width) * density
+            knob(Offset(x, size.height / 2f), z.knobRadius, hsvRgb(state.hue, 1f, 1f))
         }
     }
-    val grey = rgb(0x9D9D9Du)
-    At(left + 10f, top + 427.5f, 200f, 20f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Recent", 15f, grey) } }
-    Box(Modifier.offset((left + 10f).dp, (top + 464.5f).dp).size(380.dp, 36.dp).background(rgb(0x373737u), RoundedCornerShape(3.dp)))
-    c.recent.take(10).forEachIndexed { i, colour ->
+}
+
+/** The recent colours: the title, the strip, the first ten (newest first); a tap takes one. */
+@Composable
+private fun Recent(s: Session, vm: CanvasViewModel, recent: List<UInt>, left: Float, top: Float) {
+    val z = ColourLook.z
+    TextAt(left + z.left, top + z.recentMid, "Recent", z.titleSize, rgb(z.titleColour))
+    val shape = RoundedCornerShape(z.gridRadius.dp)
+    Box(Modifier.offset((left + z.left).dp, (top + z.recentTop).dp).size(z.width.dp, z.recentHeight.dp).background(rgb(z.emptySlot), shape))
+    recent.take(COLUMNS).forEachIndexed { i, colour ->
+        val r = z.gridRadius.dp
+        val cell = RoundedCornerShape(
+            topStart = if (i == 0) r else 0.dp,
+            bottomStart = if (i == 0) r else 0.dp,
+            topEnd = if (i == COLUMNS - 1) r else 0.dp,
+            bottomEnd = if (i == COLUMNS - 1) r else 0.dp,
+        )
         Box(
-            Modifier.offset((left + 10f + i * 38f).dp, (top + 464.5f).dp).size(38.dp, 36.dp).background(rgb(colour)).clickable {
-                s.setColour(colour)
-                vm.changed()
-            },
+            Modifier.offset((left + z.left + i * z.cell).dp, (top + z.recentTop).dp).size(z.cell.dp, z.recentHeight.dp)
+                .background(rgb(colour), cell).clickable {
+                    s.setColour(colour)
+                    vm.changed()
+                },
         )
     }
-    At(left + 10f, top + 510.5f, 200f, 20f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Palette", 15f, grey) } }
-    At(left + 10f, top + 540f, 380f, 114f) {
-        Canvas(Modifier.fillMaxSize()) {
-            val cell = 38f * density
-            for (row in 0 until 3) for (col in 0 until 10) {
-                drawRect(rgb(0x333333u), Offset(col * cell + 0.5f * density, row * cell + 0.5f * density), Size(cell - density, cell - density))
+}
+
+/**
+ * A palette's 10 × 3 grid at ([x], [y]): a tap picks a colour (or puts the colour in an empty
+ * slot), a colour held opens its menu ([onHold] with the slot's top middle, in this grid's
+ * parent's units), and a colour held and then dragged onto another slot moves there.
+ */
+@Composable
+private fun PaletteGrid(s: Session, vm: CanvasViewModel, palette: UInt, slots: List<UInt?>, x: Float, y: Float, onHold: (UInt, UInt, Offset) -> Unit) {
+    val z = ColourLook.z
+    val cell = z.cell
+    val current by rememberUpdatedState(slots)
+    var dragged by remember { mutableStateOf<Pair<Int, Offset>?>(null) }
+    fun slotAt(o: Offset): Int? {
+        if (o.x < 0f || o.y < 0f) return null
+        val col = (o.x / cell).toInt()
+        val row = (o.y / cell).toInt()
+        return if (col < COLUMNS && row < ROWS) row * COLUMNS + col else null
+    }
+    At(x, y, COLUMNS * cell, ROWS * cell) {
+        Canvas(Modifier.fillMaxSize().pointerInput(palette) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val slot = slotAt(Offset(down.position.x / density, down.position.y / density)) ?: return@awaitEachGesture
+                val filled = current.getOrNull(slot) != null
+                // lifted soon (a tap), moved soon (a scroll: nothing here), or held
+                val quick = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var lifted = false
+                    while (true) {
+                        val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) {
+                            lifted = true
+                            break
+                        }
+                        if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                    lifted
+                }
+                when (quick) {
+                    true -> {
+                        s.tapPaletteSlot(palette, slot.toUInt())
+                        vm.changed()
+                    }
+                    false -> {}
+                    null -> if (filled) {
+                        // held: lifted where it went down opens its menu; moved drags the colour
+                        var moved = false
+                        while (true) {
+                            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val at = Offset(c.position.x / density, c.position.y / density)
+                            if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                            if (moved) dragged = slot to at
+                            if (!c.pressed) {
+                                if (moved) {
+                                    slotAt(at)?.let { to -> s.movePaletteSlot(palette, slot.toUInt(), to.toUInt()) }
+                                    vm.changed()
+                                } else {
+                                    onHold(palette, slot.toUInt(), Offset(x + (slot % COLUMNS + 0.5f) * cell, y + slot / COLUMNS * cell))
+                                }
+                                break
+                            }
+                            c.consume()
+                        }
+                        dragged = null
+                    }
+                }
+            }
+        }) {
+            val c = cell * density
+            val r = CornerRadius(z.gridRadius * density)
+            for (i in 0 until COLUMNS * ROWS) {
+                val col = i % COLUMNS
+                val row = i / COLUMNS
+                val colour = rgb(slots.getOrNull(i) ?: z.emptySlot)
+                val o = Offset(col * c, row * c)
+                val corner = i == 0 || i == COLUMNS - 1 || i == COLUMNS * (ROWS - 1) || i == COLUMNS * ROWS - 1
+                if (corner) {
+                    // rounded, then squared off on the sides away from the grid's corner
+                    drawRoundRect(colour, o, Size(c, c), r)
+                    drawRect(colour, Offset(if (col == 0) o.x + c / 2f else o.x, o.y), Size(c / 2f, c))
+                    drawRect(colour, Offset(o.x, if (row == 0) o.y + c / 2f else o.y), Size(c, c / 2f))
+                } else {
+                    drawRect(colour, o, Size(c, c))
+                }
+            }
+            dragged?.let { (from, at) ->
+                slots.getOrNull(from)?.let { colour ->
+                    drawRoundRect(rgb(colour), Offset(at.x * density - c / 2f, at.y * density - c / 2f), Size(c, c), r)
+                }
             }
         }
     }
-    // the tab bar
-    TABS.forEachIndexed { i, label ->
-        val colour = if (i == 0) rgb(0xDADADAu) else rgb(0x8A8A8Au)
-        At(left + i * 80f, top + ht - 50f, 80f, 50f) {
-            // Pick takes up the pipette and closes the popover, so the canvas can be tapped
-            val tap = if (i == 3) Modifier.clickable {
-                s.tapTool(io.github.artcraftandroid.tooncraft.core.Tool.PIPETTE)
-                vm.changed()
-                onClose()
-            } else Modifier
-            Box(Modifier.fillMaxSize().then(tap)) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val u = density
-                    drawRoundRect(colour, Offset(size.width / 2 - 8 * u, size.height / 2 - 15 * u), Size(16 * u, 16 * u), CornerRadius(3 * u))
-                }
-                Box(Modifier.fillMaxSize().offset(y = 13.dp), contentAlignment = Alignment.Center) { Label(label, 11.4f, colour) }
+}
+
+/** The current palette under the Classic, Wheel and Values pages: its name and slots. */
+@Composable
+private fun CurrentPalette(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float, onHold: (UInt, UInt, Offset) -> Unit) {
+    val z = ColourLook.z
+    TextAt(left + z.left, top + z.paletteMid, view.palette.name, z.titleSize, rgb(z.titleColour))
+    PaletteGrid(s, vm, view.currentPalette, view.palette.slots, left + z.left, top + z.paletteTop, onHold)
+}
+
+/** Wheel: the ring of hues round the triangle (white, the hue and black at its corners). */
+@Composable
+private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float) {
+    val z = ColourLook.z
+    val side = z.wheelSide
+    val l = remember(vm.version) { s.wheelLayout(side) }
+    At(left + z.wheelLeft, top + z.top, side, side) {
+        Canvas(Modifier.fillMaxSize().touches { phase, x, y ->
+            s.wheelTouch(phase, x, y, side)
+            vm.changed()
+        }) {
+            val d = density
+            // the triangle, blended between its corners' colours
+            val pts = floatArrayOf(l.hueCorner.x * d, l.hueCorner.y * d, l.whiteCorner.x * d, l.whiteCorner.y * d, l.blackCorner.x * d, l.blackCorner.y * d)
+            val colours = intArrayOf(rgb(l.hueColour).toArgb(), Color.White.toArgb(), Color.Black.toArgb(), 0, 0, 0)
+            drawIntoCanvas {
+                it.nativeCanvas.drawVertices(
+                    android.graphics.Canvas.VertexMode.TRIANGLES, pts.size, pts, 0, null, 0, colours, 0, null, 0, 0,
+                    android.graphics.Paint().apply { isAntiAlias = true },
+                )
+            }
+            // the triangle's knob, under the ring
+            knob(Offset(l.triangleKnob.x * d, l.triangleKnob.y * d), l.triangleKnobRadius, l.colour)
+            val hues = (0..12).map { rgb(hsvRgb(it * 30f, 1f, 1f)) }
+            val centre = Offset(l.centre.x * d, l.centre.y * d)
+            drawCircle(Brush.sweepGradient(hues, centre), (l.outer + l.inner) / 2f * d, centre, style = Stroke((l.outer - l.inner) * d))
+            knob(Offset(l.ringKnob.x * d, l.ringKnob.y * d), l.ringKnobRadius, l.hueColour)
+        }
+    }
+}
+
+/** Values: Red, Green and Blue, the hexadecimal field, then Hue, Saturation and Brightness. */
+@Composable
+private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float) {
+    val z = ColourLook.z
+    val sliders = remember(vm.version) { s.colourValues() }
+    sliders.forEachIndexed { i, slider ->
+        val mid = z.valueLabelMid.getOrNull(i) ?: return@forEachIndexed
+        val trackTop = z.valueTrackTop.getOrNull(i) ?: return@forEachIndexed
+        ValueRow(s, vm, slider, left, top, mid, trackTop)
+    }
+    // the hexadecimal field: a tap types in it; Return sets the colour, leaving it doesn't
+    val fx = left + z.left
+    val fy = top + z.hexTop
+    val shape = RoundedCornerShape(z.hexRadius.dp)
+    Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).background(rgb(z.hexFill), shape).border(1.dp, rgb(z.hexEdge), shape))
+    TextAt(fx + z.hexInset, fy + z.hexHeight / 2f, "Hexadecimal", z.valueTextSize, rgb(z.hexCaption))
+    var editing by remember { mutableStateOf(false) }
+    if (editing) {
+        val focus = remember { FocusRequester() }
+        var text by remember { mutableStateOf(view.hex) }
+        var focused by remember { mutableStateOf(false) }
+        Box(Modifier.offset((fx + z.width / 2f).dp, fy.dp).size((z.width / 2f - z.hexValueInset).dp, z.hexHeight.dp), contentAlignment = Alignment.CenterEnd) {
+            BasicTextField(
+                text,
+                onValueChange = { text = it },
+                singleLine = true,
+                textStyle = TextStyle(color = rgb(z.valueText), fontSize = units(z.valueTextSize), fontFamily = Look.family, textAlign = TextAlign.End),
+                cursorBrush = SolidColor(rgb(Look.theme.accent1)),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    s.setColourHex(text)
+                    editing = false
+                    vm.changed()
+                }),
+                modifier = Modifier.focusRequester(focus).onFocusChanged {
+                    if (focused && !it.isFocused) editing = false
+                    focused = it.isFocused
+                },
+            )
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+    } else {
+        TextAt(fx + z.width - z.hexValueInset, fy + z.hexHeight / 2f, view.hex, z.valueTextSize, rgb(z.valueText), align = Alignment.CenterEnd)
+        Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).clickable { editing = true })
+    }
+}
+
+@Composable
+private fun ValueRow(s: Session, vm: CanvasViewModel, slider: ValueSlider, left: Float, top: Float, mid: Float, trackTop: Float) {
+    val z = ColourLook.z
+    TextAt(left + z.left, top + mid, slider.label, z.valueTextSize, rgb(z.valueLabel))
+    TextAt(left + z.left + z.width, top + mid, slider.text, z.valueTextSize, rgb(z.valueText), align = Alignment.CenterEnd)
+    At(left + z.left, top + trackTop, z.width, z.track) {
+        Canvas(Modifier.fillMaxSize().touches { _, x, _ ->
+            s.setColourValue(slider.kind, trackPosition(x, z.width))
+            vm.changed()
+        }) {
+            track(slider.stops)
+            knob(Offset(trackKnobX(slider.position, z.width) * density, size.height / 2f), z.knobRadius, slider.knob)
+        }
+    }
+}
+
+/**
+ * Palettes: the add button and every palette (its name, "more" button and grid; the current one
+ * ringed), scrolling between the swatches and the tab bar. [onMenu] and [onHold] get places in
+ * the screen's units.
+ */
+@Composable
+private fun Palettes(
+    s: Session,
+    vm: CanvasViewModel,
+    left: Float,
+    top: Float,
+    renaming: UInt?,
+    onRenamed: () -> Unit,
+    onMenu: (UInt, Offset) -> Unit,
+    onHold: (UInt, UInt, Offset) -> Unit,
+) {
+    val z = ColourLook.z
+    val list = remember(vm.version) { s.palettes() }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
+    // the add button: a new palette at the top, scrolled into sight
+    At(left + z.popoverWidth - z.addRight - z.addSize, top + z.addTop, z.addSize, z.addSize) {
+        Canvas(Modifier.fillMaxSize().clickable {
+            s.addPalette()
+            vm.changed()
+            scope.launch { scroll.scrollTo(0) }
+        }) {
+            val half = z.addCross / 2f * density
+            val ink = rgb(z.tabOn)
+            drawLine(ink, Offset(center.x - half, center.y), Offset(center.x + half, center.y), 1.6f * density)
+            drawLine(ink, Offset(center.x, center.y - half), Offset(center.x, center.y + half), 1.6f * density)
+        }
+    }
+    val clipTop = top + z.listClipTop
+    val clipHeight = z.popoverHeight - z.listClipBottom - z.listClipTop
+    val first = z.top - z.listClipTop
+    val content = first + z.palettePitch * (list.size - 1).coerceAtLeast(0) + z.paletteCellHeight
+    // the list's top on the screen as scrolled
+    val listTop = clipTop - scroll.value / density
+    Box(Modifier.offset(left.dp, clipTop.dp).size(z.popoverWidth.dp, clipHeight.dp).clipToBounds().verticalScroll(scroll)) {
+        Box(Modifier.size(z.popoverWidth.dp, content.dp)) {
+            list.forEachIndexed { i, palette ->
+                val y = first + z.palettePitch * i
+                PaletteCell(
+                    s, vm, i.toUInt(), palette, y, renaming == i.toUInt(), onRenamed,
+                    onMenu = { p, at -> onMenu(p, Offset(left + at.x, listTop + at.y)) },
+                    onHold = { p, k, at -> onHold(p, k, Offset(left + at.x, listTop + at.y)) },
+                )
             }
         }
+    }
+}
+
+/** One palette in the list, [y] from the list's top: its name (in place while renamed), its "more" button and grid. */
+@Composable
+private fun PaletteCell(
+    s: Session,
+    vm: CanvasViewModel,
+    i: UInt,
+    palette: PaletteView,
+    y: Float,
+    renaming: Boolean,
+    onRenamed: () -> Unit,
+    onMenu: (UInt, Offset) -> Unit,
+    onHold: (UInt, UInt, Offset) -> Unit,
+) {
+    val z = ColourLook.z
+    val grey = rgb(z.titleColour)
+    if (renaming) {
+        val focus = remember { FocusRequester() }
+        var text by remember { mutableStateOf(palette.name) }
+        var focused by remember { mutableStateOf(false) }
+        val commit = {
+            onRenamed()
+            s.renamePalette(i, text)
+            vm.changed()
+        }
+        Box(Modifier.offset(z.left.dp, (y + z.paletteTitleMid - 11f).dp).size(300.dp, 22.dp), contentAlignment = Alignment.CenterStart) {
+            BasicTextField(
+                text,
+                onValueChange = { text = it },
+                singleLine = true,
+                textStyle = TextStyle(color = grey, fontSize = units(z.titleSize), fontFamily = Look.family),
+                cursorBrush = SolidColor(rgb(Look.theme.accent1)),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                modifier = Modifier.focusRequester(focus).onFocusChanged {
+                    if (focused && !it.isFocused) commit()
+                    focused = it.isFocused
+                },
+            )
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+    } else {
+        TextAt(z.left, y + z.paletteTitleMid, palette.name, z.titleSize, grey)
+        // a tap on the card off its slots makes it current
+        Box(
+            Modifier.offset(0.dp, y.dp).size((z.width - z.moreWidth).dp, z.paletteGridTop.dp)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    s.selectPalette(i)
+                    vm.changed()
+                },
+        )
+    }
+    // the "more" button: three small rings
+    val moreX = z.popoverWidth - z.left - z.moreWidth
+    At(moreX, y, z.moreWidth, z.moreHeight) {
+        Canvas(Modifier.fillMaxSize().clickable { onMenu(i, Offset(moreX + z.moreWidth / 2f, y + z.moreHeight / 2f)) }) {
+            for (n in -1..1) {
+                val at = Offset(center.x + n * z.moreRingGap * density, center.y)
+                drawCircle(grey, z.moreRing * density, at, style = Stroke(z.moreRingWidth * density))
+            }
+        }
+    }
+    val gridTop = y + z.paletteGridTop
+    if (palette.current) {
+        val g = z.currentGap
+        At(z.left - g - z.currentRing / 2f, gridTop - g - z.currentRing / 2f, z.width + 2 * g + z.currentRing, 3 * z.cell + 2 * g + z.currentRing) {
+            Canvas(Modifier.fillMaxSize()) {
+                val ring = z.currentRing * density
+                drawRoundRect(
+                    rgb(z.currentColour), Offset(ring / 2f, ring / 2f), Size(size.width - ring, size.height - ring),
+                    CornerRadius(z.currentRadius * density), style = Stroke(ring),
+                )
+            }
+        }
+    }
+    PaletteGrid(s, vm, i, palette.slots, z.left, gridTop, onHold)
+}
+
+/** A palette's menu left of its "more" button ([more] its middle), the arrow pointing right at it. */
+@Composable
+private fun PaletteMenu(s: Session, vm: CanvasViewModel, palette: UInt, more: Offset, h: Float, onClose: () -> Unit, onPick: (PaletteAction) -> Unit) {
+    val z = ColourLook.z
+    val actions = remember(vm.version, palette) { s.paletteActions(palette) }
+    val height = 2 * z.menuPad + actions.size * z.menuRow
+    val tipX = more.x - z.moreWidth / 2f - 1.5f
+    val left = tipX - z.menuArrow - z.menuWidth
+    val top = (more.y - height / 2f).coerceIn(10f, (h - height - 10f).coerceAtLeast(10f))
+    MenuCard(left, top, z.menuWidth, height, onClose)
+    MenuArrow(Offset(left + z.menuWidth - 0.5f, more.y - 13f), Offset(tipX, more.y), Offset(left + z.menuWidth - 0.5f, more.y + 13f))
+    actions.forEachIndexed { n, action ->
+        MenuRow(left, top + z.menuPad + n * z.menuRow, paletteActionIcon(action), paletteActionLabel(action)) { onPick(action) }
+    }
+}
+
+/** A held slot's menu above it ([at] its top middle), the arrow pointing down at it: Delete. */
+@Composable
+private fun SlotMenu(w: Float, at: Offset, onClose: () -> Unit, onDelete: () -> Unit) {
+    val z = ColourLook.z
+    val height = 2 * z.menuPad + z.menuRow
+    val left = (at.x - z.menuWidth / 2f).coerceIn(10f, (w - z.menuWidth - 10f).coerceAtLeast(10f))
+    val top = at.y - z.menuArrow - height
+    MenuCard(left, top, z.menuWidth, height, onClose)
+    MenuArrow(Offset(at.x - 13f, top + height - 0.5f), at, Offset(at.x + 13f, top + height - 0.5f))
+    MenuRow(left, top + z.menuPad, Icon.TRASH, "Delete", onDelete)
+}
+
+/** A menu's card over everything; a tap outside it closes only it. */
+@Composable
+private fun MenuCard(left: Float, top: Float, w: Float, h: Float, onClose: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+    Box(Modifier.offset(left.dp, top.dp).size(w.dp, h.dp).popoverCard().blockTouches())
+}
+
+/** A menu's arrow from its card's edge ([a], [b]) to [tip], filled and edged as the card. */
+@Composable
+private fun MenuArrow(a: Offset, tip: Offset, b: Offset) {
+    val t = Look.theme
+    val minX = minOf(a.x, tip.x, b.x)
+    val minY = minOf(a.y, tip.y, b.y)
+    val maxX = maxOf(a.x, tip.x, b.x)
+    val maxY = maxOf(a.y, tip.y, b.y)
+    At(minX, minY, maxX - minX, maxY - minY) {
+        Canvas(Modifier.fillMaxSize()) {
+            fun p(o: Offset) = Offset((o.x - minX) * density, (o.y - minY) * density)
+            val path = Path().apply {
+                moveTo(p(a).x, p(a).y)
+                lineTo(p(tip).x, p(tip).y)
+                lineTo(p(b).x, p(b).y)
+                close()
+            }
+            drawPath(path, rgb(t.background3))
+            drawLine(rgb(t.popoverBorder), p(a), p(tip), density)
+            drawLine(rgb(t.popoverBorder), p(tip), p(b), density)
+        }
+    }
+}
+
+/** A menu's row: its icon and label. */
+@Composable
+private fun MenuRow(left: Float, top: Float, icon: Icon, label: String, onTap: () -> Unit) {
+    val z = ColourLook.z
+    val t = Look.theme
+    Box(Modifier.offset(left.dp, top.dp).size(z.menuWidth.dp, z.menuRow.dp).clickable(onClick = onTap))
+    At(left + z.menuIconX - z.menuIcon / 2f, top + z.menuRow / 2f - z.menuIcon / 2f, z.menuIcon, z.menuIcon) {
+        Canvas(Modifier.fillMaxSize()) { drawIcon(icon, rgb(t.menuLabel), rgb(t.background3)) }
+    }
+    TextAt(left + z.menuLabelX, top + z.menuRow / 2f, label, z.menuLabelSize, rgb(t.menuLabel))
+}
+
+/** The tab bar: each tab's icon and label, the page shown lit; Pick takes up the pipette and closes the popover. */
+@Composable
+private fun TabBar(s: Session, vm: CanvasViewModel, shown: ColourTab, left: Float, top: Float, onClose: () -> Unit) {
+    val z = ColourLook.z
+    colourTabs().forEachIndexed { i, tab ->
+        val colour = rgb(if (tab == shown) z.tabOn else z.tabOff)
+        val x = left + i * z.tabWidth
+        val barTop = top + z.popoverHeight - z.tabBar
+        Box(
+            Modifier.offset(x.dp, barTop.dp).size(z.tabWidth.dp, z.tabBar.dp)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    if (s.selectColourTab(tab)) onClose()
+                    vm.changed()
+                },
+        )
+        At(x + z.tabWidth / 2f - z.tabIcon / 2f, barTop + z.tabIconMid - z.tabIcon / 2f, z.tabIcon, z.tabIcon) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(colourTabIcon(tab), colour, rgb(Look.theme.background3)) }
+        }
+        TextAt(x + z.tabWidth / 2f, barTop + z.tabLabelMid, colourTabLabel(tab), z.tabLabelSize, colour, align = Alignment.Center, width = z.tabWidth)
+    }
+}
+
+/** Share: the palette's file handed to the system's share sheet. */
+private fun sharePalette(s: Session, palette: UInt, context: Context) {
+    val bytes = s.paletteFile(palette) ?: return
+    val dir = File(context.cacheDir, "export").apply { mkdirs() }
+    val file = File(dir, s.paletteFileName(palette))
+    try {
+        file.writeBytes(bytes)
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        send.type = "application/json"
+        send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(android.content.Intent.createChooser(send, null))
+    } catch (e: Exception) {
+        android.util.Log.e("ToonCraft", "sharing the palette", e)
     }
 }

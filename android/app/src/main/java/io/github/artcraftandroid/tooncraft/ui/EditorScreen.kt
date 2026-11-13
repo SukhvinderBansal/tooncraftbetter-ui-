@@ -193,7 +193,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
-            Popover.COLOUR -> ColourPopover(s, vm, h, anchor.x, anchor.y) { popover = null }
+            Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
             Popover.ROW_MENU -> {
                 val row = tl.rows.getOrNull(menuRow)
                 val groups = rowActions(row?.locked == true, row?.onionSkin == true).map { g -> g.map { it to rowActionLabel(it) } }

@@ -49,13 +49,14 @@ import io.github.artcraftandroid.tooncraft.core.rowActions
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
+import io.github.artcraftandroid.tooncraft.core.moreWidth
 import io.github.artcraftandroid.tooncraft.core.sliderWidth
 import io.github.artcraftandroid.tooncraft.core.timelineHeight
 import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, FILL_SETTINGS }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -136,7 +137,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         TopBar(s, vm, w, tools, labels, onLabels = { labels = !labels }, onMenu = { popover = if (popover == Popover.MENU) null else Popover.MENU }, onFullscreen = {
             fullscreen = true
             popover = null
-        })
+        }, onFillMore = { popover = if (popover == Popover.FILL_SETTINGS) null else Popover.FILL_SETTINGS })
         // the tool bar
         tools().forEachIndexed { i, tool ->
             At(0f, z.topBar + i * z.button, z.button, z.button) {
@@ -162,7 +163,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             anchor = Offset(w - z.sideBar / 2f, z.topBar + z.button / 2f)
         })
         // both open, they share the column: the layers part as tall as its rows, at most half
-        val panelTop = z.topBar + if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
+        val panelTop = z.topBar + if (labels && tools.tool.hasOptions()) z.labelsTab else 0f
         val panelBottom = h - timelineH
         val split = if (layersOpen && propertiesOpen) {
             val rows = remember(vm.version) { s.drawingLayers().size }
@@ -216,7 +217,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
-            Popover.BRUSHES -> BrushLibraryPopover(s, vm, h, anchor.y) { popover = null }
+            Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
+            Popover.FILL_SETTINGS -> FillSettingsSheet(s, vm, w, h) { popover = null }
             null -> {}
         }
         // the brush editor over everything while it is open
@@ -235,6 +237,7 @@ private fun TopBar(
     onLabels: () -> Unit,
     onMenu: () -> Unit,
     onFullscreen: () -> Unit,
+    onFillMore: () -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -260,11 +263,16 @@ private fun TopBar(
     At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onFullscreen)) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.2f)) }
     }
-    if (!tools.tool.hasBrush()) return
+    if (!tools.tool.hasOptions()) return
+    val fill = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.FILL
     val sw = sliderWidth(w)
     val strengthRight = w - z.fullscreen - z.fullscreenInset - 23f
-    val strengthLeft = strengthRight - sw
-    val sizeLeft = strengthLeft - z.sliderGap - sw
+    // the fill tool's More sits where the strength slider ends, its Threshold slider before it
+    val moreW = moreWidth(w)
+    val strengthLeft = if (fill) strengthRight - moreW else strengthRight - sw
+    val sizeLeft = if (fill) strengthLeft - z.moreGap - sw else strengthLeft - z.sliderGap - sw
+    val names = if (fill) listOf("Threshold", "More") else listOf("Size", "Strength")
+    val secondW = if (fill) moreW else sw
     val drop = if (labels) z.labelsSliderDrop else 0f
     if (labels) {
         val tabLeft = sizeLeft - 30f
@@ -288,20 +296,31 @@ private fun TopBar(
                 fill,
             )
         }
-        for ((text, left) in listOf("Size" to sizeLeft, "Strength" to strengthLeft)) {
-            At(left, z.labelsTextY - 10f, sw, 20f) { Label(text, 13.5f, rgb(t.foreground)) }
-        }
+        At(sizeLeft, z.labelsTextY - 10f, sw, 20f) { Label(names[0], 12f, rgb(t.foreground)) }
+        At(strengthLeft, z.labelsTextY - 10f, secondW, 20f) { Label(names[1], 12f, rgb(t.foreground)) }
     }
-    At(sizeLeft, drop, sw, z.topBar) {
-        BarSlider(tools.size, Modifier.fillMaxSize()) {
-            s.setBrushSize(it)
-            vm.changed()
+    if (fill) {
+        At(sizeLeft, drop, sw, z.topBar) {
+            BarSlider(tools.threshold, Modifier.fillMaxSize()) {
+                s.setFillThreshold(it)
+                vm.changed()
+            }
         }
-    }
-    At(strengthLeft, drop, sw, z.topBar) {
-        BarSlider(tools.strength, Modifier.fillMaxSize()) {
-            s.setBrushStrength(it)
-            vm.changed()
+        At(strengthLeft, drop, moreW, z.topBar) {
+            Canvas(Modifier.fillMaxSize().clickable(onClick = onFillMore)) { drawIcon(Icon.MORE, rgb(t.foreground)) }
+        }
+    } else {
+        At(sizeLeft, drop, sw, z.topBar) {
+            BarSlider(tools.size, Modifier.fillMaxSize()) {
+                s.setBrushSize(it)
+                vm.changed()
+            }
+        }
+        At(strengthLeft, drop, sw, z.topBar) {
+            BarSlider(tools.strength, Modifier.fillMaxSize()) {
+                s.setBrushStrength(it)
+                vm.changed()
+            }
         }
     }
     At(sizeLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
@@ -327,6 +346,10 @@ private fun TopBar(
         }
     }
 }
+
+/** Whether the tool shows options in the top bar: the brush tools' sliders, the fill tool's Threshold and More. */
+private fun io.github.artcraftandroid.tooncraft.core.Tool.hasOptions(): Boolean =
+    hasBrush() || this == io.github.artcraftandroid.tooncraft.core.Tool.FILL
 
 private fun io.github.artcraftandroid.tooncraft.core.Tool.hasBrush(): Boolean = when (this) {
     io.github.artcraftandroid.tooncraft.core.Tool.BRUSH,

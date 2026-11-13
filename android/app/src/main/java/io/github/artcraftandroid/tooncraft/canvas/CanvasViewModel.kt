@@ -58,6 +58,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         session.setBrushFolder(File(app.filesDir, "brushes").absolutePath)
         // the palettes, the recent colours and the colour picker's page, beside the brushes
         session.setPaletteFolder(File(app.filesDir, "palettes").absolutePath)
+        // the settings the core keeps (the fill tool's among them)
+        session.setSettingsFolder(File(app.filesDir, "settings").absolutePath)
         val last = library.reopen()
         showingProjects = last == null || !open(last)
     }

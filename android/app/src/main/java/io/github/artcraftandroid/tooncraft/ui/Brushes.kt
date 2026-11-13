@@ -1,6 +1,24 @@
 package io.github.artcraftandroid.tooncraft.ui
 
 import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import io.github.artcraftandroid.tooncraft.core.BrushAction
+import io.github.artcraftandroid.tooncraft.core.CollectionAction
+import io.github.artcraftandroid.tooncraft.core.LibraryAdd
+import io.github.artcraftandroid.tooncraft.core.SharedFile
+import io.github.artcraftandroid.tooncraft.core.brushActionIcon
+import io.github.artcraftandroid.tooncraft.core.brushActionLabel
+import io.github.artcraftandroid.tooncraft.core.collectionActionIcon
+import io.github.artcraftandroid.tooncraft.core.collectionActionLabel
+import io.github.artcraftandroid.tooncraft.core.libraryAddActions
+import io.github.artcraftandroid.tooncraft.core.libraryAddIcon
+import io.github.artcraftandroid.tooncraft.core.libraryAddLabel
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -133,22 +151,50 @@ private fun Modifier.tap(onTap: () -> Unit): Modifier = this.then(
 
 // ---- the library popover ----
 
+/** A step the library's alert asks about first. */
+private sealed class LibraryPending {
+    data class DeleteBrush(val collection: UInt, val index: UInt) : LibraryPending()
+    data class ResetBrush(val collection: UInt, val index: UInt) : LibraryPending()
+    data class DeleteCollection(val collection: UInt) : LibraryPending()
+}
+
 /**
- * The brush library popover beside the tool bar, its arrow toward the tool at [anchorY]; [h] the
- * screen's height. Edit Brush opens the brush editor.
+ * The brush library popover beside the tool bar, its arrow toward the tool at [anchorY]; [w] and
+ * [h] the screen's size. Edit Brush opens the brush editor; "+" opens New Brush, New Collection
+ * and Import; a long press on a brush or a collection opens its menu.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Float, onClose: () -> Unit) {
+fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorY: Float, onClose: () -> Unit) {
     val t = Look.theme
     val view = remember(vm.version) { s.brushLibrary() }
     val tipX = Look.sizes.sideBar + 11.5f
     val left = tipX + Z.libraryArrowDepth
     val top = Look.sizes.topBar + Z.libraryTopGap
     val bottom = maxOf(h - Z.libraryBottomGap, top + 200f)
-    val w = Z.libraryWidth
+    val pw = Z.libraryWidth
+    var addMenu by remember { mutableStateOf(false) }
+    var brushMenu by remember { mutableStateOf<Triple<UInt, UInt, Offset>?>(null) }
+    var collectionMenu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
+    var renamingBrush by remember { mutableStateOf<Triple<UInt, UInt, String>?>(null) }
+    var renamingCollection by remember { mutableStateOf<Pair<UInt, String>?>(null) }
+    var pending by remember { mutableStateOf<LibraryPending?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
+            s.importBrushes(bytes, displayName(context, uri))
+        } catch (e: Exception) {
+            android.util.Log.e("ToonCraft", "importing brushes", e)
+            message = "The brushes couldn't be imported: ${e.message}"
+        }
+        vm.changed()
+    }
     val source = remember { MutableInteractionSource() }
     Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
-    Box(Modifier.offset(left.dp, top.dp).size(w.dp, (bottom - top).dp).popoverCard().blockTouches())
+    Box(Modifier.offset(left.dp, top.dp).size(pw.dp, (bottom - top).dp).popoverCard().blockTouches())
     // the arrow toward the tool
     val ay = anchorY.coerceIn(top + 26f, bottom - 26f)
     val half = Z.libraryArrowHalf
@@ -167,7 +213,11 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Floa
     }
     LeftAt(left + Z.libraryTitleX, top, 200f, Z.libraryHeader) { T("Brushes", Z.libraryTitleSize, BrushColours.libraryText, FontWeight.SemiBold) }
     At(left + Z.libraryAddX, top, 50f, 50f) {
-        Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ADD, rgb(0xC5C5C5u), rgb(t.background3)) }
+        Canvas(Modifier.fillMaxSize().tap {
+            addMenu = !addMenu
+            brushMenu = null
+            collectionMenu = null
+        }) { drawIcon(Icon.ADD, rgb(0xC5C5C5u), rgb(t.background3)) }
     }
     val listTop = top + Z.libraryHeader + 1f
     view.collections.forEachIndexed { i, col ->
@@ -175,14 +225,27 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Floa
         val on = i.toUInt() == view.shown
         val colour = if (on) BrushColours.libraryText else BrushColours.collectionText
         Box(
-            Modifier.offset((left + 1f).dp, y.dp).size(Z.collectionWidth.dp, Z.collectionRow.dp).tap {
+            Modifier.offset((left + 1f).dp, y.dp).size(Z.collectionWidth.dp, Z.collectionRow.dp).combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onLongClick = { collectionMenu = i.toUInt() to Offset(left + 1f + Z.collectionWidth - 4f, y + Z.collectionRow / 2f) },
+            ) {
                 s.showBrushCollection(i.toUInt())
                 vm.changed()
             },
         )
         At(left + Z.collectionIconX, y, 40f, 40f) { Canvas(Modifier.fillMaxSize()) { drawIcon(col.icon, colour, rgb(t.background3)) } }
+        val renaming = renamingCollection?.takeIf { it.first == i.toUInt() }
         LeftAt(left + Z.collectionNameX, y, Z.collectionWidth - Z.collectionNameX, Z.collectionRow) {
-            T(col.name, Z.collectionNameSize, colour, if (on) FontWeight.SemiBold else FontWeight.Normal)
+            if (renaming != null) {
+                InPlaceName(renaming.second, Z.collectionNameSize, colour, onChange = { renamingCollection = i.toUInt() to it }) {
+                    s.renameCollection(i.toUInt(), renaming.second)
+                    renamingCollection = null
+                    vm.changed()
+                }
+            } else {
+                T(col.name, Z.collectionNameSize, colour, if (on) FontWeight.SemiBold else FontWeight.Normal)
+            }
         }
     }
     val editTop = bottom - Z.editButtonInset - Z.editButtonHeight
@@ -199,19 +262,33 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Floa
         Box(
             Modifier.offset(x.dp, y.dp).size(Z.brushCellWidth.dp, Z.brushCellHeight.dp)
                 .background(if (on) BrushColours.selectedCell else Color.Transparent, RoundedCornerShape(8.dp))
-                .tap {
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onLongClick = { brushMenu = Triple(view.shown, i.toUInt(), Offset(x + Z.brushCellWidth - 4f, y + Z.brushCellHeight / 2f)) },
+                ) {
                     s.pickBrush(i.toUInt())
                     vm.changed()
                 },
         ) {
             if (preview != null) Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
         }
+        val renaming = renamingBrush?.takeIf { it.first == view.shown && it.second == i.toUInt() }
         LeftAt(x + Z.brushNameX, y + Z.brushNameY - 10f, Z.brushCellWidth - 2 * Z.brushNameX, 20f) {
-            T(b.name, Z.brushNameSize, if (on) BrushColours.selectedName else BrushColours.libraryText, FontWeight.Medium)
+            val colour = if (on) BrushColours.selectedName else BrushColours.libraryText
+            if (renaming != null) {
+                InPlaceName(renaming.third, Z.brushNameSize, colour, onChange = { renamingBrush = Triple(view.shown, i.toUInt(), it) }) {
+                    s.renameBrush(view.shown, i.toUInt(), renaming.third)
+                    renamingBrush = null
+                    vm.changed()
+                }
+            } else {
+                T(b.name, Z.brushNameSize, colour, FontWeight.Medium)
+            }
         }
     }
     Box(
-        Modifier.offset((left + Z.editButtonInset).dp, editTop.dp).size((w - 2 * Z.editButtonInset).dp, Z.editButtonHeight.dp)
+        Modifier.offset((left + Z.editButtonInset).dp, editTop.dp).size((pw - 2 * Z.editButtonInset).dp, Z.editButtonHeight.dp)
             .background(BrushColours.editButton, RoundedCornerShape(8.dp))
             .tap {
                 if (s.openBrushEditor()) onClose()
@@ -219,6 +296,166 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Floa
             },
         contentAlignment = Alignment.Center,
     ) { T("Edit Brush", Z.editButtonSize, BrushColours.editText) }
+
+    if (addMenu) {
+        val items = libraryAddActions().map { Triple(it, libraryAddLabel(it), libraryAddIcon(it)) }
+        LibraryMenu(w, h, LibraryMenuAt.Below(Offset(left + Z.libraryAddX + 25f, top + 44f)), items, onClose = { addMenu = false }) { action ->
+            addMenu = false
+            when (action) {
+                LibraryAdd.NEW_BRUSH -> s.newBrush()
+                LibraryAdd.NEW_COLLECTION -> renamingCollection = s.newCollection() to "Unnamed"
+                LibraryAdd.IMPORT -> importer.launch(arrayOf("*/*"))
+            }
+            vm.changed()
+        }
+    }
+    brushMenu?.let { (col, i, at) ->
+        val items = remember(vm.version, col, i) { s.brushActions(col, i) }.map { Triple(it, brushActionLabel(it), brushActionIcon(it)) }
+        LibraryMenu(w, h, LibraryMenuAt.Right(at), items, onClose = { brushMenu = null }) { action ->
+            brushMenu = null
+            when (action) {
+                BrushAction.RENAME -> renamingBrush = Triple(col, i, view.brushes.getOrNull(i.toInt())?.name ?: "")
+                BrushAction.SHARE -> shareFile(s.brushFile(col, i), context)
+                BrushAction.RESET -> pending = LibraryPending.ResetBrush(col, i)
+                BrushAction.DELETE -> pending = LibraryPending.DeleteBrush(col, i)
+                BrushAction.EDIT -> if (s.brushAction(col, i, action)) onClose()
+                BrushAction.DUPLICATE -> s.brushAction(col, i, action)
+            }
+            vm.changed()
+        }
+    }
+    collectionMenu?.let { (col, at) ->
+        val items = remember(vm.version, col) { s.collectionActions(col) }.map { Triple(it, collectionActionLabel(it), collectionActionIcon(it)) }
+        LibraryMenu(w, h, LibraryMenuAt.Right(at), items, onClose = { collectionMenu = null }) { action ->
+            collectionMenu = null
+            when (action) {
+                CollectionAction.RENAME -> renamingCollection = col to (view.collections.getOrNull(col.toInt())?.name ?: "")
+                CollectionAction.SHARE -> shareFile(s.collectionFile(col), context)
+                CollectionAction.DELETE -> pending = LibraryPending.DeleteCollection(col)
+                CollectionAction.DUPLICATE -> s.collectionAction(col, action)
+            }
+            vm.changed()
+        }
+    }
+    pending?.let { p ->
+        val ask = when (p) {
+            is LibraryPending.DeleteBrush -> s.libraryConfirm(p.collection, p.index, false)
+            is LibraryPending.ResetBrush -> s.libraryConfirm(p.collection, p.index, true)
+            is LibraryPending.DeleteCollection -> s.libraryConfirm(p.collection, null, false)
+        }
+        if (ask == null) {
+            pending = null
+        } else {
+            Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, ask.confirm to true)) { choice ->
+                pending = null
+                if (choice == 1) {
+                    when (p) {
+                        is LibraryPending.DeleteBrush -> s.brushAction(p.collection, p.index, BrushAction.DELETE)
+                        is LibraryPending.ResetBrush -> s.brushAction(p.collection, p.index, BrushAction.RESET)
+                        is LibraryPending.DeleteCollection -> s.collectionAction(p.collection, CollectionAction.DELETE)
+                    }
+                }
+                vm.changed()
+            }
+        }
+    }
+    message?.let { m -> Alert(w, h, "Brushes", m, listOf("OK" to false)) { message = null } }
+}
+
+/** A name typed in place: Done (or leaving it) keeps it. */
+@Composable
+private fun InPlaceName(value: String, size: Float, colour: Color, onChange: (String) -> Unit, onDone: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(
+        value,
+        onChange,
+        Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
+            if (focused && !it.isFocused) onDone()
+            focused = it.isFocused
+        },
+        singleLine = true,
+        textStyle = TextStyle(color = colour, fontSize = units(size), fontFamily = Look.family),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(colour),
+    )
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+/** Where a library menu sits: under a point (its arrow up at it) or right of one (its arrow left). */
+private sealed class LibraryMenuAt {
+    data class Below(val tip: Offset) : LibraryMenuAt()
+    data class Right(val tip: Offset) : LibraryMenuAt()
+}
+
+/** A library menu of [items] (each with its label and icon); a tap outside closes it. */
+@Composable
+private fun <T> LibraryMenu(w: Float, h: Float, at: LibraryMenuAt, items: List<Triple<T, String, Icon>>, onClose: () -> Unit, onPick: (T) -> Unit) {
+    val t = Look.theme
+    val height = 2 * Z.menuPad + items.size * Z.menuRow
+    val (left, top, arrow) = when (at) {
+        is LibraryMenuAt.Below -> {
+            val l = (at.tip.x - Z.menuWidth / 2f).coerceIn(10f, (w - Z.menuWidth - 10f).coerceAtLeast(10f))
+            val tp = at.tip.y + Z.menuArrow
+            Triple(l, tp, listOf(Offset(at.tip.x - 13f, tp + 0.5f), at.tip, Offset(at.tip.x + 13f, tp + 0.5f)))
+        }
+        is LibraryMenuAt.Right -> {
+            val tp = (at.tip.y - height / 2f).coerceIn(10f, (h - height - 10f).coerceAtLeast(10f))
+            val l = at.tip.x + Z.menuArrow
+            Triple(l, tp, listOf(Offset(l + 0.5f, at.tip.y - 13f), at.tip, Offset(l + 0.5f, at.tip.y + 13f)))
+        }
+    }
+    val source = remember { MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+    Box(Modifier.offset(left.dp, top.dp).size(Z.menuWidth.dp, height.dp).popoverCard().blockTouches())
+    val minX = arrow.minOf { it.x }
+    val minY = arrow.minOf { it.y }
+    At(minX, minY, arrow.maxOf { it.x } - minX, arrow.maxOf { it.y } - minY) {
+        Canvas(Modifier.fillMaxSize()) {
+            fun p(o: Offset) = Offset((o.x - minX) * density, (o.y - minY) * density)
+            val path = Path().apply {
+                moveTo(p(arrow[0]).x, p(arrow[0]).y)
+                lineTo(p(arrow[1]).x, p(arrow[1]).y)
+                lineTo(p(arrow[2]).x, p(arrow[2]).y)
+                close()
+            }
+            drawPath(path, rgb(t.background3))
+            drawLine(rgb(t.popoverBorder), p(arrow[0]), p(arrow[1]), density)
+            drawLine(rgb(t.popoverBorder), p(arrow[1]), p(arrow[2]), density)
+        }
+    }
+    items.forEachIndexed { n, (item, label, icon) ->
+        val y = top + Z.menuPad + n * Z.menuRow
+        Box(Modifier.offset(left.dp, y.dp).size(Z.menuWidth.dp, Z.menuRow.dp).clickable { onPick(item) })
+        At(left + Z.menuIconX - Z.menuIcon / 2f, y + Z.menuRow / 2f - Z.menuIcon / 2f, Z.menuIcon, Z.menuIcon) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(icon, rgb(t.menuLabel), rgb(t.background3)) }
+        }
+        LeftAt(left + Z.menuLabelX, y, Z.menuWidth - Z.menuLabelX, Z.menuRow) { T(label, Z.menuLabelSize, rgb(t.menuLabel)) }
+    }
+}
+
+/** A file's name as the system's picker gives it. */
+private fun displayName(context: android.content.Context, uri: android.net.Uri): String =
+    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    } ?: (uri.lastPathSegment ?: "Brushes")
+
+/** Share: a brush's or collection's file handed to the system's share sheet. */
+private fun shareFile(file: SharedFile?, context: android.content.Context) {
+    if (file == null) return
+    val dir = File(context.cacheDir, "export").apply { mkdirs() }
+    val out = File(dir, file.name)
+    try {
+        out.writeBytes(file.bytes)
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", out)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        send.type = "application/octet-stream"
+        send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(android.content.Intent.createChooser(send, null))
+    } catch (e: Exception) {
+        android.util.Log.e("ToonCraft", "sharing brushes", e)
+    }
 }
 
 // ---- the brush editor ----

@@ -26,6 +26,7 @@ mod zip;
 use std::path::Path;
 
 pub use ids::{FileIds, Kind, random_uuid};
+pub use zip::{ZipReader, ZipWriter};
 
 use crate::onion::OnionSkin;
 use crate::playback::Loop;

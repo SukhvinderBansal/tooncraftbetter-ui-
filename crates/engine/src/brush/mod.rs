@@ -10,6 +10,7 @@
 
 pub mod blend;
 pub mod file;
+pub mod pack;
 pub mod stroke;
 pub mod textures;
 

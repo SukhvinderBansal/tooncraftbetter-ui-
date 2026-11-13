@@ -10,6 +10,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
 pub mod chrome;
@@ -37,6 +38,7 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
+pub use brush_api::{BrushEditorView, BrushLibraryView, BrushSizes, BrushView, CollectionView, TextureInfo};
 pub use brush_editor::{ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use keys::Shortcut;
@@ -432,6 +434,8 @@ pub(crate) struct State {
     /// saved there (to save only what changed).
     file: Option<std::path::PathBuf>,
     saved: Option<(Project, EditState)>,
+    /// The folder the brush library is kept in.
+    pub(crate) brush_dir: Option<std::path::PathBuf>,
 }
 
 pub(crate) struct Shared {
@@ -556,6 +560,7 @@ impl Session {
             drawn: 0,
             file: None,
             saved: None,
+            brush_dir: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),

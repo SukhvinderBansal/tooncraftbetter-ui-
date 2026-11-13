@@ -1,0 +1,610 @@
+//! What the interfaces ask of the brush library, the brush editor, the textures sheet and the
+//! scratch pad, and the sizes they draw them at.
+
+use std::path::PathBuf;
+
+use tooncraft_engine::brush::BrushMode;
+use tooncraft_engine::brush::textures;
+
+use crate::brush_editor::{ChoiceGroup, Control, EditorCard, EditorTab, TextureKind};
+use crate::brushes::{BrushLibrary, preview};
+use crate::icons::Icon;
+use crate::{Phase, Session, State, Thumbnail};
+
+/// A collection as the library's left column lists it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CollectionView {
+    pub name: String,
+    pub icon: Icon,
+}
+
+/// A brush as the library's right column lists it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BrushView {
+    pub name: String,
+    /// Changes whenever the brush does (its preview is drawn again).
+    pub version: u64,
+    /// A vector brush shows a badge.
+    pub vector_shape: bool,
+    pub vector_stroke: bool,
+}
+
+/// The brush library popover for the tool in hand.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BrushLibraryView {
+    pub collections: Vec<CollectionView>,
+    /// The collection shown, and its brushes.
+    pub shown: u32,
+    pub brushes: Vec<BrushView>,
+    /// The tool's brush, when it is in the shown collection.
+    pub selected: Option<u32>,
+}
+
+/// The brush editor, while it is open.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BrushEditorView {
+    pub tabs: Vec<EditorTab>,
+    pub tab: EditorTab,
+    /// With the dual brush on, whether the second brush is shown.
+    pub dual: Option<bool>,
+    pub name: String,
+    /// The list a picker row opened, with its groups and the chosen item.
+    pub picker: Option<Control>,
+    pub picker_groups: Vec<ChoiceGroup>,
+    pub picker_chosen: Option<u32>,
+    /// The textures sheet, when open.
+    pub textures: Option<TextureKind>,
+    /// Changes whenever the scratch pad's picture does.
+    pub scratch_version: u64,
+}
+
+/// A shape or grain picture the textures sheet lists.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TextureInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// The library popover's, the editor's and the textures sheet's sizes (interface units, from
+/// the screen's top below any status bar).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct BrushSizes {
+    // the library popover
+    pub library_width: f32,
+    /// Below the top bar, and above the screen's bottom.
+    pub library_top_gap: f32,
+    pub library_bottom_gap: f32,
+    pub library_header: f32,
+    pub library_title_x: f32,
+    pub library_title_size: f32,
+    pub library_add_x: f32,
+    /// The arrow toward the tool: how far it reaches out and half its height.
+    pub library_arrow_depth: f32,
+    pub library_arrow_half: f32,
+    pub collection_width: f32,
+    pub collection_row: f32,
+    pub collection_icon_x: f32,
+    pub collection_name_x: f32,
+    pub collection_name_size: f32,
+    pub brush_cell_x: f32,
+    pub brush_cell_width: f32,
+    pub brush_cell_height: f32,
+    pub brush_name_x: f32,
+    pub brush_name_y: f32,
+    pub brush_name_size: f32,
+    pub edit_button_height: f32,
+    pub edit_button_inset: f32,
+    pub edit_button_size: f32,
+    // the editor
+    pub editor_header: f32,
+    pub editor_title_x: f32,
+    pub editor_title_size: f32,
+    pub editor_button_width: f32,
+    pub editor_button_height: f32,
+    pub editor_button_y: f32,
+    pub done_x: f32,
+    pub cancel_x: f32,
+    pub clear_x: f32,
+    pub editor_button_size: f32,
+    pub tab_rail: f32,
+    pub tab_row: f32,
+    pub tab_chip_x: f32,
+    pub tab_chip_width: f32,
+    pub tab_label_size: f32,
+    pub content_top: f32,
+    pub options_x: f32,
+    pub options_width: f32,
+    pub card_x: f32,
+    pub card_width: f32,
+    pub card_inset: f32,
+    pub card_radius: f32,
+    pub card_gap: f32,
+    pub card_pad: f32,
+    pub card_title: f32,
+    pub label_size: f32,
+    pub value_size: f32,
+    pub choice_size: f32,
+    pub title_size: f32,
+    pub texture_preview: f32,
+    pub pad_x: f32,
+    /// The pad's own size and strength sliders and colour disc in the header.
+    pub pad_size_x: f32,
+    pub pad_strength_x: f32,
+    pub pad_slider_width: f32,
+    pub pad_colour_x: f32,
+    pub picker_row: f32,
+    pub picker_label_size: f32,
+    pub picker_back_size: f32,
+    // the textures sheet
+    pub sheet_top: f32,
+    pub sheet_radius: f32,
+    pub sheet_title_size: f32,
+    pub sheet_segments_x: f32,
+    pub sheet_segments_width: f32,
+    pub sheet_search_y: f32,
+    pub sheet_grid_y: f32,
+    pub sheet_cell_x: f32,
+    pub sheet_cell_pitch: f32,
+    pub sheet_row_pitch: f32,
+    pub sheet_preview: f32,
+    pub sheet_name_size: f32,
+}
+
+pub const SIZES: BrushSizes = BrushSizes {
+    library_width: 405.0,
+    library_top_gap: 9.5,
+    library_bottom_gap: 50.5,
+    library_header: 50.0,
+    library_title_x: 15.5,
+    library_title_size: 20.5,
+    library_add_x: 355.0,
+    library_arrow_depth: 12.5,
+    library_arrow_half: 12.0,
+    collection_width: 149.0,
+    collection_row: 40.0,
+    collection_icon_x: 9.0,
+    collection_name_x: 50.0,
+    collection_name_size: 14.0,
+    brush_cell_x: 150.0,
+    brush_cell_width: 250.0,
+    brush_cell_height: 80.0,
+    brush_name_x: 9.0,
+    brush_name_y: 67.0,
+    brush_name_size: 13.0,
+    edit_button_height: 50.0,
+    edit_button_inset: 7.0,
+    edit_button_size: 20.0,
+    editor_header: 50.0,
+    editor_title_x: 14.0,
+    editor_title_size: 18.0,
+    editor_button_width: 101.0,
+    editor_button_height: 32.0,
+    editor_button_y: 9.0,
+    done_x: 78.0,
+    cancel_x: 190.5,
+    clear_x: 303.0,
+    editor_button_size: 16.0,
+    tab_rail: 66.0,
+    tab_row: 50.0,
+    tab_chip_x: 5.0,
+    tab_chip_width: 56.0,
+    tab_label_size: 11.5,
+    content_top: 14.5,
+    options_x: 66.0,
+    options_width: 350.0,
+    card_x: 73.0,
+    card_width: 335.5,
+    card_inset: 11.0,
+    card_radius: 8.5,
+    card_gap: crate::brush_editor::CARD_GAP,
+    card_pad: crate::brush_editor::CARD_PAD,
+    card_title: crate::brush_editor::CARD_TITLE,
+    label_size: 14.0,
+    value_size: 14.0,
+    choice_size: 16.5,
+    title_size: 15.5,
+    texture_preview: 304.0,
+    pad_x: 416.0,
+    pad_size_x: 461.0,
+    pad_strength_x: 571.0,
+    pad_slider_width: 104.0,
+    pad_colour_x: 704.0,
+    picker_row: 43.0,
+    picker_label_size: 16.0,
+    picker_back_size: 17.0,
+    sheet_top: 54.0,
+    sheet_radius: 9.5,
+    sheet_title_size: 33.0,
+    sheet_segments_x: 200.5,
+    sheet_segments_width: 343.0,
+    sheet_search_y: 102.0,
+    sheet_grid_y: 172.5,
+    sheet_cell_x: 41.5,
+    sheet_cell_pitch: 257.0,
+    sheet_row_pitch: 240.0,
+    sheet_preview: 147.0,
+    sheet_name_size: 20.0,
+};
+
+#[uniffi::export]
+pub fn brush_sizes() -> BrushSizes {
+    SIZES
+}
+
+/// A brush's version: a hash of its file, so a changed brush draws its preview again.
+fn version(b: &tooncraft_engine::brush::BrushSettings) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tooncraft_engine::brush::file::write(b).to_string().hash(&mut h);
+    h.finish()
+}
+
+/// Keeps the library and the brushes held in the brush folder, if there is one and they changed.
+fn keep_library(st: &mut State) {
+    if !st.editor.take_library_changed() {
+        return;
+    }
+    let Some(dir) = st.brush_dir.clone() else { return };
+    if let Err(e) = st.editor.library().save(&dir) {
+        log::warn!("keeping the brushes in {}: {e}", dir.display());
+    }
+    let held = serde_json::json!({"v": 1, "held": st.editor.held_brushes()});
+    if let Err(e) = crate::write_whole(&dir.join("held.json"), held.to_string().as_bytes()) {
+        log::warn!("keeping the brushes held: {e}");
+    }
+}
+
+fn thumbnail(width: u32, height: u32, pixels: Vec<u8>) -> Thumbnail {
+    Thumbnail { width, height, pixels }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Reads the brush library kept in `path` (a folder, made when first kept) and keeps it
+    /// there from now on.
+    pub fn set_brush_folder(&self, path: String) {
+        let dir = PathBuf::from(path);
+        let library = BrushLibrary::load(&dir);
+        let held: Vec<String> = std::fs::read(dir.join("held.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v.get("held").and_then(|h| h.as_array()).cloned())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        self.with(|st| {
+            st.editor.set_library(library, &held);
+            st.brush_dir = Some(dir);
+        });
+    }
+
+    /// The library popover opens (a second tap on a brush tool): it shows the tool brush's
+    /// collection.
+    pub fn open_brush_library(&self) {
+        self.edit(|e| e.open_library());
+    }
+
+    pub fn brush_library(&self) -> BrushLibraryView {
+        self.edit(|e| {
+            let lib = e.library();
+            let shown = e.shown_collection();
+            let place = e.brush_place();
+            BrushLibraryView {
+                collections: lib
+                    .collections
+                    .iter()
+                    .map(|c| CollectionView { name: c.name.clone(), icon: c.icon })
+                    .collect(),
+                shown: shown as u32,
+                brushes: lib.collections.get(shown).map_or_else(Vec::new, |c| {
+                    c.brushes
+                        .iter()
+                        .map(|b| BrushView {
+                            name: b.name.clone(),
+                            version: version(b),
+                            vector_shape: b.mode == BrushMode::VectorShape,
+                            vector_stroke: b.mode == BrushMode::VectorStroke,
+                        })
+                        .collect()
+                }),
+                selected: place.filter(|(c, _)| *c == shown).map(|(_, b)| b as u32),
+            }
+        })
+    }
+
+    pub fn show_brush_collection(&self, index: u32) {
+        self.edit(|e| e.show_collection(index as usize));
+    }
+
+    /// The tool takes brush `index` of the shown collection.
+    pub fn pick_brush(&self, index: u32) {
+        self.with(|st| {
+            st.editor.pick_brush(index as usize);
+            keep_library(st);
+        });
+    }
+
+    /// Brush `index` of collection `collection` drawn across a `width` × `height` picture.
+    pub fn brush_preview(&self, collection: u32, index: u32, width: u32, height: u32) -> Option<Thumbnail> {
+        let brush = self.edit(|e| e.library().get(collection as usize, index as usize).cloned())?;
+        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
+        Some(thumbnail(w, h, preview(&brush, w, h)))
+    }
+
+    // ---- the brush editor ----
+
+    /// Opens the brush editor on the tool's brush.
+    pub fn open_brush_editor(&self) -> bool {
+        self.edit(|e| e.open_brush_editor())
+    }
+
+    pub fn brush_editor(&self) -> Option<BrushEditorView> {
+        self.edit(|e| {
+            let edit = e.brush_edit()?;
+            let (picker_groups, picker_chosen) = edit.picker.map(|c| edit.choices(c)).unwrap_or_default();
+            Some(BrushEditorView {
+                tabs: edit.tabs(),
+                tab: edit.tab,
+                dual: edit.working.dual.is_some().then_some(edit.secondary),
+                name: edit.working.name.clone(),
+                picker: edit.picker,
+                picker_groups,
+                picker_chosen,
+                textures: edit.textures,
+                scratch_version: edit.scratch_version,
+            })
+        })
+    }
+
+    /// The cards of the tab shown.
+    pub fn brush_editor_cards(&self) -> Vec<EditorCard> {
+        self.edit(|e| e.brush_edit().map(|edit| edit.cards()).unwrap_or_default())
+    }
+
+    pub fn select_editor_tab(&self, tab: EditorTab) {
+        self.edit(|e| e.edit_brush(|b| b.select_tab(tab)));
+    }
+
+    /// Shows the second brush's settings (or the first's), with the dual brush on.
+    pub fn select_dual_brush(&self, secondary: bool) {
+        self.edit(|e| e.edit_brush(|b| b.select_dual(secondary)));
+    }
+
+    /// A slider row moved to `position` (0..1 along its track).
+    pub fn set_editor_slider(&self, control: Control, position: f32) {
+        self.edit(|e| e.edit_brush(|b| b.set_slider(control, position)));
+    }
+
+    pub fn set_editor_toggle(&self, control: Control, on: bool) {
+        self.edit(|e| e.edit_brush(|b| b.set_toggle(control, on)));
+    }
+
+    pub fn set_editor_segment(&self, control: Control, index: u32) {
+        self.edit(|e| e.edit_brush(|b| b.set_segment(control, index)));
+    }
+
+    /// A picker row was tapped: its list opens in place of the cards (or closes, for None).
+    pub fn open_editor_picker(&self, control: Option<Control>) {
+        self.edit(|e| e.edit_brush(|b| b.picker = control));
+    }
+
+    /// Item `index` (counted across the groups) of the open list was picked; the list closes.
+    pub fn choose_in_editor_picker(&self, index: u32) {
+        self.edit(|e| {
+            e.edit_brush(|b| {
+                if let Some(c) = b.picker.take() {
+                    b.choose(c, index);
+                }
+            });
+        });
+    }
+
+    pub fn rename_edited_brush(&self, name: String) {
+        self.edit(|e| e.edit_brush(|b| b.rename(&name)));
+    }
+
+    /// Reset: the brush as it ships.
+    pub fn reset_edited_brush(&self) {
+        self.edit(|e| e.edit_brush(|b| b.reset()));
+    }
+
+    /// The edited brush's file (Share hands it to the system's share sheet).
+    pub fn edited_brush_file(&self) -> Option<Vec<u8>> {
+        self.edit(|e| {
+            e.brush_edit()
+                .and_then(|b| serde_json::to_vec_pretty(&tooncraft_engine::brush::file::write(&b.working)).ok())
+        })
+    }
+
+    /// Done (`keep`) puts the edited brush in the library; Cancel drops the changes.
+    pub fn close_brush_editor(&self, keep: bool) {
+        self.with(|st| {
+            st.editor.close_brush_editor(keep);
+            keep_library(st);
+        });
+    }
+
+    // ---- the textures sheet ----
+
+    /// Opens the textures sheet on `kind` (or closes it, for None).
+    pub fn open_textures(&self, kind: Option<TextureKind>) {
+        self.edit(|e| e.edit_brush(|b| b.textures = kind));
+    }
+
+    /// The pictures of `kind`, as the sheet lists them.
+    pub fn textures(&self, kind: TextureKind) -> Vec<TextureInfo> {
+        textures::of_kind(kind.engine()).map(|t| TextureInfo { id: t.id.to_owned(), name: t.name.to_owned() }).collect()
+    }
+
+    /// Picture `id` drawn `side` × `side`: white where it paints, clear elsewhere (a grain fills
+    /// the square; a shape keeps its proportions).
+    pub fn texture_picture(&self, id: String, side: u32) -> Option<Thumbnail> {
+        let t = textures::find(&id)?;
+        let n = side.clamp(1, 1024);
+        let mut px = Vec::with_capacity((n * n * 4) as usize);
+        for y in 0..n {
+            for x in 0..n {
+                let (u, v) = ((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
+                let a = (t.sample(u, v).clamp(0.0, 1.0) * 255.0).round() as u8;
+                px.extend_from_slice(&[a, a, a, a]);
+            }
+        }
+        Some(thumbnail(n, n, px))
+    }
+
+    /// Picture `id` was picked for the brush's shape or grain; the sheet closes.
+    pub fn pick_texture(&self, kind: TextureKind, id: String) {
+        self.edit(|e| {
+            e.edit_brush(|b| {
+                b.set_texture(kind, &id);
+                b.textures = None;
+            });
+        });
+    }
+
+    // ---- the scratch pad ----
+
+    /// The pad is `width` × `height` pixels.
+    pub fn scratch_resize(&self, width: u32, height: u32) {
+        self.edit(|e| e.edit_brush(|b| b.scratch_resize(width, height)));
+    }
+
+    /// A pointer on the pad at (`x`, `y`) pad pixels.
+    pub fn scratch_pointer(&self, phase: Phase, x: f32, y: f32, pressure: f32) {
+        self.edit(|e| e.scratch_stroke(phase, x, y, pressure));
+    }
+
+    /// Clear: the pad empties.
+    pub fn clear_scratch(&self) {
+        self.edit(|e| e.edit_brush(|b| b.scratch_clear()));
+    }
+
+    /// The pad's picture: premultiplied RGBA.
+    pub fn scratch_picture(&self) -> Option<Thumbnail> {
+        self.edit(|e| {
+            let r = e.brush_edit()?.scratch();
+            Some(thumbnail(r.width(), r.height(), r.read_rect(r.bounds())))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Tool;
+
+    #[test]
+    fn the_library_follows_the_tool_and_picks_brushes() {
+        let s = Session::new();
+        s.open_brush_library();
+        let lib = s.brush_library();
+        assert_eq!(lib.collections.len(), 5);
+        assert_eq!(lib.collections[lib.shown as usize].name, "Painting");
+        assert_eq!(lib.selected, Some(1));
+        assert_eq!(lib.brushes[1].name, "Pressure Round");
+        // the eraser holds its own brush
+        s.tap_tool(Tool::Eraser);
+        s.open_brush_library();
+        assert_eq!(s.brush_library().selected, Some(0));
+        s.show_brush_collection(1);
+        assert_eq!(s.brush_library().selected, None);
+        s.pick_brush(0);
+        let tools = s.tool_state();
+        // the fine liner's range: 1 to 30 px, its default size 15 %
+        assert_eq!(tools.size_px, (1.0 + 0.15 * 29.0f32).round());
+        s.tap_tool(Tool::Brush);
+        s.open_brush_library();
+        assert_eq!(s.brush_library().selected, Some(1));
+        assert!(s.brush_preview(2, 1, 250, 80).is_some_and(|t| t.pixels.len() == 250 * 80 * 4));
+        assert!(s.brush_preview(9, 1, 250, 80).is_none());
+    }
+
+    #[test]
+    fn done_keeps_the_edits_and_cancel_drops_them() {
+        let s = Session::new();
+        assert!(s.brush_editor().is_none());
+        assert!(s.open_brush_editor());
+        let view = s.brush_editor().unwrap();
+        assert_eq!((view.tabs.len(), view.tab, view.dual), (11, EditorTab::Stroke, None));
+        let spacing = Control::Number { index: 0 };
+        s.set_editor_slider(spacing, 0.25);
+        s.close_brush_editor(false);
+        s.open_brush_editor();
+        assert_eq!(
+            s.brush_editor_cards()[1].rows[0].kind,
+            crate::brush_editor::RowKind::Slider { position: 0.05, text: "10%".into() }
+        );
+        s.set_editor_slider(spacing, 0.25);
+        s.open_editor_picker(Some(Control::BlendMode));
+        let view = s.brush_editor().unwrap();
+        assert_eq!((view.picker_groups.len(), view.picker_chosen), (6, Some(0)));
+        s.choose_in_editor_picker(1);
+        assert!(s.brush_editor().unwrap().picker.is_none());
+        s.close_brush_editor(true);
+        s.open_brush_editor();
+        let cards = s.brush_editor_cards();
+        assert_eq!(cards[1].rows[0].kind, crate::brush_editor::RowKind::Slider { position: 0.25, text: "50%".into() });
+        assert_eq!(cards[3].rows[0].kind, crate::brush_editor::RowKind::Choice { value: "Darken".into() });
+        s.close_brush_editor(false);
+    }
+
+    #[test]
+    fn textures_are_listed_drawn_and_picked() {
+        let s = Session::new();
+        let shapes = s.textures(TextureKind::Shape);
+        assert_eq!(shapes.len(), 12);
+        assert_eq!(s.textures(TextureKind::Grain)[0].name, "Plain");
+        let pic = s.texture_picture(shapes[0].id.clone(), 32).unwrap();
+        assert_eq!(pic.pixels.len(), 32 * 32 * 4);
+        assert!(s.texture_picture("nope".into(), 32).is_none());
+        s.open_brush_editor();
+        s.open_textures(Some(TextureKind::Shape));
+        assert_eq!(s.brush_editor().unwrap().textures, Some(TextureKind::Shape));
+        s.pick_texture(TextureKind::Shape, shapes[3].id.clone());
+        assert_eq!(s.brush_editor().unwrap().textures, None);
+        s.select_editor_tab(EditorTab::Shape);
+        assert_eq!(
+            s.brush_editor_cards()[0].rows[0].kind,
+            crate::brush_editor::RowKind::Texture { id: shapes[3].id.clone() }
+        );
+    }
+
+    #[test]
+    fn the_scratch_pad_draws_with_the_edited_brush() {
+        let s = Session::new();
+        s.scratch_pointer(Phase::Down, 1.0, 1.0, 1.0);
+        assert!(s.scratch_picture().is_none());
+        s.open_brush_editor();
+        s.scratch_resize(300, 200);
+        let v = s.brush_editor().unwrap().scratch_version;
+        s.scratch_pointer(Phase::Down, 20.0, 100.0, 1.0);
+        s.scratch_pointer(Phase::Move, 150.0, 100.0, 1.0);
+        s.scratch_pointer(Phase::Up, 280.0, 100.0, 1.0);
+        assert!(s.brush_editor().unwrap().scratch_version > v);
+        let pic = s.scratch_picture().unwrap();
+        let at = |x: usize, y: usize| pic.pixels[(y * 300 + x) * 4 + 3];
+        assert_eq!(at(150, 100), 255);
+        s.clear_scratch();
+        assert!(s.scratch_picture().unwrap().pixels.iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn the_brush_folder_keeps_the_library_and_what_each_tool_holds() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-brush-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        s.open_brush_library();
+        s.show_brush_collection(0);
+        s.pick_brush(2);
+        s.open_brush_editor();
+        s.rename_edited_brush("My Crayon".into());
+        s.close_brush_editor(true);
+        let again = Session::new();
+        again.set_brush_folder(dir.to_string_lossy().into_owned());
+        again.open_brush_library();
+        let lib = again.brush_library();
+        assert_eq!((lib.shown, lib.selected), (0, Some(2)));
+        assert_eq!(lib.brushes[2].name, "My Crayon");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

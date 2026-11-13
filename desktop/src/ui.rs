@@ -49,6 +49,7 @@ pub enum Popover {
     Fps,
     Onion,
     Loop,
+    Colour,
 }
 
 impl UiState {
@@ -333,8 +334,8 @@ fn right_bar(
     let response = ui.interact(colour, ui.scope_id().with("colour"), Sense::click());
     icons::colour_disc(ui.painter(), colour.center(), c(tools.colour));
     if response.clicked() {
-        // a stand-in until the colour picker: black and white
-        session.set_colour(if tools.colour == 0 { 0xFFFFFF } else { 0x000000 });
+        state.popover = if state.popover == Some(Popover::Colour) { None } else { Some(Popover::Colour) };
+        state.popover_anchor = colour.center();
     }
     if icon_button(ui, button(1.0), Icon::Layers, state.layers_open, true, "layers").clicked() {
         state.layers_open = !state.layers_open;
@@ -409,6 +410,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
+        Popover::Colour => crate::colour::show(ui, session, state.popover_anchor),
         Popover::Loop => crate::popovers::looping(ui, session, state.popover_anchor),
         Popover::Fps => {
             let r = Rect::from_min_size(

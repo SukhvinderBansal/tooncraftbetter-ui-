@@ -47,6 +47,9 @@ impl Tool {
     }
 }
 
+/// How many recent colours the picker keeps.
+pub const RECENT_COLOURS: usize = 10;
+
 /// How many steps can be undone.
 pub const UNDO_STEPS: usize = 100;
 
@@ -163,6 +166,11 @@ pub struct Editor {
     eraser: Brush,
     smudge: Brush,
     colour: Rgba,
+    /// The second swatch, the hue kept while the colour is grey, and the colours painted with
+    /// last (newest first).
+    secondary: Rgba,
+    hue: f32,
+    recent: Vec<Rgba>,
     pub onion: OnionSkin,
     onion_enabled: bool,
     pub looping: Loop,
@@ -192,6 +200,9 @@ impl Editor {
             eraser: Brush::DEFAULT,
             smudge: Brush::DEFAULT,
             colour: Rgba::BLACK,
+            secondary: Rgba::BLACK,
+            hue: 0.0,
+            recent: Vec::new(),
             onion: OnionSkin::default(),
             onion_enabled: false,
             looping: Loop::default(),
@@ -354,6 +365,50 @@ impl Editor {
 
     pub fn set_colour(&mut self, c: Rgba) {
         self.colour = c.clamped();
+        let (h, s, _) = self.colour.to_hsv();
+        // a grey has no hue of its own: the picker keeps the last one
+        if s > 0.0 {
+            self.hue = h;
+        }
+        self.changed();
+    }
+
+    /// The colour from hue (degrees), saturation and brightness: the picker's way.
+    pub fn set_colour_hsv(&mut self, h: f32, s: f32, v: f32) {
+        self.colour = Rgba::from_hsv(h, s, v);
+        if h.is_finite() {
+            self.hue = h.clamp(0.0, 360.0);
+        }
+        self.changed();
+    }
+
+    /// The picker's hue, saturation and brightness of the colour.
+    pub fn colour_hsv(&self) -> (f32, f32, f32) {
+        let (_, s, v) = self.colour.to_hsv();
+        (self.hue, s, v)
+    }
+
+    pub fn secondary(&self) -> Rgba {
+        self.secondary
+    }
+
+    /// Swaps the two swatches.
+    pub fn swap_colours(&mut self) {
+        let primary = self.colour;
+        self.set_colour(self.secondary);
+        self.secondary = primary;
+    }
+
+    /// The colours painted with last, newest first (ten at most).
+    pub fn recent(&self) -> &[Rgba] {
+        &self.recent
+    }
+
+    fn remember_colour(&mut self) {
+        let c = self.colour;
+        self.recent.retain(|r| r.rgb_hex() != c.rgb_hex());
+        self.recent.insert(0, c);
+        self.recent.truncate(RECENT_COLOURS);
     }
 
     // ---- the view ----
@@ -498,6 +553,9 @@ impl Editor {
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
         self.stroke = None;
+        if self.tool == Tool::Brush {
+            self.remember_colour();
+        }
         self.history.record(before);
         self.changed();
     }
@@ -1237,6 +1295,25 @@ mod tests {
         assert_eq!(e.frame(), 1);
         e.go_to_frame(10_000);
         assert_eq!(e.frame(), 41);
+    }
+
+    #[test]
+    fn the_picker_keeps_its_hue_through_greys_and_strokes_fill_the_recent_colours() {
+        let mut e = editor();
+        e.set_colour_hsv(200.0, 0.0, 0.5);
+        assert_eq!(e.colour_hsv().0, 200.0);
+        e.set_colour(Rgba::WHITE);
+        assert_eq!(e.colour_hsv().0, 200.0);
+        e.set_colour(Rgba::from_rgb_hex(0x00FF00));
+        assert!((e.colour_hsv().0 - 120.0).abs() < 1e-3);
+        scribble(&mut e);
+        e.set_colour(Rgba::from_rgb_hex(0xFF0000));
+        scribble(&mut e);
+        scribble(&mut e);
+        let recent: Vec<u32> = e.recent().iter().map(|c| c.rgb_hex()).collect();
+        assert_eq!(recent, vec![0xFF0000, 0x00FF00]);
+        e.swap_colours();
+        assert_eq!((e.colour().rgb_hex(), e.secondary().rgb_hex()), (0x000000, 0xFF0000));
     }
 
     fn names(e: &Editor) -> Vec<String> {

@@ -46,6 +46,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
     }
+    if scene == "colour" {
+        session.set_colour_hsv(195.0, 0.6, 0.85);
+        state.popover = Some(crate::ui::Popover::Colour);
+        state.popover_anchor = egui::pos2(w - 25.0, 75.0);
+    }
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -117,7 +122,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if scene != "drawn" && scene != "onion" && scene != "loop" && !scene.starts_with("layers") {
+    if scene != "drawn" && scene != "onion" && scene != "loop" && scene != "colour" && !scene.starts_with("layers") {
         return;
     }
     let (w, h) = screen;

@@ -64,6 +64,24 @@ pub struct Thumbnail {
     pub pixels: Vec<u8>,
 }
 
+/// The colour picker's state: both swatches, the picker's hue, saturation and brightness, and the
+/// recent colours (newest first), colours as `0xRRGGBB`.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ColourState {
+    pub primary: u32,
+    pub secondary: u32,
+    pub hue: f32,
+    pub saturation: f32,
+    pub brightness: f32,
+    pub recent: Vec<u32>,
+}
+
+/// `0xRRGGBB` from hue (degrees), saturation and brightness (0..1).
+#[uniffi::export]
+pub fn hsv_rgb(hue: f32, saturation: f32, brightness: f32) -> u32 {
+    Rgba::from_hsv(hue, saturation, brightness).rgb_hex()
+}
+
 /// The onion skin's settings, as its popover shows them.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct OnionSettings {
@@ -420,6 +438,29 @@ impl Session {
     /// The colour, `0xRRGGBB`.
     pub fn set_colour(&self, rgb: u32) {
         self.edit(|e| e.set_colour(Rgba::from_rgb_hex(rgb)));
+    }
+
+    pub fn colour_state(&self) -> ColourState {
+        self.edit(|e| {
+            let (hue, saturation, brightness) = e.colour_hsv();
+            ColourState {
+                primary: e.colour().rgb_hex(),
+                secondary: e.secondary().rgb_hex(),
+                hue,
+                saturation,
+                brightness,
+                recent: e.recent().iter().map(|c| c.rgb_hex()).collect(),
+            }
+        })
+    }
+
+    /// The colour from the picker's hue (degrees), saturation and brightness (0..1).
+    pub fn set_colour_hsv(&self, hue: f32, saturation: f32, brightness: f32) {
+        self.edit(|e| e.set_colour_hsv(hue, saturation, brightness));
+    }
+
+    pub fn swap_colours(&self) {
+        self.edit(Editor::swap_colours);
     }
 
     pub fn undo(&self) -> bool {

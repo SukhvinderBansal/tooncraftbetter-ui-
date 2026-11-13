@@ -41,6 +41,44 @@ impl Rgba {
         [byte(c.r * c.a), byte(c.g * c.a), byte(c.b * c.a), byte(c.a)]
     }
 
+    /// An opaque colour from hue `h` (degrees), saturation `s` and brightness `v` (0..1).
+    pub fn from_hsv(h: f32, s: f32, v: f32) -> Rgba {
+        let h = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 } / 60.0;
+        let s = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let c = v * s;
+        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+        let (r, g, b) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        Rgba::new(r + m, g + m, b + m, 1.0)
+    }
+
+    /// Hue (degrees, 0 for greys), saturation and brightness (0..1).
+    pub fn to_hsv(self) -> (f32, f32, f32) {
+        let c = self.clamped();
+        let max = c.r.max(c.g).max(c.b);
+        let min = c.r.min(c.g).min(c.b);
+        let d = max - min;
+        let h = if d <= 0.0 {
+            0.0
+        } else if max == c.r {
+            60.0 * ((c.g - c.b) / d).rem_euclid(6.0)
+        } else if max == c.g {
+            60.0 * ((c.b - c.r) / d + 2.0)
+        } else {
+            60.0 * ((c.r - c.g) / d + 4.0)
+        };
+        let s = if max <= 0.0 { 0.0 } else { d / max };
+        (h, s, max)
+    }
+
     /// `0xRRGGBB`, alpha left out.
     pub fn rgb_hex(self) -> u32 {
         let c = self.clamped();
@@ -52,6 +90,17 @@ impl Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hsv_round_trips() {
+        assert_eq!(Rgba::from_hsv(0.0, 1.0, 1.0).rgb_hex(), 0xFF0000);
+        assert_eq!(Rgba::from_hsv(120.0, 1.0, 1.0).rgb_hex(), 0x00FF00);
+        assert_eq!(Rgba::from_hsv(240.0, 1.0, 0.5).rgb_hex(), 0x000080);
+        assert_eq!(Rgba::from_hsv(360.0, 0.0, 1.0).rgb_hex(), 0xFFFFFF);
+        let (h, s, v) = Rgba::from_rgb_hex(0x5AC431).to_hsv();
+        assert_eq!(Rgba::from_hsv(h, s, v).rgb_hex(), 0x5AC431);
+        assert_eq!(Rgba::BLACK.to_hsv(), (0.0, 0.0, 0.0));
+    }
 
     #[test]
     fn hex_round_trips_and_premultiplies() {

@@ -46,6 +46,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
     }
+    let header = h - tooncraft_core::chrome::timeline_height(2, true);
+    match scene {
+        "rowmenu" => {
+            state.popover = Some(crate::ui::Popover::RowMenu);
+            state.menu_row = 0;
+            state.popover_anchor = egui::pos2(110.0, header + 80.0);
+        }
+        "drawingmenu" => {
+            state.popover = Some(crate::ui::Popover::DrawingMenu);
+            state.popover_anchor = egui::pos2(220.0 + 1.0 + 3.0 * 80.0 + 39.5, header + 80.0);
+        }
+        "scenes" => {
+            state.popover = Some(crate::ui::Popover::Scenes);
+            state.popover_anchor = egui::pos2(531.0, header);
+        }
+        _ => {}
+    }
     if scene == "colour" {
         session.set_colour_hsv(195.0, 0.6, 0.85);
         state.popover = Some(crate::ui::Popover::Colour);
@@ -122,7 +139,9 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if scene != "drawn" && scene != "onion" && scene != "loop" && scene != "colour" && !scene.starts_with("layers") {
+    if !["drawn", "onion", "loop", "colour", "rowmenu", "drawingmenu", "scenes"].contains(&scene)
+        && !scene.starts_with("layers")
+    {
         return;
     }
     let (w, h) = screen;

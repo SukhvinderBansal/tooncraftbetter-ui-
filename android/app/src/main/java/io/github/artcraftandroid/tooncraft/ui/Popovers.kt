@@ -238,6 +238,62 @@ private fun ColourStrip(before: UInt, after: UInt) {
     }
 }
 
+/** A menu card above ([anchorX], [anchorY]), arrow down: [groups] of items and labels. */
+@Composable
+fun <T> MenuAbove(screenW: Float, anchorX: Float, anchorY: Float, width: Float, groups: List<List<Pair<T, String>>>, onClose: () -> Unit, onPick: (T) -> Unit) {
+    val t = Look.theme
+    val rows = groups.sumOf { it.size }
+    val height = 16f + rows * 38f + (groups.size - 1).coerceAtLeast(0) * 9f
+    CardAbove(screenW, anchorX, anchorY, width, height, onClose) { left, top ->
+        var y = top + 8f
+        groups.forEachIndexed { g, items ->
+            if (g > 0) {
+                Box(Modifier.offset(left.dp, (y + 4f).dp).size(width.dp, 1.dp).background(rgb(t.separator)))
+                y += 9f
+            }
+            for ((item, text) in items) {
+                At(left, y, width, 38f) {
+                    Box(Modifier.fillMaxSize().clickable { onPick(item) }.padding(start = 53.dp), contentAlignment = Alignment.CenterStart) {
+                        Label(text, 16.5f, rgb(t.menuLabel))
+                    }
+                }
+                y += 38f
+            }
+        }
+    }
+}
+
+/** The scenes popover, 320 wide, above the scene button: the title and add button, a row each. */
+@Composable
+fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val t = Look.theme
+    val scenes = remember(vm.version) { s.scenes() }
+    val height = 62f + 50f * scenes.names.size + 8f
+    CardAbove(screenW, anchorX, anchorY, 320f, height, onClose) { left, top ->
+        At(left + 20f, top + 20f, 200f, 22f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Scenes", 20f, rgb(t.foreground), semibold = true) } }
+        At(left + 320f - 56f, top + 6f, 50f, 50f) {
+            IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {
+                s.addScene()
+                vm.changed()
+                onClose()
+            }
+        }
+        scenes.names.forEachIndexed { i, name ->
+            val open = i.toUInt() == scenes.open
+            At(left, top + 62f + i * 50f, 320f, 50f) {
+                Box(
+                    Modifier.fillMaxSize().background(if (open) rgb(t.accent2) else Color.Transparent).clickable {
+                        s.selectScene(i.toUInt())
+                        vm.changed()
+                        onClose()
+                    }.padding(start = 20.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) { Label(name, 15f, rgb(if (open) t.foreground else t.icon)) }
+            }
+        }
+    }
+}
+
 /** The loop popover, 300 by 160, above the loop button. */
 @Composable
 fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {

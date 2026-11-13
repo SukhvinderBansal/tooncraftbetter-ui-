@@ -23,6 +23,9 @@ pub struct UiState {
     pub layers_open: bool,
     pub properties_open: bool,
     pub popover: Option<Popover>,
+    /// The timeline row a row menu is for, and the row being renamed with its name so far.
+    pub menu_row: usize,
+    pub renaming_row: Option<(usize, String)>,
     /// The menu row just picked.
     pub menu_pick: Option<&'static str>,
     /// Where the open popover points (the top middle of the button that opened it).
@@ -52,6 +55,9 @@ pub enum Popover {
     Onion,
     Loop,
     Colour,
+    RowMenu,
+    DrawingMenu,
+    Scenes,
 }
 
 impl UiState {
@@ -421,6 +427,45 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
+        Popover::RowMenu => {
+            let row = tl.rows.get(state.menu_row);
+            let groups = tooncraft_core::row_actions(row.is_some_and(|r| r.locked), row.is_some_and(|r| r.onion_skin));
+            let groups: Vec<Vec<_>> = groups
+                .into_iter()
+                .map(|g| g.into_iter().map(|a| (a, tooncraft_core::row_action_label(a))).collect())
+                .collect();
+            let (picked, r) = crate::popovers::menu_above(ui, "row menu", state.popover_anchor, 230.0, &groups);
+            if let Some(action) = picked {
+                state.popover = None;
+                if action == tooncraft_core::RowAction::Rename {
+                    state.renaming_row = row.map(|r| (state.menu_row, r.name.clone()));
+                } else {
+                    session.row_action(state.menu_row as u32, action);
+                }
+                return;
+            }
+            r
+        }
+        Popover::DrawingMenu => {
+            let groups: Vec<Vec<_>> = tooncraft_core::drawing_actions()
+                .into_iter()
+                .map(|g| g.into_iter().map(|a| (a, tooncraft_core::drawing_action_label(a))).collect())
+                .collect();
+            let (picked, r) = crate::popovers::menu_above(ui, "drawing menu", state.popover_anchor, 230.0, &groups);
+            if let Some(action) = picked {
+                state.popover = None;
+                session.drawing_action(action);
+                return;
+            }
+            r
+        }
+        Popover::Scenes => match crate::popovers::scenes(ui, session, state.popover_anchor) {
+            (true, _) => {
+                state.popover = None;
+                return;
+            }
+            (false, r) => r,
+        },
         Popover::Colour => match crate::colour::show(ui, session, state.popover_anchor) {
             Some(r) => r,
             None => {

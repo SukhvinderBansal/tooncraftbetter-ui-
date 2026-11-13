@@ -41,6 +41,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.RowAction
+import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
+import io.github.artcraftandroid.tooncraft.core.drawingActions
+import io.github.artcraftandroid.tooncraft.core.rowActionLabel
+import io.github.artcraftandroid.tooncraft.core.rowActions
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
@@ -50,7 +55,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -76,6 +81,8 @@ fun EditorScreen(vm: CanvasViewModel) {
     var propertiesOpen by remember { mutableStateOf(false) }
     var popover by remember { mutableStateOf<Popover?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
+    var menuRow by remember { mutableStateOf(0) }
+    var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val t = Look.theme
     val z = Look.sizes
 
@@ -137,8 +144,12 @@ fun EditorScreen(vm: CanvasViewModel) {
             val tab = if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
             LayersPanel(s, vm, w, z.topBar + tab, h - timelineH)
         }
-        Timeline(s, vm, w, h - timelineH, timelineH, tl, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
+        Timeline(s, vm, w, h - timelineH, timelineH, tl, renamingRow, onRenamed = { renamingRow = null }, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
             popover = which
+            anchor = Offset(x, y)
+        }, onRowMenu = { row, x, y ->
+            menuRow = row
+            popover = Popover.ROW_MENU
             anchor = Offset(x, y)
         })
 
@@ -154,6 +165,28 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.COLOUR -> ColourPopover(s, vm, h, anchor.x, anchor.y) { popover = null }
+            Popover.ROW_MENU -> {
+                val row = tl.rows.getOrNull(menuRow)
+                val groups = rowActions(row?.locked == true, row?.onionSkin == true).map { g -> g.map { it to rowActionLabel(it) } }
+                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
+                    popover = null
+                    if (action == RowAction.RENAME) {
+                        if (row != null) renamingRow = menuRow to row.name
+                    } else {
+                        s.rowAction(menuRow.toUInt(), action)
+                        vm.changed()
+                    }
+                }
+            }
+            Popover.DRAWING_MENU -> {
+                val groups = drawingActions().map { g -> g.map { it to drawingActionLabel(it) } }
+                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
+                    popover = null
+                    s.drawingAction(action)
+                    vm.changed()
+                }
+            }
+            Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> {}
         }
     }

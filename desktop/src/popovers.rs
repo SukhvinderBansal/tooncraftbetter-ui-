@@ -277,6 +277,84 @@ fn link_icon(p: &egui::Painter, centre: Pos2, closed: bool) {
     }
 }
 
+/// A menu card above `anchor`, its arrow pointing down at it: `groups` of items and labels,
+/// separated by lines. Returns the item picked and the card.
+pub fn menu_above<T: Copy>(
+    ui: &mut Ui,
+    id: &str,
+    anchor: Pos2,
+    width: f32,
+    groups: &[Vec<(T, String)>],
+) -> (Option<T>, Rect) {
+    let rows: usize = groups.iter().map(Vec::len).sum();
+    let height = 16.0 + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0;
+    let mut picked = None;
+    let card = card_above(ui, id, anchor, vec2(width, height), |ui, r| {
+        let p = ui.painter().clone();
+        let mut y = r.top() + 8.0;
+        for (g, group) in groups.iter().enumerate() {
+            if g > 0 {
+                y += 4.0;
+                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, c(DARK.separator)));
+                y += 5.0;
+            }
+            for (k, (item, text)) in group.iter().enumerate() {
+                let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
+                p.text(
+                    pos2(row.left() + 53.0, row.center().y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(16.5),
+                    c(DARK.menu_label),
+                );
+                if ui.interact(row, ui.scope_id().with((id, g, k)), Sense::click()).clicked() {
+                    picked = Some(*item);
+                }
+                y += 38.0;
+            }
+        }
+    });
+    (picked, card)
+}
+
+/// The scenes popover, 320 wide, above the scene button: a header with the title and the add
+/// button, then a row per scene, the open one highlighted. Returns whether a scene was picked or
+/// added (which closes it), and the card.
+pub fn scenes(ui: &mut Ui, session: &Session, anchor: Pos2) -> (bool, Rect) {
+    let scenes = session.scenes();
+    let height = 62.0 + 50.0 * scenes.names.len() as f32 + 8.0;
+    let mut done = false;
+    let card = card_above(ui, "scenes popover", anchor, vec2(320.0, height), |ui, r| {
+        let p = ui.painter().clone();
+        p.text(r.min + vec2(20.0, 20.0), Align2::LEFT_TOP, "Scenes", crate::ui::semibold(20.0), c(DARK.foreground));
+        let add = Rect::from_min_size(pos2(r.right() - 56.0, r.top() + 6.0), vec2(50.0, 50.0));
+        icons::draw_on(&p, add, Icon::Add, c(DARK.foreground).gamma_multiply(0.8), c(DARK.background3));
+        if ui.interact(add, ui.scope_id().with("add scene"), Sense::click()).clicked() {
+            session.add_scene();
+            done = true;
+        }
+        for (i, name) in scenes.names.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(r.left(), r.top() + 62.0 + i as f32 * 50.0), vec2(r.width(), 50.0));
+            let open = i as u32 == scenes.open;
+            if open {
+                p.rect_filled(row, 0, c(DARK.accent2));
+            }
+            p.text(
+                pos2(row.left() + 20.0, row.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(15.0),
+                c(if open { DARK.foreground } else { DARK.icon }),
+            );
+            if ui.interact(row, ui.scope_id().with(("scene", i)), Sense::click()).clicked() {
+                session.select_scene(i as u32);
+                done = true;
+            }
+        }
+    });
+    (done, card)
+}
+
 /// The loop popover, 300 by 160, above the loop button.
 pub fn looping(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
     let mut l = session.loop_settings();

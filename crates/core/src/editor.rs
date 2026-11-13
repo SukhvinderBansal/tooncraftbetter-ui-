@@ -115,6 +115,8 @@ pub struct RowInfo {
     pub name: String,
     pub visible: bool,
     pub locked: bool,
+    /// The row's own onion skin is on.
+    pub onion_skin: bool,
     pub selected: bool,
     pub cells: Vec<CellInfo>,
 }
@@ -1158,6 +1160,7 @@ impl Editor {
                     name: row.name.clone(),
                     visible: row.visible,
                     locked: row.locked,
+                    onion_skin: row.onion_skin,
                     selected: i == self.layer,
                     cells: row
                         .drawings

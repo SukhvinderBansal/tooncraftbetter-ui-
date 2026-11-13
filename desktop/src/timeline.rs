@@ -68,14 +68,29 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let selected = row.is_some_and(|r| r.selected);
         p.rect_filled(row_rect, 0, c(if selected { DARK.row_selected } else { DARK.row }));
         let name = row.map_or("Background", |r| r.name.as_str());
-        label(
-            &p,
-            pos2(row_rect.left() + 14.0, row_rect.center().y),
-            Align2::LEFT_CENTER,
-            name,
-            15.0,
-            c(DARK.foreground),
-        );
+        let renaming = state.renaming_row.as_ref().is_some_and(|(r, _)| *r == i);
+        if renaming {
+            let field =
+                Rect::from_min_size(pos2(row_rect.left() + 14.0, row_rect.center().y - 12.0), vec2(150.0, 24.0));
+            let mut done = false;
+            if let Some((_, text)) = state.renaming_row.as_mut() {
+                let edit = ui.put(field, egui::TextEdit::singleline(text).font(egui::FontId::proportional(15.0)));
+                edit.request_focus();
+                done = edit.lost_focus();
+            }
+            if done && let Some((index, text)) = state.renaming_row.take() {
+                session.rename_layer(index as u32, text);
+            }
+        } else {
+            label(
+                &p,
+                pos2(row_rect.left() + 14.0, row_rect.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                15.0,
+                c(DARK.foreground),
+            );
+        }
         let visible = row.map_or(tl.background_visible, |r| r.visible);
         let eye = Rect::from_center_size(pos2(row_rect.left() + 187.0, row_rect.center().y), vec2(38.0, 38.0));
         let eye_clicked =
@@ -86,8 +101,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 Some(_) => session.set_layer_visible(i as u32, !visible),
                 None => session.set_background_visible(!visible),
             }
-        } else if row.is_some() && ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click()).clicked() {
-            session.select_layer(i as u32);
+        } else if row.is_some()
+            && !renaming
+            && ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click()).clicked()
+        {
+            // a tap on the selected row opens its menu
+            if selected {
+                state.popover = Some(Popover::RowMenu);
+                state.menu_row = i;
+                state.popover_anchor = pos2(row_rect.left() + 110.0, row_rect.top());
+            } else {
+                session.select_layer(i as u32);
+            }
         }
         // the cells
         match row {
@@ -141,10 +166,20 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
         {
-            if row.is_some() {
-                session.select_layer(i as u32);
+            let frame = chrome::frame_at(at.x - cells.left(), fw, scroll);
+            // a tap on the selected drawing opens its menu
+            let on_drawing = row.is_some_and(|r| {
+                r.selected && r.cells.iter().any(|c| c.selected && c.start <= frame && frame < c.start + c.length)
+            });
+            if on_drawing {
+                state.popover = Some(Popover::DrawingMenu);
+                state.popover_anchor = pos2(x_of(tl.frame) + (fw - 1.0) / 2.0, y);
+            } else {
+                if row.is_some() {
+                    session.select_layer(i as u32);
+                }
+                session.go_to_frame(frame);
             }
-            session.go_to_frame(chrome::frame_at(at.x - cells.left(), fw, scroll));
         }
     }
 
@@ -263,6 +298,10 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     let p = ui.painter().clone();
     let scene = at(7, 70.0);
     label(&p, scene.center(), Align2::CENTER_CENTER, &tl.scene_name, 17.0, c(DARK.icon));
+    if ui.interact(scene, ui.scope_id().with("scenes"), Sense::click()).clicked() {
+        state.popover = if state.popover == Some(Popover::Scenes) { None } else { Some(Popover::Scenes) };
+        state.popover_anchor = pos2(scene.center().x, scene.top());
+    }
     let fps = at(8, 55.0);
     label(&p, fps.center(), Align2::CENTER_CENTER, &format!("{} fps", tl.fps), 16.5, c(DARK.icon));
     if ui.interact(fps, ui.scope_id().with("fps"), Sense::click()).clicked() {

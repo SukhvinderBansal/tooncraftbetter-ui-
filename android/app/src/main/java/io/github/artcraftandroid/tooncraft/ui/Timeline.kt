@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -76,8 +78,11 @@ fun Timeline(
     top: Float,
     height: Float,
     tl: TimelineInfo,
+    renamingRow: Pair<Int, String>?,
+    onRenamed: () -> Unit,
     onFps: () -> Unit,
     onSettings: (Popover, Float, Float) -> Unit,
+    onRowMenu: (Int, Float, Float) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -103,12 +108,38 @@ fun Timeline(
         Box(
             Modifier.offset(0.dp, y.dp).size(z.layerColumn.dp, z.timelineRow.dp).background(rgb(if (selected) t.rowSelected else t.row))
                 .clickable(enabled = row != null) {
-                    s.selectLayer(i.toUInt())
-                    vm.changed()
+                    // a tap on the selected row opens its menu
+                    if (selected) onRowMenu(i, 110f, y) else {
+                        s.selectLayer(i.toUInt())
+                        vm.changed()
+                    }
                 }
                 .padding(start = 14.dp),
             contentAlignment = Alignment.CenterStart,
-        ) { Label(row?.name ?: "Background", 15f, rgb(t.foreground)) }
+        ) {
+            val edit = renamingRow
+            if (edit != null && edit.first == i) {
+                val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                var text by remember { mutableStateOf(edit.second) }
+                androidx.compose.foundation.text.BasicTextField(
+                    text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
+                        s.renameLayer(i.toUInt(), text)
+                        onRenamed()
+                        vm.changed()
+                    }),
+                    modifier = Modifier.focusRequester(focus),
+                )
+                androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+            } else {
+                Label(row?.name ?: "Background", 15f, rgb(t.foreground))
+            }
+        }
         val visible = row?.visible ?: tl.backgroundVisible
         At(z.layerColumn - 33f - 19f, y + (z.timelineRow - 38f) / 2f, 38f, 38f) {
             IconButton(if (visible) Icon.EYE else Icon.EYE_CLOSED, on = false, modifier = Modifier.fillMaxSize().background(rgb(if (selected) t.rowSelected else t.row))) {
@@ -127,9 +158,17 @@ fun Timeline(
                     val unit = density
                     val f = frameAt(at.x / unit, frameWidth, scroll)
                     val i = ((at.y / unit - z.timelineRuler) / z.timelineRow).toInt()
-                    if (at.y / unit >= z.timelineRuler && i < latest.rows.size) s.selectLayer(i.toUInt())
-                    s.goToFrame(f)
-                    vm.changed()
+                    val row = if (at.y / unit >= z.timelineRuler) latest.rows.getOrNull(i) else null
+                    // a tap on the selected drawing opens its menu
+                    val onDrawing = row != null && row.selected && row.cells.any { it.selected && it.start <= f && f < it.start + it.length }
+                    if (onDrawing) {
+                        val cx = z.layerColumn + frameX(latest.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
+                        onSettings(Popover.DRAWING_MENU, cx, rulerTop + z.timelineRuler + i * z.timelineRow)
+                    } else {
+                        if (row != null) s.selectLayer(i.toUInt())
+                        s.goToFrame(f)
+                        vm.changed()
+                    }
                 }
             }
             .pointerInput(Unit) {
@@ -276,7 +315,11 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
             }
         }
     }
-    At(xs[7], top, 70f, z.timelineHeader) { Label(tl.sceneName, 17f, rgb(t.icon)) }
+    At(xs[7], top, 70f, z.timelineHeader) {
+        Box(Modifier.fillMaxSize().clickable { onSettings(Popover.SCENES, xs[7] + 35f, top) }, contentAlignment = Alignment.Center) {
+            Label(tl.sceneName, 17f, rgb(t.icon))
+        }
+    }
     At(xs[8], top, 55f, z.timelineHeader) {
         Box(Modifier.fillMaxSize().clickable(onClick = onFps), contentAlignment = Alignment.Center) { Label("${tl.fps} fps", 16.5f, rgb(t.icon)) }
     }

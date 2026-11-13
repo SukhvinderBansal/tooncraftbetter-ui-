@@ -151,7 +151,7 @@ fn zip_source(bytes: &[u8]) -> Result<ZipSource<'_>, Error> {
 pub fn thumbnail(project: &Project) -> Option<(u32, u32, Vec<u8>)> {
     let clip = project.scenes.first()?;
     let (w, h) = write::thumbnail_size(project.width, project.height);
-    Some((w, h, write::render_frame(project, clip, 1, w, h)))
+    Some((w, h, write::render_frame(project, clip, clip.thumbnail_frame.max(1), w, h)))
 }
 
 /// Reads an unpacked project folder.

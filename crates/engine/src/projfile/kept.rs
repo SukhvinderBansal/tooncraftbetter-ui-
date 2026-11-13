@@ -113,6 +113,7 @@ pub enum Snap {
         rows: Vec<Id>,
         background: Rgba,
         background_visible: bool,
+        thumbnail_frame: u32,
     },
     Background {
         colour: Rgba,

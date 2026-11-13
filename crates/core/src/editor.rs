@@ -958,6 +958,20 @@ impl Editor {
         }
     }
 
+    /// Info › Thumbnail › Set to Current Frame: the project's thumbnail shows the scene's current
+    /// frame (one undo step).
+    pub fn set_thumbnail_frame(&mut self) -> bool {
+        let (scene, frame) = (self.scene, self.frame);
+        if self.clip().is_none_or(|c| c.thumbnail_frame == frame) {
+            return false;
+        }
+        self.step(|e| {
+            let Some(c) = e.project.scenes.get_mut(scene) else { return false };
+            c.thumbnail_frame = frame;
+            true
+        })
+    }
+
     /// Names the project (Info's Name).
     pub fn set_project_name(&mut self, name: String) {
         if self.project.name != name {

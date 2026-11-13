@@ -963,7 +963,7 @@ impl<'a> Writer<'a> {
         let record_json = match record {
             Some(r) => {
                 let mut patch = Patch::of(&r.json);
-                if let Snap::Clip { name, fps, size, .. } = &r.snap {
+                if let Snap::Clip { name, fps, size, thumbnail_frame, .. } = &r.snap {
                     // the database form's record
                     if i64_at(&r.json, "v").is_none_or(|v| v < CLIP_RECORD_VERSION) {
                         patch.settle("v", json!(CLIP_RECORD_VERSION));
@@ -979,6 +979,9 @@ impl<'a> Writer<'a> {
                     }
                     if *fps != clip.fps {
                         patch.set("fr", json!(clip.fps));
+                    }
+                    if *thumbnail_frame != clip.thumbnail_frame {
+                        patch.set("tF", json!(clip.thumbnail_frame.max(1)));
                     }
                     if *size != (p.width, p.height) {
                         patch.set("re", resolution(p.width, p.height));
@@ -1017,7 +1020,7 @@ impl<'a> Writer<'a> {
                     "tH": {"v": 1, "r": [], "c": []},
                     "cL": null,
                     "lO": order,
-                    "tF": THUMBNAIL_FRAME,
+                    "tF": clip.thumbnail_frame.max(1),
                     "ma": [],
                 })
             }
@@ -1336,9 +1339,10 @@ impl<'a> Writer<'a> {
             // a scene saved unchanged keeps its thumbnail
             let png = match pk.and_then(|pk| pk.thumbnails.get(uuid)).filter(|_| !changed) {
                 Some(png) => Cow::Borrowed(png.as_slice()),
-                None => {
-                    Cow::Owned(png::encode(tw, th, &render_frame(p, clip, THUMBNAIL_FRAME, tw, th)).unwrap_or_default())
-                }
+                None => Cow::Owned(
+                    png::encode(tw, th, &render_frame(p, clip, clip.thumbnail_frame.max(1), tw, th))
+                        .unwrap_or_default(),
+                ),
             };
             files.insert(format!("Thumbnails/{uuid}.png"), Some(png));
         }

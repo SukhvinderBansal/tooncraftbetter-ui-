@@ -86,6 +86,8 @@ pub struct Clip {
     /// The "Background" row: the paper's colour, and whether it shows.
     pub background: Rgba,
     pub background_visible: bool,
+    /// The frame (from 1) the project's thumbnail shows of it.
+    pub thumbnail_frame: u32,
 }
 
 impl Clip {
@@ -146,6 +148,7 @@ impl Project {
             layers: vec![layer],
             background: Rgba::WHITE,
             background_visible: true,
+            thumbnail_frame: 1,
         }
     }
 

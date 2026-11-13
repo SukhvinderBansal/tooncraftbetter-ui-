@@ -730,6 +730,12 @@ impl Reader {
         let (background, background_visible) = background.unwrap_or((Rgba::WHITE, false));
         let name = str_at(&raw.clip, "na").map_or_else(|| format!("Scene {number}"), str::to_owned);
         let fps = f64_at(&raw.clip, "fr").map_or(fps, fps_of);
+        // the thumbnail's frame is kept from the third version of the record on (from 1)
+        let thumbnail_frame = if i64_at(&raw.clip, "v").is_some_and(|v| v >= 3) {
+            i64_at(&raw.clip, "tF").map_or(1, |f| u32::try_from(f.clamp(1, i64::from(u32::MAX))).unwrap_or(1))
+        } else {
+            1
+        };
         self.orphans(&mut cx);
         for (table, cells) in &raw.rows {
             self.kept.extras.push((Owner::Scene(id), Extra::Row { table: *table, cells: cells.clone() }));
@@ -741,10 +747,18 @@ impl Reader {
         self.owner_of.extend(cx.owners);
         if named {
             let size = (self.project.width, self.project.height);
-            let snap = Snap::Clip { name: name.clone(), fps, size, rows: from_file, background, background_visible };
+            let snap = Snap::Clip {
+                name: name.clone(),
+                fps,
+                size,
+                rows: from_file,
+                background,
+                background_visible,
+                thumbnail_frame,
+            };
             self.record((Kind::Object, id), &raw.clip, 0, &[], Inherit::NONE, snap);
         }
-        Clip { id, name, fps, layers: rows, background, background_visible }
+        Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame }
     }
 
     /// Notes a row reading made up (with its drawings and layers), as made.

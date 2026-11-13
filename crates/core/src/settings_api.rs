@@ -692,7 +692,7 @@ impl State {
             InfoValue::CacheUsage => byte_text(0),
             InfoValue::Scenes => format!("{}", p.scenes.len()),
             InfoValue::AnimationClips | InfoValue::VideoClips | InfoValue::AudioClips => "0".to_owned(),
-            InfoValue::ThumbnailFrame => "1".to_owned(),
+            InfoValue::ThumbnailFrame => format!("{}", self.editor.clip().map_or(1, |c| c.thumbnail_frame)),
         }
     }
 
@@ -938,6 +938,10 @@ impl Session {
                 },
                 Err(reason) => SettingsOutcome::Alert { title: "Couldn't Back Up".into(), message: reason },
             },
+            SettingsButton::SetThumbnailFrame => {
+                self.with(|st| st.editor.set_thumbnail_frame());
+                SettingsOutcome::Nothing
+            }
             // these need what isn't made yet: cropping, vectors, quick guides, a cache
             _ => SettingsOutcome::Nothing,
         }
@@ -1299,6 +1303,31 @@ mod tests {
         let s = Session::new();
         assert!(s.backup_now().is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_thumbnail_shows_the_frame_set_in_info_and_is_kept_in_the_file() {
+        let s = Session::with_canvas(32, 32, 12);
+        let frame = SettingsControl::Info { value: InfoValue::ThumbnailFrame };
+        assert_eq!(row(&s.settings_page(SettingsTab::Info), frame).kind, SettingsKind::Value { text: "1".into() });
+        s.add_drawing();
+        s.add_drawing();
+        s.settings_button(SettingsControl::Button { button: SettingsButton::SetThumbnailFrame });
+        assert_eq!(row(&s.settings_page(SettingsTab::Info), frame).kind, SettingsKind::Value { text: "3".into() });
+        // one undo step
+        assert!(s.undo());
+        assert_eq!(row(&s.settings_page(SettingsTab::Info), frame).kind, SettingsKind::Value { text: "1".into() });
+        assert!(s.redo());
+        let bytes = s.project_file().unwrap();
+        let again = Session::new();
+        again.open_project_file(bytes).unwrap();
+        assert_eq!(row(&again.settings_page(SettingsTab::Info), frame).kind, SettingsKind::Value { text: "3".into() });
+        // changed in a project read from a file, its record follows
+        again.go_to_frame(2);
+        again.settings_button(SettingsControl::Button { button: SettingsButton::SetThumbnailFrame });
+        let third = Session::new();
+        third.open_project_file(again.project_file().unwrap()).unwrap();
+        assert_eq!(row(&third.settings_page(SettingsTab::Info), frame).kind, SettingsKind::Value { text: "2".into() });
     }
 
     #[test]

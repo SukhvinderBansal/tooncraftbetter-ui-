@@ -801,10 +801,27 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
 /// A centred alert with a title, a message and buttons (`true` for a destructive one); returns
 /// the button tapped.
 fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str, bool)]) -> Option<usize> {
-    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with(("alert", title)));
+    alert_in(ui, screen, title, message, buttons, egui::Order::Foreground)
+}
+
+/// The same alert over everything (popovers and their menus too).
+pub fn top_alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str, bool)]) -> Option<usize> {
+    alert_in(ui, screen, title, message, buttons, egui::Order::Tooltip)
+}
+
+fn alert_in(
+    ui: &mut Ui,
+    screen: Rect,
+    title: &str,
+    message: &str,
+    buttons: &[(&str, bool)],
+    order: egui::Order,
+) -> Option<usize> {
+    let layer = egui::LayerId::new(order, ui.scope_id().with(("alert", title)));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, Color32::from_black_alpha((K.dim * 255.0) as u8));
-    sink(ui, screen, title);
+    let area = egui::Area::new(ui.scope_id().with(("sink", title))).order(order).fixed_pos(screen.min);
+    area.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
     let galley = p.layout(message.to_owned(), regular(14.0), c(K.caption), 240.0);
     let h = 20.0 + 24.0 + 8.0 + galley.size().y + 20.0 + 44.0;
     let card = Rect::from_center_size(screen.center(), vec2(280.0, h));
@@ -821,9 +838,7 @@ fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str
         );
         p.rect_filled(r, pj::CANCEL_RADIUS, c(if *destructive { 0xC1453C } else { K.cancel }));
         text(&p, r.center(), Align2::CENTER_CENTER, label, regular(17.0), Color32::WHITE);
-        let area = egui::Area::new(ui.scope_id().with(("alert button", title, i)))
-            .order(egui::Order::Foreground)
-            .fixed_pos(r.min);
+        let area = egui::Area::new(ui.scope_id().with(("alert button", title, i))).order(order).fixed_pos(r.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner {
             picked = Some(i);
         }

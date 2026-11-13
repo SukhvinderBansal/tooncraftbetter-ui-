@@ -69,11 +69,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         _ => {}
     }
     brush_scene(&session, &mut state, scene);
-    if scene == "colour" {
-        session.set_colour_hsv(195.0, 0.6, 0.85);
-        state.popover = Some(crate::ui::Popover::Colour);
-        state.popover_anchor = egui::pos2(w - 25.0, 75.0);
-    }
+    colour_scene(&session, &mut state, scene, w);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -85,6 +81,40 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The colour picker's scenes, black as in a new project: `colour` (Classic), `colour-wheel`,
+/// `colour-values`, `colour-palettes`, `colour-menu` (the first palette's menu), `colour-hex` (the
+/// hexadecimal field typed in), `colour-filled` (Classic with recent colours and a hue).
+fn colour_scene(session: &Session, state: &mut UiState, scene: &str, w: f32) {
+    use tooncraft_core::ColourTab;
+    let Some(rest) = scene.strip_prefix("colour") else { return };
+    session.set_colour_hsv(0.0, 0.0, 0.0);
+    let tab = match rest {
+        "-wheel" => ColourTab::Wheel,
+        "-values" | "-hex" => ColourTab::Values,
+        "-palettes" | "-menu" => ColourTab::Palettes,
+        _ => ColourTab::Classic,
+    };
+    session.select_colour_tab(tab);
+    if rest == "-filled" {
+        for c in [0x2E86C1, 0xE74C3C, 0xF1C40F, 0x27AE60, 0xFFFFFF] {
+            session.set_colour(c);
+            session.colour_picker_closed();
+        }
+        session.set_colour_hsv(50.0, 0.6, 0.97);
+    }
+    state.popover = Some(crate::ui::Popover::Colour);
+    state.popover_anchor = egui::pos2(w - 25.0, 75.0);
+    let card_left = state.popover_anchor.x - 25.0 - 24.0 - crate::colour::SIZE.x;
+    let card_top = state.popover_anchor.y - 15.5;
+    if rest == "-menu" {
+        let more = egui::pos2(card_left + 400.0 - 10.0 - 30.0, card_top + 64.5 + 11.0);
+        state.colour.menu = Some((0, more));
+    }
+    if rest == "-hex" {
+        state.colour.hex_edit = Some("#FFFFFF".to_owned());
+    }
 }
 
 /// The brush scenes: `brushes` (the library popover; `brushes-<n>` on collection n), `brush-editor` and `brush-editor-<tab>`
@@ -358,8 +388,9 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if !["drawn", "onion", "loop", "colour", "rowmenu", "drawingmenu", "scenes"].contains(&scene)
+    if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes"].contains(&scene)
         && !scene.starts_with("layers")
+        && !scene.starts_with("colour")
     {
         return;
     }

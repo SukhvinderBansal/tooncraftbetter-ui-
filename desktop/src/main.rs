@@ -73,6 +73,11 @@ fn brushes_folder() -> PathBuf {
     projects_folder().with_file_name("brushes")
 }
 
+/// The palettes' folder (with the recent colours), beside the brushes.
+fn palettes_folder() -> PathBuf {
+    projects_folder().with_file_name("palettes")
+}
+
 struct App {
     /// The project open in the editor.
     session: Option<Arc<Session>>,
@@ -140,6 +145,7 @@ impl ApplicationHandler for App {
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
         let session = Session::new();
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
+        session.set_palette_folder(palettes_folder().to_string_lossy().into_owned());
         self.session = Some(session);
         // a project named on the command line, else the one open when the app last closed, else
         // the projects screen

@@ -56,6 +56,8 @@ pub struct UiState {
     pub brushes: crate::brushes::BrushUi,
     /// Whether the colour picker was open the frame before (its closing adds a recent colour).
     colour_was_open: bool,
+    /// The colour popover's own state.
+    pub colour: crate::colour::ColourUi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +216,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let colour_open = state.popover == Some(Popover::Colour);
     if state.colour_was_open && !colour_open {
         session.colour_picker_closed();
+        state.colour.closed();
     }
     state.colour_was_open = colour_open;
 }
@@ -527,7 +530,9 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             (false, r) => r,
         },
-        Popover::Colour => match crate::colour::show(ui, session, state.popover_anchor) {
+        Popover::Colour => match crate::colour::show(ui, session, &mut state.colour, state.popover_anchor) {
+            // a menu or alert over it takes the presses outside it first
+            Some(_) if state.colour.overlay_was_open() => screen,
             Some(r) => r,
             None => {
                 state.popover = None;

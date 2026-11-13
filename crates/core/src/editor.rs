@@ -183,6 +183,10 @@ pub struct Editor {
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
     stroke: Option<Stroke>,
+    /// The pipette is down: each move picks the colour under it.
+    picking: bool,
+    /// The canvas is shown mirrored across (x) or up and down (y).
+    flip: (bool, bool),
     revision: u64,
 }
 
@@ -214,6 +218,8 @@ impl Editor {
             viewport: Viewport::default(),
             fitted: true,
             stroke: None,
+            picking: false,
+            flip: (false, false),
             revision: 1,
         };
         e.fit();
@@ -445,8 +451,67 @@ impl Editor {
         let [l, t, r, b] = vp.insets;
         let screen = (vp.width.round().max(1.0) as u32, vp.height.round().max(1.0) as u32);
         self.view = View::fit_inside(self.canvas_size(), screen, [l + m, t + m, r + m, b + m]);
+        let (fx, fy) = self.flip;
+        self.mirror(fx, fy);
         self.fitted = true;
         self.changed();
+    }
+
+    /// Mirrors the view across and/or up and down, about the middle of the canvas's area.
+    fn mirror(&mut self, across: bool, down: bool) {
+        if !(across || down) {
+            return;
+        }
+        let vp = self.viewport;
+        let [l, t, r, b] = vp.insets;
+        let (cx, cy) = (l + (vp.width - l - r) / 2.0, t + (vp.height - t - b) / 2.0);
+        let (sx, sy) = (if across { -1.0 } else { 1.0 }, if down { -1.0 } else { 1.0 });
+        let m = tooncraft_engine::geom::Affine { a: sx, b: 0.0, c: 0.0, d: sy, e: cx * (1.0 - sx), f: cy * (1.0 - sy) };
+        self.view = View::from_affine(self.view.to_screen().then(m));
+    }
+
+    /// Flips the canvas across (Flip Canvas X) or up and down (Flip Canvas Y).
+    pub fn flip_canvas(&mut self, across: bool) {
+        if across {
+            self.flip.0 = !self.flip.0;
+        } else {
+            self.flip.1 = !self.flip.1;
+        }
+        self.mirror(across, !across);
+        self.changed();
+    }
+
+    pub fn flipped(&self) -> (bool, bool) {
+        self.flip
+    }
+
+    /// The colour the frame shows at screen point `at`: the paper and the visible rows' drawings
+    /// (not the onion skin); white off the page or where nothing shows.
+    pub fn sample(&self, at: Vec2) -> Option<Rgba> {
+        let p = self.view.screen_to_canvas(at)?;
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return Some(Rgba::WHITE);
+        }
+        let (x, y) = (p.x as u32, p.y as u32);
+        let clip = self.clip()?;
+        let mut c = if clip.background_visible {
+            [clip.background.r, clip.background.g, clip.background.b, 1.0]
+        } else {
+            [0.0; 4]
+        };
+        for row in clip.layers.iter().rev().filter(|r| r.visible) {
+            let Some(d) = row.drawing_at(self.frame).and_then(|i| row.drawings.get(i)) else { continue };
+            for l in d.layers.iter().rev().filter(|l| l.visible) {
+                let s = l.pixels.pixel(x, y).map(|v| f32::from(v) / 255.0 * l.opacity);
+                let keep = 1.0 - s[3];
+                for (c, s) in c.iter_mut().zip(s) {
+                    *c = s + *c * keep;
+                }
+            }
+        }
+        let [r, g, b, a] = c;
+        Some(if a <= 0.0 { Rgba::WHITE } else { Rgba::new(r / a, g / a, b / a, 1.0) })
     }
 
     /// One step of a two-finger gesture (see [`View::gesture`]).
@@ -470,6 +535,14 @@ impl Editor {
         let mode = match self.tool {
             Tool::Brush => PaintMode::Paint,
             Tool::Eraser => PaintMode::Erase,
+            Tool::Pipette => {
+                // the pipette picks the colour under it, and keeps picking as it moves
+                self.picking = true;
+                if let Some(c) = self.sample(at) {
+                    self.set_colour(c);
+                }
+                return true;
+            }
             _ => return false,
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
@@ -515,6 +588,12 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
+        if self.picking {
+            if let Some(c) = self.sample(at) {
+                self.set_colour(c);
+            }
+            return;
+        }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.builder.add(Sample { x: p.x, y: p.y, pressure });
@@ -547,6 +626,7 @@ impl Editor {
 
     /// The stroke ends: it becomes an undo step.
     pub fn stroke_end(&mut self) {
+        self.picking = false;
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
         let before = stroke.before.clone();
@@ -569,6 +649,7 @@ impl Editor {
     /// The stroke is called off (a second finger came: a gesture, not a stroke): the editor goes
     /// back to how it was before it.
     pub fn cancel_stroke(&mut self) {
+        self.picking = false;
         if let Some(stroke) = self.stroke.take() {
             self.restore(stroke.before);
         }
@@ -826,6 +907,114 @@ impl Editor {
             self.drawing_layer -= 1;
         }
         done
+    }
+
+    // ---- a timeline row's menu, the drawing menu, scenes ----
+
+    fn edit_row(&mut self, index: usize, f: impl FnOnce(&mut AnimationLayer) -> bool) -> bool {
+        self.step(|e| e.clip_mut().and_then(|c| c.layers.get_mut(index)).is_some_and(f))
+    }
+
+    pub fn rename_layer(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim().to_owned();
+        self.edit_row(index, |r| !name.is_empty() && std::mem::replace(&mut r.name, name.clone()) != name)
+    }
+
+    pub fn set_layer_locked(&mut self, index: usize, locked: bool) -> bool {
+        self.edit_row(index, |r| std::mem::replace(&mut r.locked, locked) != locked)
+    }
+
+    /// The row's own onion skin: it shows its neighbours even while another row is selected.
+    pub fn set_layer_onion_skin(&mut self, index: usize, on: bool) -> bool {
+        self.edit_row(index, |r| std::mem::replace(&mut r.onion_skin, on) != on)
+    }
+
+    /// Clears every drawing on the row (the drawings stay, empty).
+    pub fn clear_layer(&mut self, index: usize) -> bool {
+        self.edit_row(index, |r| {
+            let mut had = false;
+            for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
+                had |= !l.pixels.is_clear();
+                l.pixels.clear();
+            }
+            had
+        })
+    }
+
+    /// Copies the row (its drawings with new ids) above it, and selects the copy.
+    pub fn duplicate_layer(&mut self, index: usize) -> bool {
+        self.step(|e| {
+            let Some(row) = e.clip().and_then(|c| c.layers.get(index)).cloned() else { return false };
+            let drawings = row.drawings.iter().map(|d| e.project.copy_drawing(d)).collect();
+            let copy = AnimationLayer { id: e.project.new_id(), drawings, ..row };
+            let Some(clip) = e.clip_mut() else { return false };
+            clip.layers.insert(index, copy);
+            e.layer = index;
+            true
+        })
+    }
+
+    /// Deletes the row; a scene keeps at least one.
+    pub fn delete_layer(&mut self, index: usize) -> bool {
+        let done = self.step(|e| match e.clip_mut() {
+            Some(c) if c.layers.len() > 1 && index < c.layers.len() => {
+                c.layers.remove(index);
+                true
+            }
+            _ => false,
+        });
+        if done {
+            self.clamp_place();
+        }
+        done
+    }
+
+    /// Clears the drawing on the current frame of the selected row.
+    pub fn clear_drawing(&mut self) -> bool {
+        self.step(|e| {
+            let Some(d) = e.current_drawing_mut() else { return false };
+            let mut had = false;
+            for l in &mut d.layers {
+                had |= !l.pixels.is_clear();
+                l.pixels.clear();
+            }
+            had
+        })
+    }
+
+    /// The scenes' names, and which is open.
+    pub fn scenes(&self) -> (Vec<String>, usize) {
+        (self.project.scenes.iter().map(|c| c.name.clone()).collect(), self.scene)
+    }
+
+    /// Adds a scene after the last and opens it: an empty clip at the open one's rate, its
+    /// timeline collapsed.
+    pub fn add_scene(&mut self) -> bool {
+        self.step(|e| {
+            let name = Project::free_name("Scene", e.project.scenes.iter().map(|c| c.name.as_str()));
+            let fps = e.fps();
+            let scene = e.project.new_scene(&name, fps);
+            e.project.scenes.push(scene);
+            e.scene = e.project.scenes.len() - 1;
+            e.frame = 1;
+            e.layer = 0;
+            e.drawing_layer = 0;
+            e.timeline_expanded = false;
+            true
+        })
+    }
+
+    /// Opens scene `index`, at its first frame.
+    pub fn select_scene(&mut self, index: usize) {
+        if index < self.project.scenes.len() && index != self.scene {
+            self.end_stroke();
+            self.player.pause();
+            self.scene = index;
+            self.frame = 1;
+            self.layer = 0;
+            self.drawing_layer = 0;
+            self.changed();
+        }
     }
 
     pub fn set_layer_visible(&mut self, index: usize, visible: bool) -> bool {
@@ -1314,6 +1503,81 @@ mod tests {
         assert_eq!(recent, vec![0xFF0000, 0x00FF00]);
         e.swap_colours();
         assert_eq!((e.colour().rgb_hex(), e.secondary().rgb_hex()), (0x000000, 0xFF0000));
+    }
+
+    #[test]
+    fn the_pipette_picks_the_frame_colour_and_white_off_the_page() {
+        let mut e = editor();
+        e.set_colour(Rgba::from_rgb_hex(0x336699));
+        scribble(&mut e);
+        e.set_colour(Rgba::BLACK);
+        e.tap_tool(Tool::Pipette);
+        let v = e.view().to_screen();
+        assert!(e.stroke_begin(v.apply(Vec2::new(100.0, 50.0)), 1.0));
+        assert_eq!(e.colour().rgb_hex(), 0x336699);
+        // the paper where nothing is drawn, white off the page
+        e.stroke_to(v.apply(Vec2::new(100.0, 95.0)), 1.0);
+        assert_eq!(e.colour().rgb_hex(), 0xFFFFFF);
+        e.set_colour(Rgba::BLACK);
+        e.stroke_to(v.apply(Vec2::new(-30.0, 50.0)), 1.0);
+        assert_eq!(e.colour().rgb_hex(), 0xFFFFFF);
+        e.stroke_end();
+        assert!(!e.can_undo() || e.recent().len() == 1, "picking takes no undo step of its own");
+    }
+
+    #[test]
+    fn flipping_mirrors_the_view_and_survives_a_refit() {
+        let mut e = editor();
+        let before = e.view().to_screen().apply(Vec2::new(0.0, 50.0));
+        e.flip_canvas(true);
+        let after = e.view().to_screen().apply(Vec2::new(0.0, 50.0));
+        // the canvas's left edge now shows on the right, at the same height
+        assert!(after.x > before.x + 100.0 && (after.y - before.y).abs() < 1e-3);
+        e.fit();
+        assert!((e.view().to_screen().apply(Vec2::new(0.0, 50.0)).x - after.x).abs() < 1e-3);
+        e.flip_canvas(true);
+        assert!((e.view().to_screen().apply(Vec2::new(0.0, 50.0)).x - before.x).abs() < 1e-3);
+        assert_eq!(e.flipped(), (false, false));
+    }
+
+    #[test]
+    fn the_row_menu_renames_locks_duplicates_clears_and_deletes() {
+        let mut e = editor();
+        scribble(&mut e);
+        assert!(e.rename_layer(0, "Walk"));
+        assert!(e.set_layer_locked(0, true));
+        let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(!e.stroke_begin(at, 1.0), "a locked row takes no paint");
+        e.set_layer_locked(0, false);
+        assert!(e.set_layer_onion_skin(0, true));
+        assert!(e.duplicate_layer(0));
+        let t = e.timeline();
+        assert_eq!(t.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Walk", "Walk"]);
+        assert_ne!(t.rows[0].cells[0].id, t.rows[1].cells[0].id);
+        assert!(!t.rows[0].cells[0].clear);
+        assert!(e.clear_layer(0));
+        assert!(e.timeline().rows[0].cells[0].clear && !e.timeline().rows[1].cells[0].clear);
+        assert!(e.delete_layer(0));
+        assert!(!e.delete_layer(0), "a scene keeps one row");
+        assert!(e.clear_drawing());
+        assert!(e.timeline().rows[0].cells[0].clear);
+    }
+
+    #[test]
+    fn scenes_are_added_after_the_last_and_open_on_their_own_timeline() {
+        let mut e = editor();
+        scribble(&mut e);
+        e.set_timeline_expanded(true);
+        assert!(e.add_scene());
+        let (names, open) = e.scenes();
+        assert_eq!((names, open), (vec!["Scene 1".to_owned(), "Scene 2".to_owned()], 1));
+        assert!(!e.timeline_expanded());
+        assert!(e.timeline().rows[0].cells[0].clear);
+        assert_eq!(e.timeline().scene_name, "Scene 2");
+        e.select_scene(0);
+        assert!(!e.timeline().rows[0].cells[0].clear);
+        e.undo();
+        assert_eq!(e.scenes().0.len(), 1);
     }
 
     fn names(e: &Editor) -> Vec<String> {

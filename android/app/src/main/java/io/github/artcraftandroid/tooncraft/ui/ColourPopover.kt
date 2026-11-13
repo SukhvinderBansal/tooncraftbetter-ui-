@@ -142,7 +142,13 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, h: Float, anchorX: Float, anc
     TABS.forEachIndexed { i, label ->
         val colour = if (i == 0) rgb(0xDADADAu) else rgb(0x8A8A8Au)
         At(left + i * 80f, top + ht - 50f, 80f, 50f) {
-            Box(Modifier.fillMaxSize()) {
+            // Pick takes up the pipette and closes the popover, so the canvas can be tapped
+            val tap = if (i == 3) Modifier.clickable {
+                s.tapTool(io.github.artcraftandroid.tooncraft.core.Tool.PIPETTE)
+                vm.changed()
+                onClose()
+            } else Modifier
+            Box(Modifier.fillMaxSize().then(tap)) {
                 Canvas(Modifier.fillMaxSize()) {
                     val u = density
                     drawRoundRect(colour, Offset(size.width / 2 - 8 * u, size.height / 2 - 15 * u), Size(16 * u, 16 * u), CornerRadius(3 * u))

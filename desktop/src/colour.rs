@@ -14,7 +14,8 @@ const TABS: [&str; 5] = ["Classic", "Wheel", "Values", "Pick", "Palettes"];
 
 /// The colour popover left of the right bar, its arrow pointing at the colour button whose
 /// middle is `anchor`. Returns the card.
-pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
+pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2) -> Option<Rect> {
+    let picked = std::cell::Cell::new(false);
     let screen = ui.ctx().content_rect();
     let top = (anchor.y - 15.5).clamp(screen.top() + 10.0, (screen.bottom() - SIZE.y - 10.0).max(screen.top()));
     let card = Rect::from_min_size(pos2(anchor.x - 25.0 - 24.0 - SIZE.x, top), SIZE);
@@ -123,6 +124,11 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             for (i, label) in TABS.iter().enumerate() {
                 let tab = Rect::from_min_size(at(i as f32 * 80.0, SIZE.y - 50.0), vec2(80.0, 50.0));
                 let colour = if i == 0 { c(0xDADADA) } else { c(0x8A8A8A) };
+                // Pick takes up the pipette
+                if i == 3 && ui.interact(tab, ui.scope_id().with("pick tab"), Sense::click()).clicked() {
+                    session.tap_tool(tooncraft_core::Tool::Pipette);
+                    picked.set(true);
+                }
                 p.rect_filled(Rect::from_center_size(tab.center() - vec2(0.0, 7.0), vec2(16.0, 16.0)), 3, colour);
                 p.text(
                     tab.center() + vec2(0.0, 13.0),
@@ -134,7 +140,8 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             }
         },
     );
-    card
+    // picking closes the popover, so the canvas can be tapped
+    (!picked.get()).then_some(card)
 }
 
 /// The hue bar: the hues round the circle along its length, its ends rounded.

@@ -143,7 +143,13 @@ fun EditorScreen(vm: CanvasViewModel) {
         })
 
         when (popover) {
-            Popover.MENU -> MenuPopover { popover = null }
+            Popover.MENU -> MenuPopover(onPick = { item ->
+                when (item) {
+                    "Flip Canvas X" -> s.flipCanvas(true)
+                    "Flip Canvas Y" -> s.flipCanvas(false)
+                }
+                popover = null
+            }) { popover = null }
             Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
@@ -349,7 +355,7 @@ private fun Scrim(onClose: () -> Unit) {
 }
 
 @Composable
-private fun MenuPopover(onClose: () -> Unit) {
+private fun MenuPopover(onPick: (String) -> Unit, onClose: () -> Unit) {
     val t = Look.theme
     Scrim(onClose)
     val groups = listOf(listOf("Projects", "Library"), listOf("Export", "Settings", "Help"), listOf("Flip Canvas X", "Flip Canvas Y"), listOf("Enable Guides", "Enable Ruler", "Edit Guides"))
@@ -357,7 +363,7 @@ private fun MenuPopover(onClose: () -> Unit) {
         groups.forEachIndexed { g, items ->
             if (g > 0) Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(rgb(t.separator)))
             for (item in items) {
-                Box(Modifier.fillMaxWidth().height(38.dp).padding(start = 53.5.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.fillMaxWidth().height(38.dp).clickable { onPick(item) }.padding(start = 53.5.dp), contentAlignment = Alignment.CenterStart) {
                     Label(item, 16.3f, rgb(t.menuLabel))
                 }
             }

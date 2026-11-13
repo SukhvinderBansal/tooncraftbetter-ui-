@@ -159,6 +159,103 @@ pub struct LoopSettings {
     pub boomerang: bool,
 }
 
+/// What a timeline row's menu offers (tap the selected row), in its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RowAction {
+    Rename,
+    Lock,
+    Unlock,
+    EnableOnionSkin,
+    DisableOnionSkin,
+    Copy,
+    Duplicate,
+    Focus,
+    LockTransparency,
+    SetAsFillReference,
+    CreateSymbol,
+    Rasterize,
+    ToggleMask,
+    Clear,
+    Delete,
+}
+
+/// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not.
+#[uniffi::export]
+pub fn row_actions(locked: bool, onion_skin: bool) -> Vec<Vec<RowAction>> {
+    use RowAction as A;
+    vec![
+        vec![
+            A::Rename,
+            if locked { A::Unlock } else { A::Lock },
+            if onion_skin { A::DisableOnionSkin } else { A::EnableOnionSkin },
+            A::Copy,
+            A::Duplicate,
+            A::Focus,
+        ],
+        vec![A::LockTransparency, A::SetAsFillReference],
+        vec![A::CreateSymbol, A::Rasterize],
+        vec![A::ToggleMask],
+        vec![A::Clear, A::Delete],
+    ]
+}
+
+#[uniffi::export]
+pub fn row_action_label(action: RowAction) -> String {
+    match action {
+        RowAction::Rename => "Rename",
+        RowAction::Lock => "Lock",
+        RowAction::Unlock => "Unlock",
+        RowAction::EnableOnionSkin => "Enable Onion Skin",
+        RowAction::DisableOnionSkin => "Disable Onion Skin",
+        RowAction::Copy => "Copy",
+        RowAction::Duplicate => "Duplicate",
+        RowAction::Focus => "Focus",
+        RowAction::LockTransparency => "Lock Transparency",
+        RowAction::SetAsFillReference => "Set as Fill Reference",
+        RowAction::CreateSymbol => "Create Symbol",
+        RowAction::Rasterize => "Rasterize",
+        RowAction::ToggleMask => "Toggle Mask",
+        RowAction::Clear => "Clear",
+        RowAction::Delete => "Delete",
+    }
+    .to_owned()
+}
+
+/// What the drawing menu offers (tap the selected drawing), in its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DrawingAction {
+    Copy,
+    SelectMultiple,
+    CreateSymbol,
+    Clear,
+    Delete,
+}
+
+#[uniffi::export]
+pub fn drawing_actions() -> Vec<Vec<DrawingAction>> {
+    use DrawingAction as A;
+    vec![vec![A::Copy, A::SelectMultiple], vec![A::CreateSymbol], vec![A::Clear, A::Delete]]
+}
+
+#[uniffi::export]
+pub fn drawing_action_label(action: DrawingAction) -> String {
+    match action {
+        DrawingAction::Copy => "Copy",
+        DrawingAction::SelectMultiple => "Select Multiple",
+        DrawingAction::CreateSymbol => "Create Symbol",
+        DrawingAction::Clear => "Clear",
+        DrawingAction::Delete => "Delete",
+    }
+    .to_owned()
+}
+
+/// The scenes, and which is open.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Scenes {
+    pub names: Vec<String>,
+    pub open: u32,
+}
+
 /// What the menu of a drawing layer offers, in its groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum LayerAction {
@@ -463,6 +560,11 @@ impl Session {
         self.edit(Editor::swap_colours);
     }
 
+    /// Flips the canvas's view across (`across`) or up and down.
+    pub fn flip_canvas(&self, across: bool) {
+        self.edit(|e| e.flip_canvas(across));
+    }
+
     pub fn undo(&self) -> bool {
         self.edit(Editor::undo)
     }
@@ -535,6 +637,50 @@ impl Session {
             | LayerAction::Rasterize
             | LayerAction::MergeAllVisible => false,
         })
+    }
+
+    /// Runs a row menu's action on row `index`; false when it did nothing (or isn't made yet).
+    pub fn row_action(&self, index: u32, action: RowAction) -> bool {
+        let i = index as usize;
+        self.edit(|e| match action {
+            RowAction::Lock => e.set_layer_locked(i, true),
+            RowAction::Unlock => e.set_layer_locked(i, false),
+            RowAction::EnableOnionSkin => e.set_layer_onion_skin(i, true),
+            RowAction::DisableOnionSkin => e.set_layer_onion_skin(i, false),
+            RowAction::Duplicate => e.duplicate_layer(i),
+            RowAction::Clear => e.clear_layer(i),
+            RowAction::Delete => e.delete_layer(i),
+            // renaming asks the interface for the name (rename_layer); the rest come later
+            _ => false,
+        })
+    }
+
+    pub fn rename_layer(&self, index: u32, name: String) {
+        self.edit(|e| e.rename_layer(index as usize, &name));
+    }
+
+    /// Runs a drawing menu's action on the current drawing of the selected row.
+    pub fn drawing_action(&self, action: DrawingAction) -> bool {
+        self.edit(|e| match action {
+            DrawingAction::Clear => e.clear_drawing(),
+            DrawingAction::Delete => e.delete_drawing(),
+            _ => false,
+        })
+    }
+
+    pub fn scenes(&self) -> Scenes {
+        self.edit(|e| {
+            let (names, open) = e.scenes();
+            Scenes { names, open: open as u32 }
+        })
+    }
+
+    pub fn add_scene(&self) {
+        self.edit(Editor::add_scene);
+    }
+
+    pub fn select_scene(&self, index: u32) {
+        self.edit(|e| e.select_scene(index as usize));
     }
 
     pub fn go_to_frame(&self, frame: u32) {

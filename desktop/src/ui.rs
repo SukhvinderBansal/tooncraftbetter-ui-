@@ -23,6 +23,8 @@ pub struct UiState {
     pub layers_open: bool,
     pub properties_open: bool,
     pub popover: Option<Popover>,
+    /// The menu row just picked.
+    pub menu_pick: Option<&'static str>,
     /// Where the open popover points (the top middle of the button that opened it).
     pub popover_anchor: Pos2,
     pub timeline_scroll: f32,
@@ -372,6 +374,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
     let p = ui.ctx().layer_painter(layer);
     let rect = match which {
         Popover::Menu => {
+            let mut picked = None;
             let rows = [
                 "Projects",
                 "Library",
@@ -405,12 +408,26 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                     FontId::proportional(16.3),
                     c(DARK.menu_label),
                 );
+                let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
+                let area = egui::Area::new(ui.scope_id().with(("menu row", i)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(row.min);
+                if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner {
+                    picked = Some(*label);
+                }
                 y += 38.0;
             }
+            state.menu_pick = picked;
             r
         }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
-        Popover::Colour => crate::colour::show(ui, session, state.popover_anchor),
+        Popover::Colour => match crate::colour::show(ui, session, state.popover_anchor) {
+            Some(r) => r,
+            None => {
+                state.popover = None;
+                return;
+            }
+        },
         Popover::Loop => crate::popovers::looping(ui, session, state.popover_anchor),
         Popover::Fps => {
             let r = Rect::from_min_size(
@@ -444,6 +461,15 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
     };
+    if let Some(label) = state.menu_pick.take() {
+        match label {
+            "Flip Canvas X" => session.flip_canvas(true),
+            "Flip Canvas Y" => session.flip_canvas(false),
+            _ => {}
+        }
+        state.popover = None;
+        return;
+    }
     // a click outside closes it
     let clicked_outside =
         ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)));

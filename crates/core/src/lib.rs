@@ -14,10 +14,13 @@ mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
 pub mod chrome;
+mod colour_api;
+pub mod colours;
 pub mod editor;
 pub mod icons;
 pub mod keys;
 pub mod library;
+pub mod palettes;
 pub mod projects;
 pub mod touch;
 
@@ -44,12 +47,15 @@ pub use brush_api::{
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
 };
+pub use colour_api::{ColourPickerView, PaletteView};
+pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use keys::Shortcut;
 pub use library::{
     ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,
     TapOutcome, ViewMode,
 };
+pub use palettes::{PaletteAction, PaletteError};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -440,6 +446,8 @@ pub(crate) struct State {
     saved: Option<(Project, EditState)>,
     /// The folder the brush library is kept in.
     pub(crate) brush_dir: Option<std::path::PathBuf>,
+    /// The colour picker's palettes and page, and where they are kept.
+    pub(crate) picker: colour_api::Picker,
 }
 
 pub(crate) struct Shared {
@@ -565,6 +573,7 @@ impl Session {
             file: None,
             saved: None,
             brush_dir: None,
+            picker: colour_api::Picker::default(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -614,7 +623,12 @@ impl Session {
 
     /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
-        self.with(|st| st.touches.handle(&mut st.editor, event))
+        self.with(|st| {
+            let outcome = st.touches.handle(&mut st.editor, event);
+            // a pipette pick adds a recent colour
+            colour_api::keep_recent(st);
+            outcome
+        })
     }
 
     /// A pointer event stamped with the session's clock.
@@ -684,7 +698,10 @@ impl Session {
 
     /// A colour picker closed: the colour it ends on joins the recent colours.
     pub fn colour_picker_closed(&self) {
-        self.edit(Editor::colour_picker_closed);
+        self.with(|st| {
+            st.editor.colour_picker_closed();
+            colour_api::keep_recent(st);
+        });
     }
 
     /// Settings › General › Split Existing Drawings When Adding New Drawings (on by default).

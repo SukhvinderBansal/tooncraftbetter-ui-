@@ -71,6 +71,18 @@ pub enum Icon {
     TabGeneral,
     /// A row that opens a list, pointing right.
     Chevron,
+    /// The colour picker's tabs: a filled square, a ring round a triangle, a number sign, a grid
+    /// of six squares.
+    ColourClassic,
+    ColourWheel,
+    ColourValues,
+    ColourPalettes,
+    /// A palette's menu: make it the current one, rename (a pencil), share (an arrow up out of an
+    /// open box), import (an arrow down into a tray).
+    ActionSelect,
+    ActionRename,
+    ActionShare,
+    ActionImport,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -469,6 +481,61 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             out
         }
         Icon::Chevron => vec![line(&[(22.0, 18.0), (28.5, 25.0), (22.0, 32.0)], 2.0)],
+        Icon::ColourClassic => vec![fill(&rounded(8.5, 8.5, 41.5, 41.5, 5.0))],
+        Icon::ColourWheel => {
+            let corner = |deg: f32| {
+                let a = deg.to_radians();
+                (25.0 + 9.5 * a.cos(), 25.0 + 9.5 * a.sin())
+            };
+            vec![
+                line(&arc(25.0, 25.0, 15.0, 15.0, 0.0, PI * 2.0, 40), 3.0),
+                fill(&[corner(0.0), corner(120.0), corner(240.0)]),
+            ]
+        }
+        Icon::ColourValues => vec![
+            line(&[(22.0, 9.0), (18.0, 41.0)], 3.0),
+            line(&[(33.0, 9.0), (29.0, 41.0)], 3.0),
+            line(&[(11.5, 19.5), (39.0, 19.5)], 3.0),
+            line(&[(10.5, 30.5), (38.0, 30.5)], 3.0),
+        ],
+        Icon::ColourPalettes => {
+            let mut out = Vec::new();
+            for row in 0..2 {
+                for col in 0..3 {
+                    let (x, y) = (8.0 + col as f32 * 12.0, 14.0 + row as f32 * 12.0);
+                    out.push(fill(&rounded(x, y, x + 10.0, y + 10.0, 2.0)));
+                }
+            }
+            out
+        }
+        Icon::ActionSelect => vec![
+            line(&arc(25.0, 25.0, 11.0, 11.0, 0.0, PI * 2.0, 32), 1.8),
+            line(&[(19.5, 25.5), (23.5, 29.5), (31.0, 21.0)], 2.2),
+        ],
+        Icon::ActionRename => {
+            // a pencil leaning right: its body, the point, a band near the top
+            let (a, b, hw) = ((19.5f32, 30.5f32), (33.0f32, 17.0f32), 3.2f32);
+            let n = (hw * std::f32::consts::FRAC_1_SQRT_2, hw * std::f32::consts::FRAC_1_SQRT_2);
+            vec![
+                fill(&[(a.0 + n.0, a.1 + n.1), (b.0 + n.0, b.1 + n.1), (b.0 - n.0, b.1 - n.1), (a.0 - n.0, a.1 - n.1)]),
+                fill(&[(a.0 + n.0, a.1 + n.1), (a.0 - n.0, a.1 - n.1), (14.5, 35.5)]),
+                IconShape::Line {
+                    points: flat(&[(29.5 - n.0 - 0.5, 20.5 - n.1 - 0.5), (29.5 + n.0 + 0.5, 20.5 + n.1 + 0.5)]),
+                    width: 1.4,
+                    cut: true,
+                },
+            ]
+        }
+        Icon::ActionShare => vec![
+            line(&[(20.0, 23.0), (15.5, 23.0), (15.5, 37.0), (34.5, 37.0), (34.5, 23.0), (30.0, 23.0)], 2.0),
+            line(&[(25.0, 30.0), (25.0, 12.0)], 2.2),
+            line(&[(20.0, 17.0), (25.0, 12.0), (30.0, 17.0)], 2.2),
+        ],
+        Icon::ActionImport => vec![
+            line(&[(15.5, 26.0), (15.5, 37.0), (34.5, 37.0), (34.5, 26.0)], 2.0),
+            line(&[(25.0, 12.0), (25.0, 30.0)], 2.2),
+            line(&[(20.0, 25.0), (25.0, 30.0), (30.0, 25.0)], 2.2),
+        ],
     }
 }
 
@@ -560,6 +627,14 @@ mod tests {
             Icon::TabColour,
             Icon::TabGeneral,
             Icon::Chevron,
+            Icon::ColourClassic,
+            Icon::ColourWheel,
+            Icon::ColourValues,
+            Icon::ColourPalettes,
+            Icon::ActionSelect,
+            Icon::ActionRename,
+            Icon::ActionShare,
+            Icon::ActionImport,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

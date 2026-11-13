@@ -8,6 +8,7 @@ pub mod geom;
 pub mod history;
 pub mod onion;
 pub mod paint;
+pub mod palette;
 pub mod playback;
 pub mod project;
 pub mod projfile;

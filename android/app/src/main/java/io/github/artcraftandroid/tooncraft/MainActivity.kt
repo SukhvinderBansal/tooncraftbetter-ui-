@@ -27,6 +27,12 @@ import io.github.artcraftandroid.tooncraft.ui.Look
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
 
+    /** Going to the background saves the project (the system may end the app any time after). */
+    override fun onStop() {
+        super.onStop()
+        vm.save()
+    }
+
     /** A hardware keyboard's keys go to the core's shortcuts. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val name = when (keyCode) {

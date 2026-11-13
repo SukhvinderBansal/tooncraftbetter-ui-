@@ -15,6 +15,7 @@ mod snapshot;
 mod timeline;
 mod ui;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tooncraft_core::Session;
@@ -48,6 +49,15 @@ fn main() {
     }
 }
 
+/// Where the project open is kept between runs: the user's application data folder.
+fn kept_project() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("ToonCraft").join("projects").join("current.tsproj"))
+}
+
 struct App {
     /// The project open.
     session: Option<Arc<Session>>,
@@ -72,7 +82,16 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        self.session = Some(Session::new());
+        let session = Session::new();
+        // the project kept from last time (or one named on the command line)
+        let kept = std::env::args().skip_while(|a| a != "--open").nth(1).map(PathBuf::from).or_else(kept_project);
+        if let Some(path) = kept.filter(|p| p.exists()) {
+            match session.open_project(path.to_string_lossy().into_owned()) {
+                Ok(opened) => log::info!("opened {} ({} scenes)", opened.name, opened.scenes),
+                Err(e) => log::error!("opening {}: {e}", path.display()),
+            }
+        }
+        self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
                 screen.window.request_redraw();
@@ -89,7 +108,18 @@ impl ApplicationHandler for App {
         let Some(screen) = self.screen.as_mut() else { return };
         let response = screen.egui.on_window_event(&screen.window, &event);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // the project is kept for next time
+                if let (Some(session), Some(path)) = (&self.session, kept_project()) {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    if let Err(e) = session.save_project(path.to_string_lossy().into_owned()) {
+                        log::error!("saving the project: {e}");
+                    }
+                }
+                event_loop.exit();
+            }
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);
                 screen.window.request_redraw();

@@ -9,11 +9,11 @@
 pub const HEADER: f32 = 50.0;
 pub const HEADER_TEXT: [(f32, f32); 3] = [(395.0, 46.0), (305.0, 65.0), (220.0, 60.0)];
 pub const HEADER_ICONS: [f32; 3] = [145.0, 70.0, 0.0];
-pub const HEADER_TEXT_SIZE: f32 = 16.5;
+pub const HEADER_TEXT_SIZE: f32 = 15.75;
 /// The title (34 bold) from the header's top, its left, and the back chevron and folder name.
 pub const TITLE_X: f32 = 30.0;
 pub const TITLE_MID: f32 = 68.5;
-pub const TITLE_SIZE: f32 = 34.0;
+pub const TITLE_SIZE: f32 = 32.5;
 pub const BACK_X: f32 = 27.0;
 pub const BACK_NAME_X: f32 = 50.0;
 /// The search field from the header's top.
@@ -42,7 +42,7 @@ pub const MIN_DESCRIPTION: f32 = 150.0;
 pub const NAME_GAP: f32 = 16.0;
 pub const NAME_HEIGHT: f32 = 24.0;
 pub const NAME_MID: f32 = 28.0;
-pub const NAME_SIZE: f32 = 20.0;
+pub const NAME_SIZE: f32 = 19.0;
 pub const FOLDER_NAME_SIZE: f32 = 18.0;
 pub const DETAIL_MID: f32 = 51.25;
 pub const DETAIL_SIZE: f32 = 12.0;
@@ -76,8 +76,8 @@ pub const POPOVER_GAP: f32 = 4.0;
 pub const POPOVER_SECTION: f32 = 32.0;
 pub const POPOVER_ICON_X: f32 = 8.0;
 pub const POPOVER_LABEL_X: f32 = 54.0;
-pub const POPOVER_TEXT_SIZE: f32 = 16.5;
-pub const POPOVER_SECTION_SIZE: f32 = 14.0;
+pub const POPOVER_TEXT_SIZE: f32 = 15.25;
+pub const POPOVER_SECTION_SIZE: f32 = 12.75;
 pub const POPOVER_RADIUS: f32 = 14.0;
 pub const ARROW: f32 = 12.5;
 pub const ARROW_BASE: f32 = 18.0;
@@ -96,18 +96,19 @@ pub const SHEET_RAISE: f32 = 5.25;
 pub const SHEET_RADIUS: f32 = 10.0;
 pub const SHEET_PAD: f32 = 20.0;
 pub const SHEET_TITLE_MID: f32 = 31.25;
-pub const SHEET_TITLE_SIZE: f32 = 20.0;
+pub const SHEET_TITLE_SIZE: f32 = 19.0;
 pub const NAME_TOP: f32 = 60.5;
 pub const SIZE_TOP: f32 = 129.5;
 pub const FIELD_HEIGHT: f32 = 50.0;
 pub const FIELD_RADIUS: f32 = 8.0;
 pub const FIELD_TEXT_X: f32 = 8.0;
 pub const CAPTION_MID: f32 = 14.75;
-pub const CAPTION_SIZE: f32 = 14.0;
+pub const CAPTION_SIZE: f32 = 13.5;
 pub const VALUE_MID: f32 = 34.0;
-pub const VALUE_SIZE: f32 = 22.0;
+pub const VALUE_SIZE: f32 = 20.5;
 pub const FIELD_GAP: f32 = 20.0;
 pub const FPS_MID: f32 = 208.75;
+pub const FPS_VALUE_MID: f32 = 206.25;
 pub const FPS_TRACK_Y: f32 = 230.0;
 pub const FPS_THUMB: f32 = 12.0;
 pub const FPS_THUMB_DRAGGED: f32 = 30.0;
@@ -116,9 +117,9 @@ pub const SEGMENTS_TOP: f32 = 281.5;
 pub const SEGMENTS_HEIGHT: f32 = 32.0;
 pub const SEGMENT_INSET: f32 = 2.0;
 pub const SEGMENT_RADIUS: f32 = 8.0;
-pub const SEGMENT_TEXT_SIZE: f32 = 13.5;
+pub const SEGMENT_TEXT_SIZE: f32 = 13.25;
 pub const PRESETS_MID: f32 = 360.0;
-pub const PRESETS_SIZE: f32 = 20.5;
+pub const PRESETS_SIZE: f32 = 19.0;
 pub const CHIPS_TOP: f32 = 387.5;
 pub const CHIP_HEIGHT: f32 = 33.0;
 pub const CHIP_PITCH: f32 = 43.0;
@@ -132,8 +133,8 @@ pub const CANCEL_WIDTH: f32 = 100.0;
 pub const BUTTON_GAP: f32 = 10.0;
 pub const CANCEL_RADIUS: f32 = 10.0;
 pub const CREATE_RADIUS: f32 = 8.0;
-pub const CANCEL_TEXT_SIZE: f32 = 19.0;
-pub const CREATE_TEXT_SIZE: f32 = 20.5;
+pub const CANCEL_TEXT_SIZE: f32 = 17.0;
+pub const CREATE_TEXT_SIZE: f32 = 19.0;
 
 /// The projects screen's and the sheet's colours, `0xRRGGBB` (the dim's black as an alpha).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -385,6 +386,7 @@ pub struct ProjectsSizes {
     pub value_size: f32,
     pub field_gap: f32,
     pub fps_mid: f32,
+    pub fps_value_mid: f32,
     pub fps_track_y: f32,
     pub fps_thumb: f32,
     pub fps_thumb_dragged: f32,
@@ -486,6 +488,7 @@ pub fn projects_sizes() -> ProjectsSizes {
         value_size: VALUE_SIZE,
         field_gap: FIELD_GAP,
         fps_mid: FPS_MID,
+        fps_value_mid: FPS_VALUE_MID,
         fps_track_y: FPS_TRACK_Y,
         fps_thumb: FPS_THUMB,
         fps_thumb_dragged: FPS_THUMB_DRAGGED,

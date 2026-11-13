@@ -50,6 +50,8 @@ pub struct UiState {
     touches: Vec<u64>,
     /// When the session started, for the pointers' time.
     started: Option<std::time::Instant>,
+    /// The projects screen was asked for (the menu's Projects, or the wide bar's).
+    pub to_projects: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +213,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             ui.painter().galley(pos2(x + 6.0, r.center().y - galley.size().y / 2.0), galley, c(DARK.icon));
             if response.clicked() && id == "actions" {
                 state.popover = toggle(state.popover, Popover::Menu);
+            }
+            if response.clicked() && id == "projects" {
+                state.popover = None;
+                state.to_projects = true;
             }
             x += w + 20.0;
         }
@@ -529,6 +535,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         match label {
             "Flip Canvas X" => session.flip_canvas(true),
             "Flip Canvas Y" => session.flip_canvas(false),
+            "Projects" => state.to_projects = true,
             _ => {}
         }
         state.popover = None;
@@ -699,14 +706,19 @@ pub fn medium(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name("medium".into()))
 }
 
-/// Gives egui the interface font (Inter, regular, medium and semibold) ahead of its own.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("bold".into()))
+}
+
+/// Gives egui the interface font (Inter, regular, medium, semibold and bold) ahead of its own.
 pub fn install_fonts(ctx: &egui::Context) {
     use std::sync::Arc;
     let mut fonts = egui::FontDefinitions::default();
-    let faces: [(&str, &'static [u8]); 3] = [
+    let faces: [(&str, &'static [u8]); 4] = [
         ("inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf")),
         ("inter-medium", include_bytes!("../../assets/fonts/Inter-Medium.ttf")),
         ("inter-semibold", include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")),
+        ("inter-bold", include_bytes!("../../assets/fonts/Inter-Bold.ttf")),
     ];
     for (name, bytes) in faces {
         fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
@@ -715,7 +727,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         family.insert(0, "inter".to_owned());
     }
-    for (family, face) in [("medium", "inter-medium"), ("semibold", "inter-semibold")] {
+    for (family, face) in [("medium", "inter-medium"), ("semibold", "inter-semibold"), ("bold", "inter-bold")] {
         let mut chain = vec![face.to_owned()];
         chain.extend(fallback.iter().cloned());
         fonts.families.insert(egui::FontFamily::Name(family.into()), chain);

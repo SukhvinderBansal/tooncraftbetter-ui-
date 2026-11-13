@@ -1,0 +1,1124 @@
+//! The projects screen in egui: the header (Help, Select, Import, the view mode, add folder, add),
+//! the title or the open folder's back button, the search field, the projects and folders as a
+//! grid or a list, select mode with its bar, the view popover, the Help card and the New Project
+//! sheet. What each does, and every size and colour, is the core's (`library`, `projects`).
+
+use std::collections::HashMap;
+
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use tooncraft_core::chrome::DARK;
+use tooncraft_core::library::{self, Library, LibraryItem, LibraryView, ProjectConfig};
+use tooncraft_core::projects::{self as pj, COLOURS as K};
+use tooncraft_core::{ItemKind, SortOrder, TapOutcome, ViewMode};
+
+use crate::icons::{self, Icon};
+use crate::ui::{bold, c, medium, semibold};
+
+/// What the screen itself keeps: its popovers and sheet, the name being edited, the search text,
+/// the scroll, the pictures made.
+#[derive(Default)]
+pub struct ProjectsUi {
+    pub popover: Option<Pop>,
+    pub sheet: Option<Sheet>,
+    /// The item whose name is being edited, and the name so far; focus it on the next frame.
+    pub renaming: Option<(String, String)>,
+    focus_rename: bool,
+    /// Delete was asked for: the alert shows.
+    pub confirm_delete: bool,
+    /// Something went wrong: the alert says what.
+    pub message: Option<String>,
+    search: String,
+    scroll: f32,
+    /// The screen's safe insets at the top and bottom (the bars of a system that has them).
+    pub insets: (f32, f32),
+    /// A press closed a popover: until it is let go, it reaches nothing under it.
+    swallow: bool,
+    thumbs: HashMap<String, (u64, [u32; 2], egui::TextureHandle)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pop {
+    View,
+    Help,
+}
+
+/// The New Project sheet's values as typed.
+pub struct Sheet {
+    pub name: String,
+    pub width: String,
+    pub height: String,
+    pub fps: u32,
+    pub fps_text: String,
+    pub keyframing: bool,
+    pub recent: Vec<ProjectConfig>,
+    dragging: bool,
+    /// The name field selects all when it gets the keyboard.
+    name_focused: bool,
+}
+
+impl Sheet {
+    pub fn new(recent: Vec<ProjectConfig>) -> Sheet {
+        let d = library::default_project_config();
+        Sheet {
+            name: d.name,
+            width: d.width.to_string(),
+            height: d.height.to_string(),
+            fps: d.fps,
+            fps_text: d.fps.to_string(),
+            keyframing: d.keyframing,
+            recent,
+            dragging: false,
+            name_focused: false,
+        }
+    }
+
+    fn take(&mut self, c: &ProjectConfig) {
+        self.width = c.width.to_string();
+        self.height = c.height.to_string();
+        self.fps = c.fps;
+        self.fps_text = c.fps.to_string();
+        self.keyframing = c.keyframing;
+    }
+
+    fn config(&self) -> ProjectConfig {
+        let d = library::default_project_config();
+        library::checked_project_config(ProjectConfig {
+            name: self.name.clone(),
+            width: library::number_from_text(self.width.clone(), 1, 4096, d.width),
+            height: library::number_from_text(self.height.clone(), 1, 4096, d.height),
+            fps: self.fps,
+            keyframing: self.keyframing,
+        })
+    }
+}
+
+/// Places text by the middle of its capitals.
+fn text(p: &egui::Painter, at: Pos2, align: Align2, s: &str, font: FontId, colour: Color32) -> Rect {
+    p.text(at, align, s, font, colour)
+}
+
+fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+/// A text button: its frame, the text centred in it; returns whether it was clicked.
+fn text_button(ui: &mut Ui, rect: Rect, label: &str, size: f32, colour: Color32, id: &str) -> bool {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    text(ui.painter(), rect.center(), Align2::CENTER_CENTER, label, regular(size), colour);
+    response.clicked()
+}
+
+/// The projects screen; returns the project file to open in the editor, when one is picked.
+pub fn show(ui: &mut Ui, library: &Library, st: &mut ProjectsUi) -> Option<String> {
+    let screen = ui.max_rect();
+    let (top_inset, bottom_inset) = st.insets;
+    let view = library.view();
+    let p = ui.painter().clone();
+    p.rect_filled(screen, 0, c(K.background));
+    let top = screen.top() + top_inset;
+    let modal = st.sheet.is_some() || st.confirm_delete || st.message.is_some();
+    if st.swallow && ui.input(|i| !i.pointer.any_down()) {
+        st.swallow = false;
+    }
+    // the cells take no taps while something lies over them
+    let blocked = modal || st.popover.is_some() || st.swallow;
+    let mut open = None;
+
+    // the header, right-aligned
+    let xs = tooncraft_core::projects::header_positions(screen.width());
+    let widths = tooncraft_core::projects::header_text_widths();
+    let x_at = |i: usize| screen.left() + xs.get(i).copied().unwrap_or(0.0);
+    let header_rect = |i: usize, w: f32| Rect::from_min_size(pos2(x_at(i), top), vec2(w, pj::HEADER));
+    let labels = ["Help", if view.selecting { "Done" } else { "Select" }, "Import"];
+    for (i, label) in labels.iter().enumerate() {
+        let r = header_rect(i, widths.get(i).copied().unwrap_or(50.0));
+        if text_button(ui, r, label, pj::HEADER_TEXT_SIZE, c(K.header_text), label) && !modal {
+            match i {
+                0 => st.popover = Some(Pop::Help),
+                1 => library.set_selecting(!view.selecting),
+                _ => import(library, st),
+            }
+        }
+    }
+    let mode_icon = if view.view == ViewMode::List { Icon::List } else { Icon::Grid };
+    for (i, icon) in [(3, mode_icon), (4, Icon::AddFolder), (5, Icon::Add)] {
+        let r = header_rect(i, pj::HEADER);
+        let response = ui.interact(r, ui.scope_id().with(("header icon", i)), Sense::click());
+        icons::draw_on(&p, r, icon, c(K.header_text), c(K.background));
+        if response.clicked() && !modal {
+            match i {
+                3 => st.popover = if st.popover == Some(Pop::View) { None } else { Some(Pop::View) },
+                4 => match library.add_folder() {
+                    Ok(id) => {
+                        st.renaming = Some((id, library::UNNAMED.to_owned()));
+                        st.focus_rename = true;
+                    }
+                    Err(e) => st.message = Some(format!("The folder couldn't be made: {e}")),
+                },
+                _ => st.sheet = Some(Sheet::new(library.recent_configs())),
+            }
+        }
+    }
+
+    // the title, or the open folder's name with its back chevron
+    let title_mid = top + pj::TITLE_MID;
+    if view.in_folder {
+        let chevron =
+            Rect::from_center_size(pos2(screen.left() + pj::BACK_X + 10.0, title_mid + 2.5), vec2(50.0, 50.0));
+        icons::draw_on(&p, chevron, Icon::Back, c(K.title), c(K.background));
+        let name = text(
+            &p,
+            pos2(screen.left() + pj::BACK_NAME_X, title_mid),
+            Align2::LEFT_CENTER,
+            &view.title,
+            bold(pj::TITLE_SIZE),
+            c(K.title),
+        );
+        let hit = Rect::from_min_max(pos2(screen.left() + pj::TITLE_X, name.top()), name.right_bottom());
+        if ui.interact(hit, ui.scope_id().with("back"), Sense::click()).clicked() && !modal {
+            library.back();
+            st.search.clear();
+            st.scroll = 0.0;
+        }
+    } else {
+        text(
+            &p,
+            pos2(screen.left() + pj::TITLE_X, title_mid),
+            Align2::LEFT_CENTER,
+            &view.title,
+            bold(pj::TITLE_SIZE),
+            c(K.title),
+        );
+    }
+
+    // the search field
+    let search = Rect::from_min_size(
+        pos2(screen.left() + pj::INSET, top + pj::SEARCH_TOP),
+        vec2(screen.width() - 2.0 * pj::INSET, pj::SEARCH_HEIGHT),
+    );
+    p.rect_filled(search, pj::SEARCH_RADIUS, c(K.search_fill));
+    let glass =
+        Rect::from_center_size(pos2(search.left() + pj::SEARCH_GLYPH_X + 8.25, search.center().y), vec2(50.0, 50.0));
+    icons::draw_on(&p, glass, Icon::Search, c(K.search_glyph), c(K.search_fill));
+    let field = Rect::from_min_max(pos2(search.left() + 34.0, search.top()), search.max);
+    if st.search != view.search {
+        st.search = view.search.clone();
+    }
+    let edit = ui.put(
+        field,
+        egui::TextEdit::singleline(&mut st.search)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::symmetric(0, 8))
+            .font(regular(16.5))
+            .text_color(c(K.title))
+            .align(Align2::LEFT_CENTER),
+    );
+    if edit.changed() {
+        library.set_search(st.search.clone());
+    }
+
+    // the cells, under the search field, scrolled
+    let bar_h = if view.selecting { pj::SELECT_BAR + bottom_inset } else { 0.0 };
+    let area =
+        Rect::from_min_max(pos2(screen.left(), top + pj::LIST_TOP), pos2(screen.right(), screen.bottom() - bar_h));
+    let grid = tooncraft_core::projects::grid_layout(screen.width());
+    let content_h = match view.view {
+        ViewMode::Grid => {
+            let rows = view.items.len().div_ceil(grid.columns.max(1) as usize) as f32;
+            pj::GRID_TOP - pj::LIST_TOP + rows * grid.pitch - pj::ROW_GAP + pj::BOTTOM_INSET
+        }
+        ViewMode::List => view.items.len() as f32 * pj::LIST_ROW,
+    };
+    let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| area.contains(at));
+    if hovered && !modal && st.popover.is_none() {
+        st.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    st.scroll = st.scroll.clamp(0.0, (content_h - area.height()).max(0.0));
+    let mut cells = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    cells.set_clip_rect(area);
+    let ppp = ui.ctx().pixels_per_point();
+    for (i, item) in view.items.iter().enumerate() {
+        let picked = match view.view {
+            ViewMode::Grid => {
+                let (col, row) = (i % grid.columns.max(1) as usize, i / grid.columns.max(1) as usize);
+                let cell = Rect::from_min_size(
+                    pos2(
+                        screen.left() + pj::INSET + col as f32 * (grid.cell_width + grid.gap),
+                        top + pj::GRID_TOP + row as f32 * grid.pitch - st.scroll,
+                    ),
+                    vec2(grid.cell_width, pj::CELL_HEIGHT),
+                );
+                if !cell.intersects(area) {
+                    continue;
+                }
+                grid_cell(&mut cells, library, st, &view, item, cell, grid.thumb_height, ppp, blocked)
+            }
+            ViewMode::List => {
+                let row = Rect::from_min_size(
+                    pos2(screen.left(), area.top() + i as f32 * pj::LIST_ROW - st.scroll),
+                    vec2(screen.width(), pj::LIST_ROW),
+                );
+                if !row.intersects(area) {
+                    continue;
+                }
+                list_row(&mut cells, library, st, &view, item, row, ppp, blocked)
+            }
+        };
+        if picked.is_some() {
+            open = picked;
+        }
+    }
+
+    if view.selecting
+        && let Some(path) = select_bar(ui, library, st, &view, screen, bottom_inset, modal)
+    {
+        open = Some(path);
+    }
+    match st.popover {
+        Some(Pop::View) => view_popover(ui, library, st, &view, pos2(x_at(3) + 25.0, top + pj::HEADER)),
+        Some(Pop::Help) => help_card(ui, st, screen),
+        None => {}
+    }
+    if st.confirm_delete {
+        delete_alert(ui, library, st, screen);
+    }
+    if let Some(sheet) = st.sheet.as_mut() {
+        match new_project_sheet(ui, library, sheet, screen) {
+            SheetOutcome::Open(path) => {
+                st.sheet = None;
+                open = Some(path);
+            }
+            SheetOutcome::Close => st.sheet = None,
+            SheetOutcome::Failed(why) => {
+                st.sheet = None;
+                st.message = Some(why);
+            }
+            SheetOutcome::Stay => {}
+        }
+    }
+    if let Some(m) = st.message.clone()
+        && alert(ui, screen, "Something went wrong", &m, &[("OK", false)]).is_some()
+    {
+        st.message = None;
+    }
+    // what a tap changed shows on the next frame
+    if ui.input(|i| !i.events.is_empty()) {
+        ui.ctx().request_repaint();
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if st.sheet.is_some() {
+            st.sheet = None;
+        } else {
+            st.popover = None;
+        }
+    }
+    open
+}
+
+/// The item's picture, cut to fill `rect`, as a texture made once per version and size.
+fn thumbnail(
+    ui: &Ui,
+    library: &Library,
+    st: &mut ProjectsUi,
+    item: &LibraryItem,
+    rect: Rect,
+    ppp: f32,
+) -> Option<egui::TextureHandle> {
+    let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
+    if let Some((version, made, tex)) = st.thumbs.get(&item.id)
+        && *version == item.version
+        && *made == size
+    {
+        return Some(tex.clone());
+    }
+    let t = library.thumbnail(item.id.clone(), size[0], size[1])?;
+    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+    let tex = ui.ctx().load_texture(format!("project {}", item.id), image, egui::TextureOptions::LINEAR);
+    st.thumbs.insert(item.id.clone(), (item.version, size, tex.clone()));
+    Some(tex)
+}
+
+/// Paints a project's or folder's picture in `rect` (the thumbnail's frame).
+fn picture(
+    ui: &Ui,
+    library: &Library,
+    st: &mut ProjectsUi,
+    item: &LibraryItem,
+    rect: Rect,
+    radius: f32,
+    ppp: f32,
+    folder_box: f32,
+) {
+    let p = ui.painter();
+    match item.kind {
+        ItemKind::Project => {
+            p.rect_filled(rect, radius, Color32::WHITE);
+            if let Some(tex) = thumbnail(ui, library, st, item, rect, ppp) {
+                egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size()))
+                    .corner_radius(radius)
+                    .paint_at(ui, rect);
+            }
+        }
+        ItemKind::Folder => {
+            // the folder's picture, 191 wide in the grid's box, drawn in a box of 50 units round it
+            let side = folder_box * 50.0 / 40.0;
+            let at = Rect::from_center_size(
+                rect.center() - vec2(0.0, folder_box / pj::FOLDER_WIDTH * 1.75),
+                vec2(side, side),
+            );
+            icons::draw_on(p, at, Icon::FolderBack, c(K.folder_back), c(K.background));
+            icons::draw_on(p, at, Icon::FolderFront, c(K.folder_front), c(K.background));
+        }
+        ItemKind::Damaged => {
+            p.rect_filled(rect, radius, c(DARK.background0));
+            let side = rect.height().min(rect.width()) * 0.6;
+            icons::draw_on(
+                p,
+                Rect::from_center_size(rect.center(), vec2(side, side)),
+                Icon::Damaged,
+                c(K.detail),
+                c(DARK.background0),
+            );
+        }
+    }
+}
+
+/// Select mode's check circle centred at `at`.
+fn check_circle(p: &egui::Painter, at: Pos2, checked: bool) {
+    let r = pj::CHECK / 2.0;
+    if checked {
+        p.circle_filled(at, r, c(K.check_fill));
+        p.circle_stroke(at, r - 0.75, Stroke::new(1.5, Color32::WHITE));
+        icons::draw_on(p, Rect::from_center_size(at, vec2(46.0, 46.0)), Icon::Tick, Color32::WHITE, c(K.check_fill));
+    } else {
+        p.circle_stroke(at, r - 0.75, Stroke::new(1.5, c(K.check_ring)));
+    }
+}
+
+/// The name under a cell, or its field while it is being renamed.
+fn name_line(
+    ui: &mut Ui,
+    library: &Library,
+    st: &mut ProjectsUi,
+    item: &LibraryItem,
+    rect: Rect,
+    font: FontId,
+    modal: bool,
+    selecting: bool,
+) {
+    let editing = st.renaming.as_ref().is_some_and(|(id, _)| *id == item.id);
+    if editing {
+        let mut done = false;
+        if let Some((_, name)) = st.renaming.as_mut() {
+            let edit = ui.put(
+                rect,
+                egui::TextEdit::singleline(name)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(font)
+                    .text_color(c(K.name))
+                    .align(Align2::LEFT_CENTER),
+            );
+            if st.focus_rename {
+                edit.request_focus();
+                st.focus_rename = false;
+            }
+            done = edit.lost_focus();
+        }
+        if done && let Some((id, name)) = st.renaming.take() {
+            if let Err(e) = library.rename(id, name) {
+                st.message = Some(format!("It couldn't be renamed: {e}"));
+            }
+            library.set_selecting(false);
+        }
+        return;
+    }
+    text(ui.painter(), pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, &item.name, font, c(K.name));
+    // tapping the name renames it in place
+    let hit = ui.interact(rect, ui.scope_id().with(("name", &item.id)), Sense::click());
+    if hit.clicked() && !modal && item.kind != ItemKind::Damaged && !selecting {
+        st.renaming = Some((item.id.clone(), item.name.clone()));
+        st.focus_rename = true;
+    }
+}
+
+/// What a tap or long press on a cell's picture does.
+fn press(response: &egui::Response, library: &Library, item: &LibraryItem, modal: bool) -> Option<String> {
+    if modal {
+        return None;
+    }
+    if response.long_touched() || response.secondary_clicked() {
+        library.long_press(item.id.clone());
+        return None;
+    }
+    if response.clicked()
+        && let TapOutcome::OpenProject { path } = library.tap(item.id.clone())
+    {
+        return Some(path);
+    }
+    None
+}
+
+fn grid_cell(
+    ui: &mut Ui,
+    library: &Library,
+    st: &mut ProjectsUi,
+    view: &LibraryView,
+    item: &LibraryItem,
+    cell: Rect,
+    thumb_h: f32,
+    ppp: f32,
+    modal: bool,
+) -> Option<String> {
+    let folder = item.kind == ItemKind::Folder;
+    let thumb_w = if item.kind == ItemKind::Project {
+        tooncraft_core::projects::thumb_frame(cell.width(), item.width, item.height)
+    } else {
+        vec![0.0, cell.width()]
+    };
+    let (tx, tw) = (thumb_w.first().copied().unwrap_or(0.0), thumb_w.get(1).copied().unwrap_or(cell.width()));
+    let thumb = Rect::from_min_size(pos2(cell.left() + tx, cell.top()), vec2(tw, thumb_h));
+    let response = ui.interact(thumb, ui.scope_id().with(("cell", &item.id)), Sense::click());
+    picture(ui, library, st, item, thumb, pj::THUMB_RADIUS, ppp, pj::FOLDER_WIDTH);
+    if view.selecting {
+        if item.selected && !folder {
+            ui.painter().rect_stroke(
+                thumb,
+                pj::THUMB_RADIUS,
+                Stroke::new(pj::CHECK_BORDER, c(K.check_fill)),
+                StrokeKind::Inside,
+            );
+        }
+        check_circle(ui.painter(), pos2(cell.center().x, cell.top() + pj::CHECK_Y), item.selected);
+    }
+    let desc = tooncraft_core::projects::description_frame(cell.width(), if folder { pj::FOLDER_WIDTH } else { tw });
+    let (dx, dw) = (desc.first().copied().unwrap_or(0.0), desc.get(1).copied().unwrap_or(cell.width()));
+    let name = Rect::from_min_size(pos2(cell.left() + dx, thumb.bottom() + pj::NAME_GAP), vec2(dw, pj::NAME_HEIGHT));
+    let font = if folder { regular(pj::FOLDER_NAME_SIZE) } else { medium(pj::NAME_SIZE) };
+    name_line(ui, library, st, item, name, font, modal, view.selecting);
+    text(
+        ui.painter(),
+        pos2(name.left(), thumb.bottom() + pj::DETAIL_MID),
+        Align2::LEFT_CENTER,
+        &item.detail,
+        regular(pj::DETAIL_SIZE),
+        c(K.detail),
+    );
+    press(&response, library, item, modal)
+}
+
+fn list_row(
+    ui: &mut Ui,
+    library: &Library,
+    st: &mut ProjectsUi,
+    view: &LibraryView,
+    item: &LibraryItem,
+    row: Rect,
+    ppp: f32,
+    modal: bool,
+) -> Option<String> {
+    let thumb = Rect::from_min_size(
+        pos2(row.left() + pj::LIST_THUMB_X, row.top() + pj::LIST_THUMB_Y),
+        vec2(pj::LIST_THUMB, pj::LIST_THUMB),
+    );
+    let whole = Rect::from_min_max(row.min, pos2(row.right() - pj::INSET, row.bottom()));
+    let response = ui.interact(whole, ui.scope_id().with(("row", &item.id)), Sense::click());
+    picture(ui, library, st, item, thumb, pj::THUMB_RADIUS, ppp, pj::LIST_THUMB);
+    if view.selecting {
+        check_circle(ui.painter(), thumb.center(), item.selected);
+    }
+    let name = Rect::from_min_size(
+        pos2(row.left() + pj::LIST_TEXT_X, row.top() + pj::LIST_NAME_MID - pj::NAME_HEIGHT / 2.0),
+        vec2(row.width() - pj::LIST_TEXT_X - pj::INSET, pj::NAME_HEIGHT),
+    );
+    name_line(ui, library, st, item, name, medium(pj::NAME_SIZE), modal, view.selecting);
+    text(
+        ui.painter(),
+        pos2(name.left(), row.top() + pj::LIST_DETAIL_MID),
+        Align2::LEFT_CENTER,
+        &item.detail,
+        regular(pj::DETAIL_SIZE),
+        c(K.detail),
+    );
+    let y = row.bottom() - 0.5;
+    ui.painter().line_segment(
+        [pos2(row.left() + pj::LIST_TEXT_X, y), pos2(row.right() - pj::INSET, y)],
+        Stroke::new(1.0, c(K.separator)),
+    );
+    press(&response, library, item, modal)
+}
+
+/// Select mode's bar at the bottom; returns a project to open (Edit).
+fn select_bar(
+    ui: &mut Ui,
+    library: &Library,
+    st: &mut ProjectsUi,
+    view: &LibraryView,
+    screen: Rect,
+    bottom_inset: f32,
+    modal: bool,
+) -> Option<String> {
+    let bar = Rect::from_min_max(pos2(screen.left(), screen.bottom() - bottom_inset - pj::SELECT_BAR), screen.max);
+    let p = ui.painter().clone();
+    p.rect_filled(bar, 0, c(K.bar));
+    ui.interact(bar, ui.scope_id().with("select bar"), Sense::click());
+    let a = view.actions;
+    let buttons = [
+        ("Edit", a.edit),
+        ("Rename", a.rename),
+        ("Export", a.export),
+        ("Duplicate", a.duplicate),
+        ("Delete", a.delete),
+    ];
+    let widths: Vec<f32> = buttons
+        .iter()
+        .map(|(label, _)| p.layout_no_wrap((*label).to_owned(), regular(pj::SELECT_TEXT_SIZE), Color32::WHITE).size().x)
+        .collect();
+    let xs = tooncraft_core::projects::select_bar_layout(screen.width(), widths.clone());
+    let mut open = None;
+    for (i, ((label, enabled), x)) in buttons.iter().zip(xs).enumerate() {
+        let w = widths.get(i).copied().unwrap_or(40.0);
+        let r = Rect::from_min_size(
+            pos2(screen.left() + x - pj::SELECT_PAD, bar.top()),
+            vec2(w + 2.0 * pj::SELECT_PAD, pj::SELECT_BAR),
+        );
+        let colour = c(if *enabled { K.bar_text } else { K.bar_text_disabled });
+        let clicked = text_button(ui, r, label, pj::SELECT_TEXT_SIZE, colour, label);
+        if !clicked || !enabled || modal {
+            continue;
+        }
+        match i {
+            0 => open = library.edit_selected(),
+            1 => {
+                if let Some(item) = library.selected_one() {
+                    st.renaming = Some((item.id, item.name));
+                    st.focus_rename = true;
+                }
+            }
+            2 => export(library, st),
+            3 => {
+                if let Err(e) = library.duplicate_selected() {
+                    st.message = Some(format!("Not everything could be duplicated: {e}"));
+                }
+            }
+            _ => st.confirm_delete = true,
+        }
+    }
+    open
+}
+
+/// Import: the system's file picker, then each project file picked into the open folder.
+fn import(library: &Library, st: &mut ProjectsUi) {
+    let Some(files) = rfd::FileDialog::new().add_filter("Project", &["tsproj"]).pick_files() else { return };
+    for file in files {
+        let result = std::fs::read(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| library.import(bytes).map_err(|e| e.to_string()));
+        if let Err(e) = result {
+            st.message = Some(format!("{} couldn't be imported: {e}", file.display()));
+        }
+    }
+}
+
+/// Export: each checked project's file, saved where the user says.
+fn export(library: &Library, st: &mut ProjectsUi) {
+    for file in library.export_selected() {
+        let Some(to) =
+            rfd::FileDialog::new().set_file_name(&file.file_name).add_filter("Project", &["tsproj"]).save_file()
+        else {
+            continue;
+        };
+        if let Err(e) = std::fs::copy(&file.path, &to) {
+            st.message = Some(format!("{} couldn't be saved: {e}", to.display()));
+        }
+    }
+}
+
+/// A popover card with its arrow pointing up at `tip`.
+fn popover_with_arrow(p: &egui::Painter, card: Rect, tip: Pos2, fill: Color32, edge: Color32) {
+    let half = pj::ARROW_BASE / 2.0;
+    p.rect_filled(card, pj::POPOVER_RADIUS, fill);
+    p.rect_stroke(card, pj::POPOVER_RADIUS, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let base = card.top() + 0.5;
+    p.add(egui::Shape::convex_polygon(
+        vec![pos2(tip.x - half, base), tip, pos2(tip.x + half, base)],
+        fill,
+        Stroke::NONE,
+    ));
+    p.line_segment([pos2(tip.x - half, base), tip], Stroke::new(1.0, edge));
+    p.line_segment([tip, pos2(tip.x + half, base)], Stroke::new(1.0, edge));
+}
+
+/// The view popover under the view mode button (`anchor` its bottom middle): Grid or List, and
+/// the order. A choice applies at once; the popover stays.
+fn view_popover(ui: &mut Ui, library: &Library, st: &mut ProjectsUi, view: &LibraryView, anchor: Pos2) {
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("view popover"));
+    let p = ui.ctx().layer_painter(layer);
+    let tip = anchor + vec2(0.0, 1.5);
+    let card = Rect::from_min_size(
+        pos2(anchor.x - pj::POPOVER_WIDTH / 2.0, tip.y + pj::ARROW),
+        vec2(pj::POPOVER_WIDTH, tooncraft_core::projects::view_popover_height()),
+    );
+    popover_with_arrow(&p, card, tip, c(K.background), c(K.popover_border));
+    sink(ui, card, "view popover");
+    let mut y = card.top() + pj::POPOVER_PAD;
+    let row = |ui: &mut Ui, y: f32, id: &str| -> (Rect, bool) {
+        let r = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::POPOVER_ROW));
+        let area =
+            egui::Area::new(ui.scope_id().with(("view row", id))).order(egui::Order::Foreground).fixed_pos(r.min);
+        let clicked = area
+            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click()).clicked())
+            .inner;
+        (r, clicked)
+    };
+    for (label, icon, mode) in [("Grid", Icon::Grid, ViewMode::Grid), ("List", Icon::List, ViewMode::List)] {
+        let (r, clicked) = row(ui, y, label);
+        let glyph =
+            Rect::from_center_size(pos2(card.left() + pj::POPOVER_ICON_X + 20.0, r.center().y), vec2(50.0, 50.0));
+        icons::draw_on(&p, glyph, icon, c(K.title), c(K.background));
+        text(
+            &p,
+            pos2(card.left() + pj::POPOVER_LABEL_X, r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            regular(pj::POPOVER_TEXT_SIZE),
+            c(K.title),
+        );
+        if clicked {
+            library.set_view_mode(mode);
+            st.scroll = 0.0;
+        }
+        y += pj::POPOVER_ROW;
+    }
+    y += pj::POPOVER_GAP;
+    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(K.popover_separator)));
+    y += 1.0 + pj::POPOVER_GAP;
+    text(
+        &p,
+        pos2(card.left() + 15.5, y + pj::POPOVER_SECTION / 2.0),
+        Align2::LEFT_CENTER,
+        "Sort by",
+        regular(pj::POPOVER_SECTION_SIZE),
+        c(K.title),
+    );
+    y += pj::POPOVER_SECTION;
+    for (label, order) in [
+        ("Name", SortOrder::Name),
+        ("Last Modified", SortOrder::LastModified),
+        ("Last Created", SortOrder::LastCreated),
+        ("Kind", SortOrder::Kind),
+    ] {
+        let (r, clicked) = row(ui, y, label);
+        if view.sort == order {
+            let glyph =
+                Rect::from_center_size(pos2(card.left() + pj::POPOVER_ICON_X + 20.0, r.center().y), vec2(50.0, 50.0));
+            icons::draw_on(&p, glyph, Icon::Tick, c(K.title), c(K.background));
+        }
+        text(
+            &p,
+            pos2(card.left() + pj::POPOVER_LABEL_X, r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            regular(pj::POPOVER_TEXT_SIZE),
+            c(K.title),
+        );
+        if clicked {
+            library.set_sort(order);
+        }
+        y += pj::POPOVER_ROW;
+    }
+    close_on_click_outside(ui, st, card.expand2(vec2(0.0, pj::ARROW)));
+}
+
+fn close_on_click_outside(ui: &Ui, st: &mut ProjectsUi, keep: Rect) {
+    let outside =
+        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !keep.contains(at)));
+    if outside {
+        st.popover = None;
+        st.swallow = true;
+    }
+}
+
+/// Takes the presses on `rect` (a card over the screen), so that they reach nothing under it.
+fn sink(ui: &Ui, rect: Rect, id: &str) {
+    let area = egui::Area::new(ui.scope_id().with(("sink", id))).order(egui::Order::Foreground).fixed_pos(rect.min);
+    area.show(ui.ctx(), |ui| ui.allocate_rect(rect, Sense::click()));
+}
+
+/// The Help card in the middle of the screen; a tap outside closes it.
+fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
+    let rows = [
+        "Handbook",
+        "Support",
+        "Report an Issue",
+        "Leave a Review",
+        "Privacy Policy",
+        "Terms of Service",
+        "Licenses",
+        "Imprint",
+    ];
+    let height = pj::HELP_HEADER + 1.0 + rows.len() as f32 * pj::HELP_ROW + (rows.len() - 1) as f32 + 4.0;
+    let card = Rect::from_center_size(screen.center(), vec2(pj::HELP_WIDTH, height));
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("help"));
+    let p = ui.ctx().layer_painter(layer);
+    p.rect_filled(card, pj::HELP_RADIUS, c(K.help_fill));
+    p.rect_stroke(card, pj::HELP_RADIUS, Stroke::new(1.0, c(K.help_border)), StrokeKind::Inside);
+    sink(ui, card, "help");
+    text(&p, pos2(card.center().x, card.top() + 25.5), Align2::CENTER_CENTER, "Help", semibold(14.5), c(K.help_title));
+    let version = format!("ToonCraft {}", env!("TOONCRAFT_VERSION"));
+    text(
+        &p,
+        pos2(card.center().x, card.top() + 47.5),
+        Align2::CENTER_CENTER,
+        &version,
+        regular(14.5),
+        c(K.help_version),
+    );
+    let mut y = card.top() + pj::HELP_HEADER;
+    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(K.help_border)));
+    y += 1.0;
+    for (i, label) in rows.iter().enumerate() {
+        text(
+            &p,
+            pos2(card.center().x, y + pj::HELP_ROW / 2.0),
+            Align2::CENTER_CENTER,
+            label,
+            regular(18.5),
+            c(K.help_row),
+        );
+        y += pj::HELP_ROW;
+        if i + 1 < rows.len() {
+            p.line_segment(
+                [pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)],
+                Stroke::new(1.0, c(K.help_separator)),
+            );
+            y += 1.0;
+        }
+    }
+    close_on_click_outside(ui, st, card);
+}
+
+/// A centred alert with a title, a message and buttons (`true` for a destructive one); returns
+/// the button tapped.
+fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str, bool)]) -> Option<usize> {
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with(("alert", title)));
+    let p = ui.ctx().layer_painter(layer);
+    p.rect_filled(screen, 0, Color32::from_black_alpha((K.dim * 255.0) as u8));
+    sink(ui, screen, title);
+    let galley = p.layout(message.to_owned(), regular(14.0), c(K.caption), 240.0);
+    let h = 20.0 + 24.0 + 8.0 + galley.size().y + 20.0 + 44.0;
+    let card = Rect::from_center_size(screen.center(), vec2(280.0, h));
+    p.rect_filled(card, pj::SHEET_RADIUS, c(K.sheet));
+    text(&p, pos2(card.center().x, card.top() + 32.0), Align2::CENTER_CENTER, title, semibold(17.0), c(K.title));
+    p.galley(pos2(card.center().x - galley.size().x / 2.0, card.top() + 52.0), galley.clone(), c(K.caption));
+    let n = buttons.len().max(1) as f32;
+    let bw = (card.width() - 40.0 - 10.0 * (n - 1.0)) / n;
+    let mut picked = None;
+    for (i, (label, destructive)) in buttons.iter().enumerate() {
+        let r = Rect::from_min_size(
+            pos2(card.left() + 20.0 + i as f32 * (bw + 10.0), card.bottom() - 20.0 - 36.0),
+            vec2(bw, 36.0),
+        );
+        p.rect_filled(r, pj::CANCEL_RADIUS, c(if *destructive { 0xC1453C } else { K.cancel }));
+        text(&p, r.center(), Align2::CENTER_CENTER, label, regular(17.0), Color32::WHITE);
+        let area = egui::Area::new(ui.scope_id().with(("alert button", title, i)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min);
+        if area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+fn delete_alert(ui: &mut Ui, library: &Library, st: &mut ProjectsUi, screen: Rect) {
+    let n = library.view().items.iter().filter(|i| i.selected).count();
+    let what = if n == 1 { "the selected item".to_owned() } else { format!("the {n} selected items") };
+    let message = format!("Are you sure you want to delete {what}?");
+    match alert(ui, screen, "Delete", &message, &[("Cancel", false), ("Delete", true)]) {
+        Some(1) => {
+            st.confirm_delete = false;
+            if let Err(e) = library.delete_selected() {
+                st.message = Some(format!("Not everything could be deleted: {e}"));
+            }
+        }
+        Some(_) => st.confirm_delete = false,
+        None => {}
+    }
+}
+
+enum SheetOutcome {
+    Stay,
+    Close,
+    Open(String),
+    Failed(String),
+}
+
+/// A field of the sheet: its outline, caption, and the value's text field.
+fn field(
+    ui: &mut Ui,
+    layer: &egui::Painter,
+    rect: Rect,
+    caption: &str,
+    value: &mut String,
+    id: &str,
+) -> egui::Response {
+    layer.rect_stroke(rect, pj::FIELD_RADIUS, Stroke::new(1.0, c(K.field_border)), StrokeKind::Inside);
+    text(
+        layer,
+        pos2(rect.left() + pj::FIELD_TEXT_X, rect.top() + pj::CAPTION_MID),
+        Align2::LEFT_CENTER,
+        caption,
+        regular(pj::CAPTION_SIZE),
+        c(K.caption),
+    );
+    let at = Rect::from_min_size(
+        pos2(rect.left() + pj::FIELD_TEXT_X, rect.top() + pj::VALUE_MID - 14.0),
+        vec2(rect.width() - 2.0 * pj::FIELD_TEXT_X, 28.0),
+    );
+    let area =
+        egui::Area::new(ui.scope_id().with(("sheet field", id))).order(egui::Order::Foreground).fixed_pos(at.min);
+    area.show(ui.ctx(), |ui| {
+        ui.put(
+            Rect::from_min_size(at.min, at.size()),
+            egui::TextEdit::singleline(value)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .font(regular(pj::VALUE_SIZE))
+                .text_color(c(K.value))
+                .align(Align2::LEFT_CENTER),
+        )
+    })
+    .inner
+}
+
+fn new_project_sheet(ui: &mut Ui, library: &Library, sheet: &mut Sheet, screen: Rect) -> SheetOutcome {
+    // the card in a layer under its fields (which sit in areas above it)
+    let layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("sheet"));
+    let p = ui.ctx().layer_painter(layer);
+    // the screen dims; taps on it go nowhere
+    p.rect_filled(screen, 0, Color32::from_black_alpha((K.dim * 255.0).round() as u8));
+    let origin = tooncraft_core::projects::sheet_origin(screen.width(), screen.height());
+    let card = Rect::from_min_size(
+        pos2(
+            screen.left() + origin.first().copied().unwrap_or(0.0),
+            screen.top() + origin.get(1).copied().unwrap_or(0.0),
+        ),
+        vec2(pj::SHEET_WIDTH, pj::SHEET_HEIGHT),
+    );
+    for k in 1..=6 {
+        let spread = k as f32 * 6.0;
+        p.rect_filled(card.expand(spread), pj::SHEET_RADIUS + spread, Color32::from_black_alpha(10));
+    }
+    p.rect_filled(card, pj::SHEET_RADIUS, c(K.sheet));
+    let blocker = egui::Area::new(ui.scope_id().with("sheet blocker")).order(egui::Order::Middle).fixed_pos(screen.min);
+    blocker.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
+    let x0 = card.left() + pj::SHEET_PAD;
+    let inner_w = pj::SHEET_WIDTH - 2.0 * pj::SHEET_PAD;
+    text(
+        &p,
+        pos2(x0 + 1.5, card.top() + pj::SHEET_TITLE_MID),
+        Align2::LEFT_CENTER,
+        "New Project",
+        semibold(pj::SHEET_TITLE_SIZE),
+        c(K.title),
+    );
+
+    let name_rect = Rect::from_min_size(pos2(x0, card.top() + pj::NAME_TOP), vec2(inner_w, pj::FIELD_HEIGHT));
+    let name = field(ui, &p, name_rect, "Name", &mut sheet.name, "name");
+    // the name is chosen whole when the field gets the keyboard
+    if name.gained_focus() || (name.has_focus() && !sheet.name_focused) {
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), name.id) {
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(sheet.name.chars().count()),
+            );
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), name.id);
+        }
+        sheet.name_focused = true;
+    }
+    if !name.has_focus() {
+        sheet.name_focused = false;
+    }
+    let half = (inner_w - pj::FIELD_GAP) / 2.0;
+    let wr = Rect::from_min_size(pos2(x0, card.top() + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
+    let hr =
+        Rect::from_min_size(pos2(x0 + half + pj::FIELD_GAP, card.top() + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
+    if field(ui, &p, wr, "Width", &mut sheet.width, "width").lost_focus() {
+        sheet.width = library::number_from_text(sheet.width.clone(), 1, 4096, 1920).to_string();
+    }
+    if field(ui, &p, hr, "Height", &mut sheet.height, "height").lost_focus() {
+        sheet.height = library::number_from_text(sheet.height.clone(), 1, 4096, 1080).to_string();
+    }
+
+    // FPS: its label, its number (typed or dragged), the slider
+    text(
+        &p,
+        pos2(x0 + 1.0, card.top() + pj::FPS_MID),
+        Align2::LEFT_CENTER,
+        "FPS",
+        regular(pj::CAPTION_SIZE),
+        c(K.caption),
+    );
+    let fps_at = Rect::from_min_size(
+        pos2(card.right() - pj::SHEET_PAD - 60.0, card.top() + pj::FPS_VALUE_MID - 9.0),
+        vec2(60.0, 18.0),
+    );
+    let fps_area =
+        egui::Area::new(ui.scope_id().with("sheet fps")).order(egui::Order::Foreground).fixed_pos(fps_at.min);
+    let fps_edit = fps_area
+        .show(ui.ctx(), |ui| {
+            ui.put(
+                Rect::from_min_size(fps_at.min, fps_at.size()),
+                egui::TextEdit::singleline(&mut sheet.fps_text)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(regular(pj::CAPTION_SIZE))
+                    .text_color(c(K.value))
+                    .align(Align2::RIGHT_CENTER),
+            )
+        })
+        .inner;
+    if fps_edit.lost_focus() {
+        sheet.fps = library::number_from_text(sheet.fps_text.clone(), 1, 60, sheet.fps);
+        sheet.fps_text = sheet.fps.to_string();
+    }
+    let track = Rect::from_min_max(
+        pos2(x0 + 0.5, card.top() + pj::FPS_TRACK_Y - 2.0),
+        pos2(card.right() - pj::SHEET_PAD, card.top() + pj::FPS_TRACK_Y + 2.0),
+    );
+    let slider_area = egui::Area::new(ui.scope_id().with("sheet slider"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(track.min - vec2(10.0, 14.0));
+    let drag = slider_area
+        .show(ui.ctx(), |ui| ui.allocate_rect(track.expand2(vec2(10.0, 14.0)), Sense::click_and_drag()))
+        .inner;
+    if (drag.dragged() || drag.clicked())
+        && let Some(at) = drag.interact_pointer_pos()
+    {
+        sheet.fps = library::fps_at((at.x - track.left()) / track.width());
+        sheet.fps_text = sheet.fps.to_string();
+    }
+    sheet.dragging = drag.dragged();
+    let t = library::fps_slider(sheet.fps);
+    let tx = track.left() + track.width() * t;
+    p.rect_filled(track, 2, c(K.slider_track));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(K.slider_fill));
+    let thumb = if sheet.dragging { pj::FPS_THUMB_DRAGGED } else { pj::FPS_THUMB };
+    p.circle_filled(pos2(tx, track.center().y), thumb / 2.0, Color32::WHITE);
+
+    // the workflow
+    text(
+        &p,
+        pos2(x0 + 1.0, card.top() + pj::WORKFLOW_MID),
+        Align2::LEFT_CENTER,
+        "Default Workflow",
+        regular(pj::CAPTION_SIZE),
+        c(K.caption),
+    );
+    let seg = Rect::from_min_size(pos2(x0, card.top() + pj::SEGMENTS_TOP), vec2(inner_w, pj::SEGMENTS_HEIGHT));
+    p.rect_filled(seg, pj::SEGMENT_RADIUS, c(K.segments));
+    for (i, label) in ["Traditional", "Keyframing"].iter().enumerate() {
+        let part = Rect::from_min_size(
+            pos2(seg.left() + i as f32 * seg.width() / 2.0, seg.top()),
+            vec2(seg.width() / 2.0, seg.height()),
+        );
+        if sheet.keyframing == (i == 1) {
+            p.rect_filled(
+                part.shrink(pj::SEGMENT_INSET),
+                pj::SEGMENT_RADIUS - pj::SEGMENT_INSET,
+                c(K.segment_selected),
+            );
+        }
+        text(&p, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), Color32::WHITE);
+        let area =
+            egui::Area::new(ui.scope_id().with(("segment", i))).order(egui::Order::Foreground).fixed_pos(part.min);
+        if area.show(ui.ctx(), |ui| ui.allocate_rect(part, Sense::click()).clicked()).inner {
+            sheet.keyframing = i == 1;
+        }
+    }
+
+    // the presets and the recent sizes
+    let columns =
+        [("Presets", x0, library::project_presets()), ("Recent", x0 + half + pj::FIELD_GAP, sheet.recent.clone())];
+    let mut take = None;
+    for (title, left, configs) in columns {
+        text(
+            &p,
+            pos2(left + 1.5, card.top() + pj::PRESETS_MID),
+            Align2::LEFT_CENTER,
+            title,
+            semibold(pj::PRESETS_SIZE),
+            c(K.presets_title),
+        );
+        for (i, config) in configs.iter().enumerate() {
+            let chip = Rect::from_min_size(
+                pos2(left, card.top() + pj::CHIPS_TOP + i as f32 * pj::CHIP_PITCH),
+                vec2(half, pj::CHIP_HEIGHT),
+            );
+            p.rect_filled(chip, pj::CHIP_RADIUS, c(K.chip));
+            let labels = library::config_labels(config.clone());
+            if let [size, fps] = labels.as_slice() {
+                text(
+                    &p,
+                    pos2(chip.left() + pj::CHIP_TEXT_X, chip.center().y),
+                    Align2::LEFT_CENTER,
+                    size,
+                    regular(pj::CHIP_TEXT_SIZE),
+                    c(K.chip_text),
+                );
+                text(
+                    &p,
+                    pos2(chip.right() - pj::CHIP_FPS_RIGHT, chip.center().y),
+                    Align2::RIGHT_CENTER,
+                    fps,
+                    regular(pj::CHIP_TEXT_SIZE),
+                    c(K.chip_text),
+                );
+            }
+            let divider = Rect::from_center_size(
+                pos2(chip.right() - pj::CHIP_DIVIDER, chip.center().y),
+                vec2(2.0, pj::CHIP_HEIGHT - 12.0),
+            );
+            p.rect_filled(divider, 1, c(K.chip_divider));
+            let area = egui::Area::new(ui.scope_id().with(("chip", title, i)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(chip.min);
+            if area.show(ui.ctx(), |ui| ui.allocate_rect(chip, Sense::click()).clicked()).inner {
+                take = Some(config.clone());
+            }
+        }
+    }
+    if let Some(config) = take {
+        sheet.take(&config);
+    }
+
+    // Cancel and Create
+    let by = card.bottom() - pj::SHEET_PAD - pj::BUTTON_HEIGHT;
+    let cancel = Rect::from_min_size(pos2(x0, by), vec2(pj::CANCEL_WIDTH, pj::BUTTON_HEIGHT));
+    let create = Rect::from_min_max(
+        pos2(cancel.right() + pj::BUTTON_GAP, by),
+        pos2(card.right() - pj::SHEET_PAD, by + pj::BUTTON_HEIGHT),
+    );
+    p.rect_filled(cancel, pj::CANCEL_RADIUS, c(K.cancel));
+    text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", regular(pj::CANCEL_TEXT_SIZE), c(K.value));
+    p.rect_filled(create, pj::CREATE_RADIUS, c(K.create));
+    text(&p, create.center(), Align2::CENTER_CENTER, "Create", regular(pj::CREATE_TEXT_SIZE), c(K.create_text));
+    let hit = |ui: &mut Ui, r: Rect, id: &str| {
+        let area =
+            egui::Area::new(ui.scope_id().with(("sheet button", id))).order(egui::Order::Foreground).fixed_pos(r.min);
+        area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner
+    };
+    if hit(ui, cancel, "cancel") {
+        return SheetOutcome::Close;
+    }
+    if hit(ui, create, "create") {
+        sheet.fps = library::number_from_text(sheet.fps_text.clone(), 1, 60, sheet.fps);
+        return match library.create(sheet.config()) {
+            Ok(path) => SheetOutcome::Open(path),
+            Err(e) => SheetOutcome::Failed(format!("The project couldn't be made: {e}")),
+        };
+    }
+    SheetOutcome::Stay
+}

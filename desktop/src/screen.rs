@@ -9,8 +9,6 @@ use tooncraft_core::gpu::Renderer;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::ui::{self, UiState};
-
 pub struct Screen {
     pub window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -72,14 +70,16 @@ impl Screen {
         }
     }
 
-    /// Runs the interface over `session` and shows it.
-    pub fn frame(&mut self, session: &Session, state: &mut UiState) {
+    /// Runs the interface (`run`) and shows it: over the canvas of `session` when `canvas`, else
+    /// over the projects screen's colour.
+    pub fn frame(&mut self, session: &Session, canvas: bool, run: impl FnMut(&mut egui::Ui)) {
         let raw = self.egui.take_egui_input(&self.window);
-        let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| ui::editor(ui, session, state));
-        self.draw(output, session);
+        let mut run = run;
+        let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| run(ui));
+        self.draw(output, session, canvas);
     }
 
-    fn draw(&mut self, output: egui::FullOutput, session: &Session) {
+    fn draw(&mut self, output: egui::FullOutput, session: &Session, canvas: bool) {
         let egui::FullOutput { platform_output, mut textures_delta, shapes, pixels_per_point, viewport_output } =
             output;
         self.egui.handle_platform_output(&self.window, platform_output);
@@ -106,7 +106,12 @@ impl Screen {
             | wgpu::CurrentSurfaceTexture::Validation => return,
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let canvas = session.render(&mut self.canvas, &self.device, &self.queue, &view, size);
+        let canvas = canvas.then(|| session.render(&mut self.canvas, &self.device, &self.queue, &view, size));
+        let clear = {
+            let k = tooncraft_core::projects::COLOURS.background;
+            let v = |s: u32| f64::from((k >> s) & 0xFF) / 255.0;
+            wgpu::Color { r: v(16), g: v(8), b: v(0), a: 1.0 }
+        };
         let (device, queue) = (&self.device, &self.queue);
         let jobs = self.egui.egui_ctx().tessellate(shapes, pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point };
@@ -119,8 +124,11 @@ impl Screen {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    // over the canvas
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    // over the canvas, or a cleared screen
+                    ops: wgpu::Operations {
+                        load: if canvas.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(clear) },
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -129,7 +137,7 @@ impl Screen {
             });
             self.renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
-        queue.submit([canvas].into_iter().chain(uploads).chain([encoder.finish()]));
+        queue.submit(canvas.into_iter().chain(uploads).chain([encoder.finish()]));
         self.window.pre_present_notify();
         queue.present(frame);
         // the interface asked for another frame at once (an animation running)

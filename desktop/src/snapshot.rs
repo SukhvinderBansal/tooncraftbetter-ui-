@@ -1,9 +1,10 @@
 //! A frame of the interface drawn without a window, to a PNG, for comparing with the reference:
-//! `tooncraft --snapshot out.png [WIDTHxHEIGHT] [SCALE] [fresh|expanded|drawn]`. Sizes in interface
-//! units; the picture is SCALE pixels per unit (2 by default).
+//! `tooncraft --snapshot out.png [WIDTHxHEIGHT] [SCALE] [fresh|expanded|drawn|...]`. Sizes in
+//! interface units; the picture is SCALE pixels per unit (2 by default). The `projects…` scenes
+//! and `new-project` show the projects screen over a library of sample projects made for it.
 
 use tooncraft_core::gpu::{Gpu, Renderer, read_texture, wgpu};
-use tooncraft_core::{Phase, PointerEvent, PointerKind, Session};
+use tooncraft_core::{Library, Phase, PointerEvent, PointerKind, Session};
 
 use crate::ui::{self, UiState};
 
@@ -20,6 +21,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let session = Session::new();
     let ctx = egui::Context::default();
     ui::install_fonts(&ctx);
+    if scene.starts_with("projects") || scene == "new-project" {
+        return projects_scene(&gpu, &ctx, path, (w, h), scale, scene);
+    }
     // the drawn scene shows the sliders' labels too
     let mut state = UiState::default();
     state.labels = scene == "drawn" || scene.starts_with("layers") || scene == "properties";
@@ -79,7 +83,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
+    write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
 
+/// Draws `output` (over the canvas of `session`, if any) and writes it as a PNG to `path`.
+fn write(
+    gpu: &Gpu,
+    ctx: &egui::Context,
+    output: egui::FullOutput,
+    mut textures: egui::TexturesDelta,
+    session: Option<&Session>,
+    (pw, ph): (u32, u32),
+    path: &str,
+) -> Result<(), String> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("snapshot"),
@@ -93,7 +109,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut canvas = Renderer::new(&gpu.device, format);
-    let canvas_cmds = session.render(&mut canvas, &gpu.device, &gpu.queue, &view, (pw, ph));
+    let canvas_cmds = session.map(|s| s.render(&mut canvas, &gpu.device, &gpu.queue, &view, (pw, ph)));
     let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
     for (id, deltas) in &textures.set {
         for delta in deltas {
@@ -112,7 +128,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 view: &view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: if canvas_cmds.is_some() {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -121,8 +144,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         });
         renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
     }
-    gpu.queue.submit([canvas_cmds].into_iter().chain(uploads).chain([encoder.finish()]));
-    let pixels = read_texture(&gpu, &target, pw, ph)?;
+    gpu.queue.submit(canvas_cmds.into_iter().chain(uploads).chain([encoder.finish()]));
+    let pixels = read_texture(gpu, &target, pw, ph)?;
     let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
     let mut png = png::Encoder::new(std::io::BufWriter::new(file), pw, ph);
     png.set_color(png::ColorType::Rgba);
@@ -131,6 +154,149 @@ pub fn run(args: &[String]) -> Result<(), String> {
     writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
     log::info!("snapshot {pw}×{ph} written to {path}");
     Ok(())
+}
+
+/// The projects screen over a library of sample projects (made afresh in a folder of its own):
+/// `projects` (the grid; landscape by its size), `projects-list`, `projects-select` (a project
+/// checked), `projects-selectmode`, `projects-view` (the view popover), `projects-help`,
+/// `projects-folder` (a folder among them), `projects-infolder` (inside it), `new-project`.
+fn projects_scene(
+    gpu: &Gpu,
+    ctx: &egui::Context,
+    path: &str,
+    (w, h): (f32, f32),
+    scale: f32,
+    scene: &str,
+) -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("tooncraft-snapshot-library-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let made = sample_library(&dir, scene);
+    let result = made.and_then(|library| {
+        let mut st = crate::projects::ProjectsUi::default();
+        // the reference's portrait screen has the status bar's 30 at the top; both have the home
+        // indicator's 25 at the bottom
+        st.insets = (if h > w { 30.0 } else { 0.0 }, 25.0);
+        match scene {
+            "projects-list" => library.set_view_mode(tooncraft_core::ViewMode::List),
+            "projects-select" => library.long_press("Demo.tsproj".into()),
+            "projects-selectmode" => library.set_selecting(true),
+            "projects-view" => st.popover = Some(crate::projects::Pop::View),
+            "projects-help" => st.popover = Some(crate::projects::Pop::Help),
+            "projects-infolder" => {
+                library.tap("TC Test Folder".into());
+            }
+            "new-project" => st.sheet = Some(crate::projects::Sheet::new(library.recent_configs())),
+            _ => {}
+        }
+        let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
+        let clock = std::cell::Cell::new(0.0f64);
+        let input = || {
+            clock.set(clock.get() + 1.0);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                time: Some(clock.get()),
+                ..Default::default()
+            };
+            if let Some(v) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+                v.native_pixels_per_point = Some(scale);
+            }
+            raw
+        };
+        let mut textures = egui::TexturesDelta::default();
+        for _ in 0..2 {
+            textures.append(
+                ctx.run_ui(input(), |ui| {
+                    crate::projects::show(ui, &library, &mut st);
+                })
+                .textures_delta,
+            );
+        }
+        let mut output = ctx.run_ui(input(), |ui| {
+            crate::projects::show(ui, &library, &mut st);
+        });
+        textures.append(std::mem::take(&mut output.textures_delta));
+        write(gpu, ctx, output, textures, None, (pw, ph), path)
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// A library in `dir` like the one the reference screens were taken of: "Unnamed" (a stroke
+/// across it) made last, "Demo" before it, and for the folder scenes "TC Test Folder" too.
+fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<Library>, String> {
+    let make = |name: &str, points: &[(f32, f32)], age: u64| -> Result<(), String> {
+        let s = Session::with_canvas(1920, 1080, 24);
+        s.set_viewport(1920.0, 1080.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.set_brush_size(0.12);
+        let map = s.view_map();
+        let at = |(x, y): (f32, f32)| {
+            let m = |i: usize| map.get(i).copied().unwrap_or(0.0);
+            let (a, b, c, d, e, f) = (m(0), m(1), m(2), m(3), m(4), m(5));
+            (a * x + c * y + e, b * x + d * y + f)
+        };
+        for (i, pt) in points.iter().enumerate() {
+            let phase = if i == 0 {
+                Phase::Down
+            } else if i + 1 == points.len() {
+                Phase::Up
+            } else {
+                Phase::Move
+            };
+            let (x, y) = at(*pt);
+            s.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x,
+                y,
+                pressure: 1.0,
+                radius: 0.0,
+                time: 0.0,
+            });
+        }
+        let file = dir.join(format!("{name}.tsproj"));
+        let bytes = s.project_file().map_err(|e| e.to_string())?;
+        std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+        // named through the library, as a user would
+        Library::new(dir.to_string_lossy().into_owned())
+            .rename(format!("{name}.tsproj"), name.to_owned())
+            .map_err(|e| e.to_string())?;
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.set_modified(when))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    // a "W", and a wave
+    let w: Vec<(f32, f32)> = (0..=40)
+        .map(|i| {
+            let t = i as f32 / 40.0;
+            (400.0 + t * 1000.0, 300.0 + 400.0 * (t * std::f32::consts::PI * 3.0).sin().abs())
+        })
+        .collect();
+    let wave: Vec<(f32, f32)> = (0..=40)
+        .map(|i| {
+            let t = i as f32 / 40.0;
+            (400.0 + t * 1100.0, 540.0 + 250.0 * (t * std::f32::consts::PI * 2.0).cos())
+        })
+        .collect();
+    make("Demo", &wave, 7200)?;
+    make("Unnamed", &w, 3600)?;
+    let library = Library::new(dir.to_string_lossy().into_owned());
+    // as if a project of the default size had been made
+    std::fs::write(dir.join(".library"), br#"{"v":1,"recent":[{"w":1920,"h":1080,"fps":24,"workflow":0}]}"#)
+        .map_err(|e| e.to_string())?;
+    let library = if scene.contains("folder") {
+        std::fs::create_dir(dir.join("TC Test Folder")).map_err(|e| e.to_string())?;
+        Library::new(dir.to_string_lossy().into_owned())
+    } else {
+        drop(library);
+        Library::new(dir.to_string_lossy().into_owned())
+    };
+    Ok(library)
 }
 
 /// Sets the project up for a scene: `expanded` opens the timeline; `drawn` draws a few frames and

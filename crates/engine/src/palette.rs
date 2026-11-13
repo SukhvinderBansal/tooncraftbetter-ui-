@@ -3,8 +3,9 @@
 //! picker lists are named by a library document (`{"v", "currentPalette", "palettes": [...]}`).
 //!
 //! Reading is lenient: a colour is read from `{"rgba": {"r", "g", "b", "a"}}` (parts 0..1) or
-//! `{"hex": "#RRGGBB"}`, missing keys take their defaults, and keys we don't know are kept and
-//! written back. Writing gives every colour the `rgba` form.
+//! `{"hex": "#RRGGBB"}` (black when it doesn't read), a gradient (which this app doesn't show) by
+//! its first colour, missing keys take their defaults, and keys we don't know are kept and written
+//! back, as is every entry left unchanged. Writing gives every changed colour the `rgba` form.
 
 use serde_json::{Map, Value, json};
 
@@ -171,14 +172,32 @@ pub fn hex_text(rgb: u32) -> String {
 
 /// A colour entry's colour: its `rgba` parts, else its `hex`.
 fn read_colour(entry: &Value) -> Option<Rgba> {
-    if let Some(c) = get(entry, "rgba").filter(|c| c.is_object()) {
-        let part = |k: &str| get(c, k).and_then(number);
-        let (r, g, b) = (part("r")?, part("g")?, part("b")?);
-        let a = part("a").unwrap_or(1.0);
-        return Some(Rgba::new(r as f32, g as f32, b as f32, a as f32).clamped());
+    if let Some(c) = get(entry, "rgba") {
+        return parts(c);
     }
-    let hex = parse_hex(str_at(entry, "hex")?)?;
-    Some(Rgba::from_rgb_hex(hex))
+    if let Some(hex) = get(entry, "hex") {
+        // a hexadecimal colour that doesn't read is black
+        return Some(hex.as_str().and_then(parse_hex).map_or(Rgba::BLACK, Rgba::from_rgb_hex));
+    }
+    // a gradient (not shown here): its first colour stands for it
+    get(entry, "gradient").and_then(first_parts)
+}
+
+/// A colour from `{"r", "g", "b", "a"}` (parts 0..1, alpha 1 when missing).
+fn parts(c: &Value) -> Option<Rgba> {
+    let part = |k: &str| get(c, k).and_then(number);
+    let (r, g, b) = (part("r")?, part("g")?, part("b")?);
+    let a = part("a").unwrap_or(1.0);
+    Some(Rgba::new(r as f32, g as f32, b as f32, a as f32).clamped())
+}
+
+/// The first colour of parts anywhere in `v`, depth first.
+fn first_parts(v: &Value) -> Option<Rgba> {
+    match v {
+        Value::Object(m) => parts(v).or_else(|| m.values().find_map(first_parts)),
+        Value::Array(a) => a.iter().find_map(first_parts),
+        _ => None,
+    }
 }
 
 /// A palette from its file's JSON; `None` if it isn't a palette at all.
@@ -306,7 +325,7 @@ mod tests {
         assert!(read(&json!({"name": "x"})).is_none());
         let p = read(&json!({"colors": [{"hex": "nope"}, {"hex": "abc"}, 7], "tag": {"a": 1}})).unwrap();
         assert_eq!((p.capacity, p.name.as_str()), (CAPACITY, ""));
-        assert_eq!(p.slot_colours()[..3], [None, Some(0xAABBCC), None]);
+        assert_eq!(p.slot_colours()[..3], [Some(0x000000), Some(0xAABBCC), None]);
         let w = write(&p);
         assert_eq!(w["tag"], json!({"a": 1}));
         assert_eq!(w["v"], json!(1));
@@ -314,9 +333,10 @@ mod tests {
         let many: Vec<Value> = (0..40).map(|i| json!({"hex": format!("#0000{i:02X}")})).collect();
         let p = read(&json!({"capacity": 30, "colors": many})).unwrap();
         assert_eq!(p.slots.len(), 30);
-        // a gradient entry goes back untouched while unchanged
-        let g = json!({"rgba": {"r": 1, "g": 0, "b": 0, "a": 1}, "gradient": {"stops": [1, 2]}});
-        let p = read(&json!({"colors": [g.clone()]})).unwrap();
+        // a gradient entry goes back untouched while unchanged, shown by its first colour
+        let g = json!({"rgba": null, "gradient": {"stops": [{"c": {"r": 0, "g": 0, "b": 1}, "l": 0}]}});
+        let p = read(&json!({"colors": [g.clone(), {"rgba": null, "gradient": null}]})).unwrap();
+        assert_eq!(p.slot_colours()[..2], [Some(0x0000FF), None]);
         assert_eq!(write(&p)["colors"][0], g);
     }
 

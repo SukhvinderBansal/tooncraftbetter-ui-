@@ -1,0 +1,139 @@
+//! The renderer on a real device (skipped where there is no GPU): composites read back pixel by
+//! pixel.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use tooncraft_engine::raster::Raster;
+use tooncraft_gpu::{Frame, FrameLayer, Gpu, Renderer, read_texture, wgpu};
+
+fn gpu() -> Option<Gpu> {
+    match Gpu::headless() {
+        Ok(g) => {
+            g.device.on_uncaptured_error(std::sync::Arc::new(|e| panic!("GPU error: {e}")));
+            Some(g)
+        }
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            None
+        }
+    }
+}
+
+fn target(gpu: &Gpu, w: u32, h: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn fill(r: &mut Raster, x0: u32, y0: u32, x1: u32, y1: u32, px: [u8; 4]) {
+    use tooncraft_engine::raster::TILE;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let tile = r.tile_mut(x / TILE, y / TILE).unwrap();
+            let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+            tile.px[at..at + 4].copy_from_slice(&px);
+        }
+    }
+}
+
+fn at(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * width + x) * 4) as usize;
+    pixels[i..i + 4].try_into().unwrap()
+}
+
+fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2)
+}
+
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+#[test]
+fn layers_composite_over_the_paper_with_opacity_and_tint() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 10, 10, 30, 30, [0, 0, 0, 255]);
+    let mut ghost = Raster::new(w, h);
+    fill(&mut ghost, 50, 10, 70, 30, [0, 0, 0, 255]);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let frame = Frame {
+        canvas: (w, h),
+        paper: Some([1.0, 1.0, 1.0]),
+        layers: vec![
+            FrameLayer { id: 2, pixels: &ghost, opacity: 0.5, tint: Some([1.0, 0.0, 0.0]) },
+            FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None },
+        ],
+        revision: 1,
+    };
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let cmds = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0]);
+    gpu.queue.submit([cmds]);
+    let px = r.read_canvas(&gpu).unwrap();
+    assert!(close(at(&px, w, 20, 20), [0, 0, 0, 255]));
+    // red at half over white
+    assert!(close(at(&px, w, 60, 20), [255, 128, 128, 255]), "{:?}", at(&px, w, 60, 20));
+    assert!(close(at(&px, w, 90, 70), [255, 255, 255, 255]));
+    assert_eq!(r.kept_layers(), 2);
+}
+
+#[test]
+fn the_canvas_shows_through_the_view_over_the_surround() {
+    let Some(gpu) = gpu() else { return };
+    let ink = Raster::new(40, 40);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let frame = Frame {
+        canvas: (40, 40),
+        paper: Some([1.0, 1.0, 1.0]),
+        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None }],
+        revision: 1,
+    };
+    let (tw, th) = (100, 100);
+    let out = target(&gpu, tw, th);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    // twice the size, its corner at (10, 20)
+    let map = [2.0, 0.0, 0.0, 2.0, 10.0, 20.0];
+    let surround = [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0];
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 5, 5), [20, 20, 20, 255]));
+    assert!(close(at(&px, tw, 50, 60), [255, 255, 255, 255]));
+    assert!(close(at(&px, tw, 89, 99), [255, 255, 255, 255]));
+    assert!(close(at(&px, tw, 91, 50), [20, 20, 20, 255]));
+}
+
+#[test]
+fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (130, 70);
+    let mut ink = Raster::new(w, h);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, ink: &Raster, revision: u64| {
+        let frame = Frame {
+            canvas: (w, h),
+            paper: None,
+            layers: vec![FrameLayer { id: 1, pixels: ink, opacity: 1.0, tint: None }],
+            revision,
+        };
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0; 4])]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    let first = draw(&mut r, &ink, 1);
+    assert_eq!(at(&first, w, 129, 69), [0, 0, 0, 0]);
+    fill(&mut ink, 120, 60, 130, 70, [0, 0, 255, 255]);
+    let second = draw(&mut r, &ink, 1);
+    assert!(close(at(&second, w, 129, 69), [0, 0, 255, 255]));
+    // undone: the tile is gone, its texture cleared
+    let cleared = Raster::new(w, h);
+    let third = draw(&mut r, &cleared, 1);
+    assert_eq!(at(&third, w, 129, 69), [0, 0, 0, 0]);
+}

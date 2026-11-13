@@ -31,6 +31,7 @@ tooncraft-engine = { path = "crates/engine" }
 tooncraft-gpu = { path = "crates/gpu" }
 tooncraft-core = { path = "crates/core" }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "wgsl", "naga-ir"] }
+bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 log = "0.4"
 parking_lot = "0.12"

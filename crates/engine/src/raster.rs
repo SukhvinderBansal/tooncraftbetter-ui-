@@ -1,0 +1,240 @@
+//! A pixel layer's picture: premultiplied RGBA bytes in square tiles, only the painted ones kept.
+//!
+//! Tiles are shared between copies (an undo step, a duplicated drawing) and copied on the first
+//! change. Each change stamps the tile with a new version, unique across the process, so the
+//! renderer can tell which tiles to send to the GPU again without keeping them itself.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::geom::IRect;
+
+/// A tile's side in pixels.
+pub const TILE: u32 = 64;
+/// Bytes in a tile.
+pub const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
+
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
+
+/// A new version stamp, never 0 (0 stands for "no tile").
+pub fn next_version() -> u64 {
+    NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One tile: `TILE` × `TILE` premultiplied RGBA pixels, row by row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub px: Box<[u8]>,
+    /// Stamped on every change (see [`next_version`]).
+    pub version: u64,
+}
+
+impl Tile {
+    pub fn transparent() -> Tile {
+        Tile { px: vec![0; TILE_BYTES].into_boxed_slice(), version: next_version() }
+    }
+
+    /// Whether every pixel is fully transparent.
+    pub fn is_clear(&self) -> bool {
+        self.px.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
+    }
+}
+
+/// A picture of `width` × `height` pixels in tiles.
+#[derive(Clone, Debug)]
+pub struct Raster {
+    width: u32,
+    height: u32,
+    cols: u32,
+    rows: u32,
+    tiles: Arc<Vec<Option<Arc<Tile>>>>,
+}
+
+impl PartialEq for Raster {
+    fn eq(&self, other: &Raster) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.tiles.iter().zip(other.tiles.iter()).all(|(a, b)| match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.px == b.px,
+                (Some(t), None) | (None, Some(t)) => t.is_clear(),
+            })
+    }
+}
+
+impl Raster {
+    /// A clear picture (at least one pixel each way).
+    pub fn new(width: u32, height: u32) -> Raster {
+        let (width, height) = (width.max(1), height.max(1));
+        let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
+        Raster { width, height, cols, rows, tiles: Arc::new(vec![None; (cols * rows) as usize]) }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Tiles across and down.
+    pub fn grid(&self) -> (u32, u32) {
+        (self.cols, self.rows)
+    }
+
+    fn slot(&self, tx: u32, ty: u32) -> Option<usize> {
+        (tx < self.cols && ty < self.rows).then_some((ty * self.cols + tx) as usize)
+    }
+
+    /// The tile at column `tx`, row `ty`, if it was ever painted.
+    pub fn tile(&self, tx: u32, ty: u32) -> Option<&Arc<Tile>> {
+        self.slot(tx, ty).and_then(|i| self.tiles.get(i)).and_then(Option::as_ref)
+    }
+
+    /// The tile's version, 0 for none.
+    pub fn tile_version(&self, tx: u32, ty: u32) -> u64 {
+        self.tile(tx, ty).map_or(0, |t| t.version)
+    }
+
+    /// The tile at `tx`, `ty` to change: made clear if there was none, copied if shared, and
+    /// stamped with a new version. None outside the picture.
+    pub fn tile_mut(&mut self, tx: u32, ty: u32) -> Option<&mut Tile> {
+        let i = self.slot(tx, ty)?;
+        let slot = Arc::make_mut(&mut self.tiles).get_mut(i)?;
+        let tile = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Tile::transparent())));
+        tile.version = next_version();
+        Some(tile)
+    }
+
+    /// Puts `tile` (or none) at `tx`, `ty`, as another picture of the same size had it.
+    pub fn set_tile(&mut self, tx: u32, ty: u32, tile: Option<Arc<Tile>>) {
+        if let Some(i) = self.slot(tx, ty)
+            && let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i)
+        {
+            *slot = tile;
+        }
+    }
+
+    /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let Some(tile) = self.tile(x / TILE, y / TILE) else { return [0; 4] };
+        let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+        match tile.px.get(at..at + 4) {
+            Some(&[r, g, b, a]) => [r, g, b, a],
+            _ => [0; 4],
+        }
+    }
+
+    /// Whether nothing is painted.
+    pub fn is_clear(&self) -> bool {
+        self.tiles.iter().flatten().all(|t| t.is_clear())
+    }
+
+    /// Clears everything.
+    pub fn clear(&mut self) {
+        *self = Raster::new(self.width, self.height);
+    }
+
+    /// Lets go of tiles that are fully transparent.
+    pub fn drop_clear_tiles(&mut self) {
+        if self.tiles.iter().flatten().any(|t| t.is_clear()) {
+            for slot in Arc::make_mut(&mut self.tiles).iter_mut() {
+                if slot.as_ref().is_some_and(|t| t.is_clear()) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// The whole picture.
+    pub fn bounds(&self) -> IRect {
+        IRect::from_size(self.width, self.height)
+    }
+
+    /// The tiles `rect` touches, as (column, row), clipped to the picture.
+    pub fn tiles_in(&self, rect: IRect) -> impl Iterator<Item = (u32, u32)> + use<> {
+        let r = rect.intersect(self.bounds());
+        let (t0x, t0y) = ((r.x0.max(0) as u32) / TILE, (r.y0.max(0) as u32) / TILE);
+        let (t1x, t1y) =
+            if r.is_empty() { (t0x, t0y) } else { ((r.x1 as u32).div_ceil(TILE), (r.y1 as u32).div_ceil(TILE)) };
+        (t0y..t1y).flat_map(move |ty| (t0x..t1x).map(move |tx| (tx, ty)))
+    }
+
+    /// The pixels inside `rect` (clipped to the picture), row by row, premultiplied.
+    pub fn read_rect(&self, rect: IRect) -> Vec<u8> {
+        let r = rect.intersect(self.bounds());
+        let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize * 4);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                out.extend_from_slice(&self.pixel(x as u32, y as u32));
+            }
+        }
+        out
+    }
+
+    /// The smallest rectangle holding every painted pixel, empty when nothing is.
+    pub fn painted_bounds(&self) -> IRect {
+        let mut out = IRect::EMPTY;
+        for ty in 0..self.rows {
+            for tx in 0..self.cols {
+                let Some(tile) = self.tile(tx, ty) else { continue };
+                for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+                    if p[3] > 0 {
+                        let (x, y) = (
+                            (tx * TILE) as i32 + (i as u32 % TILE) as i32,
+                            (ty * TILE) as i32 + (i as u32 / TILE) as i32,
+                        );
+                        out = out.union(IRect::new(x, y, x + 1, y + 1));
+                    }
+                }
+            }
+        }
+        out.intersect(self.bounds())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_are_shared_until_changed_and_stamped_on_change() {
+        let mut a = Raster::new(100, 70);
+        assert_eq!(a.grid(), (2, 2));
+        assert!(a.is_clear());
+        a.tile_mut(1, 1).unwrap().px[0..4].copy_from_slice(&[10, 20, 30, 255]);
+        assert_eq!(a.pixel(64, 64), [10, 20, 30, 255]);
+        let v = a.tile_version(1, 1);
+        let mut b = a.clone();
+        assert!(Arc::ptr_eq(a.tile(1, 1).unwrap(), b.tile(1, 1).unwrap()));
+        b.tile_mut(1, 1).unwrap().px[0] = 99;
+        // the copy changed alone, with a new stamp
+        assert_eq!(a.pixel(64, 64)[0], 10);
+        assert_eq!(b.pixel(64, 64)[0], 99);
+        assert!(b.tile_version(1, 1) > v);
+        assert_eq!(a.tile_version(0, 0), 0);
+        assert!(a.tile_mut(2, 0).is_none());
+    }
+
+    #[test]
+    fn tiles_in_a_rect_and_reading_it_back() {
+        let r = Raster::new(200, 100);
+        let tiles: Vec<_> = r.tiles_in(IRect::new(60, 10, 130, 70)).collect();
+        assert_eq!(tiles, vec![(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)]);
+        assert_eq!(r.tiles_in(IRect::new(-50, -50, -1, -1)).count(), 0);
+        assert_eq!(r.tiles_in(IRect::new(190, 90, 400, 400)).collect::<Vec<_>>(), vec![(2, 1), (3, 1)]);
+        assert_eq!(r.read_rect(IRect::new(195, 95, 300, 300)).len(), 5 * 5 * 4);
+    }
+
+    #[test]
+    fn clear_tiles_are_dropped_and_painted_bounds_found() {
+        let mut r = Raster::new(130, 130);
+        r.tile_mut(0, 0);
+        r.tile_mut(1, 1).unwrap().px[((3 * TILE + 5) * 4 + 3) as usize] = 255;
+        assert_eq!(r.painted_bounds(), IRect::new(69, 67, 70, 68));
+        r.drop_clear_tiles();
+        assert!(r.tile(0, 0).is_none() && r.tile(1, 1).is_some());
+        assert!(Raster::new(10, 10).painted_bounds().is_empty());
+    }
+}

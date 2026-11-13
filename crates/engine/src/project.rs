@@ -1,0 +1,224 @@
+//! The document: a project of scenes; a scene (a clip) of animation layers over a paper colour; an
+//! animation layer of drawings placed along the frames; a drawing of its own stack of drawing
+//! layers, each a picture.
+//!
+//! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
+
+use crate::colour::Rgba;
+use crate::raster::Raster;
+
+/// Ids are unique within a project.
+pub type Id = u64;
+
+/// The project's sizes and rates, kept within what the app allows.
+pub const MIN_SIDE: u32 = 1;
+pub const MAX_SIDE: u32 = 4096;
+pub const MIN_FPS: u32 = 1;
+pub const MAX_FPS: u32 = 60;
+pub const DEFAULT_FPS: u32 = 24;
+pub const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
+
+/// One layer of a drawing: a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawingLayer {
+    pub id: Id,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    /// 0..1.
+    pub opacity: f32,
+    pub pixels: Raster,
+}
+
+/// One drawing on an animation layer, showing from `start` for `length` frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub id: Id,
+    pub start: u32,
+    pub length: u32,
+    /// Its own layers, the top one first.
+    pub layers: Vec<DrawingLayer>,
+}
+
+impl Drawing {
+    /// The last frame it shows on.
+    pub fn end(&self) -> u32 {
+        self.start.saturating_add(self.length.max(1) - 1)
+    }
+
+    pub fn covers(&self, frame: u32) -> bool {
+        self.start <= frame && frame <= self.end()
+    }
+
+    /// Whether nothing is drawn on any of its layers.
+    pub fn is_clear(&self) -> bool {
+        self.layers.iter().all(|l| l.pixels.is_clear())
+    }
+}
+
+/// A row of the timeline: drawings placed along the frames, in order, never overlapping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationLayer {
+    pub id: Id,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    /// Shows its neighbouring drawings faintly while another layer is selected.
+    pub onion_skin: bool,
+    pub drawings: Vec<Drawing>,
+}
+
+/// A scene: its own timeline of animation layers over a paper colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub id: Id,
+    pub name: String,
+    pub fps: u32,
+    /// The timeline's rows, the top one first.
+    pub layers: Vec<AnimationLayer>,
+    /// The "Background" row: the paper's colour, and whether it shows.
+    pub background: Rgba,
+    pub background_visible: bool,
+}
+
+impl Clip {
+    /// The number of frames: up to the last frame any drawing shows on, at least one.
+    pub fn length(&self) -> u32 {
+        self.layers.iter().flat_map(|l| l.drawings.iter().map(Drawing::end)).max().unwrap_or(1).max(1)
+    }
+}
+
+/// A project: its name, canvas size and scenes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub scenes: Vec<Clip>,
+    next_id: Id,
+}
+
+impl Project {
+    /// A new project as the app makes one: "Scene 1" holding "Layer 1" with one empty drawing at
+    /// frame 1, over a white paper.
+    pub fn new(name: &str, width: u32, height: u32, fps: u32) -> Project {
+        let mut p = Project {
+            name: name.to_owned(),
+            width: width.clamp(MIN_SIDE, MAX_SIDE),
+            height: height.clamp(MIN_SIDE, MAX_SIDE),
+            scenes: Vec::new(),
+            next_id: 1,
+        };
+        let scene = p.new_scene("Scene 1", fps);
+        p.scenes.push(scene);
+        p
+    }
+
+    /// A new id, unique in this project.
+    pub fn new_id(&mut self) -> Id {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// A new scene with one layer holding one empty drawing at frame 1.
+    pub fn new_scene(&mut self, name: &str, fps: u32) -> Clip {
+        let layer = self.new_animation_layer("Layer 1");
+        Clip {
+            id: self.new_id(),
+            name: name.to_owned(),
+            fps: fps.clamp(MIN_FPS, MAX_FPS),
+            layers: vec![layer],
+            background: Rgba::WHITE,
+            background_visible: true,
+        }
+    }
+
+    /// A new animation layer with one empty drawing at frame 1.
+    pub fn new_animation_layer(&mut self, name: &str) -> AnimationLayer {
+        let drawing = self.new_drawing(1, 1);
+        AnimationLayer {
+            id: self.new_id(),
+            name: name.to_owned(),
+            visible: true,
+            locked: false,
+            onion_skin: false,
+            drawings: vec![drawing],
+        }
+    }
+
+    /// A new empty drawing with one pixel layer.
+    pub fn new_drawing(&mut self, start: u32, length: u32) -> Drawing {
+        let layer = self.new_drawing_layer("Layer 1");
+        Drawing { id: self.new_id(), start: start.max(1), length: length.max(1), layers: vec![layer] }
+    }
+
+    /// A new clear pixel layer the canvas's size.
+    pub fn new_drawing_layer(&mut self, name: &str) -> DrawingLayer {
+        DrawingLayer {
+            id: self.new_id(),
+            name: name.to_owned(),
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            pixels: Raster::new(self.width, self.height),
+        }
+    }
+
+    /// A copy of `drawing` with new ids (its pictures shared until either changes).
+    pub fn copy_drawing(&mut self, drawing: &Drawing) -> Drawing {
+        let mut copy = drawing.clone();
+        copy.id = self.new_id();
+        for layer in &mut copy.layers {
+            layer.id = self.new_id();
+        }
+        copy
+    }
+
+    /// A name like `base` + " N" not yet used by any of `taken`: the lowest N from 1.
+    pub fn free_name<'a>(base: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+        (1..10_000)
+            .map(|n| format!("{base} {n}"))
+            .find(|name| !taken.clone().any(|t| t == name))
+            .unwrap_or_else(|| base.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_project_has_one_scene_one_layer_and_one_drawing() {
+        let p = Project::new("Unnamed", 1920, 1080, 24);
+        assert_eq!(p.scenes.len(), 1);
+        let clip = &p.scenes[0];
+        assert_eq!((clip.name.as_str(), clip.fps, clip.length()), ("Scene 1", 24, 1));
+        assert_eq!(clip.layers.len(), 1);
+        assert_eq!(clip.layers[0].name, "Layer 1");
+        let d = &clip.layers[0].drawings[0];
+        assert_eq!((d.start, d.length, d.end()), (1, 1, 1));
+        assert_eq!(d.layers[0].pixels.width(), 1920);
+        assert!(d.is_clear());
+        assert_eq!(clip.background, Rgba::WHITE);
+    }
+
+    #[test]
+    fn sizes_and_rates_are_kept_in_range_and_ids_unique() {
+        let mut p = Project::new("x", 0, 99_999, 500);
+        assert_eq!((p.width, p.height, p.scenes[0].fps), (1, 4096, 60));
+        let (a, b) = (p.new_id(), p.new_id());
+        assert_ne!(a, b);
+        let d = p.new_drawing(3, 2);
+        let copy = p.copy_drawing(&d);
+        assert_ne!(copy.id, d.id);
+        assert_ne!(copy.layers[0].id, d.layers[0].id);
+        assert_eq!(copy.layers[0].pixels, d.layers[0].pixels);
+    }
+
+    #[test]
+    fn free_names_count_up() {
+        let taken = ["Layer 1", "Layer 3"];
+        assert_eq!(Project::free_name("Layer", taken.iter().copied()), "Layer 2");
+    }
+}

@@ -10,6 +10,7 @@ use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::playback::{Loop, Player};
 use tooncraft_engine::project::{AnimationLayer, Clip, Drawing, Id, MAX_FPS, MIN_FPS, Project};
+use tooncraft_engine::projfile::EditState;
 use tooncraft_engine::timeline::ROOM_PAST_END;
 use tooncraft_engine::view::View;
 use tooncraft_gpu::{Frame, FrameLayer};
@@ -1172,6 +1173,48 @@ impl Editor {
             self.layer = 0;
             self.drawing_layer = 0;
             self.changed();
+        }
+    }
+
+    // ---- the project file ----
+
+    /// Opens `project` in place of the one open, where `state` says the editor was in it: a fresh
+    /// undo history, playback stopped, the canvas fitted unflipped.
+    pub fn open(&mut self, project: Project, state: &EditState) {
+        self.stroke = None;
+        self.picking = false;
+        self.retime = None;
+        self.merging = None;
+        self.player.pause();
+        self.history = History::new(UNDO_STEPS);
+        self.project = project;
+        self.scene = state.scene;
+        self.layer = state.layer;
+        self.drawing_layer = state.drawing_layer;
+        self.clamp_place();
+        self.frame = state.frame.clamp(1, self.reach());
+        self.onion = state.onion;
+        self.onion_enabled = state.onion_enabled;
+        self.looping = state.looping;
+        self.magnetic = state.magnetic;
+        self.keyframe_mode = state.keyframe_mode;
+        self.flip = (false, false);
+        self.fit();
+        self.changed();
+    }
+
+    /// Where the editor is in its project, as the project file keeps it.
+    pub fn edit_state(&self) -> EditState {
+        EditState {
+            scene: self.scene,
+            frame: self.frame,
+            layer: self.layer,
+            drawing_layer: self.selected_drawing_layer(),
+            onion: self.onion,
+            onion_enabled: self.onion_enabled,
+            looping: self.looping,
+            magnetic: self.magnetic,
+            keyframe_mode: self.keyframe_mode,
         }
     }
 

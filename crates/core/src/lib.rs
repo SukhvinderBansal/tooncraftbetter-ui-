@@ -30,6 +30,7 @@ use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::onion::{self, OnionMode, OnionOrder, OnionSkin};
 use tooncraft_engine::playback::{Loop, LoopMode};
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
+use tooncraft_engine::projfile;
 use tooncraft_gpu::{Renderer, wgpu};
 
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
@@ -322,6 +323,90 @@ impl std::fmt::Display for SessionError {
     }
 }
 
+/// Why a project file couldn't be opened or saved.
+#[derive(Debug, uniffi::Error)]
+pub enum FileError {
+    /// Neither a project file nor a project folder.
+    NotAProject { reason: String },
+    /// Made by a newer version of the app than this one reads.
+    Unsupported { reason: String },
+    /// A project file missing what every project has.
+    Damaged { reason: String },
+    /// The system couldn't read or write the file.
+    Io { reason: String },
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileError::NotAProject { reason } => write!(f, "not a project: {reason}"),
+            FileError::Unsupported { reason } => write!(f, "made by a newer version: {reason}"),
+            FileError::Damaged { reason } => write!(f, "damaged: {reason}"),
+            FileError::Io { reason } => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl From<projfile::Error> for FileError {
+    fn from(e: projfile::Error) -> FileError {
+        match e {
+            projfile::Error::NotAProject(reason) => FileError::NotAProject { reason },
+            projfile::Error::Unsupported(reason) => FileError::Unsupported { reason },
+            projfile::Error::Damaged(reason) => FileError::Damaged { reason },
+            projfile::Error::Io(reason) => FileError::Io { reason },
+        }
+    }
+}
+
+/// Something a project file held that the app left out (or changed) on opening it, and how many.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SkippedPart {
+    pub what: String,
+    pub count: u32,
+}
+
+/// A project just opened: its name, its scenes, and what was left out of it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedProject {
+    pub name: String,
+    pub scenes: u32,
+    pub skipped: Vec<SkippedPart>,
+}
+
+/// The file name for a project called `name` (`name.tsproj`, the characters a file name can't hold
+/// made `_`).
+#[uniffi::export]
+pub fn project_file_name(name: String) -> String {
+    projfile::file_name(&name)
+}
+
+/// Writes `bytes` to `path` whole: into a file beside it first, then over it, so that a failed save
+/// leaves the old file as it was.
+fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".saving");
+    let beside = std::path::PathBuf::from(beside);
+    let written = (|| {
+        let mut f = std::fs::File::create(&beside)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&beside, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
+}
+
+/// Seconds since 1970, UTC.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 pub(crate) struct State {
     pub(crate) editor: Editor,
     touches: touch::Touches,
@@ -385,6 +470,23 @@ impl Session {
     ) -> wgpu::CommandBuffer {
         let st = self.shared.state.lock();
         draw(&st.editor, renderer, device, queue, target, size)
+    }
+}
+
+impl Session {
+    fn open_read(&self, opened: projfile::Opened) -> OpenedProject {
+        let report = OpenedProject {
+            name: opened.project.name.clone(),
+            scenes: u32::try_from(opened.project.scenes.len()).unwrap_or(u32::MAX),
+            skipped: opened
+                .skipped
+                .iter()
+                .map(|(what, n)| SkippedPart { what: what.clone(), count: u32::try_from(*n).unwrap_or(u32::MAX) })
+                .collect(),
+        };
+        log::info!("opened project {:?}: {} scenes, left out {:?}", report.name, report.scenes, opened.skipped);
+        self.edit(|e| e.open(opened.project, &opened.state));
+        report
     }
 }
 
@@ -856,6 +958,46 @@ impl Session {
         self.edit(Editor::fast_forward);
     }
 
+    // ---- the project file ----
+
+    /// The open project as a project file's bytes (for the interface to write where it will).
+    pub fn project_file(&self) -> Result<Vec<u8>, FileError> {
+        // copied under the lock (its pictures are shared, not copied), packed outside it
+        let (project, state) = self.edit(|e| (e.project.clone(), e.edit_state()));
+        Ok(projfile::write(&project, &state, unix_now())?)
+    }
+
+    /// Saves the open project as a project file at `path`, replacing what is there only once the
+    /// whole file is written.
+    pub fn save_project(&self, path: String) -> Result<(), FileError> {
+        let bytes = self.project_file()?;
+        write_whole(std::path::Path::new(&path), &bytes).map_err(|e| FileError::Io { reason: format!("{path}: {e}") })
+    }
+
+    /// Opens the project file in `bytes` in place of the open project, with the editor where the
+    /// file says it was. The open project is left as it was if the file can't be read.
+    pub fn open_project_file(&self, bytes: Vec<u8>) -> Result<OpenedProject, FileError> {
+        let opened = projfile::read(&bytes)?;
+        Ok(self.open_read(opened))
+    }
+
+    /// Opens the project file (or unpacked project folder) at `path`, as [`Session::open_project_file`].
+    pub fn open_project(&self, path: String) -> Result<OpenedProject, FileError> {
+        let at = std::path::Path::new(&path);
+        let opened = if at.is_dir() {
+            projfile::read_folder(at)?
+        } else {
+            let bytes = std::fs::read(at).map_err(|e| FileError::Io { reason: format!("{path}: {e}") })?;
+            projfile::read(&bytes)?
+        };
+        Ok(self.open_read(opened))
+    }
+
+    /// The open project's name.
+    pub fn project_name(&self) -> String {
+        self.edit(|e| e.project.name.clone())
+    }
+
     // ---- the window (Android) ----
 
     /// Starts drawing into the window `window` (an id from `NativeWindows.acquire`), `width` ×
@@ -978,6 +1120,80 @@ mod tests {
         s.set_loop_settings(l);
         assert_eq!(s.loop_settings(), LoopSettings { enabled: true, start: Some(1), end: Some(4), boomerang: true });
         assert!(s.timeline().looping);
+    }
+
+    /// Draws a stroke across the canvas of a session whose view is the canvas itself.
+    fn stroke(s: &Session, y: f32) {
+        for (phase, x) in [(Phase::Down, 100.0), (Phase::Move, 150.0), (Phase::Up, 200.0)] {
+            s.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x,
+                y,
+                pressure: 0.5,
+                radius: 0.0,
+                time: 0.0,
+            });
+        }
+    }
+
+    #[test]
+    fn a_saved_project_opens_again_where_the_editor_was() {
+        let s = Session::with_canvas(200, 100, 12);
+        s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        stroke(&s, 100.0);
+        s.add_drawing();
+        s.add_layer();
+        stroke(&s, 80.0);
+        s.go_to_frame(2);
+        s.set_onion_skin(true);
+        s.set_loop_settings(LoopSettings { enabled: true, start: Some(1), end: Some(2), boomerang: true });
+        s.set_magnetic(false);
+        let before = s.timeline();
+        let painted = |t: &TimelineInfo| t.rows.iter().flat_map(|r| &r.cells).filter(|c| !c.clear).count();
+        assert_eq!(painted(&before), 2);
+        let dir = std::env::temp_dir().join(format!("tooncraft-core-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(project_file_name("My Walk".into()));
+        s.save_project(path.to_string_lossy().into_owned()).unwrap();
+        // saved again over it: replaced whole, nothing left beside it
+        s.save_project(path.to_string_lossy().into_owned()).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let other = Session::new();
+        let opened = other.open_project(path.to_string_lossy().into_owned());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, [std::ffi::OsString::from("My Walk.tsproj")]);
+        let opened = opened.unwrap();
+        assert_eq!(opened, OpenedProject { name: "Unnamed".into(), scenes: 1, skipped: Vec::new() });
+        assert_eq!(other.canvas_size(), CanvasSize { width: 200, height: 100 });
+        let after = other.timeline();
+        // the same rows and drawings (their ids are new), frame, onion skin, loop and magnet
+        let cells = |t: &TimelineInfo| -> Vec<Vec<(u32, u32, bool)>> {
+            t.rows.iter().map(|r| r.cells.iter().map(|c| (c.start, c.length, c.clear)).collect()).collect()
+        };
+        assert_eq!(cells(&after), cells(&before));
+        assert_eq!(
+            (after.frame, after.fps, after.onion_skin, after.looping, after.magnetic),
+            (2, 12, true, true, false)
+        );
+        assert_eq!(other.loop_settings(), LoopSettings { enabled: true, start: None, end: Some(2), boomerang: true });
+        assert!(!other.tool_state().can_undo);
+        // the bytes open the same
+        let third = Session::new();
+        third.open_project_file(s.project_file().unwrap()).unwrap();
+        assert_eq!(cells(&third.timeline()), cells(&before));
+    }
+
+    #[test]
+    fn a_file_that_isnt_a_project_leaves_the_open_one_as_it_was() {
+        let s = Session::with_canvas(200, 100, 12);
+        s.add_layer();
+        let before = s.timeline();
+        assert!(matches!(s.open_project_file(b"not a project".to_vec()), Err(FileError::NotAProject { .. })));
+        assert!(matches!(s.open_project("no/such/file.tsproj".into()), Err(FileError::Io { .. })));
+        assert_eq!(s.timeline(), before);
+        assert!(s.save_project("no/such/folder/x.tsproj".into()).is_err());
     }
 
     #[test]

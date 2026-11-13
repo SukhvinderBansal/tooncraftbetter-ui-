@@ -50,7 +50,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -129,7 +129,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
         }
-        RightBar(s, vm, w, tools, tl, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen })
+        RightBar(s, vm, w, tools, tl, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
+            popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
+            anchor = Offset(w - z.sideBar / 2f, z.topBar + z.button / 2f)
+        })
         if (layersOpen) {
             val tab = if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
             LayersPanel(s, vm, w, z.topBar + tab, h - timelineH)
@@ -144,6 +147,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.COLOUR -> ColourPopover(s, vm, h, anchor.x, anchor.y) { popover = null }
             null -> {}
         }
     }
@@ -298,18 +302,13 @@ private fun RightBar(
     propertiesOpen: Boolean,
     onLayers: () -> Unit,
     onProperties: () -> Unit,
+    onColour: () -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
     val x = w - z.sideBar
     At(x, z.topBar, z.button, z.button) {
-        Canvas(
-            Modifier.fillMaxSize().clickable {
-                // a stand-in until the colour picker: black and white
-                s.setColour(if (tools.colour == 0u) 0xFFFFFFu else 0x000000u)
-                vm.changed()
-            },
-        ) {
+        Canvas(Modifier.fillMaxSize().clickable(onClick = onColour)) {
             drawCircle(rgb(tools.colour), radius = 15f * density)
             drawCircle(Color(0xFF707070), radius = 15f * density, style = androidx.compose.ui.graphics.drawscope.Stroke(width = density))
         }

@@ -1,0 +1,167 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.RowAction
+import io.github.artcraftandroid.tooncraft.core.Session
+
+/** A card: the panel's lighter fill, round corners, its title at the top. */
+@Composable
+private fun Card(x: Float, y: Float, w: Float, h: Float, title: String) {
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
+        Label(title, 16.3f, rgb(0xB2B2B2u), semibold = true)
+    }
+}
+
+/** The opacity row: caption and percentage, and a slider under them. */
+@Composable
+private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Float) -> Unit) {
+    val t = Look.theme
+    val change by rememberUpdatedState(onValue)
+    At(x + 15f, y + 4f, w - 30f, 20f) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Label("Opacity", 14f, rgb(0xB5B5B5u)) }
+            Label("${(value * 100f).toInt()}%", 15f, rgb(t.foreground))
+        }
+    }
+    At(x + 15f, y + 28f, w - 30f, 24f) {
+        Canvas(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                fun at(px: Float) = (px / size.width).coerceIn(0f, 1f)
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    change(at(down.position.x))
+                    drag(down.id) {
+                        change(at(it.position.x))
+                        it.consume()
+                    }
+                }
+            },
+        ) {
+            val u = density
+            val cy = size.height / 2
+            val px = size.width * value.coerceIn(0f, 1f)
+            drawRoundRect(Color(0xFF606060), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
+            drawRoundRect(rgb(t.sliderFill), Offset(0f, cy - 2 * u), Size(px, 4 * u), CornerRadius(2 * u))
+            drawCircle(rgb(t.foreground), 6 * u, Offset(px, cy))
+        }
+    }
+}
+
+/** A caption and a value with a chevron (a list it would open). */
+@Composable
+private fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String) {
+    val t = Look.theme
+    At(x + 15f, y, w - 30f, 47f) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(0xB5B5B5u)) }
+            Label("$value ›", 17f, rgb(t.foreground))
+        }
+    }
+}
+
+/** The app's switch: 51 by 31, off grey, on the accent, a white knob. */
+@Composable
+private fun Switch(x: Float, y: Float, on: Boolean, onTap: () -> Unit) {
+    At(x, y, 51f, 31f) {
+        Canvas(Modifier.fillMaxSize().clickable(onClick = onTap)) {
+            val u = density
+            drawRoundRect(if (on) rgb(Look.theme.accent1) else rgb(0x454545u), cornerRadius = CornerRadius(15.5f * u))
+            drawCircle(Color.White, 13.5f * u, Offset(if (on) size.width - 15.5f * u else 15.5f * u, size.height / 2))
+        }
+    }
+}
+
+/**
+ * The Properties panel from [top] to [bottom]: the drawing layer or its animation layer, the
+ * Effects card's header, Blending (opacity, blend mode) and, for the animation layer, Playback.
+ */
+@Composable
+fun PropertiesPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: Float) {
+    val t = Look.theme
+    val z = Look.sizes
+    var tab by remember { mutableIntStateOf(0) }
+    val version = vm.version
+    val left = w - z.sideBar - z.panelWidth
+    val cw = z.panelWidth - 14f
+    Box(Modifier.offset(left.dp, top.dp).size(z.panelWidth.dp, (bottom - top).dp).background(rgb(t.background1)).blockTouches())
+    At(left + 15.5f, top, 200f, z.panelHeader) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Properties", 20.6f, rgb(t.panelTitle), semibold = true) }
+    }
+    At(left + 7f, top + 50f, cw, 32f) {
+        Row(Modifier.fillMaxSize().background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
+            listOf("Pixel Layer", "Animation Layer").forEachIndexed { i, text ->
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { tab = i },
+                    contentAlignment = Alignment.Center,
+                ) { Label(text, 13.5f, Color.White, semibold = true) }
+            }
+        }
+    }
+    var y = top + 94f
+    Card(left + 7f, y, cw, 47f, "Effects")
+    At(left + 7f + cw - 45f, y + 3.5f, 40f, 40f) { IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {} }
+    y += 59f
+    if (y + 150f > bottom) return
+    Card(left + 7f, y, cw, 150f, "Blending")
+    if (tab == 1) {
+        val o = remember(version) { s.layerOpacity() }
+        OpacityRow(left + 7f, y + 40f, cw, o) {
+            s.setLayerOpacity(it)
+            vm.changed()
+        }
+    } else {
+        val o = remember(version) { s.drawingLayerOpacity() }
+        if (o != null) {
+            OpacityRow(left + 7f, y + 40f, cw, o) {
+                s.setDrawingLayerOpacity(it)
+                vm.changed()
+            }
+        }
+    }
+    ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", if (tab == 1) "Pass Through" else "Normal")
+    y += 162f
+    if (tab != 1 || y + 134f > bottom) return
+    Card(left + 7f, y, cw, 134f, "Playback")
+    val tl = remember(version) { s.timeline() }
+    val sel = tl.rows.indexOfFirst { it.selected }.coerceAtLeast(0)
+    val onion = tl.rows.getOrNull(sel)?.onionSkin == true
+    listOf("Onion Skin Enabled" to onion, "Muted" to false).forEachIndexed { k, (label, on) ->
+        val ry = y + 40f + k * 47f
+        At(left + 7f + 15f, ry, 200f, 47f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, 15f, rgb(t.foreground)) } }
+        Switch(left + 7f + cw - 15f - 51f, ry + 8f, on) {
+            if (k == 0) {
+                s.rowAction(sel.toUInt(), if (onion) RowAction.DISABLE_ONION_SKIN else RowAction.ENABLE_ONION_SKIN)
+                vm.changed()
+            }
+        }
+    }
+}

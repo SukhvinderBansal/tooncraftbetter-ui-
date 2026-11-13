@@ -9,7 +9,7 @@ use crate::icons::{self, Icon};
 use crate::ui::{c, popover_card};
 
 /// The segmented control: a track with the chosen segment raised. Returns a newly chosen one.
-fn segmented(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: usize, id: &str) -> Option<usize> {
+pub fn segmented(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: usize, id: &str) -> Option<usize> {
     let p = ui.painter().clone();
     p.rect_filled(rect, 8, c(0x383838));
     let n = labels.len().max(1) as f32;

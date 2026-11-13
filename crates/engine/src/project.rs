@@ -65,6 +65,8 @@ pub struct AnimationLayer {
     pub locked: bool,
     /// Shows its neighbouring drawings faintly while another layer is selected.
     pub onion_skin: bool,
+    /// 0..1, over every drawing on it.
+    pub opacity: f32,
     pub drawings: Vec<Drawing>,
 }
 
@@ -143,6 +145,7 @@ impl Project {
             visible: true,
             locked: false,
             onion_skin: false,
+            opacity: 1.0,
             drawings: vec![drawing],
         }
     }

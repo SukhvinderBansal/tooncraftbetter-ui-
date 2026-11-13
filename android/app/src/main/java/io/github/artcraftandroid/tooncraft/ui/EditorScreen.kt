@@ -140,10 +140,17 @@ fun EditorScreen(vm: CanvasViewModel) {
             popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
             anchor = Offset(w - z.sideBar / 2f, z.topBar + z.button / 2f)
         })
-        if (layersOpen) {
-            val tab = if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
-            LayersPanel(s, vm, w, z.topBar + tab, h - timelineH)
+        // both open, they share the column: the layers part as tall as its rows, at most half
+        val panelTop = z.topBar + if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
+        val panelBottom = h - timelineH
+        val split = if (layersOpen && propertiesOpen) {
+            val rows = remember(vm.version) { s.drawingLayers().size }
+            panelTop + minOf(z.panelRow * rows + z.panelHeader, (panelBottom - panelTop) / 2f)
+        } else {
+            panelBottom
         }
+        if (layersOpen) LayersPanel(s, vm, w, panelTop, split)
+        if (propertiesOpen) PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom)
         Timeline(s, vm, w, h - timelineH, timelineH, tl, renamingRow, onRenamed = { renamingRow = null }, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
             popover = which
             anchor = Offset(x, y)

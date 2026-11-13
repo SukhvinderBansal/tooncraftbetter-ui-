@@ -707,6 +707,24 @@ impl Session {
         self.edit(Editor::retime_end);
     }
 
+    /// The selected drawing layer's opacity (none on an empty frame).
+    pub fn drawing_layer_opacity(&self) -> Option<f32> {
+        self.edit(|e| e.drawing_layer_opacity())
+    }
+
+    pub fn set_drawing_layer_opacity(&self, opacity: f32) {
+        self.edit(|e| e.set_drawing_layer_opacity(opacity));
+    }
+
+    /// The selected row's opacity.
+    pub fn layer_opacity(&self) -> f32 {
+        self.edit(|e| e.layer_opacity())
+    }
+
+    pub fn set_layer_opacity(&self, opacity: f32) {
+        self.edit(|e| e.set_layer_opacity(opacity));
+    }
+
     pub fn go_to_frame(&self, frame: u32) {
         self.edit(|e| e.go_to_frame(frame));
     }

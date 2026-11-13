@@ -21,6 +21,8 @@ pub struct UiState {
     pub labels: bool,
     pub fullscreen: bool,
     pub layers_open: bool,
+    /// The Properties panel shows the drawing layer (0) or its animation layer (1).
+    pub properties_tab: usize,
     pub properties_open: bool,
     pub popover: Option<Popover>,
     /// The timeline row a row menu is for, and the row being renamed with its name so far.
@@ -137,9 +139,20 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         covered.push(labels_tab(top));
     }
     let panel = crate::layers::panel_rect(screen, timeline_h, if tab_open { chrome::LABELS_TAB } else { 0.0 });
-    if state.layers_open && !state.fullscreen {
+    if (state.layers_open || state.properties_open) && !state.fullscreen {
         covered.push(panel);
     }
+    // both open, they share the column: the layers part as tall as its rows, at most half
+    let (layers_part, properties_part) = if state.layers_open && state.properties_open {
+        let rows = session.drawing_layers().len() as f32;
+        let h = (chrome::PANEL_ROW * rows + chrome::PANEL_HEADER).min(panel.height() / 2.0);
+        (
+            Rect::from_min_max(panel.min, pos2(panel.right(), panel.top() + h)),
+            Rect::from_min_max(pos2(panel.left(), panel.top() + h), panel.max),
+        )
+    } else {
+        (panel, panel)
+    };
     canvas_input(ui, session, state, canvas, ppp, &covered);
     keyboard(ui, session, state);
 
@@ -161,7 +174,10 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         tool_bar(ui, session, left, tools.tool);
         right_bar(ui, session, state, right, &tools, tl.has_drawing);
         if state.layers_open {
-            crate::layers::show(ui, session, state, panel);
+            crate::layers::show(ui, session, state, layers_part);
+        }
+        if state.properties_open {
+            crate::properties::show(ui, session, state, properties_part);
         }
         let tl_rect = Rect::from_min_max(pos2(screen.left(), screen.bottom() - timeline_h), screen.max);
         timeline::show(ui, session, state, tl_rect, &tl);

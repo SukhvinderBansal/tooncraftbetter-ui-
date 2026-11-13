@@ -9,6 +9,7 @@ mod colour;
 mod icons;
 mod layers;
 mod popovers;
+mod properties;
 mod screen;
 mod snapshot;
 mod timeline;

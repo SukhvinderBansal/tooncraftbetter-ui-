@@ -200,6 +200,8 @@ pub struct Editor {
     /// The pipette is down: each move picks the colour under it.
     picking: bool,
     retime: Option<Retime>,
+    /// The last undo step's key while a slider keeps changing the same thing.
+    merging: Option<(&'static str, Id)>,
     /// The canvas is shown mirrored across (x) or up and down (y).
     flip: (bool, bool),
     revision: u64,
@@ -235,6 +237,7 @@ impl Editor {
             stroke: None,
             picking: false,
             retime: None,
+            merging: None,
             flip: (false, false),
             revision: 1,
         };
@@ -298,11 +301,30 @@ impl Editor {
         let before = self.snapshot();
         if f(self) {
             self.history.record(before);
+            self.merging = None;
             self.changed();
             true
         } else {
             false
         }
+    }
+
+    /// As [`Editor::step`], but changes of the same `key` in a row (a slider dragged) make one
+    /// undo step.
+    fn step_merging(&mut self, key: (&'static str, Id), f: impl FnOnce(&mut Editor) -> bool) -> bool {
+        if self.merging != Some(key) || !self.history.can_undo() {
+            let done = self.step(f);
+            if done {
+                self.merging = Some(key);
+            }
+            return done;
+        }
+        self.end_stroke();
+        let changed = f(self);
+        if changed {
+            self.changed();
+        }
+        changed
     }
 
     // ---- undo ----
@@ -946,6 +968,38 @@ impl Editor {
         self.edit_drawing_layer(index, |l| std::mem::replace(&mut l.visible, visible) != visible)
     }
 
+    /// The selected drawing layer's opacity, 0..1 (none on an empty frame).
+    pub fn drawing_layer_opacity(&self) -> Option<f32> {
+        self.current_drawing()?.layers.get(self.selected_drawing_layer()).map(|l| l.opacity)
+    }
+
+    /// Sets the selected drawing layer's opacity: one undo step while it is dragged (`done` on the
+    /// last change).
+    pub fn set_drawing_layer_opacity(&mut self, opacity: f32) -> bool {
+        let v = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return false };
+        let i = self.selected_drawing_layer();
+        let Some(id) = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.id) else { return false };
+        self.step_merging(("drawing layer opacity", id), |e| {
+            e.current_drawing_mut()
+                .and_then(|d| d.layers.get_mut(i))
+                .is_some_and(|l| std::mem::replace(&mut l.opacity, v) != v)
+        })
+    }
+
+    /// The selected row's opacity, 0..1.
+    pub fn layer_opacity(&self) -> f32 {
+        self.clip().and_then(|c| c.layers.get(self.layer)).map_or(1.0, |r| r.opacity)
+    }
+
+    pub fn set_layer_opacity(&mut self, opacity: f32) -> bool {
+        let v = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return false };
+        let i = self.layer;
+        let Some(id) = self.clip().and_then(|c| c.layers.get(i)).map(|r| r.id) else { return false };
+        self.step_merging(("layer opacity", id), |e| {
+            e.clip_mut().and_then(|c| c.layers.get_mut(i)).is_some_and(|r| std::mem::replace(&mut r.opacity, v) != v)
+        })
+    }
+
     pub fn set_drawing_layer_locked(&mut self, index: usize, locked: bool) -> bool {
         self.edit_drawing_layer(index, |l| std::mem::replace(&mut l.locked, locked) != locked)
     }
@@ -1329,7 +1383,12 @@ impl Editor {
             }
             if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
                 for l in d.layers.iter().rev().filter(|l| l.visible) {
-                    layers.push(FrameLayer { id: l.id, pixels: &l.pixels, opacity: l.opacity, tint: None });
+                    layers.push(FrameLayer {
+                        id: l.id,
+                        pixels: &l.pixels,
+                        opacity: l.opacity * row.opacity,
+                        tint: None,
+                    });
                 }
             }
             if order == OnionOrder::InFront {
@@ -1349,7 +1408,7 @@ fn ghost_layers<'a>(row: &'a AnimationLayer, ghosts: &[Ghost], out: &mut Vec<Fra
             out.push(FrameLayer {
                 id: l.id,
                 pixels: &l.pixels,
-                opacity: g.opacity * l.opacity,
+                opacity: g.opacity * l.opacity * row.opacity,
                 tint: g.tint.map(|t| [t.r, t.g, t.b]),
             });
         }
@@ -1720,6 +1779,25 @@ mod tests {
         assert_eq!(spans(&e), vec![(1, 1), (3, 2), (5, 1)]);
         e.go_to_frame(20);
         assert!(!e.retime_begin(true));
+    }
+
+    #[test]
+    fn layer_and_row_opacities_multiply_into_the_frame() {
+        let mut e = editor();
+        assert_eq!(e.drawing_layer_opacity(), Some(1.0));
+        assert!(e.set_drawing_layer_opacity(0.7));
+        assert!(e.set_drawing_layer_opacity(0.5));
+        assert!(e.set_layer_opacity(0.4));
+        assert!(!e.set_layer_opacity(f32::NAN));
+        let f = e.render_frame();
+        assert!((f.layers[0].opacity - 0.2).abs() < 1e-6);
+        e.undo();
+        assert_eq!(e.layer_opacity(), 1.0);
+        // the dragged slider was one step
+        e.undo();
+        assert_eq!(e.drawing_layer_opacity(), Some(1.0));
+        e.go_to_frame(5);
+        assert_eq!(e.drawing_layer_opacity(), None);
     }
 
     fn names(e: &Editor) -> Vec<String> {

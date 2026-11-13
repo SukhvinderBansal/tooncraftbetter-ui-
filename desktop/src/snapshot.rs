@@ -22,8 +22,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     ui::install_fonts(&ctx);
     // the drawn scene shows the sliders' labels too
     let mut state = UiState::default();
-    state.labels = scene == "drawn" || scene.starts_with("layers");
-    state.layers_open = scene.starts_with("layers");
+    state.labels = scene == "drawn" || scene.starts_with("layers") || scene == "properties";
+    state.layers_open = scene.starts_with("layers") || scene == "properties";
+    state.properties_open = scene == "properties";
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     // each frame a second later, so anything fading in has finished
     let clock = std::cell::Cell::new(0.0f64);
@@ -167,7 +168,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         session.add_drawing();
     }
     stroke(w * 0.5, h * 0.36, w * 0.7, h * 0.45);
-    if scene.starts_with("layers") {
+    if scene.starts_with("layers") || scene == "properties" {
         session.add_drawing_layer();
         stroke(w * 0.4, h * 0.42, w * 0.6, h * 0.4);
     } else {

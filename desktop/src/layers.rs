@@ -22,12 +22,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     p.rect_filled(panel, 0, c(DARK.background1));
     // swallow clicks on the panel's empty parts
     ui.interact(panel, ui.scope_id().with("layers panel"), Sense::click());
-    label(
-        &p,
+    p.text(
         pos2(panel.left() + 15.5, panel.top() + chrome::PANEL_HEADER / 2.0),
         Align2::LEFT_CENTER,
         "Drawing Layers",
-        20.5,
+        crate::ui::semibold(20.5),
         c(DARK.panel_title),
     );
     let add = Rect::from_min_size(

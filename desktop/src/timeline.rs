@@ -49,7 +49,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if f == tl.frame {
             let tab = Rect::from_min_max(pos2(x, ruler.top()), pos2(x + fw + 2.0, ruler.bottom() + 2.0));
             clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(DARK.accent1));
-            label(&clip, centre, Align2::CENTER_CENTER, &f.to_string(), 14.0, c(DARK.background2));
+            clip.text(centre, Align2::CENTER_CENTER, f.to_string(), crate::ui::semibold(14.0), c(DARK.background2));
         } else {
             label(&clip, centre, Align2::CENTER_CENTER, &f.to_string(), 14.0, c(DARK.icon));
         }

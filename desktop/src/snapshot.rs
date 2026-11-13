@@ -19,6 +19,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let gpu = Gpu::headless()?;
     let session = Session::new();
     let ctx = egui::Context::default();
+    ui::install_fonts(&ctx);
     // the drawn scene shows the sliders' labels too
     let mut state = UiState::default();
     state.labels = scene == "drawn" || scene.starts_with("layers");

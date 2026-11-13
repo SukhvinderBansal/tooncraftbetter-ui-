@@ -215,7 +215,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
         for (r, text) in [(size, "Size"), (strength, "Strength")] {
             let at = pos2(r.center().x, bar.top() + chrome::LABELS_TEXT_Y);
-            ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(13.5), c(DARK.foreground));
+            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(13.5), c(DARK.foreground));
         }
         (size.translate(drop), strength.translate(drop))
     } else {
@@ -416,7 +416,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 vec2(300.0, 80.0),
             );
             popover_card(&p, r);
-            p.text(r.min + vec2(14.0, 14.0), Align2::LEFT_TOP, "FPS", FontId::proportional(20.0), c(DARK.foreground));
+            p.text(r.min + vec2(14.0, 14.0), Align2::LEFT_TOP, "FPS", semibold(20.0), c(DARK.foreground));
             p.text(
                 pos2(r.right() - 14.0, r.top() + 14.0),
                 Align2::RIGHT_TOP,
@@ -567,4 +567,37 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
 /// Text in the bars' font.
 pub fn label(p: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32, colour: Color32) {
     p.text(at, align, text, FontId::proportional(size), colour);
+}
+
+/// The interface font's heavier weights, by name.
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("semibold".into()))
+}
+
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("medium".into()))
+}
+
+/// Gives egui the interface font (Inter, regular, medium and semibold) ahead of its own.
+pub fn install_fonts(ctx: &egui::Context) {
+    use std::sync::Arc;
+    let mut fonts = egui::FontDefinitions::default();
+    let faces: [(&str, &'static [u8]); 3] = [
+        ("inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf")),
+        ("inter-medium", include_bytes!("../../assets/fonts/Inter-Medium.ttf")),
+        ("inter-semibold", include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")),
+    ];
+    for (name, bytes) in faces {
+        fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
+    }
+    let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.insert(0, "inter".to_owned());
+    }
+    for (family, face) in [("medium", "inter-medium"), ("semibold", "inter-semibold")] {
+        let mut chain = vec![face.to_owned()];
+        chain.extend(fallback.iter().cloned());
+        fonts.families.insert(egui::FontFamily::Name(family.into()), chain);
+    }
+    ctx.set_fonts(fonts);
 }

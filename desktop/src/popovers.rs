@@ -20,7 +20,8 @@ fn segmented(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: usize, id: &str) 
         if i == chosen {
             p.rect_filled(seg.shrink(2.0), 7, c(0x737373));
         }
-        p.text(seg.center(), Align2::CENTER_CENTER, *text, FontId::proportional(16.0), Color32::WHITE);
+        let font = if i == chosen { crate::ui::semibold(16.0) } else { FontId::proportional(16.0) };
+        p.text(seg.center(), Align2::CENTER_CENTER, *text, font, Color32::WHITE);
         if ui.interact(seg, ui.scope_id().with((id, i)), Sense::click()).clicked() && i != chosen {
             picked = Some(i);
         }
@@ -115,7 +116,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         let at = |x: f32, y: f32| r.min + vec2(x, y);
         let p = ui.painter().clone();
         let mid = r.width() / 2.0;
-        p.text(at(14.0, 14.0), Align2::LEFT_TOP, "Onion Skin", FontId::proportional(20.0), c(DARK.foreground));
+        p.text(at(14.0, 14.0), Align2::LEFT_TOP, "Onion Skin", crate::ui::semibold(20.0), c(DARK.foreground));
         let mode = Rect::from_min_max(at(14.0, 51.0), at(mid - 7.0, 83.0));
         if let Some(i) = segmented(ui, mode, &["Drawings", "Frames"], usize::from(o.by_frames), "onion mode") {
             o.by_frames = i == 1;
@@ -285,7 +286,7 @@ pub fn looping(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         let at = |x: f32, y: f32| r.min + vec2(x, y);
         let p = ui.painter().clone();
         let mid = r.width() / 2.0;
-        p.text(at(16.0, 16.0), Align2::LEFT_TOP, "Loop", FontId::proportional(20.0), c(DARK.foreground));
+        p.text(at(16.0, 16.0), Align2::LEFT_TOP, "Loop", crate::ui::semibold(20.0), c(DARK.foreground));
         for (k, (name, value)) in [("Start", l.start), ("End", l.end)].into_iter().enumerate() {
             let field = if k == 0 {
                 Rect::from_min_max(at(12.0, 60.0), at(mid - 6.0, 92.0))

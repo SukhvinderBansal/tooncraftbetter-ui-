@@ -50,8 +50,10 @@ impl Screen {
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
         let canvas = Renderer::new(&device, format);
+        let ctx = egui::Context::default();
+        crate::ui::install_fonts(&ctx);
         let egui = egui_winit::State::new(
-            egui::Context::default(),
+            ctx,
             egui::ViewportId::ROOT,
             &window,
             Some(window.scale_factor() as f32),

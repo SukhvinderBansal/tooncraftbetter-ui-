@@ -122,7 +122,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                     text,
                     onValueChange = { text = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f)),
+                    textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
                     cursorBrush = SolidColor(rgb(t.accent1)),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {

@@ -1,7 +1,9 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import android.content.res.AssetManager
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
@@ -21,6 +23,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -32,10 +36,22 @@ import io.github.artcraftandroid.tooncraft.core.chromeSizes
 import io.github.artcraftandroid.tooncraft.core.iconShapes
 import io.github.artcraftandroid.tooncraft.core.theme
 
-/** The core's theme and sizes, read once. */
+/** The core's theme and sizes, read once, and the interface font. */
 object Look {
     val theme: Theme = theme()
     val sizes: ChromeSizes = chromeSizes()
+
+    /** Inter (regular, medium, semibold), from the app's assets; the system's until loaded. */
+    var family: FontFamily = FontFamily.Default
+        private set
+
+    fun loadFonts(assets: AssetManager) {
+        family = FontFamily(
+            Font("fonts/Inter-Regular.ttf", assets, FontWeight.Normal),
+            Font("fonts/Inter-Medium.ttf", assets, FontWeight.Medium),
+            Font("fonts/Inter-SemiBold.ttf", assets, FontWeight.SemiBold),
+        )
+    }
 
     private val shapes = HashMap<Icon, List<IconShape>>()
 
@@ -83,12 +99,27 @@ fun At(x: Float, y: Float, w: Float, h: Float, content: @Composable () -> Unit) 
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp), contentAlignment = Alignment.Center) { content() }
 }
 
-/** A square button with an icon, a highlight behind it when [on]. */
+/** A square button with an icon, a highlight behind it when [on]; [onLongClick] for a long press. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun IconButton(icon: Icon, on: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun IconButton(
+    icon: Icon,
+    on: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val t = Look.theme
     val source = remember { MutableInteractionSource() }
-    Canvas(modifier.clickable(enabled = enabled, interactionSource = source, indication = null, onClick = onClick)) {
+    val press = modifier.combinedClickable(
+        enabled = enabled,
+        interactionSource = source,
+        indication = null,
+        onLongClick = onLongClick,
+        onClick = onClick,
+    )
+    Canvas(press) {
         if (on) {
             val inset = (Look.sizes.button - Look.sizes.highlight) / 2f * density
             val side = minOf(size.width, size.height) - 2 * inset
@@ -111,5 +142,12 @@ fun IconButton(icon: Icon, on: Boolean = false, enabled: Boolean = true, modifie
 /** A label in the bars' look. */
 @Composable
 fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false) {
-    Text(text, color = colour, fontSize = units(size), fontWeight = if (semibold) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+    Text(
+        text,
+        color = colour,
+        fontSize = units(size),
+        fontFamily = Look.family,
+        fontWeight = if (semibold) FontWeight.SemiBold else FontWeight.Normal,
+        maxLines = 1,
+    )
 }

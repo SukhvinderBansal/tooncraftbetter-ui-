@@ -69,11 +69,20 @@ private class Thumbs {
  * layer column and the drawings' cells) and the bottom bar.
  */
 @Composable
-fun Timeline(s: Session, vm: CanvasViewModel, w: Float, top: Float, height: Float, tl: TimelineInfo, onFps: () -> Unit) {
+fun Timeline(
+    s: Session,
+    vm: CanvasViewModel,
+    w: Float,
+    top: Float,
+    height: Float,
+    tl: TimelineInfo,
+    onFps: () -> Unit,
+    onSettings: (Popover, Float, Float) -> Unit,
+) {
     val t = Look.theme
     val z = Look.sizes
     Box(Modifier.offset(0.dp, top.dp).size(w.dp, height.dp).background(rgb(t.background2)).blockTouches())
-    Header(s, vm, w, top, tl, onFps)
+    Header(s, vm, w, top, tl, onFps, onSettings)
     if (!tl.expanded) return
     val rulerTop = top + z.timelineHeader
     val rowsTop = rulerTop + z.timelineRuler
@@ -161,7 +170,12 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             drawRoundRect(rgb(t.accent1), topLeft = Offset(fx, 0f), size = Size((fw + 2) * u, rulerH + 2 * u), cornerRadius = CornerRadius(4 * u))
         }
         // 14 interface units, whatever the system's font size
-        val style = TextStyle(color = rgb(if (current) t.background2 else t.icon), fontSize = (14f / fontScale).sp)
+        val style = TextStyle(
+            color = rgb(if (current) t.background2 else t.icon),
+            fontSize = (14f / fontScale).sp,
+            fontFamily = Look.family,
+            fontWeight = if (current) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+        )
         val text = measurer.measure(f.toString(), style)
         drawText(text, topLeft = Offset(fx + fw * u / 2 - text.size.width / 2, 15 * u - text.size.height / 2))
     }
@@ -234,7 +248,7 @@ private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float) {
 }
 
 @Composable
-private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit) {
+private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     val xs = headerLayout(w)
@@ -248,8 +262,15 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
         Triple(Icon.FAST_FORWARD, false) { s.fastForward() },
     )
     items.forEachIndexed { i, (icon, on, action) ->
-        At(xs[i], top, if (i == 2 || i == 3) 51f else 50f, z.timelineHeader) {
-            IconButton(icon, on = on, modifier = Modifier.fillMaxSize()) {
+        val width = if (i == 2 || i == 3) 51f else 50f
+        // a long press on the onion skin or loop button opens its settings
+        val settings: (() -> Unit)? = when (i) {
+            2 -> { { onSettings(Popover.ONION, xs[i] + width / 2f, top) } }
+            3 -> { { onSettings(Popover.LOOP, xs[i] + width / 2f, top) } }
+            else -> null
+        }
+        At(xs[i], top, width, z.timelineHeader) {
+            IconButton(icon, on = on, modifier = Modifier.fillMaxSize(), onLongClick = settings) {
                 action()
                 vm.changed()
             }

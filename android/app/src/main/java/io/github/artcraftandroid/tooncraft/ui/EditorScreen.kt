@@ -50,7 +50,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS }
+enum class Popover { MENU, FPS, ONION, LOOP }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -75,6 +75,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     var layersOpen by remember { mutableStateOf(false) }
     var propertiesOpen by remember { mutableStateOf(false) }
     var popover by remember { mutableStateOf<Popover?>(null) }
+    var anchor by remember { mutableStateOf(Offset.Zero) }
     val t = Look.theme
     val z = Look.sizes
 
@@ -133,11 +134,16 @@ fun EditorScreen(vm: CanvasViewModel) {
             val tab = if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
             LayersPanel(s, vm, w, z.topBar + tab, h - timelineH)
         }
-        Timeline(s, vm, w, h - timelineH, timelineH, tl, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS })
+        Timeline(s, vm, w, h - timelineH, timelineH, tl, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
+            popover = which
+            anchor = Offset(x, y)
+        })
 
         when (popover) {
             Popover.MENU -> MenuPopover { popover = null }
             Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
+            Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> {}
         }
     }

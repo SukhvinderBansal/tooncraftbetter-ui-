@@ -1,0 +1,278 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.LoopSettings
+import io.github.artcraftandroid.tooncraft.core.OnionSettings
+import io.github.artcraftandroid.tooncraft.core.Session
+import kotlin.math.roundToInt
+
+/** The segmented control: a track with the chosen segment raised. */
+@Composable
+private fun Segmented(labels: List<String>, chosen: Int, modifier: Modifier, onPick: (Int) -> Unit) {
+    Row(modifier.background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
+        labels.forEachIndexed { i, text ->
+            Box(
+                Modifier.weight(1f).fillMaxHeight()
+                    .background(if (i == chosen) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp))
+                    .clickable { if (i != chosen) onPick(i) },
+                contentAlignment = Alignment.Center,
+            ) { Label(text, 16f, Color.White, semibold = i == chosen) }
+        }
+    }
+}
+
+/** Calls [onValue] with 0..1 along (or, [vertical], up) the box while it is dragged. */
+private fun Modifier.dragValue(vertical: Boolean, onValue: (Float) -> Unit): Modifier = pointerInput(vertical) {
+    val inset = 6f * density
+    fun at(o: Offset): Float = if (vertical) {
+        ((size.height - inset - o.y) / (size.height - 2 * inset)).coerceIn(0f, 1f)
+    } else {
+        ((o.x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f)
+    }
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        onValue(at(down.position))
+        drag(down.id) {
+            onValue(at(it.position))
+            it.consume()
+        }
+    }
+}
+
+/** A 4-unit track with a 12-unit thumb at [t] (0..1); [mirrored] fills from the right. */
+@Composable
+private fun Track(t: Float, vertical: Boolean, mirrored: Boolean, modifier: Modifier, onValue: (Float) -> Unit) {
+    val change by rememberUpdatedState(onValue)
+    Canvas(modifier.dragValue(vertical) { change(if (mirrored) 1f - it else it) }) {
+        val u = density
+        val inset = 6f * u
+        val v = t.coerceIn(0f, 1f)
+        val grey = Color(0xFF606060)
+        val fill = rgb(Look.theme.sliderFill)
+        if (vertical) {
+            val x = size.width / 2
+            val y = size.height - inset - (size.height - 2 * inset) * v
+            drawRoundRect(grey, Offset(x - 2 * u, 0f), Size(4 * u, size.height), CornerRadius(2 * u))
+            drawRoundRect(fill, Offset(x - 2 * u, y), Size(4 * u, size.height - y), CornerRadius(2 * u))
+            drawCircle(rgb(Look.theme.foreground), 6 * u, Offset(x, y))
+        } else {
+            val y = size.height / 2
+            val pos = if (mirrored) 1f - v else v
+            val x = inset + (size.width - 2 * inset) * pos
+            drawRoundRect(grey, Offset(0f, y - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
+            if (mirrored) {
+                drawRoundRect(fill, Offset(x, y - 2 * u), Size(size.width - x, 4 * u), CornerRadius(2 * u))
+            } else {
+                drawRoundRect(fill, Offset(0f, y - 2 * u), Size(x, 4 * u), CornerRadius(2 * u))
+            }
+            drawCircle(rgb(Look.theme.foreground), 6 * u, Offset(x, y))
+        }
+    }
+}
+
+/** A popover card of [w] by [h] above [anchorX], [anchorY] (a button's top middle), arrow down. */
+@Composable
+private fun CardAbove(screenW: Float, anchorX: Float, anchorY: Float, w: Float, h: Float, onClose: () -> Unit, content: @Composable (left: Float, top: Float) -> Unit) {
+    val left = (anchorX - w / 2f).coerceIn(10f, (screenW - w - 10f).coerceAtLeast(10f))
+    val top = anchorY - 15f - h
+    val source = remember { MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+    Box(Modifier.offset(left.dp, top.dp).size(w.dp, h.dp).popoverCard().blockTouches())
+    At(anchorX - 13f, top + h - 1f, 26f, 14f) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawPath(Path().apply {
+                moveTo(0f, 0f)
+                lineTo(size.width, 0f)
+                lineTo(size.width / 2, size.height)
+                close()
+            }, rgb(Look.theme.background3))
+        }
+    }
+    content(left, top)
+}
+
+/** The onion skin popover, 455 by 473, above the onion button. */
+@Composable
+fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val t = Look.theme
+    val o = remember(vm.version) { s.onionSettings() }
+    fun set(next: OnionSettings) {
+        s.setOnionSettings(next)
+        vm.changed()
+    }
+    CardAbove(screenW, anchorX, anchorY, 455f, 473f, onClose) { l, top ->
+        val mid = 455f / 2f
+        val grey = rgb(t.foreground).copy(alpha = 0.7f)
+        At(l + 14f, top + 14f, 300f, 25f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Onion Skin", 20f, rgb(t.foreground), semibold = true) } }
+        At(l + 14f, top + 51f, mid - 21f, 32f) {
+            Segmented(listOf("Drawings", "Frames"), if (o.byFrames) 1 else 0, Modifier.fillMaxSize()) { set(o.copy(byFrames = it == 1)) }
+        }
+        At(l + mid + 7f, top + 51f, mid - 21f, 32f) {
+            Segmented(listOf("Behind", "In Front"), if (o.inFront) 1 else 0, Modifier.fillMaxSize()) { set(o.copy(inFront = it == 1)) }
+        }
+        val what = if (o.byFrames) "Frames" else "Drawings"
+        val sideW = mid - 32f - 14f
+        At(l + 14f, top + 99f, sideW, 18f) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Label(o.before.toString(), 18f, rgb(t.foreground))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Label("Previous $what", 16f, grey) }
+            }
+        }
+        At(l + mid + 32f, top + 99f, sideW, 18f) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { Label("Next $what", 16f, grey) }
+                Label(o.after.toString(), 18f, rgb(t.foreground))
+            }
+        }
+        At(l + 14f, top + 120.5f, sideW, 20f) {
+            Track(o.before.toFloat() / 5f, vertical = false, mirrored = true, modifier = Modifier.fillMaxSize()) { set(o.copy(before = (it * 5f).roundToInt().toUInt())) }
+        }
+        At(l + mid + 32f, top + 120.5f, sideW, 20f) {
+            Track(o.after.toFloat() / 5f, vertical = false, mirrored = false, modifier = Modifier.fillMaxSize()) { set(o.copy(after = (it * 5f).roundToInt().toUInt())) }
+        }
+        At(l + mid - 25f, top + 105.5f, 50f, 50f) {
+            IconButton(Icon.LOOP, on = o.looped, modifier = Modifier.fillMaxSize()) { set(o.copy(looped = !o.looped)) }
+        }
+        Box(Modifier.offset((l + 14f).dp, (top + 157f).dp).size((455f - 28f).dp, 2.dp).background(rgb(t.popoverBorder), RoundedCornerShape(1.dp)))
+        At(l + 14f, top + 176f, 455f - 28f, 32f) {
+            Segmented(listOf("Tinted", "Original Colors"), if (o.tinted) 0 else 1, Modifier.fillMaxSize()) { set(o.copy(tinted = it == 0)) }
+        }
+        At(l + 14f, top + 228f, 455f - 28f, 21f) { ColourStrip(o.beforeColour, o.afterColour) }
+        At(l + 14f, top + 269f, 200f, 20f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Opacity", 14f, grey) } }
+        for (k in 0 until 5) {
+            val d = 5 - k
+            At(l + k * 42f, top + 300f, 40f, 110f) {
+                Track(o.beforeOpacity.getOrElse(d - 1) { 0f }, vertical = true, mirrored = false, modifier = Modifier.fillMaxSize()) {
+                    s.setOnionOpacity(-d, it)
+                    vm.changed()
+                }
+            }
+            At(l + 247f + k * 42f, top + 300f, 40f, 110f) {
+                Track(o.afterOpacity.getOrElse(k) { 0f }, vertical = true, mirrored = false, modifier = Modifier.fillMaxSize()) {
+                    s.setOnionOpacity(k + 1, it)
+                    vm.changed()
+                }
+            }
+        }
+        At(l + mid - 20f, top + 370f, 40f, 40f) {
+            Canvas(Modifier.fillMaxSize().clickable { set(o.copy(linked = !o.linked)) }) {
+                val u = density
+                val colour = rgb(t.foreground).copy(alpha = 0.9f)
+                val gap = if (o.linked) 0f else 3f * u
+                for (side in listOf(-1f, 1f)) {
+                    val cx = center.x + side * (7f * u + gap)
+                    drawRoundRect(colour, Offset(cx - 9f * u, center.y - 5.5f * u), Size(18f * u, 11f * u), CornerRadius(5.5f * u), style = Stroke(2.5f * u))
+                }
+                if (o.linked) drawLine(colour, Offset(center.x - 6f * u, center.y), Offset(center.x + 6f * u, center.y), 2.5f * u)
+            }
+        }
+        // the out-of-peg buttons (not on yet)
+        for (k in 0 until 11) {
+            val x = when {
+                k < 5 -> k * 42f + 20f
+                k == 5 -> mid
+                else -> 247f + (k - 6) * 42f + 20f
+            }
+            At(l + x - 7.5f, top + 444f - 7.5f, 15f, 15f) { Canvas(Modifier.fillMaxSize()) { drawCircle(rgb(t.disabled)) } }
+        }
+    }
+}
+
+/** Each side's colour fading out toward the ends, over a checker. */
+@Composable
+private fun ColourStrip(before: UInt, after: UInt) {
+    Canvas(Modifier.fillMaxSize()) {
+        val u = density
+        val sq = 6f * u
+        clipRect {
+            drawRoundRect(rgb(0x2A2A2Au), cornerRadius = CornerRadius(4 * u))
+            var j = 0
+            while (j * sq < size.height) {
+                var i = j % 2
+                while (i * sq < size.width) {
+                    drawRect(Color.White.copy(alpha = 0.2f), Offset(i * sq, j * sq), Size(sq, sq))
+                    i += 2
+                }
+                j++
+            }
+            val steps = 40
+            val half = size.width / 2
+            val w = half / steps
+            for (k in 0 until steps) {
+                val a = (k + 0.5f) / steps
+                drawRect(rgb(before).copy(alpha = a), Offset(k * w, 0f), Size(w + 0.5f, size.height))
+                drawRect(rgb(after).copy(alpha = a), Offset(size.width - (k + 1) * w, 0f), Size(w + 0.5f, size.height))
+            }
+        }
+    }
+}
+
+/** The loop popover, 300 by 160, above the loop button. */
+@Composable
+fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val t = Look.theme
+    val l = remember(vm.version) { s.loopSettings() }
+    val length = remember(vm.version) { s.timeline().length }
+    fun set(next: LoopSettings) {
+        s.setLoopSettings(next)
+        vm.changed()
+    }
+    CardAbove(screenW, anchorX, anchorY, 300f, 160f, onClose) { left, top ->
+        val mid = 150f
+        At(left + 16f, top + 16f, 250f, 22f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Loop", 20f, rgb(t.foreground), semibold = true) } }
+        for (k in 0..1) {
+            val x = if (k == 0) left + 12f else left + mid + 6f
+            val value = if (k == 0) l.start else l.end
+            val shown = (value ?: if (k == 0) 1u else length).toString()
+            At(x, top + 60f, mid - 18f, 32f) {
+                Row(
+                    Modifier.fillMaxSize().background(rgb(t.row), RoundedCornerShape(7.dp))
+                        .clickable {
+                            // a tap steps the value on (a stand-in for typing it)
+                            val next = (value ?: if (k == 0) 1u else 0u) + 1u
+                            set(if (k == 0) l.copy(start = next) else l.copy(end = next))
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) { Label(if (k == 0) "Start" else "End", 14f, rgb(t.foreground).copy(alpha = 0.7f)) }
+                    Label(shown, 16f, rgb(t.foreground))
+                }
+            }
+        }
+        At(left + 12f, top + 160f - 18f - 32f, 300f - 24f, 32f) {
+            Segmented(listOf("Normal", "Boomerang"), if (l.boomerang) 1 else 0, Modifier.fillMaxSize()) { set(l.copy(boomerang = it == 1)) }
+        }
+    }
+}

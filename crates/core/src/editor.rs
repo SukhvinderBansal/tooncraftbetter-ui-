@@ -1,0 +1,1073 @@
+//! The editor: a project open on one scene, a frame and a layer chosen, a tool in hand, and every
+//! command the interfaces offer (drawing, the timeline, playback, onion skin, undo), as plain
+//! Rust both apps and the tests drive.
+
+use tooncraft_engine::brush::{Brush, Sample, StrokeBuilder};
+use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::history::History;
+use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
+use tooncraft_engine::paint::{PaintMode, StrokePaint};
+use tooncraft_engine::playback::{Loop, Player};
+use tooncraft_engine::project::{AnimationLayer, Clip, Drawing, Id, MAX_FPS, MIN_FPS, Project};
+use tooncraft_engine::timeline::ROOM_PAST_END;
+use tooncraft_engine::view::View;
+use tooncraft_gpu::{Frame, FrameLayer};
+
+/// The tools of the left bar, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Tool {
+    Pointer,
+    Selection,
+    Brush,
+    Eraser,
+    Smudge,
+    Fill,
+    Pipette,
+    Text,
+    Path,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 9] = [
+        Tool::Pointer,
+        Tool::Selection,
+        Tool::Brush,
+        Tool::Eraser,
+        Tool::Smudge,
+        Tool::Fill,
+        Tool::Pipette,
+        Tool::Text,
+        Tool::Path,
+    ];
+
+    /// Whether the tool has the size and strength sliders in the top bar.
+    pub fn has_brush(self) -> bool {
+        matches!(self, Tool::Brush | Tool::Eraser | Tool::Smudge)
+    }
+}
+
+/// How many steps can be undone.
+pub const UNDO_STEPS: usize = 100;
+
+/// The gap kept around the canvas when it is fitted to the screen, interface units.
+pub const FIT_MARGIN: f32 = 50.0;
+
+/// What an undo step puts back: the project and where the editor was in it.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    project: Project,
+    scene: usize,
+    frame: u32,
+    layer: usize,
+}
+
+/// A stroke under way.
+struct Stroke {
+    builder: StrokeBuilder,
+    paint: StrokePaint,
+    /// Where it paints: the scene, the animation layer (by index), the drawing and its layer.
+    scene: usize,
+    layer: usize,
+    drawing: Id,
+    drawing_layer: Id,
+    /// The editor before the stroke (and before any drawing it made).
+    before: Snapshot,
+}
+
+/// The screen the canvas shows on: its size and the interface's parts over it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+    /// Screen units per interface unit.
+    pub density: f32,
+    /// What the bars cover: left, top, right, bottom (screen units).
+    pub insets: [f32; 4],
+}
+
+impl Default for Viewport {
+    fn default() -> Viewport {
+        Viewport { width: 1.0, height: 1.0, density: 1.0, insets: [0.0; 4] }
+    }
+}
+
+/// One drawing's cell in a timeline row.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CellInfo {
+    pub start: u32,
+    pub length: u32,
+    /// Whether nothing is drawn on it.
+    pub clear: bool,
+    /// Whether it is the drawing on the current frame of the selected row.
+    pub selected: bool,
+}
+
+/// One row of the timeline.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct RowInfo {
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub selected: bool,
+    pub cells: Vec<CellInfo>,
+}
+
+/// Everything the timeline shows.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TimelineInfo {
+    pub frame: u32,
+    pub length: u32,
+    /// The last frame a tap can reach (room past the end).
+    pub reach: u32,
+    pub fps: u32,
+    pub scene_name: String,
+    pub playing: bool,
+    pub onion_skin: bool,
+    pub looping: bool,
+    pub magnetic: bool,
+    pub keyframe_mode: bool,
+    pub expanded: bool,
+    /// The rows, the top one first; the paper's row comes after them.
+    pub rows: Vec<RowInfo>,
+    pub background_visible: bool,
+    /// The selected row's drawing on the current frame exists (the delete button shows).
+    pub has_drawing: bool,
+}
+
+pub struct Editor {
+    pub project: Project,
+    history: History<Snapshot>,
+    scene: usize,
+    frame: u32,
+    layer: usize,
+    /// The drawing layer painted on, counted from the top of the drawing's stack.
+    drawing_layer: usize,
+    tool: Tool,
+    brush: Brush,
+    eraser: Brush,
+    smudge: Brush,
+    colour: Rgba,
+    pub onion: OnionSkin,
+    onion_enabled: bool,
+    pub looping: Loop,
+    magnetic: bool,
+    keyframe_mode: bool,
+    timeline_expanded: bool,
+    player: Player,
+    view: View,
+    viewport: Viewport,
+    /// The view is the fitted one, and follows the screen's changes.
+    fitted: bool,
+    stroke: Option<Stroke>,
+    revision: u64,
+}
+
+impl Editor {
+    pub fn new(project: Project) -> Editor {
+        let mut e = Editor {
+            project,
+            history: History::new(UNDO_STEPS),
+            scene: 0,
+            frame: 1,
+            layer: 0,
+            drawing_layer: 0,
+            tool: Tool::Brush,
+            brush: Brush::DEFAULT,
+            eraser: Brush::DEFAULT,
+            smudge: Brush::DEFAULT,
+            colour: Rgba::BLACK,
+            onion: OnionSkin::default(),
+            onion_enabled: false,
+            looping: Loop::default(),
+            magnetic: true,
+            keyframe_mode: false,
+            timeline_expanded: false,
+            player: Player::default(),
+            view: View::fit((1, 1), (1, 1)),
+            viewport: Viewport::default(),
+            fitted: true,
+            stroke: None,
+            revision: 1,
+        };
+        e.fit();
+        e
+    }
+
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Changes whenever anything shown changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn clip(&self) -> Option<&Clip> {
+        self.project.scenes.get(self.scene)
+    }
+
+    fn clip_mut(&mut self) -> Option<&mut Clip> {
+        self.project.scenes.get_mut(self.scene)
+    }
+
+    pub fn canvas_size(&self) -> (u32, u32) {
+        (self.project.width, self.project.height)
+    }
+
+    pub fn frame(&self) -> u32 {
+        self.frame
+    }
+
+    pub fn selected_layer(&self) -> usize {
+        self.layer
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { project: self.project.clone(), scene: self.scene, frame: self.frame, layer: self.layer }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.project = s.project;
+        self.scene = s.scene;
+        self.frame = s.frame;
+        self.layer = s.layer;
+        self.clamp_place();
+        self.changed();
+    }
+
+    fn clamp_place(&mut self) {
+        self.scene = self.scene.min(self.project.scenes.len().saturating_sub(1));
+        let rows = self.clip().map_or(0, |c| c.layers.len());
+        self.layer = self.layer.min(rows.saturating_sub(1));
+        self.frame = self.frame.max(1);
+    }
+
+    /// Takes a step that can be undone: `f` changes the editor; if it reports a change, the editor
+    /// as it was becomes an undo step.
+    fn step(&mut self, f: impl FnOnce(&mut Editor) -> bool) -> bool {
+        self.end_stroke();
+        let before = self.snapshot();
+        if f(self) {
+            self.history.record(before);
+            self.changed();
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- undo ----
+
+    pub fn undo(&mut self) -> bool {
+        self.cancel_stroke();
+        let mut current = self.snapshot();
+        if self.history.undo(&mut current) {
+            self.restore(current);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.cancel_stroke();
+        let mut current = self.snapshot();
+        if self.history.redo(&mut current) {
+            self.restore(current);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    // ---- tools ----
+
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// Picks `tool`; true when it was already the tool (a second tap, which opens its options).
+    pub fn tap_tool(&mut self, tool: Tool) -> bool {
+        let again = self.tool == tool;
+        self.tool = tool;
+        again
+    }
+
+    /// The brush the current tool uses (the brush's when the tool has none).
+    pub fn brush(&self) -> &Brush {
+        match self.tool {
+            Tool::Eraser => &self.eraser,
+            Tool::Smudge => &self.smudge,
+            _ => &self.brush,
+        }
+    }
+
+    fn brush_mut(&mut self) -> &mut Brush {
+        match self.tool {
+            Tool::Eraser => &mut self.eraser,
+            Tool::Smudge => &mut self.smudge,
+            _ => &mut self.brush,
+        }
+    }
+
+    /// The size slider, 0..1.
+    pub fn set_brush_size(&mut self, v: f32) {
+        if v.is_finite() {
+            self.brush_mut().size = v.clamp(0.0, 1.0);
+        }
+    }
+
+    /// The strength slider, 0..1.
+    pub fn set_brush_strength(&mut self, v: f32) {
+        if v.is_finite() {
+            self.brush_mut().strength = v.clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn colour(&self) -> Rgba {
+        self.colour
+    }
+
+    pub fn set_colour(&mut self, c: Rgba) {
+        self.colour = c.clamped();
+    }
+
+    // ---- the view ----
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// The screen changed size or the bars moved: a fitted canvas is fitted again.
+    pub fn set_viewport(&mut self, vp: Viewport) {
+        let ok = |v: f32| v.is_finite() && v > 0.0;
+        if !(ok(vp.width) && ok(vp.height) && ok(vp.density)) {
+            return;
+        }
+        let insets = vp.insets.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+        let vp = Viewport { insets, ..vp };
+        if vp != self.viewport {
+            self.viewport = vp;
+            if self.fitted {
+                self.fit();
+            }
+            self.changed();
+        }
+    }
+
+    /// The whole canvas centred in the screen clear of the bars, a margin round it.
+    pub fn fit(&mut self) {
+        let vp = self.viewport;
+        let m = FIT_MARGIN * vp.density;
+        let [l, t, r, b] = vp.insets;
+        let screen = (vp.width.round().max(1.0) as u32, vp.height.round().max(1.0) as u32);
+        self.view = View::fit_inside(self.canvas_size(), screen, [l + m, t + m, r + m, b + m]);
+        self.fitted = true;
+        self.changed();
+    }
+
+    /// One step of a two-finger gesture (see [`View::gesture`]).
+    pub fn gesture(&mut self, pivot: Vec2, pan: Vec2, scale: f32, rotation: f32) {
+        self.view.gesture(pivot, pan, scale, rotation);
+        self.fitted = false;
+        self.changed();
+    }
+
+    // ---- strokes ----
+
+    /// The animation layer's drawing on the current frame, by index.
+    fn current_drawing_index(&self) -> Option<usize> {
+        self.clip()?.layers.get(self.layer)?.drawing_at(self.frame)
+    }
+
+    /// A stroke starts at screen point `at`, `pressure` 0..1. False when the tool doesn't paint
+    /// or the layer can't be painted (hidden or locked).
+    pub fn stroke_begin(&mut self, at: Vec2, pressure: f32) -> bool {
+        self.end_stroke();
+        let mode = match self.tool {
+            Tool::Brush => PaintMode::Paint,
+            Tool::Eraser => PaintMode::Erase,
+            _ => return false,
+        };
+        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
+        if !row.visible || row.locked {
+            return false;
+        }
+        let before = self.snapshot();
+        // painting on an empty frame makes a drawing there first (erasing makes none)
+        if self.current_drawing_index().is_none() {
+            if mode == PaintMode::Erase {
+                return false;
+            }
+            let drawing = self.project.new_drawing(self.frame, 1);
+            let (scene, layer) = (self.scene, self.layer);
+            if let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) {
+                row.insert(drawing);
+            }
+        }
+        let Some(d) = self.current_drawing_index() else { return false };
+        let Some(drawing) = self.clip().and_then(|c| c.layers.get(self.layer)).and_then(|r| r.drawings.get(d)) else {
+            return false;
+        };
+        let k = self.drawing_layer.min(drawing.layers.len().saturating_sub(1));
+        let Some(target) = drawing.layers.get(k) else { return false };
+        if !target.visible || target.locked {
+            self.project = before.project;
+            return false;
+        }
+        let brush = *self.brush();
+        let paint = StrokePaint::new(&target.pixels, self.colour, brush.strength, brush.fall_off, mode);
+        self.stroke = Some(Stroke {
+            builder: StrokeBuilder::new(brush),
+            paint,
+            scene: self.scene,
+            layer: self.layer,
+            drawing: drawing.id,
+            drawing_layer: target.id,
+            before,
+        });
+        self.stroke_to(at, pressure);
+        true
+    }
+
+    /// The stroke goes on to screen point `at`.
+    pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
+        let Some(p) = self.view.screen_to_canvas(at) else { return };
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        let dabs = stroke.builder.add(Sample { x: p.x, y: p.y, pressure });
+        self.paint_dabs(&dabs);
+    }
+
+    fn paint_dabs(&mut self, dabs: &[tooncraft_engine::brush::Dab]) {
+        if dabs.is_empty() {
+            return;
+        }
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        let rect = stroke.paint.add_dabs(dabs);
+        if rect.is_empty() {
+            return;
+        }
+        let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
+        let raster = self
+            .project
+            .scenes
+            .get_mut(scene)
+            .and_then(|c| c.layers.get_mut(layer))
+            .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
+            .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
+            .map(|l| &mut l.pixels);
+        if let Some(raster) = raster {
+            stroke.paint.apply(raster, rect);
+        }
+        self.changed();
+    }
+
+    /// The stroke ends: it becomes an undo step.
+    pub fn stroke_end(&mut self) {
+        let Some(mut stroke) = self.stroke.take() else { return };
+        let dabs = stroke.builder.finish();
+        let before = stroke.before.clone();
+        self.stroke = Some(stroke);
+        self.paint_dabs(&dabs);
+        self.stroke = None;
+        self.history.record(before);
+        self.changed();
+    }
+
+    fn end_stroke(&mut self) {
+        if self.stroke.is_some() {
+            self.stroke_end();
+        }
+    }
+
+    /// The stroke is called off (a second finger came: a gesture, not a stroke): the editor goes
+    /// back to how it was before it.
+    pub fn cancel_stroke(&mut self) {
+        if let Some(stroke) = self.stroke.take() {
+            self.restore(stroke.before);
+        }
+    }
+
+    pub fn stroking(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    // ---- the timeline ----
+
+    /// The last frame the timeline reaches.
+    pub fn reach(&self) -> u32 {
+        self.clip().map_or(1, Clip::length).saturating_add(ROOM_PAST_END)
+    }
+
+    pub fn go_to_frame(&mut self, frame: u32) {
+        self.end_stroke();
+        let f = frame.clamp(1, self.reach());
+        if f != self.frame {
+            self.frame = f;
+            self.changed();
+        }
+    }
+
+    pub fn previous_frame(&mut self) {
+        self.go_to_frame(self.frame.saturating_sub(1).max(1));
+    }
+
+    pub fn next_frame(&mut self) {
+        self.go_to_frame(self.frame.saturating_add(1));
+    }
+
+    pub fn select_layer(&mut self, index: usize) {
+        self.end_stroke();
+        if index < self.clip().map_or(0, |c| c.layers.len()) && index != self.layer {
+            self.layer = index;
+            self.drawing_layer = 0;
+            self.changed();
+        }
+    }
+
+    /// Adds a drawing on the selected row: on the current frame (splitting a drawing that shows
+    /// there), or after the drawing that starts there; the current frame moves to it.
+    pub fn add_drawing(&mut self) -> bool {
+        self.step(|e| {
+            let at = match e.current_drawing_index().and_then(|i| e.clip()?.layers.get(e.layer)?.drawings.get(i)) {
+                Some(d) if d.start == e.frame => d.end().saturating_add(1),
+                _ => e.frame,
+            };
+            let drawing = e.project.new_drawing(at, 1);
+            e.insert_on_row(drawing)
+        })
+    }
+
+    /// Copies the drawing on the current frame to just after it; the current frame moves to it.
+    pub fn duplicate_drawing(&mut self) -> bool {
+        self.step(|e| {
+            let Some(d) =
+                e.current_drawing_index().and_then(|i| e.clip()?.layers.get(e.layer)?.drawings.get(i)).cloned()
+            else {
+                return false;
+            };
+            let mut copy = e.project.copy_drawing(&d);
+            copy.start = d.end().saturating_add(1);
+            e.insert_on_row(copy)
+        })
+    }
+
+    fn insert_on_row(&mut self, drawing: Drawing) -> bool {
+        let start = drawing.start;
+        let (scene, layer) = (self.scene, self.layer);
+        let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return false };
+        row.insert(drawing);
+        self.frame = start;
+        true
+    }
+
+    /// Lengthens the drawing on the current frame by a frame.
+    pub fn extend_drawing(&mut self) -> bool {
+        self.step(|e| {
+            let Some(i) = e.current_drawing_index() else { return false };
+            let layer = e.layer;
+            let Some(row) = e.clip_mut().and_then(|c| c.layers.get_mut(layer)) else { return false };
+            row.extend(i, 1);
+            true
+        })
+    }
+
+    /// Deletes the drawing on the current frame of the selected row.
+    pub fn delete_drawing(&mut self) -> bool {
+        self.step(|e| {
+            let Some(i) = e.current_drawing_index() else { return false };
+            let layer = e.layer;
+            e.clip_mut().and_then(|c| c.layers.get_mut(layer)).and_then(|r| r.remove(i)).is_some()
+        })
+    }
+
+    /// Adds an animation layer above the selected one and selects it.
+    pub fn add_layer(&mut self) -> bool {
+        self.step(|e| {
+            let name = {
+                let Some(clip) = e.clip() else { return false };
+                Project::free_name("Layer", clip.layers.iter().map(|l| l.name.as_str()))
+            };
+            let row = e.project.new_animation_layer(&name);
+            let at = e.layer;
+            let Some(clip) = e.clip_mut() else { return false };
+            clip.layers.insert(at.min(clip.layers.len()), row);
+            e.layer = at;
+            e.drawing_layer = 0;
+            true
+        })
+    }
+
+    pub fn set_layer_visible(&mut self, index: usize, visible: bool) -> bool {
+        self.step(|e| match e.clip_mut().and_then(|c| c.layers.get_mut(index)) {
+            Some(row) if row.visible != visible => {
+                row.visible = visible;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn set_background_visible(&mut self, visible: bool) -> bool {
+        self.step(|e| match e.clip_mut() {
+            Some(c) if c.background_visible != visible => {
+                c.background_visible = visible;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn set_fps(&mut self, fps: u32) -> bool {
+        let fps = fps.clamp(MIN_FPS, MAX_FPS);
+        self.step(|e| match e.clip_mut() {
+            Some(c) if c.fps != fps => {
+                c.fps = fps;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn set_onion_skin(&mut self, on: bool) {
+        if self.onion_enabled != on {
+            self.onion_enabled = on;
+            self.changed();
+        }
+    }
+
+    pub fn set_onion_settings(&mut self, o: OnionSkin) {
+        if self.onion != o {
+            self.onion = o;
+            self.changed();
+        }
+    }
+
+    pub fn set_looping(&mut self, on: bool) {
+        self.looping.enabled = on;
+        self.changed();
+    }
+
+    pub fn set_loop(&mut self, lp: Loop) {
+        self.looping = lp;
+        self.changed();
+    }
+
+    pub fn set_magnetic(&mut self, on: bool) {
+        self.magnetic = on;
+        self.changed();
+    }
+
+    pub fn set_keyframe_mode(&mut self, on: bool) {
+        self.keyframe_mode = on;
+        self.changed();
+    }
+
+    pub fn set_timeline_expanded(&mut self, on: bool) {
+        self.timeline_expanded = on;
+        self.changed();
+    }
+
+    pub fn timeline_expanded(&self) -> bool {
+        self.timeline_expanded
+    }
+
+    // ---- playback ----
+
+    pub fn playing(&self) -> bool {
+        self.player.is_playing()
+    }
+
+    fn fps(&self) -> u32 {
+        self.clip().map_or(24, |c| c.fps)
+    }
+
+    fn length(&self) -> u32 {
+        self.clip().map_or(1, Clip::length)
+    }
+
+    /// Plays from the current frame, or pauses, at time `now` (seconds).
+    pub fn play_pause(&mut self, now: f64) {
+        self.end_stroke();
+        if self.player.is_playing() {
+            self.player.pause();
+        } else {
+            let (fps, len, lp) = (self.fps(), self.length(), self.looping);
+            self.frame = self.player.play(now, self.frame, fps, len, &lp);
+        }
+        self.changed();
+    }
+
+    /// Steps playback to time `now`; true when the frame changed.
+    pub fn tick(&mut self, now: f64) -> bool {
+        if !self.player.is_playing() {
+            return false;
+        }
+        let (fps, len, lp) = (self.fps(), self.length(), self.looping);
+        let was_playing = self.player.is_playing();
+        let f = self.player.tick(now, self.frame, fps, len, &lp);
+        let changed = f != self.frame || was_playing != self.player.is_playing();
+        self.frame = f;
+        if changed {
+            self.changed();
+        }
+        changed
+    }
+
+    pub fn fast_reverse(&mut self) {
+        self.player.pause();
+        self.frame = self.looping.reverse_target(self.frame);
+        self.changed();
+    }
+
+    pub fn fast_forward(&mut self) {
+        self.player.pause();
+        self.frame = self.looping.forward_target(self.frame, self.length());
+        self.changed();
+    }
+
+    // ---- what the interfaces show ----
+
+    pub fn timeline(&self) -> TimelineInfo {
+        let clip = self.clip();
+        let selected_drawing = self.current_drawing_index();
+        let rows = clip.map_or_else(Vec::new, |c| {
+            c.layers
+                .iter()
+                .enumerate()
+                .map(|(i, row)| RowInfo {
+                    name: row.name.clone(),
+                    visible: row.visible,
+                    locked: row.locked,
+                    selected: i == self.layer,
+                    cells: row
+                        .drawings
+                        .iter()
+                        .enumerate()
+                        .map(|(j, d)| CellInfo {
+                            start: d.start,
+                            length: d.length,
+                            clear: d.is_clear(),
+                            selected: i == self.layer && Some(j) == selected_drawing,
+                        })
+                        .collect(),
+                })
+                .collect()
+        });
+        TimelineInfo {
+            frame: self.frame,
+            length: self.length(),
+            reach: self.reach(),
+            fps: self.fps(),
+            scene_name: clip.map_or_else(String::new, |c| c.name.clone()),
+            playing: self.playing(),
+            onion_skin: self.onion_enabled,
+            looping: self.looping.enabled,
+            magnetic: self.magnetic,
+            keyframe_mode: self.keyframe_mode,
+            expanded: self.timeline_expanded,
+            rows,
+            background_visible: clip.is_some_and(|c| c.background_visible),
+            has_drawing: selected_drawing.is_some(),
+        }
+    }
+
+    /// The frame to draw: the paper, then each visible row from the bottom up, with the onion
+    /// skin's neighbours behind or in front of the selected row's drawing (and any row that has
+    /// its own onion skin on), never while playing.
+    pub fn render_frame(&self) -> Frame<'_> {
+        let mut layers = Vec::new();
+        let Some(clip) = self.clip() else {
+            return Frame { canvas: self.canvas_size(), paper: None, layers, revision: self.revision };
+        };
+        let length = clip.length();
+        for (i, row) in clip.layers.iter().enumerate().rev() {
+            if !row.visible {
+                continue;
+            }
+            let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
+                self.onion.ghosts(row, self.frame, length)
+            } else {
+                Vec::new()
+            };
+            let order = self.onion.order;
+            if order == OnionOrder::Behind {
+                ghost_layers(row, &ghosts, &mut layers);
+            }
+            if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
+                for l in d.layers.iter().rev().filter(|l| l.visible) {
+                    layers.push(FrameLayer { id: l.id, pixels: &l.pixels, opacity: l.opacity, tint: None });
+                }
+            }
+            if order == OnionOrder::InFront {
+                ghost_layers(row, &ghosts, &mut layers);
+            }
+        }
+        let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
+        Frame { canvas: self.canvas_size(), paper, layers, revision: self.revision }
+    }
+}
+
+/// The layers of the onion skin's neighbours on `row`, in drawing order.
+fn ghost_layers<'a>(row: &'a AnimationLayer, ghosts: &[Ghost], out: &mut Vec<FrameLayer<'a>>) {
+    for g in ghosts {
+        let Some(d) = row.drawings.get(g.drawing) else { continue };
+        for l in d.layers.iter().rev().filter(|l| l.visible) {
+            out.push(FrameLayer {
+                id: l.id,
+                pixels: &l.pixels,
+                opacity: g.opacity * l.opacity,
+                tint: g.tint.map(|t| [t.r, t.g, t.b]),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Project::new("t", 200, 100, 24));
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e
+    }
+
+    fn spans(e: &Editor) -> Vec<(u32, u32)> {
+        e.timeline().rows[e.selected_layer()].cells.iter().map(|c| (c.start, c.length)).collect()
+    }
+
+    /// A stroke across the canvas's middle, in screen units.
+    fn scribble(e: &mut Editor) {
+        let v = e.view().to_screen();
+        let a = v.apply(Vec2::new(50.0, 50.0));
+        let b = v.apply(Vec2::new(150.0, 50.0));
+        assert!(e.stroke_begin(a, 1.0));
+        e.stroke_to(b, 1.0);
+        e.stroke_end();
+    }
+
+    fn painted(e: &Editor) -> bool {
+        let clip = e.clip().unwrap();
+        let row = &clip.layers[e.selected_layer()];
+        row.drawing_at(e.frame()).is_some_and(|i| !row.drawings[i].is_clear())
+    }
+
+    #[test]
+    fn the_canvas_is_fitted_clear_of_the_bars_with_a_margin() {
+        let mut e = editor();
+        e.set_viewport(Viewport { width: 644.0, height: 983.0, density: 1.0, insets: [0.0; 4] });
+        // 200 x 100 in 544 wide: zoom 2.72, centred
+        assert!((e.view().zoom() - 2.72).abs() < 1e-3);
+        let corner = e.view().to_screen().apply(Vec2::ZERO);
+        assert!((corner.x - 50.0).abs() < 1e-3 && (corner.y - (983.0 - 272.0) / 2.0).abs() < 1e-2);
+        // once moved by hand, a new screen size leaves it be
+        e.gesture(Vec2::ZERO, Vec2::new(5.0, 0.0), 1.0, 0.0);
+        let moved = e.view();
+        e.set_viewport(Viewport { width: 700.0, height: 983.0, density: 1.0, insets: [0.0; 4] });
+        assert_eq!(e.view(), moved);
+    }
+
+    #[test]
+    fn a_stroke_paints_the_current_drawing_and_undo_takes_it_back() {
+        let mut e = editor();
+        scribble(&mut e);
+        assert!(painted(&e));
+        assert!(e.can_undo());
+        assert!(e.undo());
+        assert!(!painted(&e));
+        assert!(e.redo());
+        assert!(painted(&e));
+    }
+
+    #[test]
+    fn painting_an_empty_frame_makes_a_drawing_there_in_the_same_step() {
+        let mut e = editor();
+        e.go_to_frame(4);
+        assert!(!e.timeline().has_drawing);
+        scribble(&mut e);
+        assert_eq!(spans(&e), vec![(1, 1), (4, 1)]);
+        assert!(painted(&e));
+        e.undo();
+        assert_eq!(spans(&e), vec![(1, 1)]);
+        // the eraser makes nothing
+        e.tap_tool(Tool::Eraser);
+        let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(!e.stroke_begin(at, 1.0));
+    }
+
+    #[test]
+    fn a_called_off_stroke_leaves_nothing() {
+        let mut e = editor();
+        e.go_to_frame(3);
+        let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(e.stroke_begin(at, 1.0));
+        assert!(painted(&e));
+        e.cancel_stroke();
+        assert!(!e.timeline().has_drawing);
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn erasing_takes_paint_off() {
+        let mut e = editor();
+        scribble(&mut e);
+        e.tap_tool(Tool::Eraser);
+        e.set_brush_size(1.0);
+        let v = e.view().to_screen();
+        assert!(e.stroke_begin(v.apply(Vec2::new(0.0, 50.0)), 1.0));
+        e.stroke_to(v.apply(Vec2::new(200.0, 50.0)), 1.0);
+        e.stroke_end();
+        assert!(!painted(&e));
+        // the brush keeps its own size
+        e.tap_tool(Tool::Brush);
+        assert_eq!(e.brush().size, Brush::DEFAULT.size);
+    }
+
+    #[test]
+    fn a_hidden_or_locked_row_takes_no_paint() {
+        let mut e = editor();
+        e.set_layer_visible(0, false);
+        let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(!e.stroke_begin(at, 1.0));
+        e.set_layer_visible(0, true);
+        e.project.scenes[0].layers[0].locked = true;
+        assert!(!e.stroke_begin(at, 1.0));
+    }
+
+    #[test]
+    fn add_drawing_goes_after_the_drawing_starting_here_or_splits_one_running_through() {
+        let mut e = editor();
+        assert!(e.add_drawing());
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (2, 1)], 2));
+        e.extend_drawing();
+        e.extend_drawing();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 3)]);
+        // frame 3 is inside the long drawing: it ends before the new one
+        e.go_to_frame(3);
+        e.add_drawing();
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (2, 1), (3, 1)], 3));
+        // on an empty frame, there
+        e.go_to_frame(9);
+        e.add_drawing();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 1), (9, 1)]);
+        for _ in 0..4 {
+            e.undo();
+        }
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn duplicate_copies_the_picture_after_it_and_moves_there() {
+        let mut e = editor();
+        scribble(&mut e);
+        e.extend_drawing();
+        assert!(e.duplicate_drawing());
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 2), (3, 2)], 3));
+        assert!(painted(&e));
+        let row = &e.clip().unwrap().layers[0];
+        assert_ne!(row.drawings[0].id, row.drawings[1].id);
+        e.go_to_frame(7);
+        assert!(!e.duplicate_drawing());
+    }
+
+    #[test]
+    fn delete_removes_the_current_drawing_and_leaves_its_frames_empty() {
+        let mut e = editor();
+        e.add_drawing();
+        e.add_drawing();
+        e.go_to_frame(2);
+        assert!(e.delete_drawing());
+        assert_eq!(spans(&e), vec![(1, 1), (3, 1)]);
+        assert!(!e.delete_drawing());
+    }
+
+    #[test]
+    fn new_layers_go_above_the_selected_one_with_the_next_free_name() {
+        let mut e = editor();
+        e.add_layer();
+        let t = e.timeline();
+        assert_eq!(t.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Layer 2", "Layer 1"]);
+        assert!(t.rows[0].selected);
+        e.select_layer(1);
+        e.add_layer();
+        assert_eq!(e.timeline().rows[1].name, "Layer 3");
+        e.undo();
+        assert_eq!(e.timeline().rows.len(), 2);
+    }
+
+    #[test]
+    fn playback_runs_at_the_clip_rate_and_stops_at_the_end() {
+        let mut e = editor();
+        e.add_drawing();
+        e.add_drawing();
+        assert_eq!(e.frame(), 3);
+        e.play_pause(0.0);
+        assert_eq!(e.frame(), 1);
+        assert!(e.tick(1.01 / 24.0));
+        assert_eq!(e.frame(), 2);
+        e.tick(3.0 / 24.0 + 0.001);
+        assert_eq!(e.frame(), 3);
+        assert!(!e.playing());
+        e.set_fps(99);
+        assert_eq!(e.timeline().fps, 60);
+        e.fast_reverse();
+        assert_eq!(e.frame(), 1);
+        e.fast_forward();
+        assert_eq!(e.frame(), 3);
+    }
+
+    #[test]
+    fn the_frame_shows_onion_skin_round_the_selected_row_only_when_on() {
+        let mut e = editor();
+        scribble(&mut e);
+        e.add_drawing();
+        scribble(&mut e);
+        e.add_drawing();
+        let plain = e.render_frame();
+        assert_eq!(plain.layers.len(), 1);
+        assert_eq!(plain.paper, Some([1.0, 1.0, 1.0]));
+        e.set_onion_skin(true);
+        let f = e.render_frame();
+        // frame 3: drawings 2 and 1 behind, the farthest first, tinted red
+        assert_eq!(f.layers.len(), 3);
+        assert!(f.layers[0].opacity < f.layers[1].opacity);
+        assert!(f.layers[0].tint.is_some() && f.layers[2].tint.is_none());
+        e.onion.order = OnionOrder::InFront;
+        let f = e.render_frame();
+        assert!(f.layers[0].tint.is_none() && f.layers[2].tint.is_some());
+        // a hidden row and a hidden paper show nothing
+        e.set_layer_visible(0, false);
+        e.set_background_visible(false);
+        let f = e.render_frame();
+        assert!(f.layers.is_empty() && f.paper.is_none());
+    }
+
+    #[test]
+    fn every_change_moves_the_revision_on() {
+        let mut e = editor();
+        let r = e.revision();
+        e.next_frame();
+        assert_ne!(e.revision(), r);
+        let r = e.revision();
+        e.go_to_frame(2);
+        assert_eq!(e.revision(), r);
+        e.go_to_frame(0);
+        assert_eq!(e.frame(), 1);
+        e.go_to_frame(10_000);
+        assert_eq!(e.frame(), 41);
+    }
+}

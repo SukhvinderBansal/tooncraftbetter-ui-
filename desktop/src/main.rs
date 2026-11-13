@@ -5,7 +5,11 @@
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod icons;
 mod screen;
+mod snapshot;
+mod timeline;
+mod ui;
 
 use std::sync::Arc;
 
@@ -16,12 +20,16 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
-/// A new artwork's canvas when the screen's size isn't known.
-const FALLBACK_CANVAS: (u32, u32) = (1920, 1080);
-
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     log::info!("ToonCraft {} (core {})", env!("TOONCRAFT_VERSION"), tooncraft_core::core_version());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--snapshot") {
+        if let Err(e) = snapshot::run(args.get(1..).unwrap_or_default()) {
+            log::error!("snapshot: {e}");
+        }
+        return;
+    }
     let event_loop = match EventLoop::new() {
         Ok(l) => l,
         Err(e) => {
@@ -30,16 +38,17 @@ fn main() {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App { session: None, screen: None };
+    let mut app = App { session: None, screen: None, ui: ui::UiState::default() };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
     }
 }
 
 struct App {
-    /// The artwork open: made with the window, the size of its screen.
+    /// The project open.
     session: Option<Arc<Session>>,
     screen: Option<screen::Screen>,
+    ui: ui::UiState,
 }
 
 impl ApplicationHandler for App {
@@ -59,12 +68,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        let canvas = window
-            .current_monitor()
-            .map(|m| m.size())
-            .filter(|s| s.width > 0 && s.height > 0)
-            .map_or(FALLBACK_CANVAS, |s| (s.width, s.height));
-        self.session = Some(Session::new(canvas.0, canvas.1));
+        self.session = Some(Session::new());
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
                 screen.window.request_redraw();
@@ -88,7 +92,15 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Some(session) = &self.session {
-                    screen.frame(session);
+                    // playback steps on every frame it shows
+                    if session.is_playing() {
+                        session.tick();
+                    }
+                    let before = session.revision();
+                    screen.frame(session, &mut self.ui);
+                    if session.is_playing() || session.revision() != before {
+                        screen.window.request_redraw();
+                    }
                 }
             }
             _ => {

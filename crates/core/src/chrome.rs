@@ -1,0 +1,236 @@
+//! The editor's frame as both interfaces draw it: the theme's colours, the bars' sizes, and the
+//! timeline's geometry (where a frame's cell is, which frame a point is on, how tall it is). In
+//! interface units (points on the reference, dp on Android, egui points on the desktop).
+
+/// The dark theme's colours, `0xRRGGBB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Theme {
+    /// Behind the canvas and under the timeline's cells.
+    pub background0: u32,
+    /// Panels docked beside the canvas.
+    pub background1: u32,
+    /// The bars.
+    pub background2: u32,
+    /// Popovers and sheets.
+    pub background3: u32,
+    /// Cards.
+    pub background4: u32,
+    pub foreground: u32,
+    /// Icons and labels at rest (the foreground at 70 % over the bars).
+    pub icon: u32,
+    /// The accent and its shades: the current frame; a chosen option; a chosen tool or row.
+    pub accent1: u32,
+    pub accent2: u32,
+    pub accent3: u32,
+    /// A selected timeline row, and an unselected one.
+    pub row_selected: u32,
+    pub row: u32,
+    /// The timeline ruler's ticks, and every fourth one.
+    pub tick: u32,
+    pub tick_strong: u32,
+    /// A disabled button's icon.
+    pub disabled: u32,
+    /// A popover's edge, a menu's separators.
+    pub popover_border: u32,
+    pub separator: u32,
+    /// Menu labels.
+    pub menu_label: u32,
+    /// The slider's filled and empty track.
+    pub slider_fill: u32,
+    pub slider_track: u32,
+    /// A drawing's cell: drawn on, and its later frames' strip.
+    pub cell: u32,
+    pub cell_hold: u32,
+    /// The checker behind a thumbnail.
+    pub checker_light: u32,
+    pub checker_dark: u32,
+    /// The current-frame column's tint and the dark ring round the chosen drawing.
+    pub column_tint: u32,
+    pub retime: u32,
+}
+
+pub const DARK: Theme = Theme {
+    background0: 0x141414,
+    background1: 0x191919,
+    background2: 0x1E1E1E,
+    background3: 0x232323,
+    background4: 0x282828,
+    foreground: 0xEEEEEE,
+    icon: 0xB0B0B0,
+    accent1: 0x7EC1D2,
+    accent2: 0x57808A,
+    accent3: 0x3C4F54,
+    row_selected: 0x3F5257,
+    row: 0x2D2D2D,
+    tick: 0x696969,
+    tick_strong: 0xD9D9D9,
+    disabled: 0x4A4A4A,
+    popover_border: 0x373737,
+    separator: 0x3C3C3E,
+    menu_label: 0xC5C5C5,
+    slider_fill: 0xEEEEEE,
+    slider_track: 0x5C5C5C,
+    cell: 0xEEEEEE,
+    cell_hold: 0x6B6B6B,
+    checker_light: 0xFFFFFF,
+    checker_dark: 0xD1D1D1,
+    column_tint: 0x6F8A91,
+    retime: 0x262626,
+};
+
+/// The bars round the canvas.
+pub const TOP_BAR: f32 = 50.0;
+pub const SIDE_BAR: f32 = 50.0;
+/// Buttons in the bars, and the highlight of a chosen one (inset 3, corners 4).
+pub const BUTTON: f32 = 50.0;
+pub const HIGHLIGHT: f32 = 44.0;
+pub const HIGHLIGHT_RADIUS: f32 = 4.0;
+/// The right bar's undo and redo, from the bar's top.
+pub const UNDO_Y: f32 = 342.0;
+pub const REDO_Y: f32 = 392.0;
+/// The top bar's size and strength sliders: narrow below this screen width, wide above.
+pub const WIDE_SCREEN: f32 = 744.0;
+pub const SLIDER_NARROW: f32 = 165.0;
+pub const SLIDER_WIDE: f32 = 206.0;
+pub const SLIDER_GAP: f32 = 6.0;
+pub const SLIDER_THUMB: f32 = 30.0;
+pub const SLIDER_TRACK: f32 = 4.0;
+/// The fullscreen button's size, its gap from the right edge and the top bar's top.
+pub const FULLSCREEN: f32 = 42.0;
+pub const FULLSCREEN_INSET: f32 = 4.0;
+
+/// The timeline.
+pub const TIMELINE_HEADER: f32 = 50.0;
+pub const TIMELINE_RULER: f32 = 30.0;
+pub const TIMELINE_ROW: f32 = 50.0;
+pub const TIMELINE_BOTTOM: f32 = 44.0;
+pub const LAYER_COLUMN: f32 = 220.0;
+pub const FRAME_WIDTH: f32 = 80.0;
+pub const MIN_FRAME_WIDTH: f32 = 0.0001;
+pub const MAX_FRAME_WIDTH: f32 = 160.0;
+/// Below this frame width the ruler labels whole seconds, and below the next there are no
+/// thumbnails.
+pub const DISCRETE_FRAME_WIDTH: f32 = 20.0;
+pub const THUMBNAIL_FRAME_WIDTH: f32 = 10.0;
+/// The cells start this far in.
+pub const CELL_INSET: f32 = 1.0;
+/// The rows' area is at most this tall before it scrolls.
+pub const ROWS_CAP: f32 = 200.0;
+/// The cells' corners, at most.
+pub const CELL_RADIUS: f32 = 4.0;
+/// The header's buttons: their x on a narrow screen (previous, next, onion, loop, fast reverse,
+/// play, fast forward, scene, fps, eject) and widths.
+pub const HEADER_NARROW: [(f32, f32); 10] = [
+    (0.0, 50.0),
+    (50.0, 50.0),
+    (148.0, 51.0),
+    (198.0, 51.0),
+    (297.0, 50.0),
+    (347.0, 50.0),
+    (397.0, 50.0),
+    (496.0, 70.0),
+    (590.0, 55.0),
+    (694.0, 50.0),
+];
+
+/// The timeline's height: the header alone when collapsed; else the header, ruler and bottom bar
+/// with the rows (the layers and the paper's row), up to the cap.
+#[uniffi::export]
+pub fn timeline_height(rows: u32, expanded: bool) -> f32 {
+    if !expanded {
+        return TIMELINE_HEADER;
+    }
+    TIMELINE_HEADER + TIMELINE_RULER + TIMELINE_BOTTOM + (rows as f32 * TIMELINE_ROW).min(ROWS_CAP)
+}
+
+/// The left edge of frame `frame`'s cell from the cells' left, scrolled by `scroll`.
+#[uniffi::export]
+pub fn frame_x(frame: u32, frame_width: f32, scroll: f32) -> f32 {
+    CELL_INSET + frame_width * (frame.max(1) - 1) as f32 - scroll
+}
+
+/// The frame under `x` (from the cells' left, scrolled by `scroll`), from 1.
+#[uniffi::export]
+pub fn frame_at(x: f32, frame_width: f32, scroll: f32) -> u32 {
+    let w = if frame_width.is_finite() && frame_width > 0.0 { frame_width } else { FRAME_WIDTH };
+    let f = ((x + scroll - CELL_INSET) / w).floor();
+    if f.is_finite() && f >= 0.0 { (f as u32).saturating_add(1) } else { 1 }
+}
+
+/// A drawing's cell width: its frames less a point between neighbours, at least one.
+#[uniffi::export]
+pub fn cell_width(length: u32, frame_width: f32) -> f32 {
+    (frame_width * length.max(1) as f32 - 1.0).max(1.0)
+}
+
+/// Which header button positions to use for a screen `width` wide: on a wide screen the groups
+/// spread out.
+#[uniffi::export]
+pub fn header_layout(width: f32) -> Vec<f32> {
+    if width <= WIDE_SCREEN {
+        return HEADER_NARROW.iter().map(|(x, _)| *x).collect();
+    }
+    // wide: previous/next at the left, onion/loop and the transport spread to the centre, the
+    // scene and fps after, the eject at the right edge
+    let mid = width / 2.0;
+    vec![
+        0.0,
+        50.0,
+        mid - 321.5,
+        mid - 271.5,
+        mid - 75.5,
+        mid - 25.5,
+        mid + 24.5,
+        mid + 221.5,
+        mid + 315.5,
+        width - 50.0,
+    ]
+}
+
+/// The size and strength sliders' width for a screen `width` wide.
+#[uniffi::export]
+pub fn slider_width(width: f32) -> f32 {
+    if width > WIDE_SCREEN { SLIDER_WIDE } else { SLIDER_NARROW }
+}
+
+#[uniffi::export]
+pub fn theme() -> Theme {
+    DARK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timeline_grows_with_its_rows_to_a_cap() {
+        assert_eq!(timeline_height(2, false), 50.0);
+        // one layer and the paper: 124 + 100, as measured (889 to 1113)
+        assert_eq!(timeline_height(2, true), 224.0);
+        assert_eq!(timeline_height(9, true), 324.0);
+    }
+
+    #[test]
+    fn frames_and_their_cells_line_up() {
+        assert_eq!(frame_x(1, 80.0, 0.0), 1.0);
+        assert_eq!(frame_x(3, 80.0, 40.0), 121.0);
+        assert_eq!(frame_at(0.0, 80.0, 0.0), 1);
+        assert_eq!(frame_at(81.5, 80.0, 0.0), 2);
+        assert_eq!(frame_at(10.0, 80.0, 160.0), 3);
+        assert_eq!(frame_at(-500.0, 80.0, 0.0), 1);
+        assert_eq!(frame_at(5.0, f32::NAN, 0.0), 1);
+        assert_eq!(cell_width(1, 80.0), 79.0);
+        assert_eq!(cell_width(3, 80.0), 239.0);
+    }
+
+    #[test]
+    fn the_header_spreads_on_a_wide_screen() {
+        assert_eq!(header_layout(744.0)[9], 694.0);
+        // landscape, as measured: onion 245, play 541, scene 788, fps 882, eject 1083
+        let wide = header_layout(1133.0);
+        for (i, x) in [(2, 245.0), (5, 541.0), (7, 788.0), (8, 882.0), (9, 1083.0)] {
+            assert!((wide[i] - x).abs() < 1.0, "{i}: {} vs {x}", wide[i]);
+        }
+        assert_eq!((slider_width(744.0), slider_width(1133.0)), (165.0, 206.0));
+    }
+}

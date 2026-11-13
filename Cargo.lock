@@ -2979,8 +2979,12 @@ name = "tooncraft-core"
 version = "0.0.1"
 dependencies = [
  "android_logger",
+ "jni-sys 0.3.1",
  "log",
+ "ndk",
  "parking_lot",
+ "pollster",
+ "raw-window-handle",
  "tooncraft-engine",
  "tooncraft-gpu",
  "uniffi",
@@ -2995,6 +2999,7 @@ dependencies = [
  "egui-winit",
  "env_logger",
  "log",
+ "png",
  "pollster",
  "tooncraft-core",
  "wgpu",

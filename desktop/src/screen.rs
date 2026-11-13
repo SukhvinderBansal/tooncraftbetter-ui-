@@ -1,17 +1,15 @@
-//! The window's surface and its device: each frame egui draws the interface, here only the canvas
-//! where the core's session places it.
+//! The window's surface and its device: each frame the core's renderer draws the canvas, and egui
+//! draws the interface over it.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use tooncraft_core::Session;
+use tooncraft_core::gpu::Renderer;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-/// Around the canvas (a placeholder until the reference is measured).
-const SURROUND: egui::Color32 = egui::Color32::from_rgb(0x1C, 0x1C, 0x1E);
-/// A new canvas's paper (a placeholder until the reference is measured).
-const PAPER: egui::Color32 = egui::Color32::WHITE;
+use crate::ui::{self, UiState};
 
 pub struct Screen {
     pub window: Arc<Window>,
@@ -24,6 +22,8 @@ pub struct Screen {
     pub egui: egui_winit::State,
     /// Made for the surface's format.
     renderer: egui_wgpu::Renderer,
+    /// The canvas's, made for the surface's format.
+    canvas: Renderer,
     format: wgpu::TextureFormat,
 }
 
@@ -49,6 +49,7 @@ impl Screen {
         let config = configure(&adapter, &device, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+        let canvas = Renderer::new(&device, format);
         let egui = egui_winit::State::new(
             egui::Context::default(),
             egui::ViewportId::ROOT,
@@ -57,7 +58,7 @@ impl Screen {
             window.theme(),
             usize::try_from(device.limits().max_texture_dimension_2d).ok(),
         );
-        Ok(Screen { window, surface, config, adapter, device, queue, egui, renderer, format })
+        Ok(Screen { window, surface, config, adapter, device, queue, egui, renderer, canvas, format })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -65,17 +66,18 @@ impl Screen {
         if let Some(format) = self.config.as_ref().map(|c| c.format).filter(|f| *f != self.format) {
             self.format = format;
             self.renderer = egui_wgpu::Renderer::new(&self.device, format, egui_wgpu::RendererOptions::default());
+            self.canvas = Renderer::new(&self.device, format);
         }
     }
 
     /// Runs the interface over `session` and shows it.
-    pub fn frame(&mut self, session: &Session) {
+    pub fn frame(&mut self, session: &Session, state: &mut UiState) {
         let raw = self.egui.take_egui_input(&self.window);
-        let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| canvas_screen(ui, session));
-        self.draw(output);
+        let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| ui::editor(ui, session, state));
+        self.draw(output, session);
     }
 
-    fn draw(&mut self, output: egui::FullOutput) {
+    fn draw(&mut self, output: egui::FullOutput, session: &Session) {
         let egui::FullOutput { platform_output, mut textures_delta, shapes, pixels_per_point, viewport_output } =
             output;
         self.egui.handle_platform_output(&self.window, platform_output);
@@ -102,6 +104,7 @@ impl Screen {
             | wgpu::CurrentSurfaceTexture::Validation => return,
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let canvas = session.render(&mut self.canvas, &self.device, &self.queue, &view, size);
         let (device, queue) = (&self.device, &self.queue);
         let jobs = self.egui.egui_ctx().tessellate(shapes, pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point };
@@ -114,10 +117,8 @@ impl Screen {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    // over the canvas
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -126,7 +127,7 @@ impl Screen {
             });
             self.renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
-        queue.submit(uploads.into_iter().chain([encoder.finish()]));
+        queue.submit([canvas].into_iter().chain(uploads).chain([encoder.finish()]));
         self.window.pre_present_notify();
         queue.present(frame);
         // the interface asked for another frame at once (an animation running)
@@ -135,16 +136,6 @@ impl Screen {
             self.window.request_redraw();
         }
     }
-}
-
-/// The canvas screen: the surround, and the canvas where the session places it in the window.
-fn canvas_screen(ui: &mut egui::Ui, session: &Session) {
-    let view = ui.max_rect();
-    let painter = ui.painter();
-    painter.rect_filled(view, 0, SURROUND);
-    let p = session.placement_in(view.width(), view.height());
-    let canvas = egui::Rect::from_min_size(view.min + egui::vec2(p.x, p.y), egui::vec2(p.width, p.height));
-    painter.rect_filled(canvas, 0, PAPER);
 }
 
 /// Sets the surface up for a window of `width` by `height` pixels: none while it has no size.

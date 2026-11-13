@@ -25,6 +25,8 @@ winit = "0.30"
 # the backends the window's device may use (egui-wgpu's is the same release)
 wgpu = { workspace = true }
 pollster = { workspace = true }
+# the headless snapshot (--snapshot) writes a PNG
+png = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }

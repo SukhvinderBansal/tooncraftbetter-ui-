@@ -1,0 +1,494 @@
+//! The editor's interface in egui: the top bar, the tool bar on the left, the bar on the right,
+//! the timeline at the bottom, and the canvas between them, which hands its pointers to the core.
+//! Sizes and colours come from the core's `chrome` module; what each control does is the core's.
+
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::{Phase, PointerEvent, PointerKind, Session, Tool};
+
+use crate::icons::{self, Icon};
+use crate::timeline;
+
+pub fn c(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// What the interface itself keeps: which panels and popovers are open, the timeline's scroll,
+/// and the pointers held on the canvas.
+#[derive(Default)]
+pub struct UiState {
+    /// The top bar's second row (the disclosure arrow).
+    pub labels: bool,
+    pub fullscreen: bool,
+    pub layers_open: bool,
+    pub properties_open: bool,
+    pub popover: Option<Popover>,
+    pub timeline_scroll: f32,
+    /// The mouse's button is held on the canvas.
+    mouse_down: bool,
+    /// Touches held on the canvas.
+    touches: Vec<u64>,
+    /// When the session started, for the pointers' time.
+    started: Option<std::time::Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popover {
+    Menu,
+    Fps,
+}
+
+impl UiState {
+    fn now(&mut self) -> f64 {
+        self.started.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64()
+    }
+}
+
+/// A button's highlight: the chosen tool or open panel.
+pub fn highlight(p: &egui::Painter, rect: Rect) {
+    let inset = (chrome::BUTTON - chrome::HIGHLIGHT) / 2.0;
+    p.rect_filled(rect.shrink(inset), chrome::HIGHLIGHT_RADIUS, c(DARK.accent3));
+}
+
+/// A square button with an icon: returns its response.
+pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, enabled: bool, id: &str) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    if on {
+        highlight(p, rect);
+    }
+    let colour = if !enabled {
+        c(DARK.disabled)
+    } else if on {
+        c(DARK.foreground)
+    } else {
+        c(DARK.icon)
+    };
+    icons::draw(p, rect, icon, colour);
+    response
+}
+
+const TOOL_ICONS: [(Tool, Icon); 9] = [
+    (Tool::Pointer, Icon::Pointer),
+    (Tool::Selection, Icon::Selection),
+    (Tool::Brush, Icon::Brush),
+    (Tool::Eraser, Icon::Eraser),
+    (Tool::Smudge, Icon::Smudge),
+    (Tool::Fill, Icon::Fill),
+    (Tool::Pipette, Icon::Pipette),
+    (Tool::Text, Icon::Text),
+    (Tool::Path, Icon::Path),
+];
+
+/// The whole editor, over the canvas the renderer has drawn.
+pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
+    let screen = ui.max_rect();
+    let ppp = ui.ctx().pixels_per_point();
+    let tools = session.tool_state();
+    let tl = session.timeline();
+    let timeline_h =
+        if state.fullscreen { 0.0 } else { chrome::timeline_height(tl.rows.len() as u32 + 1, tl.expanded) };
+    let bars = if state.fullscreen { 0.0 } else { chrome::TOP_BAR };
+    let side = if state.fullscreen { 0.0 } else { chrome::SIDE_BAR };
+    let canvas = Rect::from_min_max(
+        pos2(screen.left() + side, screen.top() + bars),
+        pos2(screen.right() - side, screen.bottom() - timeline_h),
+    );
+    session.set_viewport(
+        screen.width() * ppp,
+        screen.height() * ppp,
+        ppp,
+        side * ppp,
+        bars * ppp,
+        side * ppp,
+        timeline_h * ppp,
+    );
+
+    // the canvas first, so the bars drawn after take their own clicks
+    canvas_input(ui, session, state, canvas, ppp);
+
+    if !state.fullscreen {
+        let p = ui.painter().clone();
+        let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
+        p.rect_filled(top, 0, c(DARK.background2));
+        let left = Rect::from_min_max(
+            pos2(screen.left(), top.bottom()),
+            pos2(screen.left() + side, screen.bottom() - timeline_h),
+        );
+        p.rect_filled(left, 0, c(DARK.background2));
+        let right = Rect::from_min_max(
+            pos2(screen.right() - side, top.bottom()),
+            pos2(screen.right(), screen.bottom() - timeline_h),
+        );
+        p.rect_filled(right, 0, c(DARK.background2));
+        top_bar(ui, session, state, top, &tools);
+        tool_bar(ui, session, left, tools.tool);
+        right_bar(ui, session, state, right, &tools, tl.has_drawing);
+        let tl_rect = Rect::from_min_max(pos2(screen.left(), screen.bottom() - timeline_h), screen.max);
+        timeline::show(ui, session, state, tl_rect, &tl);
+    } else {
+        let r = Rect::from_min_size(
+            pos2(
+                screen.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET,
+                screen.top() + chrome::FULLSCREEN_INSET,
+            ),
+            vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
+        );
+        let response = ui.interact(r, ui.scope_id().with("fullscreen out"), Sense::click());
+        ui.painter().rect_filled(r, 8, c(DARK.background4).gamma_multiply(0.5));
+        icons::draw(ui.painter(), r, Icon::Fullscreen, c(DARK.foreground).gamma_multiply(0.5));
+        if response.clicked() {
+            state.fullscreen = false;
+        }
+    }
+    popovers(ui, session, state, screen, &tl);
+}
+
+fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {
+    let wide = bar.width() > chrome::WIDE_SCREEN;
+    if wide {
+        let mut x = bar.left() + 20.0;
+        for (label, id) in [("Projects", "projects"), ("Library", "library"), ("Actions", "actions")] {
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(16.0), c(DARK.icon));
+            let w = galley.size().x + 12.0;
+            let r = Rect::from_min_size(pos2(x, bar.top()), vec2(w, chrome::TOP_BAR));
+            let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
+            ui.painter().galley(pos2(x + 6.0, r.center().y - galley.size().y / 2.0), galley, c(DARK.icon));
+            if response.clicked() && id == "actions" {
+                state.popover = toggle(state.popover, Popover::Menu);
+            }
+            x += w + 20.0;
+        }
+    } else {
+        let r = Rect::from_min_size(bar.min, vec2(chrome::BUTTON, chrome::BUTTON));
+        if icon_button(ui, r, Icon::Burger, false, true, "burger").clicked() {
+            state.popover = toggle(state.popover, Popover::Menu);
+        }
+    }
+    // fullscreen at the right
+    let full = Rect::from_min_size(
+        pos2(bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET, bar.top() + chrome::FULLSCREEN_INSET),
+        vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
+    );
+    let response = ui.interact(full, ui.scope_id().with("fullscreen"), Sense::click());
+    icons::draw(ui.painter(), full, Icon::Fullscreen, c(DARK.foreground).gamma_multiply(0.2));
+    if response.clicked() {
+        state.fullscreen = true;
+        state.popover = None;
+    }
+    if !tools.tool.has_brush() {
+        return;
+    }
+    let w = chrome::slider_width(bar.width());
+    let strength_right = full.left() - 23.0;
+    let strength = Rect::from_min_max(pos2(strength_right - w, bar.top()), pos2(strength_right, bar.bottom()));
+    let size = strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0));
+    if let Some(v) = slider(ui, size, tools.size, "size") {
+        session.set_brush_size(v);
+    }
+    if let Some(v) = slider(ui, strength, tools.strength, "strength") {
+        session.set_brush_strength(v);
+    }
+    let arrow = Rect::from_center_size(pos2(size.left() - 21.0, bar.center().y), vec2(25.0, 38.0));
+    let response = ui.interact(arrow, ui.scope_id().with("labels"), Sense::click());
+    let p = ui.painter();
+    if state.labels {
+        // pointing down
+        let m = arrow.center();
+        p.add(egui::Shape::convex_polygon(
+            vec![m + vec2(-5.5, -2.5), m + vec2(5.5, -2.5), m + vec2(0.0, 5.0)],
+            c(DARK.icon),
+            Stroke::NONE,
+        ));
+    } else {
+        icons::draw(p, Rect::from_center_size(arrow.center(), vec2(50.0, 50.0)), Icon::Disclosure, c(DARK.icon));
+    }
+    if response.clicked() {
+        state.labels = !state.labels;
+    }
+}
+
+/// The top bar's slider: a 4-unit track, filled left of a 30-unit thumb. Returns a new value
+/// while dragged.
+fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let half = chrome::SLIDER_THUMB / 2.0;
+    let (x0, x1) = (rect.left() + half, rect.right() - half);
+    let y = rect.center().y;
+    let mut v = value.clamp(0.0, 1.0);
+    let mut changed = None;
+    if (response.dragged() || response.clicked())
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        v = ((at.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        changed = Some(v);
+    }
+    let p = ui.painter();
+    let track = Rect::from_min_max(pos2(rect.left(), y - 2.0), pos2(rect.right(), y + 2.0));
+    p.rect_filled(track, 2, c(DARK.slider_track));
+    let tx = x0 + (x1 - x0) * v;
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
+    p.circle_filled(pos2(tx, y + 1.0), half, Color32::from_black_alpha(40));
+    p.circle_filled(pos2(tx, y), half, c(DARK.foreground));
+    changed
+}
+
+fn tool_bar(ui: &mut Ui, session: &Session, bar: Rect, current: Tool) {
+    for (i, (tool, icon)) in TOOL_ICONS.iter().enumerate() {
+        let r = Rect::from_min_size(
+            pos2(bar.left(), bar.top() + i as f32 * chrome::BUTTON),
+            vec2(chrome::BUTTON, chrome::BUTTON),
+        );
+        if icon_button(ui, r, *icon, *tool == current, true, &format!("tool {i}")).clicked() {
+            session.tap_tool(*tool);
+        }
+    }
+}
+
+fn right_bar(
+    ui: &mut Ui,
+    session: &Session,
+    state: &mut UiState,
+    bar: Rect,
+    tools: &tooncraft_core::ToolState,
+    has_drawing: bool,
+) {
+    let button = |i: f32| {
+        Rect::from_min_size(pos2(bar.left(), bar.top() + i * chrome::BUTTON), vec2(chrome::BUTTON, chrome::BUTTON))
+    };
+    let colour = button(0.0);
+    let response = ui.interact(colour, ui.scope_id().with("colour"), Sense::click());
+    icons::colour_disc(ui.painter(), colour.center(), c(tools.colour));
+    if response.clicked() {
+        // a stand-in until the colour picker: black and white
+        session.set_colour(if tools.colour == 0 { 0xFFFFFF } else { 0x000000 });
+    }
+    if icon_button(ui, button(1.0), Icon::Layers, state.layers_open, true, "layers").clicked() {
+        state.layers_open = !state.layers_open;
+    }
+    if icon_button(ui, button(2.0), Icon::Properties, state.properties_open, true, "properties").clicked() {
+        state.properties_open = !state.properties_open;
+    }
+    if has_drawing && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
+        session.delete_drawing();
+    }
+    let undo = Rect::from_min_size(pos2(bar.left(), bar.top() + chrome::UNDO_Y), vec2(chrome::BUTTON, chrome::BUTTON));
+    let redo = Rect::from_min_size(pos2(bar.left(), bar.top() + chrome::REDO_Y), vec2(chrome::BUTTON, chrome::BUTTON));
+    if icon_button(ui, undo, Icon::Undo, false, tools.can_undo, "undo").clicked() {
+        session.undo();
+    }
+    if icon_button(ui, redo, Icon::Redo, false, tools.can_redo, "redo").clicked() {
+        session.redo();
+    }
+}
+
+fn toggle(open: Option<Popover>, which: Popover) -> Option<Popover> {
+    if open == Some(which) { None } else { Some(which) }
+}
+
+/// Draws a popover's card: fill, a thin edge, corners 14.
+pub fn popover_card(p: &egui::Painter, rect: Rect) {
+    p.rect_filled(rect.expand(0.0), CornerRadius::same(14), c(DARK.background3));
+    p.rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, c(DARK.popover_border)), StrokeKind::Inside);
+}
+
+fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, tl: &tooncraft_core::TimelineInfo) {
+    let Some(which) = state.popover else { return };
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("popover"));
+    let p = ui.ctx().layer_painter(layer);
+    let rect = match which {
+        Popover::Menu => {
+            let rows = [
+                "Projects",
+                "Library",
+                "Export",
+                "Settings",
+                "Help",
+                "Flip Canvas X",
+                "Flip Canvas Y",
+                "Enable Guides",
+                "Enable Ruler",
+                "Edit Guides",
+            ];
+            let r = Rect::from_min_size(
+                pos2(screen.left() + 10.0, screen.top() + 64.0),
+                vec2(200.0, 8.0 * 2.0 + 38.0 * rows.len() as f32 + 3.0 * 9.0),
+            );
+            popover_card(&p, r);
+            let mut y = r.top() + 8.0;
+            for (i, label) in rows.iter().enumerate() {
+                if [2, 5, 7].contains(&i) {
+                    p.line_segment(
+                        [pos2(r.left(), y + 4.0), pos2(r.right(), y + 4.0)],
+                        Stroke::new(1.0, c(DARK.separator)),
+                    );
+                    y += 9.0;
+                }
+                p.text(
+                    pos2(r.left() + 53.5, y + 19.0),
+                    Align2::LEFT_CENTER,
+                    *label,
+                    FontId::proportional(16.3),
+                    c(DARK.menu_label),
+                );
+                y += 38.0;
+            }
+            r
+        }
+        Popover::Fps => {
+            let r = Rect::from_min_size(
+                pos2(screen.right() - 310.0, screen.bottom() - 50.0 - 80.0 - 14.0),
+                vec2(300.0, 80.0),
+            );
+            popover_card(&p, r);
+            p.text(r.min + vec2(14.0, 14.0), Align2::LEFT_TOP, "FPS", FontId::proportional(20.0), c(DARK.foreground));
+            p.text(
+                pos2(r.right() - 14.0, r.top() + 14.0),
+                Align2::RIGHT_TOP,
+                tl.fps.to_string(),
+                FontId::proportional(18.0),
+                c(DARK.foreground),
+            );
+            let track =
+                Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 52.0), pos2(r.right() - 14.0, r.top() + 56.0));
+            let response =
+                ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with("fps slider"), Sense::click_and_drag());
+            let t = (tl.fps as f32 - 1.0) / 59.0;
+            if (response.dragged() || response.clicked())
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let v = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                session.set_fps((1.0 + v * 59.0).round() as u32);
+            }
+            let tx = track.left() + track.width() * t;
+            p.rect_filled(track, 2, Color32::from_rgb(0x60, 0x60, 0x60));
+            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
+            p.circle_filled(pos2(tx, track.center().y), 6.0, c(DARK.foreground));
+            r
+        }
+    };
+    // a click outside closes it
+    let clicked_outside =
+        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)));
+    if clicked_outside {
+        state.popover = None;
+    }
+}
+
+/// Hands the canvas's pointers to the core, in screen pixels.
+fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32) {
+    let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
+    let events = ui.input(|i| i.events.clone());
+    let popover_open = state.popover.is_some();
+    let now = state.now();
+    let px = |p: Pos2| (p.x * ppp, p.y * ppp);
+    for event in events {
+        match event {
+            egui::Event::Touch { id, phase, pos, force, .. } => {
+                let key = id.0;
+                let phase = match phase {
+                    egui::TouchPhase::Start => {
+                        if !canvas.contains(pos) || popover_open {
+                            continue;
+                        }
+                        state.touches.push(key);
+                        Phase::Down
+                    }
+                    egui::TouchPhase::Move if state.touches.contains(&key) => Phase::Move,
+                    egui::TouchPhase::End if state.touches.contains(&key) => {
+                        state.touches.retain(|t| *t != key);
+                        Phase::Up
+                    }
+                    egui::TouchPhase::Cancel if state.touches.contains(&key) => {
+                        state.touches.retain(|t| *t != key);
+                        Phase::Cancel
+                    }
+                    _ => continue,
+                };
+                // a pen reports its pressure; a finger doesn't
+                let kind = if force.is_some() { PointerKind::Pen } else { PointerKind::Touch };
+                let (x, y) = px(pos);
+                session.pointer(PointerEvent {
+                    id: key,
+                    phase,
+                    kind,
+                    x,
+                    y,
+                    pressure: force.unwrap_or(1.0),
+                    radius: 0.0,
+                    time: now,
+                });
+            }
+            // the mouse (touches also come as a simulated mouse: those are left out)
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. }
+                if state.touches.is_empty() =>
+            {
+                if pressed && canvas.contains(pos) && !popover_open {
+                    state.mouse_down = true;
+                    let (x, y) = px(pos);
+                    session.pointer(PointerEvent {
+                        id: 0,
+                        phase: Phase::Down,
+                        kind: PointerKind::Mouse,
+                        x,
+                        y,
+                        pressure: 1.0,
+                        radius: 0.0,
+                        time: now,
+                    });
+                } else if !pressed && state.mouse_down {
+                    state.mouse_down = false;
+                    let (x, y) = px(pos);
+                    session.pointer(PointerEvent {
+                        id: 0,
+                        phase: Phase::Up,
+                        kind: PointerKind::Mouse,
+                        x,
+                        y,
+                        pressure: 1.0,
+                        radius: 0.0,
+                        time: now,
+                    });
+                }
+            }
+            egui::Event::PointerMoved(pos) if state.mouse_down && state.touches.is_empty() => {
+                let (x, y) = px(pos);
+                session.pointer(PointerEvent {
+                    id: 0,
+                    phase: Phase::Move,
+                    kind: PointerKind::Mouse,
+                    x,
+                    y,
+                    pressure: 1.0,
+                    radius: 0.0,
+                    time: now,
+                });
+            }
+            egui::Event::MouseWheel { delta, modifiers, unit, .. } if response.hovered() => {
+                let step = match unit {
+                    egui::MouseWheelUnit::Point => delta.y / 120.0,
+                    egui::MouseWheelUnit::Line => delta.y / 3.0,
+                    egui::MouseWheelUnit::Page => delta.y,
+                };
+                let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(canvas.center());
+                let (x, y) = px(at);
+                if modifiers.ctrl || modifiers.command {
+                    session.move_view(x, y, 0.0, 0.0, 1.0, step * 0.1);
+                } else {
+                    session.move_view(x, y, 0.0, 0.0, 1.25f32.powf(step), 0.0);
+                }
+            }
+            _ => {}
+        }
+    }
+    // the middle button pans
+    if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
+        let d = response.drag_delta();
+        session.move_view(0.0, 0.0, d.x * ppp, d.y * ppp, 1.0, 0.0);
+    }
+}
+
+/// Text in the bars' font.
+pub fn label(p: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32, colour: Color32) {
+    p.text(at, align, text, FontId::proportional(size), colour);
+}

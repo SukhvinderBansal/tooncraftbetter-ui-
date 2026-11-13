@@ -19,7 +19,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let gpu = Gpu::headless()?;
     let session = Session::new();
     let ctx = egui::Context::default();
+    // the drawn scene shows the sliders' labels too
     let mut state = UiState::default();
+    state.labels = scene == "drawn";
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     let input = || {
         let mut raw = egui::RawInput {

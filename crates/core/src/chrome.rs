@@ -95,6 +95,11 @@ pub const SLIDER_WIDE: f32 = 206.0;
 pub const SLIDER_GAP: f32 = 6.0;
 pub const SLIDER_THUMB: f32 = 30.0;
 pub const SLIDER_TRACK: f32 = 4.0;
+/// The tab the disclosure arrow opens under the top bar: its depth, how far the sliders drop into
+/// it, and where their labels' middles sit from the bar's top.
+pub const LABELS_TAB: f32 = 50.0;
+pub const LABELS_SLIDER_DROP: f32 = 15.0;
+pub const LABELS_TEXT_Y: f32 = 67.75;
 /// The fullscreen button's size, its gap from the right edge and the top bar's top.
 pub const FULLSCREEN: f32 = 42.0;
 pub const FULLSCREEN_INSET: f32 = 4.0;

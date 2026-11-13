@@ -216,18 +216,19 @@ pub fn draw(p: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             outline(&[(17.0, 25.0), (33.0, 25.0)], 1.6, false);
         }
         Icon::Magnet => {
+            // a horseshoe opening to the right, its ends capped
             let pts: Vec<(f32, f32)> = (0..=12)
                 .map(|i| {
-                    let a = std::f32::consts::PI * i as f32 / 12.0;
-                    (25.0 + 8.0 * a.cos(), 26.0 + 8.0 * a.sin())
+                    let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 12.0;
+                    (24.0 + 8.0 * a.cos(), 25.0 + 8.0 * a.sin())
                 })
                 .collect();
-            let mut all = vec![(33.0, 15.0)];
+            let mut all = vec![(31.0, 33.0), (24.0, 33.0)];
             all.extend(pts);
-            all.push((17.0, 15.0));
+            all.push((31.0, 17.0));
             outline(&all, 3.5, false);
-            bar(14.0, 14.0, 20.0, 18.0);
-            bar(30.0, 14.0, 36.0, 18.0);
+            bar(31.0, 14.5, 36.0, 19.5);
+            bar(31.0, 30.5, 36.0, 35.5);
         }
         Icon::Hierarchy => {
             outline(&[(25.0, 17.0), (25.0, 25.0), (17.0, 25.0), (17.0, 33.0)], 1.5, false);

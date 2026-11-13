@@ -53,6 +53,14 @@ pub struct ToolState {
     pub can_redo: bool,
 }
 
+/// A small picture: premultiplied RGBA, row by row.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
 /// Why the session couldn't do something with a window.
 #[derive(Debug, uniffi::Error)]
 pub enum SessionError {
@@ -296,6 +304,13 @@ impl Session {
 
     pub fn timeline(&self) -> TimelineInfo {
         self.edit(|e| e.timeline())
+    }
+
+    /// Drawing `drawing`'s thumbnail on row `row`, `width` × `height` pixels (see
+    /// [`CellInfo::version`] for when to ask again).
+    pub fn thumbnail(&self, row: u32, drawing: u64, width: u32, height: u32) -> Option<Thumbnail> {
+        let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
+        self.edit(|e| e.thumbnail(row as usize, drawing, w, h)).map(|pixels| Thumbnail { width: w, height: h, pixels })
     }
 
     pub fn go_to_frame(&self, frame: u32) {

@@ -10,5 +10,6 @@ pub mod paint;
 pub mod playback;
 pub mod project;
 pub mod raster;
+pub mod thumbnail;
 pub mod timeline;
 pub mod view;

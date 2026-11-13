@@ -39,7 +39,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let last = chrome::frame_at(cells.width(), fw, scroll);
     for f in first..=last {
         let x = x_of(f);
-        let strong = (f - 1) % 4 == 0 && f > 1;
+        let strong = (f - 1) % 4 == 0;
         clip.rect_filled(
             Rect::from_min_max(pos2(x - 1.0, ruler.bottom() - 10.0), pos2(x + 1.0, ruler.bottom())),
             1,
@@ -101,19 +101,39 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                     if cr.right() < cells.left() || cr.left() > cells.right() {
                         continue;
                     }
-                    let radius = (cr.width() / 2.0).min(chrome::CELL_RADIUS) as u8;
-                    clip.rect_filled(cr, radius, c(DARK.cell));
-                    if cell.length > 1 {
-                        // the frames the drawing is held for
-                        let hold = Rect::from_min_max(pos2(x + fw - 1.0, y + 18.0), pos2(cr.right(), y + 32.0));
-                        clip.rect_filled(hold, 0, c(DARK.cell_hold));
+                    // an empty drawing shows as an empty frame
+                    if cell.clear {
+                        continue;
+                    }
+                    let ppp = ui.ctx().pixels_per_point();
+                    let size =
+                        [((fw - 1.0) * ppp).round().max(1.0) as u32, (chrome::TIMELINE_ROW * ppp).round() as u32];
+                    let texture = thumbnail(ui, session, state, i as u32, cell, size);
+                    for k in 0..cell.length {
+                        let slot =
+                            Rect::from_min_size(pos2(x + k as f32 * fw, y), vec2(fw - 1.0, chrome::TIMELINE_ROW));
+                        if k == 0 {
+                            checker(&clip, slot);
+                        } else {
+                            // the frames the drawing is held for
+                            clip.rect_filled(slot, 0, c(DARK.cell_hold));
+                        }
+                        if let Some(t) = texture.as_ref() {
+                            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                            clip.image(t.id(), slot, whole, Color32::WHITE);
+                        }
                     }
                 }
             }
             None => {
-                let paper =
-                    Rect::from_min_max(pos2(cells.left(), y), pos2(cells.right(), y + chrome::TIMELINE_ROW - 1.0));
-                clip.rect_filled(paper, 0, if tl.background_visible { Color32::WHITE } else { c(DARK.background0) });
+                // the paper runs to the clip's end
+                if tl.background_visible {
+                    let paper = Rect::from_min_max(
+                        pos2(x_of(1), y),
+                        pos2(x_of(tl.length + 1) - 1.0, y + chrome::TIMELINE_ROW - 1.0),
+                    );
+                    clip.rect_filled(paper, 0, Color32::WHITE);
+                }
             }
         }
         // a tap on the cells picks the row and the frame
@@ -128,18 +148,76 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
     }
 
-    // the current frame's column: tinted, the selected row's cell framed in the accent
+    // the current frame's column: tinted above and below the selected row, whose cell stays clear
+    // inside an accent frame
     let x = x_of(tl.frame);
     let column = Rect::from_min_max(pos2(x, rows.top()), pos2(x + fw - 1.0, rows.bottom()));
-    clip.rect_filled(column, 0, Color32::from_black_alpha(153));
-    clip.rect_filled(column, 0, c(DARK.accent1).gamma_multiply(0.4));
-    if let Some(sel) = tl.rows.iter().position(|r| r.selected) {
+    let selected = tl.rows.iter().position(|r| r.selected);
+    let framed = selected.map(|sel| {
         let y = rows.top() + sel as f32 * chrome::TIMELINE_ROW;
-        let frame = Rect::from_min_size(pos2(x, y), vec2(fw - 1.0, chrome::TIMELINE_ROW));
-        clip.rect_stroke(frame, 4, Stroke::new(2.0, c(DARK.accent1)), StrokeKind::Inside);
+        Rect::from_min_size(pos2(x, y), vec2(fw - 1.0, chrome::TIMELINE_ROW))
+    });
+    let tint = |r: Rect| {
+        if r.height() > 0.0 {
+            clip.rect_filled(r, 0, Color32::from_black_alpha(153));
+            clip.rect_filled(r, 0, c(DARK.accent1).gamma_multiply(0.4));
+        }
+    };
+    match framed {
+        Some(b) => {
+            tint(Rect::from_min_max(column.min, pos2(column.right(), b.top())));
+            tint(Rect::from_min_max(pos2(column.left(), b.bottom()), column.max));
+        }
+        None => tint(column),
+    }
+    if let (Some(b), Some(sel)) = (framed, selected) {
+        clip.rect_stroke(b, 4, Stroke::new(2.0, c(DARK.accent1)), StrokeKind::Inside);
+        // a drawing chosen: a dark ring inside, and grips on its ends to retime it
+        if tl.rows.get(sel).is_some_and(|r| r.cells.iter().any(|c| c.selected && !c.clear)) {
+            clip.rect_stroke(b.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
+            for gx in [b.left() + 2.0, b.right() - 6.0] {
+                let grip = Rect::from_min_size(pos2(gx, b.center().y - 6.5), vec2(4.0, 13.0));
+                clip.rect_filled(grip, 2, c(DARK.retime));
+            }
+        }
     }
 
     bottom_bar(ui, session, bottom, tl);
+}
+
+/// A 5-unit checker of the thumbnails' light and dark squares over `rect`.
+fn checker(p: &egui::Painter, rect: Rect) {
+    p.rect_filled(rect, 0, c(DARK.checker_light));
+    let size = 5.0;
+    let (cols, rows) = ((rect.width() / size).ceil() as i32, (rect.height() / size).ceil() as i32);
+    for j in 0..rows {
+        for i in (j % 2..cols).step_by(2) {
+            let at = pos2(rect.left() + i as f32 * size, rect.top() + j as f32 * size);
+            p.rect_filled(Rect::from_min_size(at, vec2(size, size)).intersect(rect), 0, c(DARK.checker_dark));
+        }
+    }
+}
+
+/// A drawing's thumbnail as a texture, made again only when the drawing (or the size) changed.
+fn thumbnail(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    row: u32,
+    cell: &tooncraft_core::CellInfo,
+    size: [u32; 2],
+) -> Option<egui::TextureHandle> {
+    if let Some((version, kept, texture)) = state.thumbs.get(&cell.id)
+        && *version == cell.version
+        && *kept == size
+    {
+        return Some(texture.clone());
+    }
+    let t = session.thumbnail(row, cell.id, size[0], size[1])?;
+    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+    let texture = ui.ctx().load_texture(format!("drawing {}", cell.id), image, egui::TextureOptions::LINEAR);
+    state.thumbs.insert(cell.id, (cell.version, size, texture.clone()));
+    Some(texture)
 }
 
 fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, tl: &TimelineInfo) {

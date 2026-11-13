@@ -95,6 +95,9 @@ impl Default for Viewport {
 /// One drawing's cell in a timeline row.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct CellInfo {
+    /// The drawing's id, and a number that changes whenever its thumbnail would.
+    pub id: u64,
+    pub version: u64,
     pub start: u32,
     pub length: u32,
     /// Whether nothing is drawn on it.
@@ -758,6 +761,8 @@ impl Editor {
                         .iter()
                         .enumerate()
                         .map(|(j, d)| CellInfo {
+                            id: d.id,
+                            version: tooncraft_engine::thumbnail::version(d),
                             start: d.start,
                             length: d.length,
                             clear: d.is_clear(),
@@ -783,6 +788,13 @@ impl Editor {
             background_visible: clip.is_some_and(|c| c.background_visible),
             has_drawing: selected_drawing.is_some(),
         }
+    }
+
+    /// Drawing `id`'s thumbnail on row `row`, `width` × `height` pixels, premultiplied RGBA.
+    pub fn thumbnail(&self, row: usize, id: Id, width: u32, height: u32) -> Option<Vec<u8>> {
+        let row = self.clip()?.layers.get(row)?;
+        let d = row.drawings.get(row.drawing_index(id)?)?;
+        Some(tooncraft_engine::thumbnail::render(d, width, height))
     }
 
     /// The frame to draw: the paper, then each visible row from the bottom up, with the onion

@@ -24,6 +24,8 @@ pub struct UiState {
     pub properties_open: bool,
     pub popover: Option<Popover>,
     pub timeline_scroll: f32,
+    /// The drawings' thumbnails: by drawing, the version and size made, and the texture.
+    pub thumbs: std::collections::HashMap<u64, (u64, [u32; 2], egui::TextureHandle)>,
     /// The mouse's button is held on the canvas.
     mouse_down: bool,
     /// Touches held on the canvas.
@@ -104,8 +106,11 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         timeline_h * ppp,
     );
 
-    // the canvas first, so the bars drawn after take their own clicks
-    canvas_input(ui, session, state, canvas, ppp);
+    // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
+    let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
+    let covered: Vec<Rect> =
+        if state.labels && tools.tool.has_brush() && !state.fullscreen { vec![labels_tab(top)] } else { Vec::new() };
+    canvas_input(ui, session, state, canvas, ppp, &covered);
 
     if !state.fullscreen {
         let p = ui.painter().clone();
@@ -179,10 +184,21 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     if !tools.tool.has_brush() {
         return;
     }
-    let w = chrome::slider_width(bar.width());
-    let strength_right = full.left() - 23.0;
-    let strength = Rect::from_min_max(pos2(strength_right - w, bar.top()), pos2(strength_right, bar.bottom()));
-    let size = strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0));
+    let (size, strength) = slider_rects(bar);
+    // with their labels, the sliders drop into a tab under the bar
+    let (size, strength) = if state.labels {
+        let tab = labels_tab(bar);
+        ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(DARK.background2));
+        fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(DARK.background2));
+        let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
+        for (r, text) in [(size, "Size"), (strength, "Strength")] {
+            let at = pos2(r.center().x, bar.top() + chrome::LABELS_TEXT_Y);
+            ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(13.5), c(DARK.foreground));
+        }
+        (size.translate(drop), strength.translate(drop))
+    } else {
+        (size, strength)
+    };
     if let Some(v) = slider(ui, size, tools.size, "size") {
         session.set_brush_size(v);
     }
@@ -205,6 +221,41 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     }
     if response.clicked() {
         state.labels = !state.labels;
+    }
+}
+
+/// The size and strength sliders' places on the top bar: right-aligned before the fullscreen
+/// button.
+fn slider_rects(bar: Rect) -> (Rect, Rect) {
+    let w = chrome::slider_width(bar.width());
+    let strength_right = bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET - 23.0;
+    let strength = Rect::from_min_max(pos2(strength_right - w, bar.top()), pos2(strength_right, bar.bottom()));
+    (strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0)), strength)
+}
+
+/// The tab the sliders and their labels drop into: from before the arrow to the right bar, a bar
+/// deeper.
+fn labels_tab(bar: Rect) -> Rect {
+    let (size, _) = slider_rects(bar);
+    Rect::from_min_max(
+        pos2(size.left() - 30.0, bar.top()),
+        pos2(bar.right() - chrome::SIDE_BAR, bar.bottom() + chrome::LABELS_TAB),
+    )
+}
+
+/// A concave corner of `radius` joining the bar's underside to a tab hanging from it at `corner`.
+fn fillet(p: &egui::Painter, corner: Pos2, radius: f32, colour: Color32) {
+    let centre = corner + vec2(-radius, radius);
+    let arc: Vec<Pos2> = (0..=8)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_2 * i as f32 / 8.0;
+            centre + vec2(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    for pair in arc.windows(2) {
+        if let [a, b] = pair {
+            p.add(egui::Shape::convex_polygon(vec![corner, *a, *b], colour, Stroke::NONE));
+        }
     }
 }
 
@@ -376,7 +427,8 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
 }
 
 /// Hands the canvas's pointers to the core, in screen pixels.
-fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32) {
+fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32, covered: &[Rect]) {
+    let free = |p: Pos2| canvas.contains(p) && !covered.iter().any(|r| r.contains(p));
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());
     let popover_open = state.popover.is_some();
@@ -388,7 +440,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 let key = id.0;
                 let phase = match phase {
                     egui::TouchPhase::Start => {
-                        if !canvas.contains(pos) || popover_open {
+                        if !free(pos) || popover_open {
                             continue;
                         }
                         state.touches.push(key);
@@ -423,7 +475,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. }
                 if state.touches.is_empty() =>
             {
-                if pressed && canvas.contains(pos) && !popover_open {
+                if pressed && free(pos) && !popover_open {
                     state.mouse_down = true;
                     let (x, y) = px(pos);
                     session.pointer(PointerEvent {

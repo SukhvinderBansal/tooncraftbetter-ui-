@@ -1,14 +1,10 @@
-//! What the interfaces ask of the tools' settings: the fill tool's (the top bar's Threshold and the
-//! Fill section of the tool settings), kept between runs with the app's other core settings.
-
-use std::path::PathBuf;
+//! What the interfaces ask of the tools' settings: the fill tool's (the top bar's Threshold, and
+//! the Fill card of Settings › Tools, whose rows `settings_api` lists).
 
 use tooncraft_engine::fill::{FillBlend, FillSettings, MAX_BLUR, MAX_EXPAND, MAX_GAP, VectorFillMode};
 
-use crate::brush_editor::RowKind;
-
-use crate::settings::AppSettings;
-use crate::{Session, State};
+use crate::Session;
+use crate::settings_api::{SettingsKind, keep_settings};
 
 /// How a fill's colour goes into the layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -96,7 +92,7 @@ impl FillOptions {
     }
 }
 
-/// A row of the tool settings' Fill section.
+/// A row of the Fill card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum FillControl {
     Source,
@@ -111,113 +107,118 @@ pub enum FillControl {
     MergeShapes,
 }
 
-/// One row: what it sets, its label and its control with the value shown.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct SettingsRow {
-    pub control: FillControl,
-    pub label: String,
-    pub kind: RowKind,
-}
+/// The Fill card's parts (their titles) and rows for settings `f`.
+/// A row of the Fill card: what it sets, its label and how it looks.
+pub(crate) type FillRow = (FillControl, &'static str, SettingsKind);
 
-/// A titled run of rows (the Fill section's parts are divided by lines).
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct SettingsSection {
-    pub title: String,
-    pub rows: Vec<SettingsRow>,
-}
-
-/// A choice row's list and the chosen item.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct FillChoices {
-    pub items: Vec<String>,
-    pub chosen: Option<u32>,
-}
-
-/// The Fill section's parts and rows for settings `f`.
-fn fill_sections(f: &FillSettings) -> Vec<SettingsSection> {
-    let row = |control, label: &str, kind| SettingsRow { control, label: label.to_owned(), kind };
-    let px = |v: u32, most: u32| RowKind::Slider { position: v as f32 / most as f32, text: format!("{v}px") };
+pub(crate) fn fill_rows(f: &FillSettings) -> Vec<(&'static str, Vec<FillRow>)> {
+    let px = |v: u32, most: u32| SettingsKind::Slider { position: v as f32 / most as f32, text: format!("{v}px") };
     vec![
-        SettingsSection {
-            title: "Fill".into(),
-            rows: vec![row(
+        (
+            "Fill",
+            vec![(
                 FillControl::Source,
                 "Source",
-                RowKind::Segments {
+                SettingsKind::Segments {
                     labels: vec!["Selected Layer".into(), "All Layers".into()],
                     chosen: u32::from(f.all_layers),
                 },
             )],
-        },
-        SettingsSection {
-            title: "Pixel Fill".into(),
-            rows: vec![
-                row(FillControl::Expand, "Expand", px(f.expand, MAX_EXPAND)),
-                row(FillControl::BlendMode, "Blend Mode", RowKind::Choice { value: f.blend.label().into() }),
-                row(FillControl::AntiAliasing, "Anti-Aliasing", RowKind::Toggle { on: f.anti_aliasing }),
-                row(FillControl::Blur, "Blur", px(f.blur, MAX_BLUR)),
-                row(FillControl::SmartRecolor, "Smart Recolor", RowKind::Toggle { on: f.smart_recolor }),
-                row(FillControl::CloseGaps, "Close Gaps", RowKind::Toggle { on: f.close_gaps }),
-                row(FillControl::GapSize, "Gap Size", px(f.gap_size, MAX_GAP)),
+        ),
+        (
+            "Pixel Fill",
+            vec![
+                (FillControl::Expand, "Expand", px(f.expand, MAX_EXPAND)),
+                (FillControl::BlendMode, "Blend Mode", SettingsKind::Choice { value: f.blend.label().into() }),
+                (FillControl::AntiAliasing, "Anti-Aliasing", SettingsKind::Toggle { on: f.anti_aliasing }),
+                (FillControl::Blur, "Blur", px(f.blur, MAX_BLUR)),
+                (FillControl::SmartRecolor, "Smart Recolor", SettingsKind::Toggle { on: f.smart_recolor }),
+                (FillControl::CloseGaps, "Close Gaps", SettingsKind::Toggle { on: f.close_gaps }),
+                (FillControl::GapSize, "Gap Size", px(f.gap_size, MAX_GAP)),
             ],
-        },
-        SettingsSection {
-            title: "Vector Fill".into(),
-            rows: vec![
-                row(
+        ),
+        (
+            "Vector Fill",
+            vec![
+                (
                     FillControl::VectorFillMode,
                     "Vector Fill Mode",
-                    RowKind::Choice { value: f.vector_mode.label().into() },
+                    SettingsKind::Choice { value: f.vector_mode.label().into() },
                 ),
-                row(
+                (
                     FillControl::MergeShapes,
                     "Merge New Shapes If Possible",
-                    RowKind::Toggle { on: f.merge_vector_shapes },
+                    SettingsKind::Toggle { on: f.merge_vector_shapes },
                 ),
             ],
-        },
+        ),
     ]
 }
 
-impl Session {
-    /// Changes the fill settings by `f` and keeps them.
-    fn change_fill(&self, f: impl FnOnce(&mut FillSettings)) {
-        self.with(|st| {
-            let mut s = st.editor.fill_settings();
-            f(&mut s);
-            st.editor.set_fill_settings(s);
-            keep_settings(st);
-        });
+/// A slider row of the Fill card moved to `position` (0..1 along its track).
+pub(crate) fn fill_slider(f: &mut FillSettings, control: FillControl, position: f32) {
+    if !position.is_finite() {
+        return;
+    }
+    let at = |most: u32| (position.clamp(0.0, 1.0) * most as f32).round() as u32;
+    match control {
+        FillControl::Expand => f.expand = at(MAX_EXPAND),
+        FillControl::Blur => f.blur = at(MAX_BLUR),
+        FillControl::GapSize => f.gap_size = at(MAX_GAP),
+        _ => {}
     }
 }
 
-/// Keeps the settings in the settings folder, if there is one and they changed.
-pub(crate) fn keep_settings(st: &mut State) {
-    if !st.editor.take_settings_changed() {
-        return;
+pub(crate) fn fill_toggle(f: &mut FillSettings, control: FillControl, on: bool) {
+    match control {
+        FillControl::AntiAliasing => f.anti_aliasing = on,
+        FillControl::SmartRecolor => f.smart_recolor = on,
+        FillControl::CloseGaps => f.close_gaps = on,
+        FillControl::MergeShapes => f.merge_vector_shapes = on,
+        _ => {}
     }
-    let Some(dir) = st.settings_dir.clone() else { return };
-    let s = AppSettings { fill: st.editor.fill_settings(), split_drawings: st.editor.split_drawings() };
-    if let Err(e) = s.save(&dir) {
-        log::warn!("keeping the settings in {}: {e}", dir.display());
+}
+
+pub(crate) fn fill_segment(f: &mut FillSettings, control: FillControl, index: u32) {
+    if control == FillControl::Source {
+        f.all_layers = index == 1;
+    }
+}
+
+/// The list a choice row of the Fill card pushes, and the chosen item.
+pub(crate) fn fill_choices(f: &FillSettings, control: FillControl) -> (Vec<String>, Option<u32>) {
+    match control {
+        FillControl::BlendMode => (
+            FillBlend::ALL.iter().map(|b| b.label().to_owned()).collect(),
+            FillBlend::ALL.iter().position(|b| *b == f.blend).map(|i| i as u32),
+        ),
+        FillControl::VectorFillMode => (
+            VectorFillMode::ALL.iter().map(|m| m.label().to_owned()).collect(),
+            VectorFillMode::ALL.iter().position(|m| *m == f.vector_mode).map(|i| i as u32),
+        ),
+        _ => (Vec::new(), None),
+    }
+}
+
+/// Item `index` of a Fill card choice row's list was picked.
+pub(crate) fn fill_choose(f: &mut FillSettings, control: FillControl, index: u32) {
+    match control {
+        FillControl::BlendMode => {
+            if let Some(b) = FillBlend::ALL.get(index as usize) {
+                f.blend = *b;
+            }
+        }
+        FillControl::VectorFillMode => {
+            if let Some(m) = VectorFillMode::ALL.get(index as usize) {
+                f.vector_mode = *m;
+            }
+        }
+        _ => {}
     }
 }
 
 #[uniffi::export]
 impl Session {
-    /// Reads the settings kept in `path` (a folder, made when first kept) and keeps them there
-    /// from now on.
-    pub fn set_settings_folder(&self, path: String) {
-        let dir = PathBuf::from(path);
-        let kept = AppSettings::load(&dir);
-        self.with(|st| {
-            st.editor.set_fill_settings(kept.fill);
-            st.editor.set_split_drawings(kept.split_drawings);
-            st.editor.take_settings_changed();
-            st.settings_dir = Some(dir);
-        });
-    }
-
     pub fn fill_options(&self) -> FillOptions {
         self.edit(|e| e.fill_settings().into())
     }
@@ -227,76 +228,6 @@ impl Session {
             let now = st.editor.fill_settings();
             st.editor.set_fill_settings(options.settings(now));
             keep_settings(st);
-        });
-    }
-
-    /// The fill tool's settings as the tool settings' Fill section lists them.
-    pub fn fill_settings_sections(&self) -> Vec<SettingsSection> {
-        self.edit(|e| fill_sections(&e.fill_settings()))
-    }
-
-    /// A slider row of the Fill section moved to `position` (0..1 along its track).
-    pub fn set_fill_slider(&self, control: FillControl, position: f32) {
-        if !position.is_finite() {
-            return;
-        }
-        self.change_fill(|f| {
-            let at = |most: u32| (position.clamp(0.0, 1.0) * most as f32).round() as u32;
-            match control {
-                FillControl::Expand => f.expand = at(MAX_EXPAND),
-                FillControl::Blur => f.blur = at(MAX_BLUR),
-                FillControl::GapSize => f.gap_size = at(MAX_GAP),
-                _ => {}
-            }
-        });
-    }
-
-    pub fn set_fill_toggle(&self, control: FillControl, on: bool) {
-        self.change_fill(|f| match control {
-            FillControl::AntiAliasing => f.anti_aliasing = on,
-            FillControl::SmartRecolor => f.smart_recolor = on,
-            FillControl::CloseGaps => f.close_gaps = on,
-            FillControl::MergeShapes => f.merge_vector_shapes = on,
-            _ => {}
-        });
-    }
-
-    pub fn set_fill_segment(&self, control: FillControl, index: u32) {
-        if control == FillControl::Source {
-            self.change_fill(|f| f.all_layers = index == 1);
-        }
-    }
-
-    /// The list a choice row opens, and the chosen item.
-    pub fn fill_choices(&self, control: FillControl) -> FillChoices {
-        let f = self.edit(|e| e.fill_settings());
-        match control {
-            FillControl::BlendMode => FillChoices {
-                items: FillBlend::ALL.iter().map(|b| b.label().to_owned()).collect(),
-                chosen: FillBlend::ALL.iter().position(|b| *b == f.blend).map(|i| i as u32),
-            },
-            FillControl::VectorFillMode => FillChoices {
-                items: VectorFillMode::ALL.iter().map(|m| m.label().to_owned()).collect(),
-                chosen: VectorFillMode::ALL.iter().position(|m| *m == f.vector_mode).map(|i| i as u32),
-            },
-            _ => FillChoices { items: Vec::new(), chosen: None },
-        }
-    }
-
-    /// Item `index` of a choice row's list was picked.
-    pub fn choose_fill(&self, control: FillControl, index: u32) {
-        self.change_fill(|f| match control {
-            FillControl::BlendMode => {
-                if let Some(b) = FillBlend::ALL.get(index as usize) {
-                    f.blend = *b;
-                }
-            }
-            FillControl::VectorFillMode => {
-                if let Some(m) = VectorFillMode::ALL.get(index as usize) {
-                    f.vector_mode = *m;
-                }
-            }
-            _ => {}
         });
     }
 
@@ -347,25 +278,6 @@ mod tests {
         let o = again.fill_options();
         assert_eq!(((o.threshold * 255.0).round(), o.close_gaps, o.expand), (128.0, true, 20));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_fill_section_lists_its_rows_and_sets_them() {
-        let s = Session::new();
-        let sections = s.fill_settings_sections();
-        let titles: Vec<&str> = sections.iter().map(|x| x.title.as_str()).collect();
-        assert_eq!(titles, ["Fill", "Pixel Fill", "Vector Fill"]);
-        assert_eq!(sections[1].rows.len(), 7);
-        assert_eq!(sections[1].rows[6].kind, RowKind::Slider { position: 0.8, text: "40px".into() });
-        s.set_fill_slider(FillControl::Expand, 0.5);
-        s.set_fill_toggle(FillControl::CloseGaps, true);
-        s.set_fill_segment(FillControl::Source, 1);
-        s.choose_fill(FillControl::BlendMode, 2);
-        assert_eq!(s.fill_choices(FillControl::BlendMode).chosen, Some(2));
-        let o = s.fill_options();
-        assert_eq!((o.expand, o.close_gaps, o.all_layers, o.blend), (10, true, true, FillBlendMode::Behind));
-        s.choose_fill(FillControl::VectorFillMode, 9);
-        assert_eq!(s.fill_choices(FillControl::VectorFillMode).chosen, Some(0));
     }
 
     #[test]

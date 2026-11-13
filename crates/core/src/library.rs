@@ -318,14 +318,14 @@ fn nanos(t: std::io::Result<SystemTime>) -> u128 {
 }
 
 /// A file name's stem for `name`: what a file name can't hold made `_`.
-fn safe_stem(name: &str) -> String {
+pub(crate) fn safe_stem(name: &str) -> String {
     let file = projfile::file_name(name);
     file.strip_suffix(&format!(".{}", projfile::EXTENSION)).unwrap_or(&file).to_owned()
 }
 
 /// A path in `dir` for `stem` (with `ext`, if any) that nothing holds yet, or that is `keep`:
 /// `stem`, then `stem 2`, `stem 3` …
-fn unused(dir: &Path, stem: &str, ext: Option<&str>, keep: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn unused(dir: &Path, stem: &str, ext: Option<&str>, keep: Option<&Path>) -> Option<PathBuf> {
     let name = |n: u32| {
         let s = if n < 2 { stem.to_owned() } else { format!("{stem} {n}") };
         match ext {
@@ -339,7 +339,7 @@ fn unused(dir: &Path, stem: &str, ext: Option<&str>, keep: Option<&Path>) -> Opt
 }
 
 /// Whether two paths in one folder differ only in case (one file on most systems).
-fn same_file_name(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file_name(a: &Path, b: &Path) -> bool {
     a.parent() == b.parent()
         && a.file_name().map(|n| n.to_string_lossy().to_lowercase())
             == b.file_name().map(|n| n.to_string_lossy().to_lowercase())

@@ -1,10 +1,13 @@
-//! The app's settings that live in the core (the tool settings' fill section, Settings › General's
-//! split option), with their defaults, kept between runs in a settings file.
+//! The app's settings, as the Settings sheet lists them, with their defaults and ranges, kept
+//! between runs in a settings file: the preferences of every tab, the fill tool's settings, the
+//! keyboard shortcuts and the pen's pressure curve.
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tooncraft_engine::fill::{FillBlend, FillSettings, VectorFillMode};
+
+use crate::keys::Keymap;
 
 /// The settings file's name in its folder.
 pub const FILE: &str = "settings.json";
@@ -12,18 +15,487 @@ pub const FILE: &str = "settings.json";
 /// The version written.
 const VERSION: i64 = 1;
 
-/// The settings kept between runs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AppSettings {
-    pub fill: FillSettings,
-    /// Settings › General › Split Existing Drawings When Adding New Drawings.
-    pub split_drawings: bool,
+/// How a slider's value shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// 0..1 as a whole percentage.
+    Percent,
+    /// A whole number.
+    Whole,
+    /// Seconds, up to two decimals.
+    Seconds,
 }
 
-impl Default for AppSettings {
-    fn default() -> AppSettings {
-        AppSettings { fill: FillSettings::default(), split_drawings: true }
+/// A preference's control, with its default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Toggle(bool),
+    /// Side by side choices (their labels) and the one chosen.
+    Segments(&'static [&'static str], u32),
+    /// A row that pushes its list.
+    Choice(&'static [&'static str], u32),
+    Slider {
+        min: f32,
+        max: f32,
+        default: f32,
+        format: Format,
+    },
+    /// A whole number typed into the row.
+    Number {
+        min: u32,
+        max: u32,
+        default: u32,
+    },
+    /// A colour well, `0xRRGGBB`.
+    Colour(u32),
+}
+
+macro_rules! prefs {
+    ($($(#[$doc:meta])* $name:ident = $key:literal, $label:literal, $kind:expr;)*) => {
+        /// A preference of the Settings sheet.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+        pub enum Pref {
+            $($(#[$doc])* $name),*
+        }
+
+        impl Pref {
+            pub const ALL: &'static [Pref] = &[$(Pref::$name),*];
+
+            /// Its key in the settings file.
+            pub fn key(self) -> &'static str {
+                match self {
+                    $(Pref::$name => $key),*
+                }
+            }
+
+            /// Its row's label.
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Pref::$name => $label),*
+                }
+            }
+
+            pub fn kind(self) -> Kind {
+                match self {
+                    $(Pref::$name => $kind),*
+                }
+            }
+        }
+    };
+}
+
+const QUICK_DELETE: &[&str] = &["Delete Drawing Layer", "Delete Animation Layer"];
+const STEP_BY: &[&str] = &["Frames", "Drawings"];
+const VECTOR_WORKFLOW: &[&str] = &["Vector Layer", "Vector Group"];
+const NEW_DRAWING_START: &[&str] = &["First Frame", "Current Frame"];
+const KEYFRAMES_FOR: &[&str] = &["The Selected Layer", "All Layers"];
+const UMBRELLA: &[&str] = &["Automatic", "Always Visible"];
+const MERGE: &[&str] = &["Separate", "Separate if Animated", "Always Rasterize"];
+const QUALITY: &[&str] = &["Low", "Medium", "High", "Ultra"];
+const PSD_MODE: &[&str] = &["Separate Layers", "Single Image"];
+const PSD_LIMIT: &[&str] = &["Downscale", "Clip"];
+const THEME: &[&str] = &["Dark", "Light"];
+const TEXT_DRAG: &[&str] = &["Move Text Layer", "Create Selection"];
+
+/// The bones' colours (Tools and Appearance).
+pub const BONE_COLOUR: u32 = 0xE3BA29;
+pub const SELECTED_BONE_COLOUR: u32 = 0x4D9DBF;
+
+const fn percent(default: f32) -> Kind {
+    Kind::Slider { min: 0.0, max: 1.0, default, format: Format::Percent }
+}
+
+const fn seconds(min: f32, max: f32, default: f32) -> Kind {
+    Kind::Slider { min, max, default, format: Format::Seconds }
+}
+
+prefs! {
+    // General
+    FlipCanvasX = "flipCanvasX", "Flip Canvas Horizontally", Kind::Toggle(false);
+    FlipCanvasY = "flipCanvasY", "Flip Canvas Vertically", Kind::Toggle(false);
+    ScrubbingAudio = "scrubbingAudio", "Play Audio While Scrubbing the Timeline", Kind::Toggle(true);
+    QuickDelete = "quickDelete", "Quick Layer Delete Button", Kind::Segments(QUICK_DELETE, 0);
+    FollowCamera = "followCamera", "Follow the Camera Layer During Playback", Kind::Toggle(true);
+    ResetFrameOnPause = "resetFrameOnPause", "Reset the Frame After Pausing Playback", Kind::Toggle(false);
+    /// The timeline's previous and next buttons step by frames or by drawings.
+    StepButtons = "stepButtons", "Forward / Backward Buttons Should Move Between", Kind::Segments(STEP_BY, 0);
+    VectorWorkflow = "vectorWorkflow", "Vector Workflow Preference", Kind::Segments(VECTOR_WORKFLOW, 0);
+    DrawingLength = "drawingLength", "Default Drawing Length (in Frames)", Kind::Number { min: 1, max: 999, default: 1 };
+    NewDrawingStart = "newDrawingStart", "Start Frame of New Drawings", Kind::Segments(NEW_DRAWING_START, 1);
+    SplitDrawings = "splitDrawings", "Split Existing Drawings When Adding New Drawings", Kind::Toggle(true);
+    KeyframesFor = "keyframesFor", "Show Keyframes for", Kind::Segments(KEYFRAMES_FOR, 0);
+    UmbrellaRow = "umbrellaRow", "Umbrella Row Visibility", Kind::Segments(UMBRELLA, 0);
+    OnlyKeyframed = "onlyKeyframedProperties", "Only Show Properties with Keyframes", Kind::Toggle(false);
+    OnlySelectedEffect = "onlySelectedEffect", "Only Show Properties of the Selected Effect", Kind::Toggle(false);
+    AutoKeyframes = "autoKeyframes", "Automatically Add Keyframes", Kind::Toggle(true);
+    FirstFrameKeyframe = "firstFrameKeyframe", "Always Add a Keyframe on the First Frame", Kind::Toggle(true);
+    MergeBehaviour = "mergeBehaviour", "Drawing Layer Merge Behaviour", Kind::Segments(MERGE, 1);
+    MergeAfterPaste = "mergeAfterPaste", "Merge Down Pixel and Vector Layers After Pasting", Kind::Toggle(false);
+    EffectQuality = "effectQuality", "Effect Render Quality", Kind::Choice(QUALITY, 2);
+    // Tools
+    PivotEditing = "pivotEditing", "Layer Pivot Editing Enabled", Kind::Toggle(false);
+    TemporaryPivots = "temporaryPivots", "Temporary Pivots Enabled", Kind::Toggle(false);
+    MotionPath = "motionPath", "Show Motion Path", Kind::Toggle(true);
+    QuickSelection = "quickSelection", "Quick Selection with Second Button Tap", Kind::Toggle(true);
+    PixelEditSwitching = "pixelEditSwitching", "Automatic Pixel Edit Mode Switching", Kind::Toggle(true);
+    ManualClose = "manualCloseSelections", "Manually Close Selections", Kind::Toggle(true);
+    CursorBrush = "cursorBrush", "Cursor Enabled (Brush Tool)", Kind::Toggle(false);
+    CursorEraser = "cursorEraser", "Cursor Enabled (Eraser Tool)", Kind::Toggle(false);
+    CursorSmudge = "cursorSmudge", "Cursor Enabled (Smudge Tool)", Kind::Toggle(false);
+    HoverPreview = "hoverPreview", "Cursor Hover Preview", Kind::Toggle(false);
+    OnlyErasePaths = "onlyEraseSelectedPaths", "Only Erase Selected Path Layers", Kind::Toggle(false);
+    OnlySmudgePaths = "onlySmudgeSelectedPaths", "Only Smudge Selected Path Layers", Kind::Toggle(false);
+    MergeVectorStrokes = "mergeVectorStrokes", "Merge Vector Brush Strokes If Possible", Kind::Toggle(true);
+    MinSmoothing = "minSmoothing", "Minimum Smoothing", percent(0.0);
+    OverrideSmoothing = "overrideSmoothing", "Override Smoothing Settings", Kind::Toggle(false);
+    FreehandSubpaths = "freehandSubpaths", "Add Subpaths in Freehand Mode", Kind::Toggle(false);
+    CreateVectorGroups = "createVectorGroups", "Create Vector Groups", Kind::Toggle(false);
+    ClosestBone = "closestBone", "Select the Closest Bone When Dragging", Kind::Toggle(true);
+    BoneColour = "boneColour", "Color", Kind::Colour(BONE_COLOUR);
+    SelectedBoneColour = "selectedBoneColour", "Selected Color", Kind::Colour(SELECTED_BONE_COLOUR);
+    // Import
+    ImagesAsSymbols = "imagesAsSymbols", "Import Images as Symbols", Kind::Toggle(true);
+    ImagesIntoDrawing = "imagesIntoDrawing", "Insert Images Into Existing Drawing", Kind::Toggle(false);
+    PsdMode = "psdMode", "Import Mode", Kind::Segments(PSD_MODE, 0);
+    PsdLimit = "psdLimit", "Resolution Limit Handling", Kind::Segments(PSD_LIMIT, 0);
+    PsdLocked = "psdLocked", "Import Layer Locked States", Kind::Toggle(false);
+    PsdTextAsPixels = "psdTextAsPixels", "Import Text as Pixel Layer", Kind::Toggle(false);
+    // Appearance
+    Theme = "theme", "Theme", Kind::Segments(THEME, 0);
+    LeftHanded = "leftHanded", "Left Handed", Kind::Toggle(false);
+    BackgroundGrid = "backgroundGrid", "Show a Background Grid", Kind::Toggle(false);
+    SymbolContext = "symbolContext", "Show Symbol Context in Editor Background", Kind::Toggle(true);
+    SymbolContextOpacity = "symbolContextOpacity", "Symbol Context Opacity", percent(0.5);
+    CheckerThumbnails = "checkerThumbnails", "Checker Pattern in Thumbnails", Kind::Toggle(true);
+    SelectionMask = "selectionMaskVisibility", "Selection Mask Visibility", percent(1.0);
+    // Gestures
+    FingerDrawing = "fingerDrawing", "Finger Drawing", Kind::Toggle(true);
+    RotateWithFingers = "rotateWithFingers", "Rotate the Canvas With Two Fingers", Kind::Toggle(true);
+    PinchToRefocus = "pinchToRefocus", "Pinch Quickly to Refocus the Canvas", Kind::Toggle(true);
+    DoubleTapSelect = "doubleTapSelect", "Double Tap and Drag to Select Multiple Drawings", Kind::Toggle(true);
+    SelectOnCanvas = "selectLayersOnCanvas", "Select Layers on the Canvas", Kind::Toggle(true);
+    TouchSensitivity = "touchSensitivity", "Touch Detection Sensitivity", percent(1.0);
+    TwoFingerUndo = "twoFingerUndo", "Two Finger Tap to Undo", Kind::Toggle(true);
+    ThreeFingerRedo = "threeFingerRedo", "Three Finger Tap to Redo", Kind::Toggle(true);
+    PipetteFinger = "pipetteFinger", "Long Press for Pipette (With Finger)", Kind::Toggle(true);
+    PipettePencil = "pipettePencil", "Long Press for Pipette (With Pencil)", Kind::Toggle(false);
+    PipetteInFill = "pipetteInFill", "Long Press for Pipette Enabled in the Fill Tool", Kind::Toggle(false);
+    ShapeAssist = "shapeAssist", "Hold After Drawing a Stroke to Turn It Into a Shape", Kind::Toggle(true);
+    ShapeAssistDelay = "shapeAssistDelay", "Delay", seconds(0.1, 1.5, 0.6);
+    KeyframeHold = "keyframeHoldDelay", "Drag and Drop Hold Delay", seconds(0.0, 0.5, 0.3);
+    PageFlip = "pageFlip", "Three Finger Swipe (Up / Down) to Flick Through Frames", Kind::Toggle(true);
+    PageFlipFrames = "pageFlipFrames", "Number of Frames Before and After to Flip Through",
+        Kind::Slider { min: 1.0, max: 50.0, default: 10.0, format: Format::Whole };
+    PageFlipSensitivity = "pageFlipSensitivity", "Swipe Sensitivity", percent(0.5);
+    PageFlipInvert = "pageFlipInvert", "Invert Swipe Direction", Kind::Toggle(false);
+    PageFlipReset = "pageFlipReset", "Reset to Original Frame After Swipe", Kind::Toggle(true);
+    PageFlipDrawings = "pageFlipDrawings", "Flip Through Drawings Instead Of Frames", Kind::Toggle(false);
+    TextDrag = "textDrag", "Drag in Text Tool", Kind::Segments(TEXT_DRAG, 0);
+    // Backup
+    BackupReminders = "backupReminders", "Backup Reminders Enabled", Kind::Toggle(true);
+    BackupInterval = "backupInterval", "Reminder Interval in Minutes", Kind::Number { min: 1, max: 1440, default: 20 };
+    BackupsKept = "backupsKept", "Number of Backups to Keep", Kind::Number { min: 1, max: 100, default: 2 };
+}
+
+impl Kind {
+    fn default_value(self) -> f64 {
+        match self {
+            Kind::Toggle(on) => f64::from(u8::from(on)),
+            Kind::Segments(_, i) | Kind::Choice(_, i) => f64::from(i),
+            Kind::Slider { default, format, .. } => match format {
+                Format::Whole => f64::from(default).round(),
+                Format::Percent | Format::Seconds => (f64::from(default) * 100.0).round() / 100.0,
+            },
+            Kind::Number { default, .. } => f64::from(default),
+            Kind::Colour(c) => f64::from(c),
+        }
     }
+
+    /// `v` made a value this control can hold, or None if it can't be read.
+    fn checked(self, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        Some(match self {
+            Kind::Toggle(_) => f64::from(u8::from(v != 0.0)),
+            Kind::Segments(items, _) | Kind::Choice(items, _) => {
+                let i = v.round();
+                if i < 0.0 || i >= items.len() as f64 {
+                    return None;
+                }
+                i
+            }
+            Kind::Slider { min, max, format, .. } => {
+                let v = v.clamp(f64::from(min), f64::from(max));
+                match format {
+                    Format::Whole => v.round(),
+                    Format::Percent | Format::Seconds => (v * 100.0).round() / 100.0,
+                }
+            }
+            Kind::Number { min, max, .. } => v.round().clamp(f64::from(min), f64::from(max)),
+            Kind::Colour(_) => v.round().clamp(0.0, f64::from(0xFF_FFFFu32)),
+        })
+    }
+}
+
+/// Every preference's value: a toggle 0 or 1, a choice its index, a slider or number its value, a
+/// colour `0xRRGGBB`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    values: Vec<f64>,
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { values: Pref::ALL.iter().map(|p| p.kind().default_value()).collect() }
+    }
+}
+
+impl Prefs {
+    pub fn get(&self, p: Pref) -> f64 {
+        self.values.get(p as usize).copied().unwrap_or_else(|| p.kind().default_value())
+    }
+
+    pub fn on(&self, p: Pref) -> bool {
+        self.get(p) != 0.0
+    }
+
+    pub fn index(&self, p: Pref) -> u32 {
+        self.get(p).max(0.0) as u32
+    }
+
+    pub fn number(&self, p: Pref) -> f32 {
+        self.get(p) as f32
+    }
+
+    /// Sets `p` to `v` as its control holds it; true when it changed.
+    pub fn set(&mut self, p: Pref, v: f64) -> bool {
+        let Some(v) = p.kind().checked(v) else { return false };
+        match self.values.get_mut(p as usize) {
+            Some(slot) if *slot != v => {
+                *slot = v;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Back to its default; true when it changed.
+    pub fn reset(&mut self, p: Pref) -> bool {
+        self.set(p, p.kind().default_value())
+    }
+
+    fn from_json(v: &Value) -> Prefs {
+        let mut prefs = Prefs::default();
+        let Some(map) = v.as_object() else { return prefs };
+        for &p in Pref::ALL {
+            let Some(x) = map.get(p.key()) else { continue };
+            let value = match (p.kind(), x) {
+                (_, Value::Bool(b)) => Some(f64::from(u8::from(*b))),
+                (Kind::Colour(_), Value::String(s)) => {
+                    let hex = s.trim_start_matches('#');
+                    (hex.len() == 6).then(|| u32::from_str_radix(hex, 16).ok()).flatten().map(f64::from)
+                }
+                (_, x) => x.as_f64(),
+            };
+            if let Some(value) = value {
+                prefs.set(p, value);
+            }
+        }
+        prefs
+    }
+
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        for &p in Pref::ALL {
+            let v = self.get(p);
+            let x = match p.kind() {
+                Kind::Toggle(_) => json!(v != 0.0),
+                Kind::Segments(..) | Kind::Choice(..) | Kind::Number { .. } => json!(v as i64),
+                Kind::Slider { .. } => json!(v),
+                Kind::Colour(_) => json!(format!("#{:06X}", v as u32)),
+            };
+            map.insert(p.key().to_owned(), x);
+        }
+        Value::Object(map)
+    }
+}
+
+/// The pen's pressure curve (Settings › Tools › Pressure Curve): points from pressure 0 to 1 by
+/// the pressure the brush gets, through which a smooth line runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Curve {
+    /// Ordered by pressure, the first at 0 and the last at 1; at least those two.
+    points: Vec<(f32, f32)>,
+}
+
+/// Inner points stay this far apart along the pressure.
+const CURVE_GAP: f32 = 0.01;
+
+impl Default for Curve {
+    /// The straight line: the pressure as it comes.
+    fn default() -> Curve {
+        Curve { points: vec![(0.0, 0.0), (1.0, 1.0)] }
+    }
+}
+
+impl Curve {
+    pub fn points(&self) -> &[(f32, f32)] {
+        &self.points
+    }
+
+    pub fn is_straight(&self) -> bool {
+        *self == Curve::default()
+    }
+
+    /// A curve through `points` (ordered, from 0 to 1 along the pressure), or None if they can't
+    /// make one.
+    pub fn from_points(points: Vec<(f32, f32)>) -> Option<Curve> {
+        if points.len() < 2 || points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+            return None;
+        }
+        let mut c = Curve { points: points.into_iter().map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))).collect() };
+        c.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        c.points.dedup_by(|a, b| (a.0 - b.0).abs() < CURVE_GAP * 0.5);
+        if c.points.len() < 2 {
+            return None;
+        }
+        if let Some(first) = c.points.first_mut() {
+            first.0 = 0.0;
+        }
+        if let Some(last) = c.points.last_mut() {
+            last.0 = 1.0;
+        }
+        Some(c)
+    }
+
+    /// The pressure the brush gets for the pen's `p` (0..1): a smooth line through the points
+    /// that never overshoots between two of them.
+    pub fn apply(&self, p: f32) -> f32 {
+        let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 1.0 };
+        let pts = &self.points;
+        let n = pts.len();
+        let Some(k) = (0..n.saturating_sub(1)).find(|&i| pts.get(i + 1).is_some_and(|q| p <= q.0)) else {
+            return pts.last().map_or(p, |q| q.1);
+        };
+        let (Some(&(x0, y0)), Some(&(x1, y1))) = (pts.get(k), pts.get(k + 1)) else { return p };
+        let h = x1 - x0;
+        if h <= f32::EPSILON {
+            return y1;
+        }
+        let (m0, m1) = (self.slope(k), self.slope(k + 1));
+        let t = (p - x0) / h;
+        let (t2, t3) = (t * t, t * t * t);
+        let y = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * h * m0
+            + (-2.0 * t3 + 3.0 * t2) * y1
+            + (t3 - t2) * h * m1;
+        y.clamp(0.0, 1.0)
+    }
+
+    /// The line's slope at point `i`, kept from overshooting (each side's slope where it rises
+    /// or falls the same way, nothing where it turns).
+    fn slope(&self, i: usize) -> f32 {
+        let pts = &self.points;
+        let secant = |a: usize| -> Option<f32> {
+            let (p, q) = (pts.get(a)?, pts.get(a + 1)?);
+            let h = q.0 - p.0;
+            (h > f32::EPSILON).then(|| (q.1 - p.1) / h)
+        };
+        let left = i.checked_sub(1).and_then(secant);
+        let right = secant(i);
+        match (left, right) {
+            (Some(l), Some(r)) => {
+                if l * r <= 0.0 {
+                    0.0
+                } else {
+                    // a harmonic mean keeps the line within its points
+                    2.0 * l * r / (l + r)
+                }
+            }
+            (Some(s), None) | (None, Some(s)) => s,
+            (None, None) => 0.0,
+        }
+    }
+
+    /// The point near (`x`, `y`) within `reach` (both axes 0..1), the nearest first.
+    pub fn point_at(&self, x: f32, y: f32, reach: f32) -> Option<usize> {
+        self.points
+            .iter()
+            .enumerate()
+            .map(|(i, &(px, py))| (i, (px - x).hypot(py - y)))
+            .filter(|&(_, d)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Adds a point at (`x`, `y`) between the end points; returns its index, or the index of a
+    /// point already that close along the pressure.
+    pub fn add(&mut self, x: f32, y: f32) -> Option<usize> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let (x, y) = (x.clamp(CURVE_GAP, 1.0 - CURVE_GAP), y.clamp(0.0, 1.0));
+        if let Some(i) = self.points.iter().position(|p| (p.0 - x).abs() < CURVE_GAP) {
+            return Some(i);
+        }
+        let at = self.points.iter().position(|p| p.0 > x).unwrap_or(self.points.len());
+        self.points.insert(at, (x, y));
+        Some(at)
+    }
+
+    /// Moves point `i` to (`x`, `y`): the end points only up and down, the others between their
+    /// neighbours.
+    pub fn move_point(&mut self, i: usize, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let last = self.points.len().saturating_sub(1);
+        let lo = if i == 0 { 0.0 } else { self.points.get(i - 1).map_or(0.0, |p| p.0) + CURVE_GAP };
+        let hi = if i == last { 1.0 } else { self.points.get(i + 1).map_or(1.0, |p| p.0) - CURVE_GAP };
+        let Some(p) = self.points.get_mut(i) else { return };
+        p.1 = y.clamp(0.0, 1.0);
+        if i != 0 && i != last && lo <= hi {
+            p.0 = x.clamp(lo, hi);
+        }
+    }
+
+    /// Removes point `i` (never an end point); true when it went.
+    pub fn remove(&mut self, i: usize) -> bool {
+        if i == 0 || i + 1 >= self.points.len() {
+            return false;
+        }
+        self.points.remove(i);
+        true
+    }
+
+    fn to_json(&self) -> Value {
+        Value::Array(self.points.iter().map(|&(x, y)| json!([x, y])).collect())
+    }
+
+    fn from_json(v: &Value) -> Option<Curve> {
+        let points = v
+            .as_array()?
+            .iter()
+            .map(|p| {
+                let a = p.as_array()?;
+                Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Curve::from_points(points)
+    }
+}
+
+/// The settings kept between runs.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AppSettings {
+    pub fill: FillSettings,
+    pub prefs: Prefs,
+    pub keys: Keymap,
+    /// None for the straight line.
+    pub curve: Option<Curve>,
+    /// The Settings sheet's tab last shown.
+    pub tab: u32,
 }
 
 impl AppSettings {
@@ -69,8 +541,19 @@ impl AppSettings {
             }
             *d = d.clamped();
         }
+        if let Some(p) = v.get("prefs") {
+            s.prefs = Prefs::from_json(p);
+        }
+        // the first files kept the split option on its own
         if let Some(on) = v.get("splitDrawings").and_then(Value::as_bool) {
-            s.split_drawings = on;
+            s.prefs.set(Pref::SplitDrawings, f64::from(u8::from(on)));
+        }
+        if let Some(k) = v.get("keys") {
+            s.keys = Keymap::from_json(k);
+        }
+        s.curve = v.get("pressureCurve").and_then(Curve::from_json).filter(|c| !c.is_straight());
+        if let Some(t) = int(v.get("tab")) {
+            s.tab = t.round().clamp(0.0, 7.0) as u32;
         }
         s
     }
@@ -93,7 +576,10 @@ impl AppSettings {
                 "vectorFillMode": f.vector_mode.raw(),
                 "mergeVectorShapes": f.merge_vector_shapes,
             },
-            "splitDrawings": self.split_drawings,
+            "prefs": self.prefs.to_json(),
+            "keys": self.keys.to_json(),
+            "pressureCurve": self.curve.as_ref().map_or(Value::Null, Curve::to_json),
+            "tab": self.tab,
         })
     }
 
@@ -124,19 +610,46 @@ mod tests {
         assert_eq!((s.fill.expand, s.fill.blur, s.fill.gap_size), (0, 0, 40));
         assert!(s.fill.anti_aliasing && s.fill.smart_recolor && !s.fill.close_gaps && !s.fill.all_layers);
         assert_eq!(s.fill.blend, FillBlend::Automatic);
-        assert!(s.split_drawings);
-        let mut changed = s;
+        assert!(s.prefs.on(Pref::SplitDrawings) && s.prefs.on(Pref::FingerDrawing));
+        assert!(!s.prefs.on(Pref::FlipCanvasX) && !s.prefs.on(Pref::LeftHanded));
+        assert_eq!(s.prefs.index(Pref::EffectQuality), 2);
+        assert_eq!(s.prefs.index(Pref::MergeBehaviour), 1);
+        assert_eq!(s.prefs.index(Pref::NewDrawingStart), 1);
+        assert_eq!(s.prefs.number(Pref::ShapeAssistDelay), 0.6);
+        assert_eq!(s.prefs.number(Pref::PageFlipFrames), 10.0);
+        assert_eq!(s.prefs.get(Pref::BoneColour) as u32, BONE_COLOUR);
+        assert_eq!(s.prefs.number(Pref::BackupInterval), 20.0);
+        let mut changed = s.clone();
         changed.fill = FillSettings { threshold: 12, all_layers: true, close_gaps: true, gap_size: 7, ..s.fill };
-        changed.split_drawings = false;
-        assert_eq!(AppSettings::from_json(&changed.to_json()), changed);
+        changed.prefs.set(Pref::SplitDrawings, 0.0);
+        changed.prefs.set(Pref::Theme, 1.0);
+        changed.prefs.set(Pref::MinSmoothing, 0.374);
+        changed.prefs.set(Pref::SelectedBoneColour, f64::from(0x123456u32));
+        changed.curve = Curve::from_points(vec![(0.0, 0.1), (0.5, 0.8), (1.0, 1.0)]);
+        changed.tab = 4;
+        let back = AppSettings::from_json(&changed.to_json());
+        assert_eq!(back, changed);
+        assert_eq!(back.prefs.number(Pref::MinSmoothing), 0.37);
     }
 
     #[test]
     fn a_damaged_or_odd_file_keeps_the_defaults_it_cant_read() {
-        let v = json!({"fill": {"threshold": "x", "expand": 99, "gapSize": -3, "blendMode": 2}});
+        let v = json!({
+            "fill": {"threshold": "x", "expand": 99, "gapSize": -3, "blendMode": 2},
+            "prefs": {"theme": 7, "fingerDrawing": false, "pageFlipFrames": 500, "boneColour": "#zz", "drawingLength": 0},
+            "splitDrawings": false,
+            "pressureCurve": [[0.5]],
+            "tab": 40,
+        });
         let s = AppSettings::from_json(&v);
         assert_eq!(s.fill.threshold, 90);
         assert_eq!((s.fill.expand, s.fill.gap_size, s.fill.blend), (20, 0, FillBlend::Behind));
+        assert_eq!(s.prefs.index(Pref::Theme), 0);
+        assert!(!s.prefs.on(Pref::FingerDrawing) && !s.prefs.on(Pref::SplitDrawings));
+        assert_eq!(s.prefs.number(Pref::PageFlipFrames), 50.0);
+        assert_eq!(s.prefs.get(Pref::BoneColour) as u32, BONE_COLOUR);
+        assert_eq!(s.prefs.number(Pref::DrawingLength), 1.0);
+        assert_eq!((s.curve.clone(), s.tab), (None, 7));
         let dir = std::env::temp_dir().join(format!("tooncraft-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(AppSettings::load(&dir), AppSettings::default());
@@ -146,5 +659,34 @@ mod tests {
         s.save(&dir).unwrap();
         assert_eq!(AppSettings::load(&dir), s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pressure_curve_runs_through_its_points_without_overshooting() {
+        let straight = Curve::default();
+        for p in [0.0, 0.25, 0.5, 1.0] {
+            assert!((straight.apply(p) - p).abs() < 1e-6);
+        }
+        let mut c = Curve::default();
+        let i = c.add(0.5, 0.9).unwrap();
+        assert_eq!(i, 1);
+        assert!((c.apply(0.5) - 0.9).abs() < 1e-6);
+        // rising all the way, it never comes down between the points
+        let mut last = 0.0;
+        for k in 0..=100 {
+            let y = c.apply(k as f32 / 100.0);
+            assert!(y >= last - 1e-6 && (0.0..=1.0).contains(&y));
+            last = y;
+        }
+        // the ends move only up and down; inner points stay between their neighbours
+        c.move_point(0, 0.4, 0.2);
+        assert_eq!(c.points()[0], (0.0, 0.2));
+        c.move_point(1, 2.0, -1.0);
+        assert_eq!(c.points()[1], (0.99, 0.0));
+        assert!(!c.remove(0) && !c.remove(2) && c.remove(1));
+        assert_eq!(c.points().len(), 2);
+        assert_eq!(c.point_at(0.98, 0.97, 0.05), Some(1));
+        assert_eq!(c.point_at(0.5, 0.5, 0.05), None);
+        assert!(Curve::from_points(vec![(0.3, f32::NAN), (1.0, 1.0)]).is_none());
     }
 }

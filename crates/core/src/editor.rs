@@ -266,6 +266,12 @@ pub struct Editor {
     magnetic: bool,
     /// Settings › General › Split Existing Drawings When Adding New Drawings.
     split_drawings: bool,
+    /// Settings: a new drawing's length (frames), the least smoothing a stroke gets, and whether
+    /// pausing goes back to the frame playback started on (kept in `play_from`).
+    drawing_length: u32,
+    min_smoothing: f32,
+    reset_on_pause: bool,
+    play_from: u32,
     keyframe_mode: bool,
     timeline_expanded: bool,
     player: Player,
@@ -318,6 +324,10 @@ impl Editor {
             looping: Loop::default(),
             magnetic: true,
             split_drawings: true,
+            drawing_length: DEFAULT_DRAWING_LENGTH,
+            min_smoothing: 0.0,
+            reset_on_pause: false,
+            play_from: 1,
             keyframe_mode: false,
             timeline_expanded: false,
             player: Player::default(),
@@ -938,6 +948,39 @@ impl Editor {
         self.flip
     }
 
+    /// Shows the canvas mirrored across (`x`) and up and down (`y`) or not.
+    pub fn set_flip(&mut self, x: bool, y: bool) {
+        let (fx, fy) = (self.flip.0 != x, self.flip.1 != y);
+        if fx || fy {
+            self.flip = (x, y);
+            self.mirror(fx, fy);
+            self.changed();
+        }
+    }
+
+    /// Names the project (Info's Name).
+    pub fn set_project_name(&mut self, name: String) {
+        if self.project.name != name {
+            self.project.name = name;
+            self.changed();
+        }
+    }
+
+    /// Settings › General › Default Drawing Length (frames).
+    pub fn set_drawing_length(&mut self, frames: u32) {
+        self.drawing_length = frames.max(1);
+    }
+
+    /// Settings › Tools › Minimum Smoothing (0..1).
+    pub fn set_min_smoothing(&mut self, smoothing: f32) {
+        self.min_smoothing = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
+    /// Settings › General › Reset the Frame After Pausing Playback.
+    pub fn set_reset_on_pause(&mut self, on: bool) {
+        self.reset_on_pause = on;
+    }
+
     /// The colour the frame shows at screen point `at`: the paper and the visible rows' drawings
     /// (not the onion skin); white off the page or where nothing shows.
     pub fn sample(&self, at: Vec2) -> Option<Rgba> {
@@ -1025,7 +1068,8 @@ impl Editor {
             self.project = before.project;
             return false;
         }
-        let brush = self.brush().clone();
+        let mut brush = self.brush().clone();
+        brush.smoothing = brush.smoothing.max(self.min_smoothing);
         let size = brush.size_px(self.brush_size());
         let paint = if self.tool == Tool::Smudge {
             Painter::Smudge(Smudge::new(&brush, self.brush_strength()))
@@ -1397,6 +1441,11 @@ impl Editor {
         }
     }
 
+    /// To the last frame of the scene's drawings.
+    pub fn go_to_last_frame(&mut self) {
+        self.go_to_frame(self.length());
+    }
+
     pub fn previous_frame(&mut self) {
         self.go_to_frame(self.frame.saturating_sub(1).max(1));
     }
@@ -1507,7 +1556,7 @@ impl Editor {
     /// current frame moves to it.
     pub fn add_drawing(&mut self) -> bool {
         self.step(|e| {
-            let drawing = e.project.new_drawing(e.frame, DEFAULT_DRAWING_LENGTH);
+            let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
             e.add_on_row(drawing)
         })
     }
@@ -2002,7 +2051,11 @@ impl Editor {
         self.end_stroke();
         if self.player.is_playing() {
             self.player.pause();
+            if self.reset_on_pause {
+                self.frame = self.play_from.clamp(1, self.reach());
+            }
         } else {
+            self.play_from = self.frame;
             let (fps, len, lp) = (self.fps(), self.length(), self.looping);
             self.frame = self.player.play(now, self.frame, fps, len, &lp);
         }

@@ -89,6 +89,19 @@ pub enum Icon {
     /// folder).
     ActionDuplicate,
     ActionGroup,
+    /// Settings' tabs: a wrench, a tray with an arrow down into it, a paint roller, a pointing
+    /// hand, a keyboard, a clock with an arrow round it, a folder.
+    SettingsGeneral,
+    SettingsImport,
+    SettingsAppearance,
+    SettingsGestures,
+    SettingsKeyboard,
+    SettingsBackup,
+    SettingsInfo,
+    /// Info's Crop button: two corners.
+    Crop,
+    /// A shortcut's clear button: a cross cut out of a disc.
+    ClearKeys,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -117,6 +130,10 @@ fn line(points: &[(f32, f32)], width: f32) -> IconShape {
 
 fn disc(x: f32, y: f32, radius: f32) -> IconShape {
     IconShape::Disc { x, y, radius, cut: false }
+}
+
+fn cut_line(points: &[(f32, f32)], width: f32) -> IconShape {
+    IconShape::Line { points: flat(points), width, cut: true }
 }
 
 fn bar(x0: f32, y0: f32, x1: f32, y1: f32) -> IconShape {
@@ -560,6 +577,52 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             &[(13.0, 17.0), (21.0, 17.0), (23.5, 20.0), (37.0, 20.0), (37.0, 34.0), (13.0, 34.0), (13.0, 17.0)],
             1.8,
         )],
+        Icon::SettingsGeneral => {
+            vec![line(&[(13.0, 37.0), (27.0, 23.0)], 5.5), line(&arc(31.5, 18.5, 6.5, 6.5, 0.0, PI * 1.5, 18), 4.0)]
+        }
+        Icon::SettingsImport => vec![
+            line(&[(13.0, 27.0), (13.0, 38.0), (37.0, 38.0), (37.0, 27.0)], 3.0),
+            line(&[(25.0, 11.0), (25.0, 31.0)], 3.0),
+            line(&[(18.0, 24.0), (25.0, 31.0), (32.0, 24.0)], 3.0),
+        ],
+        Icon::SettingsAppearance => vec![
+            fill(&rounded(12.0, 10.0, 38.0, 19.0, 2.0)),
+            line(&[(38.0, 14.5), (41.0, 14.5), (41.0, 24.0), (25.0, 24.0), (25.0, 29.0)], 2.2),
+            fill(&rounded(22.5, 29.0, 27.5, 41.0, 2.0)),
+        ],
+        Icon::SettingsGestures => vec![
+            line(&[(21.0, 10.0), (21.0, 26.0)], 6.0),
+            fill(&rounded(17.0, 22.0, 35.0, 38.0, 5.0)),
+            line(&[(18.0, 29.0), (12.5, 24.5)], 5.0),
+        ],
+        Icon::SettingsKeyboard => {
+            let mut out =
+                vec![line(&rounded_ring(8.0, 15.0, 42.0, 35.0, 3.0), 2.0), line(&[(17.0, 30.0), (33.0, 30.0)], 2.0)];
+            for y in [20.5, 25.0] {
+                for k in 0..7 {
+                    out.push(disc(13.0 + 4.0 * k as f32, y, 1.1));
+                }
+            }
+            out
+        }
+        Icon::SettingsBackup => vec![
+            line(&arc(26.0, 25.0, 13.0, 13.0, PI * 1.15, PI * 2.9, 28), 2.6),
+            fill(&[(9.5, 17.5), (18.5, 18.5), (12.5, 24.5)]),
+            line(&[(26.0, 17.0), (26.0, 25.0), (32.0, 29.0)], 2.6),
+        ],
+        Icon::SettingsInfo => vec![
+            fill(&[(7.0, 15.0), (7.6, 12.2), (9.2, 11.25), (19.5, 11.25), (21.3, 12.2), (24.0, 15.0)]),
+            fill(&rounded(7.0, 14.5, 43.0, 39.0, 2.0)),
+        ],
+        Icon::Crop => vec![
+            line(&[(17.0, 9.0), (17.0, 33.0), (41.0, 33.0)], 2.4),
+            line(&[(9.0, 17.0), (33.0, 17.0), (33.0, 41.0)], 2.4),
+        ],
+        Icon::ClearKeys => vec![
+            disc(25.0, 25.0, 16.0),
+            cut_line(&[(19.0, 19.0), (31.0, 31.0)], 2.6),
+            cut_line(&[(31.0, 19.0), (19.0, 31.0)], 2.6),
+        ],
     }
 }
 
@@ -662,6 +725,15 @@ mod tests {
             Icon::More,
             Icon::ActionDuplicate,
             Icon::ActionGroup,
+            Icon::SettingsGeneral,
+            Icon::SettingsImport,
+            Icon::SettingsAppearance,
+            Icon::SettingsGestures,
+            Icon::SettingsKeyboard,
+            Icon::SettingsBackup,
+            Icon::SettingsInfo,
+            Icon::Crop,
+            Icon::ClearKeys,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

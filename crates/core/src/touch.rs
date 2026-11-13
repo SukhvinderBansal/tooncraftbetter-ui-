@@ -118,6 +118,8 @@ pub struct Touches {
     held: bool,
     tap: Option<Tap>,
     pub settings: GestureSettings,
+    /// The pen's pressure curve (Settings › Tools), none for the pressure as it comes.
+    pub curve: Option<crate::settings::Curve>,
 }
 
 impl Touches {
@@ -127,7 +129,12 @@ impl Touches {
         if !at.is_finite() {
             return None;
         }
-        let pressure = if ev.pressure.is_finite() && ev.pressure > 0.0 { ev.pressure.min(1.0) } else { 1.0 };
+        let mut pressure = if ev.pressure.is_finite() && ev.pressure > 0.0 { ev.pressure.min(1.0) } else { 1.0 };
+        if ev.kind == PointerKind::Pen
+            && let Some(curve) = &self.curve
+        {
+            pressure = curve.apply(pressure);
+        }
         e.set_pen_time(ev.time);
         // only a pen leans
         if ev.kind == PointerKind::Pen {
@@ -325,6 +332,24 @@ mod tests {
 
     fn painted(e: &Editor) -> bool {
         e.clip().unwrap().layers[0].drawings.iter().any(|d| !d.is_clear())
+    }
+
+    #[test]
+    fn the_pressure_curve_changes_only_the_pens_pressure() {
+        fn ink(curve: Option<crate::settings::Curve>, kind: PointerKind) -> u64 {
+            let (mut e, mut t) = (editor(), Touches::default());
+            t.curve = curve;
+            t.handle(&mut e, ev(1, Phase::Down, kind, 100.0, 100.0, 0.0));
+            t.handle(&mut e, ev(1, Phase::Move, kind, 150.0, 100.0, 0.1));
+            t.handle(&mut e, ev(1, Phase::Up, kind, 200.0, 100.0, 0.2));
+            let d = e.clip().unwrap().layers[0].drawings.iter().find(|d| !d.is_clear()).unwrap().clone();
+            let px = &d.layers[0].pixels;
+            (0..200).flat_map(|x| (0..100).map(move |y| (x, y))).map(|(x, y)| u64::from(px.pixel(x, y)[3])).sum()
+        }
+        let flat = || crate::settings::Curve::from_points(vec![(0.0, 0.0), (1.0, 0.0)]);
+        // a curve flat at nothing lightens the pen's stroke, not the mouse's
+        assert!(ink(flat(), PointerKind::Pen) < ink(None, PointerKind::Pen));
+        assert_eq!(ink(flat(), PointerKind::Mouse), ink(None, PointerKind::Mouse));
     }
 
     #[test]

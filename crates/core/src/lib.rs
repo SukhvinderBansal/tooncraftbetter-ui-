@@ -23,6 +23,7 @@ pub mod library;
 pub mod palettes;
 pub mod projects;
 pub mod settings;
+mod settings_api;
 mod tool_api;
 pub mod touch;
 
@@ -54,13 +55,19 @@ pub use brush_editor::{
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
-pub use keys::Shortcut;
+pub use keys::{KeyCombo, Shortcut};
 pub use library::{
     ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,
     TapOutcome, ViewMode,
 };
 pub use palettes::{PaletteAction, PaletteError};
-pub use tool_api::{FillBlendMode, FillChoices, FillControl, FillOptions, SettingsRow, SettingsSection};
+pub use settings::Pref;
+pub use settings_api::{
+    InfoValue, PressureCurveView, SettingsButton, SettingsCard, SettingsChoices, SettingsControl, SettingsGroup,
+    SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
+    settings_sizes, settings_tabs,
+};
+pub use tool_api::{FillBlendMode, FillControl, FillOptions};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -461,8 +468,15 @@ pub(crate) struct State {
     pub(crate) brush_dir: Option<std::path::PathBuf>,
     /// The colour picker's palettes and page, and where they are kept.
     pub(crate) picker: colour_api::Picker,
-    /// The folder the settings are kept in.
+    /// The folder the settings are kept in, and the settings as last kept there.
     pub(crate) settings_dir: Option<std::path::PathBuf>,
+    pub(crate) kept_settings: Option<settings::AppSettings>,
+    /// Settings' preferences (those the editor uses are handed to it), the keyboard's shortcuts,
+    /// the tab Settings shows, and the shortcut waiting for its keys.
+    pub(crate) prefs: settings::Prefs,
+    pub(crate) keymap: keys::Keymap,
+    pub(crate) settings_tab: u32,
+    pub(crate) recording: Option<Shortcut>,
 }
 
 pub(crate) struct Shared {
@@ -590,6 +604,11 @@ impl Session {
             brush_dir: None,
             picker: colour_api::Picker::default(),
             settings_dir: None,
+            kept_settings: None,
+            prefs: settings::Prefs::default(),
+            keymap: keys::Keymap::default(),
+            settings_tab: 0,
+            recording: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -641,8 +660,11 @@ impl Session {
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
         self.with(|st| {
             let outcome = st.touches.handle(&mut st.editor, event);
-            // a pipette pick adds a recent colour
+            // a pipette pick adds a recent colour; a held fill's threshold is kept
             colour_api::keep_recent(st);
+            if matches!(event.phase, Phase::Up | Phase::Cancel) {
+                settings_api::keep_settings(st);
+            }
             outcome
         })
     }
@@ -724,14 +746,6 @@ impl Session {
         });
     }
 
-    /// Settings › General › Split Existing Drawings When Adding New Drawings (on by default).
-    pub fn set_split_drawings(&self, on: bool) {
-        self.with(|st| {
-            st.editor.set_split_drawings(on);
-            tool_api::keep_settings(st);
-        });
-    }
-
     /// The colour from the picker's hue (degrees), saturation and brightness (0..1).
     pub fn set_colour_hsv(&self, hue: f32, saturation: f32, brightness: f32) {
         self.edit(|e| e.set_colour_hsv(hue, saturation, brightness));
@@ -743,15 +757,31 @@ impl Session {
 
     /// Flips the canvas's view across (`across`) or up and down.
     pub fn flip_canvas(&self, across: bool) {
-        self.edit(|e| e.flip_canvas(across));
+        self.with(|st| {
+            st.editor.flip_canvas(across);
+            settings_api::keep_settings(st);
+        });
     }
 
     /// A key press (see `keys`): runs its shortcut and returns it, or none for a key that has none.
+    /// While a shortcut waits for its keys (Settings › Keyboard), the press becomes its keys
+    /// instead (Escape stops waiting) and returns none.
     pub fn key(&self, key: String, command: bool, shift: bool, alt: bool) -> Option<Shortcut> {
-        let shortcut = keys::shortcut_for(key.to_lowercase(), command, shift, alt)?;
+        let combo = KeyCombo { key: keys::key_name(&key), command, shift, alt };
         let now = self.shared.now();
-        self.edit(|e| keys::run(e, shortcut, now));
-        Some(shortcut)
+        self.with(|st| {
+            if let Some(waiting) = st.recording.take() {
+                if combo.key != "escape" {
+                    st.keymap.set(waiting, Some(combo));
+                    settings_api::keep_settings(st);
+                }
+                return None;
+            }
+            let shortcut = st.keymap.shortcut(&combo)?;
+            keys::run(&mut st.editor, shortcut, now);
+            settings_api::keep_settings(st);
+            Some(shortcut)
+        })
     }
 
     pub fn undo(&self) -> bool {
@@ -909,12 +939,26 @@ impl Session {
         self.edit(|e| e.go_to_frame(frame));
     }
 
+    /// The timeline's previous button: a frame back, or a drawing back as Settings says.
     pub fn previous_frame(&self) {
-        self.edit(Editor::previous_frame);
+        self.with(|st| {
+            if st.prefs.index(Pref::StepButtons) == 1 {
+                st.editor.previous_drawing();
+            } else {
+                st.editor.previous_frame();
+            }
+        });
     }
 
+    /// The timeline's next button: a frame on, or a drawing on as Settings says.
     pub fn next_frame(&self) {
-        self.edit(Editor::next_frame);
+        self.with(|st| {
+            if st.prefs.index(Pref::StepButtons) == 1 {
+                st.editor.next_drawing();
+            } else {
+                st.editor.next_frame();
+            }
+        });
     }
 
     pub fn select_layer(&self, index: u32) {

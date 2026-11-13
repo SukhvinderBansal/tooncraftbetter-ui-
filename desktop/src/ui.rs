@@ -26,6 +26,8 @@ pub struct UiState {
     /// The timeline row a row menu is for, and the row being renamed with its name so far.
     pub menu_row: usize,
     pub renaming_row: Option<(usize, String)>,
+    /// Where a retiming grip's drag began (x).
+    pub retime_from: Option<f32>,
     /// The menu row just picked.
     pub menu_pick: Option<&'static str>,
     /// Where the open popover points (the top middle of the button that opened it).

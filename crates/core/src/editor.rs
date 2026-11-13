@@ -78,6 +78,18 @@ struct Stroke {
     before: Snapshot,
 }
 
+/// A drawing being retimed by one of its grips.
+#[derive(Clone, Debug)]
+struct Retime {
+    before: Snapshot,
+    drawing: Id,
+    /// The end grip (else the start's).
+    end: bool,
+    start: u32,
+    length: u32,
+    frames: i32,
+}
+
 /// The screen the canvas shows on: its size and the interface's parts over it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
@@ -187,6 +199,7 @@ pub struct Editor {
     stroke: Option<Stroke>,
     /// The pipette is down: each move picks the colour under it.
     picking: bool,
+    retime: Option<Retime>,
     /// The canvas is shown mirrored across (x) or up and down (y).
     flip: (bool, bool),
     revision: u64,
@@ -221,6 +234,7 @@ impl Editor {
             fitted: true,
             stroke: None,
             picking: false,
+            retime: None,
             flip: (false, false),
             revision: 1,
         };
@@ -683,6 +697,61 @@ impl Editor {
 
     pub fn next_frame(&mut self) {
         self.go_to_frame(self.frame.saturating_add(1));
+    }
+
+    /// Starts retiming the selected row's drawing on the current frame by its end grip (`end`)
+    /// or its start grip. False when there is no drawing there.
+    pub fn retime_begin(&mut self, end: bool) -> bool {
+        self.end_stroke();
+        let Some(d) = self.current_drawing() else { return false };
+        let (drawing, start, length) = (d.id, d.start, d.length);
+        self.retime = Some(Retime { before: self.snapshot(), drawing, end, start, length, frames: 0 });
+        true
+    }
+
+    /// The grip has been dragged `frames` frames from where it was (negative to the left): the
+    /// end grip lengthens or shortens the drawing (pushing the next ones along when it reaches
+    /// them, leaving a gap when it shrinks); the start grip moves its start, the end staying put,
+    /// never past the previous drawing.
+    pub fn retime_to(&mut self, frames: i32) {
+        let Some(r) = self.retime.as_mut() else { return };
+        if r.frames == frames {
+            return;
+        }
+        r.frames = frames;
+        let r = r.clone();
+        self.project = r.before.project.clone();
+        let (scene, layer) = (self.scene, self.layer);
+        let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return };
+        let Some(i) = row.drawing_index(r.drawing) else { return };
+        if r.end {
+            let length = (i64::from(r.length) + i64::from(frames)).max(1) as u32;
+            if length > r.length {
+                row.extend(i, length - r.length);
+            } else if let Some(d) = row.drawings.get_mut(i) {
+                d.length = length;
+            }
+        } else {
+            let end = r.start + r.length - 1;
+            let floor = i.checked_sub(1).and_then(|p| row.drawings.get(p)).map_or(1, |p| p.end() + 1);
+            let start = (i64::from(r.start) + i64::from(frames)).clamp(i64::from(floor), i64::from(end)) as u32;
+            if let Some(d) = row.drawings.get_mut(i) {
+                d.start = start;
+                d.length = end - start + 1;
+            }
+            self.frame = start;
+        }
+        self.changed();
+    }
+
+    /// The grip is let go: the retiming becomes one undo step (none if nothing changed).
+    pub fn retime_end(&mut self) {
+        if let Some(r) = self.retime.take()
+            && r.frames != 0
+        {
+            self.history.record(r.before);
+            self.changed();
+        }
     }
 
     /// Goes to the start of the drawing before the current one on the selected row.
@@ -1614,6 +1683,43 @@ mod tests {
         assert!(!e.timeline().rows[0].cells[0].clear);
         e.undo();
         assert_eq!(e.scenes().0.len(), 1);
+    }
+
+    #[test]
+    fn dragging_the_grips_retimes_the_drawing_in_one_step() {
+        let mut e = editor();
+        e.add_drawing();
+        e.add_drawing();
+        e.go_to_frame(2);
+        assert!(e.retime_begin(true));
+        e.retime_to(1);
+        e.retime_to(2);
+        // the middle drawing three frames long, the last one pushed along
+        assert_eq!(spans(&e), vec![(1, 1), (2, 3), (5, 1)]);
+        e.retime_end();
+        e.undo();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 1)]);
+        e.redo();
+        // the start grip: never into the previous drawing, the end staying put
+        e.go_to_frame(2);
+        assert!(e.retime_begin(false));
+        e.retime_to(-3);
+        assert_eq!(spans(&e), vec![(1, 1), (2, 3), (5, 1)]);
+        e.retime_to(1);
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (3, 2), (5, 1)], 3));
+        e.retime_end();
+        // shrinking leaves a gap; nothing dragged makes no step
+        e.go_to_frame(3);
+        e.retime_begin(true);
+        e.retime_to(-5);
+        assert_eq!(spans(&e), vec![(1, 1), (3, 1), (5, 1)]);
+        e.retime_end();
+        e.retime_begin(true);
+        e.retime_end();
+        e.undo();
+        assert_eq!(spans(&e), vec![(1, 1), (3, 2), (5, 1)]);
+        e.go_to_frame(20);
+        assert!(!e.retime_begin(true));
     }
 
     fn names(e: &Editor) -> Vec<String> {

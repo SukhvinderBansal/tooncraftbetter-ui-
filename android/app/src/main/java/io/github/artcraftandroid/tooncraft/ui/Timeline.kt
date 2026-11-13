@@ -181,6 +181,43 @@ fun Timeline(
         drawCells(s, tl, thumbs, measurer, scroll, frameWidth)
     }
 
+    // the chosen drawing's grips: dragging one retimes it, one undo step a drag
+    val sel = tl.rows.indexOfFirst { it.selected }
+    val chosen = tl.rows.getOrNull(sel)?.cells?.firstOrNull { it.selected }
+    if (chosen != null) {
+        val dx = z.layerColumn + frameX(chosen.start, frameWidth, scroll)
+        val dw = cellWidth(chosen.length, frameWidth)
+        val gy = rowsTop + sel * z.timelineRow
+        for (end in listOf(false, true)) {
+            val gx = if (end) dx + dw - 12f else dx
+            if (gx + 12f < z.layerColumn || gx > w) continue
+            Box(
+                Modifier.offset(gx.dp, gy.dp).size(12.dp, z.timelineRow.dp).pointerInput(end, chosen.start, chosen.length) {
+                    var moved = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            moved = 0f
+                            s.retimeBegin(end)
+                        },
+                        onDragEnd = {
+                            s.retimeEnd()
+                            vm.changed()
+                        },
+                        onDragCancel = {
+                            s.retimeEnd()
+                            vm.changed()
+                        },
+                    ) { change, delta ->
+                        change.consume()
+                        moved += delta / density
+                        s.retimeTo(kotlin.math.round(moved / frameWidth).toInt())
+                        vm.changed()
+                    }
+                },
+            )
+        }
+    }
+
     BottomBar(s, vm, w, bottomTop, tl)
 }
 
@@ -255,10 +292,13 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             tint(rulerH, by)
             tint(by + rowH, size.height)
             drawRoundRect(rgb(t.accent1), Offset(fx + u, by + u), Size(colW - 2 * u, rowH - 2 * u), CornerRadius(4 * u), style = Stroke(2 * u))
-            val onDrawing = tl.rows[sel].cells.any { it.selected && !it.clear }
-            if (onDrawing) {
-                drawRoundRect(rgb(t.retime), Offset(fx + 3 * u, by + 3 * u), Size(colW - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
-                for (gx in listOf(fx + 2 * u, fx + colW - 6 * u)) {
+            // a drawing chosen: a dark ring round it, and grips on its ends to retime it
+            val chosen = tl.rows[sel].cells.firstOrNull { it.selected }
+            if (chosen != null) {
+                val dx = x(chosen.start)
+                val dw = cellWidth(chosen.length, fw) * u
+                drawRoundRect(rgb(t.retime), Offset(dx + 3 * u, by + 3 * u), Size(dw - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
+                for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
                     drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
                 }
             }

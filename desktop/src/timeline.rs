@@ -207,12 +207,30 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     }
     if let (Some(b), Some(sel)) = (framed, selected) {
         clip.rect_stroke(b, 4, Stroke::new(2.0, c(DARK.accent1)), StrokeKind::Inside);
-        // a drawing chosen: a dark ring inside, and grips on its ends to retime it
-        if tl.rows.get(sel).is_some_and(|r| r.cells.iter().any(|c| c.selected && !c.clear)) {
-            clip.rect_stroke(b.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
-            for gx in [b.left() + 2.0, b.right() - 6.0] {
-                let grip = Rect::from_min_size(pos2(gx, b.center().y - 6.5), vec2(4.0, 13.0));
-                clip.rect_filled(grip, 2, c(DARK.retime));
+        // a drawing chosen: a dark ring round it, and grips on its ends to retime it
+        let chosen = tl.rows.get(sel).and_then(|r| r.cells.iter().find(|c| c.selected));
+        if let Some(cell) = chosen {
+            let d = Rect::from_min_size(
+                pos2(x_of(cell.start), b.top()),
+                vec2(chrome::cell_width(cell.length, fw), b.height()),
+            );
+            clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
+            for (end, gx) in [(false, d.left()), (true, d.right() - 12.0)] {
+                let handle = Rect::from_min_size(pos2(gx, d.top()), vec2(12.0, d.height()));
+                clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(DARK.retime));
+                let response = ui.interact(handle, ui.scope_id().with(("grip", end)), Sense::drag());
+                if response.drag_started() && session.retime_begin(end) {
+                    state.retime_from = response.interact_pointer_pos().map(|p| p.x);
+                }
+                if let (true, Some(from), Some(at)) =
+                    (response.dragged(), state.retime_from, response.interact_pointer_pos())
+                {
+                    session.retime_to(((at.x - from) / fw).round() as i32);
+                }
+                if response.drag_stopped() {
+                    session.retime_end();
+                    state.retime_from = None;
+                }
             }
         }
     }

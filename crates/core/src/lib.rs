@@ -693,6 +693,20 @@ impl Session {
         self.edit(|e| e.select_scene(index as usize));
     }
 
+    /// Starts dragging the end grip (`end`) or the start grip of the selected drawing.
+    pub fn retime_begin(&self, end: bool) -> bool {
+        self.edit(|e| e.retime_begin(end))
+    }
+
+    /// The grip has moved `frames` frames from where it started.
+    pub fn retime_to(&self, frames: i32) {
+        self.edit(|e| e.retime_to(frames));
+    }
+
+    pub fn retime_end(&self) {
+        self.edit(Editor::retime_end);
+    }
+
     pub fn go_to_frame(&self, frame: u32) {
         self.edit(|e| e.go_to_frame(frame));
     }

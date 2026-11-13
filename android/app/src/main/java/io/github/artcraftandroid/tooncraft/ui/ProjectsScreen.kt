@@ -260,7 +260,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         if (confirmDelete) {
             val n = view.items.count { it.selected }
             val what = if (n == 1) "the selected item" else "the $n selected items"
-            Alert(w, h, "Delete", "Are you sure you want to delete $what?", listOf("Cancel" to false, "Delete" to true)) { i ->
+            Alert(w, h, "Delete", "Are you sure you want to delete $what? This can't be undone.", listOf("Cancel" to false, "Delete" to true)) { i ->
                 confirmDelete = false
                 if (i == 1) vm.deleteSelected()
             }

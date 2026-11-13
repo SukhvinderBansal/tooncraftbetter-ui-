@@ -28,6 +28,8 @@ pub struct DrawingLayer {
     pub locked: bool,
     /// 0..1.
     pub opacity: f32,
+    /// The fill tool finds its areas on this layer (one at most in a drawing).
+    pub fill_reference: bool,
     pub pixels: Raster,
 }
 
@@ -68,6 +70,8 @@ pub struct AnimationLayer {
     pub onion_skin: bool,
     /// 0..1, over every drawing on it.
     pub opacity: f32,
+    /// The fill tool finds its areas on this row (one at most in a scene).
+    pub fill_reference: bool,
     pub drawings: Vec<Drawing>,
 }
 
@@ -155,6 +159,7 @@ impl Project {
             locked: false,
             onion_skin: false,
             opacity: 1.0,
+            fill_reference: false,
             drawings: vec![drawing],
         }
     }
@@ -173,6 +178,7 @@ impl Project {
             visible: true,
             locked: false,
             opacity: 1.0,
+            fill_reference: false,
             pixels: Raster::new(self.width, self.height),
         }
     }

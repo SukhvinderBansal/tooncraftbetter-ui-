@@ -763,6 +763,7 @@ impl Reader {
             locked: row.locked,
             onion: row.onion_skin,
             opacity: row.opacity,
+            fill_reference: row.fill_reference,
             drawings: row.drawings.iter().map(|d| d.id).collect(),
         };
         self.kept.made.insert(row.id, snap);
@@ -775,6 +776,7 @@ impl Reader {
             visible: l.visible,
             locked: l.locked,
             opacity: l.opacity,
+            fill_reference: l.fill_reference,
             pixels: l.pixels.clone(),
             shared: None,
         };
@@ -963,6 +965,7 @@ impl Reader {
             locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
             onion_skin: bool_at(layer, "oS").unwrap_or(false),
             opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
+            fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             drawings,
         };
         if named {
@@ -973,6 +976,7 @@ impl Reader {
                 locked: row.locked,
                 onion: row.onion_skin,
                 opacity: row.opacity,
+                fill_reference: row.fill_reference,
                 drawings: row.drawings.iter().map(|d| d.id).collect(),
             };
             self.record((Kind::Object, id), layer, 10, path, inherit, snap);
@@ -1093,6 +1097,7 @@ impl Reader {
             visible: inherit.visible && bool_at(layer, "Vi").unwrap_or(true),
             locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
             opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
+            fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             pixels,
         };
         if named {
@@ -1102,6 +1107,7 @@ impl Reader {
                 visible: l.visible,
                 locked: l.locked,
                 opacity: l.opacity,
+                fill_reference: l.fill_reference,
                 pixels: l.pixels.clone(),
                 shared: row,
             };

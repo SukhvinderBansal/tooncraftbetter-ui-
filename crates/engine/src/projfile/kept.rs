@@ -125,6 +125,7 @@ pub enum Snap {
         locked: bool,
         onion: bool,
         opacity: f32,
+        fill_reference: bool,
         drawings: Vec<Id>,
     },
     Drawing {
@@ -140,6 +141,7 @@ pub enum Snap {
         visible: bool,
         locked: bool,
         opacity: f32,
+        fill_reference: bool,
         pixels: Raster,
         /// Its picture's row in `res_shared_textures`, as read.
         shared: Option<Vec<Cell>>,

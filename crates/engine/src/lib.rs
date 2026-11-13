@@ -4,6 +4,7 @@
 pub mod applz4;
 pub mod brush;
 pub mod colour;
+pub mod fill;
 pub mod geom;
 pub mod history;
 pub mod onion;
@@ -13,6 +14,7 @@ pub mod playback;
 pub mod project;
 pub mod projfile;
 pub mod raster;
+pub mod smudge;
 pub mod texture;
 pub mod thumbnail;
 pub mod timeline;

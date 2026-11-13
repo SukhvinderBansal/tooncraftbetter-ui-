@@ -62,8 +62,14 @@ fn resolution(w: u32, h: u32) -> Value {
     json!({"w": w, "h": h})
 }
 
-/// The keys every layer has.
-fn base(uuid: &str, drawing: Option<&str>, name: &str, visible: bool, locked: bool, now: &str) -> Map<String, Value> {
+/// The keys every layer has (the fill reference's only where it is one).
+fn base(
+    uuid: &str,
+    drawing: Option<&str>,
+    name: &str,
+    (visible, locked, fill_reference): (bool, bool, bool),
+    now: &str,
+) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("V".into(), json!(3));
     m.insert("Id".into(), json!(uuid));
@@ -71,6 +77,9 @@ fn base(uuid: &str, drawing: Option<&str>, name: &str, visible: bool, locked: bo
     m.insert("Na".into(), json!(name));
     m.insert("Vi".into(), json!(visible));
     m.insert("Lo".into(), json!(locked));
+    if fill_reference {
+        m.insert("Fr".into(), json!(true));
+    }
     m.insert("MD".into(), json!({"v": 1, "cl": false, "hM": false, "iv": false}));
     m.insert("LD".into(), json!(now));
     m
@@ -506,9 +515,9 @@ impl<'a> Writer<'a> {
         }
         let same_layer = |l: &DrawingLayer, d: Id| {
             l.pixels.is_clear()
-                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, .. })
+                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, .. })
                     if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
-                        && *opacity == l.opacity)
+                        && *opacity == l.opacity && *fill_reference == l.fill_reference)
         };
         let same_drawing = |d: &Drawing, row: Id| {
             d.layers.iter().all(|l| same_layer(l, d.id))
@@ -519,9 +528,10 @@ impl<'a> Writer<'a> {
         for clip in &self.p.scenes {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
-                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, drawings })
+                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings })
                         if *scene == clip.id && *name == row.name && *visible == row.visible
                             && *locked == row.locked && *onion == row.onion_skin && *opacity == row.opacity
+                            && *fill_reference == row.fill_reference
                             && drawings.iter().eq(row.drawings.iter().map(|d| &d.id)));
                 if same_row {
                     out.insert(row.id);
@@ -626,7 +636,7 @@ impl<'a> Writer<'a> {
         let Some(Record {
             json: original,
             inherit,
-            snap: Snap::Pixel { drawing, name, visible, locked, opacity, shared, .. },
+            snap: Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, shared, .. },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
@@ -639,7 +649,7 @@ impl<'a> Writer<'a> {
                 None => (p.width as f32 / 2.0, p.height as f32 / 2.0),
             };
             let json = with(
-                base(&uuid, Some(d_uuid), &l.name, l.visible, l.locked, &self.now),
+                base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
                 json!({
                     "v": 4,
                     "op": num(l.opacity),
@@ -662,6 +672,9 @@ impl<'a> Writer<'a> {
         }
         if *locked != l.locked {
             patch.set("Lo", json!(l.locked));
+        }
+        if *fill_reference != l.fill_reference {
+            patch.set("Fr", json!(l.fill_reference));
         }
         if *opacity != l.opacity {
             patch.keyed("op", num(inherit.own_opacity(l.opacity)), !v4);
@@ -776,7 +789,7 @@ impl<'a> Writer<'a> {
             Some(Record {
                 json: original,
                 inherit,
-                snap: Snap::Row { name, visible, locked, onion, opacity, drawings, .. },
+                snap: Snap::Row { name, visible, locked, onion, opacity, fill_reference, drawings, .. },
                 ..
             }) => {
                 let mut patch = Patch::of(original);
@@ -788,6 +801,9 @@ impl<'a> Writer<'a> {
                 }
                 if *locked != row.locked {
                     patch.set("Lo", json!(row.locked));
+                }
+                if *fill_reference != row.fill_reference {
+                    patch.set("Fr", json!(row.fill_reference));
                 }
                 if *onion != row.onion_skin {
                     patch.set("oS", json!(row.onion_skin));
@@ -807,7 +823,7 @@ impl<'a> Writer<'a> {
                 out.changed = true;
                 let dr: Vec<&String> = placed_now.iter().map(|(u, _)| u).collect();
                 with(
-                    base(&uuid, None, &row.name, row.visible, row.locked, &self.now),
+                    base(&uuid, None, &row.name, (row.visible, row.locked, row.fill_reference), &self.now),
                     json!({
                         "v": 3,
                         "iA": false,
@@ -863,7 +879,7 @@ impl<'a> Writer<'a> {
                     new_paper = true;
                     changed = true;
                     let json = with(
-                        base(&paper, None, "Background", clip.background_visible, false, &self.now),
+                        base(&paper, None, "Background", (clip.background_visible, false, false), &self.now),
                         json!({"v": 2, "co": rgb(clip.background), "if": false, "iS": false}),
                     );
                     layer_rows.push(layer_row(&paper, 11, &json));

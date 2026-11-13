@@ -627,6 +627,29 @@ fn our_layers_and_papers_take_the_plain_forms_the_app_reads() {
 }
 
 #[test]
+fn fill_references_are_kept_and_changed_in_the_file() {
+    let (mut p, state) = sample();
+    p.scenes[0].layers[1].fill_reference = true;
+    p.scenes[0].layers[1].drawings[0].layers[0].fill_reference = true;
+    let back = read(&write(&p, &state, NOW).unwrap()).unwrap().project;
+    assert!(back.scenes[0].layers[1].fill_reference && !back.scenes[0].layers[0].fill_reference);
+    assert!(back.scenes[0].layers[1].drawings[0].layers[0].fill_reference);
+    assert!(!back.scenes[0].layers[1].drawings[0].layers[1].fill_reference);
+    // a layer read from the file and changed is written changed
+    let mut edited = back.clone();
+    edited.scenes[0].layers[1].fill_reference = false;
+    edited.scenes[0].layers[0].fill_reference = true;
+    let again = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
+    assert!(!again.scenes[0].layers[1].fill_reference && again.scenes[0].layers[0].fill_reference);
+    // a file without them reads none, and a layer that isn't one writes no key
+    let plain = read(&write(&sample().0, &state, NOW).unwrap()).unwrap().project;
+    assert!(plain.scenes.iter().flat_map(|c| c.layers.iter()).all(|r| !r.fill_reference));
+    let (_, files) = unpack(&write(&sample().0, &state, NOW).unwrap());
+    let scene = files.iter().find(|(k, _)| k.ends_with(".tsanim")).map(|(_, v)| records(v)).unwrap();
+    assert!(scene.layers.values().all(|(_, j)| j.get("Fr").is_none()));
+}
+
+#[test]
 fn the_short_transform_moves_turns_and_scales_about_its_pivot() {
     use super::read::Placement;
     // moved: the content shows 20 across and 10 down from where it was drawn

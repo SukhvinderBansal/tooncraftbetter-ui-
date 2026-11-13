@@ -15,6 +15,10 @@ use crate::geom::Vec2;
 /// How fast the pen must move (canvas pixels a second) for a speed control's full effect.
 pub const FULL_SPEED: f32 = 2000.0;
 
+/// The lowest a pen's height over the surface is read at (radians): leaning further counts the
+/// same.
+pub const LOWEST_ALTITUDE: f32 = 0.38;
+
 /// How much a setting follows a pressure-like input `p` (0..1): with `control` 1 it is `p`, with
 /// 0 it is whole, with −1 it is whole at no pressure and nothing at full.
 pub fn pressure_factor(control: f32, p: f32) -> f32 {
@@ -23,21 +27,23 @@ pub fn pressure_factor(control: f32, p: f32) -> f32 {
     if c >= 0.0 { 1.0 - c + c * p } else { 1.0 + c * p }
 }
 
-/// One input sample in canvas pixels: pressure 0..1, tilt 0 (upright) to 1 (flat), and when it
-/// was taken (seconds), if the input gives it.
+/// One input sample in canvas pixels: pressure 0..1, tilt 0 (upright) to 1 (flat), the way the
+/// pen leans on the canvas (radians, 0 toward the top, turning clockwise), and when it was taken
+/// (seconds), if the input gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub x: f32,
     pub y: f32,
     pub pressure: f32,
     pub tilt: f32,
+    pub orientation: f32,
     pub time: Option<f64>,
 }
 
 impl Sample {
     /// A sample with pressure and no tilt or time.
     pub fn new(x: f32, y: f32, pressure: f32) -> Sample {
-        Sample { x, y, pressure, tilt: 0.0, time: None }
+        Sample { x, y, pressure, tilt: 0.0, orientation: 0.0, time: None }
     }
 
     fn at(self) -> Vec2 {
@@ -50,12 +56,17 @@ impl Sample {
             y: self.y + (other.y - self.y) * t,
             pressure: self.pressure + (other.pressure - self.pressure) * t,
             tilt: self.tilt + (other.tilt - self.tilt) * t,
+            orientation: other.orientation,
             time: other.time,
         }
     }
 
     fn is_finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite() && self.pressure.is_finite() && self.tilt.is_finite()
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.pressure.is_finite()
+            && self.tilt.is_finite()
+            && self.orientation.is_finite()
     }
 }
 
@@ -177,6 +188,8 @@ pub struct StrokeBuilder {
     /// How much paint is left on the brush (wet mix), 1 at the start.
     paint: f32,
     second: Option<Box<StrokeBuilder>>,
+    /// A smudge's strength: its stamps carry no paint, only how wet they are.
+    smudge: Option<f32>,
 }
 
 impl StrokeBuilder {
@@ -207,7 +220,16 @@ impl StrokeBuilder {
             base,
             paint: 1.0,
             second,
+            smudge: None,
         }
+    }
+
+    /// The same stroke as a smudge at `strength` (0..1): each stamp's wetness is 0.8 of the
+    /// strength (with the brush's wetness pressure control and jitter); no paint, no attack.
+    pub fn smudging(mut self, strength: f32) -> StrokeBuilder {
+        self.smudge = Some(if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 1.0 });
+        self.second = None;
+        self
     }
 
     /// Takes the next sample and returns the stamps it lays. The first sample lays its stamps at
@@ -264,12 +286,15 @@ impl StrokeBuilder {
         (self.speed / FULL_SPEED).clamp(0.0, 1.0)
     }
 
-    /// The tilt past the brush's threshold, 0..1.
+    /// How far the pen leans, 0..1: not at all while it stands higher over the surface than
+    /// the lowest it is read at (0.38 rad) and the brush's tilt threshold together, wholly at
+    /// that lowest.
     fn tilt(&self, s: Sample) -> f32 {
         let right = std::f32::consts::FRAC_PI_2;
-        let threshold = self.brush.tilt_threshold.clamp(0.0, right) / right;
-        let t = s.tilt.clamp(0.0, 1.0);
-        if t <= threshold { 0.0 } else { (t - threshold) / (1.0 - threshold).max(1e-6) }
+        let altitude = (1.0 - s.tilt.clamp(0.0, 1.0)) * right;
+        let top = (self.brush.tilt_threshold.clamp(0.0, right) + LOWEST_ALTITUDE).min(right);
+        let upright = ((altitude - LOWEST_ALTITUDE) / (top - LOWEST_ALTITUDE).max(1e-6)).clamp(0.0, 1.0);
+        1.0 - upright
     }
 
     /// A stamp's size at `s` before its jitter.
@@ -326,17 +351,33 @@ impl StrokeBuilder {
             * (1.0 - b.flow_jitter.clamp(0.0, 1.0) * self.random.next());
         let (lo, hi) = (b.min_opacity.clamp(0.0, 1.0), b.max_opacity.clamp(0.0, 1.0));
         let opacity = lo + (hi - lo) * pressure_factor(b.opacity_pressure, p);
-        let angle = self.base
-            + b.rotation_behaviour.clamp(-1.0, 1.0) * self.heading
-            + b.rotation_jitter.clamp(0.0, 1.0) * self.random.signed() * std::f32::consts::PI;
+        // turned with the stroke's way (above 0) or the way the pen points (below 0)
+        let behaviour = b.rotation_behaviour.clamp(-1.0, 1.0);
+        let follow = if behaviour >= 0.0 {
+            behaviour * self.heading
+        } else {
+            -behaviour * (s.orientation - std::f32::consts::FRAC_PI_2)
+        };
+        let angle =
+            self.base + follow + b.rotation_jitter.clamp(0.0, 1.0) * self.random.signed() * std::f32::consts::PI;
         let depth = (b.grain_depth
             * pressure_factor(b.grain_depth_pressure, p)
-            * (1.0 - b.grain_depth_tilt.clamp(0.0, 1.0) * t)
+            // the grain bites deepest with the pen leaning
+            * (1.0 - b.grain_depth_tilt.clamp(0.0, 1.0) * (1.0 - t))
             * pressure_factor(b.grain_depth_speed, v)
             * (1.0 - b.grain_depth_jitter.clamp(0.0, 1.0) * self.random.next()))
         .clamp(0.0, 1.0);
         let movement = b.grain_movement.clamp(0.0, 1.0);
-        let (colour, wet, flow) = paint_of(b, &mut self.random, &mut self.paint, self.colours, p, t, flow);
+        let (colour, wet, flow) = match self.smudge {
+            Some(strength) => {
+                let wet = strength
+                    * 0.8
+                    * pressure_factor(b.wetness_pressure, p)
+                    * (1.0 - b.wetness_jitter.clamp(0.0, 1.0) * self.random.next());
+                (None, wet.clamp(0.0, 1.0), flow)
+            }
+            None => paint_of(b, &mut self.random, &mut self.paint, self.colours, p, t, flow),
+        };
         Dab {
             x,
             y,
@@ -577,6 +618,37 @@ mod tests {
         let s = StrokeBuilder::new(&b, 20.0, INK, 1);
         assert_eq!(s.nominal_diameter(Sample { tilt: 0.2, ..Sample::new(0.0, 0.0, 1.0) }), 20.0);
         assert!(s.nominal_diameter(Sample { tilt: 1.0, ..Sample::new(0.0, 0.0, 1.0) }) > 39.0);
+    }
+
+    #[test]
+    fn the_lean_counts_from_the_threshold_down_to_the_lowest_reading() {
+        use std::f32::consts::FRAC_PI_2;
+        let b = brush(|_| {});
+        let s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        // the pen's tilt from upright, radians
+        let lean = |from_upright: f32| s.tilt(Sample { tilt: from_upright / FRAC_PI_2, ..Sample::new(0.0, 0.0, 1.0) });
+        assert_eq!(lean(0.0), 0.0);
+        assert_eq!(lean(FRAC_PI_2 - LOWEST_ALTITUDE - b.tilt_threshold - 0.01), 0.0);
+        assert!((lean(FRAC_PI_2 - LOWEST_ALTITUDE - b.tilt_threshold / 2.0) - 0.5).abs() < 1e-3);
+        assert!(lean(FRAC_PI_2 - LOWEST_ALTITUDE + 1e-4) > 0.999);
+        assert_eq!(lean(FRAC_PI_2), 1.0);
+    }
+
+    #[test]
+    fn grain_bites_deeper_leaning_and_stamps_can_follow_the_pen() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let b = brush(|b| {
+            b.grain_depth_tilt = 1.0;
+            b.rotation_behaviour = -1.0;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        let upright = s.add(Sample::new(0.0, 0.0, 1.0));
+        assert_eq!(upright[0].grain_depth, 0.0);
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        let flat = s.add(Sample { tilt: 1.0, orientation: PI, ..Sample::new(0.0, 0.0, 1.0) });
+        assert_eq!(flat[0].grain_depth, 1.0);
+        // pointing down the screen turns a stamp a quarter
+        assert!((flat[0].angle - FRAC_PI_2).abs() < 1e-5);
     }
 
     #[test]

@@ -30,7 +30,7 @@ const MASK_LEN: usize = (TILE * TILE) as usize;
 
 /// How one brush's stamps look: its shape and its grain.
 #[derive(Clone, Copy, Debug)]
-struct Look {
+pub(crate) struct Look {
     /// None for the exact round.
     shape: Option<&'static BrushTexture>,
     inverted: bool,
@@ -52,7 +52,7 @@ struct Look {
 }
 
 impl Look {
-    fn of(b: &BrushSettings) -> Look {
+    pub(crate) fn of(b: &BrushSettings) -> Look {
         let shape = textures::find_or_default(&b.shape, TextureKind::Shape);
         let grain = textures::find_or_default(&b.grain, TextureKind::Grain);
         Look {
@@ -74,7 +74,7 @@ impl Look {
     }
 
     /// The grain's value at canvas point (`x`, `y`) from the grain's origin.
-    fn grain_at(&self, grain: &BrushTexture, x: f32, y: f32) -> f32 {
+    pub(crate) fn grain_at(&self, grain: &BrushTexture, x: f32, y: f32) -> f32 {
         let mut g = grain.sample(x / self.grain_tile, y / self.grain_tile);
         if self.grain_inverted {
             g = 1.0 - g;
@@ -82,13 +82,18 @@ impl Look {
         ((g - 0.5) * (1.0 + self.contrast) + 0.5 + self.brightness).clamp(0.0, 1.0)
     }
 
+    /// The grain bitten into each stamp, if the brush has one per stamp.
+    pub(crate) fn stamp_grain(&self) -> Option<&'static BrushTexture> {
+        self.grain.filter(|_| !self.grain_per_stroke)
+    }
+
     /// How far a stamp of `radius` can reach from its centre.
-    fn reach(&self, radius: f32) -> f32 {
+    pub(crate) fn reach(&self, radius: f32) -> f32 {
         if self.shape.is_some() || self.inverted { radius * std::f32::consts::SQRT_2 } else { radius }
     }
 
     /// The stamp's coverage at offset (`dx`, `dy`) from its centre, before any grain.
-    fn coverage(&self, dab: &Dab, cos: f32, sin: f32, dx: f32, dy: f32) -> f32 {
+    pub(crate) fn coverage(&self, dab: &Dab, cos: f32, sin: f32, dx: f32, dy: f32) -> f32 {
         let r = dab.radius.max(1e-4);
         let mut u = (dx * cos + dy * sin) / r;
         let mut v = (-dx * sin + dy * cos) / r;

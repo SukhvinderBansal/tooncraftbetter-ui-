@@ -42,6 +42,16 @@ impl<T> History<T> {
         !self.undo.is_empty()
     }
 
+    /// How many steps can be undone.
+    pub fn len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Whether no step can be undone.
+    pub fn is_empty(&self) -> bool {
+        self.undo.is_empty()
+    }
+
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }

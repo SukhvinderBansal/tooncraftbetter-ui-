@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use tooncraft_engine::brush::BrushMode;
-use tooncraft_engine::brush::textures;
+use tooncraft_engine::brush::{pack, textures};
 
 use crate::brush_editor::{ChoiceGroup, Control, EditorCard, EditorTab, TextureKind};
 use crate::brushes::{BrushLibrary, preview};
@@ -56,6 +56,142 @@ pub struct BrushEditorView {
     pub textures: Option<TextureKind>,
     /// Changes whenever the scratch pad's picture does.
     pub scratch_version: u64,
+}
+
+/// The rows of the library's "+" menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LibraryAdd {
+    NewBrush,
+    NewCollection,
+    Import,
+}
+
+/// What a brush's menu offers (a long press on it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum BrushAction {
+    Edit,
+    Rename,
+    Share,
+    Duplicate,
+    Reset,
+    Delete,
+}
+
+/// What a collection's menu offers (a long press on it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CollectionAction {
+    Rename,
+    Share,
+    Duplicate,
+    Delete,
+}
+
+/// A file to share: its name and contents.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// An alert asking before something can't be undone: its title, message and the button that
+/// goes ahead.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Confirm {
+    pub title: String,
+    pub message: String,
+    pub confirm: String,
+}
+
+/// Why a brush file couldn't be taken in.
+#[derive(Debug, PartialEq, Eq, uniffi::Error)]
+pub enum BrushImportError {
+    /// No brush could be read from it.
+    NoBrushes,
+}
+
+impl std::fmt::Display for BrushImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BrushImportError::NoBrushes => write!(f, "no brushes could be read from it"),
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn library_add_actions() -> Vec<LibraryAdd> {
+    vec![LibraryAdd::NewBrush, LibraryAdd::NewCollection, LibraryAdd::Import]
+}
+
+#[uniffi::export]
+pub fn library_add_label(action: LibraryAdd) -> String {
+    match action {
+        LibraryAdd::NewBrush => "New Brush",
+        LibraryAdd::NewCollection => "New Collection",
+        LibraryAdd::Import => "Import",
+    }
+    .to_owned()
+}
+
+#[uniffi::export]
+pub fn library_add_icon(action: LibraryAdd) -> Icon {
+    match action {
+        LibraryAdd::NewBrush => Icon::Brush,
+        LibraryAdd::NewCollection => Icon::ActionGroup,
+        LibraryAdd::Import => Icon::ActionImport,
+    }
+}
+
+#[uniffi::export]
+pub fn brush_action_label(action: BrushAction) -> String {
+    match action {
+        BrushAction::Edit => "Edit",
+        BrushAction::Rename => "Rename",
+        BrushAction::Share => "Share",
+        BrushAction::Duplicate => "Duplicate",
+        BrushAction::Reset => "Reset",
+        BrushAction::Delete => "Delete",
+    }
+    .to_owned()
+}
+
+#[uniffi::export]
+pub fn brush_action_icon(action: BrushAction) -> Icon {
+    match action {
+        BrushAction::Edit => Icon::TabGeneral,
+        BrushAction::Rename => Icon::ActionRename,
+        BrushAction::Share => Icon::ActionShare,
+        BrushAction::Duplicate => Icon::ActionDuplicate,
+        BrushAction::Reset => Icon::Undo,
+        BrushAction::Delete => Icon::Trash,
+    }
+}
+
+#[uniffi::export]
+pub fn collection_action_label(action: CollectionAction) -> String {
+    match action {
+        CollectionAction::Rename => "Rename",
+        CollectionAction::Share => "Share",
+        CollectionAction::Duplicate => "Duplicate",
+        CollectionAction::Delete => "Delete",
+    }
+    .to_owned()
+}
+
+#[uniffi::export]
+pub fn collection_action_icon(action: CollectionAction) -> Icon {
+    match action {
+        CollectionAction::Rename => Icon::ActionRename,
+        CollectionAction::Share => Icon::ActionShare,
+        CollectionAction::Duplicate => Icon::ActionDuplicate,
+        CollectionAction::Delete => Icon::Trash,
+    }
+}
+
+/// A file name from a brush's or collection's name, with `ext`.
+fn share_name(name: &str, fallback: &str, ext: &str) -> String {
+    let safe: String =
+        name.trim().chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    format!("{}.{ext}", if safe.is_empty() { fallback } else { &safe })
 }
 
 /// A shape or grain picture the textures sheet lists.
@@ -148,6 +284,15 @@ pub struct BrushSizes {
     pub sheet_row_pitch: f32,
     pub sheet_preview: f32,
     pub sheet_name_size: f32,
+    // the library's menus ("+" and the long presses)
+    pub menu_width: f32,
+    pub menu_row: f32,
+    pub menu_pad: f32,
+    pub menu_icon: f32,
+    pub menu_icon_x: f32,
+    pub menu_label_x: f32,
+    pub menu_label_size: f32,
+    pub menu_arrow: f32,
 }
 
 pub const SIZES: BrushSizes = BrushSizes {
@@ -224,6 +369,14 @@ pub const SIZES: BrushSizes = BrushSizes {
     sheet_row_pitch: 240.0,
     sheet_preview: 147.0,
     sheet_name_size: 20.0,
+    menu_width: 220.0,
+    menu_row: 38.0,
+    menu_pad: 8.0,
+    menu_icon: 44.0,
+    menu_icon_x: 27.0,
+    menu_label_x: 53.0,
+    menu_label_size: 16.5,
+    menu_arrow: 12.0,
 };
 
 #[uniffi::export]
@@ -330,6 +483,170 @@ impl Session {
         Some(thumbnail(w, h, preview(&brush, w, h)))
     }
 
+    // ---- the library's menus ----
+
+    /// New Brush: the new-brush settings at the top of the shown collection, taken by the tool.
+    pub fn new_brush(&self) {
+        self.with(|st| {
+            st.editor.new_brush();
+            keep_library(st);
+        });
+    }
+
+    /// New Collection: an empty one at the top, shown (its name is renamed in place at once).
+    /// Its place.
+    pub fn new_collection(&self) -> u32 {
+        self.with(|st| {
+            let c = st.editor.new_collection();
+            keep_library(st);
+            u32::try_from(c).unwrap_or(0)
+        })
+    }
+
+    /// Import: a brush file (`.tsbrush`) or collection file (`.tsbrushes`) named `file_name`, its
+    /// brushes taken in with ids of their own.
+    pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<(), BrushImportError> {
+        let held = pack::read(&bytes).ok_or(BrushImportError::NoBrushes)?;
+        let stem =
+            std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.with(|st| {
+            let done = st.editor.import_brushes(held, &stem);
+            keep_library(st);
+            if done { Ok(()) } else { Err(BrushImportError::NoBrushes) }
+        })
+    }
+
+    /// The menu of brush `index` of collection `collection`: Delete only for brushes of the
+    /// user's own.
+    pub fn brush_actions(&self, collection: u32, index: u32) -> Vec<BrushAction> {
+        self.edit(|e| {
+            let Some(b) = e.library().get(collection as usize, index as usize) else { return Vec::new() };
+            let mut out = vec![
+                BrushAction::Edit,
+                BrushAction::Rename,
+                BrushAction::Share,
+                BrushAction::Duplicate,
+                BrushAction::Reset,
+            ];
+            if BrushLibrary::factory(&b.id).is_none() {
+                out.push(BrushAction::Delete);
+            }
+            out
+        })
+    }
+
+    /// Runs a brush menu's action (Rename asks the interface for the name, Share for where the
+    /// file goes; Reset and Delete come after the interface's alert). Edit opens the editor.
+    pub fn brush_action(&self, collection: u32, index: u32, action: BrushAction) -> bool {
+        let (c, i) = (collection as usize, index as usize);
+        self.with(|st| {
+            let done = match action {
+                BrushAction::Edit => st.editor.edit_library_brush(c, i),
+                BrushAction::Duplicate => st.editor.duplicate_library_brush(c, i),
+                BrushAction::Reset => st.editor.reset_library_brush(c, i),
+                BrushAction::Delete => st.editor.delete_library_brush(c, i),
+                BrushAction::Rename | BrushAction::Share => false,
+            };
+            keep_library(st);
+            done
+        })
+    }
+
+    pub fn rename_brush(&self, collection: u32, index: u32, name: String) {
+        self.with(|st| {
+            st.editor.rename_library_brush(collection as usize, index as usize, &name);
+            keep_library(st);
+        });
+    }
+
+    /// The menu of collection `collection`: Delete only for collections of the user's own (and
+    /// not the last).
+    pub fn collection_actions(&self, collection: u32) -> Vec<CollectionAction> {
+        self.edit(|e| {
+            let lib = e.library();
+            let Some(c) = lib.collections.get(collection as usize) else { return Vec::new() };
+            let mut out = vec![CollectionAction::Rename, CollectionAction::Share, CollectionAction::Duplicate];
+            if !BrushLibrary::is_shipped_collection(&c.id) && lib.collections.len() > 1 {
+                out.push(CollectionAction::Delete);
+            }
+            out
+        })
+    }
+
+    /// Runs a collection menu's action (Rename and Share as for brushes; Delete after the alert).
+    pub fn collection_action(&self, collection: u32, action: CollectionAction) -> bool {
+        let c = collection as usize;
+        self.with(|st| {
+            let done = match action {
+                CollectionAction::Duplicate => st.editor.duplicate_collection(c),
+                CollectionAction::Delete => st.editor.delete_collection(c),
+                CollectionAction::Rename | CollectionAction::Share => false,
+            };
+            keep_library(st);
+            done
+        })
+    }
+
+    pub fn rename_collection(&self, collection: u32, name: String) {
+        self.with(|st| {
+            st.editor.rename_collection(collection as usize, &name);
+            keep_library(st);
+        });
+    }
+
+    /// Brush `index` of collection `collection` as a file to share, and its name.
+    pub fn brush_file(&self, collection: u32, index: u32) -> Option<SharedFile> {
+        let b = self.edit(|e| e.library().get(collection as usize, index as usize).cloned())?;
+        Some(SharedFile {
+            name: share_name(&b.name, "Brush", "tsbrush"),
+            bytes: pack::write_brush(&b, crate::unix_now()),
+        })
+    }
+
+    /// Collection `collection` as a file to share (with its brushes), and its name.
+    pub fn collection_file(&self, collection: u32) -> Option<SharedFile> {
+        let c = self.edit(|e| e.library().collections.get(collection as usize).cloned())?;
+        Some(SharedFile {
+            name: share_name(&c.name, "unnamed_collection", "tsbrushes"),
+            bytes: pack::write_collection(&c.id, &c.name, &c.brushes, crate::unix_now()),
+        })
+    }
+
+    /// The alert before Delete or Reset of brush `index` of `collection`, or Delete of the
+    /// collection itself (`index` None); None for an action that needs none.
+    pub fn library_confirm(&self, collection: u32, index: Option<u32>, reset: bool) -> Option<Confirm> {
+        self.edit(|e| {
+            let lib = e.library();
+            let c = lib.collections.get(collection as usize)?;
+            match index {
+                Some(i) => {
+                    let b = c.brushes.get(i as usize)?;
+                    Some(if reset {
+                        Confirm {
+                            title: "Reset this brush?".into(),
+                            message: format!(
+                                "\u{201C}{}\u{201D} goes back to its settings as it came. You can't undo this.",
+                                b.name
+                            ),
+                            confirm: "Reset".into(),
+                        }
+                    } else {
+                        Confirm {
+                            title: format!("Delete \u{201C}{}\u{201D}?", b.name),
+                            message: "The brush will be gone for good. You can't undo this.".into(),
+                            confirm: "Delete".into(),
+                        }
+                    })
+                }
+                None => Some(Confirm {
+                    title: format!("Delete \u{201C}{}\u{201D}?", c.name),
+                    message: "The collection and its brushes will be gone for good. You can't undo this.".into(),
+                    confirm: "Delete".into(),
+                }),
+            }
+        })
+    }
+
     // ---- the brush editor ----
 
     /// Opens the brush editor on the tool's brush.
@@ -409,10 +726,7 @@ impl Session {
 
     /// The edited brush's file (Share hands it to the system's share sheet).
     pub fn edited_brush_file(&self) -> Option<Vec<u8>> {
-        self.edit(|e| {
-            e.brush_edit()
-                .and_then(|b| serde_json::to_vec_pretty(&tooncraft_engine::brush::file::write(&b.working)).ok())
-        })
+        self.edit(|e| e.brush_edit().map(|b| pack::write_brush(&b.working, crate::unix_now())))
     }
 
     /// Done (`keep`) puts the edited brush in the library; Cancel drops the changes.
@@ -585,6 +899,59 @@ mod tests {
         assert_eq!(at(150, 100), 255);
         s.clear_scratch();
         assert!(s.scratch_picture().unwrap().pixels.iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn the_plus_menu_makes_brushes_and_collections_and_imports_files() {
+        let s = Session::new();
+        s.open_brush_library();
+        let shown = s.brush_library().shown;
+        let n = s.brush_library().brushes.len();
+        s.new_brush();
+        let lib = s.brush_library();
+        assert_eq!((lib.brushes.len(), lib.selected, lib.brushes[0].name.as_str()), (n + 1, Some(0), "Unnamed"));
+        assert_eq!(s.new_collection(), 0);
+        let lib = s.brush_library();
+        assert_eq!((lib.shown, lib.collections[0].name.as_str(), lib.brushes.len()), (0, "Unnamed", 0));
+        s.rename_collection(0, "Mine".into());
+        // a brush shared from one collection comes in at the top of the one shown
+        let file = s.brush_file(shown + 1, 0).unwrap();
+        assert!(file.name.ends_with(".tsbrush"));
+        s.import_brushes(file.bytes, file.name).unwrap();
+        assert_eq!(s.brush_library().brushes.len(), 1);
+        // a collection shared comes in as a collection of its own
+        let set = s.collection_file(1).unwrap();
+        assert_eq!(set.name, "Sketching.tsbrushes");
+        s.import_brushes(set.bytes, set.name).unwrap();
+        let lib = s.brush_library();
+        assert_eq!((lib.shown, lib.collections[0].name.as_str()), (0, "Sketching"));
+        assert_eq!(lib.brushes.len(), 4);
+        assert_eq!(s.import_brushes(b"not a brush".to_vec(), "x.tsbrush".into()), Err(BrushImportError::NoBrushes));
+    }
+
+    #[test]
+    fn the_long_press_menus_hold_what_each_brush_and_collection_allows() {
+        let s = Session::new();
+        s.open_brush_library();
+        let painting = s.brush_library().shown;
+        assert_eq!(s.brush_actions(painting, 0).last(), Some(&BrushAction::Reset));
+        assert_eq!(s.collection_actions(painting).len(), 3);
+        assert!(s.brush_action(painting, 0, BrushAction::Duplicate));
+        assert_eq!(s.brush_actions(painting, 1).last(), Some(&BrushAction::Delete));
+        s.rename_brush(painting, 1, "Copy of mine".into());
+        assert_eq!(s.brush_library().brushes[1].name, "Copy of mine");
+        assert!(s.library_confirm(painting, Some(1), false).unwrap().title.contains("Copy of mine"));
+        assert!(s.brush_action(painting, 1, BrushAction::Delete));
+        // the copy of a collection comes at the top and the one shown stays shown
+        assert!(s.collection_action(painting, CollectionAction::Duplicate));
+        let lib = s.brush_library();
+        assert_eq!((lib.shown, lib.collections[0].name.as_str()), (painting + 1, "Painting"));
+        assert_eq!(s.collection_actions(0).last(), Some(&CollectionAction::Delete));
+        assert!(s.collection_action(0, CollectionAction::Delete));
+        assert_eq!(s.brush_library().shown, painting);
+        // Edit takes the brush up and opens the editor on it
+        assert!(s.brush_action(0, 2, BrushAction::Edit));
+        assert_eq!(s.brush_editor().unwrap().name, "Crayon");
     }
 
     #[test]

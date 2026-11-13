@@ -602,6 +602,115 @@ impl Editor {
         self.changed();
     }
 
+    // ---- the brush library's menus ----
+
+    /// The library changed: the brushes held stay ones it has, and it is kept.
+    fn library_edited(&mut self) {
+        let held = self.held_brushes();
+        let library = std::mem::replace(&mut self.library, BrushLibrary { collections: Vec::new() });
+        self.set_library(library, &held);
+        self.shown_collection = self.shown_collection();
+        self.library_changed = true;
+        self.changed();
+    }
+
+    /// New Brush: the new-brush settings at the top of the shown collection, taken by the tool.
+    pub fn new_brush(&mut self) -> bool {
+        if self.library.new_brush(self.shown_collection()).is_none() {
+            return false;
+        }
+        self.library_edited();
+        self.pick_brush(0);
+        true
+    }
+
+    /// New Collection: an empty one at the top of the library, shown. Its place.
+    pub fn new_collection(&mut self) -> usize {
+        let c = self.library.new_collection();
+        self.shown_collection = c;
+        self.library_edited();
+        c
+    }
+
+    pub fn duplicate_library_brush(&mut self, collection: usize, index: usize) -> bool {
+        let done = self.library.duplicate_brush(collection, index).is_some();
+        if done {
+            self.library_edited();
+        }
+        done
+    }
+
+    pub fn delete_library_brush(&mut self, collection: usize, index: usize) -> bool {
+        let done = self.library.delete_brush(collection, index);
+        if done {
+            self.library_edited();
+        }
+        done
+    }
+
+    pub fn rename_library_brush(&mut self, collection: usize, index: usize, name: &str) -> bool {
+        let done = self.library.rename_brush(collection, index, name);
+        if done {
+            self.library_edited();
+        }
+        done
+    }
+
+    pub fn reset_library_brush(&mut self, collection: usize, index: usize) -> bool {
+        let done = self.library.reset_brush(collection, index);
+        if done {
+            self.library_edited();
+        }
+        done
+    }
+
+    /// A copy of collection `collection` at the top; the collection shown stays the same one.
+    pub fn duplicate_collection(&mut self, collection: usize) -> bool {
+        let done = self.library.duplicate_collection(collection).is_some();
+        if done {
+            self.shown_collection += 1;
+            self.library_edited();
+        }
+        done
+    }
+
+    pub fn delete_collection(&mut self, collection: usize) -> bool {
+        let done = self.library.delete_collection(collection);
+        if done {
+            if self.shown_collection > collection {
+                self.shown_collection -= 1;
+            }
+            self.library_edited();
+        }
+        done
+    }
+
+    pub fn rename_collection(&mut self, collection: usize, name: &str) -> bool {
+        let done = self.library.rename_collection(collection, name);
+        if done {
+            self.library_edited();
+        }
+        done
+    }
+
+    /// Takes in what a brush file held (see [`BrushLibrary::import`]) and shows where it landed.
+    pub fn import_brushes(&mut self, held: tooncraft_engine::brush::pack::Pack, file_stem: &str) -> bool {
+        let Some((c, _)) = self.library.import(held, file_stem, self.shown_collection()) else { return false };
+        self.shown_collection = c;
+        self.library_edited();
+        true
+    }
+
+    /// Edit from a brush's menu: the tool takes it and the brush editor opens on it.
+    pub fn edit_library_brush(&mut self, collection: usize, index: usize) -> bool {
+        if self.library.get(collection, index).is_none() {
+            return false;
+        }
+        self.show_collection(collection);
+        self.pick_brush(index);
+        self.open_brush_editor()
+    }
+
     // ---- the brush editor ----
 
     /// Opens the brush editor on the tool's brush.

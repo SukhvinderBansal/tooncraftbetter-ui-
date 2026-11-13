@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tooncraft_engine::brush::{BlendMode, BrushMode, BrushSettings, GrainMode, file};
+use tooncraft_engine::brush::{BlendMode, BrushMode, BrushSettings, GrainMode, file, pack};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::raster::Raster;
@@ -24,6 +24,12 @@ pub struct Collection {
 pub struct BrushLibrary {
     pub collections: Vec<Collection>,
 }
+
+/// The name of a new brush or collection.
+pub const UNNAMED: &str = "Unnamed";
+
+/// A collection the user made or imported shows a paintbrush.
+pub const USER_COLLECTION_ICON: Icon = Icon::CollectionBrush;
 
 /// The default brush of each brush tool: the brush, the eraser and the smudge tool.
 pub const DEFAULT_BRUSH: &str = "tooncraft.brush.pressure_round";
@@ -262,6 +268,157 @@ impl BrushLibrary {
         lib.get(c, b).cloned()
     }
 
+    /// Whether the collection of `id` is one the app ships (it can't be deleted).
+    pub fn is_shipped_collection(id: &str) -> bool {
+        BrushLibrary::defaults().collections.iter().any(|c| c.id == id)
+    }
+
+    /// A new brush with the new-brush settings at the top of collection `c`; its place.
+    pub fn new_brush(&mut self, c: usize) -> Option<usize> {
+        let col = self.collections.get_mut(c)?;
+        let mut b = BrushSettings::new_brush();
+        b.id = tooncraft_engine::projfile::random_uuid();
+        UNNAMED.clone_into(&mut b.name);
+        col.brushes.insert(0, b);
+        Some(0)
+    }
+
+    /// A new empty collection at the top of the library.
+    pub fn new_collection(&mut self) -> usize {
+        self.collections.insert(
+            0,
+            Collection {
+                id: tooncraft_engine::projfile::random_uuid(),
+                name: UNNAMED.to_owned(),
+                icon: USER_COLLECTION_ICON,
+                brushes: Vec::new(),
+            },
+        );
+        0
+    }
+
+    /// A copy of brush `i` of collection `c` (its settings and name, an id of its own) right
+    /// after it; its place.
+    pub fn duplicate_brush(&mut self, c: usize, i: usize) -> Option<usize> {
+        let col = self.collections.get_mut(c)?;
+        let mut copy = col.brushes.get(i)?.clone();
+        copy.id = tooncraft_engine::projfile::random_uuid();
+        col.brushes.insert(i + 1, copy);
+        Some(i + 1)
+    }
+
+    /// Deletes brush `i` of collection `c`; never one the app ships.
+    pub fn delete_brush(&mut self, c: usize, i: usize) -> bool {
+        let Some(col) = self.collections.get_mut(c) else { return false };
+        if col.brushes.get(i).is_none_or(|b| BrushLibrary::factory(&b.id).is_some()) {
+            return false;
+        }
+        col.brushes.remove(i);
+        true
+    }
+
+    /// Renames brush `i` of collection `c` (a blank name is refused).
+    pub fn rename_brush(&mut self, c: usize, i: usize, name: &str) -> bool {
+        let name = name.trim();
+        match self.get_mut(c, i) {
+            Some(b) if !name.is_empty() && b.name != name => {
+                name.clone_into(&mut b.name);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts brush `i` of collection `c` back as it ships; a brush of the user's has nothing to go
+    /// back to.
+    pub fn reset_brush(&mut self, c: usize, i: usize) -> bool {
+        let Some(b) = self.get_mut(c, i) else { return false };
+        match BrushLibrary::factory(&b.id) {
+            Some(shipped) if shipped != *b => {
+                *b = shipped;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A copy of collection `c` with copies of all its brushes (ids of their own, names kept) at
+    /// the top of the library.
+    pub fn duplicate_collection(&mut self, c: usize) -> Option<usize> {
+        let mut copy = self.collections.get(c)?.clone();
+        copy.id = tooncraft_engine::projfile::random_uuid();
+        for b in &mut copy.brushes {
+            b.id = tooncraft_engine::projfile::random_uuid();
+        }
+        self.collections.insert(0, copy);
+        Some(0)
+    }
+
+    /// Deletes collection `c` and its brushes; never one the app ships, nor the last one.
+    pub fn delete_collection(&mut self, c: usize) -> bool {
+        let shipped = self.collections.get(c).is_none_or(|col| BrushLibrary::is_shipped_collection(&col.id));
+        if shipped || self.collections.len() <= 1 {
+            return false;
+        }
+        self.collections.remove(c);
+        true
+    }
+
+    /// Renames collection `c` (a blank name is refused).
+    pub fn rename_collection(&mut self, c: usize, name: &str) -> bool {
+        let name = name.trim();
+        match self.collections.get_mut(c) {
+            Some(col) if !name.is_empty() && col.name != name => {
+                name.clone_into(&mut col.name);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Adds what a brush file held, each brush with an id of its own: a collection as a new one
+    /// at the top of the library (named as it was, or `file_stem`), brushes alone at the top of
+    /// collection `into`. Where the first brush landed.
+    pub fn import(&mut self, held: pack::Pack, file_stem: &str, into: usize) -> Option<(usize, usize)> {
+        let mut brushes = held.brushes;
+        if brushes.is_empty() {
+            return None;
+        }
+        for b in &mut brushes {
+            b.id = tooncraft_engine::projfile::random_uuid();
+        }
+        match held.collection {
+            Some(name) => {
+                let stem = file_stem.trim();
+                let name = if !name.trim().is_empty() {
+                    name.trim().to_owned()
+                } else if !stem.is_empty() {
+                    stem.to_owned()
+                } else {
+                    UNNAMED.to_owned()
+                };
+                self.collections.insert(
+                    0,
+                    Collection {
+                        id: tooncraft_engine::projfile::random_uuid(),
+                        name,
+                        icon: USER_COLLECTION_ICON,
+                        brushes,
+                    },
+                );
+                Some((0, 0))
+            }
+            None => {
+                let c = into.min(self.collections.len().checked_sub(1)?);
+                let col = self.collections.get_mut(c)?;
+                for (k, b) in brushes.into_iter().enumerate() {
+                    col.brushes.insert(k, b);
+                }
+                Some((c, 0))
+            }
+        }
+    }
+
     /// The library as kept in `dir`: `library.json` lists the collections' ids, each collection
     /// is `<id>.tsbrushes` listing its brushes' ids, each brush `<id>.tsbrush`. A brush or
     /// collection that can't be read keeps our default (or is left out); with no list the
@@ -321,6 +478,20 @@ impl BrushLibrary {
             write_json(dir, &file_name(&c.id, "tsbrushes"), &file::write_collection(&entry))?;
             for b in &c.brushes {
                 write_json(dir, &file_name(&b.id, "tsbrush"), &file::write(b))?;
+            }
+        }
+        // the files of brushes and collections no longer in the library go (only ours, here)
+        let kept: std::collections::HashSet<String> = self
+            .collections
+            .iter()
+            .map(|c| file_name(&c.id, "tsbrushes"))
+            .chain(self.collections.iter().flat_map(|c| c.brushes.iter().map(|b| file_name(&b.id, "tsbrush"))))
+            .collect();
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ours = name.ends_with(".tsbrush") || name.ends_with(".tsbrushes");
+            if ours && !name.starts_with('.') && !kept.contains(&name) && entry.path().is_file() {
+                std::fs::remove_file(entry.path())?;
             }
         }
         Ok(())
@@ -413,6 +584,76 @@ mod tests {
         std::fs::write(dir.join("tooncraft.brush.pencil.tsbrush"), b"{not json").unwrap();
         let back = BrushLibrary::load(&dir);
         assert_eq!(back.get(1, 0).map(|b| b.spacing), Some(0.08));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn brushes_and_collections_are_made_copied_renamed_and_deleted_but_ours_kept() {
+        let mut lib = BrushLibrary::defaults();
+        let painting = 2;
+        let n = lib.collections[painting].brushes.len();
+        assert_eq!(lib.new_brush(painting), Some(0));
+        let made = lib.get(painting, 0).unwrap().clone();
+        assert_eq!((made.name.as_str(), made.spacing), (UNNAMED, 0.1));
+        assert_eq!(lib.collections[painting].brushes.len(), n + 1);
+        // a copy keeps the name with an id of its own, right after
+        assert_eq!(lib.duplicate_brush(painting, 0), Some(1));
+        assert_eq!(lib.get(painting, 1).unwrap().name, UNNAMED);
+        assert_ne!(lib.get(painting, 1).unwrap().id, made.id);
+        assert!(lib.rename_brush(painting, 1, "  Mine "));
+        assert!(!lib.rename_brush(painting, 1, "   "));
+        assert_eq!(lib.get(painting, 1).unwrap().name, "Mine");
+        assert!(lib.delete_brush(painting, 1));
+        // ours can't be deleted, only put back as they ship
+        let ours = lib.find(DEFAULT_BRUSH).unwrap();
+        assert!(!lib.delete_brush(ours.0, ours.1));
+        lib.get_mut(ours.0, ours.1).unwrap().spacing = 0.9;
+        assert!(lib.reset_brush(ours.0, ours.1));
+        assert_eq!(lib.get(ours.0, ours.1).unwrap().spacing, 0.1);
+        assert!(!lib.reset_brush(painting, 0));
+        // collections
+        assert_eq!(lib.new_collection(), 0);
+        assert_eq!(lib.collections[0].name, UNNAMED);
+        assert!(lib.rename_collection(0, "Set"));
+        assert_eq!(lib.duplicate_collection(3), Some(0));
+        assert_eq!(lib.collections[0].name, "Painting");
+        assert_ne!(lib.collections[0].brushes[1].id, lib.collections[3].brushes[1].id);
+        assert!(lib.delete_collection(0));
+        assert!(!lib.delete_collection(1), "Sketching ships with the app");
+        assert!(lib.delete_collection(0));
+        assert_eq!(lib.collections.len(), 5);
+    }
+
+    #[test]
+    fn imported_brushes_and_collections_land_with_ids_of_their_own() {
+        let mut lib = BrushLibrary::defaults();
+        let b = lib.get(0, 0).unwrap().clone();
+        let one = pack::Pack { collection: None, brushes: vec![b.clone()] };
+        assert_eq!(lib.import(one, "x", 1), Some((1, 0)));
+        assert_eq!(lib.get(1, 0).unwrap().name, b.name);
+        assert_ne!(lib.get(1, 0).unwrap().id, b.id);
+        let set = pack::Pack { collection: Some(String::new()), brushes: vec![b.clone(), b] };
+        assert_eq!(lib.import(set, "Inks", 1), Some((0, 0)));
+        assert_eq!((lib.collections[0].name.as_str(), lib.collections[0].brushes.len()), ("Inks", 2));
+        assert_ne!(lib.collections[0].brushes[0].id, lib.collections[0].brushes[1].id);
+        assert_eq!(lib.import(pack::Pack { collection: None, brushes: Vec::new() }, "", 0), None);
+    }
+
+    #[test]
+    fn the_folder_lets_go_of_brushes_no_longer_in_the_library() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-brushes-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lib = BrushLibrary::defaults();
+        lib.new_brush(0);
+        let id = lib.get(0, 0).unwrap().id.clone();
+        lib.save(&dir).unwrap();
+        assert!(dir.join(file_name(&id, "tsbrush")).exists());
+        assert!(lib.delete_brush(0, 0));
+        std::fs::write(dir.join("notes.txt"), b"keep me").unwrap();
+        lib.save(&dir).unwrap();
+        assert!(!dir.join(file_name(&id, "tsbrush")).exists());
+        assert!(dir.join("notes.txt").exists());
+        assert_eq!(BrushLibrary::load(&dir), lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -44,7 +44,9 @@ use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
 pub use brush_api::{
-    BrushEditorView, BrushLibraryView, BrushSizes, BrushView, CollectionView, TextureInfo, brush_sizes,
+    BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
+    CollectionView, Confirm, LibraryAdd, SharedFile, TextureInfo, brush_action_icon, brush_action_label, brush_sizes,
+    collection_action_icon, collection_action_label, library_add_actions, library_add_icon, library_add_label,
 };
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,

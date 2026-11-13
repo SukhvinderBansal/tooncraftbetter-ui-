@@ -48,6 +48,8 @@ pub struct UiState {
     mouse_down: bool,
     /// Touches held on the canvas.
     touches: Vec<u64>,
+    /// A pen's tilt from upright (radians) by touch, where the system gives it.
+    pub pen_tilt: std::collections::HashMap<u64, f32>,
     /// When the session started, for the pointers' time.
     started: Option<std::time::Instant>,
     /// The projects screen was asked for (the menu's Projects, or the wide bar's).
@@ -58,6 +60,8 @@ pub struct UiState {
     colour_was_open: bool,
     /// The colour popover's own state.
     pub colour: crate::colour::ColourUi,
+    /// The settings sheet's own state.
+    pub settings: crate::settings::SettingsUi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +76,8 @@ pub enum Popover {
     Scenes,
     /// The brush library, for the brush tool in hand.
     Brushes,
+    /// The fill tool's settings (its More).
+    FillSettings,
 }
 
 impl UiState {
@@ -150,9 +156,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
     let mut covered: Vec<Rect> = Vec::new();
-    let tab_open = state.labels && tools.tool.has_brush() && !state.fullscreen;
+    let tab_open = state.labels && has_options(tools.tool) && !state.fullscreen;
     if tab_open {
-        covered.push(labels_tab(top));
+        covered.push(labels_tab(top, tools.tool));
     }
     let panel = crate::layers::panel_rect(screen, timeline_h, if tab_open { chrome::LABELS_TAB } else { 0.0 });
     if (state.layers_open || state.properties_open) && !state.fullscreen {
@@ -257,29 +263,48 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         state.fullscreen = true;
         state.popover = None;
     }
-    if !tools.tool.has_brush() {
+    if !has_options(tools.tool) {
         return;
     }
-    let (size, strength) = slider_rects(bar);
-    // with their labels, the sliders drop into a tab under the bar
+    let fill = tools.tool == Tool::Fill;
+    let (size, strength) = option_rects(bar, tools.tool);
+    let names = if fill { ["Threshold", "More"] } else { ["Size", "Strength"] };
+    // with their labels, the options drop into a tab under the bar
     let (size, strength) = if state.labels {
-        let tab = labels_tab(bar);
+        let tab = labels_tab(bar, tools.tool);
         ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(DARK.background2));
         fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(DARK.background2));
         let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
-        for (r, text) in [(size, "Size"), (strength, "Strength")] {
+        for (r, text) in [(size, names[0]), (strength, names[1])] {
             let at = pos2(r.center().x, bar.top() + chrome::LABELS_TEXT_Y);
-            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(13.5), c(DARK.foreground));
+            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(12.0), c(DARK.foreground));
         }
         (size.translate(drop), strength.translate(drop))
     } else {
         (size, strength)
     };
-    if let Some(v) = slider(ui, size, tools.size, "size") {
-        session.set_brush_size(v);
-    }
-    if let Some(v) = slider(ui, strength, tools.strength, "strength") {
-        session.set_brush_strength(v);
+    if fill {
+        if let Some(v) = slider(ui, size, tools.threshold, "threshold") {
+            session.set_fill_threshold(v);
+        }
+        // More: the fill settings
+        let response = ui.interact(strength, ui.scope_id().with("fill more"), Sense::click());
+        icons::draw(
+            ui.painter(),
+            Rect::from_center_size(strength.center(), vec2(50.0, 50.0)),
+            Icon::More,
+            c(DARK.foreground),
+        );
+        if response.clicked() {
+            state.popover = toggle(state.popover, Popover::FillSettings);
+        }
+    } else {
+        if let Some(v) = slider(ui, size, tools.size, "size") {
+            session.set_brush_size(v);
+        }
+        if let Some(v) = slider(ui, strength, tools.strength, "strength") {
+            session.set_brush_strength(v);
+        }
     }
     let arrow = Rect::from_center_size(pos2(size.left() - 21.0, bar.center().y), vec2(25.0, 38.0));
     let response = ui.interact(arrow, ui.scope_id().with("labels"), Sense::click());
@@ -300,19 +325,31 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     }
 }
 
-/// The size and strength sliders' places on the top bar: right-aligned before the fullscreen
-/// button.
-fn slider_rects(bar: Rect) -> (Rect, Rect) {
+/// Whether `tool` shows options in the top bar.
+fn has_options(tool: Tool) -> bool {
+    tool.has_brush() || tool == Tool::Fill
+}
+
+/// The places of the tool's two options on the top bar, right-aligned before the fullscreen
+/// button: the size and strength sliders, or the fill tool's Threshold slider and More.
+fn option_rects(bar: Rect, tool: Tool) -> (Rect, Rect) {
     let w = chrome::slider_width(bar.width());
-    let strength_right = bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET - 23.0;
-    let strength = Rect::from_min_max(pos2(strength_right - w, bar.top()), pos2(strength_right, bar.bottom()));
+    let right = bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET - 23.0;
+    if tool == Tool::Fill {
+        let more =
+            Rect::from_min_max(pos2(right - chrome::more_width(bar.width()), bar.top()), pos2(right, bar.bottom()));
+        let threshold_right = more.left() - chrome::MORE_GAP;
+        let threshold = Rect::from_min_max(pos2(threshold_right - w, bar.top()), pos2(threshold_right, bar.bottom()));
+        return (threshold, more);
+    }
+    let strength = Rect::from_min_max(pos2(right - w, bar.top()), pos2(right, bar.bottom()));
     (strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0)), strength)
 }
 
-/// The tab the sliders and their labels drop into: from before the arrow to the right bar, a bar
+/// The tab the options and their labels drop into: from before the arrow to the right bar, a bar
 /// deeper.
-fn labels_tab(bar: Rect) -> Rect {
-    let (size, _) = slider_rects(bar);
+fn labels_tab(bar: Rect, tool: Tool) -> Rect {
+    let (size, _) = option_rects(bar, tool);
     Rect::from_min_max(
         pos2(size.left() - 30.0, bar.top()),
         pos2(bar.right() - chrome::SIDE_BAR, bar.bottom() + chrome::LABELS_TAB),
@@ -483,6 +520,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
+        Popover::FillSettings => match crate::settings::fill_sheet(ui, session, &mut state.settings, screen) {
+            Some(r) => r,
+            None => {
+                state.popover = None;
+                return;
+            }
+        },
         Popover::Brushes => {
             let (r, edit) = crate::brushes::library(ui, session, &mut state.brushes, state.popover_anchor, screen);
             if edit {
@@ -493,7 +537,11 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         }
         Popover::RowMenu => {
             let row = tl.rows.get(state.menu_row);
-            let groups = tooncraft_core::row_actions(row.is_some_and(|r| r.locked), row.is_some_and(|r| r.onion_skin));
+            let groups = tooncraft_core::row_actions(
+                row.is_some_and(|r| r.locked),
+                row.is_some_and(|r| r.onion_skin),
+                row.is_some_and(|r| r.fill_reference),
+            );
             let groups: Vec<Vec<_>> = groups
                 .into_iter()
                 .map(|g| g.into_iter().map(|a| (a, tooncraft_core::row_action_label(a))).collect())
@@ -661,6 +709,8 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     y,
                     pressure: force.unwrap_or(1.0),
                     radius: 0.0,
+                    tilt: state.pen_tilt.get(&key).copied().unwrap_or(0.0),
+                    orientation: 0.0,
                     time: now,
                 });
             }
@@ -679,6 +729,8 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                         y,
                         pressure: 1.0,
                         radius: 0.0,
+                        tilt: 0.0,
+                        orientation: 0.0,
                         time: now,
                     });
                 } else if !pressed && state.mouse_down {
@@ -692,6 +744,8 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                         y,
                         pressure: 1.0,
                         radius: 0.0,
+                        tilt: 0.0,
+                        orientation: 0.0,
                         time: now,
                     });
                 }
@@ -706,6 +760,8 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     y,
                     pressure: 1.0,
                     radius: 0.0,
+                    tilt: 0.0,
+                    orientation: 0.0,
                     time: now,
                 });
             }

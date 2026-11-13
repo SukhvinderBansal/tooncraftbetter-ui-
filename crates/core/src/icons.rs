@@ -83,6 +83,12 @@ pub enum Icon {
     ActionRename,
     ActionShare,
     ActionImport,
+    /// A tool option opening more settings: three small rings in a row.
+    More,
+    /// The brush library's menus: duplicate (two overlapping squares), a new collection (a
+    /// folder).
+    ActionDuplicate,
+    ActionGroup,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -536,6 +542,24 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&[(25.0, 12.0), (25.0, 30.0)], 2.2),
             line(&[(20.0, 25.0), (25.0, 30.0), (30.0, 25.0)], 2.2),
         ],
+        Icon::More => {
+            (-1..=1).map(|k| line(&arc(25.0 + 8.25 * k as f32, 25.0, 1.75, 1.75, 0.0, PI * 2.0, 16), 1.0)).collect()
+        }
+        Icon::ActionDuplicate => {
+            // the square behind shows only where the front one leaves it
+            let mut front = rounded(20.0, 20.0, 36.0, 36.0, 3.0);
+            front.push((20.0, 23.0));
+            vec![
+                line(&[(19.0, 29.0), (14.0, 29.0), (14.0, 14.0), (29.0, 14.0), (29.0, 19.0)], 1.8),
+                line(&front, 1.8),
+                line(&[(28.0, 24.0), (28.0, 32.0)], 1.8),
+                line(&[(24.0, 28.0), (32.0, 28.0)], 1.8),
+            ]
+        }
+        Icon::ActionGroup => vec![line(
+            &[(13.0, 17.0), (21.0, 17.0), (23.5, 20.0), (37.0, 20.0), (37.0, 34.0), (13.0, 34.0), (13.0, 17.0)],
+            1.8,
+        )],
     }
 }
 
@@ -635,6 +659,9 @@ mod tests {
             Icon::ActionRename,
             Icon::ActionShare,
             Icon::ActionImport,
+            Icon::More,
+            Icon::ActionDuplicate,
+            Icon::ActionGroup,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

@@ -13,6 +13,7 @@ mod popovers;
 mod projects;
 mod properties;
 mod screen;
+mod settings;
 mod snapshot;
 mod timeline;
 mod ui;
@@ -168,6 +169,14 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
         let response = screen.egui.on_window_event(&screen.window, &event);
+        // egui hands on a pen's pressure but not its tilt: kept here where the system gives it
+        if let WindowEvent::Touch(t) = &event {
+            if let Some(winit::event::Force::Calibrated { altitude_angle: Some(a), .. }) = t.force {
+                self.ui.pen_tilt.insert(t.id, (std::f64::consts::FRAC_PI_2 - a) as f32);
+            } else {
+                self.ui.pen_tilt.remove(&t.id);
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 // the project open is saved, to open again next time

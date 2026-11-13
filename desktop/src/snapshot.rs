@@ -70,6 +70,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     brush_scene(&session, &mut state, scene);
     colour_scene(&session, &mut state, scene, w);
+    fill_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -81,6 +82,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The fill tool's scenes: `fill` (its options with their labels, as in the capture),
+/// `fill-bar` (without the labels) and `fill-settings` (the sheet its More opens).
+fn fill_scene(session: &Session, state: &mut UiState, scene: &str) {
+    if !scene.starts_with("fill") {
+        return;
+    }
+    session.tap_tool(tooncraft_core::Tool::Fill);
+    state.labels = scene == "fill";
+    if scene == "fill-settings" {
+        state.popover = Some(crate::ui::Popover::FillSettings);
+    }
 }
 
 /// The colour picker's scenes, black as in a new project: `colour` (Classic), `colour-wheel`,
@@ -334,6 +348,8 @@ fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<P
                 y,
                 pressure: 1.0,
                 radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
                 time: 0.0,
             });
         }
@@ -407,6 +423,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 y,
                 pressure: 0.8,
                 radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
                 time: 0.0,
             });
         }

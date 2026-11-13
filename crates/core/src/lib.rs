@@ -22,6 +22,8 @@ pub mod keys;
 pub mod library;
 pub mod palettes;
 pub mod projects;
+pub mod settings;
+mod tool_api;
 pub mod touch;
 
 #[cfg(target_os = "android")]
@@ -56,6 +58,7 @@ pub use library::{
     TapOutcome, ViewMode,
 };
 pub use palettes::{PaletteAction, PaletteError};
+pub use tool_api::{FillBlendMode, FillChoices, FillControl, FillOptions, SettingsRow, SettingsSection};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -74,6 +77,8 @@ pub struct ToolState {
     pub size: f32,
     pub size_px: f32,
     pub strength: f32,
+    /// The fill tool's Threshold slider, 0..1.
+    pub threshold: f32,
     /// `0xRRGGBB`.
     pub colour: u32,
     pub can_undo: bool,
@@ -196,6 +201,7 @@ pub enum RowAction {
     Focus,
     LockTransparency,
     SetAsFillReference,
+    RemoveFillReference,
     CreateSymbol,
     Rasterize,
     ToggleMask,
@@ -203,9 +209,10 @@ pub enum RowAction {
     Delete,
 }
 
-/// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not.
+/// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not,
+/// and the scene's fill reference or not.
 #[uniffi::export]
-pub fn row_actions(locked: bool, onion_skin: bool) -> Vec<Vec<RowAction>> {
+pub fn row_actions(locked: bool, onion_skin: bool, fill_reference: bool) -> Vec<Vec<RowAction>> {
     use RowAction as A;
     vec![
         vec![
@@ -216,7 +223,7 @@ pub fn row_actions(locked: bool, onion_skin: bool) -> Vec<Vec<RowAction>> {
             A::Duplicate,
             A::Focus,
         ],
-        vec![A::LockTransparency, A::SetAsFillReference],
+        vec![A::LockTransparency, if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
         vec![A::CreateSymbol, A::Rasterize],
         vec![A::ToggleMask],
         vec![A::Clear, A::Delete],
@@ -236,6 +243,7 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::Focus => "Focus",
         RowAction::LockTransparency => "Lock Transparency",
         RowAction::SetAsFillReference => "Set as Fill Reference",
+        RowAction::RemoveFillReference => "Remove Fill Reference",
         RowAction::CreateSymbol => "Create Symbol",
         RowAction::Rasterize => "Rasterize",
         RowAction::ToggleMask => "Toggle Mask",
@@ -289,6 +297,7 @@ pub enum LayerAction {
     Copy,
     Duplicate,
     SetAsFillReference,
+    RemoveFillReference,
     Clear,
     Delete,
     ToggleMask,
@@ -297,13 +306,14 @@ pub enum LayerAction {
     MergeAllVisible,
 }
 
-/// The layer menu's groups for a layer that is `locked` or not.
+/// The layer menu's groups for a layer that is `locked` or not, and its drawing's fill reference
+/// or not.
 #[uniffi::export]
-pub fn layer_actions(locked: bool) -> Vec<Vec<LayerAction>> {
+pub fn layer_actions(locked: bool, fill_reference: bool) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
     vec![
         vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
-        vec![A::SetAsFillReference],
+        vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
         vec![A::Clear, A::Delete],
         vec![A::ToggleMask],
         vec![A::Rasterize, A::MergeDown, A::MergeAllVisible],
@@ -320,6 +330,7 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::Copy => "Copy",
         LayerAction::Duplicate => "Duplicate",
         LayerAction::SetAsFillReference => "Set as Fill Reference",
+        LayerAction::RemoveFillReference => "Remove Fill Reference",
         LayerAction::Clear => "Clear",
         LayerAction::Delete => "Delete",
         LayerAction::ToggleMask => "Toggle Mask",
@@ -448,6 +459,8 @@ pub(crate) struct State {
     pub(crate) brush_dir: Option<std::path::PathBuf>,
     /// The colour picker's palettes and page, and where they are kept.
     pub(crate) picker: colour_api::Picker,
+    /// The folder the settings are kept in.
+    pub(crate) settings_dir: Option<std::path::PathBuf>,
 }
 
 pub(crate) struct Shared {
@@ -574,6 +587,7 @@ impl Session {
             saved: None,
             brush_dir: None,
             picker: colour_api::Picker::default(),
+            settings_dir: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -631,7 +645,8 @@ impl Session {
         })
     }
 
-    /// A pointer event stamped with the session's clock.
+    /// A pointer event stamped with the session's clock (`tilt` and `orientation` as
+    /// [`PointerEvent`] has them).
     pub fn pointer_now(
         &self,
         id: u64,
@@ -641,9 +656,11 @@ impl Session {
         y: f32,
         pressure: f32,
         radius: f32,
+        tilt: f32,
+        orientation: f32,
     ) -> Option<TouchOutcome> {
         let time = self.shared.now();
-        self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, time })
+        self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, tilt, orientation, time })
     }
 
     pub fn set_gesture_settings(&self, settings: GestureSettings) {
@@ -658,6 +675,7 @@ impl Session {
             size: e.brush_size(),
             size_px: e.brush_size_px(),
             strength: e.brush_strength(),
+            threshold: e.fill_threshold(),
             colour: e.colour().rgb_hex(),
             can_undo: e.can_undo(),
             can_redo: e.can_redo(),
@@ -706,7 +724,10 @@ impl Session {
 
     /// Settings › General › Split Existing Drawings When Adding New Drawings (on by default).
     pub fn set_split_drawings(&self, on: bool) {
-        self.edit(|e| e.set_split_drawings(on));
+        self.with(|st| {
+            st.editor.set_split_drawings(on);
+            tool_api::keep_settings(st);
+        });
     }
 
     /// The colour from the picker's hue (degrees), saturation and brightness (0..1).
@@ -795,10 +816,10 @@ impl Session {
             LayerAction::Clear => e.clear_drawing_layer(i),
             LayerAction::Delete => e.delete_drawing_layer(i),
             LayerAction::MergeDown => e.merge_down(i),
+            LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
             // renaming asks the interface for the name (rename_drawing_layer); the rest come later
             LayerAction::Rename
             | LayerAction::Copy
-            | LayerAction::SetAsFillReference
             | LayerAction::ToggleMask
             | LayerAction::Rasterize
             | LayerAction::MergeAllVisible => false,
@@ -816,6 +837,7 @@ impl Session {
             RowAction::Duplicate => e.duplicate_layer(i),
             RowAction::Clear => e.clear_layer(i),
             RowAction::Delete => e.delete_layer(i),
+            RowAction::SetAsFillReference | RowAction::RemoveFillReference => e.toggle_row_fill_reference(i),
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,
         })
@@ -1184,6 +1206,8 @@ mod tests {
                 y: 100.0,
                 pressure: 0.5,
                 radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
                 time: 0.0,
             });
         }
@@ -1228,6 +1252,8 @@ mod tests {
                 y,
                 pressure: 0.5,
                 radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
                 time: 0.0,
             });
         }

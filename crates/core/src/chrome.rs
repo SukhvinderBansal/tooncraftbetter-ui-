@@ -100,6 +100,11 @@ pub const SLIDER_WIDE: f32 = 206.0;
 pub const SLIDER_GAP: f32 = 6.0;
 pub const SLIDER_THUMB: f32 = 30.0;
 pub const SLIDER_TRACK: f32 = 4.0;
+/// The fill tool's More button where the strength slider ends (narrow and wide screens), and its
+/// gap from the Threshold slider before it.
+pub const MORE_NARROW: f32 = 60.0;
+pub const MORE_WIDE: f32 = 100.0;
+pub const MORE_GAP: f32 = 6.0;
 /// The tab the disclosure arrow opens under the top bar: its depth, how far the sliders drop into
 /// it, and where their labels' middles sit from the bar's top.
 pub const LABELS_TAB: f32 = 50.0;
@@ -225,6 +230,12 @@ pub fn slider_width(width: f32) -> f32 {
     if width > WIDE_SCREEN { SLIDER_WIDE } else { SLIDER_NARROW }
 }
 
+/// The fill tool's More button's width for a screen `width` wide.
+#[uniffi::export]
+pub fn more_width(width: f32) -> f32 {
+    if width > WIDE_SCREEN { MORE_WIDE } else { MORE_NARROW }
+}
+
 #[uniffi::export]
 pub fn theme() -> Theme {
     DARK
@@ -244,6 +255,7 @@ pub struct ChromeSizes {
     pub slider_gap: f32,
     pub slider_thumb: f32,
     pub slider_track: f32,
+    pub more_gap: f32,
     pub labels_tab: f32,
     pub labels_slider_drop: f32,
     pub labels_text_y: f32,
@@ -288,6 +300,7 @@ pub fn chrome_sizes() -> ChromeSizes {
         slider_gap: SLIDER_GAP,
         slider_thumb: SLIDER_THUMB,
         slider_track: SLIDER_TRACK,
+        more_gap: MORE_GAP,
         labels_tab: LABELS_TAB,
         labels_slider_drop: LABELS_SLIDER_DROP,
         labels_text_y: LABELS_TEXT_Y,

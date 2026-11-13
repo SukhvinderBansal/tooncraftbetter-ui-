@@ -60,10 +60,13 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
                 // the samples gathered since the last event first, for smooth strokes
                 for (h in 0 until e.historySize) {
+                    val pen = kind(e, i) == PointerKind.PEN
                     vm.session.pointerNow(
                         e.getPointerId(i).toULong(), Phase.MOVE, kind(e, i),
                         e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
                         e.getHistoricalTouchMajor(i, h) / 2f,
+                        if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else 0f,
+                        if (pen) e.getHistoricalOrientation(i, h) else 0f,
                     )
                 }
                 send(e, i, Phase.MOVE)
@@ -78,8 +81,12 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     }
 
     private fun send(e: MotionEvent, i: Int, phase: Phase) {
+        // a pen's tilt from upright and the way it leans (radians); a finger's oval says nothing of that
+        val pen = kind(e, i) == PointerKind.PEN
         vm.session.pointerNow(
             e.getPointerId(i).toULong(), phase, kind(e, i), e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
+            if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else 0f,
+            if (pen) e.getOrientation(i) else 0f,
         )
     }
 

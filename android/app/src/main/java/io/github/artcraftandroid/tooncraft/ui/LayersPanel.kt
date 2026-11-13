@@ -160,7 +160,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             layerMenu = null
             return@let
         }
-        val groups = layerActions(layer.locked).map { g -> g.map { it to layerActionLabel(it) } }
+        val groups = layerActions(layer.locked, layer.fillReference).map { g -> g.map { it to layerActionLabel(it) } }
         Menu(left, y, z.menuWidth, groups, onClose = { layerMenu = null }) { action ->
             layerMenu = null
             if (action == LayerAction.RENAME) {

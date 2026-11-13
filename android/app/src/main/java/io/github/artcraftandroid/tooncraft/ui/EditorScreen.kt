@@ -196,7 +196,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
             Popover.ROW_MENU -> {
                 val row = tl.rows.getOrNull(menuRow)
-                val groups = rowActions(row?.locked == true, row?.onionSkin == true).map { g -> g.map { it to rowActionLabel(it) } }
+                val groups = rowActions(row?.locked == true, row?.onionSkin == true, row?.fillReference == true).map { g -> g.map { it to rowActionLabel(it) } }
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
                     if (action == RowAction.RENAME) {

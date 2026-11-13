@@ -51,7 +51,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     if let Some((index, y)) = state.layer_menu {
         match layers.get(index) {
-            Some(layer) => layer_menu(ui, session, state, panel, index, layer.locked, y),
+            Some(layer) => layer_menu(ui, session, state, panel, index, (layer.locked, layer.fill_reference), y),
             None => state.layer_menu = None,
         }
     }
@@ -192,8 +192,16 @@ fn menu_height(groups: usize, rows: usize) -> f32 {
         + groups.saturating_sub(1) as f32 * (2.0 * chrome::MENU_GAP + 1.0)
 }
 
-fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, index: usize, locked: bool, y: f32) {
-    let groups: Vec<Vec<(LayerAction, String)>> = layer_actions(locked)
+fn layer_menu(
+    ui: &mut Ui,
+    session: &Session,
+    state: &mut UiState,
+    panel: Rect,
+    index: usize,
+    (locked, fill_reference): (bool, bool),
+    y: f32,
+) {
+    let groups: Vec<Vec<(LayerAction, String)>> = layer_actions(locked, fill_reference)
         .into_iter()
         .map(|g| g.into_iter().map(|a| (a, layer_action_label(a))).collect())
         .collect();

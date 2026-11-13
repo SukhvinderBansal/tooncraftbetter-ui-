@@ -5,6 +5,7 @@
 use tooncraft_engine::brush::stroke::Colours;
 use tooncraft_engine::brush::{BrushSettings, Sample, StrokeBuilder};
 use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::history::History;
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
@@ -12,6 +13,8 @@ use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::playback::{Loop, Player};
 use tooncraft_engine::project::{AnimationLayer, Clip, Drawing, Id, MAX_FPS, MIN_FPS, Project};
 use tooncraft_engine::projfile::EditState;
+use tooncraft_engine::raster::Raster;
+use tooncraft_engine::smudge::Smudge;
 use tooncraft_engine::timeline::ROOM_PAST_END;
 use tooncraft_engine::view::View;
 use tooncraft_gpu::{Frame, FrameLayer};
@@ -90,10 +93,16 @@ struct Snapshot {
     layer: usize,
 }
 
+/// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
+enum Painter {
+    Paint(StrokePaint),
+    Smudge(Smudge),
+}
+
 /// A stroke under way.
 struct Stroke {
     builder: StrokeBuilder,
-    paint: StrokePaint,
+    paint: Painter,
     /// Where it paints: the scene, the animation layer (by index), the drawing and its layer.
     scene: usize,
     layer: usize,
@@ -101,6 +110,28 @@ struct Stroke {
     drawing_layer: Id,
     /// The editor before the stroke (and before any drawing it made).
     before: Snapshot,
+}
+
+/// How long the fill tool's press must last before a drag along changes the threshold (seconds).
+pub const FILL_HOLD: f64 = 0.5;
+
+/// A fill poured by a pointer still down.
+struct FillPress {
+    /// The editor before the fill: its undo step, taken when the pointer lifts.
+    before: Snapshot,
+    /// Where it was poured (screen), when, and the threshold then.
+    at: Vec2,
+    down: f64,
+    threshold_then: u8,
+    /// While the press drags the threshold: the threshold as dragged, and the pointer's last
+    /// place across and time.
+    threshold: f32,
+    last: Option<(f32, f64)>,
+    /// When the fill was last poured and how long that took (seconds), to space the previews.
+    poured: f64,
+    took: f64,
+    /// The threshold moved since the last pour.
+    stale: bool,
 }
 
 /// A drawing being retimed by one of its grips.
@@ -154,6 +185,8 @@ pub struct RowInfo {
     pub locked: bool,
     /// The row's own onion skin is on.
     pub onion_skin: bool,
+    /// The scene's fill reference.
+    pub fill_reference: bool,
     pub selected: bool,
     pub cells: Vec<CellInfo>,
 }
@@ -165,6 +198,8 @@ pub struct DrawingLayerInfo {
     pub name: String,
     pub visible: bool,
     pub locked: bool,
+    /// The drawing's fill reference.
+    pub fill_reference: bool,
     pub selected: bool,
     /// Changes whenever its thumbnail would.
     pub version: u64,
@@ -214,6 +249,10 @@ pub struct Editor {
     strokes: u64,
     /// The pen's latest time (seconds), for the speed controls.
     pen_time: Option<f64>,
+    /// The pen's latest tilt (0 upright to 1 flat) and the way it leans on the screen (radians,
+    /// 0 toward the top, clockwise), for the tilt controls.
+    pen_tilt: f32,
+    pen_orientation: f32,
     fallback: BrushSettings,
     colour: Rgba,
     /// The second swatch, the hue kept while the colour is grey, and the colours painted with
@@ -237,6 +276,11 @@ pub struct Editor {
     stroke: Option<Stroke>,
     /// The pipette is down: each move picks the colour under it.
     picking: bool,
+    /// The fill tool's settings, and whether they changed since they were last kept.
+    fill: FillSettings,
+    settings_changed: bool,
+    /// A fill poured by the pointer that is still down (a gesture calls it off).
+    filling: Option<FillPress>,
     retime: Option<Retime>,
     /// The last undo step's key while a slider keeps changing the same thing.
     merging: Option<(&'static str, Id)>,
@@ -262,6 +306,8 @@ impl Editor {
             library_changed: false,
             strokes: 0,
             pen_time: None,
+            pen_tilt: 0.0,
+            pen_orientation: 0.0,
             fallback: BrushSettings::new_brush(),
             colour: Rgba::BLACK,
             secondary: Rgba::BLACK,
@@ -280,6 +326,9 @@ impl Editor {
             fitted: true,
             stroke: None,
             picking: false,
+            fill: FillSettings::default(),
+            settings_changed: false,
+            filling: None,
             retime: None,
             merging: None,
             flip: (false, false),
@@ -617,6 +666,29 @@ impl Editor {
         self.pen_time = time.is_finite().then_some(time);
     }
 
+    /// The pen's tilt from upright (radians, a quarter turn when flat) and the way it leans on
+    /// the screen (radians, 0 toward the top, clockwise) for the next samples; 0 and 0 for a
+    /// finger or a pen that doesn't say.
+    pub fn set_pen_angles(&mut self, tilt: f32, orientation: f32) {
+        let right = std::f32::consts::FRAC_PI_2;
+        self.pen_tilt = if tilt.is_finite() { (tilt / right).clamp(0.0, 1.0) } else { 0.0 };
+        self.pen_orientation = if orientation.is_finite() { orientation } else { 0.0 };
+    }
+
+    /// The way the pen leans, turned from the screen to the canvas (the view may be turned or
+    /// mirrored).
+    fn canvas_orientation(&self) -> f32 {
+        let (s, c) = self.pen_orientation.sin_cos();
+        // the lean as a direction on the screen (y down), back through the view's turn and scale
+        let m = self.view.to_screen();
+        let Some(inv) = m.inverse() else { return self.pen_orientation };
+        let (dx, dy) = (inv.a * s + inv.c * -c, inv.b * s + inv.d * -c);
+        if !(dx.is_finite() && dy.is_finite()) || (dx == 0.0 && dy == 0.0) {
+            return self.pen_orientation;
+        }
+        dx.atan2(-dy)
+    }
+
     pub fn colour(&self) -> Rgba {
         self.colour
     }
@@ -806,7 +878,7 @@ impl Editor {
         self.end_stroke();
         let mode = match self.tool {
             Tool::Brush => PaintMode::Paint,
-            Tool::Eraser => PaintMode::Erase,
+            Tool::Eraser | Tool::Smudge => PaintMode::Erase,
             Tool::Pipette => {
                 // the pipette picks the colour under it, and keeps picking as it moves
                 self.picking = true;
@@ -815,6 +887,7 @@ impl Editor {
                 }
                 return true;
             }
+            Tool::Fill => return self.fill_begin(at),
             _ => return false,
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
@@ -822,7 +895,7 @@ impl Editor {
             return false;
         }
         let before = self.snapshot();
-        // painting on an empty frame makes a drawing there first (erasing makes none)
+        // painting on an empty frame makes a drawing there first (erasing and smudging make none)
         if self.current_drawing_index().is_none() {
             if mode == PaintMode::Erase {
                 return false;
@@ -845,12 +918,20 @@ impl Editor {
         }
         let brush = self.brush().clone();
         let size = brush.size_px(self.brush_size());
-        let paint = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+        let paint = if self.tool == Tool::Smudge {
+            Painter::Smudge(Smudge::new(&brush, self.brush_strength()))
+        } else {
+            Painter::Paint(StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode))
+        };
         let (drawing, drawing_layer) = (drawing.id, target.id);
         self.strokes = self.strokes.wrapping_add(1);
         let colours = Colours { primary: self.colour, secondary: self.secondary };
         self.stroke = Some(Stroke {
-            builder: StrokeBuilder::new(&brush, size, colours, self.strokes),
+            builder: if self.tool == Tool::Smudge {
+                StrokeBuilder::new(&brush, size, colours, self.strokes).smudging(self.brush_strength())
+            } else {
+                StrokeBuilder::new(&brush, size, colours, self.strokes)
+            },
             paint,
             scene: self.scene,
             layer: self.layer,
@@ -870,9 +951,22 @@ impl Editor {
             }
             return;
         }
+        if self.filling.is_some() {
+            self.fill_drag(at);
+            return;
+        }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
+        if self.stroke.is_none() {
+            return;
+        }
+        let sample = Sample {
+            tilt: self.pen_tilt,
+            orientation: self.canvas_orientation(),
+            time: self.pen_time,
+            ..Sample::new(p.x, p.y, pressure)
+        };
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let dabs = stroke.builder.add(Sample { time: self.pen_time, ..Sample::new(p.x, p.y, pressure) });
+        let dabs = stroke.builder.add(sample);
         self.paint_dabs(&dabs);
     }
 
@@ -881,7 +975,11 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let rect = stroke.paint.add_dabs(dabs);
+        let rect = match &mut stroke.paint {
+            Painter::Paint(p) => p.add_dabs(dabs),
+            // a smudge works on the layer as it goes
+            Painter::Smudge(_) => tooncraft_engine::geom::IRect::new(0, 0, 1, 1),
+        };
         if rect.is_empty() {
             return;
         }
@@ -895,7 +993,12 @@ impl Editor {
             .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
             .map(|l| &mut l.pixels);
         if let Some(raster) = raster {
-            stroke.paint.apply(raster, rect);
+            match &mut stroke.paint {
+                Painter::Paint(p) => p.apply(raster, rect),
+                Painter::Smudge(s) => {
+                    s.add_dabs(raster, dabs);
+                }
+            }
         }
         self.changed();
     }
@@ -905,6 +1008,15 @@ impl Editor {
     pub fn stroke_end(&mut self) {
         if std::mem::take(&mut self.picking) {
             self.remember_colour();
+            self.changed();
+        }
+        if let Some(press) = self.filling.take() {
+            let before = press.before.clone();
+            if press.stale {
+                self.project = before.project.clone();
+                self.pour_fill(press.at);
+            }
+            self.history.record(before);
             self.changed();
         }
         let Some(mut stroke) = self.stroke.take() else { return };
@@ -918,22 +1030,246 @@ impl Editor {
     }
 
     fn end_stroke(&mut self) {
-        if self.stroke.is_some() {
+        if self.stroke.is_some() || self.filling.is_some() {
             self.stroke_end();
         }
     }
 
     /// The stroke is called off (a second finger came: a gesture, not a stroke): the editor goes
-    /// back to how it was before it.
+    /// back to how it was before it. A fill poured by that finger is taken back too.
     pub fn cancel_stroke(&mut self) {
         self.picking = false;
+        if let Some(press) = self.filling.take() {
+            let threshold = press.threshold_then;
+            self.restore(press.before);
+            self.set_fill_settings(FillSettings { threshold, ..self.fill });
+        }
         if let Some(stroke) = self.stroke.take() {
             self.restore(stroke.before);
         }
     }
 
     pub fn stroking(&self) -> bool {
-        self.stroke.is_some()
+        self.stroke.is_some() || self.filling.is_some()
+    }
+
+    // ---- the fill tool ----
+
+    pub fn fill_settings(&self) -> FillSettings {
+        self.fill
+    }
+
+    /// The fill tool's settings (kept between runs by the session).
+    pub fn set_fill_settings(&mut self, s: FillSettings) {
+        let s = s.clamped();
+        if s != self.fill {
+            self.fill = s;
+            self.settings_changed = true;
+            self.changed();
+        }
+    }
+
+    /// The top bar's Threshold slider, 0..1 (the threshold out of 255).
+    pub fn fill_threshold(&self) -> f32 {
+        f32::from(self.fill.threshold) / 255.0
+    }
+
+    pub fn set_fill_threshold(&mut self, slider: f32) {
+        if slider.is_finite() {
+            let threshold = (slider.clamp(0.0, 1.0) * 255.0).round() as u8;
+            self.set_fill_settings(FillSettings { threshold, ..self.fill });
+        }
+    }
+
+    /// Whether the settings changed since this was last asked (and clears it).
+    pub fn take_settings_changed(&mut self) -> bool {
+        std::mem::take(&mut self.settings_changed)
+    }
+
+    /// Where a fill of drawing layer `target` (by id) finds its area: the layers, the lowest first,
+    /// the colour under them (premultiplied), and whether it is the layer filled alone. A fill
+    /// reference that isn't what is filled overrides the source: a row marked as one (its drawing
+    /// on the current frame), else a layer of the drawing filled; otherwise every visible layer of
+    /// the visible rows over the paper, or the layer itself.
+    fn fill_source(&self, target: Id) -> (Vec<(&Raster, f32)>, [u8; 4], bool) {
+        let Some(clip) = self.clip() else { return (Vec::new(), [0; 4], false) };
+        fn drawing_at(row: &AnimationLayer, frame: u32) -> Option<&Drawing> {
+            row.drawing_at(frame).and_then(|i| row.drawings.get(i))
+        }
+        fn stack(d: &Drawing) -> Vec<(&Raster, f32)> {
+            d.layers.iter().rev().filter(|l| l.visible).map(|l| (&l.pixels, l.opacity.clamp(0.0, 1.0))).collect()
+        }
+        let frame = self.frame;
+        let drawing_of = |row| drawing_at(row, frame);
+        if let Some((i, row)) = clip.layers.iter().enumerate().find(|(_, r)| r.fill_reference)
+            && i != self.layer
+        {
+            return (drawing_of(row).map(stack).unwrap_or_default(), [0; 4], false);
+        }
+        let current = clip.layers.get(self.layer).and_then(drawing_of);
+        if let Some(reference) = current.and_then(|d| d.layers.iter().find(|l| l.fill_reference))
+            && reference.id != target
+        {
+            return (vec![(&reference.pixels, 1.0)], [0; 4], false);
+        }
+        if self.fill.all_layers {
+            let mut out = Vec::new();
+            for row in clip.layers.iter().rev().filter(|r| r.visible) {
+                let Some(d) = drawing_of(row) else { continue };
+                for l in d.layers.iter().rev().filter(|l| l.visible || l.id == target) {
+                    out.push((&l.pixels, (row.opacity * l.opacity).clamp(0.0, 1.0)));
+                }
+            }
+            let paper =
+                if clip.background_visible { clip.background.with_alpha(1.0).premultiplied_bytes() } else { [0; 4] };
+            return (out, paper, false);
+        }
+        let own = current.and_then(|d| d.layers.iter().find(|l| l.id == target));
+        (own.map(|l| (&l.pixels, 1.0)).into_iter().collect(), [0; 4], true)
+    }
+
+    /// The fill tool goes down at screen point `at`: the area under it takes the colour on the
+    /// selected layer at once (one undo step, taken when the pointer lifts). False off the canvas,
+    /// or where the layer may not be filled (hidden or locked, or empty for an erasing fill).
+    fn fill_begin(&mut self, at: Vec2) -> bool {
+        let before = self.snapshot();
+        let started = std::time::Instant::now();
+        if !self.pour_fill(at) {
+            self.project = before.project;
+            return false;
+        }
+        let now = self.pen_time.unwrap_or(0.0);
+        let threshold = self.fill.threshold;
+        self.filling = Some(FillPress {
+            before,
+            at,
+            down: now,
+            threshold_then: threshold,
+            threshold: f32::from(threshold),
+            last: None,
+            poured: now,
+            took: started.elapsed().as_secs_f64(),
+            stale: false,
+        });
+        self.changed();
+        true
+    }
+
+    /// The fill tool's pointer moves: held long enough, a drag across changes the threshold (the
+    /// faster, the more) and the fill is poured again from where it was, now and then.
+    fn fill_drag(&mut self, at: Vec2) {
+        let now = self.pen_time.unwrap_or(0.0);
+        let vp = self.viewport;
+        let Some(press) = self.filling.as_mut() else { return };
+        if now - press.down < FILL_HOLD {
+            return;
+        }
+        let Some((x0, t0)) = press.last.replace((at.x, now)) else { return };
+        let density = vp.density.max(1e-3);
+        let dx = (at.x - x0) / density;
+        let dt = ((now - t0) as f32).max(1e-3);
+        let across = (0.7 * vp.width / density).max(1.0);
+        press.threshold = (press.threshold + dx * (dx.abs() / dt / 400.0) / across * 255.0).clamp(0.0, 255.0);
+        let threshold = press.threshold.round() as u8;
+        if threshold == self.fill.threshold {
+            return;
+        }
+        press.stale = true;
+        // the previews come no closer than twice the time a fill takes (a tenth to a second)
+        let due = press.poured + (2.0 * press.took).clamp(0.1, 1.0);
+        let (spot, before) = (press.at, press.before.project.clone());
+        self.set_fill_settings(FillSettings { threshold, ..self.fill });
+        if now < due {
+            return;
+        }
+        let started = std::time::Instant::now();
+        self.project = before;
+        self.pour_fill(spot);
+        if let Some(press) = self.filling.as_mut() {
+            press.poured = now;
+            press.took = started.elapsed().as_secs_f64();
+            press.stale = false;
+        }
+        self.changed();
+    }
+
+    /// Pours the fill at screen point `at` into the selected layer (making a drawing on an empty
+    /// frame); false when nothing could be filled (the project may have changed then: the caller
+    /// puts it back).
+    fn pour_fill(&mut self, at: Vec2) -> bool {
+        let Some(p) = self.view.screen_to_canvas(at) else { return false };
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        let seed = (p.x as u32, p.y as u32);
+        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
+        if !row.visible || row.locked {
+            return false;
+        }
+        let erasing = self.fill.blend == FillBlend::Erase;
+        // filling an empty frame makes a drawing there first
+        if self.current_drawing_index().is_none() {
+            if erasing {
+                return false;
+            }
+            let drawing = self.project.new_drawing(self.frame, 1);
+            let (scene, layer) = (self.scene, self.layer);
+            if let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) {
+                row.insert(drawing);
+            }
+        }
+        let target = self
+            .current_drawing()
+            .and_then(|d| d.layers.get(self.drawing_layer.min(d.layers.len().saturating_sub(1))))
+            .filter(|l| l.visible && !l.locked)
+            .map(|l| (l.id, l.pixels.is_clear()));
+        let Some((target, empty)) = target else { return false };
+        // erasing a layer with nothing on it does nothing
+        if erasing && empty {
+            return false;
+        }
+        let (settings, colour) = (self.fill, self.colour);
+        let (layers, under, alone) = self.fill_source(target);
+        let area = fill::find_area(&layers, under, w, h, seed, colour, erasing, &settings);
+        drop(layers);
+        let Some(area) = area.filter(|a| !a.coverage.is_empty()) else { return false };
+        let how = Pour::for_fill(&settings, area.tapped, alone);
+        let Some(raster) = self
+            .current_drawing_mut()
+            .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
+            .map(|l| &mut l.pixels)
+        else {
+            return false;
+        };
+        fill::pour(raster, &area.coverage, colour, how);
+        true
+    }
+
+    /// Makes row `index` the scene's fill reference, or no longer one if it is (one at most: the
+    /// others stop being one). One undo step.
+    pub fn toggle_row_fill_reference(&mut self, index: usize) -> bool {
+        self.step(|e| {
+            let Some(clip) = e.clip_mut() else { return false };
+            let Some(on) = clip.layers.get(index).map(|r| !r.fill_reference) else { return false };
+            for (i, r) in clip.layers.iter_mut().enumerate() {
+                r.fill_reference = on && i == index;
+            }
+            true
+        })
+    }
+
+    /// Makes layer `index` of the current drawing its fill reference, or no longer one if it is
+    /// (one at most in the drawing). One undo step.
+    pub fn toggle_layer_fill_reference(&mut self, index: usize) -> bool {
+        self.step(|e| {
+            let Some(d) = e.current_drawing_mut() else { return false };
+            let Some(on) = d.layers.get(index).map(|l| !l.fill_reference) else { return false };
+            for (i, l) in d.layers.iter_mut().enumerate() {
+                l.fill_reference = on && i == index;
+            }
+            true
+        })
     }
 
     // ---- the timeline ----
@@ -1089,6 +1425,9 @@ impl Editor {
 
     /// Settings › General: whether adding a drawing splits the drawing on the current frame.
     pub fn set_split_drawings(&mut self, on: bool) {
+        if self.split_drawings != on {
+            self.settings_changed = true;
+        }
         self.split_drawings = on;
     }
 
@@ -1163,6 +1502,7 @@ impl Editor {
                     name: l.name.clone(),
                     visible: l.visible,
                     locked: l.locked,
+                    fill_reference: l.fill_reference,
                     selected: i == sel,
                     version: tooncraft_engine::thumbnail::layer_version(l),
                 })
@@ -1602,6 +1942,7 @@ impl Editor {
                     visible: row.visible,
                     locked: row.locked,
                     onion_skin: row.onion_skin,
+                    fill_reference: row.fill_reference,
                     selected: i == self.layer,
                     cells: row
                         .drawings
@@ -2185,5 +2526,158 @@ mod tests {
         assert!(!d.layers[0].pixels.is_clear());
         assert_eq!(e.selected_drawing_layer(), 0);
         assert!(e.drawing_layer_thumbnail(0, 20, 10).unwrap().iter().any(|v| *v > 0));
+    }
+
+    /// Paints a black ring on the selected drawing layer of the current drawing, round the
+    /// canvas's middle (canvas pixels 60..140 across, 20..80 down, 3 thick).
+    fn ring(e: &mut Editor) {
+        let d = e.current_drawing_mut().unwrap();
+        let mut px = vec![0u8; 200 * 100 * 4];
+        for y in 20..80usize {
+            for x in 60..140usize {
+                if !(63..137).contains(&x) || !(23..77).contains(&y) {
+                    px[(y * 200 + x) * 4 + 3] = 255;
+                }
+            }
+        }
+        d.layers[0].pixels.paste(0, 0, 200, 100, &px);
+    }
+
+    /// The fill tool down and up at canvas point (`x`, `y`).
+    fn fill_tap(e: &mut Editor, x: f32, y: f32) -> bool {
+        let at = e.view().to_screen().apply(Vec2::new(x, y));
+        let done = e.stroke_begin(at, 1.0);
+        e.stroke_end();
+        done
+    }
+
+    fn pixel(e: &Editor, x: u32, y: u32) -> [u8; 4] {
+        e.current_drawing().map_or([0; 4], |d| d.layers[0].pixels.pixel(x, y))
+    }
+
+    #[test]
+    fn the_fill_tool_fills_inside_the_lines_behind_their_edges_and_undoes_in_one_step() {
+        let mut e = editor();
+        ring(&mut e);
+        e.set_colour(Rgba::from_rgb_hex(0xFF0000));
+        e.tap_tool(Tool::Fill);
+        let steps = e.history.len();
+        assert!(fill_tap(&mut e, 100.0, 50.0));
+        assert_eq!(e.history.len(), steps + 1);
+        assert_eq!(pixel(&e, 100, 50), [255, 0, 0, 255]);
+        assert_eq!(pixel(&e, 61, 50), [0, 0, 0, 255]);
+        assert_eq!(pixel(&e, 10, 10), [0; 4]);
+        // tapping the red again with another colour recolours it
+        e.set_colour(Rgba::from_rgb_hex(0x0000FF));
+        assert!(fill_tap(&mut e, 100.0, 50.0));
+        assert_eq!(pixel(&e, 100, 50), [0, 0, 255, 255]);
+        assert!(e.undo());
+        assert_eq!(pixel(&e, 100, 50), [255, 0, 0, 255]);
+        // off the canvas, nothing
+        assert!(!fill_tap(&mut e, -5.0, 50.0));
+    }
+
+    #[test]
+    fn erasing_by_fill_needs_something_to_erase_and_a_locked_layer_takes_no_fill() {
+        let mut e = editor();
+        e.tap_tool(Tool::Fill);
+        e.set_fill_settings(FillSettings { blend: FillBlend::Erase, ..FillSettings::default() });
+        assert!(!fill_tap(&mut e, 100.0, 50.0));
+        assert!(!e.can_undo());
+        ring(&mut e);
+        assert!(fill_tap(&mut e, 61.0, 50.0));
+        assert_eq!(pixel(&e, 61, 50), [0; 4]);
+        e.set_fill_settings(FillSettings::default());
+        e.set_drawing_layer_locked(0, true);
+        assert!(!fill_tap(&mut e, 100.0, 50.0));
+    }
+
+    #[test]
+    fn the_source_can_be_every_layer_or_the_fill_reference() {
+        let mut e = editor();
+        ring(&mut e);
+        // a second row above, empty, selected: on its own layer the fill runs everywhere
+        e.add_layer();
+        e.tap_tool(Tool::Fill);
+        let filled = |e: &Editor, x: u32, y: u32| pixel(e, x, y)[3] > 0;
+        assert!(fill_tap(&mut e, 100.0, 50.0));
+        assert!(filled(&e, 10, 10));
+        e.undo();
+        // seen with every layer, the ring below bounds it
+        e.set_fill_settings(FillSettings { all_layers: true, ..FillSettings::default() });
+        assert!(fill_tap(&mut e, 100.0, 50.0));
+        assert!(filled(&e, 100, 50) && !filled(&e, 10, 10));
+        e.undo();
+        // the ring's row as the fill reference does the same with the source on the layer
+        e.set_fill_settings(FillSettings::default());
+        let ring_row = 1;
+        assert!(e.toggle_row_fill_reference(ring_row));
+        assert!(e.timeline().rows[ring_row].fill_reference);
+        assert!(fill_tap(&mut e, 100.0, 50.0));
+        assert!(filled(&e, 100, 50) && !filled(&e, 10, 10));
+        // one reference at most; toggling it again takes it away
+        assert!(e.toggle_row_fill_reference(0));
+        assert!(e.timeline().rows[0].fill_reference && !e.timeline().rows[ring_row].fill_reference);
+        assert!(e.toggle_row_fill_reference(0));
+        assert!(e.timeline().rows.iter().all(|r| !r.fill_reference));
+        // and a drawing's layer can be its drawing's reference
+        assert!(e.toggle_layer_fill_reference(0));
+        assert!(e.drawing_layers()[0].fill_reference);
+    }
+
+    #[test]
+    fn holding_the_fill_down_and_dragging_across_changes_the_threshold() {
+        let mut e = editor();
+        e.tap_tool(Tool::Fill);
+        let at = e.view().to_screen().apply(Vec2::new(100.0, 50.0));
+        e.set_pen_time(0.0);
+        assert!(e.stroke_begin(at, 1.0));
+        // before the hold, moving does nothing
+        e.set_pen_time(0.2);
+        e.stroke_to(at + Vec2::new(100.0, 0.0), 1.0);
+        assert_eq!(e.fill_settings().threshold, 90);
+        e.set_pen_time(0.6);
+        e.stroke_to(at, 1.0);
+        e.set_pen_time(0.7);
+        e.stroke_to(at + Vec2::new(60.0, 0.0), 1.0);
+        let raised = e.fill_settings().threshold;
+        assert!(raised > 90, "{raised}");
+        e.set_pen_time(0.8);
+        e.stroke_to(at, 1.0);
+        assert!(e.fill_settings().threshold < raised);
+        e.stroke_end();
+        assert!(e.can_undo());
+        // a gesture calling it off puts the threshold back (another colour: the canvas is black now)
+        let before = e.fill_settings().threshold;
+        e.set_colour(Rgba::from_rgb_hex(0xFF0000));
+        e.set_pen_time(2.0);
+        assert!(e.stroke_begin(at, 1.0));
+        e.set_pen_time(2.6);
+        e.stroke_to(at, 1.0);
+        e.set_pen_time(2.7);
+        e.stroke_to(at + Vec2::new(80.0, 0.0), 1.0);
+        e.cancel_stroke();
+        assert_eq!(e.fill_settings().threshold, before);
+    }
+
+    #[test]
+    fn a_smudge_stroke_drags_paint_on_the_layer_as_one_step() {
+        let mut e = editor();
+        ring(&mut e);
+        e.tap_tool(Tool::Smudge);
+        let before = pixel(&e, 70, 50);
+        assert_eq!(before, [0; 4]);
+        let v = e.view().to_screen();
+        let steps = e.history.len();
+        assert!(e.stroke_begin(v.apply(Vec2::new(55.0, 50.0)), 1.0));
+        for x in [60.0, 65.0, 70.0, 75.0, 80.0] {
+            e.stroke_to(v.apply(Vec2::new(x, 50.0)), 1.0);
+        }
+        e.stroke_end();
+        assert_eq!(e.history.len(), steps + 1);
+        assert!(pixel(&e, 66, 50)[3] > 0, "{:?}", pixel(&e, 66, 50));
+        // on an empty frame there is nothing to smudge
+        e.go_to_frame(5);
+        assert!(!e.stroke_begin(v.apply(Vec2::new(55.0, 50.0)), 1.0));
     }
 }

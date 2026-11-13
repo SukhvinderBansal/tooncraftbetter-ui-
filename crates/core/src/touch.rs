@@ -36,6 +36,10 @@ pub struct PointerEvent {
     pub pressure: f32,
     /// The touch's larger radius in screen units, 0 when unknown.
     pub radius: f32,
+    /// A pen's tilt from upright (radians, 0 to a quarter turn when it lies flat) and the way it
+    /// leans on the screen (radians, 0 toward the top, turning clockwise); 0 when not known.
+    pub tilt: f32,
+    pub orientation: f32,
     pub time: f64,
 }
 
@@ -125,6 +129,12 @@ impl Touches {
         }
         let pressure = if ev.pressure.is_finite() && ev.pressure > 0.0 { ev.pressure.min(1.0) } else { 1.0 };
         e.set_pen_time(ev.time);
+        // only a pen leans
+        if ev.kind == PointerKind::Pen {
+            e.set_pen_angles(ev.tilt, ev.orientation);
+        } else {
+            e.set_pen_angles(0.0, 0.0);
+        }
         match ev.kind {
             PointerKind::Pen | PointerKind::Mouse => {
                 self.pen(e, ev, at, pressure);
@@ -298,7 +308,7 @@ mod tests {
     }
 
     fn ev(id: u64, phase: Phase, kind: PointerKind, x: f32, y: f32, time: f64) -> PointerEvent {
-        PointerEvent { id, phase, kind, x, y, pressure: 1.0, radius: 0.0, time }
+        PointerEvent { id, phase, kind, x, y, pressure: 1.0, radius: 0.0, tilt: 0.0, orientation: 0.0, time }
     }
 
     fn touch(

@@ -196,6 +196,45 @@ impl Raster {
         }
     }
 
+    /// The painted part: its rectangle and its pixels (premultiplied, row by row); none when
+    /// nothing is painted.
+    pub fn cropped(&self) -> Option<(IRect, Vec<u8>)> {
+        let r = self.painted_bounds();
+        (!r.is_empty()).then(|| (r, self.read_rect(r)))
+    }
+
+    /// Writes `pixels` (premultiplied, `width` x `height`, row by row) with their top-left corner
+    /// at `x`, `y`, over what is there; the part off the picture is left out.
+    pub fn paste(&mut self, x: i32, y: i32, width: u32, height: u32, pixels: &[u8]) {
+        if pixels.len() < (width as usize) * (height as usize) * 4 {
+            return;
+        }
+        let target =
+            IRect::new(x, y, x.saturating_add(width as i32), y.saturating_add(height as i32)).intersect(self.bounds());
+        for (tx, ty) in self.tiles_in(target) {
+            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+            let part = target.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+            // a part of only clear pixels makes no tile
+            let has_ink = (part.y0..part.y1).any(|py| {
+                let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
+                let to = from + part.width() as usize * 4;
+                pixels.get(from..to).is_some_and(|row| row.iter().skip(3).step_by(4).any(|a| *a > 0))
+            });
+            if !has_ink && self.tile(tx, ty).is_none() {
+                continue;
+            }
+            let Some(tile) = self.tile_mut(tx, ty) else { continue };
+            for py in part.y0..part.y1 {
+                let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
+                let to = from + part.width() as usize * 4;
+                let at = (((py - oy) as u32 * TILE + (part.x0 - ox) as u32) * 4) as usize;
+                if let (Some(src), Some(dst)) = (pixels.get(from..to), tile.px.get_mut(at..at + (to - from))) {
+                    dst.copy_from_slice(src);
+                }
+            }
+        }
+    }
+
     /// The smallest rectangle holding every painted pixel, empty when nothing is.
     pub fn painted_bounds(&self) -> IRect {
         let mut out = IRect::EMPTY;
@@ -248,6 +287,26 @@ mod tests {
         assert_eq!(r.tiles_in(IRect::new(-50, -50, -1, -1)).count(), 0);
         assert_eq!(r.tiles_in(IRect::new(190, 90, 400, 400)).collect::<Vec<_>>(), vec![(2, 1), (3, 1)]);
         assert_eq!(r.read_rect(IRect::new(195, 95, 300, 300)).len(), 5 * 5 * 4);
+    }
+
+    #[test]
+    fn the_painted_part_crops_out_and_pastes_back() {
+        let mut r = Raster::new(200, 150);
+        assert!(r.cropped().is_none());
+        r.tile_mut(1, 1).unwrap().px[(5 * TILE as usize + 3) * 4..][..4].copy_from_slice(&[1, 2, 3, 255]);
+        r.tile_mut(2, 2).unwrap().px[..4].copy_from_slice(&[9, 9, 9, 128]);
+        let (rect, px) = r.cropped().unwrap();
+        assert_eq!(rect, IRect::new(67, 69, 129, 129));
+        let mut back = Raster::new(200, 150);
+        back.paste(rect.x0, rect.y0, rect.width(), rect.height(), &px);
+        assert_eq!(back, r);
+        // only tiles with paint are made, and what falls off the picture is left out
+        assert!(back.tile(1, 2).is_none());
+        let mut edge = Raster::new(50, 50);
+        edge.paste(40, 40, 20, 20, &vec![255; 20 * 20 * 4]);
+        assert_eq!(edge.pixel(49, 49), [255; 4]);
+        assert_eq!(edge.painted_bounds(), IRect::new(40, 40, 50, 50));
+        edge.paste(0, 0, 10, 10, &[0; 3]);
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub struct UiState {
     pub layers_open: bool,
     pub properties_open: bool,
     pub popover: Option<Popover>,
+    /// Where the open popover points (the top middle of the button that opened it).
+    pub popover_anchor: Pos2,
     pub timeline_scroll: f32,
     /// The Layers panel's add menu (at the button's middle height), a layer's menu (the layer
     /// and its row's middle height), the layer being renamed and its name so far.
@@ -45,6 +47,8 @@ pub struct UiState {
 pub enum Popover {
     Menu,
     Fps,
+    Onion,
+    Loop,
 }
 
 impl UiState {
@@ -404,6 +408,8 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             r
         }
+        Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
+        Popover::Loop => crate::popovers::looping(ui, session, state.popover_anchor),
         Popover::Fps => {
             let r = Rect::from_min_size(
                 pos2(screen.right() - 310.0, screen.bottom() - 50.0 - 80.0 - 14.0),

@@ -24,9 +24,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     state.labels = scene == "drawn" || scene.starts_with("layers");
     state.layers_open = scene.starts_with("layers");
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
+    // each frame a second later, so anything fading in has finished
+    let clock = std::cell::Cell::new(0.0f64);
     let input = || {
+        clock.set(clock.get() + 1.0);
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+            time: Some(clock.get()),
             ..Default::default()
         };
         if let Some(v) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
@@ -40,6 +44,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     stage(&session, scene, (pw as f32, ph as f32));
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
+    }
+    if scene == "onion" || scene == "loop" {
+        // over the expanded timeline of one layer (and the paper's row)
+        let header = h - tooncraft_core::chrome::timeline_height(2, true);
+        let x = if scene == "onion" { 173.5 } else { 223.5 };
+        state.popover = Some(if scene == "onion" { crate::ui::Popover::Onion } else { crate::ui::Popover::Loop });
+        state.popover_anchor = egui::pos2(x, header);
     }
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
@@ -105,7 +116,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if scene != "drawn" && !scene.starts_with("layers") {
+    if scene != "drawn" && scene != "onion" && scene != "loop" && !scene.starts_with("layers") {
         return;
     }
     let (w, h) = screen;

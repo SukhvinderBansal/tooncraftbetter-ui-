@@ -7,6 +7,7 @@
 
 mod icons;
 mod layers;
+mod popovers;
 mod screen;
 mod snapshot;
 mod timeline;

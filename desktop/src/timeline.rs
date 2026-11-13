@@ -234,10 +234,21 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     if icon_button(ui, at(1, 50.0), Icon::NextFrame, false, true, "next").clicked() {
         session.next_frame();
     }
-    if icon_button(ui, at(2, 51.0), Icon::Onion, tl.onion_skin, true, "onion").clicked() {
+    // a tap toggles onion skin and the loop; a long press (or the right button) opens their settings
+    let onion = at(2, 51.0);
+    let response = icon_button(ui, onion, Icon::Onion, tl.onion_skin, true, "onion");
+    if response.secondary_clicked() || response.long_touched() {
+        state.popover = Some(Popover::Onion);
+        state.popover_anchor = pos2(onion.center().x, onion.top());
+    } else if response.clicked() {
         session.set_onion_skin(!tl.onion_skin);
     }
-    if icon_button(ui, at(3, 51.0), Icon::Loop, tl.looping, true, "loop").clicked() {
+    let lp = at(3, 51.0);
+    let response = icon_button(ui, lp, Icon::Loop, tl.looping, true, "loop");
+    if response.secondary_clicked() || response.long_touched() {
+        state.popover = Some(Popover::Loop);
+        state.popover_anchor = pos2(lp.center().x, lp.top());
+    } else if response.clicked() {
         session.set_looping(!tl.looping);
     }
     if icon_button(ui, at(4, 50.0), Icon::FastReverse, false, true, "fast reverse").clicked() {

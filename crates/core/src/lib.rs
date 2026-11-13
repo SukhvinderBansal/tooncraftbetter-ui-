@@ -26,6 +26,8 @@ use std::time::Instant;
 use parking_lot::{Condvar, Mutex};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::onion::{self, OnionMode, OnionOrder, OnionSkin};
+use tooncraft_engine::playback::{Loop, LoopMode};
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_gpu::{Renderer, wgpu};
 
@@ -60,6 +62,83 @@ pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// The onion skin's settings, as its popover shows them.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct OnionSettings {
+    /// Counting by frames (else by drawings).
+    pub by_frames: bool,
+    /// In front of the drawing (else behind it).
+    pub in_front: bool,
+    /// Tinted with each side's colour (else the drawings' own colours).
+    pub tinted: bool,
+    pub before: u32,
+    pub after: u32,
+    pub looped: bool,
+    /// Opacity by distance 1..=5, each side.
+    pub before_opacity: Vec<f32>,
+    pub after_opacity: Vec<f32>,
+    pub linked: bool,
+    /// `0xRRGGBB`.
+    pub before_colour: u32,
+    pub after_colour: u32,
+}
+
+impl From<OnionSkin> for OnionSettings {
+    fn from(o: OnionSkin) -> OnionSettings {
+        OnionSettings {
+            by_frames: o.mode == OnionMode::Frames,
+            in_front: o.order == OnionOrder::InFront,
+            tinted: o.tinted,
+            before: o.before,
+            after: o.after,
+            looped: o.looped,
+            before_opacity: o.before_opacity.to_vec(),
+            after_opacity: o.after_opacity.to_vec(),
+            linked: o.linked,
+            before_colour: o.before_colour.rgb_hex(),
+            after_colour: o.after_colour.rgb_hex(),
+        }
+    }
+}
+
+impl OnionSettings {
+    /// These settings over `o` (counts kept within range, opacities within 0..1).
+    fn apply(&self, o: &OnionSkin) -> OnionSkin {
+        let ramp = |v: &[f32], old: [f32; 5]| -> [f32; 5] {
+            let mut out = old;
+            for (o, v) in out.iter_mut().zip(v) {
+                if v.is_finite() {
+                    *o = v.clamp(0.0, 1.0);
+                }
+            }
+            out
+        };
+        OnionSkin {
+            mode: if self.by_frames { OnionMode::Frames } else { OnionMode::Drawings },
+            order: if self.in_front { OnionOrder::InFront } else { OnionOrder::Behind },
+            tinted: self.tinted,
+            before: self.before.min(onion::MAX_COUNT),
+            after: self.after.min(onion::MAX_COUNT),
+            looped: self.looped,
+            before_opacity: ramp(&self.before_opacity, o.before_opacity),
+            after_opacity: ramp(&self.after_opacity, o.after_opacity),
+            linked: self.linked,
+            ..*o
+        }
+    }
+}
+
+/// The loop's settings, as its popover shows them.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct LoopSettings {
+    pub enabled: bool,
+    /// Unset: from the first frame / to the last.
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    /// Back and forth (else round and round).
+    pub boomerang: bool,
 }
 
 /// What the menu of a drawing layer offers, in its groups.
@@ -469,6 +548,45 @@ impl Session {
         self.edit(|e| e.set_onion_skin(on));
     }
 
+    pub fn onion_settings(&self) -> OnionSettings {
+        self.edit(|e| e.onion.into())
+    }
+
+    pub fn set_onion_settings(&self, settings: OnionSettings) {
+        self.edit(|e| {
+            let o = settings.apply(&e.onion);
+            e.set_onion_settings(o);
+        });
+    }
+
+    /// Sets the onion skin's opacity at `distance` (negative before, positive after); linked, the
+    /// other side's follows.
+    pub fn set_onion_opacity(&self, distance: i32, opacity: f32) {
+        self.edit(|e| {
+            let mut o = e.onion;
+            o.set_opacity(distance, opacity);
+            e.set_onion_settings(o);
+        });
+    }
+
+    pub fn loop_settings(&self) -> LoopSettings {
+        self.edit(|e| {
+            let l = e.looping;
+            LoopSettings { enabled: l.enabled, start: l.start, end: l.end, boomerang: l.mode == LoopMode::Boomerang }
+        })
+    }
+
+    pub fn set_loop_settings(&self, settings: LoopSettings) {
+        self.edit(|e| {
+            e.set_loop(Loop {
+                enabled: settings.enabled,
+                start: settings.start.map(|v| v.max(1)),
+                end: settings.end.map(|v| v.max(1)),
+                mode: if settings.boomerang { LoopMode::Boomerang } else { LoopMode::Normal },
+            })
+        });
+    }
+
     pub fn set_looping(&self, on: bool) {
         self.edit(|e| e.set_looping(on));
     }
@@ -608,6 +726,29 @@ mod tests {
         assert!(s.tool_state().can_undo);
         assert!(s.undo());
         assert!(s.timeline().rows[0].cells[0].clear);
+    }
+
+    #[test]
+    fn onion_and_loop_settings_round_trip_and_stay_in_range() {
+        let s = Session::new();
+        let mut o = s.onion_settings();
+        assert_eq!((o.before, o.after, o.by_frames, o.in_front, o.tinted), (5, 5, false, false, true));
+        assert_eq!(o.before_colour, 0xE5432B);
+        o.by_frames = true;
+        o.before = 9;
+        o.after_opacity = vec![2.0, f32::NAN];
+        s.set_onion_settings(o);
+        let back = s.onion_settings();
+        assert!(back.by_frames && back.before == 5);
+        assert_eq!(back.after_opacity[0], 1.0);
+        assert!((back.after_opacity[1] - 0.7 * 4.0 / 6.0).abs() < 1e-6);
+        s.set_onion_opacity(-3, 0.25);
+        let linked = s.onion_settings();
+        assert_eq!((linked.before_opacity[2], linked.after_opacity[2]), (0.25, 0.25));
+        let l = LoopSettings { enabled: true, start: Some(0), end: Some(4), boomerang: true };
+        s.set_loop_settings(l);
+        assert_eq!(s.loop_settings(), LoopSettings { enabled: true, start: Some(1), end: Some(4), boomerang: true });
+        assert!(s.timeline().looping);
     }
 
     #[test]

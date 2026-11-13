@@ -1,0 +1,435 @@
+//! What a project read from a file keeps of the file beyond our model, so that saving puts all of
+//! it back:
+//!
+//! - each record of ours as it was read, with the keys we don't use, and our values then (to tell
+//!   what changed since: only those values are written over the record's own);
+//! - the records, rows and files of kinds we don't show, each tied to the object of ours it
+//!   belongs to, and written while that object is in the project;
+//! - the project's own rows, tables and files.
+//!
+//! Lists of UUIDs that hold our objects among others (a scene's layer order, a group's children,
+//! a row's drawings, a drawing's layers) are merged: the others keep their places after the
+//! object of ours they followed.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use serde_json::Value;
+
+use super::EditState;
+use super::ids::Kind;
+use super::json::{bool_at, first_number, get};
+use super::sqlite::Value as Cell;
+use crate::colour::Rgba;
+use crate::onion::OnionSkin;
+use crate::playback::Loop;
+use crate::project::{Id, Project};
+use crate::raster::Raster;
+
+/// The columns of the tables we write, in their order, and their types.
+pub const META_I: [(&str, &str); 2] = [("key", "TEXT"), ("value", "INTEGER")];
+pub const META_D: [(&str, &str); 2] = [("key", "TEXT"), ("value", "BLOB")];
+pub const SCENES: [(&str, &str); 2] = [("id", "TEXT"), ("index", "INTEGER")];
+pub const CLIPS: [(&str, &str); 1] = [("id", "TEXT")];
+pub const AUDIO: [(&str, &str); 2] = [("id", "TEXT"), ("fileType", "INTEGER")];
+pub const SHARED: [(&str, &str); 9] = [
+    ("ownerId", "TEXT"),
+    ("ownerType", "INTEGER"),
+    ("textureId", "TEXT"),
+    ("width", "INTEGER"),
+    ("height", "INTEGER"),
+    ("x", "INTEGER"),
+    ("y", "INTEGER"),
+    ("w", "INTEGER"),
+    ("h", "INTEGER"),
+];
+pub const OWNERS: [(&str, &str); 4] =
+    [("ownerId", "TEXT"), ("ownerType", "INTEGER"), ("textureId", "TEXT"), ("index", "INTEGER")];
+pub const CLIP_ROW: [(&str, &str); 2] = [("id", "TEXT"), ("data", "BLOB")];
+pub const LAYERS: [(&str, &str); 3] = [("id", "TEXT"), ("type", "INTEGER"), ("data", "BLOB")];
+pub const DRAWINGS: [(&str, &str); 2] = [("id", "TEXT"), ("data", "BLOB")];
+
+/// The project database's tables we read, and a scene's.
+pub const PROJECT_TABLES: [&str; 8] = [
+    "meta_i",
+    "meta_d",
+    "scenes",
+    "res_anim_clips",
+    "res_video_clips",
+    "res_audio_clips",
+    "res_shared_textures",
+    "res_shared_owners",
+];
+pub const SCENE_TABLES: [&str; 4] = ["meta_i", "animationClip", "layers", "drawings"];
+
+/// Whom a kept part belongs to: it is written while its owner is in the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Owner {
+    Project,
+    Scene(Id),
+    Row(Id),
+    Drawing(Id),
+}
+
+/// What a group passes down to the layers in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inherit {
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+}
+
+impl Inherit {
+    pub const NONE: Inherit = Inherit { visible: true, locked: false, opacity: 1.0 };
+
+    /// Within group `g`, itself within this.
+    pub fn within(self, g: &Value) -> Inherit {
+        Inherit {
+            visible: self.visible && bool_at(g, "Vi").unwrap_or(true),
+            locked: self.locked || bool_at(g, "Lo").unwrap_or(false),
+            opacity: self.opacity * opacity(get(g, "op")),
+        }
+    }
+
+    /// A layer's own opacity, for it to show at `shown` within the groups.
+    pub fn own_opacity(self, shown: f32) -> f32 {
+        if self.opacity > 1e-6 { (shown / self.opacity).clamp(0.0, 1.0) } else { shown }
+    }
+}
+
+/// An opacity, plain or keyframed (at its first key), within 0..1.
+pub fn opacity(v: Option<&Value>) -> f32 {
+    v.and_then(first_number).map_or(1.0, |o| o.clamp(0.0, 1.0) as f32)
+}
+
+/// Our values of an object as they were read (or made, for what reading made up).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Snap {
+    Clip {
+        name: String,
+        fps: u32,
+        /// The project's canvas.
+        size: (u32, u32),
+        /// Its rows from the file, the top one first.
+        rows: Vec<Id>,
+        background: Rgba,
+        background_visible: bool,
+    },
+    Background {
+        colour: Rgba,
+        visible: bool,
+    },
+    Row {
+        scene: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        onion: bool,
+        opacity: f32,
+        drawings: Vec<Id>,
+    },
+    Drawing {
+        row: Id,
+        start: u32,
+        length: u32,
+        /// Its layers from the file, the top one first.
+        layers: Vec<Id>,
+    },
+    Pixel {
+        drawing: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        opacity: f32,
+        pixels: Raster,
+        /// Its picture's row in `res_shared_textures`, as read.
+        shared: Option<Vec<Cell>>,
+    },
+}
+
+/// A record of ours as read.
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub json: Value,
+    /// The layer's kind (its `type`), for layers.
+    pub kind: i64,
+    /// The groups it is in, outermost first.
+    pub path: Vec<String>,
+    /// What those groups pass down to it.
+    pub inherit: Inherit,
+    pub snap: Snap,
+}
+
+/// A scene's table we write ourselves, for its rows we couldn't read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneTable {
+    AnimationClip,
+    Layers,
+    Drawings,
+}
+
+/// A part of a kind we don't show.
+#[derive(Clone, Debug)]
+pub enum Extra {
+    /// A layer (a group's own record, a symbol, a text …): a row of a scene's `layers`. A group's
+    /// children are merged on writing; `path` is the groups it is in.
+    Layer { uuid: String, kind: i64, json: Value, path: Vec<String> },
+    /// A drawing: a row of a scene's `drawings`.
+    Drawing { uuid: String, json: Value },
+    /// A row of a scene's table we couldn't read, as it was, in our columns' order.
+    Row { table: SceneTable, cells: Vec<Cell> },
+    /// A picture's row in the project's `res_shared_textures`, in our columns' order.
+    Shared(Vec<Cell>),
+}
+
+/// A table we don't read, written back with its own statement.
+#[derive(Clone, Debug)]
+pub struct RawTable {
+    pub name: String,
+    pub sql: String,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+/// A scene's database beyond its records.
+#[derive(Clone, Debug, Default)]
+pub struct SceneKept {
+    pub meta_i: Vec<Vec<Cell>>,
+    pub tables: Vec<RawTable>,
+}
+
+/// A row of the project's `meta_d`, in its place.
+#[derive(Clone, Debug)]
+pub enum MetaD {
+    /// The project record (`me`).
+    Record,
+    /// The editor's state (`eS`).
+    Edit,
+    /// Any other, as it was, in our columns' order.
+    Raw(Vec<Cell>),
+}
+
+/// The project's own parts of its file.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectKept {
+    pub meta_i: Vec<Vec<Cell>>,
+    pub meta_d: Vec<MetaD>,
+    /// The project record as read (from the older form: its keys but the lists, which have tables
+    /// of their own here).
+    pub record: Value,
+    /// Our values of it then: the name and canvas.
+    pub name: String,
+    pub size: (u32, u32),
+    pub edit: Option<Value>,
+    pub edit_view: Option<EditView>,
+    /// The scenes as listed, and those of ours among them, in order.
+    pub scenes: Vec<String>,
+    pub scenes_read: Vec<String>,
+    pub anim_clips: Vec<Vec<Cell>>,
+    pub video_clips: Vec<Vec<Cell>>,
+    pub audio_clips: Vec<Vec<Cell>>,
+    pub owners: Vec<Vec<Cell>>,
+    pub tables: Vec<RawTable>,
+    /// Clips of the older form we don't read (symbols' own): written in the database form.
+    pub legacy_clips: Vec<(String, Value)>,
+    /// Every other file, by its path in the project folder.
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// Each picture file a picture row names, by its UUID.
+    pub textures: BTreeMap<String, Vec<u8>>,
+    /// Our scenes' thumbnails as read, by the scene's UUID.
+    pub thumbnails: HashMap<String, Vec<u8>>,
+    /// Folders, by their path.
+    pub folders: BTreeSet<String>,
+}
+
+/// Everything a project read from a file keeps of it.
+#[derive(Clone, Default)]
+pub struct Kept {
+    /// Our objects' records, by what they are.
+    pub records: HashMap<(Kind, Id), Record>,
+    /// What reading made up (a row for a scene without one, a layer for a drawing without one),
+    /// as made: left out of the file while still so.
+    pub made: HashMap<Id, Snap>,
+    /// The parts we don't show, in the order read.
+    pub extras: Vec<(Owner, Extra)>,
+    pub scenes: HashMap<Id, SceneKept>,
+    pub project: Option<ProjectKept>,
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let files = self.project.as_ref().map_or(0, |p| p.files.len() + p.textures.len());
+        write!(
+            f,
+            "Kept {{ {} records, {} made, {} extras, {} files }}",
+            self.records.len(),
+            self.made.len(),
+            self.extras.len(),
+            files
+        )
+    }
+}
+
+/// The items of the list at `prefix` (a group's path, or none for the top list) that `objects`
+/// (bottom first, each with the groups it is in) make: each object itself where it sits right
+/// there, else the group under `prefix` that holds it; once each, in order.
+pub fn positioned(objects: &[(String, Vec<String>)], prefix: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (uuid, path) in objects {
+        let Some(rest) = path.strip_prefix(prefix) else { continue };
+        let item = rest.first().unwrap_or(uuid);
+        if seen.insert(item.clone()) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// `original` with the items placed by our objects now (`after`, in order) in place of those
+/// placed then (`before`): every other item stays right after the placed item it followed (or
+/// first, when none came before it), and objects of ours that were there (`ours` tells which) but
+/// aren't placed now are left out. `None` when nothing moved: the list stays as it was.
+pub fn merge(
+    original: &[Value],
+    before: &[String],
+    after: &[String],
+    ours: &dyn Fn(&str) -> bool,
+) -> Option<Vec<Value>> {
+    if before == after {
+        return None;
+    }
+    let placed: HashSet<&str> = after.iter().map(String::as_str).collect();
+    let mut first = Vec::new();
+    let mut following: HashMap<&str, Vec<Value>> = HashMap::new();
+    let mut anchor: Option<&str> = None;
+    for item in original {
+        match item.as_str() {
+            Some(u) if placed.contains(u) => anchor = placed.get(u).copied(),
+            Some(u) if ours(u) => {}
+            _ => match anchor {
+                Some(a) => following.entry(a).or_default().push(item.clone()),
+                None => first.push(item.clone()),
+            },
+        }
+    }
+    let mut out = first;
+    for a in after {
+        out.push(Value::String(a.clone()));
+        if let Some(rest) = following.remove(a.as_str()) {
+            out.extend(rest);
+        }
+    }
+    Some(out)
+}
+
+/// `list` without the strings in `gone`.
+pub fn without(list: &[Value], gone: &HashSet<String>) -> Vec<Value> {
+    list.iter().filter(|v| !v.as_str().is_some_and(|s| gone.contains(s))).cloned().collect()
+}
+
+/// A list of pairs (key, value, key, value …) without the pairs whose key is in `gone`; with
+/// `inner`, each value that is a list loses those strings too.
+pub fn pairs_without(list: &[Value], gone: &HashSet<String>, inner: bool) -> Vec<Value> {
+    let (pairs, rest) = list.as_chunks::<2>();
+    let mut out = Vec::with_capacity(list.len());
+    for [k, v] in pairs {
+        if k.as_str().is_some_and(|s| gone.contains(s)) {
+            continue;
+        }
+        out.push(k.clone());
+        out.push(match v.as_array() {
+            Some(items) if inner => Value::Array(without(items, gone)),
+            _ => v.clone(),
+        });
+    }
+    out.extend(rest.iter().cloned());
+    out
+}
+
+/// The editor's state as the file names it: by UUID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditView {
+    pub frame: u32,
+    pub scene: Option<String>,
+    pub row: Option<String>,
+    pub layer: Option<String>,
+    pub drawing: Option<String>,
+    pub onion: OnionSkin,
+    pub onion_enabled: bool,
+    pub looping: Loop,
+    pub magnetic: bool,
+    pub keyframe_mode: bool,
+}
+
+/// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
+pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView {
+    let ids = &p.file;
+    let open = state.scene.min(p.scenes.len().saturating_sub(1));
+    let clip = p.scenes.get(open);
+    let row = clip.and_then(|c| c.layers.get(state.layer.min(c.layers.len().saturating_sub(1))));
+    let drawing = row.and_then(|r| r.drawings.iter().find(|d| d.covers(state.frame)));
+    let layer = drawing.and_then(|d| d.layers.get(state.drawing_layer.min(d.layers.len().saturating_sub(1))));
+    let uuid = |id: Option<Id>| id.map(|id| ids.uuid(Kind::Object, id));
+    EditView {
+        frame: state.frame.max(1),
+        scene: scenes.get(open).cloned(),
+        row: uuid(row.map(|r| r.id)),
+        layer: uuid(layer.map(|l| l.id)),
+        drawing: uuid(drawing.map(|d| d.id)),
+        onion: state.onion,
+        onion_enabled: state.onion_enabled,
+        looping: state.looping,
+        magnetic: state.magnetic,
+        keyframe_mode: state.keyframe_mode,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| (*x).to_owned()).collect()
+    }
+
+    fn objects(v: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        v.iter().map(|(u, p)| ((*u).to_owned(), s(p))).collect()
+    }
+
+    #[test]
+    fn objects_in_groups_place_their_group() {
+        let o = objects(&[("r1", &[]), ("r2", &["g"]), ("r3", &["g", "h"]), ("r4", &[])]);
+        assert_eq!(positioned(&o, &[]), s(&["r1", "g", "r4"]));
+        assert_eq!(positioned(&o, &s(&["g"])), s(&["r2", "h"]));
+        assert_eq!(positioned(&o, &s(&["g", "h"])), s(&["r3"]));
+        assert!(positioned(&o, &s(&["x"])).is_empty());
+    }
+
+    #[test]
+    fn other_items_keep_their_places_after_ours() {
+        let original = json!(["bg", "r1", "sym", "g", "r4", "cam"]);
+        let original = original.as_array().unwrap();
+        let ours = |u: &str| ["r1", "r4", "r5"].contains(&u);
+        let before = s(&["r1", "g", "r4"]);
+        // nothing moved: the list as it was
+        assert_eq!(merge(original, &before, &before, &ours), None);
+        // r4 deleted: what followed it follows what came before it
+        let after = merge(original, &before, &s(&["r1", "g"]), &ours).unwrap();
+        assert_eq!(after, json!(["bg", "r1", "sym", "g", "cam"]).as_array().unwrap().clone());
+        // a new row between r1 and the group, and r4 moved to the bottom
+        let after = merge(original, &before, &s(&["r4", "r1", "r5", "g"]), &ours).unwrap();
+        assert_eq!(after, json!(["bg", "r4", "cam", "r1", "sym", "r5", "g"]).as_array().unwrap().clone());
+        // the group's last row deleted: the group stays where it was, as any other item
+        let after = merge(original, &before, &s(&["r1", "r4"]), &ours).unwrap();
+        assert_eq!(after, json!(["bg", "r1", "sym", "g", "r4", "cam"]).as_array().unwrap().clone());
+    }
+
+    #[test]
+    fn lists_lose_what_is_gone() {
+        let gone: HashSet<String> = s(&["a", "c"]).into_iter().collect();
+        assert_eq!(without(json!(["a", "b", 3, "c"]).as_array().unwrap(), &gone), vec![json!("b"), json!(3)]);
+        let pairs = json!(["a", [], "b", ["c", "d"], "c", 1, "e"]);
+        assert_eq!(pairs_without(pairs.as_array().unwrap(), &gone, true), vec![json!("b"), json!(["d"]), json!("e")]);
+        assert_eq!(pairs_without(pairs.as_array().unwrap(), &gone, false)[1], json!(["c", "d"]));
+    }
+}

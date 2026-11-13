@@ -1,33 +1,40 @@
 //! Writing our model as a project file, in the database form: `data` and one database per scene,
 //! each row's JSON with the current versions' keys, the pictures cropped to their painted part,
 //! and a thumbnail of each scene's first frame.
+//!
+//! A project read from a file gets back everything else that file held (see `kept`): each record
+//! of ours as it was read with only what changed since written over it, its pictures as they were
+//! while unpainted, and every other record, row, table and file as it was, while the object of
+//! ours it belongs to is still there.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use super::ids::{Kind, is_plain, random_uuid};
-use super::json::{date, num, object};
-use super::sqlite::Value as Cell;
+use super::ids::{FileIds, Kind, is_plain, random_uuid};
+use super::json::{date, i64_at, int, num, object, str_at};
+use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
+use super::read::Placement;
+use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
 use crate::colour::Rgba;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
-use crate::project::{AnimationLayer, Clip, DrawingLayer, Project};
+use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
 use crate::texture::{self, Texture};
 
 /// A thumbnail's long side.
 pub const THUMBNAIL: u32 = 600;
 /// The frame a scene's thumbnail shows.
 const THUMBNAIL_FRAME: u32 = 1;
+/// The clip record's version in the database form.
+const CLIP_RECORD_VERSION: i64 = 5;
 
-/// Everything a save writes beside the databases.
-struct Files {
-    /// Each painted layer's picture: its UUID and container.
-    textures: Vec<(String, Vec<u8>)>,
-    /// The project's rows of `res_shared_textures`.
-    shared: Vec<Vec<Cell>>,
-}
+/// Objects in a list, bottom first, each with the groups it is in.
+type Placed = Vec<(String, Vec<String>)>;
 
 fn blob(v: &Value) -> Cell {
     Cell::Blob(serde_json::to_vec(v).unwrap_or_default())
@@ -35,6 +42,10 @@ fn blob(v: &Value) -> Cell {
 
 fn text(s: &str) -> Cell {
     Cell::Text(s.to_owned())
+}
+
+fn layer_row(uuid: &str, kind: i64, json: &Value) -> Vec<Cell> {
+    vec![text(uuid), Cell::Int(kind), blob(json)]
 }
 
 /// A keyframed property holding `value` throughout: one key on the first frame.
@@ -94,149 +105,163 @@ fn swap_red_blue(px: &mut [u8]) {
     }
 }
 
-fn pixel_layer(
-    p: &Project,
-    l: &DrawingLayer,
-    drawing: &str,
-    now: &str,
-    files: &mut Files,
-) -> Result<(String, Value), Error> {
-    let ids = &p.file;
-    let uuid = ids.uuid(Kind::Object, l.id);
-    let cropped = l.pixels.cropped();
-    let centre = match &cropped {
-        Some((r, _)) => ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0),
-        None => (p.width as f32 / 2.0, p.height as f32 / 2.0),
-    };
-    if let Some((r, mut px)) = cropped {
-        let (w, h) = (r.width(), r.height());
-        let (Ok(tw), Ok(th)) = (u16::try_from(w), u16::try_from(h)) else {
-            return Err(Error::Io(format!("layer \"{}\" is too large to save", l.name)));
-        };
-        swap_red_blue(&mut px);
-        let container = texture::encode(&Texture { width: tw, height: th, pixels: px })
-            .ok_or_else(|| Error::Io(format!("layer \"{}\" couldn't be packed", l.name)))?;
-        let tex = ids.uuid(Kind::Texture, l.id);
-        files.shared.push(vec![
-            text(&uuid),
-            Cell::Int(1),
-            text(&tex),
-            Cell::Int(i64::from(w)),
-            Cell::Int(i64::from(h)),
-            Cell::Int(i64::from(r.x0)),
-            Cell::Int(i64::from(r.y0)),
-            Cell::Int(i64::from(w)),
-            Cell::Int(i64::from(h)),
-        ]);
-        files.textures.push((tex, container));
+/// A record of ours as read, with what changed since written over it.
+struct Patch {
+    m: Map<String, Value>,
+    changed: bool,
+}
+
+impl Patch {
+    fn of(json: &Value) -> Patch {
+        Patch { m: json.as_object().cloned().unwrap_or_default(), changed: false }
     }
-    let json = with(
-        base(&uuid, Some(drawing), &l.name, l.visible, l.locked, now),
-        json!({
-            "v": 4,
-            "op": constant(num(l.opacity)),
-            "bM": 0,
-            "tf": still(centre.0, centre.1),
-            "aL": false,
-            "lMD": now,
-        }),
-    );
-    Ok((uuid, json))
-}
 
-fn row_layer(p: &Project, row: &AnimationLayer, now: &str) -> (String, Value) {
-    let uuid = p.file.uuid(Kind::Object, row.id);
-    let drawings: Vec<String> = row.drawings.iter().map(|d| p.file.uuid(Kind::Object, d.id)).collect();
-    let json = with(
-        base(&uuid, None, &row.name, row.visible, row.locked, now),
-        json!({
-            "v": 3,
-            "iA": false,
-            "mu": false,
-            "op": num(row.opacity),
-            "bM": 200,
-            "oS": row.onion_skin,
-            "aL": false,
-            "dr": drawings,
-        }),
-    );
-    (uuid, json)
-}
+    fn has(&self, key: &str) -> bool {
+        self.m.contains_key(key)
+    }
 
-/// A scene's database.
-fn scene(p: &Project, clip: &Clip, now: &str, created: &str, files: &mut Files) -> Result<Vec<u8>, Error> {
-    let ids = &p.file;
-    let uuid = ids.uuid(Kind::Object, clip.id);
-    let mut layers: Vec<Vec<Cell>> = Vec::new();
-    let mut drawings: Vec<Vec<Cell>> = Vec::new();
-    // the paper first: the bottom of the order
-    let paper = ids.uuid(Kind::Background, clip.id);
-    let mut order = vec![paper.clone()];
-    let background = with(
-        base(&paper, None, "Background", clip.background_visible, false, now),
-        json!({"v": 2, "co": constant(rgb(clip.background)), "if": false, "iS": false}),
-    );
-    layers.push(vec![text(&paper), Cell::Int(11), blob(&background)]);
-    // the file's order is bottom first, ours top first
-    for row in clip.layers.iter().rev() {
-        let (row_uuid, json) = row_layer(p, row, now);
-        layers.push(vec![text(&row_uuid), Cell::Int(10), blob(&json)]);
-        order.push(row_uuid.clone());
-        for d in &row.drawings {
-            let d_uuid = ids.uuid(Kind::Object, d.id);
-            let mut own = Vec::with_capacity(d.layers.len());
-            for l in d.layers.iter().rev() {
-                let (l_uuid, json) = pixel_layer(p, l, &d_uuid, now, files)?;
-                layers.push(vec![text(&l_uuid), Cell::Int(0), blob(&json)]);
-                own.push(l_uuid);
-            }
-            let json = json!({
-                "v": 3,
-                "id": d_uuid,
-                "l": row_uuid,
-                "s": d.start,
-                "e": d.end(),
-                "ly": own,
-                "lMD": now,
-            });
-            drawings.push(vec![text(&d_uuid), blob(&json)]);
+    /// `key` set to `v`: a change, unless it was that already.
+    fn set(&mut self, key: &str, v: Value) {
+        if self.m.get(key) != Some(&v) {
+            self.m.insert(key.to_owned(), v);
+            self.changed = true;
         }
     }
-    let record = json!({
-        "v": 5,
-        "lMD": now,
-        "id": uuid,
-        "na": clip.name,
-        "cD": created,
-        "re": resolution(p.width, p.height),
-        "fr": clip.fps,
-        "tH": {"v": 1, "r": [], "c": []},
-        "cL": null,
-        "lO": order,
-        "tF": THUMBNAIL_FRAME,
-        "ma": [],
-    });
-    Ok(sqlitewrite::write(&[
+
+    /// `key` set to `v` as the form written needs it, which is no change of the record's.
+    fn settle(&mut self, key: &str, v: Value) {
+        self.m.insert(key.to_owned(), v);
+    }
+
+    /// A keyframed property's value at its first key (the one read) set to `v`, its other keys
+    /// as they are; a plain value set as one; where there is neither, `v` held throughout
+    /// (`keyed`) or plain.
+    fn keyed(&mut self, key: &str, v: Value, keyed: bool) {
+        let mut property = self.m.get(key).cloned().unwrap_or(Value::Null);
+        let first = property.get_mut("k").and_then(Value::as_array_mut).and_then(|keys| {
+            let at = keys.iter().enumerate().min_by_key(|(_, k)| i64_at(k, "f").unwrap_or(0)).map(|(i, _)| i)?;
+            keys.get_mut(at)?.as_object_mut()?.insert("vl".to_owned(), v.clone());
+            Some(())
+        });
+        let new = match first {
+            Some(()) => property,
+            None if keyed && !property.is_number() => constant(v),
+            None => v,
+        };
+        self.set(key, new);
+    }
+
+    /// The record: when it changed, dated now in those of `dates` it has.
+    fn done(mut self, dates: &[&str], now: &str) -> (Value, bool) {
+        if self.changed {
+            for d in dates {
+                if self.m.contains_key(*d) {
+                    self.m.insert((*d).to_owned(), json!(now));
+                }
+            }
+        }
+        (Value::Object(self.m), self.changed)
+    }
+}
+
+/// The objects a project has now (what reading made up and is left out not among them).
+#[derive(Default)]
+struct Alive {
+    scenes: HashSet<Id>,
+    rows: HashSet<Id>,
+    drawings: HashSet<Id>,
+    layers: HashSet<Id>,
+}
+
+impl Alive {
+    fn has(&self, owner: Owner) -> bool {
+        match owner {
+            Owner::Project => true,
+            Owner::Scene(id) => self.scenes.contains(&id),
+            Owner::Row(id) => self.rows.contains(&id),
+            Owner::Drawing(id) => self.drawings.contains(&id),
+        }
+    }
+
+    fn object(&self, id: Id) -> bool {
+        self.scenes.contains(&id) || self.rows.contains(&id) || self.drawings.contains(&id) || self.layers.contains(&id)
+    }
+}
+
+/// What writing a row gives: its UUID and record, its drawings' layers and drawings.
+struct RowOut {
+    uuid: String,
+    json: Value,
+    layers: Vec<Vec<Cell>>,
+    drawings: Vec<Vec<Cell>>,
+    changed: bool,
+}
+
+/// What writing a drawing gives: its UUID and record, and its layers.
+struct DrawingOut {
+    uuid: String,
+    json: Value,
+    layers: Vec<Vec<Cell>>,
+    changed: bool,
+}
+
+/// How a table we don't read is written back: with its own statement when a plain key (or a
+/// row-id column) is all it needs; else with its columns alone (the rows the same).
+struct RawShape<'t> {
+    name: &'t str,
+    sql: String,
+    key: Vec<usize>,
+    rowid: Option<usize>,
+    rows: Vec<Vec<Cell>>,
+}
+
+fn raw_shape(t: &RawTable) -> Option<RawShape<'_>> {
+    let s = Schema::of(&t.sql);
+    let width = s.names.len();
+    if width == 0 {
+        return None;
+    }
+    let rows = t.rows.iter().map(|r| r.iter().take(width).cloned().collect()).collect();
+    if !s.special && !s.without_rowid {
+        let key = if s.rowid.is_some() { Vec::new() } else { s.key };
+        return Some(RawShape { name: &t.name, sql: t.sql.clone(), key, rowid: s.rowid, rows });
+    }
+    let quote = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+    let columns: Vec<String> =
+        s.names.iter().zip(&s.types).map(|(n, ty)| format!("{} {ty}", quote(n)).trim_end().to_owned()).collect();
+    let sql = format!("CREATE TABLE {} ({})", quote(&t.name), columns.join(", "));
+    Some(RawShape { name: &t.name, sql, key: Vec::new(), rowid: None, rows })
+}
+
+impl RawShape<'_> {
+    fn table(&self) -> NewTable<'_> {
         NewTable {
-            name: "meta_i",
-            columns: &[("key", "TEXT"), ("value", "INTEGER")],
-            key: &[0],
-            rows: vec![vec![text("v"), Cell::Int(1)]],
-        },
-        NewTable {
-            name: "animationClip",
-            columns: &[("id", "TEXT"), ("data", "BLOB")],
-            key: &[0],
-            rows: vec![vec![text(&uuid), blob(&record)]],
-        },
-        NewTable {
-            name: "layers",
-            columns: &[("id", "TEXT"), ("type", "INTEGER"), ("data", "BLOB")],
-            key: &[0],
-            rows: layers,
-        },
-        NewTable { name: "drawings", columns: &[("id", "TEXT"), ("data", "BLOB")], key: &[0], rows: drawings },
-    ]))
+            sql: Some(&self.sql),
+            rowid: self.rowid,
+            ..NewTable::new(self.name, &[], &self.key, self.rows.clone())
+        }
+    }
+}
+
+/// The deletion lists of a project with nothing to delete.
+fn no_others() -> Value {
+    json!({"v": 1, "dRI": [], "txD": [], "tSD": [], "anD": [], "viD": [], "auD": []})
+}
+
+/// The transform hierarchy without what is gone.
+fn prune_hierarchy(th: &Value, gone: &HashSet<String>) -> Value {
+    let mut th = th.clone();
+    if let Some(m) = th.as_object_mut() {
+        if let Some(Value::Array(roots)) = m.get("r") {
+            let roots = kept::without(roots, gone);
+            m.insert("r".into(), Value::Array(roots));
+        }
+        if let Some(Value::Array(children)) = m.get("c") {
+            let children = kept::pairs_without(children, gone, true);
+            m.insert("c".into(), Value::Array(children));
+        }
+    }
+    th
 }
 
 fn onion(o: &OnionSkin) -> Value {
@@ -271,121 +296,1070 @@ fn looping(l: &Loop) -> Value {
     })
 }
 
-/// The editor's state, in the shape every version reads (its older, project-wide form).
-fn edit_state(p: &Project, state: &EditState, scenes: &[String]) -> Value {
-    let ids = &p.file;
-    let open = state.scene.min(p.scenes.len().saturating_sub(1));
-    let clip = p.scenes.get(open);
-    let row = clip.and_then(|c| c.layers.get(state.layer.min(c.layers.len().saturating_sub(1))));
-    let drawing = row.and_then(|r| r.drawings.iter().find(|d| d.covers(state.frame)));
-    let layer = drawing.and_then(|d| d.layers.get(state.drawing_layer.min(d.layers.len().saturating_sub(1))));
-    let uuid = |id: Option<u64>| id.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id)));
-    let scene = scenes.get(open).map_or(Value::Null, |s| json!(s));
-    json!({
-        "v": 4,
-        "cF": state.frame.max(1),
-        "sC": scene,
-        "sAL": uuid(row.map(|r| r.id)),
-        "sCL": uuid(layer.map(|l| l.id)),
-        "sD": uuid(drawing.map(|d| d.id)),
-        "oS": onion(&state.onion),
-        "lo": looping(&state.looping),
-        "oSE": state.onion_enabled,
-        "tM": if state.keyframe_mode { 1 } else { 0 },
-        "sFW": 30,
-        "cTH": null,
-        "exS": {"v": 1, "re": resolution(p.width, p.height), "iA": true, "cI": scene},
-        "mT": state.magnetic,
-        "sP": [],
-        "cAG": [],
-        "cCG": [],
-        "ssAL": [],
-        "ssCL": [],
-        "ssAD": [],
-        "hP": [],
-        "eP": [],
-    })
+/// The onion skin over the file's own (its keys we don't use kept, its version at least ours).
+fn onion_over(base: Option<&Value>, o: &OnionSkin) -> Value {
+    let mut m = base.and_then(Value::as_object).cloned().unwrap_or_default();
+    let version = m.get("v").and_then(int).unwrap_or(0).max(3);
+    if let Value::Object(ours) = onion(o) {
+        m.extend(ours);
+    }
+    if !o.looped {
+        m.remove("l");
+    }
+    m.insert("v".into(), json!(version));
+    Value::Object(m)
 }
 
-fn data(
-    p: &Project,
-    state: &EditState,
-    scenes: &[String],
-    shared: Vec<Vec<Cell>>,
-    now: &str,
-    created: &str,
-) -> Vec<u8> {
-    let fps = p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps);
-    let record = json!({
-        "v": 1,
-        "id": p.file.project,
-        "na": p.name,
-        "re": resolution(p.width, p.height),
-        "fr": fps,
-        "cD": created,
-        "oD": now,
-        "tC": scenes.first(),
+fn looping_over(base: Option<&Value>, l: &Loop) -> Value {
+    let mut m = base.and_then(Value::as_object).cloned().unwrap_or_default();
+    let version = m.get("v").and_then(int).unwrap_or(0).max(1);
+    if let Value::Object(ours) = looping(l) {
+        m.extend(ours);
+    }
+    m.insert("v".into(), json!(version));
+    Value::Object(m)
+}
+
+/// Applies `f` to the editor state's own part for scene `scene` (newer files keep one per scene:
+/// a scene without one gets one shaped as another's), else to the state itself (older files keep
+/// these once).
+fn per_scene(m: &mut Map<String, Value>, scene: Option<&str>, f: impl FnOnce(&mut Map<String, Value>)) {
+    let newer = m.get("v").and_then(int).is_some_and(|v| v >= 5);
+    let mut at = scene.and_then(|s| {
+        let list = m.get("pCS")?.as_array()?;
+        list.as_chunks::<2>().0.iter().position(|[k, v]| k.as_str() == Some(s) && v.is_object())
     });
-    let others = json!({"v": 1, "dRI": [], "txD": [], "tSD": [], "anD": [], "viD": [], "auD": []});
+    if at.is_none()
+        && newer
+        && let Some(s) = scene
+    {
+        let model = m
+            .get("pCS")
+            .and_then(Value::as_array)
+            .and_then(|l| l.as_chunks::<2>().0.iter().find_map(|[_, v]| v.as_object().cloned()));
+        if let (Some(model), Some(list)) = (model, m.get_mut("pCS").and_then(Value::as_array_mut))
+            && list.len().is_multiple_of(2)
+        {
+            at = Some(list.len() / 2);
+            list.push(json!(s));
+            list.push(Value::Object(model));
+        }
+    }
+    if let Some(i) = at
+        && let Some(own) = m
+            .get_mut("pCS")
+            .and_then(Value::as_array_mut)
+            .and_then(|l| l.get_mut(2 * i + 1))
+            .and_then(Value::as_object_mut)
+    {
+        f(own);
+        return;
+    }
+    f(m);
+}
+
+/// A clip of the older form as a database: its record (without the lists that are tables here)
+/// in the database form's version, and its layers' and drawings' JSON as they were.
+fn legacy_database(uuid: &str, clip: &Value) -> Vec<u8> {
+    let mut record = clip.as_object().cloned().unwrap_or_default();
+    let list = |v: Option<Value>| match v {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let layers: Vec<Vec<Cell>> = list(record.remove("ly"))
+        .iter()
+        .filter_map(|w| {
+            let layer = w.get("l")?;
+            Some(layer_row(str_at(layer, "Id")?, w.get("t")?.as_i64()?, layer))
+        })
+        .collect();
+    let drawings: Vec<Vec<Cell>> =
+        list(record.remove("dr")).iter().filter_map(|d| Some(vec![text(str_at(d, "id")?), blob(d)])).collect();
+    if record.get("v").and_then(int).is_none_or(|v| v < CLIP_RECORD_VERSION) {
+        record.insert("v".into(), json!(CLIP_RECORD_VERSION));
+    }
+    record.entry("ma").or_insert_with(|| json!([]));
+    record.entry("tF").or_insert_with(|| json!(THUMBNAIL_FRAME));
+    let id = record.get("id").and_then(Value::as_str).unwrap_or(uuid).to_owned();
+    let record = Value::Object(record);
     sqlitewrite::write(&[
-        NewTable {
-            name: "meta_i",
-            columns: &[("key", "TEXT"), ("value", "INTEGER")],
-            key: &[0],
-            rows: vec![vec![text("v"), Cell::Int(1)], vec![text("sv"), Cell::Int(2)]],
-        },
-        NewTable {
-            name: "meta_d",
-            columns: &[("key", "TEXT"), ("value", "BLOB")],
-            key: &[0],
-            rows: vec![
-                vec![text("me"), blob(&record)],
-                vec![text("eS"), blob(&edit_state(p, state, scenes))],
-                vec![text("oR"), blob(&others)],
-            ],
-        },
-        NewTable {
-            name: "scenes",
-            columns: &[("id", "TEXT"), ("index", "INTEGER")],
-            key: &[0],
-            rows: scenes.iter().enumerate().map(|(i, s)| vec![text(s), Cell::Int(i as i64)]).collect(),
-        },
-        NewTable {
-            name: "res_anim_clips",
-            columns: &[("id", "TEXT")],
-            key: &[0],
-            rows: scenes.iter().map(|s| vec![text(s)]).collect(),
-        },
-        NewTable { name: "res_video_clips", columns: &[("id", "TEXT")], key: &[0], rows: Vec::new() },
-        NewTable {
-            name: "res_audio_clips",
-            columns: &[("id", "TEXT"), ("fileType", "INTEGER")],
-            key: &[0],
-            rows: Vec::new(),
-        },
-        NewTable {
-            name: "res_shared_textures",
-            columns: &[
-                ("ownerId", "TEXT"),
-                ("ownerType", "INTEGER"),
-                ("textureId", "TEXT"),
-                ("width", "INTEGER"),
-                ("height", "INTEGER"),
-                ("x", "INTEGER"),
-                ("y", "INTEGER"),
-                ("w", "INTEGER"),
-                ("h", "INTEGER"),
-            ],
-            key: &[0, 1],
-            rows: shared,
-        },
-        NewTable {
-            name: "res_shared_owners",
-            columns: &[("ownerId", "TEXT"), ("ownerType", "INTEGER"), ("textureId", "TEXT"), ("index", "INTEGER")],
-            key: &[0, 1],
-            rows: Vec::new(),
-        },
+        NewTable::new("meta_i", &kept::META_I, &[0], vec![vec![text("v"), Cell::Int(1)]]),
+        NewTable::new("animationClip", &kept::CLIP_ROW, &[0], vec![vec![text(&id), blob(&record)]]),
+        NewTable::new("layers", &kept::LAYERS, &[0], layers),
+        NewTable::new("drawings", &kept::DRAWINGS, &[0], drawings),
     ])
+}
+
+struct Writer<'a> {
+    p: &'a Project,
+    ids: &'a FileIds,
+    kept: &'a Kept,
+    now: String,
+    created: String,
+    /// What reading made up and is left out: unchanged, nothing painted.
+    skip: HashSet<Id>,
+    /// Their UUIDs: never named as the selection.
+    skip_uuids: HashSet<String>,
+    alive: Alive,
+    /// Our objects in the file read, by UUID.
+    ours: HashSet<String>,
+    /// The UUIDs of what that file had and this one won't: objects deleted since, and the parts
+    /// that went with them.
+    gone: HashSet<String>,
+    /// Drawing layers whose pixels are as read.
+    same_pixels: HashSet<Id>,
+    /// Pictures written as they were read: no new picture takes their names.
+    protected: HashSet<String>,
+    /// The rows of `res_shared_textures` for our layers, and the picture files.
+    shared: Vec<Vec<Cell>>,
+    textures: BTreeMap<String, Cow<'a, [u8]>>,
+}
+
+impl<'a> Writer<'a> {
+    fn new(p: &'a Project, unix_seconds: i64) -> Writer<'a> {
+        let ids = &p.file;
+        let kept = ids.kept();
+        let now = date(unix_seconds);
+        let created = ids.created.clone().unwrap_or_else(|| now.clone());
+        let mut w = Writer {
+            p,
+            ids,
+            kept,
+            now,
+            created,
+            skip: HashSet::new(),
+            skip_uuids: HashSet::new(),
+            alive: Alive::default(),
+            ours: HashSet::new(),
+            gone: HashSet::new(),
+            same_pixels: HashSet::new(),
+            protected: HashSet::new(),
+            shared: Vec::new(),
+            textures: BTreeMap::new(),
+        };
+        w.skip = w.left_out();
+        w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
+        for clip in &p.scenes {
+            w.alive.scenes.insert(clip.id);
+            for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
+                w.alive.rows.insert(row.id);
+                for d in row.drawings.iter().filter(|d| !w.skip.contains(&d.id)) {
+                    w.alive.drawings.insert(d.id);
+                    for l in d.layers.iter().filter(|l| !w.skip.contains(&l.id)) {
+                        w.alive.layers.insert(l.id);
+                        if let Some(Record { snap: Snap::Pixel { pixels, shared, .. }, .. }) =
+                            kept.records.get(&(Kind::Object, l.id))
+                            && *pixels == l.pixels
+                        {
+                            w.same_pixels.insert(l.id);
+                            if let Some(t) = shared.as_ref().and_then(|c| c.get(2)).and_then(Cell::as_text) {
+                                w.protected.insert(t.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for ((kind, id), r) in &kept.records {
+            let uuid = ids.uuid(*kind, *id);
+            let here = match kind {
+                Kind::Background => w.alive.scenes.contains(id),
+                _ => w.alive.object(*id),
+            };
+            if matches!(r.snap, Snap::Row { .. } | Snap::Drawing { .. } | Snap::Pixel { .. }) {
+                w.ours.insert(uuid.clone());
+            }
+            if !here {
+                w.gone.insert(uuid);
+            }
+        }
+        for (owner, extra) in &kept.extras {
+            let here = w.alive.has(*owner);
+            match extra {
+                Extra::Layer { uuid, .. } | Extra::Drawing { uuid, .. } if !here => {
+                    w.gone.insert(uuid.clone());
+                }
+                Extra::Shared(cells) if here => {
+                    if let Some(t) = cells.get(2).and_then(Cell::as_text) {
+                        w.protected.insert(t.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        w
+    }
+
+    /// What reading made up and is still as made, nothing painted on it: a row (with its
+    /// drawings and layers) for a scene the file gave none, a layer for a drawing it gave none.
+    fn left_out(&self) -> HashSet<Id> {
+        let made = &self.kept.made;
+        let mut out = HashSet::new();
+        if made.is_empty() {
+            return out;
+        }
+        let same_layer = |l: &DrawingLayer, d: Id| {
+            l.pixels.is_clear()
+                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, .. })
+                    if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
+                        && *opacity == l.opacity)
+        };
+        let same_drawing = |d: &Drawing, row: Id| {
+            d.layers.iter().all(|l| same_layer(l, d.id))
+                && matches!(made.get(&d.id), Some(Snap::Drawing { row: r, start, length, layers })
+                    if *r == row && *start == d.start && *length == d.length
+                        && layers.iter().eq(d.layers.iter().map(|l| &l.id)))
+        };
+        for clip in &self.p.scenes {
+            for row in &clip.layers {
+                let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
+                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, drawings })
+                        if *scene == clip.id && *name == row.name && *visible == row.visible
+                            && *locked == row.locked && *onion == row.onion_skin && *opacity == row.opacity
+                            && drawings.iter().eq(row.drawings.iter().map(|d| &d.id)));
+                if same_row {
+                    out.insert(row.id);
+                    out.extend(
+                        row.drawings.iter().flat_map(|d| std::iter::once(d.id).chain(d.layers.iter().map(|l| l.id))),
+                    );
+                    continue;
+                }
+                for d in row.drawings.iter().filter(|d| self.kept.records.contains_key(&(Kind::Object, d.id))) {
+                    out.extend(d.layers.iter().filter(|l| same_layer(l, d.id)).map(|l| l.id));
+                }
+            }
+        }
+        out
+    }
+
+    /// The groups object `id` was in when read.
+    fn path(&self, id: Id) -> Vec<String> {
+        self.kept.records.get(&(Kind::Object, id)).map(|r| r.path.clone()).unwrap_or_default()
+    }
+
+    /// The groups row `row` is in: those it was read in, while it is in the scene it was read in.
+    fn row_path(&self, row: &AnimationLayer, scene: Id) -> Vec<String> {
+        match self.kept.records.get(&(Kind::Object, row.id)) {
+            Some(Record { path, snap: Snap::Row { scene: s, .. }, .. }) if *s == scene => path.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The groups layer `l` is in: those it was read in, while it is in the drawing it was read in.
+    fn layer_path(&self, l: &DrawingLayer, drawing: Id) -> Vec<String> {
+        match self.kept.records.get(&(Kind::Object, l.id)) {
+            Some(Record { path, snap: Snap::Pixel { drawing: d, .. }, .. }) if *d == drawing => path.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The list `original` at `prefix` (a group's children, or a top list) with our objects
+    /// placed as they are now (`now`) and were (`then`); none when that didn't change.
+    fn order(&self, original: Option<&Value>, prefix: &[String], then: &Placed, now: &Placed) -> Option<Vec<Value>> {
+        let before = kept::positioned(then, prefix);
+        let after = kept::positioned(now, prefix);
+        let list = original.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        kept::merge(list, &before, &after, &|u| self.ours.contains(u))
+    }
+
+    /// A selection by UUID: none for what isn't written.
+    fn selection(&self, uuid: &Option<String>) -> Value {
+        match uuid {
+            Some(u) if !self.skip_uuids.contains(u) => json!(u),
+            _ => Value::Null,
+        }
+    }
+
+    fn keep_texture(&mut self, texture: &str) {
+        let kept = self.kept;
+        if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
+            self.textures.entry(texture.to_owned()).or_insert(Cow::Borrowed(bytes.as_slice()));
+        }
+    }
+
+    /// Packs `px` (`w` × `h` premultiplied RGBA, its top-left at `x`, `y`) as layer `l`'s picture,
+    /// its row naming `owner`.
+    fn put_picture(
+        &mut self,
+        l: &DrawingLayer,
+        owner: &str,
+        (x, y): (i32, i32),
+        (w, h): (u32, u32),
+        mut px: Vec<u8>,
+    ) -> Result<(), Error> {
+        let (Ok(tw), Ok(th)) = (u16::try_from(w), u16::try_from(h)) else {
+            return Err(Error::Io(format!("layer \"{}\" is too large to save", l.name)));
+        };
+        swap_red_blue(&mut px);
+        let container = texture::encode(&Texture { width: tw, height: th, pixels: px })
+            .ok_or_else(|| Error::Io(format!("layer \"{}\" couldn't be packed", l.name)))?;
+        // the picture's name: the one read, unless a picture written as read still has it
+        let mut tex = self.ids.uuid(Kind::Texture, l.id);
+        if self.protected.contains(&tex) {
+            tex = self.ids.worked_out(Kind::Texture, l.id);
+        }
+        let n = |v: u32| Cell::Int(i64::from(v));
+        self.shared.push(vec![
+            text(owner),
+            Cell::Int(1),
+            text(&tex),
+            n(w),
+            n(h),
+            Cell::Int(i64::from(x)),
+            Cell::Int(i64::from(y)),
+            n(w),
+            n(h),
+        ]);
+        self.textures.insert(tex, Cow::Owned(container));
+        Ok(())
+    }
+
+    fn pixel_layer(&mut self, l: &DrawingLayer, d: &Drawing, d_uuid: &str) -> Result<(String, Value, bool), Error> {
+        let (ids, kept, p) = (self.ids, self.kept, self.p);
+        let uuid = ids.uuid(Kind::Object, l.id);
+        let Some(Record {
+            json: original,
+            inherit,
+            snap: Snap::Pixel { drawing, name, visible, locked, opacity, shared, .. },
+            ..
+        }) = kept.records.get(&(Kind::Object, l.id))
+        else {
+            // a layer made since
+            let centre = match l.pixels.cropped() {
+                Some((r, px)) => {
+                    self.put_picture(l, &uuid, (r.x0, r.y0), (r.width(), r.height()), px)?;
+                    ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0)
+                }
+                None => (p.width as f32 / 2.0, p.height as f32 / 2.0),
+            };
+            let json = with(
+                base(&uuid, Some(d_uuid), &l.name, l.visible, l.locked, &self.now),
+                json!({
+                    "v": 4,
+                    "op": constant(num(l.opacity)),
+                    "bM": 0,
+                    "tf": still(centre.0, centre.1),
+                    "aL": false,
+                    "lMD": self.now,
+                }),
+            );
+            return Ok((uuid, json, true));
+        };
+        let mut patch = Patch::of(original);
+        if *name != l.name {
+            patch.set("Na", json!(l.name));
+        }
+        if *visible != l.visible {
+            patch.set("Vi", json!(l.visible));
+        }
+        if *locked != l.locked {
+            patch.set("Lo", json!(l.locked));
+        }
+        if *opacity != l.opacity {
+            patch.keyed("op", num(inherit.own_opacity(l.opacity)), true);
+        }
+        if *drawing != d.id {
+            patch.set("DI", json!(d_uuid));
+        }
+        if self.same_pixels.contains(&l.id) {
+            if let Some(cells) = shared {
+                self.shared.push(cells.clone());
+                if let Some(t) = cells.get(2).and_then(Cell::as_text) {
+                    self.keep_texture(t);
+                }
+            }
+        } else {
+            // a new picture, placed so that it shows where it is now: under the layer's own
+            // placement while that only moves it, else with a placement leaving it where it is
+            patch.changed = true;
+            if patch.has("lMD") {
+                patch.set("lMD", json!(self.now));
+            }
+            if let Some((r, px)) = l.pixels.cropped() {
+                let placed = Placement::of(original.get("tf"));
+                let at = if placed.is_move() {
+                    let (dx, dy) = placed.offset();
+                    (r.x0.saturating_sub(dx), r.y0.saturating_sub(dy))
+                } else {
+                    patch.set("tf", still((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0));
+                    (r.x0, r.y0)
+                };
+                self.put_picture(l, &uuid, at, (r.width(), r.height()), px)?;
+            }
+        }
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        Ok((uuid, json, changed))
+    }
+
+    fn drawing(
+        &mut self,
+        row: &AnimationLayer,
+        row_uuid: &str,
+        d: &Drawing,
+        orders: &mut HashMap<Id, (Placed, Placed)>,
+    ) -> Result<DrawingOut, Error> {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, d.id);
+        let mut rows = Vec::new();
+        let mut changed = false;
+        // its layers, bottom first
+        let mut placed_now: Placed = Vec::new();
+        for l in d.layers.iter().rev() {
+            if self.skip.contains(&l.id) {
+                continue;
+            }
+            let (l_uuid, json, ch) = self.pixel_layer(l, d, &uuid)?;
+            changed |= ch;
+            rows.push(layer_row(&l_uuid, 0, &json));
+            placed_now.push((l_uuid, self.layer_path(l, d.id)));
+        }
+        let record = kept.records.get(&(Kind::Object, d.id));
+        let placed_then: Placed = match record.map(|r| &r.snap) {
+            Some(Snap::Drawing { layers, .. }) => {
+                layers.iter().rev().map(|id| (ids.uuid(Kind::Object, *id), self.path(*id))).collect()
+            }
+            _ => Vec::new(),
+        };
+        let json = match record {
+            Some(Record { json: original, snap: Snap::Drawing { row: was, start, length, .. }, .. }) => {
+                let mut patch = Patch::of(original);
+                if (*start, *length) != (d.start, d.length) {
+                    patch.set("s", json!(d.start));
+                    patch.set("e", json!(d.end()));
+                }
+                if *was != row.id {
+                    patch.set("l", json!(row_uuid));
+                }
+                if let Some(list) = self.order(original.get("ly"), &[], &placed_then, &placed_now) {
+                    patch.set("ly", Value::Array(list));
+                }
+                let (json, ch) = patch.done(&["lMD"], &self.now);
+                changed |= ch;
+                json
+            }
+            _ => {
+                changed = true;
+                let ly: Vec<Value> = kept::positioned(&placed_now, &[]).into_iter().map(Value::String).collect();
+                json!({"v": 3, "id": uuid, "l": row_uuid, "s": d.start, "e": d.end(), "ly": ly, "lMD": self.now})
+            }
+        };
+        orders.insert(d.id, (placed_then, placed_now));
+        Ok(DrawingOut { uuid, json, layers: rows, changed })
+    }
+
+    fn row(&mut self, row: &AnimationLayer, orders: &mut HashMap<Id, (Placed, Placed)>) -> Result<RowOut, Error> {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, row.id);
+        let mut out =
+            RowOut { uuid: uuid.clone(), json: Value::Null, layers: Vec::new(), drawings: Vec::new(), changed: false };
+        let mut placed_now: Placed = Vec::new();
+        for d in &row.drawings {
+            if self.skip.contains(&d.id) {
+                continue;
+            }
+            let drawn = self.drawing(row, &uuid, d, orders)?;
+            out.changed |= drawn.changed;
+            out.layers.extend(drawn.layers);
+            out.drawings.push(vec![text(&drawn.uuid), blob(&drawn.json)]);
+            placed_now.push((drawn.uuid, Vec::new()));
+        }
+        out.json = match kept.records.get(&(Kind::Object, row.id)) {
+            Some(Record {
+                json: original,
+                inherit,
+                snap: Snap::Row { name, visible, locked, onion, opacity, drawings, .. },
+                ..
+            }) => {
+                let mut patch = Patch::of(original);
+                if *name != row.name {
+                    patch.set("Na", json!(row.name));
+                }
+                if *visible != row.visible {
+                    patch.set("Vi", json!(row.visible));
+                }
+                if *locked != row.locked {
+                    patch.set("Lo", json!(row.locked));
+                }
+                if *onion != row.onion_skin {
+                    patch.set("oS", json!(row.onion_skin));
+                }
+                if *opacity != row.opacity {
+                    patch.keyed("op", num(inherit.own_opacity(row.opacity)), false);
+                }
+                let placed_then: Placed = drawings.iter().map(|id| (ids.uuid(Kind::Object, *id), Vec::new())).collect();
+                if let Some(list) = self.order(original.get("dr"), &[], &placed_then, &placed_now) {
+                    patch.set("dr", Value::Array(list));
+                }
+                let (json, ch) = patch.done(&["LD"], &self.now);
+                out.changed |= ch;
+                json
+            }
+            _ => {
+                out.changed = true;
+                let dr: Vec<&String> = placed_now.iter().map(|(u, _)| u).collect();
+                with(
+                    base(&uuid, None, &row.name, row.visible, row.locked, &self.now),
+                    json!({
+                        "v": 3,
+                        "iA": false,
+                        "mu": false,
+                        "op": num(row.opacity),
+                        "bM": 200,
+                        "oS": row.onion_skin,
+                        "aL": false,
+                        "dr": dr,
+                    }),
+                )
+            }
+        };
+        Ok(out)
+    }
+
+    fn background(&self, r: &Record, clip: &Clip) -> (Value, bool) {
+        let mut patch = Patch::of(&r.json);
+        if let Snap::Background { colour, visible } = &r.snap {
+            if *colour != clip.background {
+                patch.keyed("co", rgb(clip.background), true);
+            }
+            if *visible != clip.background_visible {
+                patch.set("Vi", json!(clip.background_visible));
+            }
+        }
+        patch.done(&["LD"], &self.now)
+    }
+
+    /// A scene's database, and whether anything in it changed since it was read.
+    fn scene(&mut self, clip: &Clip) -> Result<(Vec<u8>, bool), Error> {
+        let (p, ids, kept) = (self.p, self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, clip.id);
+        let record = kept.records.get(&(Kind::Object, clip.id)).filter(|r| matches!(r.snap, Snap::Clip { .. }));
+        let mut changed = record.is_none();
+        let mut layer_rows = Vec::new();
+        let mut drawing_rows = Vec::new();
+        // the paper: the bottom of the order
+        let paper = ids.uuid(Kind::Background, clip.id);
+        let mut new_paper = false;
+        match kept.records.get(&(Kind::Background, clip.id)) {
+            Some(r) => {
+                let (json, ch) = self.background(r, clip);
+                changed |= ch;
+                layer_rows.push(layer_row(&paper, r.kind, &json));
+            }
+            None => {
+                let same = matches!(record.map(|r| &r.snap), Some(Snap::Clip { background, background_visible, .. })
+                    if *background == clip.background && *background_visible == clip.background_visible);
+                if !same {
+                    new_paper = true;
+                    changed = true;
+                    let json = with(
+                        base(&paper, None, "Background", clip.background_visible, false, &self.now),
+                        json!({"v": 2, "co": constant(rgb(clip.background)), "if": false, "iS": false}),
+                    );
+                    layer_rows.push(layer_row(&paper, 11, &json));
+                }
+            }
+        }
+        // the rows, bottom first (ours are top first)
+        let mut placed_now: Placed = Vec::new();
+        let mut orders: HashMap<Id, (Placed, Placed)> = HashMap::new();
+        for row in clip.layers.iter().rev() {
+            if self.skip.contains(&row.id) {
+                continue;
+            }
+            let out = self.row(row, &mut orders)?;
+            changed |= out.changed;
+            layer_rows.push(layer_row(&out.uuid, 10, &out.json));
+            layer_rows.extend(out.layers);
+            drawing_rows.extend(out.drawings);
+            placed_now.push((out.uuid, self.row_path(row, clip.id)));
+        }
+        let placed_then: Placed = match record.map(|r| &r.snap) {
+            Some(Snap::Clip { rows, .. }) => {
+                rows.iter().rev().map(|id| (ids.uuid(Kind::Object, *id), self.path(*id))).collect()
+            }
+            _ => Vec::new(),
+        };
+        // the parts we don't show that belong here; a group's children with ours where they are now
+        let rows_here: HashSet<Id> =
+            clip.layers.iter().map(|r| r.id).filter(|id| self.alive.rows.contains(id)).collect();
+        let drawings_here: HashSet<Id> = clip
+            .layers
+            .iter()
+            .flat_map(|r| &r.drawings)
+            .map(|d| d.id)
+            .filter(|id| self.alive.drawings.contains(id))
+            .collect();
+        let mut clip_rows = Vec::new();
+        for (owner, extra) in &kept.extras {
+            let here = match owner {
+                Owner::Scene(id) => *id == clip.id,
+                Owner::Row(id) => rows_here.contains(id),
+                Owner::Drawing(id) => drawings_here.contains(id),
+                Owner::Project => false,
+            };
+            if !here {
+                continue;
+            }
+            match extra {
+                Extra::Layer { uuid, kind, json, path } => {
+                    let lists = match owner {
+                        Owner::Scene(_) => Some((&placed_then, &placed_now)),
+                        Owner::Drawing(d) => orders.get(d).map(|(then, now)| (then, now)),
+                        _ => None,
+                    };
+                    let prefix = [path.as_slice(), std::slice::from_ref(uuid)].concat();
+                    let children = lists
+                        .filter(|_| *kind == 5)
+                        .and_then(|(then, now)| self.order(json.get("ch"), &prefix, then, now));
+                    match children {
+                        Some(children) => {
+                            changed = true;
+                            let mut json = json.clone();
+                            if let Some(m) = json.as_object_mut() {
+                                m.insert("ch".into(), Value::Array(children));
+                            }
+                            layer_rows.push(layer_row(uuid, *kind, &json));
+                        }
+                        None => layer_rows.push(layer_row(uuid, *kind, json)),
+                    }
+                }
+                Extra::Drawing { uuid, json } => drawing_rows.push(vec![text(uuid), blob(json)]),
+                Extra::Row { table, cells } => match table {
+                    SceneTable::AnimationClip => clip_rows.push(cells.clone()),
+                    SceneTable::Layers => layer_rows.push(cells.clone()),
+                    SceneTable::Drawings => drawing_rows.push(cells.clone()),
+                },
+                Extra::Shared(_) => {}
+            }
+        }
+        // the scene's own record
+        let record_json = match record {
+            Some(r) => {
+                let mut patch = Patch::of(&r.json);
+                if let Snap::Clip { name, fps, size, .. } = &r.snap {
+                    // the database form's record
+                    if i64_at(&r.json, "v").is_none_or(|v| v < CLIP_RECORD_VERSION) {
+                        patch.settle("v", json!(CLIP_RECORD_VERSION));
+                    }
+                    if !patch.has("ma") {
+                        patch.settle("ma", json!([]));
+                    }
+                    if !patch.has("tF") {
+                        patch.settle("tF", json!(THUMBNAIL_FRAME));
+                    }
+                    if *name != clip.name {
+                        patch.set("na", json!(clip.name));
+                    }
+                    if *fps != clip.fps {
+                        patch.set("fr", json!(clip.fps));
+                    }
+                    if *size != (p.width, p.height) {
+                        patch.set("re", resolution(p.width, p.height));
+                    }
+                }
+                let mut order = self.order(r.json.get("lO"), &[], &placed_then, &placed_now);
+                if new_paper {
+                    let mut list = order
+                        .unwrap_or_else(|| r.json.get("lO").and_then(Value::as_array).cloned().unwrap_or_default());
+                    list.insert(0, json!(paper));
+                    order = Some(list);
+                }
+                if let Some(list) = order {
+                    patch.set("lO", Value::Array(list));
+                }
+                if let Some(th) = r.json.get("tH") {
+                    patch.set("tH", prune_hierarchy(th, &self.gone));
+                }
+                patch.changed |= changed;
+                let (json, ch) = patch.done(&["lMD"], &self.now);
+                changed = ch;
+                json
+            }
+            None => {
+                let order: Vec<Value> = std::iter::once(json!(paper))
+                    .chain(kept::positioned(&placed_now, &[]).into_iter().map(Value::String))
+                    .collect();
+                json!({
+                    "v": CLIP_RECORD_VERSION,
+                    "lMD": self.now,
+                    "id": uuid,
+                    "na": clip.name,
+                    "cD": self.created,
+                    "re": resolution(p.width, p.height),
+                    "fr": clip.fps,
+                    "tH": {"v": 1, "r": [], "c": []},
+                    "cL": null,
+                    "lO": order,
+                    "tF": THUMBNAIL_FRAME,
+                    "ma": [],
+                })
+            }
+        };
+        let scene_kept = kept.scenes.get(&clip.id);
+        let mut meta_i = scene_kept.map(|s| s.meta_i.clone()).unwrap_or_default();
+        if !meta_i.iter().any(|r| r.first().and_then(Cell::as_text) == Some("v")) {
+            meta_i.insert(0, vec![text("v"), Cell::Int(1)]);
+        }
+        let mut clip_table = vec![vec![text(&uuid), blob(&record_json)]];
+        clip_table.extend(clip_rows);
+        let raw: Vec<RawShape> =
+            scene_kept.map(|s| s.tables.iter().filter_map(raw_shape).collect()).unwrap_or_default();
+        let mut tables = vec![
+            NewTable::new("meta_i", &kept::META_I, &[0], meta_i),
+            NewTable::new("animationClip", &kept::CLIP_ROW, &[0], clip_table),
+            NewTable::new("layers", &kept::LAYERS, &[0], layer_rows),
+            NewTable::new("drawings", &kept::DRAWINGS, &[0], drawing_rows),
+        ];
+        tables.extend(raw.iter().map(RawShape::table));
+        Ok((sqlitewrite::write(&tables), changed))
+    }
+
+    /// The editor's state, in the shape every version reads (its older, project-wide form).
+    fn fresh_edit(&self, view: &EditView) -> Value {
+        let p = self.p;
+        let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
+        json!({
+            "v": 4,
+            "cF": view.frame,
+            "sC": scene,
+            "sAL": self.selection(&view.row),
+            "sCL": self.selection(&view.layer),
+            "sD": self.selection(&view.drawing),
+            "oS": onion(&view.onion),
+            "lo": looping(&view.looping),
+            "oSE": view.onion_enabled,
+            "tM": if view.keyframe_mode { 1 } else { 0 },
+            "sFW": 30,
+            "cTH": null,
+            "exS": {"v": 1, "re": resolution(p.width, p.height), "iA": true, "cI": scene},
+            "mT": view.magnetic,
+            "sP": [],
+            "cAG": [],
+            "cCG": [],
+            "ssAL": [],
+            "ssCL": [],
+            "ssAD": [],
+            "hP": [],
+            "eP": [],
+        })
+    }
+
+    /// The editor's state over the file's: what changed written in its place (per scene in newer
+    /// files), what is gone taken out of its selections and lists.
+    fn edit_state(&self, pk: &ProjectKept, view: &EditView, scenes: &[String]) -> Value {
+        let (Some(original), Some(then)) = (pk.edit.as_ref(), pk.edit_view.as_ref()) else {
+            return self.fresh_edit(view);
+        };
+        let mut m = original.as_object().cloned().unwrap_or_default();
+        if view.frame != then.frame {
+            m.insert("cF".into(), json!(view.frame));
+        }
+        if view.scene != then.scene {
+            m.insert("sC".into(), view.scene.as_ref().map_or(Value::Null, |s| json!(s)));
+        }
+        if view.row != then.row {
+            m.insert("sAL".into(), self.selection(&view.row));
+        }
+        if view.layer != then.layer {
+            m.insert("sCL".into(), self.selection(&view.layer));
+        }
+        if view.drawing != then.drawing {
+            m.insert("sD".into(), self.selection(&view.drawing));
+        }
+        if view.magnetic != then.magnetic {
+            m.insert("mT".into(), json!(view.magnetic));
+        }
+        if view.onion != then.onion {
+            let over = onion_over(m.get("oS"), &view.onion);
+            m.insert("oS".into(), over);
+        }
+        if (view.onion_enabled, view.looping, view.keyframe_mode)
+            != (then.onion_enabled, then.looping, then.keyframe_mode)
+        {
+            per_scene(&mut m, view.scene.as_deref(), |own| {
+                if view.onion_enabled != then.onion_enabled {
+                    own.insert("oSE".into(), json!(view.onion_enabled));
+                }
+                if view.looping != then.looping {
+                    let over = looping_over(own.get("lo"), &view.looping);
+                    own.insert("lo".into(), over);
+                }
+                if view.keyframe_mode != then.keyframe_mode {
+                    own.insert("tM".into(), json!(u8::from(view.keyframe_mode)));
+                }
+            });
+        }
+        let gone = &self.gone;
+        if !gone.is_empty() {
+            for key in ["ssAL", "ssCL", "ssAD", "ssEF", "sCG", "sKI", "sPC", "cAG", "cCG", "sP", "sKF"] {
+                if let Some(Value::Array(list)) = m.get(key) {
+                    let rest = kept::without(list, gone);
+                    m.insert(key.into(), Value::Array(rest));
+                }
+            }
+            for key in ["hP", "eP", "hC", "eC", "pCS"] {
+                if let Some(Value::Array(list)) = m.get(key) {
+                    let rest = kept::pairs_without(list, gone, false);
+                    m.insert(key.into(), Value::Array(rest));
+                }
+            }
+            for key in ["sC", "sAL", "sCL", "sD", "sE"] {
+                if m.get(key).and_then(Value::as_str).is_some_and(|s| gone.contains(s)) {
+                    m.insert(key.into(), Value::Null);
+                }
+            }
+            if let Some(Value::Object(export)) = m.get_mut("exS")
+                && export.get("cI").and_then(Value::as_str).is_some_and(|c| gone.contains(c))
+            {
+                export.insert("cI".into(), scenes.first().map_or(Value::Null, |s| json!(s)));
+            }
+        }
+        Value::Object(m)
+    }
+
+    /// The project record over the file's.
+    fn project_record(&self, pk: &ProjectKept, scenes: &[String], clips: &HashSet<String>) -> Value {
+        let p = self.p;
+        let mut patch = Patch::of(&pk.record);
+        if !patch.has("v") {
+            patch.settle("v", json!(1));
+        }
+        patch.settle("id", json!(self.ids.project));
+        if pk.name != p.name || !patch.has("na") {
+            patch.set("na", json!(p.name));
+        }
+        if pk.size != (p.width, p.height) || !patch.has("re") {
+            patch.set("re", resolution(p.width, p.height));
+        }
+        if !patch.has("fr") {
+            patch.settle("fr", json!(p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps)));
+        }
+        if !patch.has("cD") {
+            patch.settle("cD", json!(self.created));
+        }
+        patch.settle("oD", json!(self.now));
+        // the clip showing as the project's thumbnail: as it was while there is that clip
+        if !patch.m.get("tC").and_then(Value::as_str).is_some_and(|c| clips.contains(c)) {
+            patch.settle("tC", scenes.first().map_or(Value::Null, |s| json!(s)));
+        }
+        Value::Object(patch.m)
+    }
+
+    fn fresh_data(&self, view: &EditView, scenes: &[String], shared: Vec<Vec<Cell>>) -> Vec<u8> {
+        let p = self.p;
+        let fps = p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps);
+        let record = json!({
+            "v": 1,
+            "id": self.ids.project,
+            "na": p.name,
+            "re": resolution(p.width, p.height),
+            "fr": fps,
+            "cD": self.created,
+            "oD": self.now,
+            "tC": scenes.first(),
+        });
+        sqlitewrite::write(&[
+            NewTable::new(
+                "meta_i",
+                &kept::META_I,
+                &[0],
+                vec![vec![text("v"), Cell::Int(1)], vec![text("sv"), Cell::Int(2)]],
+            ),
+            NewTable::new(
+                "meta_d",
+                &kept::META_D,
+                &[0],
+                vec![
+                    vec![text("me"), blob(&record)],
+                    vec![text("eS"), blob(&self.fresh_edit(view))],
+                    vec![text("oR"), blob(&no_others())],
+                ],
+            ),
+            NewTable::new(
+                "scenes",
+                &kept::SCENES,
+                &[0],
+                scenes.iter().enumerate().map(|(i, s)| vec![text(s), Cell::Int(i as i64)]).collect(),
+            ),
+            NewTable::new("res_anim_clips", &kept::CLIPS, &[0], scenes.iter().map(|s| vec![text(s)]).collect()),
+            NewTable::new("res_video_clips", &kept::CLIPS, &[0], Vec::new()),
+            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], Vec::new()),
+            NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
+            NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], Vec::new()),
+        ])
+    }
+
+    /// The project database.
+    fn data(&mut self, state: &EditState, scenes: &[String]) -> Vec<u8> {
+        let (p, kept) = (self.p, self.kept);
+        let view = kept::edit_view(p, state, scenes);
+        // the pictures: ours, then those of the parts kept that are still here
+        let mut shared = std::mem::take(&mut self.shared);
+        for (owner, extra) in &kept.extras {
+            if let Extra::Shared(cells) = extra
+                && self.alive.has(*owner)
+            {
+                shared.push(cells.clone());
+                if let Some(t) = cells.get(2).and_then(Cell::as_text) {
+                    self.keep_texture(t);
+                }
+            }
+        }
+        let Some(pk) = kept.project.as_ref() else {
+            return self.fresh_data(&view, scenes, shared);
+        };
+        // every clip: our scenes, and those listed we don't read (symbols' own, scenes not read)
+        let mut clips: Vec<Vec<Cell>> = pk
+            .anim_clips
+            .iter()
+            .filter(|r| !r.first().and_then(Cell::as_text).is_some_and(|id| self.gone.contains(id)))
+            .cloned()
+            .collect();
+        for s in scenes {
+            if !clips.iter().any(|r| r.first().and_then(Cell::as_text) == Some(s.as_str())) {
+                clips.push(vec![text(s)]);
+            }
+        }
+        let clip_ids: HashSet<String> =
+            clips.iter().filter_map(|r| r.first().and_then(Cell::as_text)).map(str::to_owned).collect();
+        let record = self.project_record(pk, scenes, &clip_ids);
+        let edit = self.edit_state(pk, &view, scenes);
+        let mut meta_d = Vec::new();
+        let (mut has_record, mut has_edit, mut has_others) = (false, false, false);
+        for entry in &pk.meta_d {
+            match entry {
+                MetaD::Record => {
+                    has_record = true;
+                    meta_d.push(vec![text("me"), blob(&record)]);
+                }
+                MetaD::Edit => {
+                    has_edit = true;
+                    meta_d.push(vec![text("eS"), blob(&edit)]);
+                }
+                MetaD::Raw(cells) => {
+                    has_others |= cells.first().and_then(Cell::as_text) == Some("oR");
+                    meta_d.push(cells.clone());
+                }
+            }
+        }
+        if !has_record {
+            meta_d.insert(0, vec![text("me"), blob(&record)]);
+        }
+        if !has_edit {
+            meta_d.push(vec![text("eS"), blob(&edit)]);
+        }
+        if !has_others {
+            meta_d.push(vec![text("oR"), blob(&no_others())]);
+        }
+        let mut meta_i = pk.meta_i.clone();
+        for (key, value) in [("v", 1), ("sv", 2)] {
+            if !meta_i.iter().any(|r| r.first().and_then(Cell::as_text) == Some(key)) {
+                meta_i.push(vec![text(key), Cell::Int(value)]);
+            }
+        }
+        // the scenes: ours as they are now, those we couldn't read where they were
+        let listed: Vec<Value> = pk.scenes.iter().map(|s| json!(s)).collect();
+        let read: HashSet<&str> = pk.scenes_read.iter().map(String::as_str).collect();
+        let order = kept::merge(&listed, &pk.scenes_read, scenes, &|u| read.contains(u)).unwrap_or(listed);
+        let scene_rows: Vec<Vec<Cell>> = order
+            .iter()
+            .filter_map(Value::as_str)
+            .enumerate()
+            .map(|(i, s)| vec![text(s), Cell::Int(i as i64)])
+            .collect();
+        // the owner lists of pictures, for owners still holding them
+        let cell = |r: &[Cell], at: usize| r.get(at).cloned();
+        let held: HashSet<String> = shared
+            .iter()
+            .map(|r| format!("{:?}{:?}{:?}", cell(r, 0), cell(r, 1).and_then(|c| c.as_int()), cell(r, 2)))
+            .collect();
+        let owners: Vec<Vec<Cell>> = pk
+            .owners
+            .iter()
+            .filter(|r| {
+                held.contains(&format!("{:?}{:?}{:?}", cell(r, 0), cell(r, 1).and_then(|c| c.as_int()), cell(r, 2)))
+            })
+            .cloned()
+            .collect();
+        let raw: Vec<RawShape> = pk.tables.iter().filter_map(raw_shape).collect();
+        let mut tables = vec![
+            NewTable::new("meta_i", &kept::META_I, &[0], meta_i),
+            NewTable::new("meta_d", &kept::META_D, &[0], meta_d),
+            NewTable::new("scenes", &kept::SCENES, &[0], scene_rows),
+            NewTable::new("res_anim_clips", &kept::CLIPS, &[0], clips),
+            NewTable::new("res_video_clips", &kept::CLIPS, &[0], pk.video_clips.clone()),
+            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], pk.audio_clips.clone()),
+            NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
+            NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], owners),
+        ];
+        tables.extend(raw.iter().map(RawShape::table));
+        sqlitewrite::write(&tables)
+    }
+
+    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
+        let (p, ids, kept) = (self.p, self.ids, self.kept);
+        let scenes: Vec<String> = p.scenes.iter().map(|c| ids.uuid(Kind::Object, c.id)).collect();
+        let (tw, th) = thumbnail_size(p.width, p.height);
+        let pk = kept.project.as_ref();
+        // every file but `data` by its path in the project folder (folders without contents)
+        let mut files: BTreeMap<String, Option<Cow<'a, [u8]>>> = BTreeMap::new();
+        for (clip, uuid) in p.scenes.iter().zip(&scenes) {
+            let (db, changed) = self.scene(clip)?;
+            files.insert(format!("Animations/{uuid}.tsanim"), Some(Cow::Owned(db)));
+            // a scene saved unchanged keeps its thumbnail
+            let png = match pk.and_then(|pk| pk.thumbnails.get(uuid)).filter(|_| !changed) {
+                Some(png) => Cow::Borrowed(png.as_slice()),
+                None => {
+                    Cow::Owned(png::encode(tw, th, &render_frame(p, clip, THUMBNAIL_FRAME, tw, th)).unwrap_or_default())
+                }
+            };
+            files.insert(format!("Thumbnails/{uuid}.png"), Some(png));
+        }
+        let data = self.data(state, &scenes);
+        for (uuid, bytes) in std::mem::take(&mut self.textures) {
+            files.insert(format!("Textures/{uuid}"), Some(bytes));
+        }
+        if let Some(pk) = pk {
+            for (uuid, clip) in &pk.legacy_clips {
+                files
+                    .entry(format!("Animations/{uuid}.tsanim"))
+                    .or_insert_with(|| Some(Cow::Owned(legacy_database(uuid, clip))));
+            }
+            for (path, bytes) in &pk.files {
+                files.entry(path.clone()).or_insert(Some(Cow::Borrowed(bytes.as_slice())));
+            }
+            for dir in &pk.folders {
+                files.entry(format!("{dir}/")).or_insert(None);
+            }
+        }
+        for dir in ["Animations/", "Textures/", "Thumbnails/", "Audio/", "Videos/"] {
+            files.entry(dir.to_owned()).or_insert(None);
+        }
+        // each file's folders; nothing both a file and a folder, nothing where `data` goes
+        let paths: Vec<String> = files.keys().filter(|k| !k.ends_with('/')).cloned().collect();
+        for path in &paths {
+            for (i, _) in path.match_indices('/') {
+                if let Some(dir) = path.get(..=i) {
+                    files.entry(dir.to_owned()).or_insert(None);
+                }
+            }
+        }
+        files.retain(|k, _| k != "data" && !k.starts_with("data/"));
+        let folders: HashSet<String> = files.keys().filter_map(|k| k.strip_suffix('/')).map(str::to_owned).collect();
+        files.retain(|k, v| v.is_none() || !folders.contains(k.as_str()));
+        // the folder is named after the project
+        let folder = if is_plain(&ids.project) { ids.project.clone() } else { random_uuid() };
+        let mut zip = ZipWriter::new(unix_seconds);
+        zip.folder(&folder);
+        zip.file(&format!("{folder}/data"), &data);
+        for (path, content) in &files {
+            match content {
+                None => zip.folder(&format!("{folder}/{path}")),
+                Some(bytes) => zip.file(&format!("{folder}/{path}"), bytes),
+            }
+        }
+        Ok(zip.finish())
+    }
 }
 
 /// A scene's thumbnail size: its canvas fitted into [`THUMBNAIL`] square.
@@ -448,38 +1422,5 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
 
 /// Writes the project file.
 pub(super) fn project(p: &Project, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
-    let ids = &p.file;
-    let now = date(unix_seconds);
-    let created = ids.created.clone().unwrap_or_else(|| now.clone());
-    let scenes: Vec<String> = p.scenes.iter().map(|c| ids.uuid(Kind::Object, c.id)).collect();
-    let mut files = Files { textures: Vec::new(), shared: Vec::new() };
-    let mut animations = Vec::with_capacity(p.scenes.len());
-    let mut thumbnails = Vec::with_capacity(p.scenes.len());
-    let (tw, th) = thumbnail_size(p.width, p.height);
-    for (clip, uuid) in p.scenes.iter().zip(&scenes) {
-        animations.push((uuid, scene(p, clip, &now, &created, &mut files)?));
-        let png = png::encode(tw, th, &render_frame(p, clip, THUMBNAIL_FRAME, tw, th)).unwrap_or_default();
-        thumbnails.push((uuid, png));
-    }
-    let data = data(p, state, &scenes, std::mem::take(&mut files.shared), &now, &created);
-    // the folder is named after the project
-    let folder = if is_plain(&ids.project) { ids.project.clone() } else { random_uuid() };
-    let mut zip = ZipWriter::new(unix_seconds);
-    zip.folder(&folder);
-    zip.file(&format!("{folder}/data"), &data);
-    zip.folder(&format!("{folder}/Animations"));
-    for (uuid, db) in &animations {
-        zip.file(&format!("{folder}/Animations/{uuid}.tsanim"), db);
-    }
-    zip.folder(&format!("{folder}/Textures"));
-    for (uuid, container) in &files.textures {
-        zip.file(&format!("{folder}/Textures/{uuid}"), container);
-    }
-    zip.folder(&format!("{folder}/Thumbnails"));
-    for (uuid, png) in &thumbnails {
-        zip.file(&format!("{folder}/Thumbnails/{uuid}.png"), png);
-    }
-    zip.folder(&format!("{folder}/Audio"));
-    zip.folder(&format!("{folder}/Videos"));
-    Ok(zip.finish())
+    Writer::new(p, unix_seconds).run(state, unix_seconds)
 }

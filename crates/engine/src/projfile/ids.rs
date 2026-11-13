@@ -1,13 +1,14 @@
-//! What ties a project to its file: the project's UUID, its creation date, and the UUID each of
-//! its objects had in the file it was read from. Objects made since get UUIDs worked out from a
-//! random number kept with the project and their own id, so saving twice gives them the same
-//! ones.
+//! What ties a project to its file: the project's UUID, its creation date, the UUID each of its
+//! objects had in the file it was read from, and everything else that file held (see `kept`).
+//! Objects made since get UUIDs worked out from a random number kept with the project and their
+//! own id, so saving twice gives them the same ones.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::kept::Kept;
 use crate::project::Id;
 
 /// What a UUID names: the project's own objects share one id space, a scene's paper and a
@@ -22,7 +23,7 @@ pub enum Kind {
     Texture,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct FileIds {
     /// The project's UUID (upper case, hyphenated).
     pub project: String,
@@ -33,6 +34,18 @@ pub struct FileIds {
     salt: u64,
     /// The UUIDs read, shared between copies of the project (undo steps keep one each).
     read: Arc<HashMap<(Kind, Id), String>>,
+    /// What else the file held, shared the same way (never changed once read).
+    kept: Arc<Kept>,
+}
+
+impl PartialEq for FileIds {
+    fn eq(&self, other: &FileIds) -> bool {
+        self.project == other.project
+            && self.created == other.created
+            && self.salt == other.salt
+            && self.read == other.read
+            && Arc::ptr_eq(&self.kept, &other.kept)
+    }
 }
 
 impl Default for FileIds {
@@ -44,19 +57,41 @@ impl Default for FileIds {
 impl FileIds {
     /// For a new project: a new UUID of its own.
     pub fn new() -> FileIds {
-        FileIds { project: random_uuid(), created: None, salt: random_u64(), read: Arc::new(HashMap::new()) }
+        FileIds {
+            project: random_uuid(),
+            created: None,
+            salt: random_u64(),
+            read: Arc::new(HashMap::new()),
+            kept: Arc::new(Kept::default()),
+        }
     }
 
     /// For a project read from a file with UUID `project`.
     pub fn read(project: String, created: Option<String>, read: HashMap<(Kind, Id), String>) -> FileIds {
-        FileIds { project, created, salt: random_u64(), read: Arc::new(read) }
+        FileIds { project, created, salt: random_u64(), read: Arc::new(read), kept: Arc::new(Kept::default()) }
+    }
+
+    /// With what else the file held.
+    pub(crate) fn with_kept(mut self, kept: Kept) -> FileIds {
+        self.kept = Arc::new(kept);
+        self
+    }
+
+    /// What else the file held.
+    pub(crate) fn kept(&self) -> &Kept {
+        &self.kept
     }
 
     /// The UUID of the `kind` of thing belonging to object `id`: the one read, else one worked out.
     pub fn uuid(&self, kind: Kind, id: Id) -> String {
-        if let Some(u) = self.read.get(&(kind, id)) {
-            return u.clone();
+        match self.read.get(&(kind, id)) {
+            Some(u) => u.clone(),
+            None => self.worked_out(kind, id),
         }
+    }
+
+    /// A UUID for the `kind` of thing belonging to object `id` worked out afresh, whatever was read.
+    pub fn worked_out(&self, kind: Kind, id: Id) -> String {
         let tag = match kind {
             Kind::Object => 1u64,
             Kind::Background => 2,

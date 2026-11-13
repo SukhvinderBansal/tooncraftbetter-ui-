@@ -117,6 +117,19 @@ impl Database<'_> {
         Some((root, sql))
     }
 
+    /// Every table's name and `CREATE TABLE` statement, in the schema's order.
+    pub fn tables(&self) -> Vec<(String, String)> {
+        self.rows(1)
+            .into_iter()
+            .filter(|(_, r)| r.first().and_then(Value::as_text) == Some("table"))
+            .filter_map(|(_, r)| {
+                let name = r.get(1)?.as_text()?.to_owned();
+                let sql = r.get(4).and_then(Value::as_text).unwrap_or_default().to_owned();
+                Some((name, sql))
+            })
+            .collect()
+    }
+
     /// The table named `name` (any case); none if there is none.
     pub fn table(&self, name: &str) -> Option<Table> {
         let (root, sql) = self.entry("table", name)?;
@@ -356,21 +369,35 @@ impl Database<'_> {
 }
 
 /// What a `CREATE TABLE` statement says of the table's columns.
-#[derive(Debug, PartialEq)]
-struct Schema {
-    names: Vec<String>,
+#[derive(Debug, Default, PartialEq)]
+pub struct Schema {
+    pub names: Vec<String>,
+    /// Each column's declared type (empty for none).
+    pub types: Vec<String>,
     /// The column that is the row's id (an `INTEGER PRIMARY KEY`), if one is.
-    rowid: Option<usize>,
+    pub rowid: Option<usize>,
     /// The primary key's columns, in the key's order.
-    key: Vec<usize>,
+    pub key: Vec<usize>,
     /// Declared `WITHOUT ROWID`: the rows are kept in an index b-tree.
-    without_rowid: bool,
+    pub without_rowid: bool,
+    /// Has a `UNIQUE` constraint or a `COLLATE` clause: an index SQLite keeps for it, or the key's
+    /// order, isn't what a plain key gives.
+    pub special: bool,
 }
 
+/// Whether `flat` (in capitals) holds `word` as a word of its own.
+fn has_word(flat: &str, word: &str) -> bool {
+    flat.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == word)
+}
+
+/// The words that end a column's type and start its constraints.
+const CONSTRAINTS: [&str; 11] =
+    ["CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", "REFERENCES", "GENERATED", "AS"];
+
 impl Schema {
-    fn of(sql: &str) -> Schema {
+    pub fn of(sql: &str) -> Schema {
         let (Some(open), Some(close)) = (sql.find('('), sql.rfind(')')) else {
-            return Schema { names: Vec::new(), rowid: None, key: Vec::new(), without_rowid: false };
+            return Schema::default();
         };
         let after = sql.get(close + 1..).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         let without_rowid = after.to_ascii_uppercase().contains("WITHOUT ROWID");
@@ -392,7 +419,9 @@ impl Schema {
         let unquote =
             |s: &str| s.trim().trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']' || c == '\'').to_owned();
         let mut names = Vec::new();
+        let mut types = Vec::new();
         let mut integer = Vec::new();
+        let mut special = false;
         // the primary key: a column's own (and whether it is the row's id), or the table's columns
         let mut rowid = None;
         let mut own_key = None;
@@ -401,6 +430,8 @@ impl Schema {
             // the words in capitals, one space apart (as `PRIMARY KEY` may not be)
             let flat = part.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
             let key = flat.find("PRIMARY KEY").and_then(|at| flat.get(at + "PRIMARY KEY".len()..));
+            special |=
+                has_word(&flat, "UNIQUE") || has_word(&flat, "COLLATE") || (key.is_some() && has_word(&flat, "DESC"));
             // table constraints, not columns (their keyword may run into a parenthesis)
             let word: String = flat.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             if ["PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "CONSTRAINT"].contains(&word.as_str()) {
@@ -415,7 +446,9 @@ impl Schema {
             }
             let mut words = part.split_whitespace();
             let name = unquote(words.next().unwrap_or_default());
-            let is_integer = words.next().is_some_and(|t| t.eq_ignore_ascii_case("INTEGER"));
+            let kind: Vec<&str> =
+                words.take_while(|w| !CONSTRAINTS.contains(&w.to_ascii_uppercase().as_str())).collect();
+            let is_integer = kind.first().is_some_and(|t| t.eq_ignore_ascii_case("INTEGER"));
             if key.is_some() {
                 own_key = Some(names.len());
             }
@@ -424,6 +457,7 @@ impl Schema {
                 rowid = Some(names.len());
             }
             names.push(name);
+            types.push(kind.join(" "));
             integer.push(is_integer);
         }
         let key: Vec<usize> = match own_key {
@@ -441,7 +475,7 @@ impl Schema {
         if without_rowid {
             rowid = None;
         }
-        Schema { names, rowid, key, without_rowid }
+        Schema { names, types, rowid, key, without_rowid, special }
     }
 }
 
@@ -503,6 +537,19 @@ mod tests {
         assert_eq!(s("CREATE TABLE t(id INTEGER PRIMARY KEY DESC)").0, None);
         assert_eq!(s("CREATE TABLE t(id INT PRIMARY KEY)").0, None);
         assert_eq!(Schema::of("CREATE TABLE t(a, b)").names, ["a", "b"]);
+    }
+
+    #[test]
+    fn column_types_and_what_needs_more_than_a_plain_key_are_seen() {
+        let s = Schema::of("CREATE TABLE f(\"id\" TEXT PRIMARY KEY NOT NULL, n VARCHAR(20) DEFAULT 'x', d, b blob)");
+        assert_eq!(s.types, ["TEXT", "VARCHAR(20)", "", "blob"]);
+        assert!(!s.special);
+        assert!(Schema::of("CREATE TABLE u(a TEXT UNIQUE, b)").special);
+        assert!(Schema::of("CREATE TABLE u(a TEXT, b, UNIQUE (a, b))").special);
+        assert!(Schema::of("CREATE TABLE u(a TEXT PRIMARY KEY COLLATE NOCASE)").special);
+        assert!(Schema::of("CREATE TABLE u(a TEXT, PRIMARY KEY (a DESC))").special);
+        // a word that only holds one of those isn't one
+        assert!(!Schema::of("CREATE TABLE u(unique_id TEXT, collated INTEGER)").special);
     }
 
     #[test]

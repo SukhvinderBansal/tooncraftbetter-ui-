@@ -9,11 +9,13 @@
 //! `data` and the scenes are SQLite databases whose rows hold JSON with two-letter keys; older
 //! files hold the same JSON as plain files, which we read too. We write the database form.
 //!
-//! What our model doesn't hold (symbols, text, paths, cameras, sound, effects, blend modes,
-//! keyframes beyond the first) is left out on reading, and said so in [`Opened::skipped`].
+//! What our model doesn't hold (symbols, text, paths, cameras, sound, effects, groups, keyframes
+//! beyond the first, keys we don't use, other tables and files) is kept as it was read and written
+//! back untouched (see `kept`); [`Opened::skipped`] says what of it isn't shown.
 
 mod ids;
 mod json;
+mod kept;
 mod png;
 mod read;
 mod sqlite;
@@ -97,7 +99,8 @@ impl Default for EditState {
 pub struct Opened {
     pub project: Project,
     pub state: EditState,
-    /// What was left out or changed, in our words ("text layer", "symbol scene" …), and how many.
+    /// What isn't shown, or is shown otherwise than it is, in our words ("text layer", "symbol
+    /// scene" …), and how many. It is kept all the same, and saved back as it was.
     pub skipped: Vec<(String, usize)>,
 }
 
@@ -141,7 +144,27 @@ pub fn file_name(name: &str) -> String {
 trait Source {
     /// The file at `path` (inside the project folder, `/`-separated), if there is one.
     fn file(&self, path: &str) -> Option<Vec<u8>>;
+
+    /// Every file and folder in the project folder (folders ending in `/`), `/`-separated.
+    fn list(&self) -> Vec<String>;
 }
+
+/// Whether `path` (`/`-separated) only goes down into the project folder: plain names, nothing
+/// that leads out or that a file system reads otherwise.
+fn is_safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.chars().any(|c| c.is_control() || c == '\\' || c == ':')
+        })
+}
+
+/// The most files and folders listed in a project folder, and how deep.
+const MOST_ENTRIES: usize = 200_000;
+const MOST_DEPTH: usize = 16;
 
 struct ZipSource<'a> {
     zip: zip::ZipReader<'a>,
@@ -152,6 +175,16 @@ struct ZipSource<'a> {
 impl Source for ZipSource<'_> {
     fn file(&self, path: &str) -> Option<Vec<u8>> {
         self.zip.read(&format!("{}{path}", self.folder))
+    }
+
+    fn list(&self) -> Vec<String> {
+        self.zip
+            .names()
+            .filter_map(|n| n.strip_prefix(self.folder.as_str()))
+            .filter(|n| !n.is_empty())
+            .take(MOST_ENTRIES)
+            .map(str::to_owned)
+            .collect()
     }
 }
 
@@ -174,6 +207,33 @@ impl Source for FolderSource {
             return None;
         }
         std::fs::read(at).ok()
+    }
+
+    fn list(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut pending = vec![(self.root.clone(), String::new(), 0usize)];
+        while let Some((dir, prefix, depth)) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                if out.len() >= MOST_ENTRIES {
+                    return out;
+                }
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                // what it is itself: a link is followed nowhere
+                let Ok(kind) = entry.file_type() else { continue };
+                let path = format!("{prefix}{name}");
+                if kind.is_dir() {
+                    out.push(format!("{path}/"));
+                    if depth < MOST_DEPTH {
+                        pending.push((entry.path(), format!("{path}/"), depth + 1));
+                    }
+                } else if kind.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
     }
 }
 

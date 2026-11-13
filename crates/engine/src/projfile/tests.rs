@@ -73,6 +73,12 @@ impl Source for MapSource {
     fn file(&self, path: &str) -> Option<Vec<u8>> {
         self.0.get(path).cloned()
     }
+
+    fn list(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.0.keys().cloned().collect();
+        names.sort();
+        names
+    }
 }
 
 /// A project file's files by their path in its folder, and the folder's name.
@@ -210,6 +216,47 @@ fn uuids(p: &Project) -> Vec<String> {
 }
 
 const NOW: i64 = 1_763_028_000;
+
+/// A scene database's records: the clip's, each layer's (kind and JSON) and each drawing's, by
+/// UUID (rows that aren't JSON left out).
+struct SceneRecords {
+    clip: Value,
+    layers: HashMap<String, (i64, Value)>,
+    drawings: HashMap<String, Value>,
+}
+
+fn records(bytes: &[u8]) -> SceneRecords {
+    let db = sqlite::open(bytes).unwrap();
+    let json = |c: &Cell| serde_json::from_slice::<Value>(c.as_bytes()?).ok();
+    let clip = db.table("animationClip").unwrap().rows.iter().find_map(|r| json(&r[1])).unwrap();
+    let layers = db
+        .table("layers")
+        .unwrap()
+        .rows
+        .iter()
+        .filter_map(|r| Some((r[0].as_text()?.to_owned(), (r[1].as_int()?, json(&r[2])?))))
+        .collect();
+    let drawings = db
+        .table("drawings")
+        .unwrap()
+        .rows
+        .iter()
+        .filter_map(|r| Some((r[0].as_text()?.to_owned(), json(&r[1])?)))
+        .collect();
+    SceneRecords { clip, layers, drawings }
+}
+
+/// Every table of a database, by name.
+fn tables(bytes: &[u8]) -> HashMap<String, Vec<Vec<Cell>>> {
+    let db = sqlite::open(bytes).unwrap();
+    db.tables().into_iter().map(|(name, _)| (name.clone(), db.table(&name).unwrap().rows)).collect()
+}
+
+/// The JSON of the project database's `meta_d` row `key`.
+fn meta(db: &HashMap<String, Vec<Vec<Cell>>>, key: &str) -> Value {
+    let row = db["meta_d"].iter().find(|r| r[0] == Cell::Text(key.into())).unwrap_or_else(|| panic!("no {key}"));
+    serde_json::from_slice(row[1].as_bytes().unwrap()).unwrap()
+}
 
 #[test]
 fn a_project_round_trips_with_its_pictures_and_editor_state() {
@@ -512,12 +559,56 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!(skipped.get("blend mode (drawn as normal)"), Some(&1));
     assert_eq!(skipped.get("group (its rows kept)"), Some(&1));
     assert_eq!(skipped.get("symbol (a scene of its own inside scenes)"), Some(&1));
-    // written and read again, it keeps what it had and its UUIDs
-    let again = read(&write(p, st, NOW).unwrap()).unwrap();
+    // written and read again, it keeps what it had and its UUIDs (but the empty layer made up
+    // for the drawing without one, which isn't written: it is made up again)
+    let bytes = write(p, st, NOW).unwrap();
+    let again = read(&bytes).unwrap();
     assert_eq!(shape(&again.project), shape(p));
     assert_eq!(pictures(&again.project), pictures(p));
-    assert_eq!(uuids(&again.project), uuids(p));
+    let made = |p: &Project| p.file.uuid(Kind::Object, p.scenes[0].layers[0].drawings[1].layers[0].id);
+    let strip = |p: &Project| uuids(p).into_iter().filter(|u| *u != made(p)).collect::<Vec<_>>();
+    assert_eq!(strip(&again.project), strip(p));
+    assert_eq!(uuids(&again.project).len(), uuids(p).len());
     assert!(uuids(p).contains(&"PIX-1".to_owned()) && uuids(p).contains(&"TEX-1".to_owned()));
+    assert_eq!(again.skipped, o.skipped);
+    // and what it doesn't show is in the database form now, as it was
+    let (_, written) = unpack(&bytes);
+    let clip: Value = serde_json::from_slice(&files["Animations/SCENE-1.tsanim"]).unwrap();
+    let scene = records(&written["Animations/SCENE-1.tsanim"]);
+    for wrapper in clip["ly"].as_array().unwrap() {
+        let id = wrapper["l"]["Id"].as_str().unwrap();
+        // the paint layer gave no picture (its picture is missing) and is as it was too
+        assert_eq!(scene.layers[id], (wrapper["t"].as_i64().unwrap(), wrapper["l"].clone()), "{id}");
+    }
+    for d in clip["dr"].as_array().unwrap() {
+        assert_eq!(scene.drawings[d["id"].as_str().unwrap()], *d);
+    }
+    let mut record = clip.clone();
+    for key in ["ly", "dr"] {
+        record.as_object_mut().unwrap().remove(key);
+    }
+    record["v"] = json!(5);
+    record["ma"] = json!([]);
+    assert_eq!(scene.clip, record);
+    let data: Value = serde_json::from_slice(&files["data"]).unwrap();
+    let db = tables(&written["data"]);
+    assert_eq!(meta(&db, "eS"), data["eS"]);
+    let me = meta(&db, "me");
+    for key in ["id", "na", "re", "fr", "cD"] {
+        assert_eq!(me[key], data[key], "{key}");
+    }
+    assert_eq!(me["tC"], "SCENE-1");
+    // every picture listed is used: none goes with the deletion lists
+    let others = meta(&db, "oR");
+    assert!(others.get("tx").is_none() && others["tSD"] == json!([]), "{others}");
+    let clips: Vec<&str> = db["res_anim_clips"].iter().map(|r| r[0].as_text().unwrap()).collect();
+    assert_eq!(clips, ["SCENE-1", "SYMBOL-1"]);
+    // the missing picture's row stays with its layer
+    assert!(
+        db["res_shared_textures"]
+            .iter()
+            .any(|r| r[0] == Cell::Text("PIX-2".into()) && r[2] == Cell::Text("TEX-GONE".into()))
+    );
 }
 
 #[test]
@@ -562,12 +653,12 @@ fn newer_versions_and_other_files_are_refused() {
     // a project database from a newer version
     let (p, state) = sample();
     let (_, mut written) = unpack(&write(&p, &state, NOW).unwrap());
-    let db = sqlitewrite::write(&[sqlitewrite::NewTable {
-        name: "meta_i",
-        columns: &[("key", "TEXT"), ("value", "INTEGER")],
-        key: &[0],
-        rows: vec![vec![Cell::Text("v".into()), Cell::Int(2)]],
-    }]);
+    let db = sqlitewrite::write(&[sqlitewrite::NewTable::new(
+        "meta_i",
+        &[("key", "TEXT"), ("value", "INTEGER")],
+        &[0],
+        vec![vec![Cell::Text("v".into()), Cell::Int(2)]],
+    )]);
     written.insert("data".into(), db);
     assert!(matches!(read::project(&MapSource(written)), Err(Error::Unsupported(_))));
 }
@@ -579,9 +670,13 @@ fn damaged_files_are_refused_or_read_in_part_never_a_panic() {
     p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(2, 3, 8, 8, &disc(8, 8, [200, 100, 50]));
     let state = EditState::default();
     let bytes = write(&p, &state, NOW).unwrap();
-    survives("project file", &bytes, |b| {
-        let _ = read(b);
-    });
+    // whatever reads is written again: what it kept of the damage too
+    let round = |read: Result<Opened, Error>| {
+        if let Ok(o) = read {
+            let _ = write(&o.project, &o.state, NOW);
+        }
+    };
+    survives("project file", &bytes, |b| round(super::read(b)));
     // each file inside, damaged alone (the archive's checks would catch it otherwise)
     let (_, files) = unpack(&bytes);
     for (path, good) in &files {
@@ -591,18 +686,26 @@ fn damaged_files_are_refused_or_read_in_part_never_a_panic() {
         survives(path, good, |b| {
             let mut damaged = files.clone();
             damaged.insert(path.clone(), b.to_vec());
-            let _ = read::project(&MapSource(damaged));
+            round(read::project(&MapSource(damaged)));
         });
     }
-    // and the older form's
-    let older = older_project();
-    for (path, good) in &older {
-        survives(path, good, |b| {
-            let mut damaged = older.clone();
-            damaged.insert(path.clone(), b.to_vec());
-            let _ = read::project(&MapSource(damaged));
-        });
+    // the older form's, and the files of a project with much we keep without showing it
+    for project in [older_project(), rich_project()] {
+        for (path, good) in &project {
+            // pictures and files kept as they are: their damage is theirs
+            if good.is_empty()
+                || ["Textures/", "Thumbnails/", "Audio/", "Videos/", "Extra/"].iter().any(|d| path.starts_with(d))
+            {
+                continue;
+            }
+            survives(path, good, |b| {
+                let mut damaged = project.clone();
+                damaged.insert(path.clone(), b.to_vec());
+                round(read::project(&MapSource(damaged)));
+            });
+        }
     }
+    survives("project file with kept parts", &pack(&rich_project()), |b| round(super::read(b)));
 }
 
 #[test]
@@ -612,4 +715,612 @@ fn file_names_lose_what_a_file_name_cannot_hold() {
     assert_eq!(file_name("///"), "_.tsproj");
     assert_eq!(file_name(""), "_.tsproj");
     assert_eq!(file_name("..hidden"), "_.tsproj");
+}
+
+/// The folder of the project [`rich_project`] makes.
+const RICH: &str = "PRJ-1";
+
+fn t(s: &str) -> Cell {
+    Cell::Text(s.to_owned())
+}
+
+fn b(v: &Value) -> Cell {
+    Cell::Blob(serde_json::to_vec(v).unwrap())
+}
+
+/// A table to write: its name, statement, key, row-id column and rows.
+type TableSpec<'a> = (&'a str, String, &'a [usize], Option<usize>, Vec<Vec<Cell>>);
+
+fn database(tables: Vec<TableSpec>) -> Vec<u8> {
+    let tables: Vec<sqlitewrite::NewTable> = tables
+        .iter()
+        .map(|(name, sql, key, rowid, rows)| sqlitewrite::NewTable {
+            sql: Some(sql),
+            rowid: *rowid,
+            ..sqlitewrite::NewTable::new(name, &[], key, rows.clone())
+        })
+        .collect();
+    sqlitewrite::write(&tables)
+}
+
+/// A table of ours, as the file's databases declare them.
+fn ours<'a>(name: &'a str, columns: &str, key: &'a [usize], rows: Vec<Vec<Cell>>) -> TableSpec<'a> {
+    (name, format!("CREATE TABLE \"{name}\" ({columns})"), key, None, rows)
+}
+
+/// A scene's database: its record, layers and drawings, `more` rows of `meta_i` and other tables.
+fn scene_database(
+    record: &Value,
+    layers: Vec<Vec<Cell>>,
+    drawings: Vec<Vec<Cell>>,
+    more: Vec<Vec<Cell>>,
+    other: Vec<TableSpec>,
+) -> Vec<u8> {
+    let id = record["id"].as_str().unwrap();
+    let mut meta = vec![vec![t("v"), Cell::Int(1)]];
+    meta.extend(more);
+    let mut tables = vec![
+        ours("meta_i", "\"key\" TEXT NOT NULL, \"value\" INTEGER NOT NULL, PRIMARY KEY (\"key\")", &[0], meta),
+        ours(
+            "animationClip",
+            "\"id\" TEXT PRIMARY KEY NOT NULL, \"data\" BLOB NOT NULL",
+            &[0],
+            vec![vec![t(id), b(record)]],
+        ),
+        ours(
+            "layers",
+            "\"id\" TEXT PRIMARY KEY NOT NULL, \"type\" INTEGER NOT NULL, \"data\" BLOB NOT NULL",
+            &[0],
+            layers,
+        ),
+        ours("drawings", "\"id\" TEXT PRIMARY KEY NOT NULL, \"data\" BLOB NOT NULL", &[0], drawings),
+    ];
+    tables.extend(other);
+    database(tables)
+}
+
+/// A project in the database form holding what our model doesn't: a group, a symbol, a text, a
+/// camera, a transform the rows hang from, a sound row, keyframes past the first, a drawing from a
+/// newer version, a layer nothing lists, rows that aren't JSON, keys we don't use, rows and tables
+/// we don't read, a scene we can't read, symbols' own scenes (one in the older form), sound, video
+/// and other files, an empty folder, and journals left beside databases.
+pub(crate) fn rich_project() -> HashMap<String, Vec<u8>> {
+    let date = "2025-01-02T03:04:05Z";
+    let key = |f: i64, v: Value| json!({"v": 1, "f": f, "vl": v, "e": {"md": 2, "tp": 0}});
+    let channel = |v: Value| json!({"v": 1, "k": [key(0, v)]});
+    let base = |id: &str, name: &str, drawing: Option<&str>| {
+        json!({"V": 3, "Id": id, "Na": name, "Vi": true, "Lo": false, "DI": drawing,
+               "MD": {"v": 1, "cl": false, "hM": false, "iv": false}, "LD": date})
+    };
+    let merge = |mut a: Value, b: Value| {
+        a.as_object_mut().unwrap().extend(b.as_object().unwrap().clone());
+        a
+    };
+    let row = |id: &str, name: &str, drawings: &[&str], more: Value| {
+        let own =
+            json!({"v": 3, "iA": false, "mu": false, "op": 1, "bM": 200, "oS": false, "aL": false, "dr": drawings});
+        merge(merge(base(id, name, None), own), more)
+    };
+    let pixel = |id: &str, drawing: &str, more: Value| {
+        let own = json!({"v": 4, "op": channel(json!(1)), "bM": 0, "aL": false, "lMD": date});
+        merge(merge(base(id, "Paint", Some(drawing)), own), more)
+    };
+    let drawing = |id: &str, row: &str, s: u32, e: u32, ly: &[&str]| json!({"v": 3, "id": id, "l": row, "s": s, "e": e, "ly": ly, "lMD": date});
+    let background =
+        |id: &str, co: Value| merge(base(id, "Background", None), json!({"v": 2, "co": co, "if": false, "iS": false}));
+    let clip = |id: &str, name: &str, order: &[&str], more: Value| {
+        let own = json!({"v": 5, "lMD": date, "id": id, "na": name, "cD": "2025-01-01T00:00:00Z",
+            "re": {"w": 64, "h": 48}, "fr": 12, "tH": {"v": 1, "r": [], "c": []}, "cL": null, "lO": order,
+            "tF": 1, "ma": []});
+        merge(own, more)
+    };
+    let layer = |id: &str, kind: i64, json: &Value| vec![t(id), Cell::Int(kind), b(json)];
+    let drawn = |json: &Value| vec![t(json["id"].as_str().unwrap()), b(json)];
+    let picture = |w: u16, h: u16, bgra: [u8; 4]| {
+        let pixels = bgra.repeat(usize::from(w) * usize::from(h));
+        texture::encode(&texture::Texture { width: w, height: h, pixels }).unwrap()
+    };
+    // the first scene; its paint layer moves its picture 5 right and 2 up, then on along keyframes
+    let moved = |a: f64, b: f64| json!({"v": 1, "k": [key(0, json!({"v": 1, "vl": a, "i": 0, "o": 0})), key(5, json!({"v": 1, "vl": b, "i": 0, "o": 0}))]});
+    let tf = json!({"v": 1, "pX": moved(25.0, 30.0), "pY": moved(13.0, 13.0), "r": channel(json!(0)),
+        "sX": channel(json!(1)), "sY": channel(json!(1)), "pi": [20, 15], "aU": true});
+    let paper =
+        json!({"v": 1, "k": [key(0, json!({"r": 1, "g": 1, "b": 1})), key(10, json!({"r": 1, "g": 0, "b": 0}))]});
+    let fading = json!({"v": 1, "k": [key(0, json!(0.75)), key(3, json!(0.25))]});
+    let symbol_layer = json!({"v": 1, "cl": {"v": 1, "id": "CLP-SYM"}, "op": channel(json!(1)), "bM": 0,
+        "t": channel(json!(1)), "oFR": false, "mu": false});
+    let sound =
+        json!({"v": 1, "vC": null, "aC": {"v": 1, "id": "AUD-1", "fT": "wav"}, "vo": channel(json!(1)), "sO": 0});
+    let layers = vec![
+        layer("BG1", 11, &merge(background("BG1", paper), json!({"zB": 2}))),
+        layer(
+            "G1",
+            5,
+            &merge(base("G1", "Group", None), json!({"v": 2, "op": channel(json!(0.5)), "bM": 200, "ch": ["ROW-A"]})),
+        ),
+        layer("ROW-A", 10, &row("ROW-A", "Body", &["DRW-1", "DRW-NEW", "DRW-2"], json!({"op": 0.8, "zR": 1}))),
+        layer("PIX-1", 0, &pixel("PIX-1", "DRW-1", json!({"op": fading, "tf": tf, "zP": [1]}))),
+        layer("TXT-1", 2, &merge(base("TXT-1", "Words", Some("DRW-1")), json!({"v": 3, "t": "Hello"}))),
+        layer("PIX-K", 0, &pixel("PIX-K", "DRW-NEW", json!({}))),
+        layer("PIX-2", 0, &pixel("PIX-2", "DRW-2", json!({}))),
+        layer("SYM-L", 4, &merge(base("SYM-L", "Rock", None), symbol_layer)),
+        layer("ROW-B", 10, &row("ROW-B", "Top", &["DRW-3"], json!({}))),
+        layer("CAM-1", 6, &merge(base("CAM-1", "Camera", None), json!({"v": 1, "re": {"w": 64, "h": 48}}))),
+        layer("TRF-1", 8, &merge(base("TRF-1", "Move", None), json!({"v": 1, "bo": {"o": [0, 0], "s": [64, 48]}}))),
+        layer("SND-1", 10, &row("SND-1", "Audio", &["DRW-S"], json!({"iA": true}))),
+        layer("AUD-L", 9, &merge(base("AUD-L", "Sound", Some("DRW-S")), sound)),
+        layer("ORF-1", 3, &merge(base("ORF-1", "Path", Some("DRW-2")), json!({"v": 2}))),
+        vec![t("BAD-1"), Cell::Int(3), Cell::Blob(vec![0xFF, 0x00])],
+    ];
+    let drawings = vec![
+        drawn(&merge(drawing("DRW-1", "ROW-A", 1, 3, &["PIX-1", "TXT-1"]), json!({"zD": "x"}))),
+        drawn(&json!({"v": 9, "id": "DRW-NEW", "l": "ROW-A", "s": 4, "e": 4, "ly": ["PIX-K"], "zN": true})),
+        drawn(&drawing("DRW-2", "ROW-A", 5, 6, &["PIX-2"])),
+        drawn(&drawing("DRW-3", "ROW-B", 1, 2, &[])),
+        drawn(&drawing("DRW-S", "SND-1", 1, 9, &["AUD-L"])),
+        vec![t("BAD-D"), Cell::Blob(b"not json".to_vec())],
+    ];
+    let first = clip(
+        "SCN-1",
+        "Opening",
+        &["BG1", "G1", "SYM-L", "ROW-B", "CAM-1", "TRF-1", "SND-1"],
+        json!({"cL": "CAM-1", "tH": {"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A", "ROW-B"]]},
+               "ma": [{"v": 1, "s": 1, "e": 2, "cm": "hi", "cl": 0, "l": false}], "zC": true}),
+    );
+    let extra =
+        ours("extra", "\"k\" TEXT PRIMARY KEY NOT NULL, \"v\" BLOB", &[0], vec![vec![t("a"), Cell::Blob(vec![1, 2])]]);
+    let scene1 = scene_database(&first, layers, drawings, vec![vec![t("w"), Cell::Int(3)]], vec![extra]);
+    // the second scene: a drawing whose layers are in a group, half there
+    let inked = json!({"v": 2, "op": channel(json!(0.5)), "bM": 200, "ch": ["PIX-4", "TXT-C"]});
+    let scene2 = scene_database(
+        &clip("SCN-2", "Close-up", &["BG2", "ROW-C"], json!({})),
+        vec![
+            layer("BG2", 11, &background("BG2", channel(json!({"r": 0.2, "g": 0.4, "b": 0.6})))),
+            layer("ROW-C", 10, &row("ROW-C", "Layer 1", &["DRW-4"], json!({}))),
+            layer("GRP-C", 5, &merge(base("GRP-C", "Inked", Some("DRW-4")), inked)),
+            layer("PIX-4", 0, &pixel("PIX-4", "DRW-4", json!({}))),
+            layer("TXT-C", 2, &merge(base("TXT-C", "Caption", Some("DRW-4")), json!({"v": 3, "t": "Hi"}))),
+        ],
+        vec![drawn(&drawing("DRW-4", "ROW-C", 1, 1, &["GRP-C"]))],
+        Vec::new(),
+        Vec::new(),
+    );
+    // a symbol's own scene, and one in the older form
+    let symbol = scene_database(
+        &clip("CLP-SYM", "Rock", &["BGS", "ROW-S"], json!({"re": {"w": 16, "h": 16}})),
+        vec![
+            layer("BGS", 11, &background("BGS", channel(json!({"r": 1, "g": 1, "b": 1})))),
+            layer("ROW-S", 10, &row("ROW-S", "Layer 1", &["DRW-SS"], json!({}))),
+            layer("PIX-S", 0, &pixel("PIX-S", "DRW-SS", json!({}))),
+        ],
+        vec![drawn(&drawing("DRW-SS", "ROW-S", 1, 1, &["PIX-S"]))],
+        Vec::new(),
+        Vec::new(),
+    );
+    let old = json!({"v": 3, "id": "CLP-OLD", "na": "Old", "re": {"w": 8, "h": 8}, "fr": 24, "tF": 1,
+        "cD": "2022-03-29T20:20:02Z", "lMD": "2022-04-09T12:16:38Z", "tH": {"v": 1, "r": [], "c": []}, "cL": null,
+        "lO": ["BGO"], "ly": [{"v": 1, "t": 11, "l": background("BGO", channel(json!({"r": 1, "g": 1, "b": 1})))}],
+        "dr": []});
+    // the project
+    let me = json!({"v": 1, "id": RICH, "na": "Rich", "re": {"w": 64, "h": 48}, "fr": 12, "cD": "2025-01-01T00:00:00Z",
+        "oD": "2025-01-03T00:00:00Z", "tC": "SCN-1", "mO": 7, "zK": {"a": [1, 2]}});
+    let ramp = json!([0.5, 0.4, 0.3, 0.2, 0.1]);
+    let onion = json!({"v": 3, "b": 2, "a": 2, "bC": {"r": 1, "g": 0, "b": 0}, "aC": {"r": 0, "g": 0, "b": 1},
+        "m": 0, "o": 0, "t": 0, "bO": ramp, "aO": ramp, "pE": true});
+    let per_scene = json!(["SCN-1", {"v": 2, "dWf": 0, "dDD": 1, "nDS": 0, "oSE": true,
+            "lo": {"v": 1, "s": 1, "e": null, "en": false, "md": 0}, "tM": 0, "sFW": 30, "cTH": null},
+        "SCN-2", {"v": 2, "dWf": 1, "dDD": 2, "nDS": 1, "oSE": false,
+            "lo": {"v": 1, "s": 1, "e": null, "en": true, "md": 1}, "tM": 1, "sFW": 40, "cTH": 120}]);
+    let es = json!({"v": 6, "cF": 2, "sC": "SCN-1", "sAL": "ROW-A", "sCL": "PIX-1", "sD": "DRW-1", "sE": null,
+        "ssAL": [], "ssCL": [], "ssAD": [], "ssEF": [], "sCG": [], "sKI": [], "hC": [], "eC": [], "sPC": [],
+        "oS": onion, "eE": true, "mT": true, "pCS": per_scene,
+        "exS": {"v": 1, "re": {"w": 64, "h": 48}, "cI": "CLP-SYM", "iA": true, "iT": false, "vC": 0},
+        "hP": ["ROW-A", ["property.opacity"], "ROW-B", [], "SND-1", []], "cAG": ["G1"], "zE": 5});
+    let others = json!({"v": 1, "dRI": [], "txD": ["TEX-OLD"], "tSD": [], "anD": [], "viD": [], "auD": []});
+    let shared = |owner: &str, kind: i64, tex: &str, (w, h): (i64, i64), (x, y): (i64, i64)| {
+        let n = Cell::Int;
+        vec![t(owner), n(kind), t(tex), n(w), n(h), n(x), n(y), n(w), n(h)]
+    };
+    let ids = |list: &[&str]| list.iter().map(|id| vec![t(id)]).collect::<Vec<_>>();
+    let id = "\"id\" TEXT PRIMARY KEY NOT NULL";
+    let owner = "\"ownerId\" TEXT NOT NULL, \"ownerType\" INTEGER NOT NULL, \"textureId\" TEXT NOT NULL";
+    let data = database(vec![
+        ours(
+            "meta_i",
+            "\"key\" TEXT PRIMARY KEY NOT NULL, \"value\" INTEGER NOT NULL",
+            &[0],
+            vec![vec![t("v"), Cell::Int(1)], vec![t("sv"), Cell::Int(2)], vec![t("x9"), Cell::Int(42)]],
+        ),
+        ours(
+            "meta_d",
+            "\"key\" TEXT PRIMARY KEY NOT NULL, \"value\" BLOB NOT NULL",
+            &[0],
+            vec![
+                vec![t("me"), b(&me)],
+                vec![t("eS"), b(&es)],
+                vec![t("oR"), b(&others)],
+                vec![t("gS"), b(&json!({"gE": true, "gT": 1}))],
+                vec![t("zz"), Cell::Blob(vec![1, 2, 3])],
+            ],
+        ),
+        ours(
+            "scenes",
+            &format!("{id}, \"index\" INTEGER NOT NULL"),
+            &[0],
+            vec![vec![t("SCN-1"), Cell::Int(0)], vec![t("SCN-NEW"), Cell::Int(1)], vec![t("SCN-2"), Cell::Int(2)]],
+        ),
+        ours("res_anim_clips", id, &[0], ids(&["SCN-1", "SCN-NEW", "SCN-2", "CLP-SYM", "CLP-OLD"])),
+        ours("res_video_clips", id, &[0], ids(&["VID-1"])),
+        ours(
+            "res_audio_clips",
+            &format!("{id}, \"fileType\" INTEGER NOT NULL"),
+            &[0],
+            vec![vec![t("AUD-1"), t("wav")]],
+        ),
+        ours(
+            "res_shared_textures",
+            &format!(
+                "{owner}, \"width\" INTEGER NOT NULL, \"height\" INTEGER NOT NULL, \"x\" INTEGER NOT NULL, \
+                 \"y\" INTEGER NOT NULL, \"w\" INTEGER NOT NULL, \"h\" INTEGER NOT NULL, PRIMARY KEY (\"ownerId\", \"ownerType\")"
+            ),
+            &[0, 1],
+            vec![
+                shared("PIX-1", 1, "TEX-1", (4, 2), (10, 20)),
+                shared("PIX-K", 1, "TEX-K", (2, 2), (1, 1)),
+                shared("PIX-2", 1, "TEX-2", (2, 2), (0, 0)),
+                shared("PIX-4", 1, "TEX-4", (3, 3), (5, 5)),
+                shared("PIX-S", 1, "TEX-S", (2, 2), (0, 0)),
+                shared("CLIPBOARD", 0, "TEX-C", (1, 1), (0, 0)),
+            ],
+        ),
+        ours(
+            "res_shared_owners",
+            &format!("{owner}, \"index\" INTEGER NOT NULL, PRIMARY KEY (\"ownerId\", \"ownerType\")"),
+            &[0, 1],
+            vec![vec![t("PIX-2"), Cell::Int(1), t("TEX-2"), Cell::Int(0)]],
+        ),
+        ours(
+            "folders",
+            &format!("{id}, \"name\" TEXT NOT NULL, \"lMD\" REAL, \"children\" BLOB"),
+            &[0],
+            vec![
+                vec![t("F-1"), t("Walks"), Cell::Real(1.5), Cell::Blob(b"[]".to_vec())],
+                vec![t("F-2"), t("Runs"), Cell::Null, Cell::Null],
+            ],
+        ),
+        (
+            "notes",
+            "CREATE TABLE notes (n INTEGER PRIMARY KEY, t TEXT UNIQUE)".to_owned(),
+            &[],
+            Some(0),
+            vec![vec![Cell::Int(3), t("three")], vec![Cell::Int(9), t("nine")]],
+        ),
+    ]);
+    // the four-by-two picture of the older project's paint layer
+    let bgra: Vec<u8> = [[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255], [255, 255, 255, 255]]
+        .into_iter()
+        .chain([[64, 64, 64, 128]; 4])
+        .flatten()
+        .collect();
+    let paint = texture::encode(&texture::Texture { width: 4, height: 2, pixels: bgra }).unwrap();
+    let json_file = |v: Value| serde_json::to_vec(&v).unwrap();
+    let mut files: HashMap<String, Vec<u8>> = [
+        ("data", data),
+        ("data-journal", b"stale".to_vec()),
+        ("Animations/SCN-1.tsanim", scene1),
+        ("Animations/SCN-1.tsanim-journal", b"stale".to_vec()),
+        ("Animations/SCN-2.tsanim", scene2),
+        ("Animations/SCN-NEW.tsanim", json_file(json!({"v": 9, "id": "SCN-NEW", "lO": []}))),
+        ("Animations/CLP-SYM.tsanim", symbol),
+        ("Animations/CLP-OLD.tsanim", json_file(old)),
+        ("Textures/TEX-1", paint),
+        ("Textures/TEX-K", picture(2, 2, [0, 200, 0, 255])),
+        ("Textures/TEX-2", picture(2, 2, [200, 0, 0, 255])),
+        ("Textures/TEX-4", picture(3, 3, [0, 0, 200, 255])),
+        ("Textures/TEX-S", picture(2, 2, [255, 255, 255, 255])),
+        ("Textures/TEX-C", picture(1, 1, [1, 2, 3, 255])),
+        ("Textures/TEX-ORPHAN", b"not a picture".to_vec()),
+        ("Thumbnails/SCN-1.png", b"first scene's thumbnail".to_vec()),
+        ("Thumbnails/SCN-2.png", b"second scene's thumbnail".to_vec()),
+        ("Thumbnails/CLP-SYM.png", b"symbol's thumbnail".to_vec()),
+        (
+            "Audio/AUD-1",
+            json_file(json!({"v": 1, "id": "AUD-1", "na": "Beat", "fT": "wav", "cC": 2, "sR": 44100, "du": 1})),
+        ),
+        ("Audio/AUD-1.wav", b"RIFF sound".to_vec()),
+        ("Videos/VID-1", json_file(json!({"v": 1, "id": "VID-1", "na": "Clip"}))),
+        ("Videos/VID-1.mov", b"moov video".to_vec()),
+        ("Extra/notes.txt", b"anything else".to_vec()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    files.insert("Empty/".into(), Vec::new());
+    files
+}
+
+/// The project file holding `files` in folder [`RICH`] (keys ending in `/` are folders).
+pub(crate) fn pack(files: &HashMap<String, Vec<u8>>) -> Vec<u8> {
+    let mut zip = ZipWriter::new(NOW);
+    zip.folder(RICH);
+    let mut paths: Vec<&String> = files.keys().collect();
+    paths.sort();
+    for path in paths {
+        match path.strip_suffix('/') {
+            Some(dir) => zip.folder(&format!("{RICH}/{dir}")),
+            None => zip.file(&format!("{RICH}/{path}"), &files[path]),
+        }
+    }
+    zip.finish()
+}
+
+/// Rows in an order of their own, to compare tables whatever their rows' order.
+fn sorted(rows: &[Vec<Cell>]) -> Vec<String> {
+    let mut out: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn everything_a_file_holds_comes_back_as_it_was() {
+    let files = rich_project();
+    let opened = read(&pack(&files)).unwrap();
+    let p = &opened.project;
+    // what it shows: two scenes; the rows of the first, one inside a group and faded by it
+    assert_eq!(p.scenes.len(), 2);
+    let rows: Vec<(&str, f32)> = p.scenes[0].layers.iter().map(|r| (r.name.as_str(), r.opacity)).collect();
+    assert_eq!(rows, [("Top", 1.0), ("Body", 0.4)]);
+    let skipped: HashMap<&str, usize> = opened.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    for what in ["symbol layer", "camera", "transform layer", "sound row", "drawing from a newer version"] {
+        assert_eq!(skipped.get(what), Some(&1), "{what}");
+    }
+    assert_eq!(skipped.get("text layer"), Some(&2));
+    assert_eq!(skipped.get("group (its layers kept)"), Some(&1));
+    assert_eq!(skipped.get("scene from a newer version"), Some(&1));
+    // written as it is, every part of the file is back
+    let bytes = write(p, &opened.state, NOW).unwrap();
+    let (folder, written) = unpack(&bytes);
+    assert_eq!(folder, RICH);
+    let names: Vec<String> = ZipReader::new(&bytes).unwrap().names().map(str::to_owned).collect();
+    assert!(names.contains(&format!("{RICH}/Empty/")), "{names:?}");
+    // the files we don't read, byte for byte (the unchanged scenes' thumbnails among them); the
+    // journals of databases written anew gone
+    let rebuilt = ["data", "Animations/SCN-1.tsanim", "Animations/SCN-2.tsanim", "Animations/CLP-OLD.tsanim"];
+    for (path, data) in &files {
+        if rebuilt.contains(&path.as_str()) || path.ends_with('/') || path.ends_with("-journal") {
+            continue;
+        }
+        assert_eq!(written.get(path), Some(data), "{path}");
+    }
+    assert!(!written.contains_key("data-journal") && !written.contains_key("Animations/SCN-1.tsanim-journal"));
+    // the scenes: every record, row and table as it was, the rows that aren't JSON too
+    for scene in ["Animations/SCN-1.tsanim", "Animations/SCN-2.tsanim"] {
+        let (before, after) = (records(&files[scene]), records(&written[scene]));
+        assert_eq!(after.clip, before.clip, "{scene}");
+        assert_eq!(after.layers, before.layers, "{scene}");
+        assert_eq!(after.drawings, before.drawings, "{scene}");
+        let (before, after) = (tables(&files[scene]), tables(&written[scene]));
+        assert_eq!(after.len(), before.len(), "{scene}");
+        for (name, rows) in &before {
+            assert_eq!(sorted(&after[name]), sorted(rows), "{scene} {name}");
+        }
+    }
+    // the symbol's scene of the older form: in the database form, its JSON the same
+    let old: Value = serde_json::from_slice(&files["Animations/CLP-OLD.tsanim"]).unwrap();
+    let converted = records(&written["Animations/CLP-OLD.tsanim"]);
+    assert_eq!(converted.layers["BGO"], (11, old["ly"][0]["l"].clone()));
+    let mut record = old.clone();
+    for key in ["ly", "dr"] {
+        record.as_object_mut().unwrap().remove(key);
+    }
+    record["v"] = json!(5);
+    record["ma"] = json!([]);
+    assert_eq!(converted.clip, record);
+    // the project's database: every row as it was but the date the project was last opened
+    let (before, after) = (tables(&files["data"]), tables(&written["data"]));
+    assert_eq!(after.len(), before.len());
+    for (name, rows) in &before {
+        if name != "meta_d" {
+            assert_eq!(sorted(&after[name]), sorted(rows), "{name}");
+        }
+    }
+    let not_me = |db: &HashMap<String, Vec<Vec<Cell>>>| {
+        sorted(&db["meta_d"].iter().filter(|r| r[0] != t("me")).cloned().collect::<Vec<_>>())
+    };
+    assert_eq!(not_me(&after), not_me(&before));
+    let mut me = meta(&before, "me");
+    me["oD"] = json!(super::json::date(NOW));
+    assert_eq!(meta(&after, "me"), me);
+    // a table kept with its statement; one whose statement needs more than a plain key, with its
+    // columns alone
+    let statement =
+        |db: &[u8], name: &str| sqlite::open(db).unwrap().tables().into_iter().find(|(n, _)| n == name).unwrap().1;
+    assert_eq!(statement(&written["data"], "folders"), statement(&files["data"], "folders"));
+    assert_eq!(statement(&written["data"], "notes"), "CREATE TABLE \"notes\" (\"n\" INTEGER, \"t\" TEXT)");
+    // read again, the same; and written again, the same file
+    let again = read(&bytes).unwrap();
+    assert_eq!(again.skipped, opened.skipped);
+    assert_eq!(shape(&again.project), shape(p));
+    assert_eq!(pictures(&again.project), pictures(p));
+    assert_eq!(again.state, opened.state);
+    assert!(write(&again.project, &again.state, NOW).unwrap() == bytes, "written again, the file changed");
+}
+
+#[test]
+fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
+    let files = rich_project();
+    let opened = read(&pack(&files)).unwrap();
+    let mut p = opened.project.clone();
+    let mut state = opened.state.clone();
+    {
+        let scene = &mut p.scenes[0];
+        // the top row deleted, with its drawing
+        assert_eq!(scene.layers[0].name, "Top");
+        scene.layers.remove(0);
+        // the row in the group renamed; its second drawing deleted, its first painted on
+        let body = &mut scene.layers[0];
+        body.name = "Torso".into();
+        assert_eq!(body.drawings.len(), 2);
+        body.drawings.remove(1);
+        body.drawings[0].layers[0].pixels.paste(40, 30, 3, 3, &[255; 36]);
+    }
+    // a row added on top; the second scene's paper changed; the onion skin turned off
+    let added = p.new_animation_layer("New");
+    let added_uuid = p.file.uuid(Kind::Object, added.id);
+    p.scenes[0].layers.insert(0, added);
+    p.scenes[1].background = Rgba::new(0.5, 0.5, 0.5, 1.0);
+    assert!(state.onion_enabled);
+    state.onion_enabled = false;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let (_, written) = unpack(&bytes);
+    let (before, after) = (records(&files["Animations/SCN-1.tsanim"]), records(&written["Animations/SCN-1.tsanim"]));
+    // what the edits leave alone, as it was
+    for id in ["BG1", "G1", "TXT-1", "PIX-K", "SYM-L", "CAM-1", "TRF-1", "SND-1", "AUD-L"] {
+        assert_eq!(after.layers.get(id), before.layers.get(id), "{id}");
+    }
+    for id in ["DRW-NEW", "DRW-S"] {
+        assert_eq!(after.drawings.get(id), before.drawings.get(id), "{id}");
+    }
+    // what went with what was deleted
+    for id in ["ROW-B", "PIX-2", "ORF-1"] {
+        assert!(!after.layers.contains_key(id), "{id}");
+    }
+    for id in ["DRW-2", "DRW-3"] {
+        assert!(!after.drawings.contains_key(id), "{id}");
+    }
+    // the renamed row: its keys we don't use and its own opacity kept, the kept drawing listed
+    let body = &after.layers["ROW-A"].1;
+    assert_eq!((&body["Na"], &body["zR"], &body["op"]), (&json!("Torso"), &json!(1), &json!(0.8)));
+    assert_eq!(body["LD"], json!(super::json::date(NOW)));
+    assert_eq!(body["dr"], json!(["DRW-1", "DRW-NEW"]));
+    // the painted layer: its placement, keyframes and other keys as they were
+    let (paint, was) = (&after.layers["PIX-1"].1, &before.layers["PIX-1"].1);
+    assert_eq!((&paint["tf"], &paint["op"], &paint["zP"]), (&was["tf"], &was["op"], &json!([1])));
+    assert_eq!(paint["lMD"], json!(super::json::date(NOW)));
+    let drawing = &after.drawings["DRW-1"];
+    assert_eq!((&drawing["ly"], &drawing["zD"]), (&json!(["PIX-1", "TXT-1"]), &json!("x")));
+    assert_eq!(drawing["lMD"], before.drawings["DRW-1"]["lMD"]);
+    // the scene's order: the deleted row out, the new one on top, the others in their places
+    assert_eq!(after.clip["lO"], json!(["BG1", "G1", "SYM-L", "CAM-1", "TRF-1", "SND-1", added_uuid]));
+    assert_eq!(after.clip["tH"], json!({"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A"]]}));
+    assert_eq!(
+        (&after.clip["ma"], &after.clip["zC"], &after.clip["cL"]),
+        (&before.clip["ma"], &json!(true), &json!("CAM-1"))
+    );
+    assert_eq!(after.clip["lMD"], json!(super::json::date(NOW)));
+    let scene = tables(&written["Animations/SCN-1.tsanim"]);
+    assert!(scene["layers"].iter().any(|r| r[0] == t("BAD-1")) && scene["drawings"].iter().any(|r| r[0] == t("BAD-D")));
+    assert_eq!(scene["extra"], vec![vec![t("a"), Cell::Blob(vec![1, 2])]]);
+    // the second scene's paper: its colour, the rest as it was
+    let paper = &records(&written["Animations/SCN-2.tsanim"]).layers["BG2"].1;
+    let paper_was = &records(&files["Animations/SCN-2.tsanim"]).layers["BG2"].1;
+    assert_eq!(paper["co"]["k"][0]["vl"], json!({"r": 0.5, "g": 0.5, "b": 0.5}));
+    assert_eq!(
+        (&paper["if"], &paper["Na"], &paper["co"]["k"][0]["e"]),
+        (&paper_was["if"], &paper_was["Na"], &paper_was["co"]["k"][0]["e"])
+    );
+    // the project: the deleted drawing's picture and owner list gone, the kept parts' pictures here
+    let data = tables(&written["data"]);
+    let owners: Vec<&str> = data["res_shared_textures"].iter().map(|r| r[0].as_text().unwrap()).collect();
+    for owner in ["PIX-1", "PIX-K", "PIX-4", "PIX-S", "CLIPBOARD"] {
+        assert!(owners.contains(&owner), "{owner}");
+    }
+    assert!(!owners.contains(&"PIX-2") && data["res_shared_owners"].is_empty());
+    assert!(!written.contains_key("Textures/TEX-2"));
+    for path in ["Textures/TEX-K", "Textures/TEX-4", "Textures/TEX-S", "Textures/TEX-C", "Textures/TEX-ORPHAN"] {
+        assert_eq!(written[path], files[path], "{path}");
+    }
+    for path in [
+        "Audio/AUD-1.wav",
+        "Videos/VID-1.mov",
+        "Animations/CLP-SYM.tsanim",
+        "Animations/SCN-NEW.tsanim",
+        "Extra/notes.txt",
+    ] {
+        assert_eq!(written[path], files[path], "{path}");
+    }
+    assert_ne!(written["Textures/TEX-1"], files["Textures/TEX-1"]);
+    assert_ne!(written["Thumbnails/SCN-1.png"], files["Thumbnails/SCN-1.png"]);
+    // the editor's state: the deleted row out of its lists, the onion skin in the scene's own part
+    let (es, es_was) = (meta(&data, "eS"), meta(&tables(&files["data"]), "eS"));
+    assert_eq!(es["hP"], json!(["ROW-A", ["property.opacity"], "SND-1", []]));
+    assert_eq!((&es["pCS"][1]["oSE"], &es["pCS"][1]["dDD"]), (&json!(false), &json!(1)));
+    assert_eq!(es["pCS"][3], es_was["pCS"][3]);
+    assert_eq!((&es["zE"], &es["oS"], &es["exS"]), (&json!(5), &es_was["oS"], &es_was["exS"]));
+    // read back: the edits show, and what isn't shown is still there
+    let back = read(&bytes).unwrap();
+    let rows: Vec<&str> = back.project.scenes[0].layers.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(rows, ["New", "Torso"]);
+    let painted = |p: &Project| p.scenes[0].layers[1].drawings[0].layers[0].pixels.clone();
+    assert_eq!(painted(&back.project), painted(&p));
+    assert_eq!(back.project.scenes[1].background, Rgba::new(0.5, 0.5, 0.5, 1.0));
+    assert!(!back.state.onion_enabled);
+    assert!(back.skipped.iter().any(|(k, _)| k == "symbol layer"));
+}
+
+#[test]
+fn a_group_keeps_its_place_and_its_other_layers_and_passes_its_opacity_down_once() {
+    let files = rich_project();
+    let opened = read(&pack(&files)).unwrap();
+    let group_was = &records(&files["Animations/SCN-2.tsanim"]).layers["GRP-C"];
+    let inked = |p: &Project| p.scenes[1].layers[0].drawings[0].layers[0].clone();
+    assert_eq!(inked(&opened.project).opacity, 0.5);
+    // a layer added on top of the drawing: above the group, which stays as it was
+    let mut p = opened.project.clone();
+    let mut top = p.new_drawing_layer("Ink");
+    top.pixels.paste(1, 1, 2, 2, &[255; 16]);
+    let top_uuid = p.file.uuid(Kind::Object, top.id);
+    p.scenes[1].layers[0].drawings[0].layers.insert(0, top);
+    let scene = records(&unpack(&write(&p, &opened.state, NOW).unwrap()).1["Animations/SCN-2.tsanim"]);
+    assert_eq!(scene.drawings["DRW-4"]["ly"], json!(["GRP-C", top_uuid]));
+    assert_eq!(&scene.layers["GRP-C"], group_was);
+    // the group's layer replaced by a new one: the group keeps its text, the new one goes on top
+    let mut p = opened.project.clone();
+    let fresh = p.new_drawing_layer("Fresh");
+    let fresh_uuid = p.file.uuid(Kind::Object, fresh.id);
+    p.scenes[1].layers[0].drawings[0].layers = vec![fresh];
+    let scene = records(&unpack(&write(&p, &opened.state, NOW).unwrap()).1["Animations/SCN-2.tsanim"]);
+    assert_eq!(scene.drawings["DRW-4"]["ly"], json!(["GRP-C", fresh_uuid]));
+    assert_eq!(scene.layers["GRP-C"].1["ch"], json!(["TXT-C"]));
+    assert!(!scene.layers.contains_key("PIX-4"));
+    // opacities changed within groups: each layer's own, the group's not counted twice
+    let mut p = opened.project.clone();
+    p.scenes[1].layers[0].drawings[0].layers[0].opacity = 0.25;
+    p.scenes[0].layers[1].opacity = 0.2;
+    let bytes = write(&p, &opened.state, NOW).unwrap();
+    let written = unpack(&bytes).1;
+    let second = records(&written["Animations/SCN-2.tsanim"]);
+    assert_eq!(second.layers["PIX-4"].1["op"]["k"][0]["vl"], json!(0.5));
+    assert_eq!(&second.layers["GRP-C"], group_was);
+    let body = &records(&written["Animations/SCN-1.tsanim"]).layers["ROW-A"].1;
+    assert!((body["op"].as_f64().unwrap() - 0.4).abs() < 1e-6, "{}", body["op"]);
+    let back = read(&bytes).unwrap();
+    assert_eq!(inked(&back.project).opacity, 0.25);
+    assert!((back.project.scenes[0].layers[1].opacity - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn a_deleted_scene_takes_its_own_parts_and_leaves_the_rest() {
+    let files = rich_project();
+    let opened = read(&pack(&files)).unwrap();
+    let mut p = opened.project.clone();
+    assert_eq!(p.scenes[1].name, "Close-up");
+    p.scenes.remove(1);
+    let (_, written) = unpack(&write(&p, &opened.state, NOW).unwrap());
+    for path in ["Animations/SCN-2.tsanim", "Thumbnails/SCN-2.png", "Textures/TEX-4"] {
+        assert!(!written.contains_key(path), "{path}");
+    }
+    for path in ["Animations/SCN-NEW.tsanim", "Animations/CLP-SYM.tsanim", "Textures/TEX-S", "Thumbnails/SCN-1.png"] {
+        assert_eq!(written[path], files[path], "{path}");
+    }
+    let data = tables(&written["data"]);
+    let scenes: Vec<&str> = data["scenes"].iter().map(|r| r[0].as_text().unwrap()).collect();
+    assert_eq!(scenes, ["SCN-1", "SCN-NEW"]);
+    let clips: Vec<&str> = data["res_anim_clips"].iter().map(|r| r[0].as_text().unwrap()).collect();
+    assert_eq!(clips, ["SCN-1", "SCN-NEW", "CLP-SYM", "CLP-OLD"]);
+    assert!(!data["res_shared_textures"].iter().any(|r| r[0] == t("PIX-4")));
+    let es = meta(&data, "eS");
+    assert_eq!(es["pCS"].as_array().unwrap().len(), 2);
+    assert_eq!(es["pCS"][0], "SCN-1");
+    assert_eq!(meta(&data, "me")["tC"], "SCN-1");
 }

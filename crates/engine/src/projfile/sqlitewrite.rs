@@ -16,13 +16,32 @@ pub struct NewTable<'a> {
     pub name: &'a str,
     pub columns: &'a [(&'a str, &'a str)],
     /// The primary key's columns, as indices into `columns`; empty for none. Not a lone INTEGER
-    /// column (that would be the row's id, kept another way).
+    /// column (that would be the row's id: see `rowid`).
     pub key: &'a [usize],
     pub rows: Vec<Vec<Value>>,
+    /// The table's own `CREATE TABLE` statement, in place of one made from `columns` and `key`
+    /// (which then only say where the key is).
+    pub sql: Option<&'a str>,
+    /// The column that is the row's id (an `INTEGER PRIMARY KEY`): its whole numbers number the
+    /// rows, and the records keep nothing there.
+    pub rowid: Option<usize>,
 }
 
-impl NewTable<'_> {
-    fn sql(&self) -> String {
+impl<'a> NewTable<'a> {
+    /// A table of ours: every column NOT NULL, the key `key`.
+    pub fn new(
+        name: &'a str,
+        columns: &'a [(&'a str, &'a str)],
+        key: &'a [usize],
+        rows: Vec<Vec<Value>>,
+    ) -> NewTable<'a> {
+        NewTable { name, columns, key, rows, sql: None, rowid: None }
+    }
+
+    fn create(&self) -> String {
+        if let Some(sql) = self.sql {
+            return sql.to_owned();
+        }
         let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let mut parts: Vec<String> =
             self.columns.iter().map(|(name, kind)| format!("{} {kind} NOT NULL", quote(name))).collect();
@@ -44,13 +63,43 @@ pub fn write(tables: &[NewTable]) -> Vec<u8> {
         let mut keys: Vec<(Vec<Value>, i64)> = Vec::new();
         let mut records = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for row in &table.rows {
+        // rows numbered by a column of their own: in its order, once each; rows without a whole
+        // number there numbered after the others
+        let rows: Vec<(Option<i64>, &Vec<Value>)> = match table.rowid {
+            Some(at) => {
+                let own = |row: &Vec<Value>| match row.get(at) {
+                    Some(Value::Int(i)) => Some(*i),
+                    _ => None,
+                };
+                let mut numbered: Vec<(Option<i64>, &Vec<Value>)> =
+                    table.rows.iter().filter_map(|r| own(r).map(|i| (Some(i), r))).collect();
+                numbered.sort_by_key(|(i, _)| *i);
+                numbered.dedup_by_key(|(i, _)| *i);
+                let mut next = numbered.last().and_then(|(i, _)| *i).map_or(1, |i| i.saturating_add(1));
+                for r in table.rows.iter().filter(|r| own(r).is_none()) {
+                    numbered.push((Some(next), r));
+                    next = next.saturating_add(1);
+                }
+                numbered
+            }
+            None => table.rows.iter().map(|r| (None, r)).collect(),
+        };
+        for (own, row) in rows {
             let key: Vec<Value> = table.key.iter().map(|&k| row.get(k).cloned().unwrap_or(Value::Null)).collect();
             if !key.is_empty() && !seen.insert(format!("{key:?}")) {
                 continue;
             }
-            let rowid = records.len() as i64 + 1;
-            records.push((rowid, record(row)));
+            let rowid = own.unwrap_or(records.len() as i64 + 1);
+            match table.rowid.filter(|at| *at < row.len()) {
+                Some(at) => {
+                    let mut kept = row.clone();
+                    if let Some(slot) = kept.get_mut(at) {
+                        *slot = Value::Null;
+                    }
+                    records.push((rowid, record(&kept)));
+                }
+                None => records.push((rowid, record(row))),
+            }
             keys.push((key, rowid));
         }
         let root = table_tree(&mut pager, &records, None);
@@ -59,7 +108,7 @@ pub fn write(tables: &[NewTable]) -> Vec<u8> {
             Value::Text(table.name.into()),
             Value::Text(table.name.into()),
             Value::Int(i64::from(root)),
-            Value::Text(table.sql()),
+            Value::Text(table.create()),
         ]);
         if !table.key.is_empty() {
             keys.sort_by(|a, b| compare_keys(&a.0, &b.0).then(a.1.cmp(&b.1)));
@@ -546,19 +595,19 @@ mod tests {
                 })
                 .collect();
             let bytes = write(&[
-                NewTable {
-                    name: "meta_i",
-                    columns: &[("key", "TEXT"), ("value", "INTEGER")],
-                    key: &[0],
-                    rows: vec![vec![text("v"), Value::Int(1)], vec![text("sv"), Value::Int(2)]],
-                },
-                NewTable {
-                    name: "things",
-                    columns: &[("id", "TEXT"), ("type", "INTEGER"), ("data", "BLOB")],
-                    key: &[0, 1],
-                    rows: data.clone(),
-                },
-                NewTable { name: "empty", columns: &[("id", "TEXT")], key: &[0], rows: Vec::new() },
+                NewTable::new(
+                    "meta_i",
+                    &[("key", "TEXT"), ("value", "INTEGER")],
+                    &[0],
+                    vec![vec![text("v"), Value::Int(1)], vec![text("sv"), Value::Int(2)]],
+                ),
+                NewTable::new(
+                    "things",
+                    &[("id", "TEXT"), ("type", "INTEGER"), ("data", "BLOB")],
+                    &[0, 1],
+                    data.clone(),
+                ),
+                NewTable::new("empty", &[("id", "TEXT")], &[0], Vec::new()),
             ]);
             assert_eq!(bytes.len() % PAGE, 0);
             let db = sqlite::open(&bytes).unwrap();
@@ -581,12 +630,12 @@ mod tests {
 
     #[test]
     fn a_repeated_key_is_left_out() {
-        let bytes = write(&[NewTable {
-            name: "t",
-            columns: &[("id", "TEXT"), ("v", "INTEGER")],
-            key: &[0],
-            rows: vec![vec![text("a"), Value::Int(1)], vec![text("a"), Value::Int(2)], vec![text("b"), Value::Int(3)]],
-        }]);
+        let bytes = write(&[NewTable::new(
+            "t",
+            &[("id", "TEXT"), ("v", "INTEGER")],
+            &[0],
+            vec![vec![text("a"), Value::Int(1)], vec![text("a"), Value::Int(2)], vec![text("b"), Value::Int(3)]],
+        )]);
         let t = sqlite::open(&bytes).unwrap().table("t").unwrap();
         assert_eq!(t.rows, vec![vec![text("a"), Value::Int(1)], vec![text("b"), Value::Int(3)]]);
     }
@@ -596,17 +645,35 @@ mod tests {
         let names: Vec<String> = (0..120).map(|i| format!("table_with_a_long_name_{i:03}")).collect();
         let tables: Vec<NewTable> = names
             .iter()
-            .map(|n| NewTable {
-                name: n,
-                columns: &[("id", "TEXT"), ("v", "INTEGER")],
-                key: &[0],
-                rows: vec![vec![text(n), Value::Int(5)]],
-            })
+            .map(|n| NewTable::new(n, &[("id", "TEXT"), ("v", "INTEGER")], &[0], vec![vec![text(n), Value::Int(5)]]))
             .collect();
         let bytes = write(&tables);
         let db = sqlite::open(&bytes).unwrap();
         for n in &names {
             assert_eq!(db.table(n).unwrap().rows, vec![vec![text(n), Value::Int(5)]]);
         }
+    }
+
+    #[test]
+    fn a_table_keeps_its_own_statement_and_rows_numbered_by_their_own_column() {
+        let sql = "CREATE TABLE \"folders\" (\"n\" INTEGER PRIMARY KEY, \"name\" TEXT, \"x\" REAL)";
+        let rows = vec![
+            vec![Value::Int(7), text("seven"), Value::Real(0.5)],
+            vec![Value::Int(2), text("two"), Value::Null],
+            vec![Value::Int(7), text("again"), Value::Null],
+            vec![text("no number"), text("after"), Value::Blob(vec![1, 2])],
+        ];
+        let bytes = write(&[NewTable { sql: Some(sql), rowid: Some(0), ..NewTable::new("folders", &[], &[], rows) }]);
+        let db = sqlite::open(&bytes).unwrap();
+        assert_eq!(db.tables(), vec![("folders".to_owned(), sql.to_owned())]);
+        // in their numbers' order, once each; the one without a number after them
+        assert_eq!(
+            db.table("folders").unwrap().rows,
+            vec![
+                vec![Value::Int(2), text("two"), Value::Null],
+                vec![Value::Int(7), text("seven"), Value::Real(0.5)],
+                vec![Value::Int(8), text("after"), Value::Blob(vec![1, 2])],
+            ]
+        );
     }
 }

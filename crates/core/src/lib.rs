@@ -358,14 +358,15 @@ impl From<projfile::Error> for FileError {
     }
 }
 
-/// Something a project file held that the app left out (or changed) on opening it, and how many.
+/// Something a project file holds that the app doesn't show (or shows otherwise than it is), and
+/// how many. It is kept as it was all the same, and saving the project writes it back untouched.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SkippedPart {
     pub what: String,
     pub count: u32,
 }
 
-/// A project just opened: its name, its scenes, and what was left out of it.
+/// A project just opened: its name, its scenes, and what of it isn't shown (read-only, kept).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct OpenedProject {
     pub name: String,
@@ -484,7 +485,7 @@ impl Session {
                 .map(|(what, n)| SkippedPart { what: what.clone(), count: u32::try_from(*n).unwrap_or(u32::MAX) })
                 .collect(),
         };
-        log::info!("opened project {:?}: {} scenes, left out {:?}", report.name, report.scenes, opened.skipped);
+        log::info!("opened project {:?}: {} scenes, not shown {:?}", report.name, report.scenes, opened.skipped);
         self.edit(|e| e.open(opened.project, &opened.state));
         report
     }

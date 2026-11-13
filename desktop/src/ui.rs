@@ -66,7 +66,8 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, enabled: bool,
     } else {
         c(DARK.icon)
     };
-    icons::draw(p, rect, icon, colour);
+    let under = c(if on { DARK.accent3 } else { DARK.background2 });
+    icons::draw_on(p, rect, icon, colour, under);
     response
 }
 

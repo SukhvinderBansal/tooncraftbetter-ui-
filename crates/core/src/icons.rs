@@ -1,0 +1,337 @@
+//! The interface's icons as shapes in a 50-unit box (our own drawings), so both interfaces paint
+//! the same ones: each scales the box to its button and fills or strokes the shapes in the icon's
+//! colour.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+
+/// Every icon the editor shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Icon {
+    Burger,
+    Pointer,
+    Selection,
+    Brush,
+    Eraser,
+    Smudge,
+    Fill,
+    Pipette,
+    Text,
+    Path,
+    Layers,
+    Properties,
+    Trash,
+    Undo,
+    Redo,
+    PreviousFrame,
+    NextFrame,
+    Onion,
+    Loop,
+    FastReverse,
+    Play,
+    Pause,
+    FastForward,
+    Eject,
+    UnEject,
+    Add,
+    Magnet,
+    Hierarchy,
+    Keyframe,
+    Eye,
+    EyeClosed,
+    Fullscreen,
+    Disclosure,
+}
+
+/// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
+/// icon's colour; a `cut` shape is painted in the bar's colour, as a gap in what is under it.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum IconShape {
+    /// A filled convex polygon.
+    Fill { points: Vec<f32>, alpha: f32 },
+    /// A line through the points, `width` wide, round at its joins.
+    Line { points: Vec<f32>, width: f32, cut: bool },
+    /// A filled disc.
+    Disc { x: f32, y: f32, radius: f32, cut: bool },
+}
+
+fn fill(points: &[(f32, f32)]) -> IconShape {
+    IconShape::Fill { points: flat(points), alpha: 1.0 }
+}
+
+fn faded(points: &[(f32, f32)], alpha: f32) -> IconShape {
+    IconShape::Fill { points: flat(points), alpha }
+}
+
+fn line(points: &[(f32, f32)], width: f32) -> IconShape {
+    IconShape::Line { points: flat(points), width, cut: false }
+}
+
+fn disc(x: f32, y: f32, radius: f32) -> IconShape {
+    IconShape::Disc { x, y, radius, cut: false }
+}
+
+fn bar(x0: f32, y0: f32, x1: f32, y1: f32) -> IconShape {
+    fill(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+}
+
+fn flat(points: &[(f32, f32)]) -> Vec<f32> {
+    points.iter().flat_map(|&(x, y)| [x, y]).collect()
+}
+
+/// Points round an ellipse centred at (`cx`, `cy`) from angle `from` to `to` (radians).
+fn arc(cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32, steps: u32) -> Vec<(f32, f32)> {
+    (0..=steps)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / steps as f32;
+            (cx + rx * a.cos(), cy + ry * a.sin())
+        })
+        .collect()
+}
+
+/// The shapes of `icon`, back to front.
+#[uniffi::export]
+pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
+    match icon {
+        Icon::Burger => [16.0, 23.5, 31.0].iter().map(|&y| bar(12.5, y, 37.5, y + 3.0)).collect(),
+        Icon::Pointer => {
+            vec![fill(&[
+                (18.0, 13.0),
+                (33.0, 28.0),
+                (26.5, 28.5),
+                (30.5, 36.0),
+                (27.5, 37.5),
+                (23.5, 30.0),
+                (18.0, 35.0),
+            ])]
+        }
+        Icon::Selection => {
+            // a dashed square
+            let (a, b) = (14.0f32, 36.0f32);
+            let mut out = Vec::new();
+            let mut t = a;
+            while t < b {
+                let u = (t + 3.0).min(b);
+                for seg in [[(t, a), (u, a)], [(t, b), (u, b)], [(a, t), (a, u)], [(b, t), (b, u)]] {
+                    out.push(line(&seg, 2.0));
+                }
+                t += 5.5;
+            }
+            out
+        }
+        Icon::Brush => vec![
+            line(&[(36.0, 14.0), (24.5, 25.5)], 2.5),
+            fill(&[(22.0, 26.0), (26.0, 30.0), (20.0, 36.5), (14.0, 37.0), (14.5, 32.0)]),
+        ],
+        Icon::Eraser => vec![
+            fill(&[(27.0, 13.0), (37.5, 23.5), (24.0, 37.0), (13.5, 26.5)]),
+            IconShape::Line { points: flat(&[(17.5, 22.5), (28.0, 33.0)]), width: 1.5, cut: true },
+        ],
+        Icon::Smudge => vec![
+            // a fingertip pressing down, a smear behind it
+            disc(28.0, 21.0, 4.5),
+            fill(&[(23.5, 21.0), (32.5, 21.0), (33.0, 33.0), (23.0, 33.0)]),
+            line(&[(13.0, 36.0), (21.0, 36.0)], 2.0),
+            line(&[(15.0, 31.0), (20.0, 31.0)], 2.0),
+        ],
+        Icon::Fill => vec![
+            fill(&[(14.0, 23.0), (26.0, 13.0), (35.0, 24.0), (23.0, 34.0)]),
+            disc(35.5, 32.5, 2.8),
+            fill(&[(33.0, 31.5), (35.5, 26.5), (38.0, 31.5)]),
+        ],
+        Icon::Pipette => {
+            vec![
+                line(&[(15.0, 35.0), (29.0, 21.0)], 2.0),
+                disc(31.5, 18.5, 4.0),
+                line(&[(26.0, 18.0), (32.0, 24.0)], 2.5),
+            ]
+        }
+        Icon::Text => vec![
+            bar(16.0, 14.5, 34.0, 17.5),
+            bar(23.5, 14.5, 26.5, 35.5),
+            bar(21.0, 33.0, 29.0, 35.5),
+            bar(16.0, 14.5, 18.0, 19.5),
+            bar(32.0, 14.5, 34.0, 19.5),
+        ],
+        Icon::Path => vec![
+            fill(&[(25.0, 13.0), (34.0, 26.0), (29.0, 37.0), (21.0, 37.0), (16.0, 26.0)]),
+            IconShape::Disc { x: 25.0, y: 27.0, radius: 2.2, cut: true },
+        ],
+        Icon::Layers => {
+            let mut out = Vec::new();
+            for (i, dy) in [12.0f32, 6.0, 0.0].iter().enumerate() {
+                let rhombus = [(25.0, 13.0 + dy), (38.0, 19.0 + dy), (25.0, 25.0 + dy), (12.0, 19.0 + dy)];
+                out.push(faded(&rhombus, if i == 2 { 1.0 } else { 0.75 }));
+                let mut edge = rhombus.to_vec();
+                edge.push(rhombus[0]);
+                out.push(IconShape::Line { points: flat(&edge), width: 1.0, cut: true });
+            }
+            out
+        }
+        Icon::Properties => vec![
+            line(&[(13.0, 20.0), (37.0, 20.0)], 2.0),
+            line(&[(13.0, 30.0), (37.0, 30.0)], 2.0),
+            disc(30.0, 20.0, 4.0),
+            disc(20.0, 30.0, 4.0),
+        ],
+        Icon::Trash => vec![
+            line(&[(16.0, 18.0), (34.0, 18.0)], 2.0),
+            line(&[(21.5, 18.0), (22.5, 14.0), (27.5, 14.0), (28.5, 18.0)], 1.8),
+            line(&[(18.0, 18.0), (19.5, 36.0), (30.5, 36.0), (32.0, 18.0)], 1.8),
+            line(&[(23.0, 22.0), (23.0, 32.0)], 1.5),
+            line(&[(27.0, 22.0), (27.0, 32.0)], 1.5),
+        ],
+        Icon::Undo | Icon::Redo => {
+            let flip = |x: f32| if icon == Icon::Redo { 50.0 - x } else { x };
+            let mut pts = vec![(flip(19.0), 18.0)];
+            pts.extend(arc(27.0, 25.0, 7.0, 7.0, -FRAC_PI_2, FRAC_PI_2, 12).into_iter().map(|(x, y)| (flip(x), y)));
+            pts.push((flip(22.0), 32.0));
+            vec![line(&pts, 2.2), fill(&[(flip(14.0), 18.0), (flip(20.5), 12.5), (flip(20.5), 23.5)])]
+        }
+        Icon::PreviousFrame => vec![bar(13.5, 14.0, 16.5, 36.0), fill(&[(36.5, 14.0), (36.5, 36.0), (18.5, 25.0)])],
+        Icon::NextFrame => vec![bar(33.5, 14.0, 36.5, 36.0), fill(&[(13.5, 14.0), (31.5, 25.0), (13.5, 36.0)])],
+        Icon::Onion => vec![
+            disc(25.0, 28.0, 9.5),
+            fill(&[(19.0, 22.0), (25.0, 12.5), (31.0, 22.0)]),
+            line(&[(25.0, 13.0), (27.5, 10.0)], 1.5),
+        ],
+        Icon::Loop => vec![
+            line(&arc(25.0, 25.0, 10.0, 8.0, PI * 0.15, PI * 0.95, 10), 2.2),
+            line(&arc(25.0, 25.0, 10.0, 8.0, PI * 1.15, PI * 1.95, 10), 2.2),
+            fill(&[(13.0, 22.0), (19.0, 25.0), (12.0, 28.5)]),
+            fill(&[(37.0, 28.0), (31.0, 25.0), (38.0, 21.5)]),
+        ],
+        Icon::FastReverse => {
+            vec![fill(&[(24.5, 16.5), (24.5, 33.5), (11.5, 25.0)]), fill(&[(38.0, 16.5), (38.0, 33.5), (25.0, 25.0)])]
+        }
+        Icon::FastForward => {
+            vec![fill(&[(12.0, 16.5), (25.0, 25.0), (12.0, 33.5)]), fill(&[(25.5, 16.5), (38.5, 25.0), (25.5, 33.5)])]
+        }
+        Icon::Play => vec![fill(&[(17.0, 13.5), (35.5, 25.0), (17.0, 36.5)])],
+        Icon::Pause => vec![bar(17.0, 14.0, 22.0, 36.0), bar(28.0, 14.0, 33.0, 36.0)],
+        Icon::Eject => vec![fill(&[(14.0, 28.5), (25.0, 14.0), (36.0, 28.5)]), bar(14.0, 32.5, 36.0, 36.0)],
+        Icon::UnEject => vec![fill(&[(14.0, 14.0), (36.0, 14.0), (25.0, 28.5)]), bar(14.0, 32.5, 36.0, 36.0)],
+        Icon::Add => vec![line(&[(25.0, 17.0), (25.0, 33.0)], 1.6), line(&[(17.0, 25.0), (33.0, 25.0)], 1.6)],
+        Icon::Magnet => {
+            // a horseshoe opening to the right, its ends capped
+            let mut pts = vec![(31.0, 33.0), (24.0, 33.0)];
+            pts.extend(arc(24.0, 25.0, 8.0, 8.0, FRAC_PI_2, FRAC_PI_2 + PI, 12));
+            pts.push((31.0, 17.0));
+            vec![line(&pts, 3.5), bar(31.0, 14.5, 36.0, 19.5), bar(31.0, 30.5, 36.0, 35.5)]
+        }
+        Icon::Hierarchy => vec![
+            line(&[(25.0, 17.0), (25.0, 25.0), (17.0, 25.0), (17.0, 33.0)], 1.5),
+            line(&[(25.0, 25.0), (33.0, 25.0), (33.0, 33.0)], 1.5),
+            disc(25.0, 16.5, 3.5),
+            disc(17.0, 33.5, 3.5),
+            disc(33.0, 33.5, 3.5),
+        ],
+        Icon::Keyframe => vec![fill(&[(25.0, 18.5), (31.5, 25.0), (25.0, 31.5), (18.5, 25.0)])],
+        Icon::Eye | Icon::EyeClosed => {
+            let lid = |sign: f32| -> Vec<(f32, f32)> {
+                (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        (14.0 + 22.0 * t, 25.0 + sign * 8.0 * (PI * t).sin())
+                    })
+                    .collect()
+            };
+            let mut out = vec![line(&lid(1.0), 1.6)];
+            if icon == Icon::Eye {
+                out.push(line(&lid(-1.0), 1.6));
+                out.push(disc(25.0, 25.0, 3.5));
+            } else {
+                for x in [18.0, 25.0, 32.0] {
+                    out.push(line(&[(x, 31.0), (x + (x - 25.0) * 0.2, 34.0)], 1.4));
+                }
+            }
+            out
+        }
+        Icon::Fullscreen => vec![
+            line(&[(27.0, 23.0), (36.0, 14.0)], 1.5),
+            line(&[(30.0, 14.0), (36.0, 14.0), (36.0, 20.0)], 1.5),
+            line(&[(23.0, 27.0), (14.0, 36.0)], 1.5),
+            line(&[(14.0, 30.0), (14.0, 36.0), (20.0, 36.0)], 1.5),
+        ],
+        Icon::Disclosure => vec![fill(&[(20.0, 19.5), (30.0, 25.0), (20.0, 30.5)])],
+    }
+}
+
+/// The tools' icons, in the left bar's order.
+#[uniffi::export]
+pub fn tool_icon(tool: crate::Tool) -> Icon {
+    match tool {
+        crate::Tool::Pointer => Icon::Pointer,
+        crate::Tool::Selection => Icon::Selection,
+        crate::Tool::Brush => Icon::Brush,
+        crate::Tool::Eraser => Icon::Eraser,
+        crate::Tool::Smudge => Icon::Smudge,
+        crate::Tool::Fill => Icon::Fill,
+        crate::Tool::Pipette => Icon::Pipette,
+        crate::Tool::Text => Icon::Text,
+        crate::Tool::Path => Icon::Path,
+    }
+}
+
+/// The tools of the left bar, top to bottom.
+#[uniffi::export]
+pub fn tools() -> Vec<crate::Tool> {
+    crate::Tool::ALL.to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_has_shapes_inside_its_box() {
+        let all = [
+            Icon::Burger,
+            Icon::Pointer,
+            Icon::Selection,
+            Icon::Brush,
+            Icon::Eraser,
+            Icon::Smudge,
+            Icon::Fill,
+            Icon::Pipette,
+            Icon::Text,
+            Icon::Path,
+            Icon::Layers,
+            Icon::Properties,
+            Icon::Trash,
+            Icon::Undo,
+            Icon::Redo,
+            Icon::PreviousFrame,
+            Icon::NextFrame,
+            Icon::Onion,
+            Icon::Loop,
+            Icon::FastReverse,
+            Icon::Play,
+            Icon::Pause,
+            Icon::FastForward,
+            Icon::Eject,
+            Icon::UnEject,
+            Icon::Add,
+            Icon::Magnet,
+            Icon::Hierarchy,
+            Icon::Keyframe,
+            Icon::Eye,
+            Icon::EyeClosed,
+            Icon::Fullscreen,
+            Icon::Disclosure,
+        ];
+        for icon in all {
+            let shapes = icon_shapes(icon);
+            assert!(!shapes.is_empty(), "{icon:?}");
+            for s in shapes {
+                let pts = match &s {
+                    IconShape::Fill { points, .. } | IconShape::Line { points, .. } => points.clone(),
+                    IconShape::Disc { x, y, radius, .. } => vec![x - radius, y - radius, x + radius, y + radius],
+                };
+                assert!(pts.len() >= 2 && pts.len() % 2 == 0, "{icon:?}");
+                assert!(pts.iter().all(|v| (5.0..=45.0).contains(v)), "{icon:?}: {pts:?}");
+            }
+        }
+        assert_eq!(tools().len(), 9);
+        assert_eq!(tool_icon(crate::Tool::Path), Icon::Path);
+    }
+}

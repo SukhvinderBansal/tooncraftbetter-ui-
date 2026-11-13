@@ -12,6 +12,7 @@ uniffi::setup_scaffolding!();
 
 pub mod chrome;
 pub mod editor;
+pub mod icons;
 pub mod touch;
 
 #[cfg(target_os = "android")]

@@ -5,6 +5,7 @@
 //! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
 
 use crate::colour::Rgba;
+use crate::projfile::FileIds;
 use crate::raster::Raster;
 
 /// Ids are unique within a project.
@@ -97,6 +98,8 @@ pub struct Project {
     pub width: u32,
     pub height: u32,
     pub scenes: Vec<Clip>,
+    /// Its own UUID and those its objects have in its file.
+    pub file: FileIds,
     next_id: Id,
 }
 
@@ -104,16 +107,22 @@ impl Project {
     /// A new project as the app makes one: "Scene 1" holding "Layer 1" with one empty drawing at
     /// frame 1, over a white paper.
     pub fn new(name: &str, width: u32, height: u32, fps: u32) -> Project {
-        let mut p = Project {
+        let mut p = Project::blank(name, width, height);
+        let scene = p.new_scene("Scene 1", fps);
+        p.scenes.push(scene);
+        p
+    }
+
+    /// A project with no scenes yet (to fill, as reading a file does).
+    pub fn blank(name: &str, width: u32, height: u32) -> Project {
+        Project {
             name: name.to_owned(),
             width: width.clamp(MIN_SIDE, MAX_SIDE),
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             scenes: Vec::new(),
+            file: FileIds::new(),
             next_id: 1,
-        };
-        let scene = p.new_scene("Scene 1", fps);
-        p.scenes.push(scene);
-        p
+        }
     }
 
     /// A new id, unique in this project.

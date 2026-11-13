@@ -11,3 +11,5 @@ description = "ToonCraft's animation and drawing engine: the document model, str
 workspace = true
 
 [dependencies]
+serde_json = { workspace = true }
+miniz_oxide = { workspace = true }

@@ -10,6 +10,7 @@ pub mod onion;
 pub mod paint;
 pub mod playback;
 pub mod project;
+pub mod projfile;
 pub mod raster;
 pub mod texture;
 pub mod thumbnail;

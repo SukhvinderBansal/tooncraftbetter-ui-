@@ -3010,6 +3010,10 @@ dependencies = [
 [[package]]
 name = "tooncraft-engine"
 version = "0.0.1"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "serde_json",
+]
 
 [[package]]
 name = "tooncraft-gpu"

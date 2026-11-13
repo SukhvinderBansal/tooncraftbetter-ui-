@@ -1,0 +1,394 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.github.artcraftandroid.tooncraft.canvas.CanvasSurfaceView
+import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.TimelineInfo
+import io.github.artcraftandroid.tooncraft.core.ToolState
+import io.github.artcraftandroid.tooncraft.core.sliderWidth
+import io.github.artcraftandroid.tooncraft.core.timelineHeight
+import io.github.artcraftandroid.tooncraft.core.toolIcon
+import io.github.artcraftandroid.tooncraft.core.tools
+
+/** The popovers the bars open. */
+enum class Popover { MENU, FPS }
+
+/** Keeps touches on the bars from reaching the canvas under them. */
+fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+    }
+}
+
+/**
+ * The editor: the canvas (drawn by the core into a surface) with the top bar, the tool bar, the
+ * right bar and the timeline over it. Sizes and colours are the core's; what each control does is
+ * the core's.
+ */
+@Composable
+fun EditorScreen(vm: CanvasViewModel) {
+    val s = vm.session
+    val version = vm.version
+    val tl = remember(version) { s.timeline() }
+    val tools = remember(version) { s.toolState() }
+    var labels by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var layersOpen by remember { mutableStateOf(false) }
+    var propertiesOpen by remember { mutableStateOf(false) }
+    var popover by remember { mutableStateOf<Popover?>(null) }
+    val t = Look.theme
+    val z = Look.sizes
+
+    // playback steps on every frame the display shows
+    LaunchedEffect(tl.playing) {
+        while (tl.playing) {
+            withFrameNanos { }
+            if (s.tick()) vm.changed()
+            if (!s.isPlaying()) {
+                vm.changed()
+                break
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(rgb(t.background0))) {
+        val w = maxWidth.value
+        val h = maxHeight.value
+        val density = LocalDensity.current.density
+        val timelineH = if (fullscreen) 0f else timelineHeight((tl.rows.size + 1).toUInt(), tl.expanded)
+        val bar = if (fullscreen) 0f else z.topBar
+        val side = if (fullscreen) 0f else z.sideBar
+        SideEffect { s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density) }
+
+        AndroidView(factory = { CanvasSurfaceView(it, vm) }, modifier = Modifier.fillMaxSize())
+
+        if (fullscreen) {
+            At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
+                Canvas(
+                    Modifier.fillMaxSize().background(rgb(t.background4).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .clickable { fullscreen = false },
+                ) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.5f), Color.Transparent) }
+            }
+            return@BoxWithConstraints
+        }
+        // the bars
+        Box(Modifier.offset(0.dp, 0.dp).size(w.dp, z.topBar.dp).background(rgb(t.background2)).blockTouches())
+        Box(Modifier.offset(0.dp, z.topBar.dp).size(side.dp, (h - z.topBar - timelineH).dp).background(rgb(t.background2)).blockTouches())
+        Box(Modifier.offset((w - side).dp, z.topBar.dp).size(side.dp, (h - z.topBar - timelineH).dp).background(rgb(t.background2)).blockTouches())
+
+        TopBar(s, vm, w, tools, labels, onLabels = { labels = !labels }, onMenu = { popover = if (popover == Popover.MENU) null else Popover.MENU }, onFullscreen = {
+            fullscreen = true
+            popover = null
+        })
+        // the tool bar
+        tools().forEachIndexed { i, tool ->
+            At(0f, z.topBar + i * z.button, z.button, z.button) {
+                IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
+                    s.tapTool(tool)
+                    vm.changed()
+                }
+            }
+        }
+        RightBar(s, vm, w, tools, tl, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen })
+        Timeline(s, vm, w, h - timelineH, timelineH, tl, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS })
+
+        when (popover) {
+            Popover.MENU -> MenuPopover { popover = null }
+            Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
+            null -> {}
+        }
+    }
+}
+
+@Composable
+private fun TopBar(
+    s: Session,
+    vm: CanvasViewModel,
+    w: Float,
+    tools: ToolState,
+    labels: Boolean,
+    onLabels: () -> Unit,
+    onMenu: () -> Unit,
+    onFullscreen: () -> Unit,
+) {
+    val t = Look.theme
+    val z = Look.sizes
+    if (w > z.wideScreen) {
+        // wide: the menu's first items as words
+        var x = 20f
+        for ((text, width) in listOf("Projects" to 72f, "Library" to 63f, "Actions" to 67f)) {
+            At(x, 0f, width, z.topBar) {
+                Box(Modifier.fillMaxSize().clickable { if (text == "Actions") onMenu() }, contentAlignment = Alignment.Center) {
+                    Label(text, 16f, rgb(t.icon))
+                }
+            }
+            x += width + 20f
+        }
+    } else {
+        At(0f, 0f, z.button, z.button) { IconButton(Icon.BURGER, modifier = Modifier.fillMaxSize(), onClick = onMenu) }
+    }
+    At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
+        Canvas(Modifier.fillMaxSize().clickable(onClick = onFullscreen)) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.2f)) }
+    }
+    if (!tools.tool.hasBrush()) return
+    val sw = sliderWidth(w)
+    val strengthRight = w - z.fullscreen - z.fullscreenInset - 23f
+    val strengthLeft = strengthRight - sw
+    val sizeLeft = strengthLeft - z.sliderGap - sw
+    val drop = if (labels) z.labelsSliderDrop else 0f
+    if (labels) {
+        val tabLeft = sizeLeft - 30f
+        Canvas(Modifier.offset((tabLeft - 10f).dp, 0.dp).size((w - z.sideBar - tabLeft + 10f).dp, (z.topBar + z.labelsTab).dp).blockTouches()) {
+            val u = density
+            val fill = rgb(t.background2)
+            drawRoundRect(fill, topLeft = Offset(10f * u, 0f), size = Size(size.width - 10f * u, size.height), cornerRadius = CornerRadius(18f * u))
+            drawRect(fill, topLeft = Offset(10f * u, 0f), size = Size(size.width - 10f * u, size.height / 2))
+            drawRect(fill, topLeft = Offset(size.width / 2, 0f), size = Size(size.width / 2, size.height))
+            // the concave corner joining the bar
+            val r = 10f * u
+            val top = z.topBar * u
+            drawPath(
+                Path().apply {
+                    moveTo(0f, top)
+                    lineTo(r, top)
+                    lineTo(r, top + r)
+                    arcTo(androidx.compose.ui.geometry.Rect(Offset(-r, top), Size(2 * r, 2 * r)), 0f, -90f, false)
+                    close()
+                },
+                fill,
+            )
+        }
+        for ((text, left) in listOf("Size" to sizeLeft, "Strength" to strengthLeft)) {
+            At(left, z.labelsTextY - 10f, sw, 20f) { Label(text, 13.5f, rgb(t.foreground)) }
+        }
+    }
+    At(sizeLeft, drop, sw, z.topBar) {
+        BarSlider(tools.size, Modifier.fillMaxSize()) {
+            s.setBrushSize(it)
+            vm.changed()
+        }
+    }
+    At(strengthLeft, drop, sw, z.topBar) {
+        BarSlider(tools.strength, Modifier.fillMaxSize()) {
+            s.setBrushStrength(it)
+            vm.changed()
+        }
+    }
+    At(sizeLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
+        Canvas(Modifier.fillMaxSize().clickable(onClick = onLabels)) {
+            val c = center
+            val u = density
+            val p = if (labels) {
+                Path().apply {
+                    moveTo(c.x - 5.5f * u, c.y - 2.5f * u)
+                    lineTo(c.x + 5.5f * u, c.y - 2.5f * u)
+                    lineTo(c.x, c.y + 5f * u)
+                    close()
+                }
+            } else {
+                Path().apply {
+                    moveTo(c.x - 5f * u, c.y - 5.5f * u)
+                    lineTo(c.x + 5f * u, c.y)
+                    lineTo(c.x - 5f * u, c.y + 5.5f * u)
+                    close()
+                }
+            }
+            drawPath(p, rgb(t.icon))
+        }
+    }
+}
+
+private fun io.github.artcraftandroid.tooncraft.core.Tool.hasBrush(): Boolean = when (this) {
+    io.github.artcraftandroid.tooncraft.core.Tool.BRUSH,
+    io.github.artcraftandroid.tooncraft.core.Tool.ERASER,
+    io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE,
+    -> true
+    else -> false
+}
+
+/** The top bar's slider: a 4-unit track filled left of a 30-unit thumb. */
+@Composable
+fun BarSlider(value: Float, modifier: Modifier, onChange: (Float) -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    val change by rememberUpdatedState(onChange)
+    Canvas(
+        modifier.pointerInput(Unit) {
+            val half = z.sliderThumb / 2f * density
+            fun at(x: Float) = ((x - half) / (size.width - 2 * half).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                change(at(down.position.x))
+                drag(down.id) {
+                    change(at(it.position.x))
+                    it.consume()
+                }
+            }
+        },
+    ) {
+        val u = density
+        val half = z.sliderThumb / 2f * u
+        val y = size.height / 2
+        val track = z.sliderTrack * u
+        val x = half + (size.width - 2 * half) * value.coerceIn(0f, 1f)
+        drawRoundRect(rgb(t.sliderTrack), topLeft = Offset(0f, y - track / 2), size = Size(size.width, track), cornerRadius = CornerRadius(track / 2))
+        drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - track / 2), size = Size(x, track), cornerRadius = CornerRadius(track / 2))
+        drawCircle(Color.Black.copy(alpha = 0.16f), radius = half, center = Offset(x, y + u))
+        drawCircle(rgb(t.foreground), radius = half, center = Offset(x, y))
+    }
+}
+
+@Composable
+private fun RightBar(
+    s: Session,
+    vm: CanvasViewModel,
+    w: Float,
+    tools: ToolState,
+    tl: TimelineInfo,
+    layersOpen: Boolean,
+    propertiesOpen: Boolean,
+    onLayers: () -> Unit,
+    onProperties: () -> Unit,
+) {
+    val t = Look.theme
+    val z = Look.sizes
+    val x = w - z.sideBar
+    At(x, z.topBar, z.button, z.button) {
+        Canvas(
+            Modifier.fillMaxSize().clickable {
+                // a stand-in until the colour picker: black and white
+                s.setColour(if (tools.colour == 0u) 0xFFFFFFu else 0x000000u)
+                vm.changed()
+            },
+        ) {
+            drawCircle(rgb(tools.colour), radius = 15f * density)
+            drawCircle(Color(0xFF707070), radius = 15f * density, style = androidx.compose.ui.graphics.drawscope.Stroke(width = density))
+        }
+    }
+    At(x, z.topBar + z.button, z.button, z.button) { IconButton(Icon.LAYERS, on = layersOpen, modifier = Modifier.fillMaxSize(), onClick = onLayers) }
+    At(x, z.topBar + 2 * z.button, z.button, z.button) { IconButton(Icon.PROPERTIES, on = propertiesOpen, modifier = Modifier.fillMaxSize(), onClick = onProperties) }
+    if (tl.hasDrawing) {
+        At(x, z.topBar + 3 * z.button, z.button, z.button) {
+            IconButton(Icon.TRASH, modifier = Modifier.fillMaxSize()) {
+                s.deleteDrawing()
+                vm.changed()
+            }
+        }
+    }
+    At(x, z.topBar + z.undoY, z.button, z.button) {
+        IconButton(Icon.UNDO, enabled = tools.canUndo, modifier = Modifier.fillMaxSize()) {
+            s.undo()
+            vm.changed()
+        }
+    }
+    At(x, z.topBar + z.redoY, z.button, z.button) {
+        IconButton(Icon.REDO, enabled = tools.canRedo, modifier = Modifier.fillMaxSize()) {
+            s.redo()
+            vm.changed()
+        }
+    }
+}
+
+/** A popover's card: the panel colour, a thin edge, corners 14. */
+fun Modifier.popoverCard(): Modifier =
+    background(rgb(Look.theme.background3), RoundedCornerShape(14.dp)).border(1.dp, rgb(Look.theme.popoverBorder), RoundedCornerShape(14.dp))
+
+/** Taps outside a popover close it; taps on it stay with it. */
+@Composable
+private fun Scrim(onClose: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+}
+
+@Composable
+private fun MenuPopover(onClose: () -> Unit) {
+    val t = Look.theme
+    Scrim(onClose)
+    val groups = listOf(listOf("Projects", "Library"), listOf("Export", "Settings", "Help"), listOf("Flip Canvas X", "Flip Canvas Y"), listOf("Enable Guides", "Enable Ruler", "Edit Guides"))
+    Column(Modifier.offset(10.dp, 64.dp).size(200.dp, (16 + 38 * 10 + 27).dp).popoverCard().blockTouches().padding(vertical = 8.dp)) {
+        groups.forEachIndexed { g, items ->
+            if (g > 0) Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(rgb(t.separator)))
+            for (item in items) {
+                Box(Modifier.fillMaxWidth().height(38.dp).padding(start = 53.5.dp), contentAlignment = Alignment.CenterStart) {
+                    Label(item, 16.3f, rgb(t.menuLabel))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FpsPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, tl: TimelineInfo, onClose: () -> Unit) {
+    val t = Look.theme
+    Scrim(onClose)
+    val left = w - 310f
+    val top = h - 50f - 80f - 14f
+    Box(Modifier.offset(left.dp, top.dp).size(300.dp, 80.dp).popoverCard().blockTouches())
+    At(left + 14f, top + 14f, 60f, 25f) { Label("FPS", 20f, rgb(t.foreground), semibold = true) }
+    At(left + 300f - 14f - 40f, top + 14f, 40f, 25f) { Label(tl.fps.toString(), 18f, rgb(t.foreground)) }
+    val change by rememberUpdatedState { v: Float ->
+        s.setFps((1f + v * 59f).let { kotlin.math.round(it) }.toInt().toUInt())
+        vm.changed()
+    }
+    At(left + 14f, top + 40f, 300f - 28f, 30f) {
+        Canvas(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                fun at(x: Float) = (x / size.width).coerceIn(0f, 1f)
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    change(at(down.position.x))
+                    drag(down.id) {
+                        change(at(it.position.x))
+                        it.consume()
+                    }
+                }
+            },
+        ) {
+            val u = density
+            val y = size.height / 2
+            val x = size.width * (tl.fps.toFloat() - 1f) / 59f
+            drawRoundRect(Color(0xFF606060), topLeft = Offset(0f, y - 2 * u), size = Size(size.width, 4 * u), cornerRadius = CornerRadius(2 * u))
+            drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - 2 * u), size = Size(x, 4 * u), cornerRadius = CornerRadius(2 * u))
+            drawCircle(rgb(t.foreground), radius = 6 * u, center = Offset(x, y))
+        }
+    }
+}

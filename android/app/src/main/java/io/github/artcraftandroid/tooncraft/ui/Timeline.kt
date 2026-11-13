@@ -1,0 +1,309 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.CellInfo
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.TimelineInfo
+import io.github.artcraftandroid.tooncraft.core.cellWidth
+import io.github.artcraftandroid.tooncraft.core.frameAt
+import io.github.artcraftandroid.tooncraft.core.frameX
+import io.github.artcraftandroid.tooncraft.core.headerLayout
+import java.nio.ByteBuffer
+
+/** The drawings' thumbnails as bitmaps, made again only when a drawing (or the size) changes. */
+private class Thumbs {
+    private val kept = HashMap<ULong, Triple<ULong, IntSize, ImageBitmap>>()
+
+    fun get(s: Session, row: Int, cell: CellInfo, size: IntSize): ImageBitmap? {
+        kept[cell.id]?.let { (version, at, image) -> if (version == cell.version && at == size) return image }
+        val t = s.thumbnail(row.toUInt(), cell.id, size.width.toUInt(), size.height.toUInt()) ?: return null
+        // the core's pixels are premultiplied RGBA, as a bitmap keeps them
+        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
+        val image = bitmap.asImageBitmap()
+        kept[cell.id] = Triple(cell.version, size, image)
+        return image
+    }
+}
+
+/**
+ * The timeline: the header with the transport, and when expanded the frame ruler, the rows (the
+ * layer column and the drawings' cells) and the bottom bar.
+ */
+@Composable
+fun Timeline(s: Session, vm: CanvasViewModel, w: Float, top: Float, height: Float, tl: TimelineInfo, onFps: () -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    Box(Modifier.offset(0.dp, top.dp).size(w.dp, height.dp).background(rgb(t.background2)).blockTouches())
+    Header(s, vm, w, top, tl, onFps)
+    if (!tl.expanded) return
+    val rulerTop = top + z.timelineHeader
+    val rowsTop = rulerTop + z.timelineRuler
+    val bottomTop = top + height - z.timelineBottom
+    var scroll by remember { mutableFloatStateOf(0f) }
+    val thumbs = remember { Thumbs() }
+    val measurer = rememberTextMeasurer()
+    val frameWidth = z.frameWidth
+    val latest by rememberUpdatedState(tl)
+    val rowCount = tl.rows.size + 1
+
+    // the layer column
+    for (i in 0 until rowCount) {
+        val y = rowsTop + i * z.timelineRow
+        if (y >= bottomTop) break
+        val row = tl.rows.getOrNull(i)
+        val selected = row?.selected == true
+        Box(
+            Modifier.offset(0.dp, y.dp).size(z.layerColumn.dp, z.timelineRow.dp).background(rgb(if (selected) t.rowSelected else t.row))
+                .clickable(enabled = row != null) {
+                    s.selectLayer(i.toUInt())
+                    vm.changed()
+                }
+                .padding(start = 14.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) { Label(row?.name ?: "Background", 15f, rgb(t.foreground)) }
+        val visible = row?.visible ?: tl.backgroundVisible
+        At(z.layerColumn - 33f - 19f, y + (z.timelineRow - 38f) / 2f, 38f, 38f) {
+            IconButton(if (visible) Icon.EYE else Icon.EYE_CLOSED, on = false, modifier = Modifier.fillMaxSize().background(rgb(if (selected) t.rowSelected else t.row))) {
+                if (row != null) s.setLayerVisible(i.toUInt(), !visible) else s.setBackgroundVisible(!visible)
+                vm.changed()
+            }
+        }
+    }
+
+    // the ruler and the cells
+    val cellsWidth = w - z.layerColumn
+    Canvas(
+        Modifier.offset(z.layerColumn.dp, rulerTop.dp).size(cellsWidth.dp, (bottomTop - rulerTop).dp)
+            .pointerInput(Unit) {
+                detectTapGestures { at ->
+                    val unit = density
+                    val f = frameAt(at.x / unit, frameWidth, scroll)
+                    val i = ((at.y / unit - z.timelineRuler) / z.timelineRow).toInt()
+                    if (at.y / unit >= z.timelineRuler && i < latest.rows.size) s.selectLayer(i.toUInt())
+                    s.goToFrame(f)
+                    vm.changed()
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, dx ->
+                    change.consume()
+                    scroll = (scroll - dx / density).coerceAtLeast(0f)
+                }
+            },
+    ) {
+        drawCells(s, tl, thumbs, measurer, scroll, frameWidth)
+    }
+
+    BottomBar(s, vm, w, bottomTop, tl)
+}
+
+private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, fw: Float) {
+    val t = Look.theme
+    val z = Look.sizes
+    val u = density
+    val rulerH = z.timelineRuler * u
+    val rowH = z.timelineRow * u
+    drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
+    fun x(frame: UInt) = frameX(frame, fw, scroll) * u
+    val first = frameAt(0f, fw, scroll)
+    val last = frameAt(size.width / u, fw, scroll)
+    // the ruler: ticks at the boundaries (every fourth brighter), numbers centred, the current tab
+    for (f in first..last) {
+        val fx = x(f)
+        val strong = (f - 1u) % 4u == 0u
+        drawRoundRect(
+            rgb(if (strong) t.tickStrong else t.tick),
+            topLeft = Offset(fx - u, rulerH - 10 * u),
+            size = Size(2 * u, 10 * u),
+            cornerRadius = CornerRadius(u),
+        )
+        val current = f == tl.frame
+        if (current) {
+            drawRoundRect(rgb(t.accent1), topLeft = Offset(fx, 0f), size = Size((fw + 2) * u, rulerH + 2 * u), cornerRadius = CornerRadius(4 * u))
+        }
+        // 14 interface units, whatever the system's font size
+        val style = TextStyle(color = rgb(if (current) t.background2 else t.icon), fontSize = (14f / fontScale).sp)
+        val text = measurer.measure(f.toString(), style)
+        drawText(text, topLeft = Offset(fx + fw * u / 2 - text.size.width / 2, 15 * u - text.size.height / 2))
+    }
+    clipRect(0f, rulerH, size.width, size.height) {
+        // the rows' cells
+        tl.rows.forEachIndexed { i, row ->
+            val y = rulerH + i * rowH
+            for (cell in row.cells) {
+                if (cell.clear) continue // an empty drawing shows as an empty frame
+                val cx = x(cell.start)
+                if (cx > size.width || cx + cellWidth(cell.length, fw) * u < 0f) continue
+                val slot = IntSize(((fw - 1) * u).toInt().coerceAtLeast(1), rowH.toInt())
+                val image = thumbs.get(s, i, cell, slot)
+                for (k in 0 until cell.length.toInt()) {
+                    val sx = cx + k * fw * u
+                    if (k == 0) checker(sx, y, (fw - 1) * u, rowH) else drawRect(rgb(t.cellHold), Offset(sx, y), Size((fw - 1) * u, rowH))
+                    if (image != null) drawImage(image, dstOffset = IntOffset(sx.toInt(), y.toInt()), dstSize = slot)
+                }
+            }
+        }
+        // the paper's row, to the clip's end
+        if (tl.backgroundVisible) {
+            val y = rulerH + tl.rows.size * rowH
+            drawRect(Color.White, Offset(x(1u), y), Size(x(tl.length + 1u) - x(1u) - u, rowH - u))
+        }
+        // the current frame's column, tinted round the selected row's cell, which is framed
+        val fx = x(tl.frame)
+        val colW = (fw - 1) * u
+        val sel = tl.rows.indexOfFirst { it.selected }
+        val tint = { top: Float, bottom: Float ->
+            if (bottom > top) {
+                drawRect(Color.Black.copy(alpha = 0.6f), Offset(fx, top), Size(colW, bottom - top))
+                drawRect(rgb(t.accent1).copy(alpha = 0.4f), Offset(fx, top), Size(colW, bottom - top))
+            }
+        }
+        if (sel >= 0) {
+            val by = rulerH + sel * rowH
+            tint(rulerH, by)
+            tint(by + rowH, size.height)
+            drawRoundRect(rgb(t.accent1), Offset(fx + u, by + u), Size(colW - 2 * u, rowH - 2 * u), CornerRadius(4 * u), style = Stroke(2 * u))
+            val onDrawing = tl.rows[sel].cells.any { it.selected && !it.clear }
+            if (onDrawing) {
+                drawRoundRect(rgb(t.retime), Offset(fx + 3 * u, by + 3 * u), Size(colW - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
+                for (gx in listOf(fx + 2 * u, fx + colW - 6 * u)) {
+                    drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
+                }
+            }
+        } else {
+            tint(rulerH, size.height)
+        }
+    }
+}
+
+/** A 5-unit checker of the thumbnails' light and dark squares. */
+private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float) {
+    val t = Look.theme
+    val sq = 5 * density
+    drawRect(rgb(t.checkerLight), Offset(x, y), Size(w, h))
+    clipRect(x, y, x + w, y + h) {
+        var j = 0
+        while (j * sq < h) {
+            var i = j % 2
+            while (i * sq < w) {
+                drawRect(rgb(t.checkerDark), Offset(x + i * sq, y + j * sq), Size(sq, sq))
+                i += 2
+            }
+            j++
+        }
+    }
+}
+
+@Composable
+private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    val xs = headerLayout(w)
+    val items = listOf(
+        Triple(Icon.PREVIOUS_FRAME, false) { s.previousFrame() },
+        Triple(Icon.NEXT_FRAME, false) { s.nextFrame() },
+        Triple(Icon.ONION, tl.onionSkin) { s.setOnionSkin(!tl.onionSkin) },
+        Triple(Icon.LOOP, tl.looping) { s.setLooping(!tl.looping) },
+        Triple(Icon.FAST_REVERSE, false) { s.fastReverse() },
+        Triple(if (tl.playing) Icon.PAUSE else Icon.PLAY, false) { s.playPause() },
+        Triple(Icon.FAST_FORWARD, false) { s.fastForward() },
+    )
+    items.forEachIndexed { i, (icon, on, action) ->
+        At(xs[i], top, if (i == 2 || i == 3) 51f else 50f, z.timelineHeader) {
+            IconButton(icon, on = on, modifier = Modifier.fillMaxSize()) {
+                action()
+                vm.changed()
+            }
+        }
+    }
+    At(xs[7], top, 70f, z.timelineHeader) { Label(tl.sceneName, 17f, rgb(t.icon)) }
+    At(xs[8], top, 55f, z.timelineHeader) {
+        Box(Modifier.fillMaxSize().clickable(onClick = onFps), contentAlignment = Alignment.Center) { Label("${tl.fps} fps", 16.5f, rgb(t.icon)) }
+    }
+    At(xs[9], top, 50f, z.timelineHeader) {
+        IconButton(if (tl.expanded) Icon.UN_EJECT else Icon.EJECT, modifier = Modifier.fillMaxSize()) {
+            s.setTimelineExpanded(!tl.expanded)
+            vm.changed()
+        }
+    }
+}
+
+@Composable
+private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo) {
+    val t = Look.theme
+    At(0f, top, 44f, 44f) {
+        IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {
+            s.addLayer()
+            vm.changed()
+        }
+    }
+    At(220f, top, 44f, 44f) {
+        IconButton(Icon.MAGNET, on = tl.magnetic, modifier = Modifier.fillMaxSize()) {
+            s.setMagnetic(!tl.magnetic)
+            vm.changed()
+        }
+    }
+    At(264f, top, 44f, 44f) { IconButton(Icon.HIERARCHY, modifier = Modifier.fillMaxSize()) {} }
+    At(308f, top, 44f, 44f) {
+        IconButton(Icon.KEYFRAME, on = tl.keyframeMode, modifier = Modifier.fillMaxSize()) {
+            s.setKeyframeMode(!tl.keyframeMode)
+            vm.changed()
+        }
+    }
+    val texts = listOf(
+        Triple("Add Drawing", w - 349f, 106f) to { s.addDrawing() },
+        Triple("Duplicate", w - 206f, 82f) to { s.duplicateDrawing() },
+        Triple("Extend", w - 87f, 63f) to { s.extendDrawing() },
+    )
+    for ((place, action) in texts) {
+        val (text, x, width) = place
+        At(x, top, width, 44f) {
+            Box(
+                Modifier.fillMaxSize().clickable {
+                    action()
+                    vm.changed()
+                },
+                contentAlignment = Alignment.Center,
+            ) { Label(text, if (text == "Add Drawing") 17.5f else 16f, rgb(t.icon)) }
+        }
+    }
+}

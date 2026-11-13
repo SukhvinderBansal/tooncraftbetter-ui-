@@ -15,11 +15,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
-import io.github.artcraftandroid.tooncraft.ui.CanvasScreen
+import io.github.artcraftandroid.tooncraft.ui.EditorScreen
 
 /**
- * The app's one screen: a thin Compose shell over the core's session (crates/core, through UniFFI).
- * What the canvas is and where it shows are the core's; this only draws them.
+ * The app's one screen, the editor: a thin Compose shell over the core's session (crates/core,
+ * through UniFFI). What happens is the core's; this draws what it says and hands it the input.
  */
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
         // laid out left to right in every language: a right-to-left one would mirror the bars
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                CanvasScreen(model.session)
+                EditorScreen(model)
             }
         }
     }

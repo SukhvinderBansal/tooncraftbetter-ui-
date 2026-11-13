@@ -203,6 +203,63 @@ pub fn theme() -> Theme {
     DARK
 }
 
+/// The frame's sizes, for an interface that can't read the constants above.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ChromeSizes {
+    pub top_bar: f32,
+    pub side_bar: f32,
+    pub button: f32,
+    pub highlight: f32,
+    pub highlight_radius: f32,
+    pub undo_y: f32,
+    pub redo_y: f32,
+    pub wide_screen: f32,
+    pub slider_gap: f32,
+    pub slider_thumb: f32,
+    pub slider_track: f32,
+    pub labels_tab: f32,
+    pub labels_slider_drop: f32,
+    pub labels_text_y: f32,
+    pub fullscreen: f32,
+    pub fullscreen_inset: f32,
+    pub timeline_header: f32,
+    pub timeline_ruler: f32,
+    pub timeline_row: f32,
+    pub timeline_bottom: f32,
+    pub layer_column: f32,
+    pub frame_width: f32,
+    pub cell_radius: f32,
+}
+
+#[uniffi::export]
+pub fn chrome_sizes() -> ChromeSizes {
+    ChromeSizes {
+        top_bar: TOP_BAR,
+        side_bar: SIDE_BAR,
+        button: BUTTON,
+        highlight: HIGHLIGHT,
+        highlight_radius: HIGHLIGHT_RADIUS,
+        undo_y: UNDO_Y,
+        redo_y: REDO_Y,
+        wide_screen: WIDE_SCREEN,
+        slider_gap: SLIDER_GAP,
+        slider_thumb: SLIDER_THUMB,
+        slider_track: SLIDER_TRACK,
+        labels_tab: LABELS_TAB,
+        labels_slider_drop: LABELS_SLIDER_DROP,
+        labels_text_y: LABELS_TEXT_Y,
+        fullscreen: FULLSCREEN,
+        fullscreen_inset: FULLSCREEN_INSET,
+        timeline_header: TIMELINE_HEADER,
+        timeline_ruler: TIMELINE_RULER,
+        timeline_row: TIMELINE_ROW,
+        timeline_bottom: TIMELINE_BOTTOM,
+        layer_column: LAYER_COLUMN,
+        frame_width: FRAME_WIDTH,
+        cell_radius: CELL_RADIUS,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

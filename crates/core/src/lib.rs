@@ -38,8 +38,8 @@ use tooncraft_gpu::{Renderer, wgpu};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use keys::Shortcut;
 pub use library::{
-    ExportFile, ItemKind, Library, LibraryItem, LibraryView, ProjectConfig, SelectActions, SortOrder, TapOutcome,
-    ViewMode,
+    ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,
+    TapOutcome, ViewMode,
 };
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};

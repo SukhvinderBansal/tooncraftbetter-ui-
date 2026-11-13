@@ -19,7 +19,7 @@ mod ui;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tooncraft_core::{Library, Session};
+use tooncraft_core::{ProjectLibrary, Session};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -70,7 +70,7 @@ fn projects_folder() -> PathBuf {
 struct App {
     /// The project open in the editor.
     session: Option<Arc<Session>>,
-    library: Option<Arc<Library>>,
+    library: Option<Arc<ProjectLibrary>>,
     /// The projects screen shows (else the editor).
     showing_projects: bool,
     projects: projects::ProjectsUi,
@@ -131,7 +131,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        let library = Library::new(projects_folder().to_string_lossy().into_owned());
+        let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
         self.session = Some(Session::new());
         // a project named on the command line, else the one open when the app last closed, else
         // the projects screen

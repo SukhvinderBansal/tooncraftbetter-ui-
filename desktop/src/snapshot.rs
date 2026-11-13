@@ -4,7 +4,7 @@
 //! and `new-project` show the projects screen over a library of sample projects made for it.
 
 use tooncraft_core::gpu::{Gpu, Renderer, read_texture, wgpu};
-use tooncraft_core::{Library, Phase, PointerEvent, PointerKind, Session};
+use tooncraft_core::{Phase, PointerEvent, PointerKind, ProjectLibrary, Session};
 
 use crate::ui::{self, UiState};
 
@@ -224,7 +224,7 @@ fn projects_scene(
 
 /// A library in `dir` like the one the reference screens were taken of: "Unnamed" (a stroke
 /// across it) made last, "Demo" before it, and for the folder scenes "TC Test Folder" too.
-fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<Library>, String> {
+fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<ProjectLibrary>, String> {
     let make = |name: &str, points: &[(f32, f32)], age: u64| -> Result<(), String> {
         let s = Session::with_canvas(1920, 1080, 24);
         s.set_viewport(1920.0, 1080.0, 1.0, 0.0, 0.0, 0.0, 0.0);
@@ -259,7 +259,7 @@ fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<L
         let bytes = s.project_file().map_err(|e| e.to_string())?;
         std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
         // named through the library, as a user would
-        Library::new(dir.to_string_lossy().into_owned())
+        ProjectLibrary::new(dir.to_string_lossy().into_owned())
             .rename(format!("{name}.tsproj"), name.to_owned())
             .map_err(|e| e.to_string())?;
         let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
@@ -285,16 +285,16 @@ fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<L
         .collect();
     make("Demo", &wave, 7200)?;
     make("Unnamed", &w, 3600)?;
-    let library = Library::new(dir.to_string_lossy().into_owned());
+    let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
     // as if a project of the default size had been made
     std::fs::write(dir.join(".library"), br#"{"v":1,"recent":[{"w":1920,"h":1080,"fps":24,"workflow":0}]}"#)
         .map_err(|e| e.to_string())?;
     let library = if scene.contains("folder") {
         std::fs::create_dir(dir.join("TC Test Folder")).map_err(|e| e.to_string())?;
-        Library::new(dir.to_string_lossy().into_owned())
+        ProjectLibrary::new(dir.to_string_lossy().into_owned())
     } else {
         drop(library);
-        Library::new(dir.to_string_lossy().into_owned())
+        ProjectLibrary::new(dir.to_string_lossy().into_owned())
     };
     Ok(library)
 }

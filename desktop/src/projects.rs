@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::DARK;
-use tooncraft_core::library::{self, Library, LibraryItem, LibraryView, ProjectConfig};
+use tooncraft_core::library::{self, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary};
 use tooncraft_core::projects::{self as pj, COLOURS as K};
 use tooncraft_core::{ItemKind, SortOrder, TapOutcome, ViewMode};
 
@@ -109,7 +109,7 @@ fn text_button(ui: &mut Ui, rect: Rect, label: &str, size: f32, colour: Color32,
 }
 
 /// The projects screen; returns the project file to open in the editor, when one is picked.
-pub fn show(ui: &mut Ui, library: &Library, st: &mut ProjectsUi) -> Option<String> {
+pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Option<String> {
     let screen = ui.max_rect();
     let (top_inset, bottom_inset) = st.insets;
     let view = library.view();
@@ -318,7 +318,7 @@ pub fn show(ui: &mut Ui, library: &Library, st: &mut ProjectsUi) -> Option<Strin
 /// The item's picture, cut to fill `rect`, as a texture made once per version and size.
 fn thumbnail(
     ui: &Ui,
-    library: &Library,
+    library: &ProjectLibrary,
     st: &mut ProjectsUi,
     item: &LibraryItem,
     rect: Rect,
@@ -341,7 +341,7 @@ fn thumbnail(
 /// Paints a project's or folder's picture in `rect` (the thumbnail's frame).
 fn picture(
     ui: &Ui,
-    library: &Library,
+    library: &ProjectLibrary,
     st: &mut ProjectsUi,
     item: &LibraryItem,
     rect: Rect,
@@ -398,7 +398,7 @@ fn check_circle(p: &egui::Painter, at: Pos2, checked: bool) {
 /// The name under a cell, or its field while it is being renamed.
 fn name_line(
     ui: &mut Ui,
-    library: &Library,
+    library: &ProjectLibrary,
     st: &mut ProjectsUi,
     item: &LibraryItem,
     rect: Rect,
@@ -443,7 +443,7 @@ fn name_line(
 }
 
 /// What a tap or long press on a cell's picture does.
-fn press(response: &egui::Response, library: &Library, item: &LibraryItem, modal: bool) -> Option<String> {
+fn press(response: &egui::Response, library: &ProjectLibrary, item: &LibraryItem, modal: bool) -> Option<String> {
     if modal {
         return None;
     }
@@ -461,7 +461,7 @@ fn press(response: &egui::Response, library: &Library, item: &LibraryItem, modal
 
 fn grid_cell(
     ui: &mut Ui,
-    library: &Library,
+    library: &ProjectLibrary,
     st: &mut ProjectsUi,
     view: &LibraryView,
     item: &LibraryItem,
@@ -509,7 +509,7 @@ fn grid_cell(
 
 fn list_row(
     ui: &mut Ui,
-    library: &Library,
+    library: &ProjectLibrary,
     st: &mut ProjectsUi,
     view: &LibraryView,
     item: &LibraryItem,
@@ -551,7 +551,7 @@ fn list_row(
 /// Select mode's bar at the bottom; returns a project to open (Edit).
 fn select_bar(
     ui: &mut Ui,
-    library: &Library,
+    library: &ProjectLibrary,
     st: &mut ProjectsUi,
     view: &LibraryView,
     screen: Rect,
@@ -608,7 +608,7 @@ fn select_bar(
 }
 
 /// Import: the system's file picker, then each project file picked into the open folder.
-fn import(library: &Library, st: &mut ProjectsUi) {
+fn import(library: &ProjectLibrary, st: &mut ProjectsUi) {
     let Some(files) = rfd::FileDialog::new().add_filter("Project", &["tsproj"]).pick_files() else { return };
     for file in files {
         let result = std::fs::read(&file)
@@ -621,7 +621,7 @@ fn import(library: &Library, st: &mut ProjectsUi) {
 }
 
 /// Export: each checked project's file, saved where the user says.
-fn export(library: &Library, st: &mut ProjectsUi) {
+fn export(library: &ProjectLibrary, st: &mut ProjectsUi) {
     for file in library.export_selected() {
         let Some(to) =
             rfd::FileDialog::new().set_file_name(&file.file_name).add_filter("Project", &["tsproj"]).save_file()
@@ -651,7 +651,7 @@ fn popover_with_arrow(p: &egui::Painter, card: Rect, tip: Pos2, fill: Color32, e
 
 /// The view popover under the view mode button (`anchor` its bottom middle): Grid or List, and
 /// the order. A choice applies at once; the popover stays.
-fn view_popover(ui: &mut Ui, library: &Library, st: &mut ProjectsUi, view: &LibraryView, anchor: Pos2) {
+fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view: &LibraryView, anchor: Pos2) {
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("view popover"));
     let p = ui.ctx().layer_painter(layer);
     let tip = anchor + vec2(0.0, 1.5);
@@ -831,7 +831,7 @@ fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str
     picked
 }
 
-fn delete_alert(ui: &mut Ui, library: &Library, st: &mut ProjectsUi, screen: Rect) {
+fn delete_alert(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) {
     let n = library.view().items.iter().filter(|i| i.selected).count();
     let what = if n == 1 { "the selected item".to_owned() } else { format!("the {n} selected items") };
     let message = format!("Are you sure you want to delete {what}?");
@@ -892,7 +892,7 @@ fn field(
     .inner
 }
 
-fn new_project_sheet(ui: &mut Ui, library: &Library, sheet: &mut Sheet, screen: Rect) -> SheetOutcome {
+fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, screen: Rect) -> SheetOutcome {
     // the card in a layer under its fields (which sit in areas above it)
     let layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("sheet"));
     let p = ui.ctx().layer_painter(layer);

@@ -380,13 +380,13 @@ struct Inner {
 
 /// The projects in a folder, for the projects screen.
 #[derive(uniffi::Object)]
-pub struct Library {
+pub struct ProjectLibrary {
     inner: Mutex<Inner>,
 }
 
-impl std::fmt::Debug for Library {
+impl std::fmt::Debug for ProjectLibrary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Library").finish_non_exhaustive()
+        f.debug_struct("ProjectLibrary").finish_non_exhaustive()
     }
 }
 
@@ -713,12 +713,12 @@ fn cover(sw: u32, sh: u32, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
 }
 
 #[uniffi::export]
-impl Library {
+impl ProjectLibrary {
     /// The library in the folder at `root` (made if it isn't there). The project file the apps
     /// kept before there was a library becomes one of its projects; what was deleted more than 30
     /// days ago goes for good.
     #[uniffi::constructor]
-    pub fn new(root: String) -> Arc<Library> {
+    pub fn new(root: String) -> Arc<ProjectLibrary> {
         let root = PathBuf::from(root);
         if let Err(e) = std::fs::create_dir_all(&root) {
             log::error!("the projects folder {} can't be made: {e}", root.display());
@@ -735,7 +735,7 @@ impl Library {
         };
         inner.take_in_former_project();
         inner.empty_old_deleted();
-        Arc::new(Library { inner: Mutex::new(inner) })
+        Arc::new(ProjectLibrary { inner: Mutex::new(inner) })
     }
 
     /// Everything the projects screen shows now.
@@ -1081,8 +1081,8 @@ mod tests {
             Scratch(dir)
         }
 
-        fn library(&self) -> Arc<Library> {
-            Library::new(self.0.to_string_lossy().into_owned())
+        fn library(&self) -> Arc<ProjectLibrary> {
+            ProjectLibrary::new(self.0.to_string_lossy().into_owned())
         }
     }
 
@@ -1096,7 +1096,7 @@ mod tests {
         ProjectConfig { name: name.into(), width, height, fps, keyframing: false }
     }
 
-    fn names(l: &Library) -> Vec<String> {
+    fn names(l: &ProjectLibrary) -> Vec<String> {
         l.view().items.iter().map(|i| i.name.clone()).collect()
     }
 

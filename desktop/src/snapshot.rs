@@ -87,14 +87,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
 }
 
-/// The brush scenes: `brushes` (the library popover), `brush-editor` and `brush-editor-<tab>`
+/// The brush scenes: `brushes` (the library popover; `brushes-<n>` on collection n), `brush-editor` and `brush-editor-<tab>`
 /// (stroke, shape, grain, scatter, size, opacity, rotation, dual, wetmix, colour, general),
 /// `brush-mode` and `blend-mode` (the pickers), `textures-shape`, `textures-grain`,
 /// `dual-enabled`.
 fn brush_scene(session: &Session, state: &mut UiState, scene: &str) {
     use tooncraft_core::{Control, EditorTab, TextureKind};
-    if scene == "brushes" {
+    if let Some(n) = scene.strip_prefix("brushes") {
         session.open_brush_library();
+        // `brushes-<n>`: the library showing collection n
+        if let Some(n) = n.strip_prefix('-').and_then(|n| n.parse::<u32>().ok()) {
+            session.show_brush_collection(n);
+        }
         state.popover = Some(crate::ui::Popover::Brushes);
         // the brush tool's button: the third in the tool bar
         state.popover_anchor = egui::pos2(25.0, tooncraft_core::chrome::TOP_BAR + 2.5 * 50.0);

@@ -709,6 +709,31 @@ fn damaged_files_are_refused_or_read_in_part_never_a_panic() {
 }
 
 #[test]
+fn a_peek_reads_the_record_and_the_standing_picture_only() {
+    let (p, state) = sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let s = peek(&bytes).unwrap();
+    assert_eq!((s.name.as_str(), s.width, s.height, s.fps), ("Walk Cycle", 160, 90, 12));
+    assert_eq!((s.created, s.opened), (Some(NOW), Some(NOW)));
+    assert_eq!(s.id, p.file.project);
+    // the first scene's picture: its paper colour fills it where nothing is drawn
+    let (w, h, px) = s.thumbnail.clone().unwrap();
+    assert_eq!((w, h, px.len()), (600, 337, 600 * 337 * 4));
+    assert_eq!(&px[..4], &[51, 102, 153, 255]);
+    // as rendered for a project without a picture
+    let (tw, th, own) = thumbnail(&p).unwrap();
+    assert_eq!((tw, th), (600, 337));
+    assert_eq!(own, px);
+    // the older JSON form, and a file read back once made elsewhere
+    let older = peek(&pack(&older_project())).unwrap();
+    assert_eq!(older.id, "PROJ-1");
+    assert!(peek(b"nothing").is_err());
+    survives("peek", &bytes, |b| {
+        let _ = peek(b);
+    });
+}
+
+#[test]
 fn file_names_lose_what_a_file_name_cannot_hold() {
     assert_eq!(file_name("My Animation"), "My Animation.tsproj");
     assert_eq!(file_name("a/b:c"), "a_b_c.tsproj");

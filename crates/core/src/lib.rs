@@ -14,6 +14,8 @@ pub mod chrome;
 pub mod editor;
 pub mod icons;
 pub mod keys;
+pub mod library;
+pub mod projects;
 pub mod touch;
 
 #[cfg(target_os = "android")]
@@ -30,11 +32,15 @@ use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::onion::{self, OnionMode, OnionOrder, OnionSkin};
 use tooncraft_engine::playback::{Loop, LoopMode};
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
-use tooncraft_engine::projfile;
+use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use keys::Shortcut;
+pub use library::{
+    ExportFile, ItemKind, Library, LibraryItem, LibraryView, ProjectConfig, SelectActions, SortOrder, TapOutcome,
+    ViewMode,
+};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -383,7 +389,7 @@ pub fn project_file_name(name: String) -> String {
 
 /// Writes `bytes` to `path` whole: into a file beside it first, then over it, so that a failed save
 /// leaves the old file as it was.
-fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut beside = path.as_os_str().to_owned();
     beside.push(".saving");
@@ -402,7 +408,7 @@ fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Seconds since 1970, UTC.
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
@@ -419,6 +425,10 @@ pub(crate) struct State {
     /// The revision last drawn into the window.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) drawn: u64,
+    /// The project file the open project was opened from, and the project as it was last read or
+    /// saved there (to save only what changed).
+    file: Option<std::path::PathBuf>,
+    saved: Option<(Project, EditState)>,
 }
 
 pub(crate) struct Shared {
@@ -475,7 +485,8 @@ impl Session {
 }
 
 impl Session {
-    fn open_read(&self, opened: projfile::Opened) -> OpenedProject {
+    /// Opens what was read, from the file at `file` if it came from one (saving goes back there).
+    fn open_read(&self, opened: projfile::Opened, file: Option<std::path::PathBuf>) -> OpenedProject {
         let report = OpenedProject {
             name: opened.project.name.clone(),
             scenes: u32::try_from(opened.project.scenes.len()).unwrap_or(u32::MAX),
@@ -486,7 +497,11 @@ impl Session {
                 .collect(),
         };
         log::info!("opened project {:?}: {} scenes, not shown {:?}", report.name, report.scenes, opened.skipped);
-        self.edit(|e| e.open(opened.project, &opened.state));
+        self.with(|st| {
+            st.editor.open(opened.project, &opened.state);
+            st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
+            st.file = file;
+        });
         report
     }
 }
@@ -536,6 +551,8 @@ impl Session {
             reconfigure: true,
             stop: false,
             drawn: 0,
+            file: None,
+            saved: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -979,19 +996,60 @@ impl Session {
     /// file says it was. The open project is left as it was if the file can't be read.
     pub fn open_project_file(&self, bytes: Vec<u8>) -> Result<OpenedProject, FileError> {
         let opened = projfile::read(&bytes)?;
-        Ok(self.open_read(opened))
+        Ok(self.open_read(opened, None))
     }
 
     /// Opens the project file (or unpacked project folder) at `path`, as [`Session::open_project_file`].
+    /// [`Session::save`] then saves it back to that file.
     pub fn open_project(&self, path: String) -> Result<OpenedProject, FileError> {
         let at = std::path::Path::new(&path);
-        let opened = if at.is_dir() {
-            projfile::read_folder(at)?
+        let (opened, file) = if at.is_dir() {
+            (projfile::read_folder(at)?, None)
         } else {
             let bytes = std::fs::read(at).map_err(|e| FileError::Io { reason: format!("{path}: {e}") })?;
-            projfile::read(&bytes)?
+            (projfile::read(&bytes)?, Some(at.to_path_buf()))
         };
-        Ok(self.open_read(opened))
+        Ok(self.open_read(opened, file))
+    }
+
+    /// Saves the open project back to the file it was opened from, if anything in it changed
+    /// since it was read or last saved; true when it wrote the file. Nothing to do for a project
+    /// that came from no file.
+    pub fn save(&self) -> Result<bool, FileError> {
+        let (path, project, state) = {
+            let st = self.shared.state.lock();
+            let Some(path) = st.file.clone() else { return Ok(false) };
+            let now = (st.editor.project.clone(), st.editor.edit_state());
+            if st.saved.as_ref() == Some(&now) {
+                return Ok(false);
+            }
+            (path, now.0, now.1)
+        };
+        let bytes = projfile::write(&project, &state, unix_now())?;
+        write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+        self.with(|st| {
+            if st.file.as_ref() == Some(&path) {
+                st.saved = Some((project, state));
+            }
+        });
+        Ok(true)
+    }
+
+    /// Leaves the open project (back to the projects screen): saves it as [`Session::save`] does,
+    /// then lets go of its file, so that nothing saves over it any more. If it can't be saved, it
+    /// stays tied to its file and the reason is returned.
+    pub fn close_project(&self) -> Result<(), FileError> {
+        self.save()?;
+        self.with(|st| {
+            st.file = None;
+            st.saved = None;
+        });
+        Ok(())
+    }
+
+    /// The file the open project saves to, if it came from one.
+    pub fn project_path(&self) -> Option<String> {
+        self.with(|st| st.file.as_ref().map(|p| p.to_string_lossy().into_owned()))
     }
 
     /// The open project's name.
@@ -1195,6 +1253,46 @@ mod tests {
         assert!(matches!(s.open_project("no/such/file.tsproj".into()), Err(FileError::Io { .. })));
         assert_eq!(s.timeline(), before);
         assert!(s.save_project("no/such/folder/x.tsproj".into()).is_err());
+    }
+
+    #[test]
+    fn a_project_saves_back_to_its_file_only_when_it_changed() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-core-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Back.tsproj");
+        let first = Session::with_canvas(200, 100, 12);
+        first.save_project(path.to_string_lossy().into_owned()).unwrap();
+        let s = Session::new();
+        // a project from no file has nowhere to go
+        assert!(!s.save().unwrap());
+        assert_eq!(s.project_path(), None);
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(s.project_path(), Some(path.to_string_lossy().into_owned()));
+        // nothing changed: nothing written; moving the view isn't a change of the project
+        s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.move_view(10.0, 10.0, 5.0, 5.0, 1.5, 0.0);
+        assert!(!s.save().unwrap());
+        s.fit();
+        stroke(&s, 100.0);
+        assert!(s.save().unwrap());
+        assert!(!s.save().unwrap());
+        // the editor's place is kept too
+        s.add_drawing();
+        s.go_to_frame(1);
+        assert!(s.save().unwrap());
+        let back = Session::new();
+        back.open_project(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(back.timeline().rows[0].cells.len(), 2);
+        // closed: tied to no file any more
+        s.add_layer();
+        s.close_project().unwrap();
+        assert_eq!(s.project_path(), None);
+        s.add_layer();
+        assert!(!s.save().unwrap());
+        let again = Session::new();
+        again.open_project(path.to_string_lossy().into_owned()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(again.timeline().rows.len(), 2);
     }
 
     #[test]

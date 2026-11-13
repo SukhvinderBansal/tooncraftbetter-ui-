@@ -117,6 +117,57 @@ pub fn date(unix_seconds: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", c.year, c.month, c.day, c.hour, c.minute, c.second)
 }
 
+/// The seconds since 1970 (UTC) of a date as files write them (`2026-11-13T10:00:00Z`; fractions
+/// of a second and an offset such as `+01:00` are read too); none for anything else.
+pub fn parse_date(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let num = |from: usize, to: usize| -> Option<i64> {
+        let part = s.get(from..to)?;
+        if part.bytes().all(|b| b.is_ascii_digit()) { part.parse().ok() } else { None }
+    };
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    if s.get(4..5)? != "-" || s.get(7..8)? != "-" || !matches!(s.get(10..11)?, "T" | "t" | " ") {
+        return None;
+    }
+    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if s.get(13..14)? != ":" || s.get(16..17)? != ":" {
+        return None;
+    }
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // what follows: fractions, then Z or an offset
+    let mut rest = s.get(19..)?;
+    if let Some(r) = rest.strip_prefix('.') {
+        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.get(..1)? {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            let digits: String = rest.get(1..)?.chars().filter(|c| *c != ':').collect();
+            if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let (h, m) = (digits.get(..2)?.parse::<i64>().ok()?, digits.get(2..)?.parse::<i64>().ok()?);
+            sign * (h * 3600 + m * 60)
+        }
+    };
+    // days from 1970-01-01, by eras of 400 years from 0000-03-01
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +202,18 @@ mod tests {
         assert_eq!(first_number(&v), Some(179.0));
         assert_eq!(first_number(&serde_json::json!(0.5)), Some(0.5));
         assert_eq!(first_number(&serde_json::json!({"v":1,"k":[]})), None);
+    }
+
+    #[test]
+    fn dates_read_back_to_their_seconds() {
+        for t in [0, 1_651_394_536, 951_782_400, 1_763_030_400, 4_102_444_799] {
+            assert_eq!(parse_date(&date(t)), Some(t));
+        }
+        assert_eq!(parse_date("2022-05-01T08:42:16.123Z"), Some(1_651_394_536));
+        assert_eq!(parse_date("2022-05-01T10:42:16+02:00"), Some(1_651_394_536));
+        assert_eq!(parse_date("2022-05-01T08:42:16"), Some(1_651_394_536));
+        for bad in ["", "yesterday", "2022-13-01T00:00:00Z", "2022-05-01X08:42:16Z", "2022-05-01T08:42:16+2"] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
     }
 }

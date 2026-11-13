@@ -25,7 +25,7 @@ mod zip;
 
 use std::path::Path;
 
-pub use ids::{FileIds, Kind};
+pub use ids::{FileIds, Kind, random_uuid};
 
 use crate::onion::OnionSkin;
 use crate::playback::Loop;
@@ -104,8 +104,35 @@ pub struct Opened {
     pub skipped: Vec<(String, usize)>,
 }
 
+/// What the projects screen shows of a project without reading all of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Summary {
+    /// Its UUID.
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// When it was made and last opened, in seconds since 1970 (UTC), as far as the file says.
+    pub created: Option<i64>,
+    pub opened: Option<i64>,
+    /// The picture of the scene standing for it, as straight RGBA with its width and height.
+    pub thumbnail: Option<(u32, u32, Vec<u8>)>,
+}
+
 /// Reads a project file (a zip holding one project folder).
 pub fn read(bytes: &[u8]) -> Result<Opened, Error> {
+    read::project(&zip_source(bytes)?)
+}
+
+/// Reads what the projects screen shows of the project file in `bytes`: its record and the
+/// picture standing for it, nothing of its scenes.
+pub fn peek(bytes: &[u8]) -> Result<Summary, Error> {
+    read::summary(&zip_source(bytes)?)
+}
+
+/// The project folder in an archive.
+fn zip_source(bytes: &[u8]) -> Result<ZipSource<'_>, Error> {
     let zip = zip::ZipReader::new(bytes).ok_or_else(|| Error::NotAProject("not a zip archive".into()))?;
     // the folder holding `data`: the shallowest, other than a system's own side folders
     let folder = zip
@@ -115,7 +142,15 @@ pub fn read(bytes: &[u8]) -> Result<Opened, Error> {
         .min_by_key(|p| p.matches('/').count())
         .map(str::to_owned)
         .ok_or_else(|| Error::NotAProject("no project folder in the archive".into()))?;
-    read::project(&ZipSource { zip, folder })
+    Ok(ZipSource { zip, folder })
+}
+
+/// The picture standing for `project`: its first scene's first frame, fitted into the size the
+/// file keeps its scenes' pictures at, as straight RGBA with its width and height.
+pub fn thumbnail(project: &Project) -> Option<(u32, u32, Vec<u8>)> {
+    let clip = project.scenes.first()?;
+    let (w, h) = write::thumbnail_size(project.width, project.height);
+    Some((w, h, write::render_frame(project, clip, 1, w, h)))
 }
 
 /// Reads an unpacked project folder.

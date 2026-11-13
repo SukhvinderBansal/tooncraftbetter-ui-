@@ -2985,6 +2985,7 @@ dependencies = [
  "parking_lot",
  "pollster",
  "raw-window-handle",
+ "serde_json",
  "tooncraft-engine",
  "tooncraft-gpu",
  "uniffi",

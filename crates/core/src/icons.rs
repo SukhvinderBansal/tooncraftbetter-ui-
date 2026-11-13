@@ -40,6 +40,17 @@ pub enum Icon {
     EyeClosed,
     Fullscreen,
     Disclosure,
+    /// The projects screen: the view mode's grid and list, add folder, the search field's glass,
+    /// the back chevron, a tick, a folder's back and front, a file that can't be read.
+    Grid,
+    List,
+    AddFolder,
+    Search,
+    Back,
+    Tick,
+    FolderBack,
+    FolderFront,
+    Damaged,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -86,6 +97,25 @@ fn arc(cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32, steps: u32) -> Ve
             (cx + rx * a.cos(), cy + ry * a.sin())
         })
         .collect()
+}
+
+/// The points round a rectangle with rounded corners, clockwise from its top left (convex).
+fn rounded(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    out.extend(arc(x0 + r, y0 + r, r, r, PI, PI * 1.5, 4));
+    out.extend(arc(x1 - r, y0 + r, r, r, PI * 1.5, PI * 2.0, 4));
+    out.extend(arc(x1 - r, y1 - r, r, r, 0.0, FRAC_PI_2, 4));
+    out.extend(arc(x0 + r, y1 - r, r, r, FRAC_PI_2, PI, 4));
+    out
+}
+
+/// The same, closed, to stroke.
+fn rounded_ring(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32)> {
+    let mut out = rounded(x0, y0, x1, y1, r);
+    if let Some(&first) = out.first() {
+        out.push(first);
+    }
+    out
 }
 
 /// The shapes of `icon`, back to front.
@@ -253,6 +283,52 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&[(14.0, 30.0), (14.0, 36.0), (20.0, 36.0)], 1.5),
         ],
         Icon::Disclosure => vec![fill(&[(20.0, 19.5), (30.0, 25.0), (20.0, 30.5)])],
+        Icon::Grid => [(15.75, 15.75), (25.75, 15.75), (15.75, 25.75), (25.75, 25.75)]
+            .iter()
+            .map(|&(x, y)| line(&rounded_ring(x, y, x + 8.5, y + 8.5, 2.0), 1.5))
+            .collect(),
+        Icon::List => {
+            let mut out = Vec::new();
+            for y in [18.0, 25.0, 32.0] {
+                out.push(disc(16.25, y, 1.25));
+                out.push(line(&[(20.5, y), (35.0, y)], 1.5));
+            }
+            out
+        }
+        Icon::AddFolder => {
+            let dy = 1.4;
+            let outline = [
+                (12.75, 18.5 + dy),
+                (19.5, 18.5 + dy),
+                (21.5, 21.0 + dy),
+                (36.0, 21.0 + dy),
+                (36.0, 33.0 + dy),
+                (12.75, 33.0 + dy),
+                (12.75, 18.5 + dy),
+            ];
+            vec![
+                line(&outline, 1.5),
+                line(&[(12.75, 23.5 + dy), (28.0, 23.5 + dy)], 1.5),
+                IconShape::Disc { x: 33.5, y: 18.0 + dy, radius: 5.75, cut: true },
+                disc(33.5, 18.0 + dy, 4.5),
+                IconShape::Line { points: flat(&[(31.3, 18.0 + dy), (35.7, 18.0 + dy)]), width: 1.3, cut: true },
+                IconShape::Line { points: flat(&[(33.5, 15.8 + dy), (33.5, 20.2 + dy)]), width: 1.3, cut: true },
+            ]
+        }
+        Icon::Search => {
+            vec![line(&arc(23.25, 23.25, 5.75, 5.75, 0.0, PI * 2.0, 24), 1.6), line(&[(27.5, 27.5), (32.5, 32.5)], 1.8)]
+        }
+        Icon::Back => vec![line(&[(29.5, 18.5), (23.0, 25.0), (29.5, 31.5)], 2.6)],
+        Icon::Tick => vec![line(&[(18.5, 25.5), (22.75, 29.5), (31.5, 19.5)], 2.0)],
+        Icon::FolderBack => vec![
+            fill(&[(5.0, 13.0), (5.6, 10.2), (7.2, 9.25), (16.5, 9.25), (18.3, 10.2), (21.0, 13.0)]),
+            fill(&rounded(5.0, 12.5, 45.0, 40.75, 1.6)),
+        ],
+        Icon::FolderFront => vec![fill(&rounded(5.0, 16.5, 45.0, 40.75, 1.6))],
+        Icon::Damaged => vec![
+            line(&rounded_ring(16.0, 13.0, 34.0, 37.0, 2.0), 1.5),
+            line(&[(16.0, 26.0), (21.0, 23.0), (25.0, 27.0), (29.0, 23.5), (34.0, 26.5)], 1.5),
+        ],
     }
 }
 
@@ -318,6 +394,15 @@ mod tests {
             Icon::EyeClosed,
             Icon::Fullscreen,
             Icon::Disclosure,
+            Icon::Grid,
+            Icon::List,
+            Icon::AddFolder,
+            Icon::Search,
+            Icon::Back,
+            Icon::Tick,
+            Icon::FolderBack,
+            Icon::FolderFront,
+            Icon::Damaged,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

@@ -1,0 +1,574 @@
+//! The projects screen's and the New Project sheet's look as both interfaces draw it: sizes,
+//! places and colours, in interface units (points on the reference, dp on Android, egui points on
+//! the desktop). Text is placed by the middle of its capitals (`*_mid`): a line of the interface
+//! font centred there sits as measured.
+
+/// The header's height, and its buttons from the screen's right edge: the gap to the right and the
+/// width of Help, Select and Import (text, centred in their frames), then the view mode, add
+/// folder and add buttons (50 square).
+pub const HEADER: f32 = 50.0;
+pub const HEADER_TEXT: [(f32, f32); 3] = [(395.0, 46.0), (305.0, 65.0), (220.0, 60.0)];
+pub const HEADER_ICONS: [f32; 3] = [145.0, 70.0, 0.0];
+pub const HEADER_TEXT_SIZE: f32 = 16.5;
+/// The title (34 bold) from the header's top, its left, and the back chevron and folder name.
+pub const TITLE_X: f32 = 30.0;
+pub const TITLE_MID: f32 = 68.5;
+pub const TITLE_SIZE: f32 = 34.0;
+pub const BACK_X: f32 = 27.0;
+pub const BACK_NAME_X: f32 = 50.0;
+/// The search field from the header's top.
+pub const SEARCH_TOP: f32 = 102.0;
+pub const SEARCH_HEIGHT: f32 = 36.0;
+pub const SEARCH_RADIUS: f32 = 10.0;
+pub const SEARCH_GLYPH_X: f32 = 10.0;
+/// The grid: insets, the gap the columns keep at least, the cell's target width (wider above a
+/// screen width), cells' height and the gap between rows; the thumbnail's share of the cell's
+/// height, its corners and narrowest; the description's narrowest.
+pub const GRID_TOP: f32 = 170.0;
+pub const LIST_TOP: f32 = 150.0;
+pub const INSET: f32 = 30.0;
+pub const BOTTOM_INSET: f32 = 50.0;
+pub const MIN_GAP: f32 = 20.0;
+pub const TARGET_CELL: f32 = 250.0;
+pub const TARGET_CELL_WIDE: f32 = 280.0;
+pub const WIDE_LIBRARY: f32 = 1100.0;
+pub const CELL_HEIGHT: f32 = 253.0;
+pub const ROW_GAP: f32 = 40.0;
+pub const THUMB_SHARE: f32 = 0.754_941;
+pub const THUMB_RADIUS: f32 = 8.0;
+pub const MIN_THUMB: f32 = 30.0;
+pub const MIN_DESCRIPTION: f32 = 150.0;
+/// Under the thumbnail: the name's field (top gap, height), the name's and the line's middles.
+pub const NAME_GAP: f32 = 16.0;
+pub const NAME_HEIGHT: f32 = 24.0;
+pub const NAME_MID: f32 = 28.0;
+pub const NAME_SIZE: f32 = 20.0;
+pub const FOLDER_NAME_SIZE: f32 = 18.0;
+pub const DETAIL_MID: f32 = 51.25;
+pub const DETAIL_SIZE: f32 = 12.0;
+/// The folder's picture in the thumbnail's box.
+pub const FOLDER_WIDTH: f32 = 191.0;
+pub const FOLDER_HEIGHT: f32 = 150.5;
+/// Select mode: the check circle and where its middle sits from the cell's top, and the border a
+/// checked thumbnail gets.
+pub const CHECK: f32 = 24.0;
+pub const CHECK_Y: f32 = 166.5;
+pub const CHECK_BORDER: f32 = 4.0;
+/// The list view: rows, the thumbnail (left, top gap, side), the text's left and middles.
+pub const LIST_ROW: f32 = 60.0;
+pub const LIST_THUMB_X: f32 = 40.0;
+pub const LIST_THUMB_Y: f32 = 6.0;
+pub const LIST_THUMB: f32 = 48.0;
+pub const LIST_TEXT_X: f32 = 108.0;
+pub const LIST_NAME_MID: f32 = 20.25;
+pub const LIST_DETAIL_MID: f32 = 43.75;
+/// The select bar: its height over the bottom inset, the side insets and each label's padding.
+pub const SELECT_BAR: f32 = 50.0;
+pub const SELECT_INSET: f32 = 20.0;
+pub const SELECT_PAD: f32 = 6.5;
+pub const SELECT_TEXT_SIZE: f32 = 16.5;
+/// The view popover: width, rows, the padding at its ends and round its separator, the "Sort by"
+/// row, the icon box and glyph, the labels' left, the arrow.
+pub const POPOVER_WIDTH: f32 = 200.0;
+pub const POPOVER_ROW: f32 = 40.0;
+pub const POPOVER_PAD: f32 = 8.0;
+pub const POPOVER_GAP: f32 = 4.0;
+pub const POPOVER_SECTION: f32 = 32.0;
+pub const POPOVER_ICON_X: f32 = 8.0;
+pub const POPOVER_LABEL_X: f32 = 54.0;
+pub const POPOVER_TEXT_SIZE: f32 = 16.5;
+pub const POPOVER_SECTION_SIZE: f32 = 14.0;
+pub const POPOVER_RADIUS: f32 = 14.0;
+pub const ARROW: f32 = 12.5;
+pub const ARROW_BASE: f32 = 18.0;
+/// The Help card: width, header, rows (each with its separator), corners.
+pub const HELP_WIDTH: f32 = 300.0;
+pub const HELP_HEADER: f32 = 75.0;
+pub const HELP_ROW: f32 = 58.0;
+pub const HELP_RADIUS: f32 = 14.0;
+
+/// The New Project sheet, from its top left: size, how far above the screen's middle it sits,
+/// corners, padding; the title; the fields (top, height, corners, text inset, the caption's and
+/// value's middles); the FPS row; the workflow row; the presets; the buttons.
+pub const SHEET_WIDTH: f32 = 403.0;
+pub const SHEET_HEIGHT: f32 = 648.5;
+pub const SHEET_RAISE: f32 = 5.25;
+pub const SHEET_RADIUS: f32 = 10.0;
+pub const SHEET_PAD: f32 = 20.0;
+pub const SHEET_TITLE_MID: f32 = 31.25;
+pub const SHEET_TITLE_SIZE: f32 = 20.0;
+pub const NAME_TOP: f32 = 60.5;
+pub const SIZE_TOP: f32 = 129.5;
+pub const FIELD_HEIGHT: f32 = 50.0;
+pub const FIELD_RADIUS: f32 = 8.0;
+pub const FIELD_TEXT_X: f32 = 8.0;
+pub const CAPTION_MID: f32 = 14.75;
+pub const CAPTION_SIZE: f32 = 14.0;
+pub const VALUE_MID: f32 = 34.0;
+pub const VALUE_SIZE: f32 = 22.0;
+pub const FIELD_GAP: f32 = 20.0;
+pub const FPS_MID: f32 = 208.75;
+pub const FPS_TRACK_Y: f32 = 230.0;
+pub const FPS_THUMB: f32 = 12.0;
+pub const FPS_THUMB_DRAGGED: f32 = 30.0;
+pub const WORKFLOW_MID: f32 = 266.0;
+pub const SEGMENTS_TOP: f32 = 281.5;
+pub const SEGMENTS_HEIGHT: f32 = 32.0;
+pub const SEGMENT_INSET: f32 = 2.0;
+pub const SEGMENT_RADIUS: f32 = 8.0;
+pub const SEGMENT_TEXT_SIZE: f32 = 13.5;
+pub const PRESETS_MID: f32 = 360.0;
+pub const PRESETS_SIZE: f32 = 20.5;
+pub const CHIPS_TOP: f32 = 387.5;
+pub const CHIP_HEIGHT: f32 = 33.0;
+pub const CHIP_PITCH: f32 = 43.0;
+pub const CHIP_RADIUS: f32 = 4.0;
+pub const CHIP_TEXT_X: f32 = 10.5;
+pub const CHIP_DIVIDER: f32 = 58.0;
+pub const CHIP_FPS_RIGHT: f32 = 12.0;
+pub const CHIP_TEXT_SIZE: f32 = 13.0;
+pub const BUTTON_HEIGHT: f32 = 44.0;
+pub const CANCEL_WIDTH: f32 = 100.0;
+pub const BUTTON_GAP: f32 = 10.0;
+pub const CANCEL_RADIUS: f32 = 10.0;
+pub const CREATE_RADIUS: f32 = 8.0;
+pub const CANCEL_TEXT_SIZE: f32 = 19.0;
+pub const CREATE_TEXT_SIZE: f32 = 20.5;
+
+/// The projects screen's and the sheet's colours, `0xRRGGBB` (the dim's black as an alpha).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ProjectsColours {
+    pub background: u32,
+    pub title: u32,
+    pub header_text: u32,
+    pub search_fill: u32,
+    pub search_glyph: u32,
+    pub name: u32,
+    pub detail: u32,
+    pub separator: u32,
+    pub folder_back: u32,
+    pub folder_front: u32,
+    pub check_ring: u32,
+    pub check_fill: u32,
+    pub bar: u32,
+    pub bar_text: u32,
+    pub bar_text_disabled: u32,
+    pub popover_border: u32,
+    pub popover_separator: u32,
+    pub help_fill: u32,
+    pub help_border: u32,
+    pub help_title: u32,
+    pub help_version: u32,
+    pub help_row: u32,
+    pub help_separator: u32,
+    pub dim: f32,
+    pub sheet: u32,
+    pub field_border: u32,
+    pub caption: u32,
+    pub value: u32,
+    pub slider_fill: u32,
+    pub slider_track: u32,
+    pub segments: u32,
+    pub segment_selected: u32,
+    pub presets_title: u32,
+    pub chip: u32,
+    pub chip_text: u32,
+    pub chip_divider: u32,
+    pub cancel: u32,
+    pub create: u32,
+    pub create_text: u32,
+}
+
+pub const COLOURS: ProjectsColours = ProjectsColours {
+    background: 0x232323,
+    title: 0xEEEEEE,
+    header_text: 0xB2B2B2,
+    search_fill: 0x373737,
+    search_glyph: 0x929292,
+    name: 0xEEEEEE,
+    detail: 0x898989,
+    separator: 0x373737,
+    folder_back: 0x76B1C1,
+    folder_front: 0x7CBDCF,
+    check_ring: 0xD6D6D6,
+    check_fill: 0x7EC1D2,
+    bar: 0x1E1E1E,
+    bar_text: 0xB0B0B0,
+    bar_text_disabled: 0x515151,
+    popover_border: 0x373737,
+    popover_separator: 0x3C3C3E,
+    help_fill: 0x282828,
+    help_border: 0x3C3C3C,
+    help_title: 0x8B8B8B,
+    help_version: 0x777777,
+    help_row: 0xC6C6C6,
+    help_separator: 0x3E3E40,
+    dim: 0.486,
+    sheet: 0x232323,
+    field_border: 0x4C4C4C,
+    caption: 0xB2B2B2,
+    value: 0xFFFFFF,
+    slider_fill: 0xEEEEEE,
+    slider_track: 0x606060,
+    segments: 0x383838,
+    segment_selected: 0x737373,
+    presets_title: 0xC5C5C5,
+    chip: 0x2D2D2D,
+    chip_text: 0xA1A1A1,
+    chip_divider: 0x353535,
+    cancel: 0x373737,
+    create: 0x59828C,
+    create_text: 0xDFE3E4,
+};
+
+#[uniffi::export]
+pub fn projects_colours() -> ProjectsColours {
+    COLOURS
+}
+
+/// Where the grid's cells go on a screen `width` wide.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct GridLayout {
+    pub columns: u32,
+    pub cell_width: f32,
+    /// Between columns.
+    pub gap: f32,
+    /// Between a row's top and the next one's.
+    pub pitch: f32,
+    pub thumb_height: f32,
+}
+
+/// The grid on a screen `width` wide: as many cells of the target width as fit with at least the
+/// gap between them, the leftover shared out among them.
+#[uniffi::export]
+pub fn grid_layout(width: f32) -> GridLayout {
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let available = (width - 2.0 * INSET).max(1.0);
+    let target = if width <= WIDE_LIBRARY { TARGET_CELL } else { TARGET_CELL_WIDE };
+    let mut n = (available / target).floor().max(1.0) as u32;
+    while n > 1 && gap_for(available, target, n) < MIN_GAP {
+        n -= 1;
+    }
+    let cell_width = (available - MIN_GAP * (n - 1) as f32) / n as f32;
+    GridLayout {
+        columns: n,
+        cell_width,
+        gap: MIN_GAP,
+        pitch: CELL_HEIGHT + ROW_GAP,
+        thumb_height: CELL_HEIGHT * THUMB_SHARE,
+    }
+}
+
+fn gap_for(available: f32, target: f32, n: u32) -> f32 {
+    if n <= 1 { f32::INFINITY } else { (available - target * n as f32) / (n - 1) as f32 }
+}
+
+/// A thumbnail's left (from its cell's left) and width in a cell `cell_width` wide, for a canvas
+/// `width` × `height`: as tall as the thumbnail row, as wide as the canvas's shape gives (between
+/// the narrowest and the cell), centred.
+#[uniffi::export]
+pub fn thumb_frame(cell_width: f32, width: u32, height: u32) -> Vec<f32> {
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let w = (CELL_HEIGHT * THUMB_SHARE * aspect).clamp(MIN_THUMB, cell_width.max(MIN_THUMB));
+    vec![(cell_width - w) / 2.0, w]
+}
+
+/// The name and line's left (from the cell's left) and width under a thumbnail `thumb_width` wide:
+/// as wide as it, never narrower than the description's narrowest, centred.
+#[uniffi::export]
+pub fn description_frame(cell_width: f32, thumb_width: f32) -> Vec<f32> {
+    let w = thumb_width.max(MIN_DESCRIPTION).min(cell_width.max(MIN_DESCRIPTION));
+    vec![(cell_width - w) / 2.0, w]
+}
+
+/// The select bar's labels' left edges, for labels `widths` wide (their text), on a screen `width`
+/// wide: the first and last at the sides' insets, the same gap between each.
+#[uniffi::export]
+pub fn select_bar_layout(width: f32, widths: Vec<f32>) -> Vec<f32> {
+    let frames: Vec<f32> = widths.iter().map(|w| w.max(0.0) + 2.0 * SELECT_PAD).collect();
+    let total: f32 = frames.iter().sum();
+    let gaps = frames.len().saturating_sub(1).max(1) as f32;
+    let gap = ((width - 2.0 * SELECT_INSET - total) / gaps).max(0.0);
+    let mut x = SELECT_INSET;
+    frames
+        .iter()
+        .map(|f| {
+            let at = x + SELECT_PAD;
+            x += f + gap;
+            at
+        })
+        .collect()
+}
+
+/// The New Project sheet's top left on a screen `width` × `height`.
+#[uniffi::export]
+pub fn sheet_origin(width: f32, height: f32) -> Vec<f32> {
+    vec![((width - SHEET_WIDTH) / 2.0).max(0.0), ((height - SHEET_HEIGHT) / 2.0 - SHEET_RAISE).max(0.0)]
+}
+
+/// The view popover's height: Grid and List, the separator, "Sort by" and the four orders.
+#[uniffi::export]
+pub fn view_popover_height() -> f32 {
+    2.0 * POPOVER_PAD + 6.0 * POPOVER_ROW + 2.0 * POPOVER_GAP + 1.0 + POPOVER_SECTION
+}
+
+/// The sizes above, for an interface that can't read constants.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ProjectsSizes {
+    pub header: f32,
+    pub header_text_size: f32,
+    pub title_x: f32,
+    pub title_mid: f32,
+    pub title_size: f32,
+    pub back_x: f32,
+    pub back_name_x: f32,
+    pub search_top: f32,
+    pub search_height: f32,
+    pub search_radius: f32,
+    pub search_glyph_x: f32,
+    pub grid_top: f32,
+    pub list_top: f32,
+    pub inset: f32,
+    pub bottom_inset: f32,
+    pub thumb_radius: f32,
+    pub name_gap: f32,
+    pub name_height: f32,
+    pub name_mid: f32,
+    pub name_size: f32,
+    pub folder_name_size: f32,
+    pub detail_mid: f32,
+    pub detail_size: f32,
+    pub folder_width: f32,
+    pub folder_height: f32,
+    pub check: f32,
+    pub check_y: f32,
+    pub check_border: f32,
+    pub list_row: f32,
+    pub list_thumb_x: f32,
+    pub list_thumb_y: f32,
+    pub list_thumb: f32,
+    pub list_text_x: f32,
+    pub list_name_mid: f32,
+    pub list_detail_mid: f32,
+    pub select_bar: f32,
+    pub select_text_size: f32,
+    pub popover_width: f32,
+    pub popover_row: f32,
+    pub popover_pad: f32,
+    pub popover_gap: f32,
+    pub popover_section: f32,
+    pub popover_icon_x: f32,
+    pub popover_label_x: f32,
+    pub popover_text_size: f32,
+    pub popover_section_size: f32,
+    pub popover_radius: f32,
+    pub arrow: f32,
+    pub arrow_base: f32,
+    pub help_width: f32,
+    pub help_header: f32,
+    pub help_row: f32,
+    pub help_radius: f32,
+    pub sheet_width: f32,
+    pub sheet_height: f32,
+    pub sheet_radius: f32,
+    pub sheet_pad: f32,
+    pub sheet_title_mid: f32,
+    pub sheet_title_size: f32,
+    pub name_top: f32,
+    pub size_top: f32,
+    pub field_height: f32,
+    pub field_radius: f32,
+    pub field_text_x: f32,
+    pub caption_mid: f32,
+    pub caption_size: f32,
+    pub value_mid: f32,
+    pub value_size: f32,
+    pub field_gap: f32,
+    pub fps_mid: f32,
+    pub fps_track_y: f32,
+    pub fps_thumb: f32,
+    pub fps_thumb_dragged: f32,
+    pub workflow_mid: f32,
+    pub segments_top: f32,
+    pub segments_height: f32,
+    pub segment_inset: f32,
+    pub segment_radius: f32,
+    pub segment_text_size: f32,
+    pub presets_mid: f32,
+    pub presets_size: f32,
+    pub chips_top: f32,
+    pub chip_height: f32,
+    pub chip_pitch: f32,
+    pub chip_radius: f32,
+    pub chip_text_x: f32,
+    pub chip_divider: f32,
+    pub chip_fps_right: f32,
+    pub chip_text_size: f32,
+    pub button_height: f32,
+    pub cancel_width: f32,
+    pub button_gap: f32,
+    pub cancel_radius: f32,
+    pub create_radius: f32,
+    pub cancel_text_size: f32,
+    pub create_text_size: f32,
+}
+
+#[uniffi::export]
+pub fn projects_sizes() -> ProjectsSizes {
+    ProjectsSizes {
+        header: HEADER,
+        header_text_size: HEADER_TEXT_SIZE,
+        title_x: TITLE_X,
+        title_mid: TITLE_MID,
+        title_size: TITLE_SIZE,
+        back_x: BACK_X,
+        back_name_x: BACK_NAME_X,
+        search_top: SEARCH_TOP,
+        search_height: SEARCH_HEIGHT,
+        search_radius: SEARCH_RADIUS,
+        search_glyph_x: SEARCH_GLYPH_X,
+        grid_top: GRID_TOP,
+        list_top: LIST_TOP,
+        inset: INSET,
+        bottom_inset: BOTTOM_INSET,
+        thumb_radius: THUMB_RADIUS,
+        name_gap: NAME_GAP,
+        name_height: NAME_HEIGHT,
+        name_mid: NAME_MID,
+        name_size: NAME_SIZE,
+        folder_name_size: FOLDER_NAME_SIZE,
+        detail_mid: DETAIL_MID,
+        detail_size: DETAIL_SIZE,
+        folder_width: FOLDER_WIDTH,
+        folder_height: FOLDER_HEIGHT,
+        check: CHECK,
+        check_y: CHECK_Y,
+        check_border: CHECK_BORDER,
+        list_row: LIST_ROW,
+        list_thumb_x: LIST_THUMB_X,
+        list_thumb_y: LIST_THUMB_Y,
+        list_thumb: LIST_THUMB,
+        list_text_x: LIST_TEXT_X,
+        list_name_mid: LIST_NAME_MID,
+        list_detail_mid: LIST_DETAIL_MID,
+        select_bar: SELECT_BAR,
+        select_text_size: SELECT_TEXT_SIZE,
+        popover_width: POPOVER_WIDTH,
+        popover_row: POPOVER_ROW,
+        popover_pad: POPOVER_PAD,
+        popover_gap: POPOVER_GAP,
+        popover_section: POPOVER_SECTION,
+        popover_icon_x: POPOVER_ICON_X,
+        popover_label_x: POPOVER_LABEL_X,
+        popover_text_size: POPOVER_TEXT_SIZE,
+        popover_section_size: POPOVER_SECTION_SIZE,
+        popover_radius: POPOVER_RADIUS,
+        arrow: ARROW,
+        arrow_base: ARROW_BASE,
+        help_width: HELP_WIDTH,
+        help_header: HELP_HEADER,
+        help_row: HELP_ROW,
+        help_radius: HELP_RADIUS,
+        sheet_width: SHEET_WIDTH,
+        sheet_height: SHEET_HEIGHT,
+        sheet_radius: SHEET_RADIUS,
+        sheet_pad: SHEET_PAD,
+        sheet_title_mid: SHEET_TITLE_MID,
+        sheet_title_size: SHEET_TITLE_SIZE,
+        name_top: NAME_TOP,
+        size_top: SIZE_TOP,
+        field_height: FIELD_HEIGHT,
+        field_radius: FIELD_RADIUS,
+        field_text_x: FIELD_TEXT_X,
+        caption_mid: CAPTION_MID,
+        caption_size: CAPTION_SIZE,
+        value_mid: VALUE_MID,
+        value_size: VALUE_SIZE,
+        field_gap: FIELD_GAP,
+        fps_mid: FPS_MID,
+        fps_track_y: FPS_TRACK_Y,
+        fps_thumb: FPS_THUMB,
+        fps_thumb_dragged: FPS_THUMB_DRAGGED,
+        workflow_mid: WORKFLOW_MID,
+        segments_top: SEGMENTS_TOP,
+        segments_height: SEGMENTS_HEIGHT,
+        segment_inset: SEGMENT_INSET,
+        segment_radius: SEGMENT_RADIUS,
+        segment_text_size: SEGMENT_TEXT_SIZE,
+        presets_mid: PRESETS_MID,
+        presets_size: PRESETS_SIZE,
+        chips_top: CHIPS_TOP,
+        chip_height: CHIP_HEIGHT,
+        chip_pitch: CHIP_PITCH,
+        chip_radius: CHIP_RADIUS,
+        chip_text_x: CHIP_TEXT_X,
+        chip_divider: CHIP_DIVIDER,
+        chip_fps_right: CHIP_FPS_RIGHT,
+        chip_text_size: CHIP_TEXT_SIZE,
+        button_height: BUTTON_HEIGHT,
+        cancel_width: CANCEL_WIDTH,
+        button_gap: BUTTON_GAP,
+        cancel_radius: CANCEL_RADIUS,
+        create_radius: CREATE_RADIUS,
+        cancel_text_size: CANCEL_TEXT_SIZE,
+        create_text_size: CREATE_TEXT_SIZE,
+    }
+}
+
+/// The header's buttons' left edges on a screen `width` wide: Help, Select, Import, view mode, add
+/// folder, add.
+#[uniffi::export]
+pub fn header_positions(width: f32) -> Vec<f32> {
+    let mut out: Vec<f32> = HEADER_TEXT.iter().map(|(gap, w)| width - gap - w).collect();
+    out.extend(HEADER_ICONS.iter().map(|gap| width - gap - 50.0));
+    out
+}
+
+/// The header's text buttons' widths: Help, Select (Done in select mode), Import.
+#[uniffi::export]
+pub fn header_text_widths() -> Vec<f32> {
+    HEADER_TEXT.iter().map(|(_, w)| *w).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_has_two_columns_upright_and_three_on_its_side() {
+        // portrait, as measured: two cells of 332, 20 apart, rows 293 apart, thumbnails 191 tall
+        let g = grid_layout(744.0);
+        assert_eq!((g.columns, g.cell_width, g.gap, g.pitch), (2, 332.0, 20.0, 293.0));
+        assert!((g.thumb_height - 191.0).abs() < 0.01);
+        // landscape: three cells of 344.3; a 16:9 thumbnail 340 wide, centred (x 32.4, 396.7, 761)
+        let g = grid_layout(1133.0);
+        assert_eq!(g.columns, 3);
+        assert!((g.cell_width - 344.333).abs() < 0.01);
+        let f = thumb_frame(g.cell_width, 1920, 1080);
+        assert!((f[1] - 339.6).abs() < 0.1 && (INSET + f[0] - 32.4).abs() < 0.1);
+        // portrait cuts it to the cell; a square one is as wide as tall, the name 191 wide too
+        assert_eq!(thumb_frame(332.0, 1920, 1080), [0.0, 332.0]);
+        let sq = thumb_frame(332.0, 2048, 2048);
+        assert!((sq[1] - 191.0).abs() < 0.01);
+        assert!((description_frame(332.0, sq[1])[1] - 191.0).abs() < 0.01);
+        assert_eq!(description_frame(332.0, 40.0), [91.0, 150.0]);
+        assert_eq!(grid_layout(100.0).columns, 1);
+        assert_eq!(grid_layout(f32::NAN).columns, 1);
+        assert_eq!(grid_layout(3000.0).columns, 9);
+    }
+
+    #[test]
+    fn the_header_and_select_bar_sit_as_measured() {
+        let x = header_positions(744.0);
+        assert_eq!(x, [303.0, 374.0, 464.0, 549.0, 624.0, 694.0]);
+        // Edit, Rename, Export, Duplicate, Delete: frames at 20, 158, 327, 485, 665
+        let at = select_bar_layout(744.0, vec![28.0, 58.0, 48.0, 69.0, 46.0]);
+        for (got, want) in at.iter().zip([20.0, 158.0, 327.0, 485.0, 665.0]) {
+            assert!((got - SELECT_PAD - want).abs() < 1.5, "{got} vs {want}");
+        }
+        // the sheet: 403 wide, from y 237 on the iPad's portrait screen
+        assert_eq!(sheet_origin(744.0, 1133.0), [170.5, 237.0]);
+        // the popover, 297 tall (y 94 to 391)
+        assert!((view_popover_height() - 297.0).abs() < 0.5);
+    }
+}

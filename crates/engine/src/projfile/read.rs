@@ -54,6 +54,9 @@ struct Head {
     size: (u32, u32),
     fps: u32,
     created: Option<String>,
+    /// When it was last opened, and the scene whose picture stands for it.
+    opened: Option<String>,
+    thumbnail: Option<String>,
     /// The scenes' UUIDs, in order, as listed.
     scenes: Vec<String>,
     /// Every clip's UUID (the scenes and the symbols' own).
@@ -145,6 +148,8 @@ fn head_fields(record: &Value) -> Head {
         size: (side(re.and_then(|r| i64_at(r, "w"))), side(re.and_then(|r| i64_at(r, "h")).or(Some(1080)))),
         fps: f64_at(record, "fr").map_or(crate::project::DEFAULT_FPS, fps_of),
         created: str_at(record, "cD").map(str::to_owned),
+        opened: str_at(record, "oD").map(str::to_owned),
+        thumbnail: get(record, "tC").and_then(handle_id).map(str::to_owned),
         scenes: Vec::new(),
         clips: Vec::new(),
         shared: Vec::new(),
@@ -1314,6 +1319,28 @@ fn other_files(src: &dyn Source, scenes: &[String], pk: &mut ProjectKept) {
             pk.files.insert(entry, bytes);
         }
     }
+}
+
+/// What the projects screen shows of the project in `src`, read from `data` and the picture of
+/// the scene standing for it (never its scenes' pictures).
+pub(super) fn summary(src: &dyn Source) -> Result<super::Summary, Error> {
+    let data = src.file("data").ok_or_else(|| Error::NotAProject("no project data".into()))?;
+    let head = if sqlite::is_database(&data) { head_from_database(&data)? } else { head_from_json(&data)? };
+    let scene = head.thumbnail.filter(|t| head.scenes.contains(t)).or_else(|| head.scenes.first().cloned());
+    let thumbnail = scene
+        .filter(|s| is_plain(s))
+        .and_then(|s| src.file(&format!("Thumbnails/{s}.png")))
+        .and_then(|png| super::png::decode(&png));
+    Ok(super::Summary {
+        id: head.id,
+        name: head.name,
+        width: head.size.0,
+        height: head.size.1,
+        fps: head.fps,
+        created: head.created.as_deref().and_then(super::json::parse_date),
+        opened: head.opened.as_deref().and_then(super::json::parse_date),
+        thumbnail,
+    })
 }
 
 /// Reads the project in `src`.

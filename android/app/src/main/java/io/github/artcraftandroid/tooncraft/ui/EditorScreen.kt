@@ -56,7 +56,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, FILL_SETTINGS }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -137,7 +137,10 @@ fun EditorScreen(vm: CanvasViewModel) {
         TopBar(s, vm, w, tools, labels, onLabels = { labels = !labels }, onMenu = { popover = if (popover == Popover.MENU) null else Popover.MENU }, onFullscreen = {
             fullscreen = true
             popover = null
-        }, onFillMore = { popover = if (popover == Popover.FILL_SETTINGS) null else Popover.FILL_SETTINGS })
+        }, onFillMore = {
+            popover = null
+            vm.openSettings(toFill = true)
+        })
         // the tool bar
         tools().forEachIndexed { i, tool ->
             At(0f, z.topBar + i * z.button, z.button, z.button) {
@@ -186,6 +189,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.MENU -> MenuPopover(onPick = { item ->
                 when (item) {
                     "Projects" -> vm.toProjects()
+                    "Settings" -> vm.openSettings(toFill = false)
                     "Flip Canvas X" -> s.flipCanvas(true)
                     "Flip Canvas Y" -> s.flipCanvas(false)
                 }
@@ -218,9 +222,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
-            Popover.FILL_SETTINGS -> FillSettingsSheet(s, vm, w, h) { popover = null }
             null -> {}
         }
+        val settingsTab = vm.settingsTab
+        if (settingsTab != null) SettingsSheet(s, vm, w, h, settingsTab, vm.settingsToFill) { vm.settingsTab = null }
         // the brush editor over everything while it is open
         val brushEditor = remember(version) { s.brushEditor() }
         if (brushEditor != null) BrushEditorScreen(s, vm, brushEditor, w, h)

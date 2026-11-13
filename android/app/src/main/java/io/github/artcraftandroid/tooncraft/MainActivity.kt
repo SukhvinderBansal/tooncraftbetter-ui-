@@ -46,12 +46,26 @@ class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_LEFT_BRACKET -> "["
             KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
             KeyEvent.KEYCODE_SPACE -> "space"
+            KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
+            KeyEvent.KEYCODE_ESCAPE -> "escape"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+            KeyEvent.KEYCODE_DPAD_UP -> "up"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+            KeyEvent.KEYCODE_MINUS -> "-"
+            KeyEvent.KEYCODE_EQUALS -> "="
             else -> return super.onKeyDown(keyCode, event)
         }
         if (event.repeatCount > 0) return true
+        // over Settings, keys only go to a shortcut waiting for them
+        if (vm.settingsTab != null && vm.session.settingsRecording() == null) return super.onKeyDown(keyCode, event)
         val shortcut = vm.session.key(name, event.isCtrlPressed || event.isMetaPressed, event.isShiftPressed, event.isAltPressed)
             ?: return super.onKeyDown(keyCode, event)
-        if (shortcut == Shortcut.Fullscreen) vm.fullscreen = !vm.fullscreen
+        when (shortcut) {
+            Shortcut.Fullscreen -> vm.fullscreen = !vm.fullscreen
+            Shortcut.Settings -> vm.openSettings(toFill = false)
+            else -> {}
+        }
         vm.changed()
         return true
     }

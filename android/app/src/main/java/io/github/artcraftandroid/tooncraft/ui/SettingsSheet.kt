@@ -19,11 +19,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,51 +37,77 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
-import io.github.artcraftandroid.tooncraft.core.FillControl
 import io.github.artcraftandroid.tooncraft.core.Icon
-import io.github.artcraftandroid.tooncraft.core.RowKind
 import io.github.artcraftandroid.tooncraft.core.Session
-import io.github.artcraftandroid.tooncraft.core.SettingsRow
+import io.github.artcraftandroid.tooncraft.core.SettingsCard
+import io.github.artcraftandroid.tooncraft.core.SettingsControl
+import io.github.artcraftandroid.tooncraft.core.SettingsItem
+import io.github.artcraftandroid.tooncraft.core.SettingsKind
+import io.github.artcraftandroid.tooncraft.core.SettingsOutcome
+import io.github.artcraftandroid.tooncraft.core.SettingsTab
+import io.github.artcraftandroid.tooncraft.core.settingsSizes
+import io.github.artcraftandroid.tooncraft.core.settingsTabs
 
 /** Measured on the reference. */
 private object SettingsLook {
     val label = rgb(0xB5B5B5u)
     val card = rgb(0x2D2D2Du)
-    val track = rgb(0x636363u)
+    val track = rgb(0x676767u)
     val toggleOff = rgb(0x454545u)
-    val separator = rgb(0x3A3A3Au)
+    val separator = rgb(0x404040u)
     val tabOff = rgb(0x898989u)
     val tabChip = rgb(0x59828Cu)
     val pickerSelected = rgb(0x3C4F54u)
+    val segmentTrack = rgb(0x383838u)
+    val segmentChip = rgb(0x737373u)
+    val value = rgb(0xC0C0C0u)
+    val field = rgb(0xFFFFFFu)
+    val button = rgb(0x545454u)
+    val buttonText = rgb(0xDFDFDFu)
+    val clear = rgb(0x676767u)
     val back = rgb(0x9D9D9Du)
+    val page = rgb(0x282828u)
+    val graphEdge = rgb(0x505050u)
+    val graphGrid = rgb(0x303030u)
+    val graphMiddle = rgb(0x383838u)
+    val curvePoint = rgb(0xE6E6E6u)
+    val curveReset = rgb(0x43565Bu)
     const val SHEET_TOP = 54f
     const val TABS_TOP = 65f
     const val TAB_ROW = 50f
+    const val CONTENT_X = 214f
     const val CARD_X = 221f
-    const val CARD_RIGHT_GAP = 7.5f
+    const val CARD_RIGHT_GAP = 7.25f
     const val CARD_TOP = 11f
-    const val INSET = 11f
-    const val TITLE_Y = 25f
-    const val ROWS_Y = 43.5f
-    const val ROW = 47f
-    const val SLIDER_ROW = 63f
-    const val SEGMENT_ROW = 77f
+    const val INSET = 11.25f
     const val PICKER_ROW = 43f
-}
-
-private fun rowHeight(kind: RowKind): Float = when (kind) {
-    is RowKind.Slider -> SettingsLook.SLIDER_ROW
-    is RowKind.Segments -> SettingsLook.SEGMENT_ROW
-    else -> SettingsLook.ROW
+    const val THUMB = 6f
+    const val CURVE_BACK_Y = 26f
+    const val CURVE_TITLE_X = 60.5f
+    const val CURVE_TITLE_Y = 74.75f
+    const val CURVE_MARGIN = 58.75f
+    const val CURVE_TOP = 114f
+    const val CURVE_RESET_GAP = 22f
+    const val CURVE_RESET_OUT = 5.5f
+    const val CURVE_REACH = 14f
 }
 
 /** Text in the interface font, sized in interface units. */
@@ -85,18 +116,43 @@ private fun S(text: String, size: Float, colour: Color, weight: FontWeight = Fon
     Text(text, modifier, color = colour, fontSize = units(size), fontFamily = Look.family, fontWeight = weight, textAlign = align, maxLines = 1)
 }
 
+/** A row's label: medium, sized so Inter's widths match the reference's. */
+@Composable
+private fun RowLabel(text: String) = S(text, 14f, SettingsLook.label, FontWeight.Medium)
+
+private val quiet = MutableInteractionSource()
+
+private fun Modifier.tap(onTap: () -> Unit): Modifier = clickable(interactionSource = quiet, indication = null, onClick = onTap)
+
 /**
- * The settings sheet as the fill tool's More opens it: Settings on its Tools tab at the Fill
- * section (the only part made so far). Pulled down by its header (or Back), it closes. What each
- * row shows and does is the core's.
+ * The Settings sheet: the tabs on the left and the chosen tab's cards, a choice row's pushed list,
+ * the pressure curve page. Opened from the menu (on the tab last shown) or the fill tool's More
+ * (Tools, at the Fill card). Pulled down by its header (or Back), it closes. What each row shows
+ * and does is the core's.
  */
 @Composable
-fun FillSettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: () -> Unit) {
+fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab: SettingsTab, toFill: Boolean, onClose: () -> Unit) {
     val t = Look.theme
     val k = SettingsLook
     var pull by remember { mutableFloatStateOf(0f) }
-    var picker by remember { mutableStateOf<FillControl?>(null) }
-    BackHandler { if (picker != null) picker = null else onClose() }
+    var tab by remember { mutableStateOf(startTab) }
+    var picker by remember { mutableStateOf<SettingsControl?>(null) }
+    var curve by remember { mutableStateOf(false) }
+    var alert by remember { mutableStateOf<Pair<String, String>?>(null) }
+    BackHandler {
+        when {
+            s.settingsRecording() != null -> {
+                s.settingsStopRecording()
+                vm.changed()
+            }
+            picker != null -> picker = null
+            curve -> curve = false
+            else -> {
+                s.settingsStopRecording()
+                onClose()
+            }
+        }
+    }
     val top = k.SHEET_TOP + pull.coerceAtLeast(0f)
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.59f)).blockTouches())
     Box(
@@ -105,9 +161,16 @@ fun FillSettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClo
     )
     // the header: pulled down far enough, the sheet closes
     Box(
-        Modifier.offset(0.dp, top.dp).size(w.dp, 60.dp).pointerInput(Unit) {
+        Modifier.offset(0.dp, top.dp).size(k.CONTENT_X.dp, 60.dp).pointerInput(Unit) {
             detectVerticalDragGestures(
-                onDragEnd = { if (pull > 80f) onClose() else pull = 0f },
+                onDragEnd = {
+                    if (pull > 80f) {
+                        s.settingsStopRecording()
+                        onClose()
+                    } else {
+                        pull = 0f
+                    }
+                },
                 onDragCancel = { pull = 0f },
             ) { change, dy ->
                 change.consume()
@@ -118,74 +181,115 @@ fun FillSettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClo
     Box(Modifier.offset(20.dp, (top + 32.5f - 22f).dp).size(300.dp, 44.dp), contentAlignment = Alignment.CenterStart) {
         S("Settings", 34f, rgb(t.foreground), FontWeight.Bold)
     }
-    val tabs = listOf("General", "Tools", "Import", "Appearance", "Gestures", "Keyboard", "Backup", "Info")
-    tabs.forEachIndexed { i, name ->
+    settingsTabs().forEachIndexed { i, info ->
         val y = top + k.TABS_TOP + i * k.TAB_ROW
-        val on = i == 1
-        if (on) {
-            Box(Modifier.offset(19.dp, y.dp).size(176.dp, k.TAB_ROW.dp).background(k.tabChip, RoundedCornerShape(8.dp)))
-            At(44f - 20f, y + k.TAB_ROW / 2f - 20f, 40f, 40f) {
-                Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.FILL, rgb(t.foreground), k.tabChip) }
-            }
+        val on = info.tab == tab
+        Box(
+            Modifier.offset(19.dp, y.dp).size(176.dp, k.TAB_ROW.dp)
+                .background(if (on) k.tabChip else Color.Transparent, RoundedCornerShape(8.dp))
+                .tap {
+                    if (!on) {
+                        s.setSettingsTab(info.tab)
+                        tab = info.tab
+                        picker = null
+                        curve = false
+                        vm.changed()
+                    }
+                },
+        )
+        val colour = if (on) rgb(t.foreground) else k.tabOff
+        At(44f - 20f, y + k.TAB_ROW / 2f - 20f, 40f, 40f) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(info.icon, colour, if (on) k.tabChip else rgb(t.background3)) }
         }
         Box(Modifier.offset(74.5f.dp, y.dp).size(140.dp, k.TAB_ROW.dp), contentAlignment = Alignment.CenterStart) {
-            S(name, 19f, if (on) rgb(t.foreground) else k.tabOff, FontWeight.SemiBold)
+            S(info.label, 19f, colour, FontWeight.SemiBold)
         }
     }
-    val cardW = w - k.CARD_X - k.CARD_RIGHT_GAP
-    val contentTop = top + k.CARD_TOP
-    val contentH = (h - contentTop).coerceAtLeast(0f)
-    val shown = picker
-    if (shown != null) {
-        FillPicker(s, vm, shown, k.CARD_X, contentTop, cardW) { picker = null }
-        return
-    }
-    val sections = remember(vm.version) { s.fillSettingsSections() }
-    Box(Modifier.offset(k.CARD_X.dp, contentTop.dp).size(cardW.dp, contentH.dp)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Column(Modifier.fillMaxWidth().background(k.card, RoundedCornerShape(10.dp)).padding(bottom = 3.5f.dp)) {
-                sections.forEachIndexed { n, section ->
-                    // the line above a section (the card's top, less a little, for the first)
-                    Box(Modifier.fillMaxWidth().height((if (n == 0) k.ROWS_Y - 6f else k.ROWS_Y).dp)) {
-                        if (n > 0) Box(Modifier.padding(horizontal = k.INSET.dp).fillMaxWidth().height(1.dp).background(k.separator))
-                        Box(Modifier.offset(k.INSET.dp, ((if (n == 0) k.TITLE_Y - 6f else k.TITLE_Y) - 12f).dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
-                            S(section.title, 17f, k.label, FontWeight.SemiBold)
-                        }
+    val shownAlert = alert
+    if (curve) {
+        CurvePage(s, vm, k.CONTENT_X, top, w - k.CONTENT_X, h - top) { curve = false }
+    } else {
+        val cardW = w - k.CARD_X - k.CARD_RIGHT_GAP
+        val contentTop = top + k.CARD_TOP
+        val contentH = (h - contentTop).coerceAtLeast(0f)
+        val shown = picker
+        if (shown != null) {
+            Picker(s, vm, shown, k.CARD_X, contentTop, cardW) { picker = null }
+        } else {
+            val page = remember(vm.version, tab) { s.settingsPage(tab) }
+            val scroll = rememberScrollState()
+            val density = LocalDensity.current.density
+            LaunchedEffect(tab) {
+                val fill = page.fillTop
+                if (toFill && tab == SettingsTab.TOOLS && fill != null) scroll.scrollTo((fill * density).toInt())
+            }
+            val gap = settingsSizes().cardGap
+            Box(Modifier.offset(k.CARD_X.dp, contentTop.dp).size(cardW.dp, contentH.dp)) {
+                Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                    page.cards.forEachIndexed { n, card ->
+                        if (n > 0) Box(Modifier.height(gap.dp))
+                        Card(s, vm, card, onPicker = { picker = it }, onCurve = { curve = true }, onAlert = { alert = it })
                     }
-                    section.rows.forEach { row -> SettingsRowView(s, vm, row) { picker = it } }
+                    Box(Modifier.height(20.dp))
                 }
             }
+        }
+    }
+    if (shownAlert != null) Alert(w, h, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
+}
+
+/** One card: its parts (a title, or a line and a title) and rows. */
+@Composable
+private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onAlert: (Pair<String, String>) -> Unit) {
+    val k = SettingsLook
+    val sizes = settingsSizes()
+    Column(Modifier.fillMaxWidth().height(card.height.dp).background(k.card, RoundedCornerShape(10.dp))) {
+        card.groups.forEach { group ->
+            Box(Modifier.fillMaxWidth().height(group.top.dp)) {
+                if (group.line) {
+                    Box(Modifier.offset(0.dp, sizes.lineY.dp).padding(horizontal = k.INSET.dp).fillMaxWidth().height(2.dp).background(k.separator))
+                }
+                val title = group.title
+                if (title != null) {
+                    Box(Modifier.offset(k.INSET.dp, (group.titleY - 12f).dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
+                        S(title, 16f, k.label, FontWeight.SemiBold)
+                    }
+                }
+            }
+            group.rows.forEach { row -> RowView(s, vm, row, onPicker, onCurve, onAlert) }
         }
     }
 }
 
-/** One row of the Fill section. */
+/** One row of a card. */
 @Composable
-private fun SettingsRowView(s: Session, vm: CanvasViewModel, row: SettingsRow, onPicker: (FillControl) -> Unit) {
+private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onAlert: (Pair<String, String>) -> Unit) {
     val t = Look.theme
     val k = SettingsLook
     val inset = k.INSET
-    val rowModifier = Modifier.fillMaxWidth().height(rowHeight(row.kind).dp)
+    val rowModifier = Modifier.fillMaxWidth().height(row.height.dp)
+    val control by rememberUpdatedState(row.control)
     when (val kind = row.kind) {
-        is RowKind.Slider -> {
-            val control by rememberUpdatedState(row.control)
+        is SettingsKind.Slider -> {
             var dragging by remember { mutableStateOf(false) }
             Box(rowModifier) {
-                Box(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterStart) {
-                    S(row.label, 14f, k.label)
-                    S(kind.text, 14f, k.label, align = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                Box(Modifier.fillMaxWidth().height(46.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterStart) {
+                    RowLabel(row.label)
+                }
+                Box(Modifier.fillMaxWidth().height(42.5f.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterEnd) {
+                    S(kind.text, 14f, k.label)
                 }
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(Unit) {
-                        val x0 = inset * density
+                        val x0 = (inset + k.THUMB) * density
                         fun at(x: Float) = ((x - x0) / (size.width - 2 * x0).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             dragging = true
-                            s.setFillSlider(control, at(down.position.x))
+                            s.settingsSlider(control, at(down.position.x))
                             vm.changed()
                             drag(down.id) {
-                                s.setFillSlider(control, at(it.position.x))
+                                s.settingsSlider(control, at(it.position.x))
                                 vm.changed()
                                 it.consume()
                             }
@@ -197,45 +301,51 @@ private fun SettingsRowView(s: Session, vm: CanvasViewModel, row: SettingsRow, o
                     val x0 = inset * u
                     val x1 = size.width - inset * u
                     val y = 43.5f * u
-                    val x = x0 + (x1 - x0) * kind.position.coerceIn(0f, 1f)
+                    val x = x0 + k.THUMB * u + (x1 - x0 - 2 * k.THUMB * u) * kind.position.coerceIn(0f, 1f)
                     drawRoundRect(k.track, Offset(x0, y - 2 * u), Size(x1 - x0, 4 * u), CornerRadius(2 * u))
                     drawRoundRect(rgb(t.foreground), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
-                    drawCircle(Color.White, (if (dragging) 15f else 6f) * u, Offset(x, y))
+                    drawCircle(Color.White, (if (dragging) 15f else k.THUMB) * u, Offset(x, y))
                 }
             }
         }
-        is RowKind.Toggle -> Row(
-            rowModifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                s.setFillToggle(row.control, !kind.on)
+        is SettingsKind.Toggle -> Row(
+            rowModifier.tap {
+                s.settingsToggle(row.control, !kind.on)
                 vm.changed()
             }.padding(horizontal = inset.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f)) { S(row.label, 14f, k.label) }
+            Box(Modifier.weight(1f)) { RowLabel(row.label) }
             Canvas(Modifier.size(51.dp, 31.dp)) {
                 drawRoundRect(if (kind.on) rgb(t.accent1) else k.toggleOff, cornerRadius = CornerRadius(size.height / 2))
                 val x = if (kind.on) size.width - size.height / 2 else size.height / 2
                 drawCircle(Color.White, 13.5f * density, Offset(x, size.height / 2))
             }
         }
-        is RowKind.Choice -> Row(
-            rowModifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPicker(row.control) }
-                .padding(start = inset.dp, end = (inset - 5f).dp),
+        is SettingsKind.Choice -> Row(
+            rowModifier.tap { onPicker(row.control) }.padding(start = inset.dp, end = (inset - 5.75f).dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f)) { S(row.label, 14f, k.label) }
+            Box(Modifier.weight(1f)) { RowLabel(row.label) }
             S(kind.value, 16.1f, rgb(t.foreground))
             Canvas(Modifier.size(25.dp)) { drawIcon(Icon.CHEVRON, rgb(t.foreground), k.card) }
         }
-        is RowKind.Segments -> Column(rowModifier.padding(horizontal = inset.dp)) {
-            Box(Modifier.height(31.dp), contentAlignment = Alignment.CenterStart) { S(row.label, 14f, k.label) }
-            Row(Modifier.fillMaxWidth().height(32.dp).background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
+        is SettingsKind.Disclosure -> Row(
+            rowModifier.tap { if (row.control is SettingsControl.PressureCurve) onCurve() }.padding(start = inset.dp, end = (inset - 5.75f).dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) { RowLabel(row.label) }
+            Canvas(Modifier.size(25.dp)) { drawIcon(Icon.CHEVRON, rgb(t.foreground), k.card) }
+        }
+        is SettingsKind.Segments -> Column(rowModifier.padding(horizontal = inset.dp)) {
+            Box(Modifier.height(36.25f.dp).padding(bottom = 3f.dp), contentAlignment = Alignment.CenterStart) { RowLabel(row.label) }
+            Row(Modifier.fillMaxWidth().height(32.dp).background(k.segmentTrack, RoundedCornerShape(8.dp)).padding(2.dp)) {
                 kind.labels.forEachIndexed { i, label ->
                     val on = i.toUInt() == kind.chosen
                     Box(
-                        Modifier.weight(1f).fillMaxHeight().background(if (on) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(6.dp))
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                s.setFillSegment(row.control, i.toUInt())
+                        Modifier.weight(1f).fillMaxHeight().background(if (on) k.segmentChip else Color.Transparent, RoundedCornerShape(6.dp))
+                            .tap {
+                                s.settingsSegment(row.control, i.toUInt())
                                 vm.changed()
                             },
                         contentAlignment = Alignment.Center,
@@ -243,23 +353,109 @@ private fun SettingsRowView(s: Session, vm: CanvasViewModel, row: SettingsRow, o
                 }
             }
         }
-        else -> {}
+        is SettingsKind.Value -> Row(rowModifier.padding(horizontal = inset.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { RowLabel(row.label) }
+            S(kind.text, 14f, k.value)
+        }
+        is SettingsKind.Field -> FieldRow(s, vm, row, kind, rowModifier)
+        is SettingsKind.Colour -> Row(rowModifier.padding(horizontal = inset.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { RowLabel(row.label) }
+            Canvas(Modifier.size(29.5f.dp)) { drawCircle(rgb(kind.rgb)) }
+        }
+        is SettingsKind.Button -> Box(rowModifier.padding(start = inset.dp, end = inset.dp, top = 3.dp, bottom = 3.dp)) {
+            Row(
+                Modifier.fillMaxSize().background(k.button, RoundedCornerShape(8.dp)).clickable {
+                    when (val outcome = s.settingsButton(row.control)) {
+                        is SettingsOutcome.Alert -> onAlert(outcome.title to outcome.message)
+                        else -> {}
+                    }
+                    vm.changed()
+                },
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val icon = kind.icon
+                if (icon != null) {
+                    Canvas(Modifier.size(36.dp).padding(end = 6.dp)) { drawIcon(icon, k.buttonText, k.button) }
+                }
+                S(row.label, 16f, k.buttonText)
+            }
+        }
+        is SettingsKind.Keys -> {
+            val shortcut = (row.control as? SettingsControl.Shortcut)?.shortcut
+            Row(rowModifier.padding(horizontal = inset.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().tap {
+                        if (shortcut != null) s.settingsRecordKeys(shortcut)
+                        vm.changed()
+                    },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    RowLabel(row.label)
+                    val keys = kind.text
+                    if (keys != null) {
+                        Box(Modifier.fillMaxWidth().padding(end = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                            S(keys, 14f, if (kind.recording) rgb(t.accent1) else k.label)
+                        }
+                    }
+                }
+                Box(Modifier.width(23.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    if (kind.text != null && !kind.recording && shortcut != null) {
+                        Canvas(Modifier.size(25.8f.dp).tap {
+                            s.settingsClearKeys(shortcut)
+                            vm.changed()
+                        }) { drawIcon(Icon.CLEAR_KEYS, k.clear, k.card) }
+                    }
+                }
+            }
+        }
     }
 }
 
-/** A choice row's list pushed over the section: a way back, then its items. */
+/** A value typed into the row: a whole number, or the project's name. */
 @Composable
-private fun FillPicker(s: Session, vm: CanvasViewModel, control: FillControl, left: Float, top: Float, width: Float, onBack: () -> Unit) {
+private fun FieldRow(s: Session, vm: CanvasViewModel, row: SettingsItem, kind: SettingsKind.Field, modifier: Modifier) {
+    val k = SettingsLook
+    var editing by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    fun commit() {
+        val typed = editing ?: return
+        editing = null
+        s.settingsText(row.control, typed)
+        vm.changed()
+    }
+    Row(modifier.padding(horizontal = k.INSET.dp).tap { if (editing == null) editing = kind.text }, verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { RowLabel(row.label) }
+        val typed = editing
+        if (typed == null) {
+            S(kind.text, 14f, k.field)
+        } else {
+            BasicTextField(
+                typed,
+                onValueChange = { editing = it },
+                modifier = Modifier.width(240.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
+                singleLine = true,
+                textStyle = TextStyle(color = k.field, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
+                keyboardOptions = KeyboardOptions(keyboardType = if (kind.number) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+            )
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        }
+    }
+}
+
+/** A choice row's list pushed over the cards: a way back, then its items. */
+@Composable
+private fun Picker(s: Session, vm: CanvasViewModel, control: SettingsControl, left: Float, top: Float, width: Float, onBack: () -> Unit) {
     val t = Look.theme
     val k = SettingsLook
-    val choices = remember(vm.version, control) { s.fillChoices(control) }
+    val choices = remember(vm.version, control) { s.settingsChoices(control) }
     Row(
-        Modifier.offset(left.dp, top.dp).size(120.dp, 44.dp)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onBack),
+        Modifier.offset(left.dp, top.dp).size(120.dp, 44.dp).tap(onBack),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(Modifier.size(24.dp, 40.dp)) { drawIcon(Icon.BACK, k.back, rgb(t.background3)) }
-        S("Tools", 17f, k.back)
+        S(choices.back, 17f, k.back)
     }
     choices.items.forEachIndexed { i, item ->
         val y = top + 44f + i * (k.PICKER_ROW + 1f)
@@ -267,12 +463,113 @@ private fun FillPicker(s: Session, vm: CanvasViewModel, control: FillControl, le
         Box(
             Modifier.offset(left.dp, y.dp).size(width.dp, k.PICKER_ROW.dp).background(if (on) k.pickerSelected else rgb(t.background3))
                 .clickable {
-                    s.chooseFill(control, i.toUInt())
+                    s.settingsChoose(control, i.toUInt())
                     vm.changed()
                     onBack()
                 },
             contentAlignment = Alignment.CenterStart,
         ) { Box(Modifier.padding(start = 16.dp)) { S(item, 16f, Color.White) } }
         Box(Modifier.offset(left.dp, (y + k.PICKER_ROW).dp).size(width.dp, 1.dp).background(rgb(t.background4)))
+    }
+}
+
+/**
+ * The pressure curve page: the way back, the title, the square with its grid, the line through
+ * its points, and Reset. A press adds a point (or takes the one under it) to drag; a tap on an
+ * inner point opens its menu with Delete.
+ */
+@Composable
+private fun CurvePage(s: Session, vm: CanvasViewModel, left: Float, top: Float, width: Float, height: Float, onBack: () -> Unit) {
+    val t = Look.theme
+    val k = SettingsLook
+    var menu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
+    val view = remember(vm.version) { s.pressureCurve() }
+    Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(k.page, RoundedCornerShape(topEnd = 10.dp)).blockTouches())
+    Row(Modifier.offset(left.dp, (top + k.CURVE_BACK_Y - 22f).dp).size(140.dp, 44.dp).tap(onBack), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(40.dp, 54.dp)) { drawIcon(Icon.BACK, k.back, k.page) }
+        S("Properties", 17f, k.back)
+    }
+    Box(Modifier.offset((left + k.CURVE_TITLE_X).dp, (top + k.CURVE_TITLE_Y - 12f).dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
+        S("Pressure Curve", 17.5f, rgb(t.foreground), FontWeight.SemiBold)
+    }
+    val room = (height - k.CURVE_TOP - k.CURVE_RESET_GAP - 44f - 20f).coerceAtLeast(80f)
+    val side = (width - 2 * k.CURVE_MARGIN).coerceAtMost(room).coerceAtLeast(80f)
+    val sqLeft = left + width / 2f - side / 2f
+    val sqTop = top + k.CURVE_TOP
+    val reach = k.CURVE_REACH / side
+    Canvas(
+        Modifier.offset(sqLeft.dp, sqTop.dp).size(side.dp, side.dp).pointerInput(Unit) {
+            fun unit(p: Offset) = Pair(p.x / size.width, 1f - p.y / size.height)
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                if (menu != null) {
+                    menu = null
+                    return@awaitEachGesture
+                }
+                val (ux, uy) = unit(down.position)
+                val existed = s.pressureCurvePointAt(ux, uy, reach) != null
+                val index = s.pressureCurvePress(ux, uy, reach) ?: return@awaitEachGesture
+                vm.changed()
+                var moved = false
+                drag(down.id) {
+                    val (mx, my) = unit(it.position)
+                    s.pressureCurveMove(index, mx, my)
+                    vm.changed()
+                    moved = true
+                    it.consume()
+                }
+                if (!moved && existed && s.pressureCurveCanDelete(index)) {
+                    menu = index to Offset(sqLeft + down.position.x / density, sqTop + down.position.y / density)
+                }
+            }
+        },
+    ) {
+        val u = density
+        val sw = size.width
+        for (n in 1..3) {
+            val f = n / 4f
+            val colour = if (n == 2) k.graphMiddle else k.graphGrid
+            drawLine(colour, Offset(sw * f, 0f), Offset(sw * f, sw), u)
+            drawLine(colour, Offset(0f, sw * f), Offset(sw, sw * f), u)
+        }
+        drawRect(k.graphEdge, style = Stroke(u))
+        val steps = (view.line.size - 1).coerceAtLeast(1)
+        val path = Path()
+        view.line.forEachIndexed { i, y ->
+            val px = sw * i / steps
+            val py = sw * (1f - y)
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        drawPath(path, Color.White, style = Stroke(u))
+        view.xs.zip(view.ys).forEach { (px, py) ->
+            val c = Offset(sw * px, sw * (1f - py))
+            val d = 5f * u
+            val diamond = Path().apply {
+                moveTo(c.x, c.y - d)
+                lineTo(c.x + d, c.y)
+                lineTo(c.x, c.y + d)
+                lineTo(c.x - d, c.y)
+                close()
+            }
+            drawPath(diamond, k.curvePoint)
+        }
+    }
+    val resetTop = sqTop + side + k.CURVE_RESET_GAP
+    Box(
+        Modifier.offset((sqLeft - k.CURVE_RESET_OUT).dp, resetTop.dp).size((side + 2 * k.CURVE_RESET_OUT).dp, 44.dp)
+            .background(k.curveReset, RoundedCornerShape(8.dp)).clickable {
+                s.pressureCurveReset()
+                menu = null
+                vm.changed()
+            },
+        contentAlignment = Alignment.Center,
+    ) { S("Reset", 17f, Color.White) }
+    val open = menu
+    if (open != null) {
+        MenuAbove(left + width, open.second.x, open.second.y, 150f, listOf(listOf(open.first to "Delete")), onClose = { menu = null }) { index ->
+            s.pressureCurveDelete(index)
+            menu = null
+            vm.changed()
+        }
     }
 }

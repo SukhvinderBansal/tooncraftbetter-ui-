@@ -18,6 +18,7 @@ import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import java.io.File
 
 /**
@@ -44,6 +45,16 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The bars hidden (the fullscreen button, or its shortcut). */
     var fullscreen by mutableStateOf(false)
+
+    /** The Settings sheet shows, on this tab (at the Fill card when [settingsToFill]). */
+    var settingsTab by mutableStateOf<SettingsTab?>(null)
+    var settingsToFill by mutableStateOf(false)
+
+    /** Opens Settings: on the tab last shown, or (the fill tool's More) Tools at the Fill card. */
+    fun openSettings(toFill: Boolean) {
+        settingsToFill = toFill
+        settingsTab = if (toFill) SettingsTab.TOOLS else session.settingsTab()
+    }
 
     /** Moves on whenever the session may have changed: what the interface shows is read again. */
     var version by mutableIntStateOf(0)

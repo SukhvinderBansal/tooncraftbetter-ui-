@@ -29,7 +29,7 @@ use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_gpu::{Renderer, wgpu};
 
-pub use editor::{CellInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
+pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -60,6 +60,56 @@ pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// What the menu of a drawing layer offers, in its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LayerAction {
+    Rename,
+    Lock,
+    Unlock,
+    Copy,
+    Duplicate,
+    SetAsFillReference,
+    Clear,
+    Delete,
+    ToggleMask,
+    Rasterize,
+    MergeDown,
+    MergeAllVisible,
+}
+
+/// The layer menu's groups for a layer that is `locked` or not.
+#[uniffi::export]
+pub fn layer_actions(locked: bool) -> Vec<Vec<LayerAction>> {
+    use LayerAction as A;
+    vec![
+        vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
+        vec![A::SetAsFillReference],
+        vec![A::Clear, A::Delete],
+        vec![A::ToggleMask],
+        vec![A::Rasterize, A::MergeDown, A::MergeAllVisible],
+    ]
+}
+
+/// What a layer action reads as in the menu.
+#[uniffi::export]
+pub fn layer_action_label(action: LayerAction) -> String {
+    match action {
+        LayerAction::Rename => "Rename",
+        LayerAction::Lock => "Lock",
+        LayerAction::Unlock => "Unlock",
+        LayerAction::Copy => "Copy",
+        LayerAction::Duplicate => "Duplicate",
+        LayerAction::SetAsFillReference => "Set as Fill Reference",
+        LayerAction::Clear => "Clear",
+        LayerAction::Delete => "Delete",
+        LayerAction::ToggleMask => "Toggle Mask",
+        LayerAction::Rasterize => "Rasterize",
+        LayerAction::MergeDown => "Merge Down",
+        LayerAction::MergeAllVisible => "Merge All Visible",
+    }
+    .to_owned()
 }
 
 /// Why the session couldn't do something with a window.
@@ -312,6 +362,59 @@ impl Session {
     pub fn thumbnail(&self, row: u32, drawing: u64, width: u32, height: u32) -> Option<Thumbnail> {
         let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
         self.edit(|e| e.thumbnail(row as usize, drawing, w, h)).map(|pixels| Thumbnail { width: w, height: h, pixels })
+    }
+
+    // ---- the current drawing's layers ----
+
+    /// The current drawing's layers, the top one first.
+    pub fn drawing_layers(&self) -> Vec<DrawingLayerInfo> {
+        self.edit(|e| e.drawing_layers())
+    }
+
+    /// Layer `index`'s thumbnail, `width` x `height` pixels.
+    pub fn drawing_layer_thumbnail(&self, index: u32, width: u32, height: u32) -> Option<Thumbnail> {
+        let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
+        self.edit(|e| e.drawing_layer_thumbnail(index as usize, w, h)).map(|pixels| Thumbnail {
+            width: w,
+            height: h,
+            pixels,
+        })
+    }
+
+    pub fn select_drawing_layer(&self, index: u32) {
+        self.edit(|e| e.select_drawing_layer(index as usize));
+    }
+
+    pub fn add_drawing_layer(&self) {
+        self.edit(Editor::add_drawing_layer);
+    }
+
+    pub fn set_drawing_layer_visible(&self, index: u32, visible: bool) {
+        self.edit(|e| e.set_drawing_layer_visible(index as usize, visible));
+    }
+
+    pub fn rename_drawing_layer(&self, index: u32, name: String) {
+        self.edit(|e| e.rename_drawing_layer(index as usize, &name));
+    }
+
+    /// Runs a layer menu's action on layer `index`; false when it did nothing (or isn't made yet).
+    pub fn layer_action(&self, index: u32, action: LayerAction) -> bool {
+        let i = index as usize;
+        self.edit(|e| match action {
+            LayerAction::Lock => e.set_drawing_layer_locked(i, true),
+            LayerAction::Unlock => e.set_drawing_layer_locked(i, false),
+            LayerAction::Duplicate => e.duplicate_drawing_layer(i),
+            LayerAction::Clear => e.clear_drawing_layer(i),
+            LayerAction::Delete => e.delete_drawing_layer(i),
+            LayerAction::MergeDown => e.merge_down(i),
+            // renaming asks the interface for the name (rename_drawing_layer); the rest come later
+            LayerAction::Rename
+            | LayerAction::Copy
+            | LayerAction::SetAsFillReference
+            | LayerAction::ToggleMask
+            | LayerAction::Rasterize
+            | LayerAction::MergeAllVisible => false,
+        })
     }
 
     pub fn go_to_frame(&self, frame: u32) {

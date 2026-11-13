@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod icons;
+mod layers;
 mod screen;
 mod snapshot;
 mod timeline;

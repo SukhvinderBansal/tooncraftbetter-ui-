@@ -1,0 +1,232 @@
+//! The Layers panel in egui: the current drawing's layers, docked beside the right bar, with its
+//! add menu, each layer's menu, and renaming in place. What each does is the core's.
+
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::{DrawingLayerInfo, LayerAction, Session, layer_action_label, layer_actions};
+
+use crate::icons::Icon;
+use crate::ui::{UiState, c, icon_button, label, popover_card};
+
+/// The panel's place on a screen with the timeline `timeline_h` tall, below the top bar (and its
+/// labels' tab when that is open, `tab` deep).
+pub fn panel_rect(screen: Rect, timeline_h: f32, tab: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(screen.right() - chrome::SIDE_BAR - chrome::PANEL_WIDTH, screen.top() + chrome::TOP_BAR + tab),
+        pos2(screen.right() - chrome::SIDE_BAR, screen.bottom() - timeline_h),
+    )
+}
+
+pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    let p = ui.painter().clone();
+    p.rect_filled(panel, 0, c(DARK.background1));
+    // swallow clicks on the panel's empty parts
+    ui.interact(panel, ui.scope_id().with("layers panel"), Sense::click());
+    label(
+        &p,
+        pos2(panel.left() + 15.5, panel.top() + chrome::PANEL_HEADER / 2.0),
+        Align2::LEFT_CENTER,
+        "Drawing Layers",
+        20.5,
+        c(DARK.panel_title),
+    );
+    let add = Rect::from_min_size(
+        pos2(panel.left() + chrome::PANEL_ADD_X, panel.top()),
+        vec2(chrome::BUTTON, chrome::BUTTON),
+    );
+    if icon_button(ui, add, Icon::Add, false, true, "add drawing layer").clicked() {
+        state.add_menu = Some(add.center().y);
+        state.layer_menu = None;
+    }
+    let layers = session.drawing_layers();
+    for (i, layer) in layers.iter().enumerate() {
+        let top = panel.top() + chrome::PANEL_HEADER + i as f32 * chrome::PANEL_ROW;
+        if top + chrome::PANEL_ROW > panel.bottom() {
+            break;
+        }
+        let row = Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW));
+        layer_row(ui, session, state, i, layer, row);
+    }
+    if let Some(y) = state.add_menu {
+        add_menu(ui, session, state, panel, y);
+    }
+    if let Some((index, y)) = state.layer_menu {
+        match layers.get(index) {
+            Some(layer) => layer_menu(ui, session, state, panel, index, layer.locked, y),
+            None => state.layer_menu = None,
+        }
+    }
+}
+
+fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, layer: &DrawingLayerInfo, row: Rect) {
+    let p = ui.painter().clone();
+    p.rect_filled(row, 0, c(if layer.selected { DARK.row_selected } else { DARK.row }));
+    let response = ui.interact(row, ui.scope_id().with(("drawing layer", i)), Sense::click());
+    // the thumbnail over the checker
+    let thumb = Rect::from_min_size(
+        pos2(row.left() + chrome::LAYER_THUMB_X, row.top() + chrome::LAYER_THUMB_Y),
+        vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
+    );
+    crate::timeline::checker(&p, thumb);
+    let ppp = ui.ctx().pixels_per_point();
+    let side = (chrome::LAYER_THUMB * ppp).round() as u32;
+    if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
+        p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    // the type badge: a pixel layer's dot grid
+    let badge = pos2(row.left() + chrome::LAYER_BADGE_X + chrome::LAYER_BADGE / 2.0, row.center().y);
+    p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
+    for dy in [-3.0, 0.0, 3.0] {
+        for dx in [-3.0, 0.0, 3.0] {
+            p.circle_filled(badge + vec2(dx, dy), 0.9, c(DARK.foreground));
+        }
+    }
+    // the name, or a field while it is renamed
+    let name_at = pos2(row.left() + chrome::LAYER_NAME_X, row.center().y);
+    let renaming = state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
+    if renaming {
+        let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0, 24.0));
+        let mut done = false;
+        if let Some((_, text)) = state.renaming.as_mut() {
+            let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
+            edit.request_focus();
+            done = edit.lost_focus();
+        }
+        if done && let Some((index, text)) = state.renaming.take() {
+            session.rename_drawing_layer(index as u32, text);
+        }
+    } else {
+        label(&p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(DARK.foreground));
+    }
+    let eye = Rect::from_center_size(pos2(row.left() + chrome::LAYER_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0));
+    let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
+    if icon_button(ui, eye, icon, false, true, &format!("drawing layer eye {i}")).clicked() {
+        session.set_drawing_layer_visible(i as u32, !layer.visible);
+    } else if response.clicked() && !renaming {
+        if layer.selected {
+            state.layer_menu = Some((i, row.center().y));
+            state.add_menu = None;
+        } else {
+            session.select_drawing_layer(i as u32);
+        }
+    }
+}
+
+/// A layer's thumbnail as a texture, made again only when the layer changed.
+fn layer_thumbnail(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    index: usize,
+    layer: &DrawingLayerInfo,
+    side: u32,
+) -> Option<egui::TextureHandle> {
+    if let Some((version, texture)) = state.layer_thumbs.get(&layer.id)
+        && *version == layer.version
+    {
+        return Some(texture.clone());
+    }
+    let t = session.drawing_layer_thumbnail(index as u32, side, side)?;
+    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+    let texture = ui.ctx().load_texture(format!("layer {}", layer.id), image, egui::TextureOptions::LINEAR);
+    state.layer_thumbs.insert(layer.id, (layer.version, texture.clone()));
+    Some(texture)
+}
+
+/// A menu card to the left of the panel, its middle at `y` (kept on the screen), with an arrow
+/// pointing right at the panel. Returns the card.
+fn menu_card(ui: &Ui, panel: Rect, width: f32, height: f32, y: f32) -> (egui::Painter, Rect) {
+    let screen = ui.ctx().content_rect();
+    let top = (y - height / 2.0).clamp(screen.top() + 10.0, (screen.bottom() - height - 10.0).max(screen.top() + 10.0));
+    let card = Rect::from_min_size(pos2(panel.left() - 14.0 - width, top), vec2(width, height));
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("layer menu"));
+    let p = ui.ctx().layer_painter(layer);
+    popover_card(&p, card);
+    // the arrow
+    let tip = pos2(card.right() + 13.0, y.clamp(card.top() + 20.0, card.bottom() - 20.0));
+    p.add(egui::Shape::convex_polygon(
+        vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
+        c(DARK.background3),
+        Stroke::NONE,
+    ));
+    (p, card)
+}
+
+/// The menu's rows from `groups`, each a label; returns the row clicked.
+fn menu_rows<T: Copy>(ui: &mut Ui, p: &egui::Painter, card: Rect, groups: &[Vec<(T, String)>], id: &str) -> Option<T> {
+    let mut y = card.top() + chrome::MENU_PAD;
+    let mut picked = None;
+    for (g, group) in groups.iter().enumerate() {
+        if g > 0 {
+            y += chrome::MENU_GAP;
+            p.line_segment([pos2(card.left(), y), pos2(card.right(), y)], Stroke::new(1.0, c(DARK.separator)));
+            y += chrome::MENU_GAP + 1.0;
+        }
+        for (k, (item, text)) in group.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), chrome::MENU_ROW));
+            let area =
+                egui::Area::new(ui.scope_id().with((id, g, k))).order(egui::Order::Foreground).fixed_pos(row.min);
+            let clicked = area
+                .show(ui.ctx(), |ui| {
+                    ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked()
+                })
+                .inner;
+            p.text(
+                pos2(row.left() + chrome::MENU_LABEL_X, row.center().y),
+                Align2::LEFT_CENTER,
+                text,
+                FontId::proportional(16.5),
+                c(DARK.menu_label),
+            );
+            if clicked {
+                picked = Some(*item);
+            }
+            y += chrome::MENU_ROW;
+        }
+    }
+    picked
+}
+
+fn menu_height(groups: usize, rows: usize) -> f32 {
+    2.0 * chrome::MENU_PAD
+        + rows as f32 * chrome::MENU_ROW
+        + groups.saturating_sub(1) as f32 * (2.0 * chrome::MENU_GAP + 1.0)
+}
+
+fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, index: usize, locked: bool, y: f32) {
+    let groups: Vec<Vec<(LayerAction, String)>> = layer_actions(locked)
+        .into_iter()
+        .map(|g| g.into_iter().map(|a| (a, layer_action_label(a))).collect())
+        .collect();
+    let rows = groups.iter().map(Vec::len).sum();
+    let (p, card) = menu_card(ui, panel, chrome::MENU_WIDTH, menu_height(groups.len(), rows), y);
+    if let Some(action) = menu_rows(ui, &p, card, &groups, "layer action") {
+        state.layer_menu = None;
+        if action == LayerAction::Rename {
+            let name = session.drawing_layers().get(index).map(|l| l.name.clone()).unwrap_or_default();
+            state.renaming = Some((index, name));
+        } else {
+            session.layer_action(index as u32, action);
+        }
+    } else if clicked_outside(ui, card) {
+        state.layer_menu = None;
+    }
+}
+
+fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y: f32) {
+    let groups = vec![vec![(0u8, "Layer".to_owned()), (1u8, "Group".to_owned())]];
+    let (p, card) = menu_card(ui, panel, 160.0, menu_height(1, 2), y);
+    match menu_rows(ui, &p, card, &groups, "add layer") {
+        Some(0) => {
+            session.add_drawing_layer();
+            state.add_menu = None;
+        }
+        Some(_) => state.add_menu = None,
+        None if clicked_outside(ui, card) => state.add_menu = None,
+        None => {}
+    }
+}
+
+fn clicked_outside(ui: &Ui, card: Rect) -> bool {
+    ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !card.contains(at)))
+}

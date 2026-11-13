@@ -24,6 +24,13 @@ pub struct UiState {
     pub properties_open: bool,
     pub popover: Option<Popover>,
     pub timeline_scroll: f32,
+    /// The Layers panel's add menu (at the button's middle height), a layer's menu (the layer
+    /// and its row's middle height), the layer being renamed and its name so far.
+    pub add_menu: Option<f32>,
+    pub layer_menu: Option<(usize, f32)>,
+    pub renaming: Option<(usize, String)>,
+    /// The layers' thumbnails: by layer, the version made, and the texture.
+    pub layer_thumbs: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
     /// The drawings' thumbnails: by drawing, the version and size made, and the texture.
     pub thumbs: std::collections::HashMap<u64, (u64, [u32; 2], egui::TextureHandle)>,
     /// The mouse's button is held on the canvas.
@@ -109,8 +116,15 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
 
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
-    let covered: Vec<Rect> =
-        if state.labels && tools.tool.has_brush() && !state.fullscreen { vec![labels_tab(top)] } else { Vec::new() };
+    let mut covered: Vec<Rect> = Vec::new();
+    let tab_open = state.labels && tools.tool.has_brush() && !state.fullscreen;
+    if tab_open {
+        covered.push(labels_tab(top));
+    }
+    let panel = crate::layers::panel_rect(screen, timeline_h, if tab_open { chrome::LABELS_TAB } else { 0.0 });
+    if state.layers_open && !state.fullscreen {
+        covered.push(panel);
+    }
     canvas_input(ui, session, state, canvas, ppp, &covered);
 
     if !state.fullscreen {
@@ -130,6 +144,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         top_bar(ui, session, state, top, &tools);
         tool_bar(ui, session, left, tools.tool);
         right_bar(ui, session, state, right, &tools, tl.has_drawing);
+        if state.layers_open {
+            crate::layers::show(ui, session, state, panel);
+        }
         let tl_rect = Rect::from_min_max(pos2(screen.left(), screen.bottom() - timeline_h), screen.max);
         timeline::show(ui, session, state, tl_rect, &tl);
     } else {
@@ -432,7 +449,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     let free = |p: Pos2| canvas.contains(p) && !covered.iter().any(|r| r.contains(p));
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());
-    let popover_open = state.popover.is_some();
+    let popover_open = state.popover.is_some() || state.add_menu.is_some() || state.layer_menu.is_some();
     let now = state.now();
     let px = |p: Pos2| (p.x * ppp, p.y * ppp);
     for event in events {

@@ -4,19 +4,26 @@
 
 use std::hash::{Hash, Hasher};
 
-use crate::project::Drawing;
+use crate::project::{Drawing, DrawingLayer};
 
 /// Changes whenever what the drawing's thumbnail shows changes: its layers, their visibility and
 /// opacity, and every tile's version.
 pub fn version(drawing: &Drawing) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for layer in &drawing.layers {
-        (layer.id, layer.visible, layer.opacity.to_bits()).hash(&mut h);
-        let (cols, rows) = layer.pixels.grid();
-        for ty in 0..rows {
-            for tx in 0..cols {
-                layer.pixels.tile_version(tx, ty).hash(&mut h);
-            }
+        layer_version(layer).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Changes whenever the layer's picture, visibility or opacity changes.
+pub fn layer_version(layer: &DrawingLayer) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (layer.id, layer.visible, layer.opacity.to_bits()).hash(&mut h);
+    let (cols, rows) = layer.pixels.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            layer.pixels.tile_version(tx, ty).hash(&mut h);
         }
     }
     h.finish()
@@ -24,9 +31,19 @@ pub fn version(drawing: &Drawing) -> u64 {
 
 /// The drawing's picture, `width` × `height` pixels (at least one each way).
 pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
+    let layers: Vec<_> = drawing.layers.iter().rev().filter(|l| l.visible && l.opacity > 0.0).collect();
+    render_layers(&layers, width, height)
+}
+
+/// One layer's picture, whether it shows or not (the Layers panel's thumbnail).
+pub fn render_layer(layer: &DrawingLayer, width: u32, height: u32) -> Vec<u8> {
+    render_layers(&[&DrawingLayer { opacity: 1.0, ..layer.clone() }], width, height)
+}
+
+/// `layers` (bottom first) composited, `width` × `height` pixels.
+fn render_layers(layers: &[&DrawingLayer], width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
     let mut out = vec![0u8; (w * h * 4) as usize];
-    let layers: Vec<_> = drawing.layers.iter().rev().filter(|l| l.visible && l.opacity > 0.0).collect();
     let Some(first) = layers.first() else { return out };
     let (cw, ch) = (first.pixels.width() as f32, first.pixels.height() as f32);
     let scale = (w as f32 / cw).max(h as f32 / ch);
@@ -45,7 +62,7 @@ pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
                     continue;
                 }
                 let mut c = [0.0f32; 4];
-                for l in &layers {
+                for l in layers {
                     let s = l.pixels.pixel(cx as u32, cy as u32).map(|v| f32::from(v) / 255.0 * l.opacity);
                     let keep = 1.0 - s[3];
                     for (c, s) in c.iter_mut().zip(s) {

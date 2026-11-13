@@ -21,7 +21,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let ctx = egui::Context::default();
     // the drawn scene shows the sliders' labels too
     let mut state = UiState::default();
-    state.labels = scene == "drawn";
+    state.labels = scene == "drawn" || scene.starts_with("layers");
+    state.layers_open = scene.starts_with("layers");
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     let input = || {
         let mut raw = egui::RawInput {
@@ -37,6 +38,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut textures = egui::TexturesDelta::default();
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     stage(&session, scene, (pw as f32, ph as f32));
+    if scene == "layers-menu" {
+        state.layer_menu = Some((0, 175.0));
+    }
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
@@ -101,7 +105,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if scene != "drawn" {
+    if scene != "drawn" && !scene.starts_with("layers") {
         return;
     }
     let (w, h) = screen;
@@ -127,5 +131,10 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         session.add_drawing();
     }
     stroke(w * 0.5, h * 0.36, w * 0.7, h * 0.45);
-    session.set_onion_skin(true);
+    if scene.starts_with("layers") {
+        session.add_drawing_layer();
+        stroke(w * 0.4, h * 0.42, w * 0.6, h * 0.4);
+    } else {
+        session.set_onion_skin(true);
+    }
 }

@@ -41,6 +41,9 @@ pub struct Theme {
     /// A drawing's cell: drawn on, and its later frames' strip.
     pub cell: u32,
     pub cell_hold: u32,
+    /// The Layers panel's title, and a layer's type badge.
+    pub panel_title: u32,
+    pub badge: u32,
     /// The checker behind a thumbnail.
     pub checker_light: u32,
     pub checker_dark: u32,
@@ -72,6 +75,8 @@ pub const DARK: Theme = Theme {
     slider_track: 0x5C5C5C,
     cell: 0xEEEEEE,
     cell_hold: 0x6B6B6B,
+    panel_title: 0xD9D9D9,
+    badge: 0x404040,
     checker_light: 0xFFFFFF,
     checker_dark: 0xD1D1D1,
     column_tint: 0x6F8A91,
@@ -103,6 +108,28 @@ pub const LABELS_TEXT_Y: f32 = 67.75;
 /// The fullscreen button's size, its gap from the right edge and the top bar's top.
 pub const FULLSCREEN: f32 = 42.0;
 pub const FULLSCREEN_INSET: f32 = 4.0;
+
+/// The Layers panel docked beside the right bar: its width, header and rows; in a row, the
+/// thumbnail (inset from the row's top), the type badge, the name and the eye, from the panel's
+/// left; the header's add button from the panel's left.
+pub const PANEL_WIDTH: f32 = 300.0;
+pub const PANEL_HEADER: f32 = 50.0;
+pub const PANEL_ROW: f32 = 50.0;
+pub const LAYER_THUMB: f32 = 40.0;
+pub const LAYER_THUMB_X: f32 = 14.0;
+pub const LAYER_THUMB_Y: f32 = 5.0;
+pub const LAYER_BADGE: f32 = 22.0;
+pub const LAYER_BADGE_X: f32 = 60.0;
+pub const LAYER_NAME_X: f32 = 89.0;
+pub const LAYER_EYE_X: f32 = 248.0;
+pub const PANEL_ADD_X: f32 = 242.0;
+/// Menus: their width, rows, the gap round a group's separator, the padding at the ends, and the
+/// labels' left.
+pub const MENU_WIDTH: f32 = 230.0;
+pub const MENU_ROW: f32 = 38.0;
+pub const MENU_GAP: f32 = 4.0;
+pub const MENU_PAD: f32 = 8.0;
+pub const MENU_LABEL_X: f32 = 53.0;
 
 /// The timeline.
 pub const TIMELINE_HEADER: f32 = 50.0;
@@ -229,6 +256,22 @@ pub struct ChromeSizes {
     pub layer_column: f32,
     pub frame_width: f32,
     pub cell_radius: f32,
+    pub panel_width: f32,
+    pub panel_header: f32,
+    pub panel_row: f32,
+    pub layer_thumb: f32,
+    pub layer_thumb_x: f32,
+    pub layer_thumb_y: f32,
+    pub layer_badge: f32,
+    pub layer_badge_x: f32,
+    pub layer_name_x: f32,
+    pub layer_eye_x: f32,
+    pub panel_add_x: f32,
+    pub menu_width: f32,
+    pub menu_row: f32,
+    pub menu_gap: f32,
+    pub menu_pad: f32,
+    pub menu_label_x: f32,
 }
 
 #[uniffi::export]
@@ -257,6 +300,22 @@ pub fn chrome_sizes() -> ChromeSizes {
         layer_column: LAYER_COLUMN,
         frame_width: FRAME_WIDTH,
         cell_radius: CELL_RADIUS,
+        panel_width: PANEL_WIDTH,
+        panel_header: PANEL_HEADER,
+        panel_row: PANEL_ROW,
+        layer_thumb: LAYER_THUMB,
+        layer_thumb_x: LAYER_THUMB_X,
+        layer_thumb_y: LAYER_THUMB_Y,
+        layer_badge: LAYER_BADGE,
+        layer_badge_x: LAYER_BADGE_X,
+        layer_name_x: LAYER_NAME_X,
+        layer_eye_x: LAYER_EYE_X,
+        panel_add_x: PANEL_ADD_X,
+        menu_width: MENU_WIDTH,
+        menu_row: MENU_ROW,
+        menu_gap: MENU_GAP,
+        menu_pad: MENU_PAD,
+        menu_label_x: MENU_LABEL_X,
     }
 }
 

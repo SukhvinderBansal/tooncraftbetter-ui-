@@ -173,6 +173,29 @@ impl Raster {
         out
     }
 
+    /// Paints `upper` (a picture of the same size) over this one at `opacity`: what merging a
+    /// layer down does.
+    pub fn composite_over(&mut self, upper: &Raster, opacity: f32) {
+        let o = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return };
+        let (cols, rows) = self.grid();
+        if upper.grid() != (cols, rows) || o <= 0.0 {
+            return;
+        }
+        for ty in 0..rows {
+            for tx in 0..cols {
+                let Some(top) = upper.tile(tx, ty).cloned() else { continue };
+                let Some(tile) = self.tile_mut(tx, ty) else { continue };
+                for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
+                    let sa = f32::from(s[3]) / 255.0 * o;
+                    for (d, s) in d.iter_mut().zip(s) {
+                        let v = f32::from(*s) * o + f32::from(*d) * (1.0 - sa);
+                        *d = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+
     /// The smallest rectangle holding every painted pixel, empty when nothing is.
     pub fn painted_bounds(&self) -> IRect {
         let mut out = IRect::EMPTY;
@@ -225,6 +248,20 @@ mod tests {
         assert_eq!(r.tiles_in(IRect::new(-50, -50, -1, -1)).count(), 0);
         assert_eq!(r.tiles_in(IRect::new(190, 90, 400, 400)).collect::<Vec<_>>(), vec![(2, 1), (3, 1)]);
         assert_eq!(r.read_rect(IRect::new(195, 95, 300, 300)).len(), 5 * 5 * 4);
+    }
+
+    #[test]
+    fn a_picture_composites_over_another() {
+        let mut lower = Raster::new(70, 10);
+        lower.tile_mut(0, 0).unwrap().px[0..4].copy_from_slice(&[0, 0, 255, 255]);
+        let mut upper = Raster::new(70, 10);
+        upper.tile_mut(0, 0).unwrap().px[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        upper.tile_mut(1, 0).unwrap().px[0..4].copy_from_slice(&[0, 128, 0, 128]);
+        lower.composite_over(&upper, 0.5);
+        assert_eq!(lower.pixel(0, 0), [128, 0, 128, 255]);
+        assert_eq!(lower.pixel(64, 0), [0, 64, 0, 64]);
+        lower.composite_over(&Raster::new(5, 5), 1.0);
+        assert_eq!(lower.pixel(0, 0), [128, 0, 128, 255]);
     }
 
     #[test]

@@ -116,6 +116,18 @@ pub struct RowInfo {
     pub cells: Vec<CellInfo>,
 }
 
+/// One layer of the current drawing, as the Layers panel shows it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DrawingLayerInfo {
+    pub id: u64,
+    pub name: String,
+    pub visible: bool,
+    pub locked: bool,
+    pub selected: bool,
+    /// Changes whenever its thumbnail would.
+    pub version: u64,
+}
+
 /// Everything the timeline shows.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct TimelineInfo {
@@ -614,6 +626,150 @@ impl Editor {
         })
     }
 
+    // ---- the current drawing's own layers (the Layers panel) ----
+
+    fn current_drawing(&self) -> Option<&Drawing> {
+        self.clip()?.layers.get(self.layer)?.drawings.get(self.current_drawing_index()?)
+    }
+
+    fn current_drawing_mut(&mut self) -> Option<&mut Drawing> {
+        let i = self.current_drawing_index()?;
+        let (scene, layer) = (self.scene, self.layer);
+        self.project.scenes.get_mut(scene)?.layers.get_mut(layer)?.drawings.get_mut(i)
+    }
+
+    /// The drawing layer painted on, counted from the top of the current drawing's stack.
+    pub fn selected_drawing_layer(&self) -> usize {
+        self.current_drawing().map_or(0, |d| self.drawing_layer.min(d.layers.len().saturating_sub(1)))
+    }
+
+    /// The current drawing's layers, the top one first (none on an empty frame).
+    pub fn drawing_layers(&self) -> Vec<DrawingLayerInfo> {
+        let sel = self.selected_drawing_layer();
+        self.current_drawing().map_or_else(Vec::new, |d| {
+            d.layers
+                .iter()
+                .enumerate()
+                .map(|(i, l)| DrawingLayerInfo {
+                    id: l.id,
+                    name: l.name.clone(),
+                    visible: l.visible,
+                    locked: l.locked,
+                    selected: i == sel,
+                    version: tooncraft_engine::thumbnail::layer_version(l),
+                })
+                .collect()
+        })
+    }
+
+    /// Layer `index`'s thumbnail, `width` x `height` pixels.
+    pub fn drawing_layer_thumbnail(&self, index: usize, width: u32, height: u32) -> Option<Vec<u8>> {
+        let layer = self.current_drawing()?.layers.get(index)?;
+        Some(tooncraft_engine::thumbnail::render_layer(layer, width, height))
+    }
+
+    pub fn select_drawing_layer(&mut self, index: usize) {
+        if index < self.current_drawing().map_or(0, |d| d.layers.len()) && index != self.drawing_layer {
+            self.end_stroke();
+            self.drawing_layer = index;
+            self.changed();
+        }
+    }
+
+    /// Changes layer `index` of the current drawing by `f` as an undo step; `f` reports a change.
+    fn edit_drawing_layer(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut tooncraft_engine::project::DrawingLayer) -> bool,
+    ) -> bool {
+        self.step(|e| e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)).is_some_and(f))
+    }
+
+    /// Adds a pixel layer above the selected one in the current drawing, and selects it.
+    pub fn add_drawing_layer(&mut self) -> bool {
+        self.step(|e| {
+            let Some(d) = e.current_drawing() else { return false };
+            let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
+            let at = e.selected_drawing_layer();
+            let layer = e.project.new_drawing_layer(&name);
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.insert(at.min(d.layers.len()), layer);
+            e.drawing_layer = at;
+            true
+        })
+    }
+
+    pub fn set_drawing_layer_visible(&mut self, index: usize, visible: bool) -> bool {
+        self.edit_drawing_layer(index, |l| std::mem::replace(&mut l.visible, visible) != visible)
+    }
+
+    pub fn set_drawing_layer_locked(&mut self, index: usize, locked: bool) -> bool {
+        self.edit_drawing_layer(index, |l| std::mem::replace(&mut l.locked, locked) != locked)
+    }
+
+    pub fn rename_drawing_layer(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim().to_owned();
+        self.edit_drawing_layer(index, |l| !name.is_empty() && std::mem::replace(&mut l.name, name.clone()) != name)
+    }
+
+    /// Clears layer `index`'s picture.
+    pub fn clear_drawing_layer(&mut self, index: usize) -> bool {
+        self.edit_drawing_layer(index, |l| {
+            let had = !l.pixels.is_clear();
+            l.pixels.clear();
+            had
+        })
+    }
+
+    /// Deletes layer `index`; a drawing keeps at least one layer.
+    pub fn delete_drawing_layer(&mut self, index: usize) -> bool {
+        let done = self.step(|e| match e.current_drawing_mut() {
+            Some(d) if d.layers.len() > 1 && index < d.layers.len() => {
+                d.layers.remove(index);
+                true
+            }
+            _ => false,
+        });
+        if done && self.drawing_layer > index {
+            self.drawing_layer -= 1;
+        }
+        done
+    }
+
+    /// Copies layer `index` (with a new id) above it, and selects the copy.
+    pub fn duplicate_drawing_layer(&mut self, index: usize) -> bool {
+        self.step(|e| {
+            let Some(original) = e.current_drawing().and_then(|d| d.layers.get(index)).cloned() else {
+                return false;
+            };
+            let copy = tooncraft_engine::project::DrawingLayer { id: e.project.new_id(), ..original };
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.insert(index, copy);
+            e.drawing_layer = index;
+            true
+        })
+    }
+
+    /// Paints layer `index` onto the one below it and removes it.
+    pub fn merge_down(&mut self, index: usize) -> bool {
+        let done = self.step(|e| {
+            let Some(d) = e.current_drawing_mut() else { return false };
+            if index + 1 >= d.layers.len() {
+                return false;
+            }
+            let upper = d.layers.remove(index);
+            let Some(lower) = d.layers.get_mut(index) else { return false };
+            if upper.visible {
+                lower.pixels.composite_over(&upper.pixels, upper.opacity);
+            }
+            true
+        });
+        if done && self.drawing_layer > index {
+            self.drawing_layer -= 1;
+        }
+        done
+    }
+
     pub fn set_layer_visible(&mut self, index: usize, visible: bool) -> bool {
         self.step(|e| match e.clip_mut().and_then(|c| c.layers.get_mut(index)) {
             Some(row) if row.visible != visible => {
@@ -1081,5 +1237,75 @@ mod tests {
         assert_eq!(e.frame(), 1);
         e.go_to_frame(10_000);
         assert_eq!(e.frame(), 41);
+    }
+
+    fn names(e: &Editor) -> Vec<String> {
+        e.drawing_layers().iter().map(|l| l.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_drawing_has_its_own_layers_to_add_select_and_paint() {
+        let mut e = editor();
+        assert_eq!(names(&e), vec!["Layer 1"]);
+        assert!(e.add_drawing_layer());
+        assert_eq!(names(&e), vec!["Layer 2", "Layer 1"]);
+        assert!(e.drawing_layers()[0].selected);
+        // strokes go on the selected layer
+        scribble(&mut e);
+        let d = &e.clip().unwrap().layers[0].drawings[0];
+        assert!(!d.layers[0].pixels.is_clear() && d.layers[1].pixels.is_clear());
+        e.select_drawing_layer(1);
+        scribble(&mut e);
+        // another drawing has its own stack
+        e.add_drawing();
+        assert_eq!(names(&e), vec!["Layer 1"]);
+        // an empty frame has none
+        e.go_to_frame(9);
+        assert!(e.drawing_layers().is_empty());
+        assert!(!e.add_drawing_layer());
+    }
+
+    #[test]
+    fn layer_actions_hide_lock_rename_duplicate_clear_delete_and_merge() {
+        let mut e = editor();
+        scribble(&mut e);
+        e.add_drawing_layer();
+        assert!(e.set_drawing_layer_visible(1, false));
+        assert!(!e.drawing_layers()[1].visible);
+        assert!(e.set_drawing_layer_locked(0, true));
+        let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(!e.stroke_begin(at, 1.0), "a locked layer takes no paint");
+        e.set_drawing_layer_locked(0, false);
+        assert!(e.rename_drawing_layer(0, "  Ink "));
+        assert!(!e.rename_drawing_layer(0, "   "));
+        assert_eq!(names(&e), vec!["Ink", "Layer 1"]);
+        assert!(e.duplicate_drawing_layer(1));
+        assert_eq!(names(&e), vec!["Ink", "Layer 1", "Layer 1"]);
+        assert_ne!(e.drawing_layers()[1].id, e.drawing_layers()[2].id);
+        assert!(e.clear_drawing_layer(1));
+        assert!(!e.clear_drawing_layer(1), "already clear");
+        // the empty top layer merges onto the cleared copy
+        assert!(e.merge_down(0));
+        assert_eq!(names(&e).len(), 2);
+        assert!(!e.merge_down(1), "nothing below the bottom layer");
+        assert!(e.delete_drawing_layer(0));
+        assert!(!e.delete_drawing_layer(0), "a drawing keeps one layer");
+        // the painted original is all that is left
+        assert!(!e.clip().unwrap().layers[0].drawings[0].layers[0].pixels.is_clear());
+        while e.undo() {}
+        assert_eq!(names(&e), vec!["Layer 1"]);
+    }
+
+    #[test]
+    fn merging_down_paints_the_upper_layer_onto_the_lower() {
+        let mut e = editor();
+        e.add_drawing_layer();
+        scribble(&mut e);
+        assert!(e.merge_down(0));
+        let d = &e.clip().unwrap().layers[0].drawings[0];
+        assert_eq!(d.layers.len(), 1);
+        assert!(!d.layers[0].pixels.is_clear());
+        assert_eq!(e.selected_drawing_layer(), 0);
+        assert!(e.drawing_layer_thumbnail(0, 20, 10).unwrap().iter().any(|v| *v > 0));
     }
 }

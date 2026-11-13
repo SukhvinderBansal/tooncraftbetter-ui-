@@ -186,7 +186,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
 }
 
 /// A 5-unit checker of the thumbnails' light and dark squares over `rect`.
-fn checker(p: &egui::Painter, rect: Rect) {
+pub fn checker(p: &egui::Painter, rect: Rect) {
     p.rect_filled(rect, 0, c(DARK.checker_light));
     let size = 5.0;
     let (cols, rows) = ((rect.width() / size).ceil() as i32, (rect.height() / size).ceil() as i32);

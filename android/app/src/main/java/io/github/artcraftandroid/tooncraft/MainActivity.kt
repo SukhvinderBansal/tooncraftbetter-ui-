@@ -19,10 +19,12 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.ui.EditorScreen
 import io.github.artcraftandroid.tooncraft.ui.Look
+import io.github.artcraftandroid.tooncraft.ui.ProjectsScreen
 
 /**
- * The app's one screen, the editor: a thin Compose shell over the core's session (crates/core,
- * through UniFFI). What happens is the core's; this draws what it says and hands it the input.
+ * The app's two screens, the projects and the editor: a thin Compose shell over the core's library
+ * and session (crates/core, through UniFFI). What happens is the core's; this draws what it says
+ * and hands it the input.
  */
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
@@ -35,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     /** A hardware keyboard's keys go to the core's shortcuts. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (vm.showingProjects) return super.onKeyDown(keyCode, event)
         val name = when (keyCode) {
             in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('a' + (keyCode - KeyEvent.KEYCODE_A)).toString()
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
@@ -63,7 +66,7 @@ class MainActivity : ComponentActivity() {
         // laid out left to right in every language: a right-to-left one would mirror the bars
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                EditorScreen(model)
+                if (model.showingProjects) ProjectsScreen(model) else EditorScreen(model)
             }
         }
     }

@@ -1,0 +1,661 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.ItemKind
+import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
+import io.github.artcraftandroid.tooncraft.core.LibraryItem
+import io.github.artcraftandroid.tooncraft.core.LibraryView
+import io.github.artcraftandroid.tooncraft.core.ProjectsColours
+import io.github.artcraftandroid.tooncraft.core.ProjectsSizes
+import io.github.artcraftandroid.tooncraft.core.SortOrder
+import io.github.artcraftandroid.tooncraft.core.TapOutcome
+import io.github.artcraftandroid.tooncraft.core.ViewMode
+import io.github.artcraftandroid.tooncraft.core.coreVersion
+import io.github.artcraftandroid.tooncraft.core.descriptionFrame
+import io.github.artcraftandroid.tooncraft.core.gridLayout
+import io.github.artcraftandroid.tooncraft.core.headerPositions
+import io.github.artcraftandroid.tooncraft.core.headerTextWidths
+import io.github.artcraftandroid.tooncraft.core.projectsColours
+import io.github.artcraftandroid.tooncraft.core.projectsSizes
+import io.github.artcraftandroid.tooncraft.core.selectBarLayout
+import io.github.artcraftandroid.tooncraft.core.thumbFrame
+import io.github.artcraftandroid.tooncraft.core.viewPopoverHeight
+import java.nio.ByteBuffer
+
+/** The projects screen's sizes and colours, from the core, read once. */
+object Projects {
+    val sizes: ProjectsSizes = projectsSizes()
+    val colours: ProjectsColours = projectsColours()
+
+    /** The width grid cells and their thumbnails' row are measured against. */
+    const val CELL_HEIGHT = 253f
+}
+
+/** The popovers the projects screen opens. */
+enum class ProjectsPopover { VIEW, HELP }
+
+/** The projects' pictures, made once per version and size. */
+private class ProjectThumbs {
+    private val kept = HashMap<String, Triple<ULong, Pair<Int, Int>, ImageBitmap>>()
+
+    fun get(library: ProjectLibrary, item: LibraryItem, w: Int, h: Int): ImageBitmap? {
+        kept[item.id]?.let { (version, size, image) -> if (version == item.version && size == (w to h)) return image }
+        val t = library.thumbnail(item.id, w.coerceAtLeast(1).toUInt(), h.coerceAtLeast(1).toUInt()) ?: return null
+        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
+        return bitmap.asImageBitmap().also { kept[item.id] = Triple(item.version, w to h, it) }
+    }
+}
+
+/** Text placed by the middle of its capitals: from [x] (or centred on it, or ending at it). */
+@Composable
+fun TextAt(
+    x: Float,
+    mid: Float,
+    text: String,
+    size: Float,
+    colour: Color,
+    weight: FontWeight = FontWeight.Normal,
+    align: Alignment = Alignment.CenterStart,
+    width: Float = 400f,
+) {
+    val left = when (align) {
+        Alignment.Center -> x - width / 2f
+        Alignment.CenterEnd -> x - width
+        else -> x
+    }
+    Box(Modifier.offset(left.dp, (mid - 20f).dp).size(width.dp, 40.dp), contentAlignment = align) {
+        Text(
+            text,
+            color = colour,
+            fontSize = units(size),
+            fontFamily = Look.family,
+            fontWeight = weight,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * The projects screen: the header (Help, Select, Import, the view mode, add folder, add), the
+ * title or the open folder's back button, the search field, the projects and folders as a grid or a
+ * list, select mode with its bar, the view popover, the Help card and the New Project sheet. What
+ * each does, and every size and colour, is the core's (`library`, `projects`).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ProjectsScreen(vm: CanvasViewModel) {
+    val lib = vm.library
+    val version = vm.version
+    val view = remember(version) { lib.view() }
+    val k = Projects.colours
+    val z = Projects.sizes
+    val thumbs = remember { ProjectThumbs() }
+    var popover by remember { mutableStateOf<ProjectsPopover?>(null) }
+    var sheet by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        vm.importFiles(context, uris)
+    }
+    BackHandler(enabled = view.inFolder && !sheet) {
+        lib.back()
+        vm.changed()
+    }
+
+    val focusManager = LocalFocusManager.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(rgb(k.background))) {
+        // a tap on nothing in particular lets go of the keyboard (and finishes a rename)
+        Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focusManager.clearFocus() })
+        val w = maxWidth.value
+        val h = maxHeight.value
+        val top = 0f
+        val bottomInset = 0f
+        val modal = sheet || confirmDelete || vm.message != null
+        val xs = headerPositions(w)
+        val widths = headerTextWidths()
+
+        // the cells, under the search field, scrolled
+        val barH = if (view.selecting) z.selectBar + bottomInset else 0f
+        val areaTop = top + z.listTop
+        val grid = gridLayout(w)
+        val columns = grid.columns.toInt().coerceAtLeast(1)
+        val contentH = when (view.view) {
+            ViewMode.GRID -> {
+                val rows = (view.items.size + columns - 1) / columns
+                z.gridTop - z.listTop + rows * grid.pitch - (grid.pitch - Projects.CELL_HEIGHT) + z.bottomInset
+            }
+            ViewMode.LIST -> view.items.size * z.listRow
+        }
+        Box(Modifier.offset(0.dp, areaTop.dp).size(w.dp, (h - areaTop - barH).coerceAtLeast(0f).dp).verticalScroll(rememberScrollState())) {
+            Box(Modifier.size(w.dp, contentH.coerceAtLeast(0f).dp)) {
+                view.items.forEachIndexed { i, item ->
+                    when (view.view) {
+                        ViewMode.GRID -> {
+                            val x = z.inset + (i % columns) * (grid.cellWidth + grid.gap)
+                            val y = z.gridTop - z.listTop + (i / columns) * grid.pitch
+                            GridCell(vm, lib, thumbs, view, item, x, y, grid.cellWidth, grid.thumbHeight, renaming, modal || popover != null,
+                                onRename = { renaming = it })
+                        }
+                        ViewMode.LIST -> ListRow(vm, lib, thumbs, view, item, i * z.listRow, w, renaming, modal || popover != null,
+                            onRename = { renaming = it })
+                    }
+                }
+            }
+        }
+
+        // the header, right-aligned
+        val labels = listOf("Help", if (view.selecting) "Done" else "Select", "Import")
+        labels.forEachIndexed { i, label ->
+            val x = xs.getOrElse(i) { 0f }
+            At(x, top, widths.getOrElse(i) { 50f }, z.header) {
+                Box(Modifier.fillMaxSize().clickable(enabled = !modal) {
+                    when (i) {
+                        0 -> popover = ProjectsPopover.HELP
+                        1 -> {
+                            lib.setSelecting(!view.selecting)
+                            vm.changed()
+                        }
+                        else -> importer.launch(arrayOf("*/*"))
+                    }
+                }, contentAlignment = Alignment.Center) {
+                    Text(label, color = rgb(k.headerText), fontSize = units(z.headerTextSize), fontFamily = Look.family, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        val modeIcon = if (view.view == ViewMode.LIST) Icon.LIST else Icon.GRID
+        listOf(3 to modeIcon, 4 to Icon.ADD_FOLDER, 5 to Icon.ADD).forEach { (i, icon) ->
+            At(xs.getOrElse(i) { 0f }, top, z.header, z.header) {
+                Canvas(Modifier.fillMaxSize().clickable(enabled = !modal) {
+                    when (i) {
+                        3 -> popover = if (popover == ProjectsPopover.VIEW) null else ProjectsPopover.VIEW
+                        4 -> vm.addFolder()?.let { renaming = it to "Unnamed" }
+                        else -> sheet = true
+                    }
+                }) { drawIcon(icon, rgb(k.headerText), rgb(k.background)) }
+            }
+        }
+
+        // the title, or the open folder's name with its back chevron
+        val titleMid = top + z.titleMid
+        if (view.inFolder) {
+            At(z.backX + 10f - 25f, titleMid + 2.5f - 25f, 50f, 50f) {
+                Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.BACK, rgb(k.title), rgb(k.background)) }
+            }
+            Box(Modifier.offset(z.titleX.dp, (titleMid - 22f).dp).size((w - 2 * z.titleX).dp, 44.dp).clickable(enabled = !modal) {
+                lib.back()
+                vm.changed()
+            })
+            TextAt(z.backNameX, titleMid, view.title, z.titleSize, rgb(k.title), FontWeight.Bold, width = w - z.backNameX - z.inset)
+        } else {
+            TextAt(z.titleX, titleMid, view.title, z.titleSize, rgb(k.title), FontWeight.Bold, width = w - 2 * z.titleX)
+        }
+
+        // the search field
+        SearchField(vm, lib, view, z.inset, top + z.searchTop, w - 2 * z.inset)
+
+        if (view.selecting) SelectBar(vm, lib, view, w, h, bottomInset, modal, onRename = { renaming = it }, onDelete = { confirmDelete = true })
+
+        when (popover) {
+            ProjectsPopover.VIEW -> ViewPopover(vm, lib, view, xs.getOrElse(3) { 0f } + 25f, top + z.header) { popover = null }
+            ProjectsPopover.HELP -> HelpCard(w, h) { popover = null }
+            null -> {}
+        }
+        if (confirmDelete) {
+            val n = view.items.count { it.selected }
+            val what = if (n == 1) "the selected item" else "the $n selected items"
+            Alert(w, h, "Delete", "Are you sure you want to delete $what?", listOf("Cancel" to false, "Delete" to true)) { i ->
+                confirmDelete = false
+                if (i == 1) vm.deleteSelected()
+            }
+        }
+        if (sheet) NewProjectSheet(vm, w, h) { sheet = false }
+        vm.message?.let { m -> Alert(w, h, "Something went wrong", m, listOf("OK" to false)) { vm.message = null } }
+    }
+}
+
+@Composable
+private fun SearchField(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryView, x: Float, y: Float, w: Float) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.searchHeight.dp).background(rgb(k.searchFill), RoundedCornerShape(z.searchRadius.dp)))
+    At(x + z.searchGlyphX + 8.25f - 25f, y + z.searchHeight / 2f - 25f, 50f, 50f) {
+        Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.SEARCH, rgb(k.searchGlyph), rgb(k.searchFill)) }
+    }
+    // a folder opened or left starts with the field empty, as the library does
+    var text by remember(view.title, view.inFolder) { mutableStateOf(view.search) }
+    Box(Modifier.offset((x + 34f).dp, y.dp).size((w - 40f).dp, z.searchHeight.dp), contentAlignment = Alignment.CenterStart) {
+        BasicTextField(
+            text,
+            onValueChange = {
+                text = it
+                lib.setSearch(it)
+                vm.changed()
+            },
+            singleLine = true,
+            textStyle = TextStyle(color = rgb(k.title), fontSize = units(16.5f), fontFamily = Look.family),
+            cursorBrush = SolidColor(rgb(Look.theme.accent1)),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        )
+    }
+}
+
+/** A project's or folder's picture in the box at ([x], [y]), [w] by [h]. */
+@Composable
+private fun Picture(lib: ProjectLibrary, thumbs: ProjectThumbs, item: LibraryItem, x: Float, y: Float, w: Float, h: Float, folderBox: Float, selected: Boolean) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    val shape = RoundedCornerShape(z.thumbRadius.dp)
+    when (item.kind) {
+        ItemKind.PROJECT -> {
+            val density = LocalDensity.current.density
+            val (pw, ph) = (w * density).toInt() to (h * density).toInt()
+            val image = remember(item.id, item.version, pw, ph) { thumbs.get(lib, item, pw, ph) }
+            Canvas(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).clip(shape).background(Color.White)) {
+                image?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
+            }
+            if (selected) Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).border(z.checkBorder.dp, rgb(k.checkFill), shape))
+        }
+        ItemKind.FOLDER -> {
+            val side = folderBox * 50f / 40f
+            val cx = x + w / 2f
+            val cy = y + h / 2f - folderBox / z.folderWidth * 1.75f
+            At(cx - side / 2f, cy - side / 2f, side, side) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawIcon(Icon.FOLDER_BACK, rgb(k.folderBack), rgb(k.background))
+                    drawIcon(Icon.FOLDER_FRONT, rgb(k.folderFront), rgb(k.background))
+                }
+            }
+        }
+        ItemKind.DAMAGED -> {
+            Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(Look.theme.background0), shape), contentAlignment = Alignment.Center) {
+                val side = minOf(w, h) * 0.6f
+                Canvas(Modifier.size(side.dp)) { drawIcon(Icon.DAMAGED, rgb(k.detail), rgb(Look.theme.background0)) }
+            }
+        }
+    }
+}
+
+/** Select mode's check circle centred at ([cx], [cy]). */
+@Composable
+private fun CheckCircle(cx: Float, cy: Float, checked: Boolean) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    val r = z.check / 2f
+    At(cx - 23f, cy - 23f, 46f, 46f) {
+        Canvas(Modifier.fillMaxSize()) {
+            val u = density
+            if (checked) {
+                drawCircle(rgb(k.checkFill), radius = r * u)
+                drawCircle(Color.White, radius = (r - 0.75f) * u, style = Stroke(width = 1.5f * u))
+                drawIcon(Icon.TICK, Color.White, rgb(k.checkFill))
+            } else {
+                drawCircle(rgb(k.checkRing), radius = (r - 0.75f) * u, style = Stroke(width = 1.5f * u))
+            }
+        }
+    }
+}
+
+/** The name under a cell, or its field while it is renamed in place. */
+@Composable
+private fun NameLine(
+    vm: CanvasViewModel,
+    lib: ProjectLibrary,
+    item: LibraryItem,
+    x: Float,
+    y: Float,
+    w: Float,
+    size: Float,
+    weight: FontWeight,
+    renaming: Pair<String, String>?,
+    tappable: Boolean,
+    onRename: (Pair<String, String>?) -> Unit,
+) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    if (renaming?.first == item.id) {
+        val focus = remember { FocusRequester() }
+        var text by remember { mutableStateOf(renaming.second) }
+        var focused by remember { mutableStateOf(false) }
+        val commit = {
+            onRename(null)
+            vm.rename(item.id, text)
+        }
+        Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.nameHeight.dp), contentAlignment = Alignment.CenterStart) {
+            BasicTextField(
+                text,
+                onValueChange = { text = it },
+                singleLine = true,
+                textStyle = TextStyle(color = rgb(k.name), fontSize = units(size), fontFamily = Look.family, fontWeight = weight),
+                cursorBrush = SolidColor(rgb(Look.theme.accent1)),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                modifier = Modifier.focusRequester(focus).onFocusChanged {
+                    if (focused && !it.isFocused) commit()
+                    focused = it.isFocused
+                },
+            )
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        return
+    }
+    Box(
+        Modifier.offset(x.dp, y.dp).size(w.dp, z.nameHeight.dp)
+            .clickable(enabled = tappable, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                onRename(item.id to item.name)
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(item.name, color = rgb(k.name), fontSize = units(size), fontFamily = Look.family, fontWeight = weight, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: LibraryItem, blocked: Boolean): Modifier =
+    combinedClickable(
+        enabled = !blocked,
+        interactionSource = null,
+        indication = null,
+        onLongClick = {
+            lib.longPress(item.id)
+            vm.changed()
+        },
+        onClick = {
+            when (val outcome = lib.tap(item.id)) {
+                is TapOutcome.OpenProject -> vm.open(outcome.path)
+                else -> vm.changed()
+            }
+        },
+    )
+
+@Composable
+private fun GridCell(
+    vm: CanvasViewModel,
+    lib: ProjectLibrary,
+    thumbs: ProjectThumbs,
+    view: LibraryView,
+    item: LibraryItem,
+    x: Float,
+    y: Float,
+    cellW: Float,
+    thumbH: Float,
+    renaming: Pair<String, String>?,
+    blocked: Boolean,
+    onRename: (Pair<String, String>?) -> Unit,
+) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    val folder = item.kind == ItemKind.FOLDER
+    val frame = if (item.kind == ItemKind.PROJECT) thumbFrame(cellW, item.width, item.height) else listOf(0f, cellW)
+    val tx = x + frame.getOrElse(0) { 0f }
+    val tw = frame.getOrElse(1) { cellW }
+    Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).press(vm, lib, item, blocked))
+    Picture(lib, thumbs, item, tx, y, tw, thumbH, z.folderWidth, view.selecting && item.selected && !folder)
+    if (view.selecting) CheckCircle(x + cellW / 2f, y + z.checkY, item.selected)
+    val desc = descriptionFrame(cellW, if (folder) z.folderWidth else tw)
+    val dx = x + desc.getOrElse(0) { 0f }
+    val dw = desc.getOrElse(1) { cellW }
+    val nameTop = y + thumbH + z.nameGap
+    NameLine(
+        vm, lib, item, dx, nameTop, dw,
+        if (folder) z.folderNameSize else z.nameSize,
+        if (folder) FontWeight.Normal else FontWeight.Medium,
+        renaming, !blocked && !view.selecting && item.kind != ItemKind.DAMAGED, onRename,
+    )
+    TextAt(dx, y + thumbH + z.detailMid, item.detail, z.detailSize, rgb(k.detail), width = dw)
+}
+
+@Composable
+private fun ListRow(
+    vm: CanvasViewModel,
+    lib: ProjectLibrary,
+    thumbs: ProjectThumbs,
+    view: LibraryView,
+    item: LibraryItem,
+    y: Float,
+    w: Float,
+    renaming: Pair<String, String>?,
+    blocked: Boolean,
+    onRename: (Pair<String, String>?) -> Unit,
+) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked))
+    val tx = z.listThumbX
+    val ty = y + z.listThumbY
+    Picture(lib, thumbs, item, tx, ty, z.listThumb, z.listThumb, z.listThumb, false)
+    if (view.selecting) CheckCircle(tx + z.listThumb / 2f, ty + z.listThumb / 2f, item.selected)
+    NameLine(
+        vm, lib, item, z.listTextX, y + z.listNameMid - z.nameHeight / 2f, w - z.listTextX - z.inset,
+        z.nameSize, FontWeight.Medium, renaming, !blocked && !view.selecting && item.kind != ItemKind.DAMAGED, onRename,
+    )
+    TextAt(z.listTextX, y + z.listDetailMid, item.detail, z.detailSize, rgb(k.detail), width = w - z.listTextX - z.inset)
+    Box(Modifier.offset(z.listTextX.dp, (y + z.listRow - 1f).dp).size((w - z.listTextX - z.inset).dp, 1.dp).background(rgb(k.separator)))
+}
+
+/** Select mode's bar at the bottom. */
+@Composable
+private fun SelectBar(
+    vm: CanvasViewModel,
+    lib: ProjectLibrary,
+    view: LibraryView,
+    w: Float,
+    h: Float,
+    bottomInset: Float,
+    modal: Boolean,
+    onRename: (Pair<String, String>?) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    val barTop = h - bottomInset - z.selectBar
+    Box(Modifier.offset(0.dp, barTop.dp).size(w.dp, (z.selectBar + bottomInset).dp).background(rgb(k.bar)).blockTouches())
+    val a = view.actions
+    val buttons = listOf("Edit" to a.edit, "Rename" to a.rename, "Export" to a.export, "Duplicate" to a.duplicate, "Delete" to a.delete)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current.density
+    val style = TextStyle(fontSize = units(z.selectTextSize), fontFamily = Look.family)
+    val widths = buttons.map { (label, _) -> measurer.measure(label, style).size.width / density }
+    val xs = selectBarLayout(w, widths)
+    val context = LocalContext.current
+    buttons.forEachIndexed { i, (label, enabled) ->
+        val tw = widths.getOrElse(i) { 40f }
+        val pad = 6.5f
+        At(xs.getOrElse(i) { 0f } - pad, barTop, tw + 2 * pad, z.selectBar) {
+            Box(Modifier.fillMaxSize().clickable(enabled = enabled && !modal) {
+                when (i) {
+                    0 -> lib.editSelected()?.let { vm.open(it) }
+                    1 -> lib.selectedOne()?.let { onRename(it.id to it.name) }
+                    2 -> vm.exportSelected(context)
+                    3 -> vm.duplicateSelected()
+                    else -> onDelete()
+                }
+            }, contentAlignment = Alignment.Center) {
+                Text(label, color = rgb(if (enabled) k.barText else k.barTextDisabled), fontSize = units(z.selectTextSize), fontFamily = Look.family, maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
+
+/** Taps outside a card close it; taps on it stay with it. */
+@Composable
+private fun Outside(onClose: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+}
+
+/** The view popover under the view mode button ([anchorX], [anchorY] its bottom middle). */
+@Composable
+private fun ViewPopover(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryView, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    Outside(onClose)
+    val tipY = anchorY + 1.5f
+    val left = anchorX - z.popoverWidth / 2f
+    val top = tipY + z.arrow
+    val height = viewPopoverHeight()
+    Box(
+        Modifier.offset(left.dp, top.dp).size(z.popoverWidth.dp, height.dp)
+            .background(rgb(k.background), RoundedCornerShape(z.popoverRadius.dp))
+            .border(1.dp, rgb(k.popoverBorder), RoundedCornerShape(z.popoverRadius.dp))
+            .blockTouches(),
+    )
+    At(anchorX - z.arrowBase / 2f, tipY, z.arrowBase, z.arrow + 1f) {
+        Canvas(Modifier.fillMaxSize()) {
+            val path = Path().apply {
+                moveTo(0f, size.height)
+                lineTo(size.width / 2f, 0f)
+                lineTo(size.width, size.height)
+            }
+            drawPath(Path().apply { addPath(path); close() }, rgb(k.background))
+            drawPath(path, rgb(k.popoverBorder), style = Stroke(width = density))
+        }
+    }
+    var y = top + z.popoverPad
+    @Composable
+    fun Row(label: String, icon: Icon?, onTap: () -> Unit) {
+        val rowY = y
+        At(left, rowY, z.popoverWidth, z.popoverRow) { Box(Modifier.fillMaxSize().clickable(onClick = onTap)) }
+        if (icon != null) {
+            At(left + z.popoverIconX + 20f - 25f, rowY + z.popoverRow / 2f - 25f, 50f, 50f) {
+                Canvas(Modifier.fillMaxSize()) { drawIcon(icon, rgb(k.title), rgb(k.background)) }
+            }
+        }
+        TextAt(left + z.popoverLabelX, rowY + z.popoverRow / 2f, label, z.popoverTextSize, rgb(k.title), width = z.popoverWidth - z.popoverLabelX)
+        y += z.popoverRow
+    }
+    Row("Grid", Icon.GRID) {
+        lib.setViewMode(ViewMode.GRID)
+        vm.changed()
+    }
+    Row("List", Icon.LIST) {
+        lib.setViewMode(ViewMode.LIST)
+        vm.changed()
+    }
+    y += z.popoverGap
+    Box(Modifier.offset(left.dp, y.dp).size(z.popoverWidth.dp, 1.dp).background(rgb(k.popoverSeparator)))
+    y += 1f + z.popoverGap
+    TextAt(left + 15.5f, y + z.popoverSection / 2f, "Sort by", z.popoverSectionSize, rgb(k.title), width = z.popoverWidth - 20f)
+    y += z.popoverSection
+    for ((label, order) in listOf("Name" to SortOrder.NAME, "Last Modified" to SortOrder.LAST_MODIFIED, "Last Created" to SortOrder.LAST_CREATED, "Kind" to SortOrder.KIND)) {
+        Row(label, if (view.sort == order) Icon.TICK else null) {
+            lib.setSort(order)
+            vm.changed()
+        }
+    }
+}
+
+/** The Help card in the middle of the screen; a tap outside closes it. */
+@Composable
+private fun HelpCard(w: Float, h: Float, onClose: () -> Unit) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    Outside(onClose)
+    val rows = listOf("Handbook", "Support", "Report an Issue", "Leave a Review", "Privacy Policy", "Terms of Service", "Licenses", "Imprint")
+    val height = z.helpHeader + 1f + rows.size * z.helpRow + (rows.size - 1) + 4f
+    val left = (w - z.helpWidth) / 2f
+    val top = (h - height) / 2f
+    Box(
+        Modifier.offset(left.dp, top.dp).size(z.helpWidth.dp, height.dp)
+            .background(rgb(k.helpFill), RoundedCornerShape(z.helpRadius.dp))
+            .border(1.dp, rgb(k.helpBorder), RoundedCornerShape(z.helpRadius.dp))
+            .blockTouches(),
+    )
+    val cx = left + z.helpWidth / 2f
+    TextAt(cx, top + 25.5f, "Help", 14.5f, rgb(k.helpTitle), FontWeight.SemiBold, Alignment.Center, z.helpWidth)
+    TextAt(cx, top + 47.5f, "ToonCraft " + coreVersion(), 14.5f, rgb(k.helpVersion), align = Alignment.Center, width = z.helpWidth)
+    var y = top + z.helpHeader
+    Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpBorder)))
+    y += 1f
+    rows.forEachIndexed { i, label ->
+        TextAt(cx, y + z.helpRow / 2f, label, 18.5f, rgb(k.helpRow), align = Alignment.Center, width = z.helpWidth)
+        y += z.helpRow
+        if (i + 1 < rows.size) {
+            Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpSeparator)))
+            y += 1f
+        }
+    }
+}
+
+/** A centred alert: a title, a message, and buttons (true for a destructive one). */
+@Composable
+fun Alert(w: Float, h: Float, title: String, message: String, buttons: List<Pair<String, Boolean>>, onPick: (Int) -> Unit) {
+    val k = Projects.colours
+    val z = Projects.sizes
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = k.dim)).blockTouches())
+    val cardW = 280f
+    val cardH = 20f + 24f + 8f + 40f + 20f + 44f
+    val left = (w - cardW) / 2f
+    val top = (h - cardH) / 2f
+    Box(Modifier.offset(left.dp, top.dp).size(cardW.dp, cardH.dp).background(rgb(k.sheet), RoundedCornerShape(z.sheetRadius.dp)))
+    TextAt(left + cardW / 2f, top + 32f, title, 17f, rgb(k.title), FontWeight.SemiBold, Alignment.Center, cardW)
+    Box(Modifier.offset((left + 20f).dp, (top + 52f).dp).size((cardW - 40f).dp, 40.dp), contentAlignment = Alignment.TopCenter) {
+        Text(message, color = rgb(k.caption), fontSize = units(14f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+    val n = buttons.size.coerceAtLeast(1)
+    val bw = (cardW - 40f - 10f * (n - 1)) / n
+    buttons.forEachIndexed { i, (label, destructive) ->
+        At(left + 20f + i * (bw + 10f), top + cardH - 20f - 36f, bw, 36f) {
+            Box(
+                Modifier.fillMaxSize().background(rgb(if (destructive) 0xC1453Cu else k.cancel), RoundedCornerShape(z.cancelRadius.dp)).clickable { onPick(i) },
+                contentAlignment = Alignment.Center,
+            ) { Text(label, color = Color.White, fontSize = units(17f), fontFamily = Look.family) }
+        }
+    }
+}

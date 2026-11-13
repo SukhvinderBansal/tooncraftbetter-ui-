@@ -5,44 +5,42 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import io.github.artcraftandroid.tooncraft.core.FileException
+import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
+import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.Session
 import java.io.File
 
 /**
- * Keeps the core's session across configuration changes (turning the tablet, a new density), and
- * tells the interface when to read it again. The project open is kept in the app's own files:
- * opened when the app starts, saved whenever it goes to the background.
+ * Keeps the core's session and the projects' library across configuration changes (turning the
+ * tablet, a new density), and tells the interface when to read them again. The projects live in
+ * the app's own files (`projects/`, one file each): the one open when the app last went away opens
+ * again; otherwise the app starts on the projects screen. The open project is saved whenever the
+ * app goes to the background and when the editor goes back to the projects.
  */
 class CanvasViewModel(app: Application) : AndroidViewModel(app) {
-    /** The project open: the one kept from last time, or a new one. */
+    /** The project open in the editor. */
     val session: Session = Session()
 
-    private val kept = File(app.filesDir, "projects/current.tsproj")
+    /** The projects screen's library (the project file kept before it joins it). */
+    val library: ProjectLibrary = ProjectLibrary(File(app.filesDir, "projects").absolutePath)
 
-    init {
-        if (kept.isFile) {
-            try {
-                session.openProject(kept.absolutePath)
-            } catch (e: FileException) {
-                Log.e("ToonCraft", "opening the kept project", e)
-            }
-        }
-    }
+    /** The projects screen shows (else the editor). */
+    var showingProjects by mutableStateOf(false)
 
-    /** Saves the project open over the kept one, off the main thread. */
-    fun save() {
-        Thread {
-            try {
-                kept.parentFile?.mkdirs()
-                session.saveProject(kept.absolutePath)
-            } catch (e: FileException) {
-                Log.e("ToonCraft", "saving the project", e)
-            }
-        }.start()
-    }
+    /** Something went wrong, to say on the projects screen. */
+    var message by mutableStateOf<String?>(null)
+
+    private val main = Handler(Looper.getMainLooper())
 
     /** The bars hidden (the fullscreen button, or its shortcut). */
     var fullscreen by mutableStateOf(false)
@@ -55,8 +53,158 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         version++
     }
 
+    init {
+        val last = library.reopen()
+        showingProjects = last == null || !open(last)
+    }
+
+    /** Opens the project file at [path] in the editor; false (and why) if it can't be read. */
+    fun open(path: String): Boolean = try {
+        session.openProject(path)
+        showingProjects = false
+        changed()
+        true
+    } catch (e: FileException) {
+        Log.e(TAG, "opening $path", e)
+        message = "The project couldn't be opened: ${e.message}"
+        changed()
+        false
+    }
+
+    /** Back to the projects screen, once the project is saved and let go of. */
+    fun toProjects() {
+        Thread {
+            try {
+                session.closeProject()
+                main.post {
+                    library.closed()
+                    showingProjects = true
+                    changed()
+                }
+            } catch (e: FileException) {
+                // never left with changes that couldn't be saved: the editor stays
+                Log.e(TAG, "saving the project", e)
+            }
+        }.start()
+    }
+
+    /** Saves the project open back to its file (if it changed), off the main thread. */
+    fun save() {
+        Thread {
+            try {
+                session.save()
+            } catch (e: FileException) {
+                Log.e(TAG, "saving the project", e)
+            }
+        }.start()
+    }
+
+    /** Create in the New Project sheet: the project made and opened. */
+    fun create(config: ProjectConfig) {
+        try {
+            open(library.create(config))
+        } catch (e: FileException) {
+            message = "The project couldn't be made: ${e.message}"
+            changed()
+        }
+    }
+
+    /** A new folder, named "Unnamed"; its id, to rename it at once. */
+    fun addFolder(): String? = try {
+        library.addFolder().also { changed() }
+    } catch (e: FileException) {
+        message = "The folder couldn't be made: ${e.message}"
+        changed()
+        null
+    }
+
+    fun rename(id: String, name: String) {
+        try {
+            library.rename(id, name)
+        } catch (e: FileException) {
+            message = "It couldn't be renamed: ${e.message}"
+        }
+        library.setSelecting(false)
+        changed()
+    }
+
+    fun duplicateSelected() {
+        try {
+            library.duplicateSelected()
+        } catch (e: FileException) {
+            message = "Not everything could be duplicated: ${e.message}"
+        }
+        changed()
+    }
+
+    fun deleteSelected() {
+        try {
+            library.deleteSelected()
+        } catch (e: FileException) {
+            message = "Not everything could be deleted: ${e.message}"
+        }
+        changed()
+    }
+
+    /** Import: the files the system's picker gave, each a project of the open folder. */
+    fun importFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val resolver = context.contentResolver
+        Thread {
+            for (uri in uris) {
+                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                } ?: uri.toString()
+                try {
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
+                    library.import(bytes)
+                } catch (e: Exception) {
+                    Log.e(TAG, "importing $name", e)
+                    main.post { message = "$name couldn't be imported: ${e.message}" }
+                }
+            }
+            main.post { changed() }
+        }.start()
+    }
+
+    /** Export: the checked projects handed to the system's share sheet. */
+    fun exportSelected(context: Context) {
+        val files = library.exportSelected()
+        changed()
+        if (files.isEmpty()) return
+        val dir = File(context.cacheDir, "export").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val uris = ArrayList<Uri>()
+        for (f in files) {
+            val copy = File(dir, f.fileName)
+            try {
+                File(f.path).copyTo(copy, overwrite = true)
+                uris.add(FileProvider.getUriForFile(context, context.packageName + ".files", copy))
+            } catch (e: Exception) {
+                Log.e(TAG, "exporting ${f.path}", e)
+                message = "${f.fileName} couldn't be exported: ${e.message}"
+            }
+        }
+        if (uris.isEmpty()) return
+        val send = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        }
+        send.type = "application/octet-stream"
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(send, null))
+    }
+
     override fun onCleared() {
         session.detachWindow()
         session.close()
+        library.close()
+    }
+
+    private companion object {
+        const val TAG = "ToonCraft"
     }
 }

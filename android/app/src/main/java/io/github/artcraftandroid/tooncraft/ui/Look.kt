@@ -41,7 +41,7 @@ object Look {
     val theme: Theme = theme()
     val sizes: ChromeSizes = chromeSizes()
 
-    /** Inter (regular, medium, semibold), from the app's assets; the system's until loaded. */
+    /** Inter (regular, medium, semibold, bold), from the app's assets; the system's until loaded. */
     var family: FontFamily = FontFamily.Default
         private set
 
@@ -50,6 +50,7 @@ object Look {
             Font("fonts/Inter-Regular.ttf", assets, FontWeight.Normal),
             Font("fonts/Inter-Medium.ttf", assets, FontWeight.Medium),
             Font("fonts/Inter-SemiBold.ttf", assets, FontWeight.SemiBold),
+            Font("fonts/Inter-Bold.ttf", assets, FontWeight.Bold),
         )
     }
 

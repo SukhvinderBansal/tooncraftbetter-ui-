@@ -163,6 +163,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         when (popover) {
             Popover.MENU -> MenuPopover(onPick = { item ->
                 when (item) {
+                    "Projects" -> vm.toProjects()
                     "Flip Canvas X" -> s.flipCanvas(true)
                     "Flip Canvas Y" -> s.flipCanvas(false)
                 }
@@ -217,7 +218,12 @@ private fun TopBar(
         var x = 20f
         for ((text, width) in listOf("Projects" to 72f, "Library" to 63f, "Actions" to 67f)) {
             At(x, 0f, width, z.topBar) {
-                Box(Modifier.fillMaxSize().clickable { if (text == "Actions") onMenu() }, contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().clickable {
+                    when (text) {
+                        "Actions" -> onMenu()
+                        "Projects" -> vm.toProjects()
+                    }
+                }, contentAlignment = Alignment.Center) {
                     Label(text, 16f, rgb(t.icon))
                 }
             }

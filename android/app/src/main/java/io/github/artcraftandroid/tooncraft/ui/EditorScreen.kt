@@ -55,7 +55,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -85,6 +85,16 @@ fun EditorScreen(vm: CanvasViewModel) {
     var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val t = Look.theme
     val z = Look.sizes
+
+    // closing the colour picker adds the colour it ends on to the recent ones
+    var colourWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(popover) {
+        if (colourWasOpen && popover != Popover.COLOUR) {
+            s.colourPickerClosed()
+            vm.changed()
+        }
+        colourWasOpen = popover == Popover.COLOUR
+    }
 
     // playback steps on every frame the display shows
     LaunchedEffect(tl.playing) {
@@ -131,7 +141,18 @@ fun EditorScreen(vm: CanvasViewModel) {
         tools().forEachIndexed { i, tool ->
             At(0f, z.topBar + i * z.button, z.button, z.button) {
                 IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
-                    s.tapTool(tool)
+                    // a second tap on a brush tool opens the brush library
+                    if (s.tapTool(tool) && tool.hasBrush()) {
+                        if (popover == Popover.BRUSHES) {
+                            popover = null
+                        } else {
+                            s.openBrushLibrary()
+                            popover = Popover.BRUSHES
+                            anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+                        }
+                    } else if (popover == Popover.BRUSHES) {
+                        popover = null
+                    }
                     vm.changed()
                 }
             }
@@ -195,8 +216,12 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.BRUSHES -> BrushLibraryPopover(s, vm, h, anchor.y) { popover = null }
             null -> {}
         }
+        // the brush editor over everything while it is open
+        val brushEditor = remember(version) { s.brushEditor() }
+        if (brushEditor != null) BrushEditorScreen(s, vm, brushEditor, w, h)
     }
 }
 

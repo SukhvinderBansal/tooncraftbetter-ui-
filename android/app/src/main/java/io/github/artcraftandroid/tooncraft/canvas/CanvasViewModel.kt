@@ -54,6 +54,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // the brush library and the brushes each tool holds, kept in the app's files
+        session.setBrushFolder(File(app.filesDir, "brushes").absolutePath)
         val last = library.reopen()
         showingProjects = last == null || !open(last)
     }

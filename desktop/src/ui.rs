@@ -54,6 +54,8 @@ pub struct UiState {
     pub to_projects: bool,
     /// The brush library and editor's own state.
     pub brushes: crate::brushes::BrushUi,
+    /// Whether the colour picker was open the frame before (its closing adds a recent colour).
+    colour_was_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +211,11 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         }
     }
     popovers(ui, session, state, screen, &tl);
+    let colour_open = state.popover == Some(Popover::Colour);
+    if state.colour_was_open && !colour_open {
+        session.colour_picker_closed();
+    }
+    state.colour_was_open = colour_open;
 }
 
 fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {

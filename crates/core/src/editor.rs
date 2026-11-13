@@ -68,7 +68,11 @@ pub const BRUSH_TOOLS: [Tool; 3] = [Tool::Brush, Tool::Eraser, Tool::Smudge];
 /// The default brush of each brush tool, in that order.
 const DEFAULT_HELD: [&str; 3] = [brushes::DEFAULT_BRUSH, brushes::DEFAULT_ERASER, brushes::DEFAULT_SMUDGE];
 
-/// How many recent colours the picker keeps.
+/// A new drawing's length (Settings › General › Default Drawing Length, 1 by default).
+pub const DEFAULT_DRAWING_LENGTH: u32 = 1;
+
+/// How many recent colours are kept (app-wide), and how many the picker shows.
+pub const RECENT_KEPT: usize = 30;
 pub const RECENT_COLOURS: usize = 10;
 
 /// How many steps can be undone.
@@ -221,6 +225,8 @@ pub struct Editor {
     onion_enabled: bool,
     pub looping: Loop,
     magnetic: bool,
+    /// Settings › General › Split Existing Drawings When Adding New Drawings.
+    split_drawings: bool,
     keyframe_mode: bool,
     timeline_expanded: bool,
     player: Player,
@@ -265,6 +271,7 @@ impl Editor {
             onion_enabled: false,
             looping: Loop::default(),
             magnetic: true,
+            split_drawings: true,
             keyframe_mode: false,
             timeline_expanded: false,
             player: Player::default(),
@@ -650,16 +657,36 @@ impl Editor {
         self.secondary = primary;
     }
 
-    /// The colours painted with last, newest first (ten at most).
+    /// The recent colours the picker shows, newest first (the first ten of those kept).
     pub fn recent(&self) -> &[Rgba] {
+        self.recent.get(..RECENT_COLOURS).unwrap_or(&self.recent)
+    }
+
+    /// Every recent colour kept, newest first (thirty at most).
+    pub fn recent_kept(&self) -> &[Rgba] {
         &self.recent
     }
 
+    /// The recent colours kept from before (the app's), newest first.
+    pub fn set_recent(&mut self, colours: Vec<Rgba>) {
+        self.recent = colours;
+        self.recent.truncate(RECENT_KEPT);
+        self.changed();
+    }
+
+    /// The colour goes to the front of the recent ones (taken out first if it was there: the
+    /// same at 8 bits a part).
     fn remember_colour(&mut self) {
         let c = self.colour;
         self.recent.retain(|r| r.rgb_hex() != c.rgb_hex());
         self.recent.insert(0, c);
-        self.recent.truncate(RECENT_COLOURS);
+        self.recent.truncate(RECENT_KEPT);
+    }
+
+    /// A colour picker closed: the colour it ends on joins the recent ones.
+    pub fn colour_picker_closed(&mut self) {
+        self.remember_colour();
+        self.changed();
     }
 
     // ---- the view ----
@@ -873,18 +900,19 @@ impl Editor {
         self.changed();
     }
 
-    /// The stroke ends: it becomes an undo step.
+    /// The stroke ends: it becomes an undo step. A pipette pick ends here: its colour joins the
+    /// recent ones.
     pub fn stroke_end(&mut self) {
-        self.picking = false;
+        if std::mem::take(&mut self.picking) {
+            self.remember_colour();
+            self.changed();
+        }
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
         let before = stroke.before.clone();
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
         self.stroke = None;
-        if self.tool == Tool::Brush {
-            self.remember_colour();
-        }
         self.history.record(before);
         self.changed();
     }
@@ -1029,40 +1057,43 @@ impl Editor {
         }
     }
 
-    /// Adds a drawing on the selected row: on the current frame (splitting a drawing that shows
-    /// there), or after the drawing that starts there; the current frame moves to it.
+    /// Adds a blank drawing on the selected row for the current frame (splitting the drawing
+    /// there or following it, as Settings' split option says; on an empty frame, there); the
+    /// current frame moves to it.
     pub fn add_drawing(&mut self) -> bool {
         self.step(|e| {
-            let at = match e.current_drawing_index().and_then(|i| e.clip()?.layers.get(e.layer)?.drawings.get(i)) {
-                Some(d) if d.start == e.frame => d.end().saturating_add(1),
-                _ => e.frame,
-            };
-            let drawing = e.project.new_drawing(at, 1);
-            e.insert_on_row(drawing)
+            let drawing = e.project.new_drawing(e.frame, DEFAULT_DRAWING_LENGTH);
+            e.add_on_row(drawing)
         })
     }
 
-    /// Copies the drawing on the current frame to just after it; the current frame moves to it.
+    /// Copies the drawing on the current frame (or, on an empty frame, the one before it) as Add
+    /// Drawing places a new one; the current frame moves to the copy.
     pub fn duplicate_drawing(&mut self) -> bool {
         self.step(|e| {
-            let Some(d) =
-                e.current_drawing_index().and_then(|i| e.clip()?.layers.get(e.layer)?.drawings.get(i)).cloned()
-            else {
-                return false;
-            };
-            let mut copy = e.project.copy_drawing(&d);
-            copy.start = d.end().saturating_add(1);
-            e.insert_on_row(copy)
+            let row = e.clip().and_then(|c| c.layers.get(e.layer));
+            let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
+            let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
+            let copy = e.project.copy_drawing(&d);
+            e.add_on_row(copy)
         })
     }
 
-    fn insert_on_row(&mut self, drawing: Drawing) -> bool {
-        let start = drawing.start;
-        let (scene, layer) = (self.scene, self.layer);
+    fn add_on_row(&mut self, drawing: Drawing) -> bool {
+        let (scene, layer, frame, split, magnet) =
+            (self.scene, self.layer, self.frame, self.split_drawings, self.magnetic);
         let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return false };
-        row.insert(drawing);
-        self.frame = start;
+        self.frame = row.add_drawing(frame, drawing, split, magnet);
         true
+    }
+
+    /// Settings › General: whether adding a drawing splits the drawing on the current frame.
+    pub fn set_split_drawings(&mut self, on: bool) {
+        self.split_drawings = on;
+    }
+
+    pub fn split_drawings(&self) -> bool {
+        self.split_drawings
     }
 
     /// Lengthens the drawing on the current frame by a frame.
@@ -1076,12 +1107,13 @@ impl Editor {
         })
     }
 
-    /// Deletes the drawing on the current frame of the selected row.
+    /// Deletes the drawing on the current frame of the selected row; with the magnet on, the
+    /// later drawings close the gap.
     pub fn delete_drawing(&mut self) -> bool {
         self.step(|e| {
             let Some(i) = e.current_drawing_index() else { return false };
-            let layer = e.layer;
-            e.clip_mut().and_then(|c| c.layers.get_mut(layer)).and_then(|r| r.remove(i)).is_some()
+            let (layer, magnet) = (e.layer, e.magnetic);
+            e.clip_mut().and_then(|c| c.layers.get_mut(layer)).and_then(|r| r.delete_drawing(i, magnet)).is_some()
         })
     }
 
@@ -1788,14 +1820,14 @@ mod tests {
         e.extend_drawing();
         e.extend_drawing();
         assert_eq!(spans(&e), vec![(1, 1), (2, 3)]);
-        // frame 3 is inside the long drawing: it ends before the new one
+        // frame 3 is inside the long drawing: it ends before the new one, which takes the rest
         e.go_to_frame(3);
         e.add_drawing();
-        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (2, 1), (3, 1)], 3));
-        // on an empty frame, there
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (2, 1), (3, 2)], 3));
+        // on an empty frame, there, the drawing before stretching to it (the magnet is on)
         e.go_to_frame(9);
         e.add_drawing();
-        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 1), (9, 1)]);
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 6), (9, 1)]);
         for _ in 0..4 {
             e.undo();
         }
@@ -1807,13 +1839,22 @@ mod tests {
         let mut e = editor();
         scribble(&mut e);
         e.extend_drawing();
+        // on the first frame of a two-frame drawing: split after it, the copy takes the rest
         assert!(e.duplicate_drawing());
-        assert_eq!((spans(&e), e.frame()), (vec![(1, 2), (3, 2)], 3));
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (2, 1)], 2));
         assert!(painted(&e));
         let row = &e.clip().unwrap().layers[0];
         assert_ne!(row.drawings[0].id, row.drawings[1].id);
-        e.go_to_frame(7);
-        assert!(!e.duplicate_drawing());
+        // with the split off, a copy keeps its length after the original
+        e.set_split_drawings(false);
+        e.go_to_frame(2);
+        e.extend_drawing();
+        assert!(e.duplicate_drawing());
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (2, 2), (4, 2)], 4));
+        // on an empty frame, a copy of the drawing before it (which stretches to it: the magnet)
+        e.go_to_frame(9);
+        assert!(e.duplicate_drawing());
+        assert_eq!(spans(&e), vec![(1, 1), (2, 2), (4, 5), (9, 2)]);
     }
 
     #[test]
@@ -1822,8 +1863,15 @@ mod tests {
         e.add_drawing();
         e.add_drawing();
         e.go_to_frame(2);
+        // the magnet is on: the drawing after closes the gap
+        assert!(e.delete_drawing());
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1)]);
+        e.undo();
+        e.set_magnetic(false);
+        e.go_to_frame(2);
         assert!(e.delete_drawing());
         assert_eq!(spans(&e), vec![(1, 1), (3, 1)]);
+        e.go_to_frame(2);
         assert!(!e.delete_drawing());
     }
 
@@ -1904,7 +1952,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_keeps_its_hue_through_greys_and_strokes_fill_the_recent_colours() {
+    fn the_picker_keeps_its_hue_through_greys_and_its_closing_colours_are_the_recent_ones() {
         let mut e = editor();
         e.set_colour_hsv(200.0, 0.0, 0.5);
         assert_eq!(e.colour_hsv().0, 200.0);
@@ -1912,12 +1960,26 @@ mod tests {
         assert_eq!(e.colour_hsv().0, 200.0);
         e.set_colour(Rgba::from_rgb_hex(0x00FF00));
         assert!((e.colour_hsv().0 - 120.0).abs() < 1e-3);
+        // strokes add nothing; a picker closing adds the colour it ends on, once
         scribble(&mut e);
+        assert!(e.recent().is_empty());
+        e.colour_picker_closed();
+        e.set_colour(Rgba::from_rgb_hex(0x0000FF));
         e.set_colour(Rgba::from_rgb_hex(0xFF0000));
-        scribble(&mut e);
-        scribble(&mut e);
+        e.colour_picker_closed();
         let recent: Vec<u32> = e.recent().iter().map(|c| c.rgb_hex()).collect();
         assert_eq!(recent, vec![0xFF0000, 0x00FF00]);
+        // a repeat moves to the front; thirty are kept, ten shown
+        e.set_colour(Rgba::from_rgb_hex(0x00FF00));
+        e.colour_picker_closed();
+        assert_eq!(e.recent()[0].rgb_hex(), 0x00FF00);
+        assert_eq!(e.recent().len(), 2);
+        for k in 0..40u32 {
+            e.set_colour(Rgba::from_rgb_hex(k * 0x050505));
+            e.colour_picker_closed();
+        }
+        assert_eq!((e.recent().len(), e.recent_kept().len()), (10, 30));
+        e.set_colour(Rgba::from_rgb_hex(0xFF0000));
         e.swap_colours();
         assert_eq!((e.colour().rgb_hex(), e.secondary().rgb_hex()), (0x000000, 0xFF0000));
     }
@@ -1940,6 +2002,8 @@ mod tests {
         assert_eq!(e.colour().rgb_hex(), 0xFFFFFF);
         e.stroke_end();
         assert!(!e.can_undo() || e.recent().len() == 1, "picking takes no undo step of its own");
+        // the pick joins the recent colours at once
+        assert_eq!(e.recent().first().map(|c| c.rgb_hex()), Some(0xFFFFFF));
     }
 
     #[test]

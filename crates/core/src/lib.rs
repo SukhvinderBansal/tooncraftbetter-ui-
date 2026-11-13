@@ -682,6 +682,16 @@ impl Session {
         })
     }
 
+    /// A colour picker closed: the colour it ends on joins the recent colours.
+    pub fn colour_picker_closed(&self) {
+        self.edit(Editor::colour_picker_closed);
+    }
+
+    /// Settings › General › Split Existing Drawings When Adding New Drawings (on by default).
+    pub fn set_split_drawings(&self, on: bool) {
+        self.edit(|e| e.set_split_drawings(on));
+    }
+
     /// The colour from the picker's hue (degrees), saturation and brightness (0..1).
     pub fn set_colour_hsv(&self, hue: f32, saturation: f32, brightness: f32) {
         self.edit(|e| e.set_colour_hsv(hue, saturation, brightness));

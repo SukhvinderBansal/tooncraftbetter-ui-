@@ -81,6 +81,63 @@ impl AnimationLayer {
         (index < self.drawings.len()).then(|| self.drawings.remove(index))
     }
 
+    /// Adds `drawing` (a blank one of the default length, or a copy of the drawing on `frame`
+    /// with its length) for the current `frame`, as Add Drawing and Duplicate do; returns where
+    /// it starts.
+    ///
+    /// - On a drawing of two frames or more, with `split` on: the drawing is split at `frame`
+    ///   (after it, when `frame` is its first) and the new one takes the rest. Nothing moves.
+    /// - On a one-frame drawing with `split` on: the new one goes on the next frame, and the
+    ///   drawings after move along only as far as they would overlap, all together.
+    /// - On a drawing with `split` off: the new one goes after it and every later drawing moves
+    ///   along by its length, into a gap or not.
+    /// - On an empty frame: the new one goes there, the later drawings moving only on overlap;
+    ///   with the `magnet` on, the drawing before stretches to meet it.
+    pub fn add_drawing(&mut self, frame: u32, drawing: Drawing, split: bool, magnet: bool) -> u32 {
+        let frame = frame.max(1);
+        let length = drawing.length.max(1);
+        let Some(i) = self.drawing_at(frame) else {
+            if magnet
+                && let Some(b) = self.drawing_before(frame)
+                && let Some(d) = self.drawings.get_mut(b)
+            {
+                d.length = frame - d.start;
+            }
+            let at = self.insert(Drawing { start: frame, length, ..drawing });
+            return self.drawings.get(at).map_or(frame, |d| d.start);
+        };
+        let Some((start, len)) = self.drawings.get(i).map(|d| (d.start, d.length)) else { return frame };
+        let end = start + len - 1;
+        if split && len >= 2 {
+            // split: the drawing keeps its frames up to `frame` (only its first, when that is
+            // where it starts), the new one the rest
+            let cut = if frame > start { frame } else { frame + 1 };
+            if let Some(d) = self.drawings.get_mut(i) {
+                d.length = cut - start;
+            }
+            self.drawings.insert(i + 1, Drawing { start: cut, length: end - cut + 1, ..drawing });
+            return cut;
+        }
+        let at = end.saturating_add(1);
+        if !split {
+            self.push_from(at, length);
+        }
+        let k = self.insert(Drawing { start: at, length, ..drawing });
+        self.drawings.get(k).map_or(at, |d| d.start)
+    }
+
+    /// Deletes drawing `index`; with the `magnet` on, every later drawing moves back by its
+    /// length (gaps further along kept), else its frames stay empty.
+    pub fn delete_drawing(&mut self, index: usize, magnet: bool) -> Option<Drawing> {
+        let gone = self.remove(index)?;
+        if magnet {
+            for d in self.drawings.iter_mut().filter(|d| d.start > gone.start) {
+                d.start = d.start.saturating_sub(gone.length).max(1);
+            }
+        }
+        Some(gone)
+    }
+
     /// Whether the row is in order with no overlaps (a check for tests and files read in).
     pub fn is_well_formed(&self) -> bool {
         self.drawings.iter().all(|d| d.start >= 1 && d.length >= 1)
@@ -135,6 +192,54 @@ mod tests {
         l.insert(d);
         assert_eq!(spans(&l), vec![(1, 2), (3, 1), (5, 1)]);
         assert!(l.is_well_formed());
+    }
+
+    /// Adds a blank drawing (`n` frames) at `frame`; the spans after.
+    fn add(spans_before: &[(u32, u32)], frame: u32, n: u32, split: bool, magnet: bool) -> (Vec<(u32, u32)>, u32) {
+        let (mut p, mut l) = row(spans_before);
+        let d = p.new_drawing(1, n);
+        let at = l.add_drawing(frame, d, split, magnet);
+        assert!(l.is_well_formed());
+        (spans(&l), at)
+    }
+
+    #[test]
+    fn adding_with_split_on_splits_long_drawings_and_follows_short_ones() {
+        // B[2-5]: inside it from F 3, the rest is the new one's; at its start, after it
+        assert_eq!(add(&[(2, 4)], 3, 1, true, true), (vec![(2, 1), (3, 3)], 3));
+        assert_eq!(add(&[(2, 4)], 5, 1, true, true), (vec![(2, 3), (5, 1)], 5));
+        assert_eq!(add(&[(2, 2)], 2, 1, true, true), (vec![(2, 1), (3, 1)], 3));
+        assert_eq!(add(&[(2, 4)], 2, 1, true, false), (vec![(2, 1), (3, 3)], 3));
+        // A[1] B[2-3] C[4] at F 1: the new one on 2, B and C one along (the overlap)
+        assert_eq!(add(&[(1, 1), (2, 2), (4, 1)], 1, 1, true, true), (vec![(1, 1), (2, 1), (3, 2), (5, 1)], 2));
+        // A[1] gap C[4]: room for it, C stays
+        assert_eq!(add(&[(1, 1), (4, 1)], 1, 1, true, false), (vec![(1, 1), (2, 1), (4, 1)], 2));
+    }
+
+    #[test]
+    fn adding_on_an_empty_frame_stretches_the_one_before_with_the_magnet() {
+        assert_eq!(add(&[(1, 1), (6, 1)], 4, 1, true, true), (vec![(1, 3), (4, 1), (6, 1)], 4));
+        assert_eq!(add(&[(1, 1), (6, 1)], 4, 1, true, false), (vec![(1, 1), (4, 1), (6, 1)], 4));
+        assert_eq!(add(&[(2, 2)], 4, 1, true, true), (vec![(2, 2), (4, 1)], 4));
+    }
+
+    #[test]
+    fn adding_with_split_off_goes_after_and_moves_everything_later() {
+        assert_eq!(add(&[(2, 4), (6, 1)], 2, 1, false, true), (vec![(2, 4), (6, 1), (7, 1)], 6));
+        assert_eq!(add(&[(1, 1), (6, 1)], 1, 1, false, false), (vec![(1, 1), (2, 1), (7, 1)], 2));
+        // a copy keeps its whole length and pushes by it
+        assert_eq!(add(&[(2, 4), (6, 1)], 2, 4, false, true), (vec![(2, 4), (6, 4), (10, 1)], 6));
+    }
+
+    #[test]
+    fn deleting_closes_the_gap_with_the_magnet() {
+        let (_, mut l) = row(&[(1, 1), (2, 2), (4, 1), (7, 1)]);
+        let mut off = l.clone();
+        assert_eq!(l.delete_drawing(1, true).map(|d| d.length), Some(2));
+        assert_eq!(spans(&l), vec![(1, 1), (2, 1), (5, 1)]);
+        off.delete_drawing(1, false);
+        assert_eq!(spans(&off), vec![(1, 1), (4, 1), (7, 1)]);
+        assert!(l.delete_drawing(9, true).is_none());
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! command the interfaces offer (drawing, the timeline, playback, onion skin, undo), as plain
 //! Rust both apps and the tests drive.
 
-use tooncraft_engine::brush::{Brush, Sample, StrokeBuilder};
+use tooncraft_engine::brush::stroke::Colours;
+use tooncraft_engine::brush::{BrushSettings, Sample, StrokeBuilder};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::history::History;
@@ -14,6 +15,9 @@ use tooncraft_engine::projfile::EditState;
 use tooncraft_engine::timeline::ROOM_PAST_END;
 use tooncraft_engine::view::View;
 use tooncraft_gpu::{Frame, FrameLayer};
+
+use crate::brush_editor::BrushEdit;
+use crate::brushes::{self, BrushLibrary};
 
 /// The tools of the left bar, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -47,6 +51,22 @@ impl Tool {
         matches!(self, Tool::Brush | Tool::Eraser | Tool::Smudge)
     }
 }
+
+/// The brush a brush tool holds (by its id, in the library) and the tool's size and strength
+/// sliders.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolBrush {
+    pub brush: String,
+    /// The size slider (0..1 of the brush's least to greatest size) and the strength slider.
+    pub size: f32,
+    pub strength: f32,
+}
+
+/// The tools that hold a brush, in the order the editor keeps them.
+pub const BRUSH_TOOLS: [Tool; 3] = [Tool::Brush, Tool::Eraser, Tool::Smudge];
+
+/// The default brush of each brush tool, in that order.
+const DEFAULT_HELD: [&str; 3] = [brushes::DEFAULT_BRUSH, brushes::DEFAULT_ERASER, brushes::DEFAULT_SMUDGE];
 
 /// How many recent colours the picker keeps.
 pub const RECENT_COLOURS: usize = 10;
@@ -177,9 +197,20 @@ pub struct Editor {
     /// The drawing layer painted on, counted from the top of the drawing's stack.
     drawing_layer: usize,
     tool: Tool,
-    brush: Brush,
-    eraser: Brush,
-    smudge: Brush,
+    /// The brushes, and the one each brush tool holds.
+    library: BrushLibrary,
+    tool_brushes: [ToolBrush; 3],
+    /// The collection the brush library popover shows.
+    shown_collection: usize,
+    /// The brush being edited in the brush editor.
+    editing: Option<BrushEdit>,
+    /// The library changed since it was last kept.
+    library_changed: bool,
+    /// Counts strokes, each one's random stamps seeded by it.
+    strokes: u64,
+    /// The pen's latest time (seconds), for the speed controls.
+    pen_time: Option<f64>,
+    fallback: BrushSettings,
     colour: Rgba,
     /// The second swatch, the hue kept while the colour is grey, and the colours painted with
     /// last (newest first).
@@ -218,9 +249,14 @@ impl Editor {
             layer: 0,
             drawing_layer: 0,
             tool: Tool::Brush,
-            brush: Brush::DEFAULT,
-            eraser: Brush::DEFAULT,
-            smudge: Brush::DEFAULT,
+            library: BrushLibrary::defaults(),
+            tool_brushes: DEFAULT_HELD.map(|id| ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0 }),
+            shown_collection: 0,
+            editing: None,
+            library_changed: false,
+            strokes: 0,
+            pen_time: None,
+            fallback: BrushSettings::new_brush(),
             colour: Rgba::BLACK,
             secondary: Rgba::BLACK,
             hue: 0.0,
@@ -373,35 +409,205 @@ impl Editor {
         again
     }
 
-    /// The brush the current tool uses (the brush's when the tool has none).
-    pub fn brush(&self) -> &Brush {
-        match self.tool {
-            Tool::Eraser => &self.eraser,
-            Tool::Smudge => &self.smudge,
-            _ => &self.brush,
+    /// Which of the brush tools' slots `tool` uses (the brush's for a tool without one).
+    fn slot(tool: Tool) -> usize {
+        BRUSH_TOOLS.iter().position(|t| *t == tool).unwrap_or(0)
+    }
+
+    fn tool_brush(&self) -> &ToolBrush {
+        let [brush, eraser, smudge] = &self.tool_brushes;
+        match Editor::slot(self.tool) {
+            1 => eraser,
+            2 => smudge,
+            _ => brush,
         }
     }
 
-    fn brush_mut(&mut self) -> &mut Brush {
-        match self.tool {
-            Tool::Eraser => &mut self.eraser,
-            Tool::Smudge => &mut self.smudge,
-            _ => &mut self.brush,
+    fn tool_brush_mut(&mut self) -> Option<&mut ToolBrush> {
+        self.tool_brushes.get_mut(Editor::slot(self.tool))
+    }
+
+    /// The brush the current tool holds (the brush tool's when the tool has none); while the
+    /// brush editor is open, the brush as edited.
+    pub fn brush(&self) -> &BrushSettings {
+        if let Some(edit) = &self.editing {
+            return &edit.working;
         }
+        let id = &self.tool_brush().brush;
+        self.library.find(id).and_then(|(c, b)| self.library.get(c, b)).unwrap_or(&self.fallback)
+    }
+
+    /// The size slider (0..1).
+    pub fn brush_size(&self) -> f32 {
+        self.tool_brush().size
+    }
+
+    /// The size the slider gives in pixels, by the brush's range.
+    pub fn brush_size_px(&self) -> f32 {
+        self.brush().size_px(self.brush_size())
+    }
+
+    pub fn brush_strength(&self) -> f32 {
+        self.tool_brush().strength
     }
 
     /// The size slider, 0..1.
     pub fn set_brush_size(&mut self, v: f32) {
-        if v.is_finite() {
-            self.brush_mut().size = v.clamp(0.0, 1.0);
+        if v.is_finite()
+            && let Some(t) = self.tool_brush_mut()
+        {
+            t.size = v.clamp(0.0, 1.0);
         }
     }
 
     /// The strength slider, 0..1.
     pub fn set_brush_strength(&mut self, v: f32) {
-        if v.is_finite() {
-            self.brush_mut().strength = v.clamp(0.0, 1.0);
+        if v.is_finite()
+            && let Some(t) = self.tool_brush_mut()
+        {
+            t.strength = v.clamp(0.0, 1.0);
         }
+    }
+
+    // ---- the brush library ----
+
+    pub fn library(&self) -> &BrushLibrary {
+        &self.library
+    }
+
+    /// Takes a library read from the user's folder, and which brush each tool holds (ids; one
+    /// the library lacks keeps the default, or the library's first brush).
+    pub fn set_library(&mut self, library: BrushLibrary, held: &[String]) {
+        self.library = library;
+        let first = self.library.collections.first().and_then(|c| c.brushes.first()).map(|b| b.id.clone());
+        for (k, t) in self.tool_brushes.iter_mut().enumerate() {
+            if let Some(id) = held.get(k).filter(|id| self.library.find(id).is_some()) {
+                id.clone_into(&mut t.brush);
+            } else if self.library.find(&t.brush).is_none() {
+                let default = DEFAULT_HELD.get(k).copied().unwrap_or(brushes::DEFAULT_BRUSH);
+                t.brush = if self.library.find(default).is_some() {
+                    default.to_owned()
+                } else {
+                    first.clone().unwrap_or_default()
+                };
+            }
+        }
+        self.changed();
+    }
+
+    /// The brush each brush tool holds (ids: brush, eraser, smudge).
+    pub fn held_brushes(&self) -> Vec<String> {
+        self.tool_brushes.iter().map(|t| t.brush.clone()).collect()
+    }
+
+    /// Whether the library or the brushes held changed since this was last asked (and clears
+    /// it).
+    pub fn take_library_changed(&mut self) -> bool {
+        std::mem::take(&mut self.library_changed)
+    }
+
+    /// The current tool's brush: its collection and place in it.
+    pub fn brush_place(&self) -> Option<(usize, usize)> {
+        self.library.find(&self.tool_brush().brush)
+    }
+
+    /// The library popover opens: it shows the collection of the tool's brush.
+    pub fn open_library(&mut self) {
+        if let Some((c, _)) = self.brush_place() {
+            self.shown_collection = c;
+        }
+        self.changed();
+    }
+
+    pub fn shown_collection(&self) -> usize {
+        self.shown_collection.min(self.library.collections.len().saturating_sub(1))
+    }
+
+    pub fn show_collection(&mut self, index: usize) {
+        if index < self.library.collections.len() {
+            self.shown_collection = index;
+            self.changed();
+        }
+    }
+
+    /// The tool takes brush `index` of the shown collection; its size slider goes to the
+    /// brush's default size.
+    pub fn pick_brush(&mut self, index: usize) {
+        let c = self.shown_collection();
+        let Some(b) = self.library.get(c, index) else { return };
+        let (id, size) = (b.id.clone(), b.default_size);
+        if let Some(t) = self.tool_brush_mut() {
+            if t.brush != id {
+                t.size = size.clamp(0.0, 1.0);
+            }
+            t.brush = id;
+        }
+        self.library_changed = true;
+        self.changed();
+    }
+
+    // ---- the brush editor ----
+
+    /// Opens the brush editor on the tool's brush.
+    pub fn open_brush_editor(&mut self) -> bool {
+        self.end_stroke();
+        let Some((c, i)) = self.brush_place() else { return false };
+        let Some(b) = self.library.get(c, i) else { return false };
+        self.editing = Some(BrushEdit::new(c, i, b));
+        self.changed();
+        true
+    }
+
+    pub fn brush_edit(&self) -> Option<&BrushEdit> {
+        self.editing.as_ref()
+    }
+
+    /// Changes the brush being edited.
+    pub fn edit_brush(&mut self, f: impl FnOnce(&mut BrushEdit)) {
+        if let Some(edit) = self.editing.as_mut() {
+            f(edit);
+            self.changed();
+        }
+    }
+
+    /// Done (`keep`) puts the edited brush in the library; Cancel drops it.
+    pub fn close_brush_editor(&mut self, keep: bool) {
+        let Some(edit) = self.editing.take() else { return };
+        if keep
+            && edit.working != *edit.original()
+            && let Some(b) = self.library.get_mut(edit.collection, edit.index)
+        {
+            *b = edit.working.clone().clamped();
+            self.library_changed = true;
+        }
+        self.changed();
+    }
+
+    /// A stroke on the scratch pad, at (`x`, `y`) pad pixels, in white.
+    pub fn scratch_stroke(&mut self, phase: crate::touch::Phase, x: f32, y: f32, pressure: f32) {
+        use crate::touch::Phase;
+        let size = self.brush_size_px();
+        let strength = self.brush_strength();
+        let Some(edit) = self.editing.as_mut() else { return };
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        let p = if pressure.is_finite() && pressure > 0.0 { pressure.min(1.0) } else { 1.0 };
+        match phase {
+            Phase::Down => edit.scratch_begin(x, y, p, size, strength, Rgba::WHITE),
+            Phase::Move => edit.scratch_to(x, y, p),
+            Phase::Up => {
+                edit.scratch_to(x, y, p);
+                edit.scratch_end();
+            }
+            Phase::Cancel => edit.scratch_end(),
+        }
+        self.changed();
+    }
+
+    /// The pen's time for the next samples (seconds), for the speed controls.
+    pub fn set_pen_time(&mut self, time: f64) {
+        self.pen_time = time.is_finite().then_some(time);
     }
 
     pub fn colour(&self) -> Rgba {
@@ -610,15 +816,19 @@ impl Editor {
             self.project = before.project;
             return false;
         }
-        let brush = *self.brush();
-        let paint = StrokePaint::new(&target.pixels, self.colour, brush.strength, brush.fall_off, mode);
+        let brush = self.brush().clone();
+        let size = brush.size_px(self.brush_size());
+        let paint = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+        let (drawing, drawing_layer) = (drawing.id, target.id);
+        self.strokes = self.strokes.wrapping_add(1);
+        let colours = Colours { primary: self.colour, secondary: self.secondary };
         self.stroke = Some(Stroke {
-            builder: StrokeBuilder::new(brush),
+            builder: StrokeBuilder::new(&brush, size, colours, self.strokes),
             paint,
             scene: self.scene,
             layer: self.layer,
-            drawing: drawing.id,
-            drawing_layer: target.id,
+            drawing,
+            drawing_layer,
             before,
         });
         self.stroke_to(at, pressure);
@@ -635,7 +845,7 @@ impl Editor {
         }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let dabs = stroke.builder.add(Sample { x: p.x, y: p.y, pressure });
+        let dabs = stroke.builder.add(Sample { time: self.pen_time, ..Sample::new(p.x, p.y, pressure) });
         self.paint_dabs(&dabs);
     }
 
@@ -1556,7 +1766,7 @@ mod tests {
         assert!(!painted(&e));
         // the brush keeps its own size
         e.tap_tool(Tool::Brush);
-        assert_eq!(e.brush().size, Brush::DEFAULT.size);
+        assert_eq!(e.brush_size(), 0.1);
     }
 
     #[test]

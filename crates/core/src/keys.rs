@@ -87,12 +87,12 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
         }
         Shortcut::SmallerBrush | Shortcut::LargerBrush => {
             let step = if shortcut == Shortcut::LargerBrush { SLIDER_STEP } else { -SLIDER_STEP };
-            e.set_brush_size(e.brush().size + step);
+            e.set_brush_size(e.brush_size() + step);
             true
         }
         Shortcut::WeakerBrush | Shortcut::StrongerBrush => {
             let step = if shortcut == Shortcut::StrongerBrush { SLIDER_STEP } else { -SLIDER_STEP };
-            e.set_brush_strength(e.brush().strength + step);
+            e.set_brush_strength(e.brush_strength() + step);
             true
         }
         Shortcut::PlayPause => {
@@ -133,9 +133,9 @@ mod tests {
         assert_eq!(e.frame(), 2);
         run(&mut e, Shortcut::Undo, 0.0);
         assert_eq!(e.timeline().rows[0].cells.len(), 2);
-        let before = e.brush().size;
+        let before = e.brush_size();
         run(&mut e, Shortcut::LargerBrush, 0.0);
-        assert!((e.brush().size - before - SLIDER_STEP).abs() < 1e-6);
+        assert!((e.brush_size() - before - SLIDER_STEP).abs() < 1e-6);
         run(&mut e, Shortcut::Tool { tool: Tool::Eraser }, 0.0);
         assert_eq!(e.tool(), Tool::Eraser);
         assert!(!run(&mut e, Shortcut::Fullscreen, 0.0));

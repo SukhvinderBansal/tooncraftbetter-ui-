@@ -14,7 +14,7 @@
 //! back untouched (see `kept`); [`Opened::skipped`] says what of it isn't shown.
 
 mod ids;
-mod json;
+pub(crate) mod json;
 mod kept;
 mod png;
 mod read;

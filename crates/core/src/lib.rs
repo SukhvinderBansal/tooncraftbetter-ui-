@@ -10,6 +10,8 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod brush_editor;
+pub mod brushes;
 pub mod chrome;
 pub mod editor;
 pub mod icons;
@@ -35,6 +37,7 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
+pub use brush_editor::{ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use keys::Shortcut;
 pub use library::{
@@ -627,17 +630,14 @@ impl Session {
     // ---- tools ----
 
     pub fn tool_state(&self) -> ToolState {
-        self.edit(|e| {
-            let b = e.brush();
-            ToolState {
-                tool: e.tool(),
-                size: b.size,
-                size_px: b.size_px(),
-                strength: b.strength,
-                colour: e.colour().rgb_hex(),
-                can_undo: e.can_undo(),
-                can_redo: e.can_redo(),
-            }
+        self.edit(|e| ToolState {
+            tool: e.tool(),
+            size: e.brush_size(),
+            size_px: e.brush_size_px(),
+            strength: e.brush_strength(),
+            colour: e.colour().rgb_hex(),
+            can_undo: e.can_undo(),
+            can_redo: e.can_redo(),
         })
     }
 

@@ -12,3 +12,6 @@ them.
 |---|---|---|---|---|
 | `android/app/src/main/res/mipmap-anydpi/ic_launcher.xml`, `android/app/src/main/res/drawable/ic_launcher_foreground.xml` | Placeholder app icon: a plain disc on a coloured tile | ToonCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/fonts/Inter-{Regular,Medium,SemiBold,Bold}.ttf` | Inter 4.1 (interface font) | The Inter Project Authors | <https://github.com/rsms/inter/releases/tag/v4.1> (`Inter-4.1.zip`, `extras/ttf/`; `SOURCE.md` beside them) | SIL OFL 1.1, [`Inter-OFL.txt`](assets/fonts/Inter-OFL.txt) |
+| `crates/engine/src/brush/textures.rs` (drawn in code at run time; no picture files) | Brush shapes (Hard Round, Soft Round, Mist, Chalk, Charcoal Block, Bristles, Flat Tip, Splatter, Speckle, Square, Leaf, Star) and grains (Plain, Paper, Woven, Noise, Fibre, Sponge, Hatching, Stipple, Clouds) | ToonCraft contributors | Original work: procedural noise and geometry | MIT OR Apache-2.0 |
+| `crates/core/src/brushes.rs` (settings in code) | The default brushes and their collections (Sketching, Inking, Painting, Vector, Texture) | ToonCraft contributors | Original work | MIT OR Apache-2.0 |
+| `crates/core/src/icons.rs` (shapes in code) | Interface icons, the brush library's collection icons and the brush editor's tab icons among them | ToonCraft contributors | Original work | MIT OR Apache-2.0 |

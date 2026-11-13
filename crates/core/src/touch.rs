@@ -124,6 +124,7 @@ impl Touches {
             return None;
         }
         let pressure = if ev.pressure.is_finite() && ev.pressure > 0.0 { ev.pressure.min(1.0) } else { 1.0 };
+        e.set_pen_time(ev.time);
         match ev.kind {
             PointerKind::Pen | PointerKind::Mouse => {
                 self.pen(e, ev, at, pressure);

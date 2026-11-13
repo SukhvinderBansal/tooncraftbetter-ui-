@@ -1,0 +1,432 @@
+//! The brushes' shape and grain pictures: our own, drawn here in code the first time each is
+//! needed. 8-bit grey, white = paint. Shapes are a stamp's outline; grains tile seamlessly.
+
+use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
+
+/// What a picture is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextureKind {
+    Shape,
+    Grain,
+}
+
+/// Every picture's side, pixels (the plain grain is a single white pixel).
+pub const SIDE: usize = 256;
+
+/// A shape or grain picture.
+pub struct BrushTexture {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub kind: TextureKind,
+    make: fn() -> Vec<u8>,
+    pixels: OnceLock<Vec<u8>>,
+}
+
+impl std::fmt::Debug for BrushTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrushTexture").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+impl BrushTexture {
+    const fn new(id: &'static str, name: &'static str, kind: TextureKind, make: fn() -> Vec<u8>) -> BrushTexture {
+        BrushTexture { id, name, kind, make, pixels: OnceLock::new() }
+    }
+
+    /// The picture's grey values, row by row (drawn the first time they're asked for).
+    pub fn pixels(&self) -> &[u8] {
+        self.pixels.get_or_init(self.make)
+    }
+
+    /// Its side in pixels.
+    pub fn side(&self) -> usize {
+        (self.pixels().len() as f32).sqrt().round() as usize
+    }
+
+    /// The value at (`u`, `v`) (0..1 across the picture), filtered between pixels. Shapes are
+    /// clear outside the picture; grains repeat.
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        let px = self.pixels();
+        let n = self.side().max(1);
+        if n == 1 {
+            return px.first().map_or(1.0, |p| f32::from(*p) / 255.0);
+        }
+        if !(u.is_finite() && v.is_finite()) {
+            return 0.0;
+        }
+        let wrap = self.kind == TextureKind::Grain;
+        if !wrap && (!(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v)) {
+            return 0.0;
+        }
+        let (x, y) = (u * n as f32 - 0.5, v * n as f32 - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let ni = n as i64;
+        let at = |i: i64, j: i64| -> f32 {
+            let (i, j) =
+                if wrap { (i.rem_euclid(ni), j.rem_euclid(ni)) } else { (i.clamp(0, ni - 1), j.clamp(0, ni - 1)) };
+            px.get((j * ni + i) as usize).map_or(0.0, |p| f32::from(*p) / 255.0)
+        };
+        let (i, j) = (x0 as i64, y0 as i64);
+        let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
+        let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
+        top + (bottom - top) * fy
+    }
+}
+
+static TEXTURES: [BrushTexture; 21] = [
+    BrushTexture::new(super::ROUND_SHAPE, "Hard Round", TextureKind::Shape, hard_round),
+    BrushTexture::new("tooncraft.texture.shape.soft_round", "Soft Round", TextureKind::Shape, soft_round),
+    BrushTexture::new("tooncraft.texture.shape.mist", "Mist", TextureKind::Shape, mist),
+    BrushTexture::new("tooncraft.texture.shape.chalk", "Chalk", TextureKind::Shape, chalk),
+    BrushTexture::new("tooncraft.texture.shape.charcoal", "Charcoal Block", TextureKind::Shape, charcoal),
+    BrushTexture::new("tooncraft.texture.shape.bristles", "Bristles", TextureKind::Shape, bristles),
+    BrushTexture::new("tooncraft.texture.shape.flat_tip", "Flat Tip", TextureKind::Shape, flat_tip),
+    BrushTexture::new("tooncraft.texture.shape.splatter", "Splatter", TextureKind::Shape, splatter),
+    BrushTexture::new("tooncraft.texture.shape.speckle", "Speckle", TextureKind::Shape, speckle),
+    BrushTexture::new("tooncraft.texture.shape.square", "Square", TextureKind::Shape, square),
+    BrushTexture::new("tooncraft.texture.shape.leaf", "Leaf", TextureKind::Shape, leaf),
+    BrushTexture::new("tooncraft.texture.shape.star", "Star", TextureKind::Shape, star),
+    BrushTexture::new(super::PLAIN_GRAIN, "Plain", TextureKind::Grain, plain),
+    BrushTexture::new("tooncraft.texture.grain.paper", "Paper", TextureKind::Grain, paper),
+    BrushTexture::new("tooncraft.texture.grain.canvas", "Woven", TextureKind::Grain, woven),
+    BrushTexture::new("tooncraft.texture.grain.noise", "Noise", TextureKind::Grain, noise),
+    BrushTexture::new("tooncraft.texture.grain.fibre", "Fibre", TextureKind::Grain, fibre),
+    BrushTexture::new("tooncraft.texture.grain.sponge", "Sponge", TextureKind::Grain, sponge),
+    BrushTexture::new("tooncraft.texture.grain.hatching", "Hatching", TextureKind::Grain, hatching),
+    BrushTexture::new("tooncraft.texture.grain.stipple", "Stipple", TextureKind::Grain, stipple),
+    BrushTexture::new("tooncraft.texture.grain.clouds", "Clouds", TextureKind::Grain, clouds),
+];
+
+/// Every picture, shapes first.
+pub fn all() -> &'static [BrushTexture] {
+    &TEXTURES
+}
+
+/// The pictures of one kind.
+pub fn of_kind(kind: TextureKind) -> impl Iterator<Item = &'static BrushTexture> {
+    TEXTURES.iter().filter(move |t| t.kind == kind)
+}
+
+/// The picture of `id`, if it is one of ours.
+pub fn find(id: &str) -> Option<&'static BrushTexture> {
+    TEXTURES.iter().find(|t| t.id == id)
+}
+
+/// The picture a brush's `id` names, or the kind's first (a hard round, a plain grain) for one we
+/// don't have.
+pub fn find_or_default(id: &str, kind: TextureKind) -> &'static BrushTexture {
+    match find(id).filter(|t| t.kind == kind) {
+        Some(t) => t,
+        None => of_kind(kind).next().unwrap_or(&TEXTURES[0]),
+    }
+}
+
+// ---- drawing them ----
+
+/// A picture from `f(x, y)` over 0..1 each way (pixel centres), values clamped to 0..1.
+fn field(f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
+    let n = SIDE;
+    (0..n * n)
+        .map(|k| {
+            let (i, j) = (k % n, k / n);
+            let v = f((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+            (if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 } * 255.0).round() as u8
+        })
+        .collect()
+}
+
+/// Distance from the middle, 1 at the inscribed circle.
+fn radius(x: f32, y: f32) -> f32 {
+    ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt() * 2.0
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A lattice point hashed to 0..1.
+fn hash(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h =
+        (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5bd1_e995);
+    h ^= h >> 15;
+    (h & 0x00ff_ffff) as f32 / 0x00ff_ffff as f32
+}
+
+/// Value noise on a lattice repeating every `period` cells, so it tiles.
+fn value_noise(x: f32, y: f32, period: i32, seed: u32) -> f32 {
+    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (smooth(x - xi as f32), smooth(y - yi as f32));
+    let p = period.max(1);
+    let at = |i: i32, j: i32| hash(i.rem_euclid(p), j.rem_euclid(p), seed);
+    let top = at(xi, yi) + (at(xi + 1, yi) - at(xi, yi)) * fx;
+    let bottom = at(xi, yi + 1) + (at(xi + 1, yi + 1) - at(xi, yi + 1)) * fx;
+    top + (bottom - top) * fy
+}
+
+/// Value noise in `octaves` layers, each twice as fine as the last.
+fn fbm(x: f32, y: f32, period: i32, octaves: u32, seed: u32) -> f32 {
+    let (mut sum, mut amp, mut norm, mut f) = (0.0, 0.5, 0.0, 1.0f32);
+    for o in 0..octaves {
+        sum += amp * value_noise(x * f, y * f, period * f as i32, seed.wrapping_add(o * 7919));
+        norm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / norm
+}
+
+fn contrast(v: f32, k: f32) -> f32 {
+    ((v - 0.5) * k + 0.5).clamp(0.0, 1.0)
+}
+
+/// Points (x, y, radius) spread by a hash, inside the middle of the square.
+fn spots(seed: u32, count: i32, spread: f32, size: (f32, f32)) -> Vec<(f32, f32, f32)> {
+    (0..count)
+        .map(|k| {
+            let a = hash(k, 0, seed) * TAU;
+            let d = hash(k, 1, seed).sqrt() * spread;
+            (0.5 + a.cos() * d, 0.5 + a.sin() * d, size.0 + hash(k, 2, seed) * (size.1 - size.0))
+        })
+        .collect()
+}
+
+fn hard_round() -> Vec<u8> {
+    let edge = 1.0 / SIDE as f32;
+    field(|x, y| ((1.0 - radius(x, y)) / (2.0 * edge) + 0.5).clamp(0.0, 1.0))
+}
+
+fn soft_round() -> Vec<u8> {
+    field(|x, y| smooth(1.0 - radius(x, y)))
+}
+
+fn mist() -> Vec<u8> {
+    field(|x, y| {
+        let r = radius(x, y);
+        (-(r * r) * 4.5).exp() * smooth((1.0 - r) * 6.0)
+    })
+}
+
+fn chalk() -> Vec<u8> {
+    field(|x, y| {
+        let n = fbm(x * 10.0, y * 10.0, 10, 3, 11);
+        let edge = smooth((1.0 - radius(x, y) + (n - 0.5) * 0.3) * 5.0);
+        let speck = smooth((fbm(x * 40.0, y * 40.0, 40, 2, 13) - 0.32) * 6.0);
+        edge * speck
+    })
+}
+
+fn charcoal() -> Vec<u8> {
+    field(|x, y| {
+        let n = fbm(x * 6.0, y * 6.0, 6, 4, 31);
+        let block = 1.0 - ((x - 0.5).abs() * 2.2).max((y - 0.5).abs() * 2.0);
+        let edge = smooth((block - 0.1 + (n - 0.5) * 0.4) * 5.0);
+        edge * contrast(fbm(x * 30.0, y * 18.0, 30, 3, 37), 1.7).max(0.2)
+    })
+}
+
+fn bristles() -> Vec<u8> {
+    field(|x, y| {
+        let across = (x - 0.5).abs() * 2.0;
+        let along = (y - 0.5).abs() * 2.0;
+        let hairs = 0.5 + 0.5 * (x * 70.0 + fbm(x * 8.0, y * 2.0, 8, 2, 5) * 5.0).sin();
+        let body = smooth((1.0 - across) * 4.0) * smooth((1.0 - along) * 2.5);
+        body * (0.3 + 0.7 * hairs)
+    })
+}
+
+fn flat_tip() -> Vec<u8> {
+    field(|x, y| {
+        let across = (x - 0.5).abs() * 2.0;
+        let along = (y - 0.5).abs() * 2.0;
+        smooth((1.0 - across) * 3.0) * smooth((1.0 - along * 3.5) * 4.0)
+    })
+}
+
+fn splatter() -> Vec<u8> {
+    let drops = spots(41, 24, 0.42, (0.015, 0.09));
+    field(move |x, y| {
+        drops.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+            acc.max(smooth((1.0 - d) * 3.0))
+        })
+    })
+}
+
+fn speckle() -> Vec<u8> {
+    let dots = spots(57, 60, 0.45, (0.008, 0.025));
+    field(move |x, y| {
+        dots.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+            acc.max(smooth((1.0 - d) * 2.0) * 0.85)
+        })
+    })
+}
+
+fn square() -> Vec<u8> {
+    let edge = 2.0 / SIDE as f32;
+    field(|x, y| {
+        let d = 1.0 - ((x - 0.5).abs() * 2.0).max((y - 0.5).abs() * 2.0);
+        ((d - 0.05) / edge).clamp(0.0, 1.0)
+    })
+}
+
+fn leaf() -> Vec<u8> {
+    field(|x, y| {
+        let (u, v) = ((x - 0.5) * 2.0, (y - 0.5) * 2.0);
+        let t = ((v + 0.9) / 1.6).clamp(0.0, 1.0);
+        let width = 0.5 * (t * PI).sin().powf(0.8);
+        let blade = smooth((width - u.abs()) * 30.0) * if v < 0.7 { 1.0 } else { 0.0 };
+        let vein = 1.0 - 0.45 * smooth((0.02 - u.abs()) * 60.0);
+        blade * vein
+    })
+}
+
+fn star() -> Vec<u8> {
+    field(|x, y| {
+        let (u, v) = (x - 0.5, y - 0.5);
+        let a = v.atan2(u) + PI / 2.0;
+        let r = (u * u + v * v).sqrt() * 2.0;
+        // five points: the outline swings between the points and the hollows
+        let k = (a * 5.0 / TAU).rem_euclid(1.0);
+        let tri = (k - 0.5).abs() * 2.0;
+        let outline = 0.42 + 0.53 * tri;
+        smooth((outline - r) * 60.0)
+    })
+}
+
+fn plain() -> Vec<u8> {
+    vec![255]
+}
+
+fn paper() -> Vec<u8> {
+    field(|x, y| {
+        let fine = fbm(x * 64.0, y * 64.0, 64, 3, 101);
+        let broad = fbm(x * 8.0, y * 8.0, 8, 3, 103);
+        contrast(0.55 + (fine - 0.5) * 1.2 + (broad - 0.5) * 0.5, 1.4)
+    })
+}
+
+fn woven() -> Vec<u8> {
+    field(|x, y| {
+        let n = 48.0;
+        let (cx, cy) = ((x * n).floor() as i32, (y * n).floor() as i32);
+        let (fx, fy) = ((x * n).fract(), (y * n).fract());
+        // threads over and under by turns
+        let over = (cx + cy).rem_euclid(2) == 0;
+        let thread = if over { (fy * PI).sin() } else { (fx * PI).sin() };
+        let n2 = fbm(x * 96.0, y * 96.0, 96, 2, 111);
+        (0.35 + 0.6 * thread.powf(0.6)) * (0.8 + 0.4 * n2)
+    })
+}
+
+fn noise() -> Vec<u8> {
+    let n = SIDE as i32;
+    let mut out = Vec::with_capacity(SIDE * SIDE);
+    for j in 0..n {
+        for i in 0..n {
+            out.push((hash(i, j, 131) * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
+fn fibre() -> Vec<u8> {
+    field(|x, y| {
+        let streak = fbm(x * 4.0, y * 96.0, 4, 3, 141);
+        let fine = fbm(x * 32.0, y * 128.0, 32, 2, 143);
+        contrast(0.5 + (streak - 0.5) * 1.3 + (fine - 0.5) * 0.6, 1.6)
+    })
+}
+
+fn sponge() -> Vec<u8> {
+    field(|x, y| {
+        // the distance to the nearest of a few hashed points per cell: holes in a foam
+        let n = 12;
+        let (px, py) = (x * n as f32, y * n as f32);
+        let (cx, cy) = (px.floor() as i32, py.floor() as i32);
+        let mut best = f32::MAX;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                let (i, j) = (cx + di, cy + dj);
+                let (wi, wj) = (i.rem_euclid(n), j.rem_euclid(n));
+                let fx = i as f32 + hash(wi, wj, 151);
+                let fy = j as f32 + hash(wi, wj, 153);
+                best = best.min(((px - fx).powi(2) + (py - fy).powi(2)).sqrt());
+            }
+        }
+        smooth((best - 0.25) * 3.0)
+    })
+}
+
+fn hatching() -> Vec<u8> {
+    field(|x, y| {
+        let lines = 24.0;
+        let t = ((x + y) * lines).fract();
+        let wobble = fbm(x * 16.0, y * 16.0, 16, 2, 161);
+        let line = smooth(1.0 - ((t - 0.5).abs() * 2.0) * 2.2 + (wobble - 0.5) * 0.6);
+        1.0 - line * 0.85
+    })
+}
+
+fn stipple() -> Vec<u8> {
+    field(|x, y| {
+        let n = 40;
+        let (px, py) = (x * n as f32, y * n as f32);
+        let (cx, cy) = (px.floor() as i32, py.floor() as i32);
+        let mut v = 1.0f32;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                let (i, j) = (cx + di, cy + dj);
+                let (wi, wj) = (i.rem_euclid(n), j.rem_euclid(n));
+                let fx = i as f32 + 0.2 + 0.6 * hash(wi, wj, 171);
+                let fy = j as f32 + 0.2 + 0.6 * hash(wi, wj, 173);
+                let r = 0.12 + 0.18 * hash(wi, wj, 175);
+                let d = ((px - fx).powi(2) + (py - fy).powi(2)).sqrt();
+                v = v.min(smooth((d - r) * 8.0));
+            }
+        }
+        v
+    })
+}
+
+fn clouds() -> Vec<u8> {
+    field(|x, y| contrast(fbm(x * 4.0, y * 4.0, 4, 5, 181), 1.5))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_picture_is_drawn_whole_and_named_once() {
+        let mut ids = std::collections::HashSet::new();
+        for t in all() {
+            assert!(ids.insert(t.id), "{} twice", t.id);
+            let n = t.side();
+            assert!(n == 1 || n == SIDE, "{}", t.id);
+            assert_eq!(t.pixels().len(), n * n);
+            // something to paint, and (for shapes) clear at the corners
+            assert!(t.pixels().iter().any(|p| *p > 128), "{}", t.id);
+            if t.kind == TextureKind::Shape {
+                assert!(t.sample(0.01, 0.01) < 0.05, "{}", t.id);
+            }
+        }
+        assert_eq!(of_kind(TextureKind::Shape).count(), 12);
+    }
+
+    #[test]
+    fn shapes_are_clear_outside_and_grains_repeat() {
+        let round = find_or_default(super::super::ROUND_SHAPE, TextureKind::Shape);
+        assert!(round.sample(0.5, 0.5) > 0.99);
+        assert_eq!(round.sample(1.5, 0.5), 0.0);
+        let paper = find_or_default("tooncraft.texture.grain.paper", TextureKind::Grain);
+        assert!((paper.sample(0.3, 0.7) - paper.sample(1.3, -0.3)).abs() < 1e-4);
+        assert_eq!(find_or_default("someone.else", TextureKind::Grain).sample(0.2, 0.2), 1.0);
+        assert_eq!(round.sample(f32::NAN, 0.5), 0.0);
+    }
+}

@@ -51,6 +51,26 @@ pub enum Icon {
     FolderBack,
     FolderFront,
     Damaged,
+    /// The brush library's collections: a pencil, a pen nib, a paintbrush, a squiggle, dots.
+    CollectionPencil,
+    CollectionNib,
+    CollectionBrush,
+    CollectionVector,
+    CollectionTexture,
+    /// The brush editor's tabs.
+    TabStroke,
+    TabShape,
+    TabGrain,
+    TabScatter,
+    TabSize,
+    TabOpacity,
+    TabRotation,
+    TabDualBrush,
+    TabWetMix,
+    TabColour,
+    TabGeneral,
+    /// A row that opens a list, pointing right.
+    Chevron,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -329,6 +349,126 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&rounded_ring(16.0, 13.0, 34.0, 37.0, 2.0), 1.5),
             line(&[(16.0, 26.0), (21.0, 23.0), (25.0, 27.0), (29.0, 23.5), (34.0, 26.5)], 1.5),
         ],
+        Icon::CollectionPencil => vec![
+            line(&[(33.5, 16.5), (19.0, 31.0)], 4.0),
+            fill(&[(17.0, 29.0), (21.0, 33.0), (15.0, 35.0)]),
+            line(&[(31.0, 14.0), (36.0, 19.0)], 1.2),
+        ],
+        Icon::CollectionNib => vec![
+            fill(&[(25.0, 13.5), (32.0, 24.0), (28.0, 34.0), (22.0, 34.0), (18.0, 24.0)]),
+            IconShape::Line { points: flat(&[(25.0, 15.0), (25.0, 26.0)]), width: 1.2, cut: true },
+            IconShape::Disc { x: 25.0, y: 27.0, radius: 1.8, cut: true },
+            bar(21.5, 35.5, 28.5, 37.5),
+        ],
+        Icon::CollectionBrush => vec![
+            line(&[(35.5, 14.5), (25.0, 25.0)], 2.2),
+            fill(&[(23.0, 25.5), (26.5, 29.0), (21.0, 35.0), (15.0, 36.0), (16.5, 31.0)]),
+        ],
+        Icon::CollectionVector => vec![line(
+            &[
+                (15.0, 22.0),
+                (20.0, 15.5),
+                (24.0, 18.0),
+                (17.0, 29.0),
+                (20.0, 32.0),
+                (30.0, 20.0),
+                (33.0, 23.0),
+                (26.0, 34.0),
+                (30.0, 36.0),
+                (35.0, 30.0),
+            ],
+            1.8,
+        )],
+        Icon::CollectionTexture => {
+            let mut out = vec![line(&rounded_ring(14.0, 14.0, 36.0, 36.0, 3.0), 1.4)];
+            for j in 0..3 {
+                for i in 0..3 {
+                    out.push(disc(19.0 + i as f32 * 6.0, 19.0 + j as f32 * 6.0, 1.4));
+                }
+            }
+            out
+        }
+        Icon::TabStroke => vec![line(
+            &[
+                (15.0, 31.0),
+                (22.0, 18.0),
+                (25.0, 17.0),
+                (24.0, 23.0),
+                (19.0, 33.0),
+                (21.0, 34.0),
+                (28.0, 22.0),
+                (30.0, 22.0),
+                (28.0, 30.0),
+                (30.0, 32.0),
+                (35.5, 27.0),
+            ],
+            1.6,
+        )],
+        Icon::TabShape => {
+            // a ring behind a square, its hidden quarter left out
+            vec![
+                line(&arc(22.0, 22.0, 7.5, 7.5, PI * 0.5, PI * 2.0, 24), 1.6),
+                line(&rounded_ring(24.0, 24.0, 34.5, 34.5, 1.5), 1.6),
+            ]
+        }
+        Icon::TabGrain => {
+            let mut out = Vec::new();
+            for j in 0..3 {
+                for i in 0..4 {
+                    out.push(disc(17.0 + i as f32 * 5.3, 19.5 + j as f32 * 5.5, 1.6));
+                }
+            }
+            out
+        }
+        Icon::TabScatter => {
+            let mut out = Vec::new();
+            let r = 3.0;
+            for (x, y) in
+                [(25.0, 25.0), (31.0, 25.0), (19.0, 25.0), (22.0, 19.8), (28.0, 19.8), (22.0, 30.2), (28.0, 30.2)]
+            {
+                out.push(line(&arc(x, y, r, r, 0.0, PI * 2.0, 16), 1.3));
+            }
+            out
+        }
+        Icon::TabSize => vec![
+            line(&[(16.0, 16.0), (34.0, 34.0)], 1.6),
+            line(&[(16.0, 22.5), (16.0, 16.0), (22.5, 16.0)], 1.6),
+            line(&[(27.5, 34.0), (34.0, 34.0), (34.0, 27.5)], 1.6),
+        ],
+        Icon::TabOpacity => {
+            vec![line(&arc(25.0, 25.0, 9.5, 9.5, 0.0, PI * 2.0, 32), 1.6), line(&[(16.2, 28.5), (33.8, 28.5)], 1.6)]
+        }
+        Icon::TabRotation => vec![
+            line(&rounded_ring(16.0, 21.0, 29.0, 34.0, 1.5), 1.6),
+            line(&arc(27.0, 21.0, 6.0, 6.0, -PI * 0.95, -PI * 0.15, 10), 1.6),
+            fill(&[(31.5, 15.5), (34.5, 19.5), (29.5, 20.0)]),
+        ],
+        Icon::TabDualBrush => vec![disc(20.0, 25.0, 4.5), line(&arc(31.0, 25.0, 4.0, 4.0, 0.0, PI * 2.0, 20), 1.4)],
+        Icon::TabWetMix => vec![
+            line(&[(35.0, 15.0), (26.0, 24.0)], 2.0),
+            line(&[(26.0, 18.0), (32.0, 24.0)], 1.4),
+            fill(&[(23.5, 23.5), (26.5, 26.5), (20.0, 34.0), (15.0, 35.0), (16.0, 30.0)]),
+        ],
+        Icon::TabColour => {
+            let mut half = arc(25.0, 25.0, 9.5, 9.5, PI * 0.5, PI * 1.5, 16);
+            half.push((25.0, 15.5));
+            vec![line(&arc(25.0, 25.0, 9.5, 9.5, 0.0, PI * 2.0, 32), 1.6), fill(&half)]
+        }
+        Icon::TabGeneral => {
+            let mut out = vec![
+                line(&arc(25.0, 25.0, 8.0, 8.0, 0.0, PI * 2.0, 32), 1.6),
+                line(&arc(25.0, 25.0, 3.0, 3.0, 0.0, PI * 2.0, 16), 1.4),
+            ];
+            for k in 0..8 {
+                let a = k as f32 * PI / 4.0;
+                out.push(line(
+                    &[(25.0 + 8.0 * a.cos(), 25.0 + 8.0 * a.sin()), (25.0 + 10.5 * a.cos(), 25.0 + 10.5 * a.sin())],
+                    2.4,
+                ));
+            }
+            out
+        }
+        Icon::Chevron => vec![line(&[(22.0, 18.0), (28.5, 25.0), (22.0, 32.0)], 2.0)],
     }
 }
 
@@ -403,6 +543,23 @@ mod tests {
             Icon::FolderBack,
             Icon::FolderFront,
             Icon::Damaged,
+            Icon::CollectionPencil,
+            Icon::CollectionNib,
+            Icon::CollectionBrush,
+            Icon::CollectionVector,
+            Icon::CollectionTexture,
+            Icon::TabStroke,
+            Icon::TabShape,
+            Icon::TabGrain,
+            Icon::TabScatter,
+            Icon::TabSize,
+            Icon::TabOpacity,
+            Icon::TabRotation,
+            Icon::TabDualBrush,
+            Icon::TabWetMix,
+            Icon::TabColour,
+            Icon::TabGeneral,
+            Icon::Chevron,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

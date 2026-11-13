@@ -834,7 +834,7 @@ fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str
 fn delete_alert(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) {
     let n = library.view().items.iter().filter(|i| i.selected).count();
     let what = if n == 1 { "the selected item".to_owned() } else { format!("the {n} selected items") };
-    let message = format!("Are you sure you want to delete {what}?");
+    let message = format!("Are you sure you want to delete {what}? This can't be undone.");
     match alert(ui, screen, "Delete", &message, &[("Cancel", false), ("Delete", true)]) {
         Some(1) => {
             st.confirm_delete = false;

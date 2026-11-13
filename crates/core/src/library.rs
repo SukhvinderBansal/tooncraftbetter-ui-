@@ -4,10 +4,10 @@
 //! out, keeps the New Project sheet's recent sizes, and remembers the project open last so that
 //! the app opens it again.
 //!
-//! The folder also keeps, hidden from the screen, the library's own settings (`.library`) and the
-//! projects and folders deleted in the last 30 days (`.deleted`), so a slip of the finger is never
-//! final. Files are written whole (beside, then moved over) and read leniently: a file that isn't
-//! a project shows as damaged, never as an error.
+//! The folder also keeps, hidden from the screen, the library's own settings (`.library`). Delete
+//! takes projects and folders away for good, after the screen's alert. Files are written whole
+//! (beside, then moved over) and read leniently: a file that isn't a project shows as damaged,
+//! never as an error.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -23,9 +23,8 @@ use crate::{FileError, Thumbnail, unix_now, write_whole};
 
 /// The library's own settings, beside the projects.
 const SETTINGS: &str = ".library";
-/// Where deleted projects and folders wait before they go for good.
+/// Where earlier versions kept deleted projects for a while (emptied now; hidden from the screen).
 const DELETED: &str = ".deleted";
-const KEEP_DELETED: i64 = 30 * 24 * 60 * 60;
 /// The file both apps kept their one project in before there was a library.
 const FORMER_PROJECT: &str = "current.tsproj";
 /// The New Project sheet keeps this many recent sizes.
@@ -513,7 +512,7 @@ impl Inner {
         SelectActions {
             edit: n == 1 && all(ItemKind::Project),
             rename: n == 1 && !picked.iter().any(|i| i.kind == ItemKind::Damaged),
-            export: n >= 1 && all(ItemKind::Project),
+            export: n == 1 && all(ItemKind::Project),
             duplicate: n >= 1 && !picked.iter().any(|i| i.kind == ItemKind::Damaged),
             delete: n >= 1,
         }
@@ -608,30 +607,19 @@ impl Inner {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Moves `path` into the deleted items' folder.
-    fn put_away(&self, path: &Path) -> Result<(), FileError> {
-        let bin = self.root.join(DELETED);
-        std::fs::create_dir_all(&bin).map_err(|e| io(e, &bin))?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let to = unused(&bin, &format!("{} {name}", unix_now()), None, None)
-            .ok_or_else(|| FileError::Io { reason: "no free name in the deleted items".into() })?;
-        std::fs::rename(path, &to).map_err(|e| io(e, path))
+    /// Takes `path` (a project file or a folder) away for good.
+    fn delete_for_good(&self, path: &Path) -> Result<(), FileError> {
+        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        gone.map_err(|e| io(e, path))
     }
 
-    /// Lets go for good of what was deleted more than 30 days ago.
+    /// Empties the deleted items earlier versions kept for a while.
     fn empty_old_deleted(&self) {
-        let Ok(list) = std::fs::read_dir(self.root.join(DELETED)) else { return };
-        let now = unix_now();
-        for entry in list.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let when = name.split(' ').next().and_then(|t| t.parse::<i64>().ok());
-            if when.is_some_and(|t| now - t > KEEP_DELETED) {
-                let p = entry.path();
-                let gone = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-                if let Err(e) = gone {
-                    log::warn!("a deleted item stays: {}: {e}", p.display());
-                }
-            }
+        let bin = self.root.join(DELETED);
+        if bin.is_dir()
+            && let Err(e) = std::fs::remove_dir_all(&bin)
+        {
+            log::warn!("the earlier deleted items stay: {}: {e}", bin.display());
         }
     }
 
@@ -948,8 +936,8 @@ impl ProjectLibrary {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Delete in the select bar: the checked items go to the deleted items (kept 30 days, out of
-    /// sight). Leaves select mode.
+    /// Delete in the select bar (after the screen's alert): the checked items go for good.
+    /// Leaves select mode.
     pub fn delete_selected(&self) -> Result<(), FileError> {
         let mut st = self.inner.lock();
         let picked = st.selected_items();
@@ -957,7 +945,7 @@ impl ProjectLibrary {
         let mut first_error = None;
         for item in picked {
             let Some(path) = st.path_of(&item.id) else { continue };
-            match st.put_away(&path) {
+            match st.delete_for_good(&path) {
                 Ok(()) => {
                     let last = st.settings.last.clone();
                     if last.is_some_and(|l| l == item.id || l.starts_with(&format!("{}/", item.id))) {
@@ -1241,9 +1229,11 @@ mod tests {
         assert_eq!(v.actions, SelectActions { edit: true, rename: true, export: true, duplicate: true, delete: true });
         assert_eq!(l.tap("Two.tsproj".into()), TapOutcome::Toggled);
         let two = l.view().actions;
-        assert!(!two.edit && !two.rename && two.export && two.duplicate && two.delete);
+        assert!(!two.edit && !two.rename && !two.export && two.duplicate && two.delete);
+        // export takes exactly one project
+        assert_eq!(l.tap("Two.tsproj".into()), TapOutcome::Toggled);
         let files = l.export_selected();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 1);
         assert!(files.iter().any(|f| f.file_name == "One.tsproj"));
         assert!(!l.view().selecting);
         // duplicate: a copy beside it, an id of its own
@@ -1266,16 +1256,17 @@ mod tests {
         let path = l.edit_selected().unwrap();
         assert!(path.ends_with("Three.tsproj"));
         assert!(!l.view().selecting);
-        // delete: out of sight, kept for a while, and no longer the one to reopen
+        // delete: gone for good, and no longer the one to reopen
         l.long_press(id);
         l.delete_selected().unwrap();
         assert!(!names(&l).contains(&"Three".to_owned()));
-        assert_eq!(std::fs::read_dir(dir.0.join(DELETED)).unwrap().count(), 1);
+        assert!(!dir.0.join("Three.tsproj").exists() && !dir.0.join(DELETED).exists());
         assert_eq!(l.reopen(), None);
-        // what was deleted long ago goes for good
+        // what an earlier version kept of deleted projects goes when the library opens
+        std::fs::create_dir_all(dir.0.join(DELETED)).unwrap();
         std::fs::write(dir.0.join(DELETED).join("1000 Old.tsproj"), b"x").unwrap();
         let _ = dir.library();
-        assert_eq!(std::fs::read_dir(dir.0.join(DELETED)).unwrap().count(), 1);
+        assert!(!dir.0.join(DELETED).exists());
     }
 
     #[test]

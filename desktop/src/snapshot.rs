@@ -71,6 +71,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     brush_scene(&session, &mut state, scene);
     colour_scene(&session, &mut state, scene, w);
     fill_scene(&session, &mut state, scene);
+    settings_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -93,7 +94,49 @@ fn fill_scene(session: &Session, state: &mut UiState, scene: &str) {
     session.tap_tool(tooncraft_core::Tool::Fill);
     state.labels = scene == "fill";
     if scene == "fill-settings" {
-        state.popover = Some(crate::ui::Popover::FillSettings);
+        state.popover = Some(crate::ui::Popover::Settings);
+        state.settings.open(tooncraft_core::SettingsTab::Tools, true);
+    }
+}
+
+/// Settings' scenes: `settings-<tab>` (general, tools, import, appearance, gestures, keyboard,
+/// backup, info), `settings-<tab>-end` scrolled to the end, `settings-recording` (Keyboard with
+/// a shortcut waiting for keys), `pressure-curve` (with a point added) and `settings-choice` (the
+/// effect quality's list).
+fn settings_scene(session: &Session, state: &mut UiState, scene: &str) {
+    use tooncraft_core::{Pref, SettingsControl, SettingsTab};
+    let Some(rest) = scene.strip_prefix("settings-").or(if scene == "pressure-curve" { Some("curve") } else { None })
+    else {
+        return;
+    };
+    let (name, end) = match rest.strip_suffix("-end") {
+        Some(n) => (n, true),
+        None => (rest, false),
+    };
+    let tab = match name {
+        "tools" | "curve" => SettingsTab::Tools,
+        "import" => SettingsTab::Import,
+        "appearance" => SettingsTab::Appearance,
+        "gestures" => SettingsTab::Gestures,
+        "keyboard" | "recording" => SettingsTab::Keyboard,
+        "backup" => SettingsTab::Backup,
+        "info" => SettingsTab::Info,
+        _ => SettingsTab::General,
+    };
+    session.set_settings_tab(tab);
+    state.popover = Some(crate::ui::Popover::Settings);
+    state.settings.open(tab, false);
+    if end {
+        state.settings.scroll_to_end();
+    }
+    match name {
+        "recording" => session.settings_record_keys(tooncraft_core::Shortcut::AddAnimationLayer),
+        "curve" => {
+            session.pressure_curve_press(0.5, 0.3, 0.02);
+            state.settings.show_curve();
+        }
+        "choice" => state.settings.show_choices(SettingsControl::Pref { pref: Pref::EffectQuality }),
+        _ => {}
     }
 }
 

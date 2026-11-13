@@ -1,9 +1,12 @@
-//! The settings sheet as the fill tool's More opens it: Settings on its Tools tab, at the Fill
-//! section (the only part made so far). What each row shows and does is the core's.
+//! The Settings sheet: the tabs on the left, the chosen tab's cards on the right, a choice row's
+//! pushed list, and the pressure curve page. What each row shows and does is the core's; the
+//! places inside a row are measured.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome::DARK;
-use tooncraft_core::{FillControl, RowKind, Session};
+use tooncraft_core::{
+    Session, SettingsCard, SettingsControl, SettingsItem, SettingsKind, SettingsOutcome, SettingsTab, settings_tabs,
+};
 
 use crate::icons::{self, Icon};
 use crate::ui::{bold, c, semibold};
@@ -11,94 +14,193 @@ use crate::ui::{bold, c, semibold};
 /// Measured on the reference.
 const LABEL: u32 = 0xB5B5B5;
 const CARD: u32 = 0x2D2D2D;
-const TRACK: u32 = 0x636363;
+const TRACK: u32 = 0x676767;
 const TOGGLE_OFF: u32 = 0x454545;
-const SEPARATOR: u32 = 0x3A3A3A;
+const SEPARATOR: u32 = 0x404040;
 const TAB_OFF: u32 = 0x898989;
 const TAB_CHIP: u32 = 0x59828C;
 const PICKER_SELECTED: u32 = 0x3C4F54;
-/// The sheet's top (below the screen's top), its corners, the tabs' column and the card's place.
+const SEGMENT_TRACK: u32 = 0x383838;
+const SEGMENT_CHIP: u32 = 0x737373;
+const VALUE: u32 = 0xC0C0C0;
+const FIELD: u32 = 0xFFFFFF;
+const BUTTON: u32 = 0x545454;
+const BUTTON_TEXT: u32 = 0xDFDFDF;
+const CLEAR: u32 = 0x676767;
+const BACK: u32 = 0x9D9D9D;
+const PAGE: u32 = 0x282828;
+const GRAPH_EDGE: u32 = 0x505050;
+const GRAPH_GRID: u32 = 0x303030;
+const GRAPH_MIDDLE: u32 = 0x383838;
+const CURVE_POINT: u32 = 0xE6E6E6;
+const CURVE_RESET: u32 = 0x43565B;
+/// The sheet's top (below the screen's top), its corners, the tabs' column and the cards' place.
 const SHEET_TOP: f32 = 54.0;
 const SHEET_RADIUS: u8 = 10;
 const TABS_TOP: f32 = 65.0;
 const TAB_ROW: f32 = 50.0;
+const CONTENT_X: f32 = 214.0;
 const CARD_X: f32 = 221.0;
-const CARD_RIGHT_GAP: f32 = 7.5;
+const CARD_RIGHT_GAP: f32 = 7.25;
 const CARD_TOP: f32 = 11.0;
-const INSET: f32 = 11.0;
-/// A section's title from the line above it, and its rows from that line.
-const TITLE_Y: f32 = 25.0;
-const ROWS_Y: f32 = 43.5;
-const ROW: f32 = 47.0;
-const SLIDER_ROW: f32 = 63.0;
-const SEGMENT_ROW: f32 = 77.0;
+const INSET: f32 = 11.25;
 const PICKER_ROW: f32 = 43.0;
+/// The pressure curve page: the way back, the title, the square (its margins and top) and the
+/// Reset button under it.
+const CURVE_BACK_Y: f32 = 26.0;
+const CURVE_TITLE_X: f32 = 60.5;
+const CURVE_TITLE_Y: f32 = 74.75;
+const CURVE_MARGIN: f32 = 58.75;
+const CURVE_TOP: f32 = 114.0;
+const CURVE_RESET_GAP: f32 = 22.0;
+const CURVE_RESET_OUT: f32 = 5.5;
+const CURVE_REACH: f32 = 14.0;
+/// A slider thumb's radius at rest.
+const THUMB: f32 = 6.0;
 
 /// The sheet's own state between frames.
 #[derive(Default)]
 pub struct SettingsUi {
-    /// The list a choice row pushed, the content's scroll, a drag on the header (to close), and
-    /// the slider held.
-    picker: Option<FillControl>,
+    /// The tab shown (None until the sheet opens), and where to scroll to when it does.
+    tab: Option<SettingsTab>,
+    to_fill: bool,
+    /// The list a choice row pushed, or the pressure curve page.
+    picker: Option<SettingsControl>,
+    curve: bool,
     scroll: f32,
     pull: f32,
-    dragging: Option<FillControl>,
+    dragging: Option<SettingsControl>,
+    /// A field being typed into, with its text.
+    editing: Option<(SettingsControl, String)>,
+    /// The curve's point held (and whether it moved, and whether it was there before the press),
+    /// and a point's menu.
+    curve_drag: Option<(u32, bool, bool)>,
+    curve_menu: Option<(u32, Pos2)>,
+    alert: Option<(String, String)>,
 }
 
-fn text(p: &egui::Painter, at: egui::Pos2, align: Align2, s: &str, font: FontId, colour: u32) {
+impl SettingsUi {
+    /// Opens on `tab` (the fill tool's More: Tools, at the Fill card).
+    pub fn open(&mut self, tab: SettingsTab, to_fill: bool) {
+        *self = SettingsUi { tab: Some(tab), to_fill, ..SettingsUi::default() };
+    }
+
+    /// For snapshots: the tab scrolled to its end, the pressure curve page, a choice row's list.
+    pub fn scroll_to_end(&mut self) {
+        self.scroll = f32::MAX;
+    }
+
+    pub fn show_curve(&mut self) {
+        self.curve = true;
+    }
+
+    pub fn show_choices(&mut self, control: SettingsControl) {
+        self.picker = Some(control);
+    }
+}
+
+fn text(p: &egui::Painter, at: Pos2, align: Align2, s: &str, font: FontId, colour: u32) {
     p.text(at, align, s, font, c(colour));
 }
 
+fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+/// A row's label: medium, sized so Inter's widths match the reference's.
+fn label_font() -> FontId {
+    crate::ui::medium(14.0)
+}
+
+/// Where a slider's thumb sits for `pos` (0..1): its edge meets the track's ends.
+fn thumb_x(x0: f32, x1: f32, pos: f32) -> f32 {
+    x0 + THUMB + (x1 - x0 - 2.0 * THUMB).max(0.0) * pos
+}
+
+/// A hit area over the sheet, `id` unique.
+fn hit(ui: &Ui, id: egui::Id, rect: Rect, sense: Sense) -> egui::Response {
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .show(ui.ctx(), |ui| ui.allocate_rect(rect, sense))
+        .inner
+}
+
 /// Draws the sheet over `screen`; None once it is closed (pulled down by its header, or Escape).
-pub fn fill_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) -> Option<Rect> {
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) -> Option<Rect> {
+    let tab = *st.tab.get_or_insert_with(|| session.settings_tab());
+    if let Some((title, message)) = st.alert.clone() {
+        draw_sheet(ui, session, st, screen, tab);
+        if crate::projects::top_alert(ui, screen, &title, &message, &[("OK", false)]).is_some() {
+            st.alert = None;
+        }
+        return Some(screen);
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && st.editing.is_none() {
+        if session.settings_recording().is_some() {
+            session.settings_stop_recording();
+        } else if st.curve_menu.is_some() {
+            st.curve_menu = None;
+        } else if st.picker.is_some() || st.curve {
+            st.picker = None;
+            st.curve = false;
+        } else {
+            session.settings_stop_recording();
+            *st = SettingsUi::default();
+            return None;
+        }
+    }
+    if !draw_sheet(ui, session, st, screen, tab) {
+        session.settings_stop_recording();
         *st = SettingsUi::default();
         return None;
     }
+    Some(screen)
+}
+
+/// The sheet's frame; false when it was pulled closed.
+fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect, tab: SettingsTab) -> bool {
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("settings sheet"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, Color32::from_black_alpha(150));
     let top = screen.top() + SHEET_TOP + st.pull.max(0.0);
     let sheet = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), screen.bottom().max(top)));
     p.rect_filled(sheet, CornerRadius { nw: SHEET_RADIUS, ne: SHEET_RADIUS, sw: 0, se: 0 }, c(DARK.background3));
-    let area = |r: Rect, id: egui::Id, sense: Sense| -> egui::Response {
-        egui::Area::new(id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(r.min)
-            .show(ui.ctx(), |ui| ui.allocate_rect(r, sense))
-            .inner
-    };
+    // everything under the sheet is out of reach
+    hit(ui, ui.scope_id().with("settings sink"), screen, Sense::click_and_drag());
     // pulled down by the header far enough, it closes
-    let head = Rect::from_min_size(pos2(screen.left(), top), vec2(screen.width(), 60.0));
-    let pull = area(head, ui.scope_id().with("settings pull"), Sense::drag());
+    let head = Rect::from_min_size(pos2(screen.left(), top), vec2(CONTENT_X, 60.0));
+    let pull = hit(ui, ui.scope_id().with("settings pull"), head, Sense::drag());
     if pull.dragged() {
         st.pull += pull.drag_delta().y;
     } else if pull.drag_stopped() {
         if st.pull > 80.0 {
-            *st = SettingsUi::default();
-            return None;
+            return false;
         }
         st.pull = 0.0;
     }
     let x = screen.left();
     text(&p, pos2(x + 20.0, top + 32.5), Align2::LEFT_CENTER, "Settings", bold(34.0), DARK.foreground);
-    // the tabs: only Tools is made so far
-    let tabs = ["General", "Tools", "Import", "Appearance", "Gestures", "Keyboard", "Backup", "Info"];
-    for (i, name) in tabs.iter().enumerate() {
+    for (i, t) in settings_tabs().iter().enumerate() {
         let y = top + TABS_TOP + i as f32 * TAB_ROW;
-        let on = i == 1;
+        let on = t.tab == tab;
+        let row = Rect::from_min_max(pos2(x + 19.0, y), pos2(x + 195.0, y + TAB_ROW));
+        let under = if on { TAB_CHIP } else { DARK.background3 };
         if on {
-            p.rect_filled(Rect::from_min_max(pos2(x + 19.0, y), pos2(x + 195.0, y + TAB_ROW)), 8, c(TAB_CHIP));
-            icons::draw_on(
-                &p,
-                Rect::from_center_size(pos2(x + 44.0, y + TAB_ROW / 2.0), vec2(40.0, 40.0)),
-                Icon::Fill,
-                c(DARK.foreground),
-                c(TAB_CHIP),
-            );
+            p.rect_filled(row, 8, c(TAB_CHIP));
         }
         let colour = if on { DARK.foreground } else { TAB_OFF };
-        text(&p, pos2(x + 74.5, y + TAB_ROW / 2.0), Align2::LEFT_CENTER, name, semibold(19.0), colour);
+        let icon = Rect::from_center_size(pos2(x + 44.0, y + TAB_ROW / 2.0), vec2(40.0, 40.0));
+        icons::draw_on(&p, icon, t.icon, c(colour), c(under));
+        text(&p, pos2(x + 74.5, y + TAB_ROW / 2.0), Align2::LEFT_CENTER, &t.label, semibold(19.0), colour);
+        if hit(ui, ui.scope_id().with(("settings tab", i)), row, Sense::click()).clicked() && !on {
+            session.set_settings_tab(t.tab);
+            st.open(t.tab, false);
+        }
+    }
+    if st.curve {
+        curve_page(ui, session, st, &p, Rect::from_min_max(pos2(x + CONTENT_X, top), sheet.max));
+        return true;
     }
     let card_x0 = x + CARD_X;
     let card_x1 = screen.right() - CARD_RIGHT_GAP;
@@ -106,189 +208,377 @@ pub fn fill_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: R
     let pc = p.with_clip_rect(content);
     if let Some(control) = st.picker {
         picker(ui, session, st, &pc, content, control);
-        return Some(screen);
+        return true;
     }
-    let sections = session.fill_settings_sections();
-    let height: f32 =
-        sections.iter().map(|s| ROWS_Y + s.rows.iter().map(|r| row_height(&r.kind)).sum::<f32>()).sum::<f32>() - 6.0
-            + 3.5;
+    let page = session.settings_page(tab);
+    let most = (page.height - content.height() + 20.0).max(0.0);
+    if std::mem::take(&mut st.to_fill) {
+        st.scroll = page.fill_top.unwrap_or(0.0).min(most);
+    }
     if ui.rect_contains_pointer(content) {
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        st.scroll = (st.scroll - wheel).clamp(0.0, (height - content.height() + 20.0).max(0.0));
+        st.scroll -= wheel;
     }
-    let card_top = content.top() - st.scroll;
-    pc.rect_filled(Rect::from_min_max(pos2(card_x0, card_top), pos2(card_x1, card_top + height)), 10, c(CARD));
-    let (x0, x1) = (card_x0 + INSET, card_x1 - INSET);
-    // the line above the first section is the card's top, less a little
-    let mut line = card_top - 6.0;
-    for (k, section) in sections.iter().enumerate() {
-        if k > 0 {
-            pc.line_segment([pos2(x0, line), pos2(x1, line)], Stroke::new(1.0, c(SEPARATOR)));
+    st.scroll = st.scroll.clamp(0.0, most);
+    let mut y = content.top() - st.scroll;
+    for (k, card) in page.cards.iter().enumerate() {
+        let r = Rect::from_min_max(pos2(card_x0, y), pos2(card_x1, y + card.height));
+        if r.bottom() > content.top() && r.top() < content.bottom() {
+            draw_card(ui, session, st, &pc, card, r, content, k);
         }
-        text(&pc, pos2(x0, line + TITLE_Y), Align2::LEFT_CENTER, &section.title, semibold(17.0), LABEL);
-        let mut y = line + ROWS_Y;
-        for row in &section.rows {
-            let h = row_height(&row.kind);
-            let r = Rect::from_min_max(pos2(card_x0, y), pos2(card_x1, y + h));
-            if r.bottom() > content.top() && r.top() < content.bottom() {
-                draw_row(ui, session, st, &pc, row, r, (x0, x1), content);
+        y += card.height + tooncraft_core::settings_sizes().card_gap;
+    }
+    true
+}
+
+fn draw_card(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut SettingsUi,
+    p: &egui::Painter,
+    card: &SettingsCard,
+    r: Rect,
+    clip: Rect,
+    k: usize,
+) {
+    p.rect_filled(r, 10, c(CARD));
+    let (x0, x1) = (r.left() + INSET, r.right() - INSET);
+    let mut y = r.top();
+    for (g, group) in card.groups.iter().enumerate() {
+        if group.line {
+            let ly = y + tooncraft_core::settings_sizes().line_y;
+            p.rect_filled(Rect::from_min_max(pos2(x0, ly), pos2(x1, ly + 2.0)), 0, c(SEPARATOR));
+        }
+        if let Some(title) = &group.title {
+            text(p, pos2(x0, y + group.title_y), Align2::LEFT_CENTER, title, semibold(16.0), LABEL);
+        }
+        y += group.top;
+        for (n, row) in group.rows.iter().enumerate() {
+            let rr = Rect::from_min_max(pos2(r.left(), y), pos2(r.right(), y + row.height));
+            if rr.bottom() > clip.top() && rr.top() < clip.bottom() {
+                draw_row(ui, session, st, p, row, rr, (x0, x1), clip, (k, g, n));
             }
-            y += h;
+            y += row.height;
         }
-        line = y;
-    }
-    Some(screen)
-}
-
-fn row_height(kind: &RowKind) -> f32 {
-    match kind {
-        RowKind::Slider { .. } => SLIDER_ROW,
-        RowKind::Segments { .. } => SEGMENT_ROW,
-        _ => ROW,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_row(
     ui: &mut Ui,
     session: &Session,
     st: &mut SettingsUi,
     p: &egui::Painter,
-    row: &tooncraft_core::SettingsRow,
+    row: &SettingsItem,
     r: Rect,
     (x0, x1): (f32, f32),
     clip: Rect,
+    key: (usize, usize, usize),
 ) {
-    let id = ui.scope_id().with(("fill row", row.label.as_str()));
-    let hit = |ui: &Ui, rect: Rect, sense: Sense| -> egui::Response {
-        let rect = rect.intersect(clip);
-        egui::Area::new(id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(rect.min)
-            .show(ui.ctx(), |ui| ui.allocate_rect(rect, sense))
-            .inner
-    };
+    let id = ui.scope_id().with(("settings row", key));
+    let area = |ui: &Ui, rect: Rect, sense: Sense, n: usize| hit(ui, id.with(n), rect.intersect(clip), sense);
+    let label = |p: &egui::Painter, y: f32| text(p, pos2(x0, y), Align2::LEFT_CENTER, &row.label, label_font(), LABEL);
+    let mid = r.center().y;
     match &row.kind {
-        RowKind::Slider { position, text: value } => {
-            text(p, pos2(x0, r.top() + 22.0), Align2::LEFT_CENTER, &row.label, FontId::proportional(14.0), LABEL);
-            text(p, pos2(x1, r.top() + 22.0), Align2::RIGHT_CENTER, value, FontId::proportional(14.0), LABEL);
+        SettingsKind::Slider { position, text: value } => {
+            label(p, r.top() + 23.0);
+            text(p, pos2(x1, r.top() + 21.25), Align2::RIGHT_CENTER, value, regular(14.0), LABEL);
             let ty = r.top() + 43.5;
-            let response = hit(ui, r, Sense::click_and_drag());
+            let response = area(ui, r, Sense::click_and_drag(), 0);
             let mut pos = position.clamp(0.0, 1.0);
             if (response.dragged() || response.clicked())
                 && let Some(at) = response.interact_pointer_pos()
             {
-                pos = ((at.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-                session.set_fill_slider(row.control, pos);
+                pos = ((at.x - x0 - THUMB) / (x1 - x0 - 2.0 * THUMB).max(1.0)).clamp(0.0, 1.0);
+                session.settings_slider(row.control, pos);
             }
             st.dragging =
                 if response.dragged() { Some(row.control) } else { st.dragging.filter(|c| *c != row.control) };
             let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
-            let tx = x0 + (x1 - x0) * pos;
+            let tx = thumb_x(x0, x1, pos);
             p.rect_filled(track, 2, c(TRACK));
             p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.foreground));
             let radius = if st.dragging == Some(row.control) { 15.0 } else { 6.0 };
             p.circle_filled(pos2(tx, ty), radius, Color32::WHITE);
         }
-        RowKind::Toggle { on } => {
-            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, FontId::proportional(14.0), LABEL);
-            let sw = Rect::from_min_size(pos2(x1 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
+        SettingsKind::Toggle { on } => {
+            label(p, mid);
+            let sw = Rect::from_min_size(pos2(x1 - 51.0, mid - 15.5), vec2(51.0, 31.0));
             p.rect_filled(sw, 15.5, c(if *on { DARK.accent1 } else { TOGGLE_OFF }));
             let kx = if *on { sw.right() - 15.5 } else { sw.left() + 15.5 };
             p.circle_filled(pos2(kx, sw.center().y), 13.5, Color32::WHITE);
-            if hit(ui, r, Sense::click()).clicked() {
-                session.set_fill_toggle(row.control, !on);
+            if area(ui, r, Sense::click(), 0).clicked() {
+                session.settings_toggle(row.control, !on);
             }
         }
-        RowKind::Choice { value } => {
-            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, FontId::proportional(14.0), LABEL);
-            text(
-                p,
-                pos2(x1 - 22.0, r.center().y),
-                Align2::RIGHT_CENTER,
-                value,
-                FontId::proportional(16.1),
-                DARK.foreground,
-            );
-            icons::draw_on(
-                p,
-                Rect::from_center_size(pos2(x1 - 7.5, r.center().y), vec2(25.0, 25.0)),
-                Icon::Chevron,
-                c(DARK.foreground),
-                c(CARD),
-            );
-            if hit(ui, r, Sense::click()).clicked() {
+        SettingsKind::Choice { value } => {
+            label(p, mid);
+            text(p, pos2(x1 - 22.5, mid), Align2::RIGHT_CENTER, value, regular(16.1), DARK.foreground);
+            let chevron = Rect::from_center_size(pos2(x1 - 6.75, mid), vec2(25.0, 25.0));
+            icons::draw_on(p, chevron, Icon::Chevron, c(DARK.foreground), c(CARD));
+            if area(ui, r, Sense::click(), 0).clicked() {
                 st.picker = Some(row.control);
             }
         }
-        RowKind::Segments { labels, chosen } => {
-            text(p, pos2(x0, r.top() + 15.5), Align2::LEFT_CENTER, &row.label, FontId::proportional(14.0), LABEL);
-            let seg = Rect::from_min_max(pos2(x0, r.top() + 33.5), pos2(x1, r.top() + 65.5));
-            p.rect_filled(seg, 8, c(0x383838));
+        SettingsKind::Disclosure => {
+            label(p, mid);
+            let chevron = Rect::from_center_size(pos2(x1 - 6.75, mid), vec2(25.0, 25.0));
+            icons::draw_on(p, chevron, Icon::Chevron, c(DARK.foreground), c(CARD));
+            if area(ui, r, Sense::click(), 0).clicked() && row.control == SettingsControl::PressureCurve {
+                st.curve = true;
+            }
+        }
+        SettingsKind::Segments { labels, chosen } => {
+            label(p, r.top() + 19.75);
+            let seg = Rect::from_min_max(pos2(x0, r.top() + 36.25), pos2(x1, r.top() + 68.25));
+            p.rect_filled(seg, 8, c(SEGMENT_TRACK));
             let w = seg.width() / labels.len().max(1) as f32;
-            for (i, label) in labels.iter().enumerate() {
+            for (i, l) in labels.iter().enumerate() {
                 let part = Rect::from_min_size(pos2(seg.left() + i as f32 * w, seg.top()), vec2(w, seg.height()));
                 if i == *chosen as usize {
-                    p.rect_filled(part.shrink(2.0), 6, c(0x737373));
+                    p.rect_filled(part.shrink(2.0), 6, c(SEGMENT_CHIP));
                 }
-                text(p, part.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.3), 0xFFFFFF);
-                let part_hit = part.intersect(clip);
-                let clicked = egui::Area::new(id.with(i))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(part_hit.min)
-                    .show(ui.ctx(), |ui| ui.allocate_rect(part_hit, Sense::click()).clicked())
-                    .inner;
-                if clicked {
-                    session.set_fill_segment(row.control, i as u32);
+                text(p, part.center(), Align2::CENTER_CENTER, l, regular(13.3), 0xFFFFFF);
+                if area(ui, part, Sense::click(), i + 1).clicked() {
+                    session.settings_segment(row.control, i as u32);
                 }
             }
         }
-        _ => {}
+        SettingsKind::Value { text: value } => {
+            label(p, mid);
+            text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), VALUE);
+        }
+        SettingsKind::Field { text: value, .. } => {
+            label(p, mid);
+            let editing = st.editing.as_ref().is_some_and(|(control, _)| *control == row.control);
+            if editing {
+                let field = Rect::from_min_max(pos2(x0 + (x1 - x0) * 0.5, mid - 10.0), pos2(x1, mid + 10.0));
+                let mut done = None;
+                egui::Area::new(id.with("field")).order(egui::Order::Tooltip).fixed_pos(field.min).show(
+                    ui.ctx(),
+                    |ui| {
+                        if let Some((_, typed)) = st.editing.as_mut() {
+                            let edit = ui.add_sized(
+                                field.size(),
+                                egui::TextEdit::singleline(typed)
+                                    .font(regular(14.0))
+                                    .align(Align2::RIGHT_CENTER)
+                                    .frame(egui::Frame::NONE)
+                                    .margin(egui::Margin::ZERO)
+                                    .text_color(c(FIELD)),
+                            );
+                            edit.request_focus();
+                            if edit.lost_focus() {
+                                done = Some(typed.clone());
+                            }
+                        }
+                    },
+                );
+                if let Some(typed) = done {
+                    session.settings_text(row.control, typed);
+                    st.editing = None;
+                }
+            } else {
+                text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), FIELD);
+                if area(ui, r, Sense::click(), 0).clicked() {
+                    st.editing = Some((row.control, value.clone()));
+                }
+            }
+        }
+        SettingsKind::Colour { rgb } => {
+            label(p, mid);
+            p.circle_filled(pos2(x1 - 14.75, mid), 14.75, c(*rgb));
+        }
+        SettingsKind::Button { icon } => {
+            let b = Rect::from_min_max(pos2(x0, r.top() + 3.0), pos2(x1, r.top() + 47.0));
+            let response = area(ui, b, Sense::click(), 0);
+            let fill = if response.is_pointer_button_down_on() { 0x484848 } else { BUTTON };
+            p.rect_filled(b, 8, c(fill));
+            let font = regular(16.0);
+            let w = p.layout_no_wrap(row.label.clone(), font.clone(), Color32::WHITE).size().x;
+            let icon_w = if icon.is_some() { 27.0 } else { 0.0 };
+            let left = b.center().x - (w + icon_w) / 2.0;
+            if let Some(icon) = icon {
+                let at = Rect::from_center_size(pos2(left + 10.5, b.center().y), vec2(36.0, 36.0));
+                icons::draw_on(p, at, *icon, c(BUTTON_TEXT), c(fill));
+            }
+            text(p, pos2(left + icon_w, b.center().y), Align2::LEFT_CENTER, &row.label, font, BUTTON_TEXT);
+            if response.clicked()
+                && let SettingsOutcome::Alert { title, message } = session.settings_button(row.control)
+            {
+                st.alert = Some((title, message));
+            }
+        }
+        SettingsKind::Keys { text: keys, recording } => {
+            label(p, mid);
+            if let Some(keys) = keys {
+                let colour = if *recording { DARK.accent1 } else { LABEL };
+                text(p, pos2(x1 - 31.0, mid), Align2::RIGHT_CENTER, keys, regular(14.0), colour);
+            }
+            let SettingsControl::Shortcut { shortcut } = row.control else { return };
+            let clear = Rect::from_center_size(pos2(x1 - 9.75, mid), vec2(23.0, 23.0));
+            if keys.is_some() && !recording {
+                icons::draw_on(
+                    p,
+                    Rect::from_center_size(clear.center(), vec2(25.8, 25.8)),
+                    Icon::ClearKeys,
+                    c(CLEAR),
+                    c(CARD),
+                );
+                if area(ui, clear.expand(6.0), Sense::click(), 1).clicked() {
+                    session.settings_clear_keys(shortcut);
+                    return;
+                }
+            }
+            let rest = Rect::from_min_max(r.min, pos2(clear.left() - 6.0, r.bottom()));
+            if area(ui, rest, Sense::click(), 0).clicked() {
+                session.settings_record_keys(shortcut);
+            }
+        }
     }
 }
 
-/// A choice row's list pushed over the section: a way back, then its items.
-fn picker(ui: &mut Ui, session: &Session, st: &mut SettingsUi, p: &egui::Painter, content: Rect, control: FillControl) {
+/// A choice row's list pushed over the cards: a way back, then its items.
+fn picker(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut SettingsUi,
+    p: &egui::Painter,
+    content: Rect,
+    control: SettingsControl,
+) {
     let (x0, x1) = (content.left(), content.right());
+    let choices = session.settings_choices(control);
     let head = Rect::from_min_size(content.min, vec2(content.width(), 44.0));
     icons::draw_on(
         p,
         Rect::from_center_size(pos2(x0 + 12.0, head.center().y), vec2(40.0, 40.0)),
         Icon::Back,
-        c(0x9D9D9D),
+        c(BACK),
         c(DARK.background3),
     );
-    text(p, pos2(x0 + 27.0, head.center().y), Align2::LEFT_CENTER, "Tools", FontId::proportional(17.0), 0x9D9D9D);
-    let back = egui::Area::new(ui.scope_id().with("settings back"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(head.min)
-        .show(ui.ctx(), |ui| {
-            ui.allocate_rect(Rect::from_min_size(head.min, vec2(120.0, head.height())), Sense::click()).clicked()
-        })
-        .inner;
-    if back {
+    text(p, pos2(x0 + 27.0, head.center().y), Align2::LEFT_CENTER, &choices.back, regular(17.0), BACK);
+    let back = Rect::from_min_size(head.min, vec2(120.0, head.height()));
+    if hit(ui, ui.scope_id().with("settings back"), back, Sense::click()).clicked() {
         st.picker = None;
         return;
     }
-    let choices = session.fill_choices(control);
     let mut y = head.bottom();
     for (i, item) in choices.items.iter().enumerate() {
         let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + PICKER_ROW));
         let on = choices.chosen == Some(i as u32);
         p.rect_filled(row, 0, c(if on { PICKER_SELECTED } else { DARK.background3 }));
-        text(p, pos2(x0 + 16.0, row.center().y), Align2::LEFT_CENTER, item, FontId::proportional(16.0), 0xFFFFFF);
+        text(p, pos2(x0 + 16.0, row.center().y), Align2::LEFT_CENTER, item, regular(16.0), 0xFFFFFF);
         p.line_segment(
             [pos2(x0, row.bottom() + 0.5), pos2(x1, row.bottom() + 0.5)],
             Stroke::new(1.0, c(DARK.background4)),
         );
-        let picked = egui::Area::new(ui.scope_id().with(("settings pick", i)))
-            .order(egui::Order::Foreground)
-            .fixed_pos(row.min)
-            .show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked())
-            .inner;
-        if picked {
-            session.choose_fill(control, i as u32);
+        if hit(ui, ui.scope_id().with(("settings pick", i)), row, Sense::click()).clicked() {
+            session.settings_choose(control, i as u32);
             st.picker = None;
         }
         y += PICKER_ROW + 1.0;
+    }
+}
+
+/// The pressure curve page over the cards: the way back, the title, the square with its grid,
+/// the line and its points, and Reset.
+fn curve_page(ui: &mut Ui, session: &Session, st: &mut SettingsUi, p: &egui::Painter, area: Rect) {
+    p.rect_filled(area, CornerRadius { ne: SHEET_RADIUS, ..CornerRadius::ZERO }, c(PAGE));
+    let x = area.left();
+    let back_y = area.top() + CURVE_BACK_Y;
+    icons::draw_on(p, Rect::from_center_size(pos2(x + 20.0, back_y), vec2(54.0, 54.0)), Icon::Back, c(BACK), c(PAGE));
+    text(p, pos2(x + 36.0, back_y), Align2::LEFT_CENTER, "Properties", regular(17.0), BACK);
+    let back = Rect::from_min_size(pos2(x, back_y - 22.0), vec2(140.0, 44.0));
+    if hit(ui, ui.scope_id().with("curve back"), back, Sense::click()).clicked() {
+        st.curve = false;
+        st.curve_menu = None;
+        return;
+    }
+    text(
+        p,
+        pos2(x + CURVE_TITLE_X, area.top() + CURVE_TITLE_Y),
+        Align2::LEFT_CENTER,
+        "Pressure Curve",
+        semibold(17.5),
+        DARK.foreground,
+    );
+    let room = (area.height() - CURVE_TOP - CURVE_RESET_GAP - 44.0 - 20.0).max(80.0);
+    let side = (area.width() - 2.0 * CURVE_MARGIN).min(room).max(80.0);
+    let square = Rect::from_min_size(pos2(area.center().x - side / 2.0, area.top() + CURVE_TOP), vec2(side, side));
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        let colour = c(if k == 2 { GRAPH_MIDDLE } else { GRAPH_GRID });
+        let gx = square.left() + side * t;
+        let gy = square.top() + side * t;
+        p.line_segment([pos2(gx, square.top()), pos2(gx, square.bottom())], Stroke::new(1.0, colour));
+        p.line_segment([pos2(square.left(), gy), pos2(square.right(), gy)], Stroke::new(1.0, colour));
+    }
+    p.rect_stroke(square, 0, Stroke::new(1.0, c(GRAPH_EDGE)), egui::StrokeKind::Middle);
+    let view = session.pressure_curve();
+    let to_screen = |px: f32, py: f32| pos2(square.left() + px * side, square.bottom() - py * side);
+    let n = view.line.len().max(2) - 1;
+    let line: Vec<Pos2> = view.line.iter().enumerate().map(|(i, &y)| to_screen(i as f32 / n as f32, y)).collect();
+    p.add(egui::Shape::line(line, Stroke::new(1.0, Color32::WHITE)));
+    for (&px, &py) in view.xs.iter().zip(&view.ys) {
+        let at = to_screen(px, py);
+        let d = 5.0;
+        p.add(egui::Shape::convex_polygon(
+            vec![at + vec2(0.0, -d), at + vec2(d, 0.0), at + vec2(0.0, d), at + vec2(-d, 0.0)],
+            c(CURVE_POINT),
+            Stroke::NONE,
+        ));
+    }
+    let reach = CURVE_REACH / side;
+    let unit = |at: Pos2| ((at.x - square.left()) / side, (square.bottom() - at.y) / side);
+    let response = hit(ui, ui.scope_id().with("curve square"), square.expand(8.0), Sense::click_and_drag());
+    if st.curve_menu.is_none() {
+        if (response.drag_started() || (response.clicked() && st.curve_drag.is_none()))
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let (ux, uy) = unit(at);
+            let existed = session.pressure_curve_point_at(ux, uy, reach).is_some();
+            if let Some(i) = session.pressure_curve_press(ux, uy, reach) {
+                st.curve_drag = Some((i, false, existed));
+            }
+        }
+        if response.dragged()
+            && let (Some((i, _, existed)), Some(at)) = (st.curve_drag, response.interact_pointer_pos())
+        {
+            let (ux, uy) = unit(at);
+            session.pressure_curve_move(i, ux, uy);
+            st.curve_drag = Some((i, true, existed));
+        }
+        if response.clicked() || response.drag_stopped() {
+            // a tap on a point (not a new one) opens its menu
+            if let (Some((i, false, true)), Some(at)) = (st.curve_drag, response.interact_pointer_pos())
+                && session.pressure_curve_can_delete(i)
+            {
+                st.curve_menu = Some((i, at));
+            }
+            st.curve_drag = None;
+        }
+    }
+    let reset = Rect::from_min_max(
+        pos2(square.left() - CURVE_RESET_OUT, square.bottom() + CURVE_RESET_GAP),
+        pos2(square.right() + CURVE_RESET_OUT, square.bottom() + CURVE_RESET_GAP + 44.0),
+    );
+    p.rect_filled(reset, 8, c(CURVE_RESET));
+    text(p, reset.center(), Align2::CENTER_CENTER, "Reset", regular(17.0), 0xFFFFFF);
+    if hit(ui, ui.scope_id().with("curve reset"), reset, Sense::click()).clicked() {
+        session.pressure_curve_reset();
+        st.curve_menu = None;
+    }
+    if let Some((i, at)) = st.curve_menu {
+        let groups = vec![vec![(i, "Delete".to_owned())]];
+        let (picked, card) = crate::popovers::menu_above(ui, "curve point menu", at, 150.0, &groups);
+        if let Some(i) = picked {
+            session.pressure_curve_delete(i);
+            st.curve_menu = None;
+        } else if ui
+            .input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|q| !card.contains(q)))
+        {
+            st.curve_menu = None;
+        }
     }
 }

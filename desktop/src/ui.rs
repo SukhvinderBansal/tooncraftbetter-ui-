@@ -76,8 +76,8 @@ pub enum Popover {
     Scenes,
     /// The brush library, for the brush tool in hand.
     Brushes,
-    /// The fill tool's settings (its More).
-    FillSettings,
+    /// The Settings sheet (the menu's Settings, or the fill tool's More).
+    Settings,
 }
 
 impl UiState {
@@ -296,7 +296,8 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             c(DARK.foreground),
         );
         if response.clicked() {
-            state.popover = toggle(state.popover, Popover::FillSettings);
+            state.popover = toggle(state.popover, Popover::Settings);
+            state.settings.open(tooncraft_core::SettingsTab::Tools, true);
         }
     } else {
         if let Some(v) = slider(ui, size, tools.size, "size") {
@@ -520,7 +521,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
-        Popover::FillSettings => match crate::settings::fill_sheet(ui, session, &mut state.settings, screen) {
+        Popover::Settings => match crate::settings::sheet(ui, session, &mut state.settings, screen) {
             Some(r) => r,
             None => {
                 state.popover = None;
@@ -622,6 +623,11 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
     };
     if let Some(label) = state.menu_pick.take() {
         match label {
+            "Settings" => {
+                state.settings.open(session.settings_tab(), false);
+                state.popover = Some(Popover::Settings);
+                return;
+            }
             "Flip Canvas X" => session.flip_canvas(true),
             "Flip Canvas Y" => session.flip_canvas(false),
             "Projects" => state.to_projects = true,
@@ -652,7 +658,15 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
             })
             .collect()
     });
+    // over Settings, keys only go to a shortcut waiting for them
+    if state.popover == Some(Popover::Settings) && session.settings_recording().is_none() {
+        return;
+    }
     for (key, m) in presses {
+        // Escape is the sheet's (it stops the waiting, or goes back)
+        if key == egui::Key::Escape && state.popover == Some(Popover::Settings) {
+            continue;
+        }
         let name = match key {
             egui::Key::Comma => ",".to_owned(),
             egui::Key::Period => ".".to_owned(),
@@ -661,8 +675,13 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
             egui::Key::Space => "space".to_owned(),
             other => other.name().to_lowercase(),
         };
-        if session.key(name, m.command, m.shift, m.alt) == Some(tooncraft_core::Shortcut::Fullscreen) {
-            state.fullscreen = !state.fullscreen;
+        match session.key(name, m.command, m.shift, m.alt) {
+            Some(tooncraft_core::Shortcut::Fullscreen) => state.fullscreen = !state.fullscreen,
+            Some(tooncraft_core::Shortcut::Settings) => {
+                state.settings.open(session.settings_tab(), false);
+                state.popover = Some(Popover::Settings);
+            }
+            _ => {}
         }
     }
 }

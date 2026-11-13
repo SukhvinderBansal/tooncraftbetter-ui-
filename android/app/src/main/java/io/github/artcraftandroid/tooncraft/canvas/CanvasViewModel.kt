@@ -2,6 +2,7 @@ package io.github.artcraftandroid.tooncraft.canvas
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import io.github.artcraftandroid.tooncraft.core.Session
@@ -13,6 +14,9 @@ import io.github.artcraftandroid.tooncraft.core.Session
 class CanvasViewModel : ViewModel() {
     /** The project open: a new one, as the app makes it. */
     val session: Session = Session()
+
+    /** The bars hidden (the fullscreen button, or its shortcut). */
+    var fullscreen by mutableStateOf(false)
 
     /** Moves on whenever the session may have changed: what the interface shows is read again. */
     var version by mutableIntStateOf(0)

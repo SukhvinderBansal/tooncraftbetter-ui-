@@ -139,6 +139,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         covered.push(panel);
     }
     canvas_input(ui, session, state, canvas, ppp, &covered);
+    keyboard(ui, session, state);
 
     if !state.fullscreen {
         let p = ui.painter().clone();
@@ -520,6 +521,35 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)));
     if clicked_outside {
         state.popover = None;
+    }
+}
+
+/// Hands key presses to the core's shortcuts (not while a text field has the keyboard).
+fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
+    if ui.ctx().memory(|m| m.focused().is_some()) {
+        return;
+    }
+    let presses: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                _ => None,
+            })
+            .collect()
+    });
+    for (key, m) in presses {
+        let name = match key {
+            egui::Key::Comma => ",".to_owned(),
+            egui::Key::Period => ".".to_owned(),
+            egui::Key::OpenBracket => "[".to_owned(),
+            egui::Key::CloseBracket => "]".to_owned(),
+            egui::Key::Space => "space".to_owned(),
+            other => other.name().to_lowercase(),
+        };
+        if session.key(name, m.command, m.shift, m.alt) == Some(tooncraft_core::Shortcut::Fullscreen) {
+            state.fullscreen = !state.fullscreen;
+        }
     }
 }
 

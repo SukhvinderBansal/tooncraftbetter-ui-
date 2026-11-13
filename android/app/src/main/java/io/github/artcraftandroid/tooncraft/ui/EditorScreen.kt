@@ -76,7 +76,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     val tl = remember(version) { s.timeline() }
     val tools = remember(version) { s.toolState() }
     var labels by remember { mutableStateOf(false) }
-    var fullscreen by remember { mutableStateOf(false) }
+    var fullscreen by vm::fullscreen
     var layersOpen by remember { mutableStateOf(false) }
     var propertiesOpen by remember { mutableStateOf(false) }
     var popover by remember { mutableStateOf<Popover?>(null) }

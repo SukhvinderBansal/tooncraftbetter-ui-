@@ -685,6 +685,39 @@ impl Editor {
         self.go_to_frame(self.frame.saturating_add(1));
     }
 
+    /// Goes to the start of the drawing before the current one on the selected row.
+    pub fn previous_drawing(&mut self) -> bool {
+        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
+        let target = match row.drawing_at(self.frame) {
+            // inside a drawing: back to its start first
+            Some(i) => row.drawings.get(i).filter(|d| d.start < self.frame).map(|d| d.start).or_else(|| {
+                let p = i.checked_sub(1)?;
+                row.drawings.get(p).map(|d| d.start)
+            }),
+            None => row.drawing_before(self.frame).and_then(|i| row.drawings.get(i)).map(|d| d.start),
+        };
+        match target {
+            Some(f) => {
+                self.go_to_frame(f);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Goes to the start of the drawing after the current one on the selected row.
+    pub fn next_drawing(&mut self) -> bool {
+        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
+        let target = row.drawing_after(self.frame).and_then(|i| row.drawings.get(i)).map(|d| d.start);
+        match target {
+            Some(f) => {
+                self.go_to_frame(f);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn select_layer(&mut self, index: usize) {
         self.end_stroke();
         if index < self.clip().map_or(0, |c| c.layers.len()) && index != self.layer {

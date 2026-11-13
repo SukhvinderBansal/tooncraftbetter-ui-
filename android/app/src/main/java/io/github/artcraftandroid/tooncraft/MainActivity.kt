@@ -3,6 +3,7 @@ package io.github.artcraftandroid.tooncraft
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.ui.EditorScreen
 import io.github.artcraftandroid.tooncraft.ui.Look
 
@@ -24,6 +26,26 @@ import io.github.artcraftandroid.tooncraft.ui.Look
  */
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
+
+    /** A hardware keyboard's keys go to the core's shortcuts. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val name = when (keyCode) {
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('a' + (keyCode - KeyEvent.KEYCODE_A)).toString()
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
+            KeyEvent.KEYCODE_COMMA -> ","
+            KeyEvent.KEYCODE_PERIOD -> "."
+            KeyEvent.KEYCODE_LEFT_BRACKET -> "["
+            KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
+            KeyEvent.KEYCODE_SPACE -> "space"
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        if (event.repeatCount > 0) return true
+        val shortcut = vm.session.key(name, event.isCtrlPressed || event.isMetaPressed, event.isShiftPressed, event.isAltPressed)
+            ?: return super.onKeyDown(keyCode, event)
+        if (shortcut == Shortcut.Fullscreen) vm.fullscreen = !vm.fullscreen
+        vm.changed()
+        return true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))

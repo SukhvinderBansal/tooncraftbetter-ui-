@@ -13,6 +13,7 @@ uniffi::setup_scaffolding!();
 pub mod chrome;
 pub mod editor;
 pub mod icons;
+pub mod keys;
 pub mod touch;
 
 #[cfg(target_os = "android")]
@@ -32,6 +33,7 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_gpu::{Renderer, wgpu};
 
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
+pub use keys::Shortcut;
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -563,6 +565,14 @@ impl Session {
     /// Flips the canvas's view across (`across`) or up and down.
     pub fn flip_canvas(&self, across: bool) {
         self.edit(|e| e.flip_canvas(across));
+    }
+
+    /// A key press (see `keys`): runs its shortcut and returns it, or none for a key that has none.
+    pub fn key(&self, key: String, command: bool, shift: bool, alt: bool) -> Option<Shortcut> {
+        let shortcut = keys::shortcut_for(key.to_lowercase(), command, shift, alt)?;
+        let now = self.shared.now();
+        self.edit(|e| keys::run(e, shortcut, now));
+        Some(shortcut)
     }
 
     pub fn undo(&self) -> bool {

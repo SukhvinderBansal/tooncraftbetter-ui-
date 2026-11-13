@@ -10,7 +10,8 @@ use egui::{
 };
 use tooncraft_core::chrome::DARK;
 use tooncraft_core::{
-    BrushEditorView, Control, EditorCard, EditorRow, EditorTab, Phase, RowKind, Session, TextureKind, Thumbnail,
+    BrushAction, BrushEditorView, CollectionAction, Control, EditorCard, EditorRow, EditorTab, LibraryAdd, Phase,
+    RowKind, Session, TextureKind, Thumbnail,
 };
 
 use crate::icons::{self, Icon};
@@ -51,6 +52,113 @@ pub struct BrushUi {
     renaming: Option<String>,
     /// The slider being dragged (its thumb grows).
     dragging: Option<Control>,
+    /// The library's menus: "+" open; a brush's (collection, brush) and a collection's, each with
+    /// the point its arrow points at.
+    add_menu: bool,
+    brush_menu: Option<(u32, u32, Pos2)>,
+    collection_menu: Option<(u32, Pos2)>,
+    /// A brush's or collection's name being typed in place.
+    renaming_brush: Option<(u32, u32, String)>,
+    renaming_collection: Option<(u32, String)>,
+    /// What waits for its alert's answer, and a message to show.
+    confirm: Option<Pending>,
+    message: Option<String>,
+}
+
+/// A step the library's alert asks about first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    DeleteBrush(u32, u32),
+    ResetBrush(u32, u32),
+    DeleteCollection(u32),
+}
+
+/// Where a menu sits: under a point (its arrow up at it) or right of one (its arrow left).
+#[derive(Clone, Copy, Debug)]
+enum MenuAt {
+    Below(Pos2),
+    Right(Pos2),
+}
+
+/// Draws a menu of `items` (label and icon) at `at`; returns the item picked and the card with
+/// its arrow.
+fn action_menu<T: Copy>(ui: &mut Ui, id: &str, at: MenuAt, items: &[(T, String, Icon)]) -> (Option<T>, Rect) {
+    let s = tooncraft_core::brush_sizes();
+    let h = 2.0 * s.menu_pad + items.len() as f32 * s.menu_row;
+    let screen = ui.ctx().content_rect();
+    let (card, arrow) = match at {
+        MenuAt::Below(tip) => {
+            let left = (tip.x - s.menu_width / 2.0).clamp(screen.left() + 10.0, screen.right() - s.menu_width - 10.0);
+            let card = Rect::from_min_size(pos2(left, tip.y + s.menu_arrow), vec2(s.menu_width, h));
+            (card, [pos2(tip.x - 13.0, card.top() + 0.5), tip, pos2(tip.x + 13.0, card.top() + 0.5)])
+        }
+        MenuAt::Right(tip) => {
+            let top =
+                (tip.y - h / 2.0).clamp(screen.top() + 10.0, (screen.bottom() - h - 10.0).max(screen.top() + 10.0));
+            let card = Rect::from_min_size(pos2(tip.x + s.menu_arrow, top), vec2(s.menu_width, h));
+            (card, [pos2(card.left() + 0.5, tip.y - 13.0), tip, pos2(card.left() + 0.5, tip.y + 13.0)])
+        }
+    };
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with((id, "menu")));
+    let p = ui.ctx().layer_painter(layer);
+    crate::ui::popover_card(&p, card);
+    p.add(egui::Shape::convex_polygon(arrow.to_vec(), c(DARK.background3), Stroke::NONE));
+    let edge = Stroke::new(1.0, c(DARK.popover_border));
+    p.line_segment([arrow[0], arrow[1]], edge);
+    p.line_segment([arrow[1], arrow[2]], edge);
+    let mut picked = None;
+    for (n, (item, label, icon)) in items.iter().enumerate() {
+        let row = Rect::from_min_size(
+            pos2(card.left(), card.top() + s.menu_pad + n as f32 * s.menu_row),
+            vec2(card.width(), s.menu_row),
+        );
+        let icon_box =
+            Rect::from_center_size(pos2(row.left() + s.menu_icon_x, row.center().y), vec2(s.menu_icon, s.menu_icon));
+        icons::draw_on(&p, icon_box, *icon, c(DARK.menu_label), c(DARK.background3));
+        text(
+            &p,
+            pos2(row.left() + s.menu_label_x, row.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            regular(s.menu_label_size),
+            DARK.menu_label,
+        );
+        let clicked = egui::Area::new(ui.scope_id().with((id, n)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(row.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked())
+            .inner;
+        if clicked {
+            picked = Some(*item);
+        }
+    }
+    let bounds = card.union(Rect::from_points(&arrow));
+    (picked, bounds)
+}
+
+/// Share: a brush's or collection's file, saved where the user says.
+fn save_shared(file: Option<tooncraft_core::SharedFile>, ext: &str, st: &mut BrushUi) {
+    let Some(file) = file else { return };
+    let Some(path) = rfd::FileDialog::new().set_file_name(&file.name).add_filter("Brushes", &[ext]).save_file() else {
+        return;
+    };
+    if let Err(e) = std::fs::write(&path, &file.bytes) {
+        st.message = Some(format!("{} couldn't be saved: {e}", path.display()));
+    }
+}
+
+/// Import: one brush or collection file from the system's picker.
+fn import_brushes(session: &Session, st: &mut BrushUi) {
+    let Some(path) = rfd::FileDialog::new().add_filter("Brushes", &["tsbrush", "tsbrushes"]).pick_file() else {
+        return;
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let result = std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| session.import_brushes(bytes, name).map_err(|e| e.to_string()));
+    if let Err(e) = result {
+        st.message = Some(format!("{} couldn't be imported: {e}", path.display()));
+    }
 }
 
 fn texture(ui: &Ui, name: &str, t: &Thumbnail) -> TextureHandle {
@@ -100,13 +208,8 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         semibold(s.library_title_size),
         LIBRARY_TEXT,
     );
-    icons::draw_on(
-        &p,
-        Rect::from_min_size(pos2(left + s.library_add_x, top), vec2(50.0, 50.0)),
-        Icon::Add,
-        c(0xC5C5C5),
-        fill,
-    );
+    let add = Rect::from_min_size(pos2(left + s.library_add_x, top), vec2(50.0, 50.0));
+    icons::draw_on(&p, add, Icon::Add, c(0xC5C5C5), fill);
     let list_top = top + s.library_header + 1.0;
     let area = |r: Rect, id: &str| -> egui::Response {
         egui::Area::new(ui.scope_id().with(id))
@@ -125,8 +228,39 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         let icon_box = Rect::from_min_size(pos2(left + s.collection_icon_x, row.top()), vec2(40.0, 40.0));
         icons::draw_on(&p, icon_box, col.icon, c(colour), fill);
         let font = if on { semibold(s.collection_name_size) } else { regular(s.collection_name_size) };
-        text(&p, pos2(left + s.collection_name_x, row.center().y), Align2::LEFT_CENTER, &col.name, font, colour);
-        if area(row, &format!("collection {i}")).clicked() {
+        let name_at = pos2(left + s.collection_name_x, row.center().y);
+        match st.renaming_collection.as_mut().filter(|(c, _)| *c == i as u32) {
+            Some((_, name)) => {
+                let field = Rect::from_min_max(
+                    pos2(name_at.x - 2.0, row.top() + 8.0),
+                    pos2(row.right() - 6.0, row.bottom() - 8.0),
+                );
+                let edit = egui::Area::new(ui.scope_id().with(("rename collection", i)))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(field.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.add_sized(
+                            field.size(),
+                            egui::TextEdit::singleline(name).font(font.clone()).frame(egui::Frame::NONE),
+                        )
+                    })
+                    .inner;
+                if edit.lost_focus() {
+                    let typed = std::mem::take(name);
+                    st.renaming_collection = None;
+                    session.rename_collection(i as u32, typed);
+                } else {
+                    edit.request_focus();
+                }
+            }
+            None => {
+                text(&p, name_at, Align2::LEFT_CENTER, &col.name, font, colour);
+            }
+        }
+        let response = area(row, &format!("collection {i}"));
+        if response.secondary_clicked() || response.long_touched() {
+            st.collection_menu = Some((i as u32, pos2(row.right() - 4.0, row.center().y)));
+        } else if response.clicked() {
             session.show_brush_collection(i as u32);
         }
     }
@@ -159,30 +293,209 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             pc.image(t.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         let name_font = medium(s.brush_name_size);
-        text(
-            &pc,
-            pos2(cell.left() + s.brush_name_x, cell.top() + s.brush_name_y),
-            Align2::LEFT_CENTER,
-            &b.name,
-            name_font,
-            if on { SELECTED_NAME } else { LIBRARY_TEXT },
-        );
+        let name_at = pos2(cell.left() + s.brush_name_x, cell.top() + s.brush_name_y);
+        match st.renaming_brush.as_mut().filter(|(c, k, _)| *c == view.shown && *k == i as u32) {
+            Some((_, _, name)) => {
+                let field = Rect::from_min_max(
+                    pos2(name_at.x - 2.0, name_at.y - 9.0),
+                    pos2(cell.right() - 9.0, name_at.y + 9.0),
+                );
+                let edit = egui::Area::new(ui.scope_id().with(("rename brush", i)))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(field.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.add_sized(
+                            field.size(),
+                            egui::TextEdit::singleline(name).font(name_font.clone()).frame(egui::Frame::NONE),
+                        )
+                    })
+                    .inner;
+                if edit.lost_focus() {
+                    let typed = std::mem::take(name);
+                    st.renaming_brush = None;
+                    session.rename_brush(view.shown, i as u32, typed);
+                } else {
+                    edit.request_focus();
+                }
+            }
+            None => {
+                text(
+                    &pc,
+                    name_at,
+                    Align2::LEFT_CENTER,
+                    &b.name,
+                    name_font,
+                    if on { SELECTED_NAME } else { LIBRARY_TEXT },
+                );
+            }
+        }
         if b.vector_shape || b.vector_stroke {
             let badge = Rect::from_min_size(pos2(cell.right() - 28.0, cell.top() + 4.0), vec2(24.0, 24.0));
             icons::draw_on(&pc, badge, Icon::CollectionVector, c(DARK.foreground), fill);
         }
-        if cell.bottom() <= cells_clip.bottom() && area(cell, &format!("brush cell {i}")).clicked() {
-            session.pick_brush(i as u32);
+        if cell.bottom() <= cells_clip.bottom() {
+            let response = area(cell, &format!("brush cell {i}"));
+            if response.secondary_clicked() || response.long_touched() {
+                st.brush_menu = Some((view.shown, i as u32, pos2(cell.right() - 4.0, cell.center().y)));
+            } else if response.clicked() {
+                session.pick_brush(i as u32);
+            }
         }
     }
     p.rect_filled(edit, 8, c(EDIT_BUTTON));
     text(&p, edit.center(), Align2::CENTER_CENTER, "Edit Brush", regular(s.edit_button_size), EDIT_TEXT);
-    let open = area(edit, "edit brush").clicked() && session.open_brush_editor();
+    let mut open = area(edit, "edit brush").clicked() && session.open_brush_editor();
+    let mut bounds = card.union(Rect::from_min_max(pos2(tip_x, ay - half), pos2(left, ay + half)));
+    // "+" and its menu
+    if area(add, "library add").clicked() {
+        st.add_menu = !st.add_menu;
+        st.brush_menu = None;
+        st.collection_menu = None;
+    }
+    if st.add_menu {
+        let items: Vec<_> = tooncraft_core::library_add_actions()
+            .into_iter()
+            .map(|a| (a, tooncraft_core::library_add_label(a), tooncraft_core::library_add_icon(a)))
+            .collect();
+        let (picked, r) =
+            action_menu(ui, "library add", MenuAt::Below(pos2(add.center().x, add.bottom() - 6.0)), &items);
+        bounds = bounds.union(r);
+        if let Some(action) = picked {
+            st.add_menu = false;
+            match action {
+                LibraryAdd::NewBrush => session.new_brush(),
+                LibraryAdd::NewCollection => {
+                    let c = session.new_collection();
+                    st.renaming_collection = Some((c, tooncraft_core::brushes::UNNAMED.to_owned()));
+                }
+                LibraryAdd::Import => import_brushes(session, st),
+            }
+        } else if clicked_off(ui, r.union(add)) {
+            st.add_menu = false;
+        }
+    }
+    if let Some((col, i, at)) = st.brush_menu {
+        let items: Vec<_> = session
+            .brush_actions(col, i)
+            .into_iter()
+            .map(|a| (a, tooncraft_core::brush_action_label(a), tooncraft_core::brush_action_icon(a)))
+            .collect();
+        let (picked, r) = action_menu(ui, "brush menu", MenuAt::Right(at), &items);
+        bounds = bounds.union(r);
+        if let Some(action) = picked {
+            st.brush_menu = None;
+            match action {
+                BrushAction::Rename => {
+                    let name = view.brushes.get(i as usize).map(|b| b.name.clone()).unwrap_or_default();
+                    st.renaming_brush = Some((col, i, name));
+                }
+                BrushAction::Share => save_shared(session.brush_file(col, i), "tsbrush", st),
+                BrushAction::Reset => st.confirm = Some(Pending::ResetBrush(col, i)),
+                BrushAction::Delete => st.confirm = Some(Pending::DeleteBrush(col, i)),
+                BrushAction::Edit => {
+                    if session.brush_action(col, i, action) {
+                        open = true;
+                    }
+                }
+                BrushAction::Duplicate => {
+                    session.brush_action(col, i, action);
+                }
+            }
+        } else if clicked_off(ui, r) {
+            st.brush_menu = None;
+        }
+    }
+    if let Some((col, at)) = st.collection_menu {
+        let items: Vec<_> = session
+            .collection_actions(col)
+            .into_iter()
+            .map(|a| (a, tooncraft_core::collection_action_label(a), tooncraft_core::collection_action_icon(a)))
+            .collect();
+        let (picked, r) = action_menu(ui, "collection menu", MenuAt::Right(at), &items);
+        bounds = bounds.union(r);
+        if let Some(action) = picked {
+            st.collection_menu = None;
+            match action {
+                CollectionAction::Rename => {
+                    let name = view.collections.get(col as usize).map(|c| c.name.clone()).unwrap_or_default();
+                    st.renaming_collection = Some((col, name));
+                }
+                CollectionAction::Share => save_shared(session.collection_file(col), "tsbrushes", st),
+                CollectionAction::Delete => st.confirm = Some(Pending::DeleteCollection(col)),
+                CollectionAction::Duplicate => {
+                    session.collection_action(col, action);
+                }
+            }
+        } else if clicked_off(ui, r) {
+            st.collection_menu = None;
+        }
+    }
+    if let Some(pending) = st.confirm {
+        let (col, index, reset) = match pending {
+            Pending::DeleteBrush(c, i) => (c, Some(i), false),
+            Pending::ResetBrush(c, i) => (c, Some(i), true),
+            Pending::DeleteCollection(c) => (c, None, false),
+        };
+        match session.library_confirm(col, index, reset) {
+            Some(ask) => {
+                let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
+                match crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+                    Some(1) => {
+                        st.confirm = None;
+                        match pending {
+                            Pending::DeleteBrush(c, i) => session.brush_action(c, i, BrushAction::Delete),
+                            Pending::ResetBrush(c, i) => session.brush_action(c, i, BrushAction::Reset),
+                            Pending::DeleteCollection(c) => session.collection_action(c, CollectionAction::Delete),
+                        };
+                    }
+                    Some(_) => st.confirm = None,
+                    None => {}
+                }
+            }
+            None => st.confirm = None,
+        }
+        bounds = screen;
+    }
+    if let Some(message) = st.message.clone() {
+        if crate::projects::top_alert(ui, screen, "Brushes", &message, &[("OK", false)]).is_some() {
+            st.message = None;
+        }
+        bounds = screen;
+    }
     if open {
         st.scroll = 0.0;
         st.scroll_tab = None;
+        st.add_menu = false;
+        st.brush_menu = None;
+        st.collection_menu = None;
     }
-    (card.union(Rect::from_min_max(pos2(tip_x, ay - half), pos2(left, ay + half))), open)
+    (bounds, open)
+}
+
+/// Opens one of the library's menus for a snapshot: `add` ("+"), `brush` (the shown collection's
+/// second brush) or `collection` (the shown collection), for a screen whose top left is `origin`.
+pub fn open_menu(session: &Session, st: &mut BrushUi, which: &str, origin: Pos2) {
+    let s = tooncraft_core::brush_sizes();
+    let left = origin.x + tooncraft_core::chrome::SIDE_BAR + 11.5 + s.library_arrow_depth;
+    let list_top = origin.y + tooncraft_core::chrome::TOP_BAR + s.library_top_gap + s.library_header + 1.0;
+    let shown = session.brush_library().shown;
+    match which {
+        "add" => st.add_menu = true,
+        "brush" => {
+            let y = list_top + 1.5 * s.brush_cell_height;
+            st.brush_menu = Some((shown, 1, pos2(left + s.brush_cell_x + s.brush_cell_width - 4.0, y)));
+        }
+        "collection" => {
+            let y = list_top + (shown as f32 + 0.5) * s.collection_row;
+            st.collection_menu = Some((shown, pos2(left + 1.0 + s.collection_width - 4.0, y)));
+        }
+        _ => {}
+    }
+}
+
+/// Whether a press landed outside `r` this frame.
+fn clicked_off(ui: &Ui, r: Rect) -> bool {
+    ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !r.contains(at)))
 }
 
 // ---- the editor ----

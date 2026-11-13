@@ -139,10 +139,18 @@ fn brush_scene(session: &Session, state: &mut UiState, scene: &str) {
     use tooncraft_core::{Control, EditorTab, TextureKind};
     if let Some(n) = scene.strip_prefix("brushes") {
         session.open_brush_library();
-        // `brushes-<n>`: the library showing collection n
+        // `brushes-<n>`: the library showing collection n; `brushes-add`, `brushes-menu` and
+        // `brushes-colmenu`: its "+" menu, a brush's and the collection's long-press menus
         if let Some(n) = n.strip_prefix('-').and_then(|n| n.parse::<u32>().ok()) {
             session.show_brush_collection(n);
         }
+        let menu = match n {
+            "-add" => "add",
+            "-menu" => "brush",
+            "-colmenu" => "collection",
+            _ => "",
+        };
+        crate::brushes::open_menu(session, &mut state.brushes, menu, egui::Pos2::ZERO);
         state.popover = Some(crate::ui::Popover::Brushes);
         // the brush tool's button: the third in the tool bar
         state.popover_anchor = egui::pos2(25.0, tooncraft_core::chrome::TOP_BAR + 2.5 * 50.0);

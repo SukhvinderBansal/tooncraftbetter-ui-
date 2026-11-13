@@ -1,0 +1,795 @@
+//! The brush library popover and the brush editor in egui: the popover's collections and brush
+//! cells (previews drawn by the core), the editor's header, tab rail, cards of controls, pushed
+//! pickers, textures sheet and scratch pad. Sizes come from the core's `brush_sizes`; what each
+//! control shows and does is the core's.
+
+use std::collections::HashMap;
+
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2,
+};
+use tooncraft_core::chrome::DARK;
+use tooncraft_core::{
+    BrushEditorView, Control, EditorCard, EditorRow, EditorTab, Phase, RowKind, Session, TextureKind, Thumbnail,
+};
+
+use crate::icons::{self, Icon};
+use crate::ui::{bold, c, medium, semibold};
+
+/// Colours measured on the reference (beyond the theme's).
+const LABEL: u32 = 0xB3B3B3;
+const TRACK: u32 = 0x636363;
+const TOGGLE_OFF: u32 = 0x454545;
+const TAB_LABEL: u32 = 0x868686;
+const TITLE: u32 = 0xDADADA;
+const LIBRARY_TEXT: u32 = 0x9D9D9D;
+const COLLECTION_TEXT: u32 = 0x747474;
+const SELECTED_CELL: u32 = 0x59828C;
+const SELECTED_NAME: u32 = 0xD0D8D9;
+const EDIT_BUTTON: u32 = 0x3F5257;
+const EDIT_TEXT: u32 = 0xDCDFDE;
+const PAD: u32 = 0x1A1A1A;
+const ACTION_BUTTON: u32 = 0x505050;
+const ACTION_TEXT: u32 = 0xDEDEDE;
+const HEADING: u32 = 0xB0B0B0;
+const PICKER_SELECTED: u32 = 0x3C4F54;
+const SEARCH: u32 = 0x373737;
+
+/// What the brush interface keeps between frames: pictures made from the core's, scrolling, and
+/// pointers held.
+#[derive(Default)]
+pub struct BrushUi {
+    previews: HashMap<(u32, u32), (u64, TextureHandle)>,
+    pictures: HashMap<(String, u32), TextureHandle>,
+    scratch: Option<(u64, TextureHandle)>,
+    scratch_down: bool,
+    /// The options column's and the textures sheet's scroll, and the tab they belong to.
+    scroll: f32,
+    scroll_tab: Option<EditorTab>,
+    sheet_scroll: f32,
+    /// The brush's name while it is being typed.
+    renaming: Option<String>,
+    /// The slider being dragged (its thumb grows).
+    dragging: Option<Control>,
+}
+
+fn texture(ui: &Ui, name: &str, t: &Thumbnail) -> TextureHandle {
+    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+    ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR)
+}
+
+fn text(p: &egui::Painter, at: Pos2, align: Align2, s: &str, font: FontId, colour: u32) -> Rect {
+    p.text(at, align, s, font, c(colour))
+}
+
+fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+// ---- the library popover ----
+
+/// The library popover beside the tool bar, its arrow toward the tool at `anchor` (the button's
+/// middle). Returns the card's rect and whether the editor was asked for.
+pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, screen: Rect) -> (Rect, bool) {
+    let s = tooncraft_core::brush_sizes();
+    let bar_right = screen.left() + tooncraft_core::chrome::SIDE_BAR;
+    let tip_x = bar_right + 11.5;
+    let left = tip_x + s.library_arrow_depth;
+    let top = screen.top() + tooncraft_core::chrome::TOP_BAR + s.library_top_gap;
+    let bottom = (screen.bottom() - s.library_bottom_gap).max(top + 200.0);
+    let card = Rect::from_min_max(pos2(left, top), pos2(left + s.library_width, bottom));
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("brush library"));
+    let p = ui.ctx().layer_painter(layer);
+    let fill = c(DARK.background3);
+    let edge = Stroke::new(1.0, c(DARK.popover_border));
+    p.rect_filled(card, CornerRadius::same(14), fill);
+    p.rect_stroke(card, CornerRadius::same(14), edge, StrokeKind::Inside);
+    // the arrow toward the tool
+    let ay = anchor.y.clamp(top + 26.0, bottom - 26.0);
+    let half = s.library_arrow_half;
+    let (a0, tip, a1) = (pos2(left + 1.0, ay - half), pos2(tip_x, ay), pos2(left + 1.0, ay + half));
+    p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], fill, Stroke::NONE));
+    p.line_segment([a0 + vec2(-0.5, 0.0), tip], edge);
+    p.line_segment([tip, a1 + vec2(-0.5, 0.0)], edge);
+    let view = session.brush_library();
+    text(
+        &p,
+        pos2(left + s.library_title_x, top + 25.0),
+        Align2::LEFT_CENTER,
+        "Brushes",
+        semibold(s.library_title_size),
+        LIBRARY_TEXT,
+    );
+    icons::draw_on(
+        &p,
+        Rect::from_min_size(pos2(left + s.library_add_x, top), vec2(50.0, 50.0)),
+        Icon::Add,
+        c(0xC5C5C5),
+        fill,
+    );
+    let list_top = top + s.library_header + 1.0;
+    let area = |r: Rect, id: &str| -> egui::Response {
+        egui::Area::new(ui.scope_id().with(id))
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click()))
+            .inner
+    };
+    for (i, col) in view.collections.iter().enumerate() {
+        let row = Rect::from_min_size(
+            pos2(left + 1.0, list_top + i as f32 * s.collection_row),
+            vec2(s.collection_width, s.collection_row),
+        );
+        let on = i as u32 == view.shown;
+        let colour = if on { LIBRARY_TEXT } else { COLLECTION_TEXT };
+        let icon_box = Rect::from_min_size(pos2(left + s.collection_icon_x, row.top()), vec2(40.0, 40.0));
+        icons::draw_on(&p, icon_box, col.icon, c(colour), fill);
+        let font = if on { semibold(s.collection_name_size) } else { regular(s.collection_name_size) };
+        text(&p, pos2(left + s.collection_name_x, row.center().y), Align2::LEFT_CENTER, &col.name, font, colour);
+        if area(row, &format!("collection {i}")).clicked() {
+            session.show_brush_collection(i as u32);
+        }
+    }
+    let edit = Rect::from_min_max(
+        pos2(left + s.edit_button_inset, bottom - s.edit_button_inset - s.edit_button_height),
+        pos2(card.right() - s.edit_button_inset, bottom - s.edit_button_inset),
+    );
+    let cells_clip = Rect::from_min_max(pos2(left + s.brush_cell_x, list_top), pos2(card.right(), edit.top() - 7.0));
+    let pc = p.with_clip_rect(cells_clip);
+    for (i, b) in view.brushes.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            pos2(left + s.brush_cell_x, list_top + i as f32 * s.brush_cell_height),
+            vec2(s.brush_cell_width, s.brush_cell_height),
+        );
+        let on = view.selected == Some(i as u32);
+        if on {
+            pc.rect_filled(cell.shrink2(vec2(0.0, 0.25)), 8, c(SELECTED_CELL));
+        }
+        let key = (view.shown, i as u32);
+        let fresh = st.previews.get(&key).is_some_and(|(v, _)| *v == b.version);
+        if !fresh {
+            let ppp = ui.ctx().pixels_per_point();
+            let (w, h) = ((cell.width() * ppp).round() as u32, (cell.height() * ppp).round() as u32);
+            if let Some(t) = session.brush_preview(view.shown, i as u32, w, h) {
+                let handle = texture(ui, &format!("brush preview {key:?}"), &t);
+                st.previews.insert(key, (b.version, handle));
+            }
+        }
+        if let Some((_, t)) = st.previews.get(&key) {
+            pc.image(t.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let name_font = medium(s.brush_name_size);
+        text(
+            &pc,
+            pos2(cell.left() + s.brush_name_x, cell.top() + s.brush_name_y),
+            Align2::LEFT_CENTER,
+            &b.name,
+            name_font,
+            if on { SELECTED_NAME } else { LIBRARY_TEXT },
+        );
+        if b.vector_shape || b.vector_stroke {
+            let badge = Rect::from_min_size(pos2(cell.right() - 28.0, cell.top() + 4.0), vec2(24.0, 24.0));
+            icons::draw_on(&pc, badge, Icon::CollectionVector, c(DARK.foreground), fill);
+        }
+        if cell.bottom() <= cells_clip.bottom() && area(cell, &format!("brush cell {i}")).clicked() {
+            session.pick_brush(i as u32);
+        }
+    }
+    p.rect_filled(edit, 8, c(EDIT_BUTTON));
+    text(&p, edit.center(), Align2::CENTER_CENTER, "Edit Brush", regular(s.edit_button_size), EDIT_TEXT);
+    let open = area(edit, "edit brush").clicked() && session.open_brush_editor();
+    if open {
+        st.scroll = 0.0;
+        st.scroll_tab = None;
+    }
+    (card.union(Rect::from_min_max(pos2(tip_x, ay - half), pos2(left, ay + half))), open)
+}
+
+// ---- the editor ----
+
+/// The brush editor over the whole screen.
+pub fn editor(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView) {
+    let s = tooncraft_core::brush_sizes();
+    let screen = ui.max_rect();
+    let ppp = ui.ctx().pixels_per_point();
+    let p = ui.painter().clone();
+    p.rect_filled(screen, 0, c(DARK.background2));
+    // the scratch pad
+    let pad = Rect::from_min_max(pos2(screen.left() + s.pad_x, screen.top() + s.editor_header), screen.max);
+    p.rect_filled(pad, 0, c(PAD));
+    scratch_pad(ui, session, st, view, pad, ppp);
+    header(ui, session, &p, screen);
+    tab_rail(ui, session, &p, view, screen);
+    if let Some(control) = view.picker {
+        picker(ui, session, &p, view, control, screen);
+    } else {
+        options(ui, session, st, view, screen);
+    }
+    if let Some(kind) = view.textures {
+        textures_sheet(ui, session, st, kind, screen);
+    }
+}
+
+fn button(ui: &mut Ui, p: &egui::Painter, r: Rect, label: &str, fill: u32, id: &str) -> bool {
+    p.rect_filled(r, 8, c(fill));
+    text(
+        p,
+        r.center(),
+        Align2::CENTER_CENTER,
+        label,
+        regular(tooncraft_core::brush_sizes().editor_button_size),
+        DARK.foreground,
+    );
+    ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
+}
+
+fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
+    let s = tooncraft_core::brush_sizes();
+    let (x, top) = (screen.left(), screen.top());
+    text(p, pos2(x + s.editor_title_x, top + 22.5), Align2::LEFT_CENTER, "Brush", bold(s.editor_title_size), TITLE);
+    text(p, pos2(x + s.editor_title_x, top + 43.5), Align2::LEFT_CENTER, "Editor", bold(s.editor_title_size), TITLE);
+    let b = |bx: f32| {
+        Rect::from_min_size(pos2(x + bx, top + s.editor_button_y), vec2(s.editor_button_width, s.editor_button_height))
+    };
+    if button(ui, p, b(s.done_x), "Done", DARK.accent2, "done") {
+        session.close_brush_editor(true);
+    }
+    if button(ui, p, b(s.cancel_x), "Cancel", DARK.background4, "cancel") {
+        session.close_brush_editor(false);
+    }
+    if button(ui, p, b(s.clear_x), "Clear", DARK.background4, "clear") {
+        session.clear_scratch();
+    }
+    // the pad's own size and strength sliders, and its colour
+    let tools = session.tool_state();
+    let mid = top + s.editor_header / 2.0;
+    for (sx, value, id) in [(s.pad_size_x, tools.size, "pad size"), (s.pad_strength_x, tools.strength, "pad strength")]
+    {
+        let r = Rect::from_min_size(pos2(x + sx, mid - 15.0), vec2(s.pad_slider_width, 30.0));
+        if let Some(v) = bar_slider(ui, p, r, value, id) {
+            if id == "pad size" {
+                session.set_brush_size(v);
+            } else {
+                session.set_brush_strength(v);
+            }
+        }
+    }
+    p.circle_filled(pos2(x + s.pad_colour_x + 15.0, mid), 15.0, Color32::WHITE);
+}
+
+/// A slider with a 30-unit thumb (the bars' kind). Returns a new value while dragged.
+fn bar_slider(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: f32, id: &str) -> Option<f32> {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let half = 15.0;
+    let (x0, x1) = (rect.left() + half, rect.right() - half);
+    let mut v = value.clamp(0.0, 1.0);
+    let mut out = None;
+    if (response.dragged() || response.clicked())
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        v = ((at.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        out = Some(v);
+    }
+    let y = rect.center().y;
+    let track = Rect::from_min_max(pos2(rect.left(), y - 2.0), pos2(rect.right(), y + 2.0));
+    p.rect_filled(track, 2, c(DARK.slider_track));
+    let tx = x0 + (x1 - x0) * v;
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
+    p.circle_filled(pos2(tx, y), half, c(DARK.foreground));
+    out
+}
+
+/// A tab's label on one line, or on two smaller ones when it is too wide for the rail.
+fn tab_label_lines(p: &egui::Painter, tab: EditorTab, size: f32, room: f32) -> Vec<String> {
+    let label = tooncraft_core::editor_tab_label(tab);
+    let wide = p.layout_no_wrap(label.clone(), regular(size), Color32::WHITE).size().x > room;
+    if wide && label.contains(' ') { label.split(' ').map(str::to_owned).collect() } else { vec![label] }
+}
+
+fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorView, screen: Rect) {
+    let s = tooncraft_core::brush_sizes();
+    let mut y = screen.top() + s.editor_header + s.content_top;
+    let chip = |y: f32| {
+        Rect::from_min_size(pos2(screen.left() + s.tab_chip_x, y + 1.0), vec2(s.tab_chip_width, s.tab_row - 2.0))
+    };
+    for tab in &view.tabs {
+        let on = *tab == view.tab;
+        let row = Rect::from_min_size(pos2(screen.left(), y), vec2(s.tab_rail, s.tab_row));
+        if on {
+            p.rect_filled(chip(y), 9, c(DARK.accent2));
+        }
+        let colour = if on { DARK.foreground } else { TAB_LABEL };
+        let under = if on { DARK.accent2 } else { DARK.background2 };
+        let mid_x = screen.left() + s.tab_rail / 2.0;
+        icons::draw_on(
+            p,
+            Rect::from_center_size(pos2(mid_x, y + 20.5), vec2(50.0, 50.0)),
+            tooncraft_core::editor_tab_icon(*tab),
+            c(colour),
+            c(under),
+        );
+        let lines = tab_label_lines(p, *tab, s.tab_label_size, s.tab_chip_width - 4.0);
+        if lines.len() == 1 {
+            text(p, pos2(mid_x, y + 39.75), Align2::CENTER_CENTER, &lines.join(""), regular(s.tab_label_size), colour);
+        } else {
+            for (k, line) in lines.iter().enumerate() {
+                text(p, pos2(mid_x, y + 36.0 + k as f32 * 8.0), Align2::CENTER_CENTER, line, regular(8.5), colour);
+            }
+        }
+        if ui.interact(row, ui.scope_id().with(("tab", *tab as u8)), Sense::click()).clicked() {
+            session.select_editor_tab(*tab);
+        }
+        y += s.tab_row;
+        // with the dual brush on, its two brushes follow its tab
+        if *tab == EditorTab::DualBrush
+            && let Some(secondary) = view.dual
+        {
+            for second in [false, true] {
+                let row = Rect::from_min_size(pos2(screen.left(), y), vec2(s.tab_rail, s.tab_row));
+                if second == secondary {
+                    p.rect_filled(chip(y), 9, c(DARK.accent2));
+                }
+                p.circle_filled(row.center(), 14.0, Color32::WHITE);
+                if ui.interact(row, ui.scope_id().with(("dual", second)), Sense::click()).clicked() {
+                    session.select_dual_brush(second);
+                }
+                y += s.tab_row;
+            }
+        }
+    }
+}
+
+fn options(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView, screen: Rect) {
+    let s = tooncraft_core::brush_sizes();
+    if st.scroll_tab != Some(view.tab) {
+        st.scroll = 0.0;
+        st.scroll_tab = Some(view.tab);
+    }
+    let column = Rect::from_min_max(
+        pos2(screen.left() + s.options_x, screen.top() + s.editor_header),
+        pos2(screen.left() + s.options_x + s.options_width, screen.bottom()),
+    );
+    let cards = session.brush_editor_cards();
+    let total: f32 = s.content_top + cards.iter().map(|c| c.height + s.card_gap).sum::<f32>();
+    // the wheel scrolls the column when it is longer than the screen
+    if ui.rect_contains_pointer(column) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        st.scroll = (st.scroll - wheel).clamp(0.0, (total - column.height()).max(0.0));
+    }
+    let p = ui.painter().with_clip_rect(column);
+    let mut y = column.top() + s.content_top - st.scroll;
+    for (k, card) in cards.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(screen.left() + s.card_x, y), vec2(s.card_width, card.height));
+        if r.bottom() > column.top() && r.top() < column.bottom() {
+            draw_card(ui, session, st, &p, card, r, column, k);
+        }
+        y += card.height + s.card_gap;
+    }
+}
+
+fn draw_card(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut BrushUi,
+    p: &egui::Painter,
+    card: &EditorCard,
+    r: Rect,
+    column: Rect,
+    k: usize,
+) {
+    let s = tooncraft_core::brush_sizes();
+    p.rect_filled(r, s.card_radius.round() as u8, c(DARK.background4));
+    let mut y = r.top() + s.card_pad;
+    if let Some(title) = &card.title {
+        text(
+            p,
+            pos2(r.left() + s.card_inset, y + s.card_title / 2.0),
+            Align2::LEFT_CENTER,
+            title,
+            semibold(s.title_size),
+            LABEL,
+        );
+        y += s.card_title;
+    }
+    for (j, row) in card.rows.iter().enumerate() {
+        let rr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), row.height));
+        if rr.intersects(column) {
+            draw_row(ui, session, st, p, row, rr, (k, j));
+        }
+        y += row.height;
+    }
+}
+
+fn draw_row(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut BrushUi,
+    p: &egui::Painter,
+    row: &EditorRow,
+    r: Rect,
+    key: (usize, usize),
+) {
+    let s = tooncraft_core::brush_sizes();
+    let (x0, x1) = (r.left() + s.card_inset, r.right() - s.card_inset);
+    let id = ui.scope_id().with(("row", key));
+    match &row.kind {
+        RowKind::Slider { position, text: value } => {
+            text(p, pos2(x0, r.top() + 22.0), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            text(p, pos2(x1, r.top() + 22.0), Align2::RIGHT_CENTER, value, regular(s.value_size), LABEL);
+            let ty = r.top() + 43.5;
+            let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
+            let response = ui.interact(r, id, Sense::click_and_drag());
+            let mut pos = position.clamp(0.0, 1.0);
+            if (response.dragged() || response.clicked())
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                pos = ((at.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+                session.set_editor_slider(row.control, pos);
+            }
+            st.dragging =
+                if response.dragged() { Some(row.control) } else { st.dragging.filter(|c| *c != row.control) };
+            let tx = x0 + (x1 - x0) * pos;
+            p.rect_filled(track, 2, c(TRACK));
+            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.foreground));
+            let radius = if st.dragging == Some(row.control) { 15.0 } else { 6.0 };
+            p.circle_filled(pos2(tx, ty), radius, Color32::WHITE);
+        }
+        RowKind::Toggle { on } => {
+            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            let sw = Rect::from_min_size(pos2(x1 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
+            p.rect_filled(sw, 15.5, c(if *on { DARK.accent1 } else { TOGGLE_OFF }));
+            let kx = if *on { sw.right() - 15.5 } else { sw.left() + 15.5 };
+            p.circle_filled(pos2(kx, sw.center().y), 13.5, Color32::WHITE);
+            if ui.interact(r, id, Sense::click()).clicked() {
+                session.set_editor_toggle(row.control, !on);
+            }
+        }
+        RowKind::Choice { value } => {
+            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            text(
+                p,
+                pos2(x1 - 22.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                value,
+                regular(s.choice_size),
+                DARK.foreground,
+            );
+            icons::draw_on(
+                p,
+                Rect::from_center_size(pos2(x1 - 7.5, r.center().y), vec2(25.0, 25.0)),
+                Icon::Chevron,
+                c(TITLE),
+                c(DARK.background4),
+            );
+            if ui.interact(r, id, Sense::click()).clicked() {
+                session.open_editor_picker(Some(row.control));
+            }
+        }
+        RowKind::Segments { labels, chosen } => {
+            let seg = Rect::from_min_max(pos2(x0, r.center().y - 16.0), pos2(x1, r.center().y + 16.0));
+            if let Some(i) = segments(ui, p, seg, labels, *chosen as usize, id) {
+                session.set_editor_segment(row.control, i as u32);
+            }
+        }
+        RowKind::Texture { id: tex } => {
+            let side = s.texture_preview;
+            let pr = Rect::from_center_size(r.center(), vec2(side, side));
+            let ppp = ui.ctx().pixels_per_point();
+            let px = (side * ppp).round() as u32;
+            if let Some(t) = picture(ui, session, st, tex, px) {
+                p.image(t.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), c(DARK.foreground));
+            }
+            if ui.interact(r, id, Sense::click()).clicked() {
+                let kind = if matches!(row.control, Control::Texture { kind: TextureKind::Grain }) {
+                    TextureKind::Grain
+                } else {
+                    TextureKind::Shape
+                };
+                st.sheet_scroll = 0.0;
+                session.open_textures(Some(kind));
+            }
+        }
+        RowKind::Text { value } => {
+            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            if let Some(name) = st.renaming.as_mut() {
+                let field = Rect::from_min_max(pos2(r.center().x - 30.0, r.top() + 8.0), pos2(x1, r.bottom() - 8.0));
+                let edit = ui.put(
+                    field,
+                    egui::TextEdit::singleline(name)
+                        .font(regular(s.label_size))
+                        .align(egui::Align2::RIGHT_CENTER)
+                        .frame(egui::Frame::NONE),
+                );
+                if edit.lost_focus() {
+                    let typed = std::mem::take(name);
+                    st.renaming = None;
+                    session.rename_edited_brush(typed);
+                } else {
+                    edit.request_focus();
+                }
+            } else {
+                text(p, pos2(x1, r.center().y), Align2::RIGHT_CENTER, value, regular(15.0), DARK.foreground);
+                if ui.interact(r, id, Sense::click()).clicked() {
+                    st.renaming = Some(value.clone());
+                }
+            }
+        }
+        RowKind::Button => {
+            let b = Rect::from_min_max(pos2(x0, r.top() + 3.0), pos2(x1, r.bottom() - 3.0));
+            p.rect_filled(b, 8, c(ACTION_BUTTON));
+            text(p, b.center(), Align2::CENTER_CENTER, &row.label, regular(16.0), ACTION_TEXT);
+            if ui.interact(b, id, Sense::click()).clicked() {
+                match row.control {
+                    Control::Reset => session.reset_edited_brush(),
+                    Control::Share => share(session),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// The app's segmented control: a track with the chosen segment raised, 13-unit labels. Returns
+/// a newly chosen segment.
+fn segments(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    labels: &[String],
+    chosen: usize,
+    id: egui::Id,
+) -> Option<usize> {
+    p.rect_filled(rect, 8, c(0x383838));
+    let w = rect.width() / labels.len().max(1) as f32;
+    let mut picked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let part = Rect::from_min_size(pos2(rect.left() + i as f32 * w, rect.top()), vec2(w, rect.height()));
+        if i == chosen {
+            p.rect_filled(part.shrink(2.0), 6, c(0x737373));
+        }
+        let font = if i == chosen { semibold(13.0) } else { regular(13.0) };
+        text(p, part.center(), Align2::CENTER_CENTER, label, font, 0xFFFFFF);
+        if ui.interact(part, id.with(i), Sense::click()).clicked() && i != chosen {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// Share: the brush's file, saved where the user chooses.
+fn share(session: &Session) {
+    let Some(bytes) = session.edited_brush_file() else { return };
+    let name = session.brush_editor().map_or_else(|| "Brush".to_owned(), |v| v.name);
+    let Some(path) =
+        rfd::FileDialog::new().set_file_name(format!("{name}.tsbrush")).add_filter("Brush", &["tsbrush"]).save_file()
+    else {
+        return;
+    };
+    if let Err(e) = std::fs::write(&path, bytes) {
+        log::error!("sharing the brush to {}: {e}", path.display());
+    }
+}
+
+/// A texture's picture at `px` pixels, made once.
+fn picture(ui: &Ui, session: &Session, st: &mut BrushUi, id: &str, px: u32) -> Option<TextureHandle> {
+    let key = (id.to_owned(), px);
+    if let Some(t) = st.pictures.get(&key) {
+        return Some(t.clone());
+    }
+    let pic = session.texture_picture(id.to_owned(), px)?;
+    let t = texture(ui, &format!("texture {id} {px}"), &pic);
+    st.pictures.insert(key, t.clone());
+    Some(t)
+}
+
+/// A pushed picker's list in place of the options column, with its back button.
+fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorView, control: Control, screen: Rect) {
+    let s = tooncraft_core::brush_sizes();
+    let (x0, x1) = (screen.left() + s.options_x, screen.left() + s.options_x + s.options_width);
+    let column = Rect::from_min_max(pos2(x0, screen.top()), pos2(x1, screen.bottom()));
+    p.rect_filled(column, 0, c(DARK.background2));
+    let head = Rect::from_min_max(column.min, pos2(x1, screen.top() + s.editor_header));
+    p.rect_filled(head, 0, c(DARK.background3));
+    icons::draw_on(
+        p,
+        Rect::from_center_size(pos2(x0 + 21.0, head.center().y), vec2(40.0, 40.0)),
+        Icon::Back,
+        c(LIBRARY_TEXT),
+        c(DARK.background3),
+    );
+    text(
+        p,
+        pos2(x0 + 36.0, head.center().y),
+        Align2::LEFT_CENTER,
+        "Properties",
+        regular(s.picker_back_size),
+        LIBRARY_TEXT,
+    );
+    if ui
+        .interact(
+            Rect::from_min_size(head.min, vec2(150.0, head.height())),
+            ui.scope_id().with("picker back"),
+            Sense::click(),
+        )
+        .clicked()
+    {
+        session.open_editor_picker(None);
+        return;
+    }
+    let mut y = head.bottom();
+    let mut index = 0u32;
+    let sep = c(DARK.background4);
+    for group in &view.picker_groups {
+        if let Some(title) = &group.title {
+            text(p, pos2(x0 + 17.0, y + 23.0), Align2::LEFT_CENTER, title, regular(13.5), HEADING);
+            y += 39.5;
+            p.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, sep));
+            y += 1.0;
+        }
+        for item in &group.items {
+            let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
+            let on = view.picker_chosen == Some(index);
+            p.rect_filled(row, 0, c(if on { PICKER_SELECTED } else { DARK.background3 }));
+            text(p, pos2(x0 + 16.0, row.center().y), Align2::LEFT_CENTER, item, regular(s.picker_label_size), 0xFFFFFF);
+            p.line_segment([pos2(x0, row.bottom() + 0.5), pos2(x1, row.bottom() + 0.5)], Stroke::new(1.0, sep));
+            if ui.interact(row, ui.scope_id().with(("pick", control_key(control), index)), Sense::click()).clicked() {
+                session.choose_in_editor_picker(index);
+            }
+            y += s.picker_row + 1.0;
+            index += 1;
+        }
+    }
+}
+
+fn control_key(c: Control) -> u32 {
+    match c {
+        Control::BrushMode => 1,
+        Control::BlendMode => 2,
+        Control::GrainBlendMode => 3,
+        Control::DualBlendMode => 4,
+        Control::LineCap => 5,
+        Control::LineJoin => 6,
+        _ => 0,
+    }
+}
+
+/// The scratch pad: strokes with the brush as edited, in white.
+fn scratch_pad(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView, pad: Rect, ppp: f32) {
+    // the pad's picture stays within the largest texture side
+    let ppp = ppp.min(2048.0 / pad.width().max(pad.height()).max(1.0));
+    let (w, h) = ((pad.width() * ppp).round().max(1.0) as u32, (pad.height() * ppp).round().max(1.0) as u32);
+    session.scratch_resize(w, h);
+    let response = ui.interact(pad, ui.scope_id().with("scratch pad"), Sense::click_and_drag());
+    let local = |at: Pos2| ((at.x - pad.left()) * ppp, (at.y - pad.top()) * ppp);
+    if view.textures.is_none() {
+        if (response.drag_started() || (response.clicked() && !st.scratch_down))
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let (x, y) = local(at);
+            session.scratch_pointer(Phase::Down, x, y, 1.0);
+            st.scratch_down = true;
+        }
+        if st.scratch_down
+            && response.dragged()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let (x, y) = local(at);
+            session.scratch_pointer(Phase::Move, x, y, 1.0);
+        }
+        if st.scratch_down && !ui.input(|i| i.pointer.primary_down()) {
+            let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or(pad.center());
+            let (x, y) = local(at);
+            session.scratch_pointer(Phase::Up, x, y, 1.0);
+            st.scratch_down = false;
+        }
+    }
+    let version = session.brush_editor().map_or(0, |v| v.scratch_version);
+    if st.scratch.as_ref().is_none_or(|(v, _)| *v != version)
+        && let Some(pic) = session.scratch_picture()
+    {
+        st.scratch = Some((version, texture(ui, "scratch pad", &pic)));
+    }
+    if let Some((_, t)) = &st.scratch {
+        ui.painter().image(t.id(), pad, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+/// The textures sheet from the bottom: Shape | Grain, search, and a grid of pictures.
+fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: TextureKind, screen: Rect) {
+    let s = tooncraft_core::brush_sizes();
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("textures sheet"));
+    let p = ui.ctx().layer_painter(layer);
+    p.rect_filled(screen, 0, Color32::from_black_alpha(150));
+    let top = screen.top() + s.sheet_top;
+    let sheet = Rect::from_min_max(pos2(screen.left(), top), screen.max);
+    let radius = s.sheet_radius.round() as u8;
+    p.rect_filled(sheet, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, c(DARK.background3));
+    let area = |r: Rect, id: &str| -> egui::Response {
+        egui::Area::new(ui.scope_id().with(id))
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()))
+            .inner
+    };
+    // a tap above the sheet closes it
+    if area(Rect::from_min_max(screen.min, pos2(screen.right(), top)), "sheet scrim").clicked() {
+        session.open_textures(None);
+        return;
+    }
+    let x = screen.left();
+    text(&p, pos2(x + 684.0, top + 25.0), Align2::RIGHT_CENTER, "Select", regular(16.0), 0xB2B2B2);
+    icons::draw_on(
+        &p,
+        Rect::from_center_size(pos2(x + 719.25, top + 25.0), vec2(50.0, 50.0)),
+        Icon::Add,
+        c(0xB2B2B2),
+        c(DARK.background3),
+    );
+    text(&p, pos2(x + 30.0, top + 68.5), Align2::LEFT_CENTER, "Textures", bold(s.sheet_title_size), DARK.foreground);
+    let seg = Rect::from_min_size(pos2(x + s.sheet_segments_x, top + 57.5), vec2(s.sheet_segments_width, 32.0));
+    let chosen = usize::from(kind == TextureKind::Grain);
+    p.rect_filled(seg, 8, c(0x383838));
+    let half = seg.width() / 2.0;
+    for (i, label) in ["Shape", "Grain"].iter().enumerate() {
+        let part = Rect::from_min_size(pos2(seg.left() + i as f32 * half, seg.top()), vec2(half, seg.height()));
+        if i == chosen {
+            p.rect_filled(part.shrink(2.0), 6, c(0x737373));
+        }
+        let font = if i == chosen { semibold(13.0) } else { regular(13.0) };
+        text(&p, part.center(), Align2::CENTER_CENTER, label, font, 0xFFFFFF);
+        if area(part, &format!("sheet seg {i}")).clicked() && i != chosen {
+            st.sheet_scroll = 0.0;
+            session.open_textures(Some(if i == 1 { TextureKind::Grain } else { TextureKind::Shape }));
+        }
+    }
+    let search =
+        Rect::from_min_max(pos2(x + 30.0, top + s.sheet_search_y), pos2(x + 714.0, top + s.sheet_search_y + 36.0));
+    p.rect_filled(search, 10, c(SEARCH));
+    icons::draw_on(
+        &p,
+        Rect::from_center_size(pos2(search.left() + 18.0, search.center().y), vec2(44.0, 44.0)),
+        Icon::Search,
+        c(0x9A9A9A),
+        c(SEARCH),
+    );
+    let grid = Rect::from_min_max(pos2(x, top + s.sheet_grid_y - 10.0), screen.max);
+    let list = session.textures(kind);
+    let rows = list.len().div_ceil(3);
+    let total = rows as f32 * s.sheet_row_pitch;
+    if ui.rect_contains_pointer(grid) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        st.sheet_scroll = (st.sheet_scroll - wheel).clamp(0.0, (total - grid.height() + 20.0).max(0.0));
+    }
+    let pg = p.with_clip_rect(grid);
+    let ppp = ui.ctx().pixels_per_point();
+    let px = (s.sheet_preview * ppp).round() as u32;
+    for (i, t) in list.iter().enumerate() {
+        let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+        let cell = Rect::from_min_size(
+            pos2(
+                x + s.sheet_cell_x + col * s.sheet_cell_pitch,
+                top + s.sheet_grid_y + row * s.sheet_row_pitch - st.sheet_scroll,
+            ),
+            vec2(s.sheet_preview, s.sheet_preview),
+        );
+        if cell.bottom() + 50.0 < grid.top() || cell.top() > grid.bottom() {
+            continue;
+        }
+        if let Some(tex) = picture(ui, session, st, &t.id, px) {
+            pg.image(tex.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        text(
+            &pg,
+            pos2(cell.left(), cell.bottom() + 29.25),
+            Align2::LEFT_CENTER,
+            &t.name,
+            regular(s.sheet_name_size),
+            DARK.foreground,
+        );
+        let hit =
+            cell.expand2(vec2(10.0, 0.0)).union(Rect::from_min_size(cell.left_bottom(), vec2(s.sheet_preview, 45.0)));
+        if hit.top() >= grid.top() && area(hit, &format!("texture {i}")).clicked() {
+            session.pick_texture(kind, t.id.clone());
+        }
+    }
+}

@@ -68,6 +68,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {}
     }
+    brush_scene(&session, &mut state, scene);
     if scene == "colour" {
         session.set_colour_hsv(195.0, 0.6, 0.85);
         state.popover = Some(crate::ui::Popover::Colour);
@@ -84,6 +85,53 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The brush scenes: `brushes` (the library popover), `brush-editor` and `brush-editor-<tab>`
+/// (stroke, shape, grain, scatter, size, opacity, rotation, dual, wetmix, colour, general),
+/// `brush-mode` and `blend-mode` (the pickers), `textures-shape`, `textures-grain`,
+/// `dual-enabled`.
+fn brush_scene(session: &Session, state: &mut UiState, scene: &str) {
+    use tooncraft_core::{Control, EditorTab, TextureKind};
+    if scene == "brushes" {
+        session.open_brush_library();
+        state.popover = Some(crate::ui::Popover::Brushes);
+        // the brush tool's button: the third in the tool bar
+        state.popover_anchor = egui::pos2(25.0, tooncraft_core::chrome::TOP_BAR + 2.5 * 50.0);
+        return;
+    }
+    let editor_scene = scene.starts_with("brush-editor")
+        || scene.starts_with("textures")
+        || ["brush-mode", "blend-mode", "dual-enabled"].contains(&scene);
+    if !editor_scene {
+        return;
+    }
+    session.open_brush_editor();
+    let tab = match scene.strip_prefix("brush-editor-").unwrap_or("") {
+        "shape" => EditorTab::Shape,
+        "grain" => EditorTab::Grain,
+        "scatter" => EditorTab::Scatter,
+        "size" => EditorTab::Size,
+        "opacity" => EditorTab::Opacity,
+        "rotation" => EditorTab::Rotation,
+        "dual" => EditorTab::DualBrush,
+        "wetmix" => EditorTab::WetMix,
+        "colour" => EditorTab::ColourDynamics,
+        "general" => EditorTab::General,
+        _ => EditorTab::Stroke,
+    };
+    session.select_editor_tab(tab);
+    match scene {
+        "brush-mode" => session.open_editor_picker(Some(Control::BrushMode)),
+        "blend-mode" => session.open_editor_picker(Some(Control::BlendMode)),
+        "textures-shape" => session.open_textures(Some(TextureKind::Shape)),
+        "textures-grain" => session.open_textures(Some(TextureKind::Grain)),
+        "dual-enabled" => {
+            session.select_editor_tab(EditorTab::DualBrush);
+            session.set_editor_toggle(Control::DualEnabled, true);
+        }
+        _ => {}
+    }
 }
 
 /// Draws `output` (over the canvas of `session`, if any) and writes it as a PNG to `path`.

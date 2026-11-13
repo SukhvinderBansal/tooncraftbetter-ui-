@@ -5,6 +5,7 @@
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod brushes;
 mod colour;
 mod icons;
 mod layers;
@@ -65,6 +66,11 @@ fn projects_folder() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("ToonCraft").join("projects")
+}
+
+/// The brush library's folder, beside the projects.
+fn brushes_folder() -> PathBuf {
+    projects_folder().with_file_name("brushes")
 }
 
 struct App {
@@ -132,7 +138,9 @@ impl ApplicationHandler for App {
             }
         };
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
-        self.session = Some(Session::new());
+        let session = Session::new();
+        session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
+        self.session = Some(session);
         // a project named on the command line, else the one open when the app last closed, else
         // the projects screen
         let named = std::env::args().skip_while(|a| a != "--open").nth(1);

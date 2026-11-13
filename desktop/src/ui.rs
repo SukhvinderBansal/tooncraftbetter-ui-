@@ -52,6 +52,8 @@ pub struct UiState {
     started: Option<std::time::Instant>,
     /// The projects screen was asked for (the menu's Projects, or the wide bar's).
     pub to_projects: bool,
+    /// The brush library and editor's own state.
+    pub brushes: crate::brushes::BrushUi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub enum Popover {
     RowMenu,
     DrawingMenu,
     Scenes,
+    /// The brush library, for the brush tool in hand.
+    Brushes,
 }
 
 impl UiState {
@@ -111,6 +115,12 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 
 /// The whole editor, over the canvas the renderer has drawn.
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
+    // the brush editor takes the whole screen while it is open
+    if let Some(view) = session.brush_editor() {
+        state.popover = None;
+        crate::brushes::editor(ui, session, &mut state.brushes, &view);
+        return;
+    }
     let screen = ui.max_rect();
     let ppp = ui.ctx().pixels_per_point();
     let tools = session.tool_state();
@@ -173,7 +183,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         );
         p.rect_filled(right, 0, c(DARK.background2));
         top_bar(ui, session, state, top, &tools);
-        tool_bar(ui, session, left, tools.tool);
+        tool_bar(ui, session, state, left, tools.tool);
         right_bar(ui, session, state, right, &tools, tl.has_drawing);
         if state.layers_open {
             crate::layers::show(ui, session, state, layers_part);
@@ -340,14 +350,25 @@ fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
     changed
 }
 
-fn tool_bar(ui: &mut Ui, session: &Session, bar: Rect, current: Tool) {
+fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Tool) {
     for (i, (tool, icon)) in TOOL_ICONS.iter().enumerate() {
         let r = Rect::from_min_size(
             pos2(bar.left(), bar.top() + i as f32 * chrome::BUTTON),
             vec2(chrome::BUTTON, chrome::BUTTON),
         );
         if icon_button(ui, r, *icon, *tool == current, true, &format!("tool {i}")).clicked() {
-            session.tap_tool(*tool);
+            // a second tap on a brush tool opens the brush library
+            if session.tap_tool(*tool) && tool.has_brush() {
+                if state.popover == Some(Popover::Brushes) {
+                    state.popover = None;
+                } else {
+                    session.open_brush_library();
+                    state.popover = Some(Popover::Brushes);
+                    state.popover_anchor = r.center();
+                }
+            } else if state.popover == Some(Popover::Brushes) {
+                state.popover = None;
+            }
         }
     }
 }
@@ -452,6 +473,14 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
+        Popover::Brushes => {
+            let (r, edit) = crate::brushes::library(ui, session, &mut state.brushes, state.popover_anchor, screen);
+            if edit {
+                state.popover = None;
+                return;
+            }
+            r
+        }
         Popover::RowMenu => {
             let row = tl.rows.get(state.menu_row);
             let groups = tooncraft_core::row_actions(row.is_some_and(|r| r.locked), row.is_some_and(|r| r.onion_skin));

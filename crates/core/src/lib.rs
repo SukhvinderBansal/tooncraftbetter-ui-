@@ -38,8 +38,12 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
-pub use brush_api::{BrushEditorView, BrushLibraryView, BrushSizes, BrushView, CollectionView, TextureInfo};
-pub use brush_editor::{ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind};
+pub use brush_api::{
+    BrushEditorView, BrushLibraryView, BrushSizes, BrushView, CollectionView, TextureInfo, brush_sizes,
+};
+pub use brush_editor::{
+    ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
+};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
 pub use keys::Shortcut;
 pub use library::{

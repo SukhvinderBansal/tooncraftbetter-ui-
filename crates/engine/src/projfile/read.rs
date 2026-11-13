@@ -543,9 +543,25 @@ pub(super) struct Placement {
 }
 
 impl Placement {
-    /// From a transform's JSON, each part at its first key.
+    /// From a transform's JSON, each part at its first key: the keyframed form (`pX pY r sX sY
+    /// pi`) or the short one newer layers have (`p r s pv`).
     pub(super) fn of(tf: Option<&Value>) -> Placement {
         let tf = tf.cloned().unwrap_or(Value::Null);
+        let at = |a: &[Value], i: usize| a.get(i).and_then(number);
+        let short = array_at(&tf, "p");
+        if let (Some(x), Some(y)) = (at(short, 0), at(short, 1)) {
+            let pivot = array_at(&tf, "pv");
+            let scale = array_at(&tf, "s");
+            return Placement {
+                x,
+                y,
+                pivot_x: at(pivot, 0).unwrap_or(x),
+                pivot_y: at(pivot, 1).unwrap_or(y),
+                rotation: get(&tf, "r").and_then(first_number).unwrap_or(0.0),
+                scale_x: at(scale, 0).unwrap_or(1.0),
+                scale_y: at(scale, 1).unwrap_or(1.0),
+            };
+        }
         let pivot = array_at(&tf, "pi");
         let p = |i: usize| pivot.get(i).and_then(number).unwrap_or(0.0);
         let (pivot_x, pivot_y) = (p(0), p(1));
@@ -573,7 +589,7 @@ impl Placement {
     }
 
     /// Where the canvas point `(px, py)` of the layer's content shows.
-    fn forward(&self, px: f64, py: f64) -> (f64, f64) {
+    pub(super) fn forward(&self, px: f64, py: f64) -> (f64, f64) {
         let (c, s) = (self.rotation.cos(), self.rotation.sin());
         let (dx, dy) = ((px - self.pivot_x) * self.scale_x, (py - self.pivot_y) * self.scale_y);
         (self.x + c * dx - s * dy, self.y + s * dx + c * dy)

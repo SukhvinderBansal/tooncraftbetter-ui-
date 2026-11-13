@@ -98,6 +98,12 @@ fn still(x: f32, y: f32) -> Value {
     })
 }
 
+/// The short transform a pixel layer of version 4 takes (the app reads no other there): the
+/// layer's position on its pivot, `(x, y)`, unturned and unscaled.
+fn short(x: f32, y: f32) -> Value {
+    json!({"p": [num(x), num(y)], "pv": [num(x), num(y)]})
+}
+
 /// Swaps the red and blue of each pixel (our RGBA and the file's BGRA, both premultiplied).
 fn swap_red_blue(px: &mut [u8]) {
     for p in px.as_chunks_mut::<4>().0 {
@@ -636,9 +642,9 @@ impl<'a> Writer<'a> {
                 base(&uuid, Some(d_uuid), &l.name, l.visible, l.locked, &self.now),
                 json!({
                     "v": 4,
-                    "op": constant(num(l.opacity)),
+                    "op": num(l.opacity),
                     "bM": 0,
-                    "tf": still(centre.0, centre.1),
+                    "tf": short(centre.0, centre.1),
                     "aL": false,
                     "lMD": self.now,
                 }),
@@ -646,6 +652,8 @@ impl<'a> Writer<'a> {
             return Ok((uuid, json, true));
         };
         let mut patch = Patch::of(original);
+        // from version 4 the opacity is a plain number and the transform the short one
+        let v4 = i64_at(original, "v").unwrap_or(0) >= 4;
         if *name != l.name {
             patch.set("Na", json!(l.name));
         }
@@ -656,7 +664,7 @@ impl<'a> Writer<'a> {
             patch.set("Lo", json!(l.locked));
         }
         if *opacity != l.opacity {
-            patch.keyed("op", num(inherit.own_opacity(l.opacity)), true);
+            patch.keyed("op", num(inherit.own_opacity(l.opacity)), !v4);
         }
         if *drawing != d.id {
             patch.set("DI", json!(d_uuid));
@@ -681,7 +689,8 @@ impl<'a> Writer<'a> {
                     let (dx, dy) = placed.offset();
                     (r.x0.saturating_sub(dx), r.y0.saturating_sub(dy))
                 } else {
-                    patch.set("tf", still((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0));
+                    let (cx, cy) = ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0);
+                    patch.set("tf", if v4 { short(cx, cy) } else { still(cx, cy) });
                     (r.x0, r.y0)
                 };
                 self.put_picture(l, &uuid, at, (r.width(), r.height()), px)?;
@@ -819,7 +828,9 @@ impl<'a> Writer<'a> {
         let mut patch = Patch::of(&r.json);
         if let Snap::Background { colour, visible } = &r.snap {
             if *colour != clip.background {
-                patch.keyed("co", rgb(clip.background), true);
+                // from version 2 the colour is a plain one
+                let v2 = i64_at(&r.json, "v").unwrap_or(0) >= 2;
+                patch.keyed("co", rgb(clip.background), !v2);
             }
             if *visible != clip.background_visible {
                 patch.set("Vi", json!(clip.background_visible));
@@ -853,7 +864,7 @@ impl<'a> Writer<'a> {
                     changed = true;
                     let json = with(
                         base(&paper, None, "Background", clip.background_visible, false, &self.now),
-                        json!({"v": 2, "co": constant(rgb(clip.background)), "if": false, "iS": false}),
+                        json!({"v": 2, "co": rgb(clip.background), "if": false, "iS": false}),
                     );
                     layer_rows.push(layer_row(&paper, 11, &json));
                 }

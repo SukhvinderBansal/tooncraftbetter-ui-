@@ -612,6 +612,40 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
 }
 
 #[test]
+fn our_layers_and_papers_take_the_plain_forms_the_app_reads() {
+    let (p, state) = sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let (_, files) = unpack(&bytes);
+    let scene = files.iter().find(|(k, _)| k.ends_with(".tsanim")).map(|(_, v)| records(v)).unwrap();
+    let pixel = scene.layers.values().find(|(kind, _)| *kind == 0).map(|(_, j)| j).unwrap();
+    assert_eq!(pixel["v"], json!(4));
+    assert!(pixel["op"].is_number(), "{}", pixel["op"]);
+    let tf = &pixel["tf"];
+    assert!(tf["p"].is_array() && tf["pv"].is_array() && tf.get("pX").is_none(), "{tf}");
+    let paper = scene.layers.values().find(|(kind, _)| *kind == 11).map(|(_, j)| j).unwrap();
+    assert!(paper["co"]["r"].is_number(), "{}", paper["co"]);
+}
+
+#[test]
+fn the_short_transform_moves_turns_and_scales_about_its_pivot() {
+    use super::read::Placement;
+    // moved: the content shows 20 across and 10 down from where it was drawn
+    let moved = Placement::of(Some(&json!({"p": [30, 20], "pv": [10, 10]})));
+    assert!(moved.is_move());
+    assert_eq!(moved.offset(), (20, 10));
+    // turned a quarter clockwise (y down) and stretched twice across, about its pivot
+    let turned =
+        Placement::of(Some(&json!({"p": [50, 50], "pv": [50, 50], "r": std::f64::consts::FRAC_PI_2, "s": [2, 1]})));
+    assert!(!turned.is_move());
+    let (x, y) = turned.forward(50.0, 50.0);
+    assert!((x - 50.0).abs() < 1e-9 && (y - 50.0).abs() < 1e-9);
+    let (x, y) = turned.forward(51.0, 50.0);
+    assert!((x - 50.0).abs() < 1e-9 && (y - 52.0).abs() < 1e-9, "{x} {y}");
+    // the pivot left out is the position
+    assert_eq!(Placement::of(Some(&json!({"p": [5, 6]}))).offset(), (0, 0));
+}
+
+#[test]
 fn a_turned_layer_is_redrawn_where_it_shows() {
     let mut files = older_project();
     let mut clip: Value = serde_json::from_slice(&files["Animations/SCENE-1.tsanim"]).unwrap();

@@ -141,7 +141,8 @@ fun Timeline(
             }
         }
         val visible = row?.visible ?: tl.backgroundVisible
-        At(z.layerColumn - 33f - 19f, y + (z.timelineRow - 38f) / 2f, 38f, 38f) {
+        if (row != null) RowMarkers(0f, y, z.timelineRow, row.locked, row.fillReference, z.rowEyeX, row.visible, rgb(if (selected) t.rowSelected else t.row))
+        At(z.rowEyeX, y + (z.timelineRow - 38f) / 2f, 38f, 38f) {
             IconButton(if (visible) Icon.EYE else Icon.EYE_CLOSED, on = false, modifier = Modifier.fillMaxSize().background(rgb(if (selected) t.rowSelected else t.row))) {
                 if (row != null) s.setLayerVisible(i.toUInt(), !visible) else s.setBackgroundVisible(!visible)
                 vm.changed()

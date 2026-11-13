@@ -92,7 +92,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             );
         }
         let visible = row.map_or(tl.background_visible, |r| r.visible);
-        let eye = Rect::from_center_size(pos2(row_rect.left() + 187.0, row_rect.center().y), vec2(38.0, 38.0));
+        if let Some(r) = row {
+            crate::layers::markers(&p, row_rect, r.locked, r.fill_reference, chrome::ROW_EYE_X, r.visible, selected);
+        }
+        let eye = Rect::from_center_size(
+            pos2(row_rect.left() + chrome::ROW_EYE_X + 19.0, row_rect.center().y),
+            vec2(38.0, 38.0),
+        );
         let eye_clicked =
             icon_button(ui, eye, if visible { Icon::Eye } else { Icon::EyeClosed }, false, true, &format!("eye {i}"))
                 .clicked();

@@ -51,6 +51,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
     }
+    // `layers-markers`: the row and the drawing layer locked and set as fill references
+    if scene == "layers-markers" {
+        session.row_action(0, tooncraft_core::RowAction::Lock);
+        session.row_action(0, tooncraft_core::RowAction::SetAsFillReference);
+        session.add_drawing_layer();
+        session.layer_action(0, tooncraft_core::LayerAction::Lock);
+        session.layer_action(1, tooncraft_core::LayerAction::SetAsFillReference);
+    }
     let header = h - tooncraft_core::chrome::timeline_height(2, true);
     match scene {
         "rowmenu" => {

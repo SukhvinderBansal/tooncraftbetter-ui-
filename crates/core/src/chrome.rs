@@ -142,6 +142,8 @@ pub const TIMELINE_RULER: f32 = 30.0;
 pub const TIMELINE_ROW: f32 = 50.0;
 pub const TIMELINE_BOTTOM: f32 = 44.0;
 pub const LAYER_COLUMN: f32 = 220.0;
+/// A timeline row's eye, from the row's left.
+pub const ROW_EYE_X: f32 = 168.0;
 pub const FRAME_WIDTH: f32 = 80.0;
 pub const MIN_FRAME_WIDTH: f32 = 0.0001;
 pub const MAX_FRAME_WIDTH: f32 = 160.0;
@@ -278,6 +280,9 @@ pub struct ChromeSizes {
     pub layer_badge_x: f32,
     pub layer_name_x: f32,
     pub layer_eye_x: f32,
+    /// A timeline row's eye, and a row marker's side.
+    pub row_eye_x: f32,
+    pub marker: f32,
     pub panel_add_x: f32,
     pub menu_width: f32,
     pub menu_row: f32,
@@ -323,6 +328,8 @@ pub fn chrome_sizes() -> ChromeSizes {
         layer_badge_x: LAYER_BADGE_X,
         layer_name_x: LAYER_NAME_X,
         layer_eye_x: LAYER_EYE_X,
+        row_eye_x: ROW_EYE_X,
+        marker: MARKER,
         panel_add_x: PANEL_ADD_X,
         menu_width: MENU_WIDTH,
         menu_row: MENU_ROW,
@@ -330,6 +337,36 @@ pub fn chrome_sizes() -> ChromeSizes {
         menu_pad: MENU_PAD,
         menu_label_x: MENU_LABEL_X,
     }
+}
+
+/// A row's quick-look marker (a locked row's padlock, a fill reference's bucket): its icon and
+/// its left, from the row's left; [`MARKER`] square, centred on the row.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct RowMarker {
+    pub icon: crate::icons::Icon,
+    pub x: f32,
+}
+
+/// The markers' side and the gap between them and before the eye.
+pub const MARKER: f32 = 22.0;
+pub const MARKER_GAP: f32 = 14.0;
+
+/// The markers of a row (a timeline row, or a Layers panel row) whose eye is at `eye_x`: the
+/// padlock when it is locked, then the bucket when it is the fill reference, side by side
+/// before the eye.
+#[uniffi::export]
+pub fn row_markers(locked: bool, fill_reference: bool, eye_x: f32) -> Vec<RowMarker> {
+    let icons: Vec<crate::icons::Icon> =
+        [(locked, crate::icons::Icon::LockClosed), (fill_reference, crate::icons::Icon::Fill)]
+            .into_iter()
+            .filter_map(|(on, icon)| on.then_some(icon))
+            .collect();
+    let n = icons.len() as f32;
+    icons
+        .into_iter()
+        .enumerate()
+        .map(|(k, icon)| RowMarker { icon, x: eye_x - (n - k as f32) * (MARKER + MARKER_GAP) })
+        .collect()
 }
 
 #[cfg(test)]
@@ -366,5 +403,19 @@ mod tests {
             assert!((wide[i] - x).abs() < 1.0, "{i}: {} vs {x}", wide[i]);
         }
         assert_eq!((slider_width(744.0), slider_width(1133.0)), (165.0, 206.0));
+    }
+
+    #[test]
+    fn markers_sit_before_the_eye_padlock_first() {
+        use crate::icons::Icon;
+        assert!(row_markers(false, false, ROW_EYE_X).is_empty());
+        let one = row_markers(true, false, ROW_EYE_X);
+        assert_eq!(one, vec![RowMarker { icon: Icon::LockClosed, x: 132.0 }]);
+        let both = row_markers(true, true, LAYER_EYE_X);
+        assert_eq!(
+            both,
+            vec![RowMarker { icon: Icon::LockClosed, x: 176.0 }, RowMarker { icon: Icon::Fill, x: 212.0 }]
+        );
+        assert_eq!(row_markers(false, true, ROW_EYE_X)[0].x, 132.0);
     }
 }

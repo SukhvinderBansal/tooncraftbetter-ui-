@@ -97,6 +97,8 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
     } else {
         label(&p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(DARK.foreground));
     }
+    let under = if layer.selected { DARK.row_selected } else { DARK.row };
+    markers_on(&p, row, layer.locked, layer.fill_reference, chrome::LAYER_EYE_X, layer.visible, under);
     let eye = Rect::from_center_size(pos2(row.left() + chrome::LAYER_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0));
     let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
     if icon_button(ui, eye, icon, false, true, &format!("drawing layer eye {i}")).clicked() {
@@ -236,4 +238,30 @@ fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y:
 
 fn clicked_outside(ui: &Ui, card: Rect) -> bool {
     ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !card.contains(at)))
+}
+
+/// A timeline row's markers (a locked row's padlock, a fill reference's bucket) before its eye.
+pub fn markers(
+    p: &egui::Painter,
+    row: Rect,
+    locked: bool,
+    fill_reference: bool,
+    eye_x: f32,
+    visible: bool,
+    selected: bool,
+) {
+    let under = if selected { DARK.row_selected } else { DARK.row };
+    markers_on(p, row, locked, fill_reference, eye_x, visible, under);
+}
+
+/// The markers of a row whose eye is at `eye_x`, drawn on `under`; faded while it is hidden.
+fn markers_on(p: &egui::Painter, row: Rect, locked: bool, fill_reference: bool, eye_x: f32, visible: bool, under: u32) {
+    let colour = if visible { c(DARK.foreground) } else { c(DARK.foreground).gamma_multiply(0.4) };
+    for m in tooncraft_core::chrome::row_markers(locked, fill_reference, eye_x) {
+        let at = Rect::from_min_size(
+            pos2(row.left() + m.x, row.center().y - tooncraft_core::chrome::MARKER / 2.0),
+            vec2(tooncraft_core::chrome::MARKER, tooncraft_core::chrome::MARKER),
+        );
+        crate::icons::draw_on(p, at, m.icon, colour, c(under));
+    }
 }

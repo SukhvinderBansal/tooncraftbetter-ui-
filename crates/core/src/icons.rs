@@ -102,6 +102,8 @@ pub enum Icon {
     Crop,
     /// A shortcut's clear button: a cross cut out of a disc.
     ClearKeys,
+    /// A locked row's marker: a closed padlock.
+    LockClosed,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -618,6 +620,9 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&[(17.0, 9.0), (17.0, 33.0), (41.0, 33.0)], 2.4),
             line(&[(9.0, 17.0), (33.0, 17.0), (33.0, 41.0)], 2.4),
         ],
+        Icon::LockClosed => {
+            vec![line(&arc(25.0, 23.0, 6.5, 6.5, PI, PI * 2.0, 12), 3.0), fill(&rounded(15.0, 23.0, 35.0, 39.0, 2.5))]
+        }
         Icon::ClearKeys => vec![
             disc(25.0, 25.0, 16.0),
             cut_line(&[(19.0, 19.0), (31.0, 31.0)], 2.6),
@@ -734,6 +739,7 @@ mod tests {
             Icon::SettingsInfo,
             Icon::Crop,
             Icon::ClearKeys,
+            Icon::LockClosed,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

@@ -2,6 +2,7 @@ package io.github.artcraftandroid.tooncraft.ui
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,6 +44,7 @@ import io.github.artcraftandroid.tooncraft.core.LayerAction
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.layerActionLabel
 import io.github.artcraftandroid.tooncraft.core.layerActions
+import io.github.artcraftandroid.tooncraft.core.rowMarkers
 import java.nio.ByteBuffer
 
 /** The layers' thumbnails as bitmaps, made again only when a layer changes. */
@@ -137,6 +139,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, rgb(t.foreground)) }
             }
         }
+        RowMarkers(left, y, z.panelRow, layer.locked, layer.fillReference, z.layerEyeX, layer.visible, rgb(if (layer.selected) t.rowSelected else t.row))
         At(left + z.layerEyeX, y + (z.panelRow - 38f) / 2f, 38f, 38f) {
             IconButton(if (layer.visible) Icon.EYE else Icon.EYE_CLOSED, modifier = Modifier.fillMaxSize()) {
                 s.setDrawingLayerVisible(i.toUInt(), !layer.visible)
@@ -227,6 +230,18 @@ private fun <T> Menu(panelLeft: Float, y: Float, width: Float, groups: List<List
                     contentAlignment = Alignment.CenterStart,
                 ) { Label(text, 16.5f, rgb(t.menuLabel)) }
             }
+        }
+    }
+}
+
+/** A row's markers (a locked row's padlock, a fill reference's bucket) before its eye at [eyeX]; faded while it is hidden. */
+@Composable
+fun RowMarkers(left: Float, top: Float, rowH: Float, locked: Boolean, fillReference: Boolean, eyeX: Float, visible: Boolean, under: Color) {
+    val colour = rgb(Look.theme.foreground).copy(alpha = if (visible) 1f else 0.4f)
+    val side = Look.sizes.marker
+    for (m in rowMarkers(locked, fillReference, eyeX)) {
+        At(left + m.x, top + (rowH - side) / 2f, side, side) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(m.icon, colour, under) }
         }
     }
 }

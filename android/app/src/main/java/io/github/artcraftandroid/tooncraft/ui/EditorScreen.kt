@@ -129,6 +129,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
         }
         RightBar(s, vm, w, tools, tl, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen })
+        if (layersOpen) {
+            val tab = if (labels && tools.tool.hasBrush()) z.labelsTab else 0f
+            LayersPanel(s, vm, w, z.topBar + tab, h - timelineH)
+        }
         Timeline(s, vm, w, h - timelineH, timelineH, tl, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS })
 
         when (popover) {

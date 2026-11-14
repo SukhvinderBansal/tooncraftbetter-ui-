@@ -1022,7 +1022,10 @@ mod tests {
     fn textures_are_listed_drawn_and_picked() {
         let s = Session::new();
         let shapes = s.textures(TextureKind::Shape);
-        assert_eq!(shapes.len(), 12);
+        // ours first; tests running beside this one may have taken pictures in after them
+        let ours = textures::all().iter().filter(|t| t.kind == TextureKind::Shape.engine()).count();
+        assert_eq!(ours, 12);
+        assert!(shapes.len() >= ours);
         assert_eq!(s.textures(TextureKind::Grain)[0].name, "Plain");
         let pic = s.texture_picture(shapes[0].id.clone(), 32).unwrap();
         assert_eq!(pic.pixels.len(), 32 * 32 * 4);

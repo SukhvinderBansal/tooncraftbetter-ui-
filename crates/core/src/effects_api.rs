@@ -1,0 +1,85 @@
+//! Effects for the interfaces: the Effects card of the layer the Properties panel shows (`row`
+//! true for the Animation Layer tab, false for the drawing layer's), the Add Effect page, the
+//! selected effect's settings card, and the timeline's FX switch.
+
+use tooncraft_engine::colour::Rgba;
+
+use crate::Session;
+use crate::editor::{EffectCard, EffectControl, EffectGroup, EffectInfo};
+
+#[uniffi::export]
+impl Session {
+    /// The Effects card's rows, in the order the effects run.
+    pub fn effects(&self, row: bool) -> Vec<EffectInfo> {
+        self.edit(|e| e.effects(row))
+    }
+
+    /// The Add Effect page's groups, each effect greyed where the layer shown can't take it.
+    pub fn effect_groups(&self, row: bool) -> Vec<EffectGroup> {
+        self.edit(|e| e.effect_groups(row))
+    }
+
+    /// Adds an effect of record kind `kind` (from [`Session::effect_groups`]) and selects it.
+    pub fn add_effect(&self, row: bool, kind: i64) -> bool {
+        self.edit(|e| e.add_effect(row, kind))
+    }
+
+    /// Selects effect `id` (its card shows below the Effects card), or none.
+    pub fn select_effect(&self, id: Option<u64>) {
+        self.edit(|e| e.select_effect(id));
+    }
+
+    pub fn set_effect_visible(&self, row: bool, id: u64, visible: bool) -> bool {
+        self.edit(|e| e.set_effect_visible(row, id, visible))
+    }
+
+    /// Moves the effect at `from` to `to` (a row dragged in the card).
+    pub fn move_effect(&self, row: bool, from: u32, to: u32) -> bool {
+        self.edit(|e| e.move_effect(row, from as usize, to as usize))
+    }
+
+    pub fn delete_effect(&self, row: bool, id: u64) -> bool {
+        self.edit(|e| e.delete_effect(row, id))
+    }
+
+    /// The selected effect's settings card, if it is on the layer shown.
+    pub fn effect_card(&self, row: bool) -> Option<EffectCard> {
+        self.edit(|e| e.effect_card(row))
+    }
+
+    /// A slider moved or a number typed (in the setting's own units).
+    pub fn set_effect_number(&self, row: bool, id: u64, control: EffectControl, value: f32) -> bool {
+        self.edit(|e| e.set_effect_number(row, id, control, value))
+    }
+
+    pub fn set_effect_flag(&self, row: bool, id: u64, control: EffectControl, on: bool) -> bool {
+        self.edit(|e| e.set_effect_flag(row, id, control, on))
+    }
+
+    pub fn choose_effect_option(&self, row: bool, id: u64, control: EffectControl, index: u32) -> bool {
+        self.edit(|e| e.choose_effect_option(row, id, control, index as usize))
+    }
+
+    /// A colour picked for a well (straight alpha, 0..1 each).
+    pub fn set_effect_colour(
+        &self,
+        row: bool,
+        id: u64,
+        control: EffectControl,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) -> bool {
+        self.edit(|e| e.set_effect_colour(row, id, control, Rgba::new(r, g, b, a)))
+    }
+
+    /// Whether effects show on the canvas (the timeline's FX switch).
+    pub fn effects_enabled(&self) -> bool {
+        self.edit(|e| e.effects_enabled())
+    }
+
+    pub fn set_effects_enabled(&self, on: bool) {
+        self.edit(|e| e.set_effects_enabled(on));
+    }
+}

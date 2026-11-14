@@ -8,6 +8,7 @@
 mod brushes;
 mod colour;
 mod easing;
+mod effects;
 mod export;
 mod icons;
 mod layers;

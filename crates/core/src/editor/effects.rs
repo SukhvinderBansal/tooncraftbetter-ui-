@@ -1,0 +1,778 @@
+//! The editor's effects: the Effects card's rows for the layer the Properties panel shows (the
+//! selected drawing layer, or its row), adding, hiding, reordering and deleting effects (each one
+//! undo step), the Add Effect page's groups, and the selected effect's settings card with what
+//! each control changes. A setting with keys is keyed at the current frame, as other properties
+//! are.
+
+use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::effects::{self, Effect, EffectKind, Operation, StrokeAlign};
+use tooncraft_engine::keyframes::{self, FLOAT, INT, KeyValue, RGB, RGBA};
+use tooncraft_engine::project::Id;
+
+use super::Editor;
+
+/// One row of the Effects card.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectInfo {
+    pub id: u64,
+    pub name: String,
+    /// Its record kind (see [`effect_groups`]), for its badge.
+    pub kind: i64,
+    pub visible: bool,
+    pub selected: bool,
+}
+
+/// One effect the Add Effect page lists.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectChoice {
+    pub kind: i64,
+    pub name: String,
+    /// Whether it can be added to the layer shown (some layers take only some effects; the
+    /// rigging effects aren't made yet).
+    pub available: bool,
+}
+
+/// A group of the Add Effect page.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectGroup {
+    pub title: String,
+    pub items: Vec<EffectChoice>,
+}
+
+/// The Add Effect page's groups, in order.
+const GROUPS: [(&str, &[i64]); 4] = [
+    (
+        "Filters",
+        &[
+            effects::GAUSSIAN_BLUR,
+            effects::ADJUSTMENTS,
+            effects::PIXELATE,
+            effects::CHROMA_KEY,
+            effects::SHARPNESS,
+            effects::HALFTONE,
+        ],
+    ),
+    ("Rigging", &[effects::BONES, effects::MESH, effects::PERSPECTIVE, effects::WARP]),
+    ("Layer Styles", &[effects::STROKE, effects::DROP_SHADOW]),
+    ("Property Modifiers", &[effects::NOISE, effects::ORIENT, effects::SPIN, effects::PARALLAX]),
+];
+
+/// A control of an effect's settings card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum EffectControl {
+    Radius,
+    ClipToBounds,
+    Colour,
+    OffsetX,
+    OffsetY,
+    GlobalSpace,
+    PixelSize,
+    PivotX,
+    PivotY,
+    Threshold,
+    Feathering,
+    Hue,
+    Saturation,
+    Brightness,
+    Contrast,
+    Sharpness,
+    Size,
+    Rotation,
+    Bleed,
+    Width,
+    Alignment,
+    AntiAliasing,
+    Speed,
+    Clockwise,
+    Depth,
+    Target,
+    Operation,
+    MinValue,
+    MaxValue,
+    Seed,
+}
+
+/// What a settings row shows.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum EffectRowKind {
+    /// A slider from `min` to `max` at `value`, its value written out as `text`; a bipolar one
+    /// fills from its middle.
+    Slider {
+        value: f32,
+        min: f32,
+        max: f32,
+        text: String,
+        bipolar: bool,
+    },
+    Toggle {
+        on: bool,
+    },
+    /// A colour well (straight alpha); `alpha` says whether its picker offers alpha.
+    Colour {
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        alpha: bool,
+    },
+    /// A list to pick from, showing the picked one.
+    Choice {
+        options: Vec<String>,
+        chosen: u32,
+    },
+    /// A number typed in.
+    Number {
+        value: f32,
+        text: String,
+    },
+}
+
+/// One row of an effect's settings card.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectRow {
+    pub control: EffectControl,
+    pub label: String,
+    pub kind: EffectRowKind,
+    /// Its height: 63 for a slider, 47 for the others.
+    pub height: f32,
+}
+
+/// The selected effect's settings card.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectCard {
+    pub id: u64,
+    pub title: String,
+    pub rows: Vec<EffectRow>,
+}
+
+/// How a slider's value is written.
+#[derive(Clone, Copy)]
+enum Format {
+    /// Pixels with up to this many decimals.
+    Px(usize),
+    /// A share as a percentage, with up to this many decimals.
+    Percent(usize),
+    /// Radians as degrees.
+    Angle,
+    /// Turns a second.
+    Turns,
+    Whole,
+}
+
+fn decimals(v: f32, most: usize) -> String {
+    let s = format!("{v:.most$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_owned() } else { s }
+}
+
+fn text(v: f32, f: Format) -> String {
+    match f {
+        Format::Px(d) => format!("{}px", decimals(v, d)),
+        Format::Percent(d) => format!("{}%", decimals(v * 100.0, d)),
+        Format::Angle => format!("{}°", decimals(v.to_degrees(), 0)),
+        Format::Turns => format!("{} turns per second", decimals(v, 1)),
+        Format::Whole => format!("{}", v.round() as i64),
+    }
+}
+
+fn slider(control: EffectControl, label: &str, v: f32, (min, max): (f32, f32), f: Format) -> EffectRow {
+    let kind = EffectRowKind::Slider { value: v, min, max, text: text(v, f), bipolar: min < 0.0 };
+    EffectRow { control, label: label.to_owned(), kind, height: 63.0 }
+}
+
+fn row(control: EffectControl, label: &str, kind: EffectRowKind) -> EffectRow {
+    EffectRow { control, label: label.to_owned(), kind, height: 47.0 }
+}
+
+fn colour(control: EffectControl, label: &str, c: Rgba, alpha: bool) -> EffectRow {
+    row(control, label, EffectRowKind::Colour { r: c.r, g: c.g, b: c.b, a: c.a, alpha })
+}
+
+/// The rows of the card of an effect whose settings at the frame shown are `k`.
+fn rows(k: &EffectKind) -> Vec<EffectRow> {
+    use EffectControl as C;
+    let px = Format::Px(0);
+    let pc = Format::Percent(0);
+    let toggle = |c: C, label: &str, on: bool| row(c, label, EffectRowKind::Toggle { on });
+    match k {
+        EffectKind::GaussianBlur { radius, clip_to_bounds } => vec![
+            slider(C::Radius, "Blur Radius", *radius, (0.0, 256.0), px),
+            toggle(C::ClipToBounds, "Clip to Bounds", *clip_to_bounds),
+        ],
+        EffectKind::DropShadow { radius, colour: c, opacity, offset, global } => vec![
+            slider(C::Radius, "Blur Radius", *radius, (0.0, 256.0), px),
+            colour(C::Colour, "Color", c.with_alpha(*opacity), true),
+            slider(C::OffsetX, "Offset X", offset.x, (-64.0, 64.0), px),
+            slider(C::OffsetY, "Offset Y", offset.y, (-64.0, 64.0), px),
+            toggle(C::GlobalSpace, "In Global Space", *global),
+        ],
+        EffectKind::Pixelate { cell_size, pivot } => vec![
+            slider(C::PixelSize, "Pixel Size", *cell_size as f32, (1.0, 256.0), px),
+            slider(C::PivotX, "Pivot X", pivot.x, (0.0, 1.0), pc),
+            slider(C::PivotY, "Pivot Y", pivot.y, (0.0, 1.0), pc),
+        ],
+        EffectKind::ChromaKey { colour: c, threshold, feathering } => vec![
+            colour(C::Colour, "Key Color", *c, false),
+            slider(C::Threshold, "Threshold", *threshold, (0.0, 1.0), pc),
+            slider(C::Feathering, "Feathering", *feathering, (0.0, 1.0), pc),
+        ],
+        EffectKind::Adjustments { hue, saturation, brightness, contrast } => vec![
+            slider(C::Hue, "Hue", *hue, (0.0, 1.0), pc),
+            slider(C::Saturation, "Saturation", *saturation, (-1.0, 1.0), pc),
+            slider(C::Brightness, "Brightness", *brightness, (-1.0, 1.0), pc),
+            slider(C::Contrast, "Contrast", *contrast, (-1.0, 1.0), pc),
+        ],
+        EffectKind::Sharpness { amount } => vec![slider(C::Sharpness, "Sharpness", *amount, (0.0, 1.0), pc)],
+        EffectKind::Halftone { size, rotation, bleed } => vec![
+            slider(C::Size, "Size", *size, (4.0, 256.0), px),
+            slider(C::Rotation, "Rotation", *rotation, (0.0, std::f32::consts::FRAC_PI_2), Format::Angle),
+            slider(C::Bleed, "Bleed", *bleed, (0.0, 1.0), pc),
+        ],
+        EffectKind::Stroke { width, align, colour: c, anti_alias } => vec![
+            slider(C::Width, "Width", *width, (0.0, 100.0), Format::Px(1)),
+            row(
+                C::Alignment,
+                "Alignment",
+                EffectRowKind::Choice {
+                    options: vec!["Inside".into(), "Center".into(), "Outside".into()],
+                    chosen: *align as u32,
+                },
+            ),
+            colour(C::Colour, "Color", *c, true),
+            toggle(C::AntiAliasing, "Anti-Aliasing", *anti_alias),
+        ],
+        EffectKind::Spin { speed, clockwise } => vec![
+            slider(C::Speed, "Speed", *speed, (0.0, 5.0), Format::Turns),
+            toggle(C::Clockwise, "Clockwise", *clockwise),
+        ],
+        EffectKind::Parallax { depth } => vec![slider(C::Depth, "Depth", *depth, (0.0, 1.0), Format::Percent(1))],
+        EffectKind::Noise { target, operation, min, max, seed } => {
+            let chosen = TARGETS.iter().position(|(c, _)| c == target).unwrap_or(2) as u32;
+            vec![
+                row(
+                    C::Target,
+                    "Target",
+                    EffectRowKind::Choice { options: TARGETS.iter().map(|(_, l)| (*l).to_owned()).collect(), chosen },
+                ),
+                row(
+                    C::Operation,
+                    "Operation",
+                    EffectRowKind::Choice {
+                        options: vec!["Add".into(), "Multiply".into()],
+                        chosen: u32::from(*operation == Operation::Multiply),
+                    },
+                ),
+                row(C::MinValue, "Min Value", EffectRowKind::Number { value: *min, text: decimals(*min, 2) }),
+                row(C::MaxValue, "Max Value", EffectRowKind::Number { value: *max, text: decimals(*max, 2) }),
+                slider(C::Seed, "Seed", *seed as f32, (0.0, 4_294_967_296.0), Format::Whole),
+            ]
+        }
+        EffectKind::Other { .. } => Vec::new(),
+    }
+}
+
+/// The properties a noise can change on a drawing layer: channel and name.
+const TARGETS: [(&str, &str); 6] = [
+    (keyframes::POSITION, "Position"),
+    (keyframes::POSITION_X, "Position X"),
+    (keyframes::POSITION_Y, "Position Y"),
+    (keyframes::ROTATION, "Rotation"),
+    (keyframes::SCALE_X, "Scale X"),
+    (keyframes::SCALE_Y, "Scale Y"),
+];
+
+/// The channel a control's value is keyed on, and its kind of value.
+fn channel(k: &EffectKind, c: EffectControl) -> Option<(&'static str, u8)> {
+    use EffectControl as C;
+    Some(match (k, c) {
+        (EffectKind::GaussianBlur { .. } | EffectKind::DropShadow { .. }, C::Radius) => ("ra", FLOAT),
+        (EffectKind::DropShadow { .. }, C::OffsetX) => ("os.x", FLOAT),
+        (EffectKind::DropShadow { .. }, C::OffsetY) => ("os.y", FLOAT),
+        (EffectKind::Pixelate { .. }, C::PixelSize) => ("cs", INT),
+        (EffectKind::ChromaKey { .. }, C::Threshold) => ("t", FLOAT),
+        (EffectKind::ChromaKey { .. }, C::Feathering) => ("f", FLOAT),
+        (EffectKind::Adjustments { .. }, C::Hue) => ("h", FLOAT),
+        (EffectKind::Adjustments { .. }, C::Saturation) => ("sa", FLOAT),
+        (EffectKind::Adjustments { .. }, C::Brightness) => ("b", FLOAT),
+        (EffectKind::Adjustments { .. }, C::Contrast) => ("c", FLOAT),
+        (EffectKind::Sharpness { .. }, C::Sharpness) => ("sh", FLOAT),
+        (EffectKind::Halftone { .. }, C::Size) => ("cs", FLOAT),
+        (EffectKind::Halftone { .. }, C::Rotation) => ("ro", FLOAT),
+        (EffectKind::Halftone { .. }, C::Bleed) => ("bl", FLOAT),
+        (EffectKind::Stroke { .. }, C::Width) => ("sw", FLOAT),
+        (EffectKind::Noise { .. }, C::MinValue) => ("min", FLOAT),
+        (EffectKind::Noise { .. }, C::MaxValue) => ("max", FLOAT),
+        (EffectKind::Spin { .. }, C::Speed) => ("sp", FLOAT),
+        (EffectKind::DropShadow { .. } | EffectKind::ChromaKey { .. }, C::Colour) => ("co", RGB),
+        (EffectKind::Stroke { .. }, C::Colour) => ("co", RGBA),
+        _ => return None,
+    })
+}
+
+/// `k` with control `c` set to number `v` (kept within the slider's range); false when `c`
+/// isn't one of its numbers.
+fn set_number(k: &mut EffectKind, c: EffectControl, v: f32) -> bool {
+    use EffectControl as C;
+    let v = if v.is_finite() { v } else { return false };
+    match (k, c) {
+        (EffectKind::GaussianBlur { radius, .. } | EffectKind::DropShadow { radius, .. }, C::Radius) => {
+            *radius = v.clamp(0.0, 256.0)
+        }
+        (EffectKind::DropShadow { offset, .. }, C::OffsetX) => offset.x = v.clamp(-64.0, 64.0),
+        (EffectKind::DropShadow { offset, .. }, C::OffsetY) => offset.y = v.clamp(-64.0, 64.0),
+        (EffectKind::Pixelate { cell_size, .. }, C::PixelSize) => *cell_size = v.round().clamp(1.0, 256.0) as i64,
+        (EffectKind::Pixelate { pivot, .. }, C::PivotX) => pivot.x = v.clamp(0.0, 1.0),
+        (EffectKind::Pixelate { pivot, .. }, C::PivotY) => pivot.y = v.clamp(0.0, 1.0),
+        (EffectKind::ChromaKey { threshold, .. }, C::Threshold) => *threshold = v.clamp(0.0, 1.0),
+        (EffectKind::ChromaKey { feathering, .. }, C::Feathering) => *feathering = v.clamp(0.0, 1.0),
+        (EffectKind::Adjustments { hue, .. }, C::Hue) => *hue = v.clamp(0.0, 1.0),
+        (EffectKind::Adjustments { saturation, .. }, C::Saturation) => *saturation = v.clamp(-1.0, 1.0),
+        (EffectKind::Adjustments { brightness, .. }, C::Brightness) => *brightness = v.clamp(-1.0, 1.0),
+        (EffectKind::Adjustments { contrast, .. }, C::Contrast) => *contrast = v.clamp(-1.0, 1.0),
+        (EffectKind::Sharpness { amount }, C::Sharpness) => *amount = v.clamp(0.0, 1.0),
+        (EffectKind::Halftone { size, .. }, C::Size) => *size = v.clamp(4.0, 256.0),
+        (EffectKind::Halftone { rotation, .. }, C::Rotation) => *rotation = v.clamp(0.0, std::f32::consts::FRAC_PI_2),
+        (EffectKind::Halftone { bleed, .. }, C::Bleed) => *bleed = v.clamp(0.0, 1.0),
+        (EffectKind::Stroke { width, .. }, C::Width) => *width = v.clamp(0.0, 100.0),
+        (EffectKind::Spin { speed, .. }, C::Speed) => *speed = v.clamp(0.0, 5.0),
+        (EffectKind::Parallax { depth }, C::Depth) => *depth = v.clamp(0.0, 1.0),
+        (EffectKind::Noise { min, .. }, C::MinValue) => *min = v,
+        (EffectKind::Noise { max, .. }, C::MaxValue) => *max = v,
+        (EffectKind::Noise { seed, .. }, C::Seed) => *seed = v.round().clamp(0.0, 4_294_967_296.0) as i64,
+        _ => return false,
+    }
+    true
+}
+
+/// The value control `c` keys: a number, or a colour for colour wells.
+fn key_value(k: &EffectKind, c: EffectControl) -> Option<KeyValue> {
+    use EffectControl as C;
+    let rgb = |c: Rgba| KeyValue::Other(serde_json::json!({"r": c.r, "g": c.g, "b": c.b}));
+    Some(match (k, c) {
+        (EffectKind::GaussianBlur { radius, .. } | EffectKind::DropShadow { radius, .. }, C::Radius) => {
+            KeyValue::Float(*radius)
+        }
+        (EffectKind::DropShadow { offset, .. }, C::OffsetX) => KeyValue::Float(offset.x),
+        (EffectKind::DropShadow { offset, .. }, C::OffsetY) => KeyValue::Float(offset.y),
+        (EffectKind::Pixelate { cell_size, .. }, C::PixelSize) => KeyValue::Int(*cell_size),
+        (EffectKind::ChromaKey { threshold, .. }, C::Threshold) => KeyValue::Float(*threshold),
+        (EffectKind::ChromaKey { feathering, .. }, C::Feathering) => KeyValue::Float(*feathering),
+        (EffectKind::Adjustments { hue, .. }, C::Hue) => KeyValue::Float(*hue),
+        (EffectKind::Adjustments { saturation, .. }, C::Saturation) => KeyValue::Float(*saturation),
+        (EffectKind::Adjustments { brightness, .. }, C::Brightness) => KeyValue::Float(*brightness),
+        (EffectKind::Adjustments { contrast, .. }, C::Contrast) => KeyValue::Float(*contrast),
+        (EffectKind::Sharpness { amount }, C::Sharpness) => KeyValue::Float(*amount),
+        (EffectKind::Halftone { size, .. }, C::Size) => KeyValue::Float(*size),
+        (EffectKind::Halftone { rotation, .. }, C::Rotation) => KeyValue::Float(*rotation),
+        (EffectKind::Halftone { bleed, .. }, C::Bleed) => KeyValue::Float(*bleed),
+        (EffectKind::Stroke { width, .. }, C::Width) => KeyValue::Float(*width),
+        (EffectKind::Noise { min, .. }, C::MinValue) => KeyValue::Float(*min),
+        (EffectKind::Noise { max, .. }, C::MaxValue) => KeyValue::Float(*max),
+        (EffectKind::Spin { speed, .. }, C::Speed) => KeyValue::Float(*speed),
+        (EffectKind::DropShadow { colour, .. } | EffectKind::ChromaKey { colour, .. }, C::Colour) => rgb(*colour),
+        (EffectKind::Stroke { colour: c, .. }, C::Colour) => {
+            KeyValue::Other(serde_json::json!({"r": c.r, "g": c.g, "b": c.b, "a": c.a}))
+        }
+        _ => return None,
+    })
+}
+
+/// Whether an effect of `kind` can go on the layer shown (`row`: the row, else its drawing
+/// layer) holding `list`.
+fn addable(kind: i64, row: bool, list: &[Effect]) -> bool {
+    let made = matches!(EffectKind::new(kind), EffectKind::Other { .. });
+    let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
+    let second_bones = kind == effects::BONES && list.iter().any(|e| e.kind.file_kind() == effects::BONES);
+    !made && !(row && modifier_of_points) && !second_bones
+}
+
+impl Editor {
+    /// The frame of the layer shown that its effects' keys count in: from 0 at its drawing's
+    /// first frame, or at the scene's for a row.
+    fn effect_frame(&self, row: bool) -> i64 {
+        let start = if row { 1 } else { self.current_drawing().map_or(1, |d| d.start) };
+        i64::from(self.frame) - i64::from(start)
+    }
+
+    fn effect_list(&self, row: bool) -> Option<&Vec<Effect>> {
+        if row {
+            self.clip()?.layers.get(self.layer).map(|r| &r.effects)
+        } else {
+            let i = self.selected_drawing_layer();
+            self.current_drawing()?.layers.get(i).map(|l| &l.effects)
+        }
+    }
+
+    fn effect_list_mut(&mut self, row: bool) -> Option<&mut Vec<Effect>> {
+        if row {
+            let layer = self.layer;
+            self.clip_mut()?.layers.get_mut(layer).map(|r| &mut r.effects)
+        } else {
+            let i = self.selected_drawing_layer();
+            self.current_drawing_mut()?.layers.get_mut(i).map(|l| &mut l.effects)
+        }
+    }
+
+    /// The Effects card's rows for the layer shown (`row`: the selected row, else its drawing
+    /// layer), in the order they run.
+    pub fn effects(&self, row: bool) -> Vec<EffectInfo> {
+        self.effect_list(row).map_or_else(Vec::new, |list| {
+            list.iter()
+                .map(|e| EffectInfo {
+                    id: e.id,
+                    name: e.name.clone(),
+                    kind: e.kind.file_kind(),
+                    visible: e.visible,
+                    selected: self.effect_pick == Some(e.id),
+                })
+                .collect()
+        })
+    }
+
+    /// The Add Effect page's groups for the layer shown.
+    pub fn effect_groups(&self, row: bool) -> Vec<EffectGroup> {
+        let none = Vec::new();
+        let list = self.effect_list(row).unwrap_or(&none);
+        let has_layer = self.effect_list(row).is_some();
+        GROUPS
+            .iter()
+            .map(|(title, kinds)| EffectGroup {
+                title: (*title).to_owned(),
+                items: kinds
+                    .iter()
+                    .map(|&kind| EffectChoice {
+                        kind,
+                        name: effects::default_name(kind).to_owned(),
+                        available: has_layer && addable(kind, row, list),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Adds an effect of `kind` after the layer's others and selects it: one undo step.
+    pub fn add_effect(&mut self, row: bool, kind: i64) -> bool {
+        let ok = self.effect_list(row).is_some_and(|list| addable(kind, row, list));
+        if !ok {
+            return false;
+        }
+        let id = self.project.new_id();
+        let done = self.step(|e| match e.effect_list_mut(row) {
+            Some(list) => {
+                list.push(Effect::new(id, kind));
+                true
+            }
+            None => false,
+        });
+        if done {
+            self.effect_pick = Some(id);
+        }
+        done
+    }
+
+    /// Selects effect `id` (its settings card shows), or none.
+    pub fn select_effect(&mut self, id: Option<Id>) {
+        if self.effect_pick != id {
+            self.effect_pick = id;
+            self.changed();
+        }
+    }
+
+    /// Changes effect `id` of the layer shown by `f`: one undo step (a slider's moves merge).
+    fn change_effect(
+        &mut self,
+        row: bool,
+        id: Id,
+        key: &'static str,
+        f: impl FnOnce(&mut Effect, i64) -> bool,
+    ) -> bool {
+        let local = self.effect_frame(row);
+        self.step_merging((key, id), |e| {
+            let Some(list) = e.effect_list_mut(row) else { return false };
+            let Some(effect) = list.iter_mut().find(|x| x.id == id) else { return false };
+            f(effect, local)
+        })
+    }
+
+    /// Shows or hides effect `id`.
+    pub fn set_effect_visible(&mut self, row: bool, id: Id, visible: bool) -> bool {
+        self.change_effect(row, id, "effect visible", |e, _| {
+            let changed = e.visible != visible;
+            e.visible = visible;
+            changed
+        })
+    }
+
+    /// Moves the effect at `from` to `to` in the layer's list: one undo step.
+    pub fn move_effect(&mut self, row: bool, from: usize, to: usize) -> bool {
+        self.step(|e| {
+            let Some(list) = e.effect_list_mut(row) else { return false };
+            if from == to || from >= list.len() || to >= list.len() {
+                return false;
+            }
+            let moved = list.remove(from);
+            list.insert(to, moved);
+            true
+        })
+    }
+
+    /// Deletes effect `id`: one undo step.
+    pub fn delete_effect(&mut self, row: bool, id: Id) -> bool {
+        let done = self.step(|e| {
+            let Some(list) = e.effect_list_mut(row) else { return false };
+            let before = list.len();
+            list.retain(|x| x.id != id);
+            list.len() != before
+        });
+        if done && self.effect_pick == Some(id) {
+            self.effect_pick = None;
+        }
+        done
+    }
+
+    /// The selected effect's settings card (its values at the current frame), if it is on the
+    /// layer shown.
+    pub fn effect_card(&self, row: bool) -> Option<EffectCard> {
+        let id = self.effect_pick?;
+        let e = self.effect_list(row)?.iter().find(|x| x.id == id)?;
+        Some(EffectCard { id, title: e.name.clone(), rows: rows(&e.at(self.effect_frame(row))) })
+    }
+
+    /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
+    /// current frame where that setting has keys.
+    pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        self.change_effect(row, id, "effect number", |e, local| {
+            let mut now = e.at(local);
+            if !set_number(&mut now, control, value) {
+                return false;
+            }
+            keyed_or_plain(e, &now, control, local, |kind| {
+                set_number(kind, control, value);
+            })
+        })
+    }
+
+    /// Sets a switch of effect `id`'s settings.
+    pub fn set_effect_flag(&mut self, row: bool, id: Id, control: EffectControl, on: bool) -> bool {
+        use EffectControl as C;
+        self.change_effect(row, id, "effect flag", |e, _| {
+            let flag = match (&mut e.kind, control) {
+                (EffectKind::GaussianBlur { clip_to_bounds, .. }, C::ClipToBounds) => clip_to_bounds,
+                (EffectKind::DropShadow { global, .. }, C::GlobalSpace) => global,
+                (EffectKind::Stroke { anti_alias, .. }, C::AntiAliasing) => anti_alias,
+                (EffectKind::Spin { clockwise, .. }, C::Clockwise) => clockwise,
+                _ => return false,
+            };
+            let changed = *flag != on;
+            *flag = on;
+            changed
+        })
+    }
+
+    /// Picks option `index` of a list of effect `id`'s settings.
+    pub fn choose_effect_option(&mut self, row: bool, id: Id, control: EffectControl, index: usize) -> bool {
+        use EffectControl as C;
+        self.change_effect(row, id, "effect option", |e, _| {
+            let before = e.kind.clone();
+            match (&mut e.kind, control) {
+                (EffectKind::Stroke { align, .. }, C::Alignment) => {
+                    *align = match index {
+                        0 => StrokeAlign::Inside,
+                        1 => StrokeAlign::Center,
+                        _ => StrokeAlign::Outside,
+                    }
+                }
+                (EffectKind::Noise { operation, .. }, C::Operation) => {
+                    *operation = if index == 1 { Operation::Multiply } else { Operation::Add }
+                }
+                (EffectKind::Noise { target, .. }, C::Target) => {
+                    let Some((channel, _)) = TARGETS.get(index) else { return false };
+                    *target = (*channel).to_owned();
+                }
+                _ => return false,
+            }
+            e.kind != before
+        })
+    }
+
+    /// Sets a colour of effect `id`'s settings (straight alpha); a drop shadow's alpha is its
+    /// opacity, a chroma key's is dropped.
+    pub fn set_effect_colour(&mut self, row: bool, id: Id, control: EffectControl, c: Rgba) -> bool {
+        let c = c.clamped();
+        self.change_effect(row, id, "effect colour", |e, local| {
+            if control != EffectControl::Colour {
+                return false;
+            }
+            let set = move |kind: &mut EffectKind| match kind {
+                EffectKind::DropShadow { colour, opacity, .. } => {
+                    *colour = c.with_alpha(1.0);
+                    *opacity = c.a;
+                }
+                EffectKind::ChromaKey { colour, .. } => *colour = c.with_alpha(1.0),
+                EffectKind::Stroke { colour, .. } => *colour = c,
+                _ => {}
+            };
+            let mut now = e.at(local);
+            let before = now.clone();
+            set(&mut now);
+            if now == before {
+                return false;
+            }
+            // a shadow's opacity has a channel of its own
+            if let EffectKind::DropShadow { opacity, .. } = now
+                && let Some(ch) = e.keyframes.channels.iter_mut().find(|ch| ch.id == "op" && !ch.keys.is_empty())
+            {
+                ch.set(local, KeyValue::Float(opacity), &tooncraft_engine::easing::Easing::default());
+            }
+            keyed_or_plain(e, &now, control, local, set)
+        })
+    }
+}
+
+/// Keys control `control` of `e` at `local` with its value in `now` where its channel has keys;
+/// else changes the plain settings by `set`. True (a change was made).
+fn keyed_or_plain(
+    e: &mut Effect,
+    now: &EffectKind,
+    control: EffectControl,
+    local: i64,
+    set: impl FnOnce(&mut EffectKind),
+) -> bool {
+    let keyed =
+        channel(&e.kind, control).filter(|(id, _)| e.keyframes.channel(id).is_some()).zip(key_value(now, control));
+    match keyed {
+        Some(((id, kind), value)) => {
+            if let Some(ch) = e.keyframes.channel_mut(id, kind) {
+                ch.set(local, value, &tooncraft_engine::easing::Easing::default());
+            }
+        }
+        None => set(&mut e.kind),
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Viewport;
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::project::Project;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Project::new("t", 100, 80, 24));
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e
+    }
+
+    #[test]
+    fn effects_are_added_selected_hidden_moved_and_deleted_each_one_step() {
+        let mut e = editor();
+        assert!(e.effects(false).is_empty());
+        assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+        assert!(e.add_effect(false, effects::STROKE));
+        let list = e.effects(false);
+        assert_eq!(list.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), vec!["Gaussian Blur", "Stroke"]);
+        assert!(list[1].selected && !list[0].selected);
+        assert_eq!(e.effect_card(false).unwrap().title, "Stroke");
+        // the row's own list is apart
+        assert!(e.effects(true).is_empty());
+        assert!(e.set_effect_visible(false, list[0].id, false));
+        assert!(!e.effects(false)[0].visible);
+        assert!(e.move_effect(false, 1, 0));
+        assert_eq!(e.effects(false)[0].name, "Stroke");
+        assert!(e.delete_effect(false, list[1].id));
+        assert_eq!(e.effects(false).len(), 1);
+        assert!(e.effect_card(false).is_none());
+        // undo walks back each step
+        e.undo();
+        assert_eq!(e.effects(false).len(), 2);
+        e.undo();
+        assert_eq!(e.effects(false)[0].name, "Gaussian Blur");
+        e.undo();
+        e.undo();
+        e.undo();
+        assert!(e.effects(false).is_empty());
+    }
+
+    #[test]
+    fn rows_take_some_effects_only_and_unmade_ones_are_greyed() {
+        let e = editor();
+        let groups = e.effect_groups(true);
+        assert_eq!(
+            groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(),
+            vec!["Filters", "Rigging", "Layer Styles", "Property Modifiers"]
+        );
+        let available = |g: &[EffectGroup], name: &str| {
+            g.iter().flat_map(|g| &g.items).find(|i| i.name == name).map(|i| i.available)
+        };
+        assert_eq!(available(&groups, "Spin"), Some(false));
+        assert_eq!(available(&groups, "Parallax"), Some(true));
+        assert_eq!(available(&groups, "Mesh"), Some(false));
+        let layer = e.effect_groups(false);
+        assert_eq!(available(&layer, "Spin"), Some(true));
+        assert_eq!(available(&layer, "Gaussian Blur"), Some(true));
+        let mut e = e;
+        assert!(!e.add_effect(true, effects::SPIN));
+        assert!(e.add_effect(true, effects::DROP_SHADOW));
+    }
+
+    #[test]
+    fn settings_change_by_their_controls_and_key_where_they_have_keys() {
+        let mut e = editor();
+        e.add_effect(false, effects::DROP_SHADOW);
+        let id = e.effects(false)[0].id;
+        let card = e.effect_card(false).unwrap();
+        let labels: Vec<&str> = card.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, vec!["Blur Radius", "Color", "Offset X", "Offset Y", "In Global Space"]);
+        assert!(matches!(&card.rows[0].kind, EffectRowKind::Slider { text, .. } if text == "20px"));
+        assert!(matches!(card.rows[1].kind, EffectRowKind::Colour { a, alpha: true, .. } if (a - 0.6).abs() < 1e-6));
+        assert!(matches!(card.rows[2].kind, EffectRowKind::Slider { bipolar: true, .. }));
+        assert_eq!(card.rows[4].height, 47.0);
+        // a slider's moves are one step, kept in range
+        assert!(e.set_effect_number(false, id, EffectControl::Radius, 30.0));
+        assert!(e.set_effect_number(false, id, EffectControl::Radius, 400.0));
+        assert!(
+            matches!(&e.effect_card(false).unwrap().rows[0].kind, EffectRowKind::Slider { value, .. } if *value == 256.0)
+        );
+        e.undo();
+        assert!(
+            matches!(&e.effect_card(false).unwrap().rows[0].kind, EffectRowKind::Slider { value, .. } if *value == 20.0)
+        );
+        // the colour well carries the opacity
+        assert!(e.set_effect_colour(false, id, EffectControl::Colour, Rgba::new(1.0, 0.0, 0.0, 0.25)));
+        assert!(
+            matches!(e.effect_card(false).unwrap().rows[1].kind, EffectRowKind::Colour { r, a, .. } if r == 1.0 && a == 0.25)
+        );
+        assert!(e.set_effect_flag(false, id, EffectControl::GlobalSpace, false));
+        assert!(!e.set_effect_flag(false, id, EffectControl::ClipToBounds, true));
+        // a keyed radius keys at the frame shown
+        let list = e.effect_list_mut(false).unwrap();
+        let ch = list[0].keyframes.channel_mut("ra", FLOAT).unwrap();
+        ch.set(0, KeyValue::Float(10.0), &tooncraft_engine::easing::Easing::default());
+        assert!(e.set_effect_number(false, id, EffectControl::Radius, 50.0));
+        let list = e.effect_list(false).unwrap();
+        assert_eq!(list[0].keyframes.channel("ra").unwrap().keys.len(), 1);
+        assert_eq!(
+            list[0].at(0),
+            EffectKind::DropShadow {
+                radius: 50.0,
+                colour: Rgba::new(1.0, 0.0, 0.0, 1.0),
+                opacity: 0.25,
+                offset: Vec2::new(20.0, 20.0),
+                global: false,
+            }
+        );
+        // the plain radius stays as it was
+        assert!(matches!(list[0].kind, EffectKind::DropShadow { radius, .. } if radius == 20.0));
+    }
+
+    #[test]
+    fn values_are_written_as_the_cards_show_them() {
+        assert_eq!(text(20.0, Format::Px(0)), "20px");
+        assert_eq!(text(2.5, Format::Px(1)), "2.5px");
+        assert_eq!(text(0.12, Format::Percent(0)), "12%");
+        assert_eq!(text(std::f32::consts::FRAC_PI_4, Format::Angle), "45°");
+        assert_eq!(text(1.0, Format::Turns), "1 turns per second");
+        assert_eq!(decimals(-10.0, 2), "-10");
+        assert_eq!(decimals(0.126, 2), "0.13");
+    }
+}

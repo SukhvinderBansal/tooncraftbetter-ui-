@@ -1,5 +1,5 @@
 //! The Properties panel in egui: which layer it shows (the drawing layer or its animation layer),
-//! the Effects card's header, the Blending card (opacity, blend mode) and, for the animation
+//! the Effects card with the selected effect's settings (see `effects`), the Blending card (opacity, blend mode) and, for the animation
 //! layer, the Playback card. Values are the core's.
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -101,18 +101,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         state.properties_tab = i;
     }
     let w = chrome::PANEL_WIDTH - 14.0;
-    let mut y = tabs.bottom() + 12.0;
-    let effects = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 47.0));
-    card(&p, effects, "Effects");
-    crate::icons::draw_on(
-        &p,
-        Rect::from_center_size(pos2(effects.right() - 25.0, effects.center().y), vec2(40.0, 40.0)),
-        crate::icons::Icon::Add,
-        c(DARK.foreground),
-        c(0x242424),
-    );
-    y = effects.bottom() + 12.0;
     let animation = state.properties_tab == 1;
+    if state.effects_page {
+        crate::effects::add_page(ui, session, state, panel, animation);
+        return;
+    }
+    let top = tabs.bottom() + 12.0;
+    let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
     if blending.top() > panel.bottom() {
         return;

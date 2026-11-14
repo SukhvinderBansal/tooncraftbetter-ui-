@@ -75,7 +75,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
                 continue;
             }
             st.drawn = st.editor.revision();
-            crate::draw(&st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
+            crate::draw(&mut st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
         };
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);

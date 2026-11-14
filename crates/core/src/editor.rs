@@ -22,8 +22,11 @@ use tooncraft_gpu::{Frame, FrameLayer};
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
+mod effects;
 mod keys;
 mod vector;
+
+pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use vector::OPEN_AREA;
 use vector::{VectorKind, VectorStroke};
@@ -318,6 +321,13 @@ pub struct Editor {
     auto_keys: bool,
     first_frame_key: bool,
     default_easing: tooncraft_engine::easing::Easing,
+    /// Effects are shown (the timeline's FX switch), worked on within Settings' render quality
+    /// (0 low … 3 ultra); the pictures they made for the frame last drawn.
+    effects_enabled: bool,
+    effect_quality: usize,
+    effects: tooncraft_engine::effects::EffectCache,
+    /// The effect whose settings card shows.
+    effect_pick: Option<Id>,
     revision: u64,
 }
 
@@ -375,6 +385,10 @@ impl Editor {
             auto_keys: true,
             first_frame_key: true,
             default_easing: tooncraft_engine::easing::Easing::default(),
+            effects_enabled: true,
+            effect_quality: tooncraft_engine::effects::render::DEFAULT_QUALITY,
+            effects: tooncraft_engine::effects::EffectCache::default(),
+            effect_pick: None,
             revision: 1,
         };
         e.fit();
@@ -1026,6 +1040,27 @@ impl Editor {
     /// Settings › Tools › Minimum Smoothing (0..1).
     pub fn set_min_smoothing(&mut self, smoothing: f32) {
         self.min_smoothing = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.0 };
+    }
+
+    /// Settings › Effects › Effect Render Quality (0 low … 3 ultra).
+    pub fn set_effect_quality(&mut self, quality: usize) {
+        let quality = quality.min(tooncraft_engine::effects::render::QUALITY_CAPS.len() - 1);
+        if quality != self.effect_quality {
+            self.effect_quality = quality;
+            self.changed();
+        }
+    }
+
+    /// Whether effects are shown on the canvas (the timeline's FX switch).
+    pub fn effects_enabled(&self) -> bool {
+        self.effects_enabled
+    }
+
+    pub fn set_effects_enabled(&mut self, on: bool) {
+        if on != self.effects_enabled {
+            self.effects_enabled = on;
+            self.changed();
+        }
     }
 
     /// Settings › General › Reset the Frame After Pausing Playback.
@@ -1924,7 +1959,8 @@ impl Editor {
             let Some(original) = e.current_drawing().and_then(|d| d.layers.get(index)).cloned() else {
                 return false;
             };
-            let copy = tooncraft_engine::project::DrawingLayer { id: e.project.new_id(), ..original };
+            let mut copy = tooncraft_engine::project::DrawingLayer { id: e.project.new_id(), ..original };
+            e.project.renew_effects(&mut copy.effects);
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.insert(index, copy);
             e.drawing_layer = index;
@@ -1989,7 +2025,8 @@ impl Editor {
         self.step(|e| {
             let Some(row) = e.clip().and_then(|c| c.layers.get(index)).cloned() else { return false };
             let drawings = row.drawings.iter().map(|d| e.project.copy_drawing(d)).collect();
-            let copy = AnimationLayer { id: e.project.new_id(), drawings, ..row };
+            let mut copy = AnimationLayer { id: e.project.new_id(), drawings, ..row };
+            e.project.renew_effects(&mut copy.effects);
             let Some(clip) = e.clip_mut() else { return false };
             clip.layers.insert(index, copy);
             e.layer = index;
@@ -2295,8 +2332,19 @@ impl Editor {
 
     /// The frame to draw: the paper, then each visible row from the bottom up, with the onion
     /// skin's neighbours behind or in front of the selected row's drawing (and any row that has
-    /// its own onion skin on), never while playing.
-    pub fn render_frame(&self) -> Frame<'_> {
+    /// its own onion skin on), never while playing. Layers and rows with effects show what their
+    /// effects make of them (while effects are shown).
+    pub fn render_frame(&mut self) -> Frame<'_> {
+        let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
+        match self.project.scenes.get(self.scene) {
+            Some(clip) if self.effects_enabled => self.effects.update(clip, self.frame, cap),
+            _ => self.effects = tooncraft_engine::effects::EffectCache::default(),
+        }
+        let this = &*self;
+        this.frame_layers()
+    }
+
+    fn frame_layers(&self) -> Frame<'_> {
         let mut layers = Vec::new();
         let Some(clip) = self.clip() else {
             return Frame { canvas: self.canvas_size(), paper: None, layers, revision: self.revision };
@@ -2315,12 +2363,14 @@ impl Editor {
             if order == OnionOrder::Behind {
                 ghost_layers(row, &ghosts, &mut layers);
             }
-            if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
+            if let Some(shown) = self.effects.get(row.id) {
+                layers.push(FrameLayer { id: row.id, pixels: shown, opacity: row.opacity, tint: None });
+            } else if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
                 let local = i64::from(self.frame) - i64::from(d.start);
                 for l in d.layers.iter().rev().filter(|l| l.visible) {
                     layers.push(FrameLayer {
                         id: l.id,
-                        pixels: &l.pixels,
+                        pixels: self.effects.get(l.id).unwrap_or(&l.pixels),
                         opacity: l.opacity_at(local) * row.opacity,
                         tint: None,
                     });

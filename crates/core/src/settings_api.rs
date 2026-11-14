@@ -428,6 +428,7 @@ impl State {
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
+        self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),
             rotate_with_two_fingers: p.on(Pref::RotateWithFingers),

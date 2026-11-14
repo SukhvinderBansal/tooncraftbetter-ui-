@@ -17,6 +17,7 @@ pub mod chrome;
 mod colour_api;
 pub mod colours;
 pub mod editor;
+mod effects_api;
 pub mod export;
 mod export_api;
 pub mod icons;
@@ -540,8 +541,8 @@ impl Session {
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
-        let st = self.shared.state.lock();
-        draw(&st.editor, renderer, device, queue, target, size)
+        let mut st = self.shared.state.lock();
+        draw(&mut st.editor, renderer, device, queue, target, size)
     }
 }
 
@@ -569,15 +570,15 @@ impl Session {
 
 /// Draws the editor's frame through its view.
 pub(crate) fn draw(
-    editor: &Editor,
+    editor: &mut Editor,
     renderer: &mut Renderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     target: &wgpu::TextureView,
     size: (u32, u32),
 ) -> wgpu::CommandBuffer {
-    let frame = editor.render_frame();
     let m = editor.view().to_screen();
+    let frame = editor.render_frame();
     let surround = Rgba::from_rgb_hex(chrome::DARK.background0);
     renderer.render(
         device,

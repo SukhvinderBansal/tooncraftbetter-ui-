@@ -66,6 +66,12 @@ pub struct UiState {
     pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
     pub notice: Option<(String, f64)>,
+    /// The Add Effect page shows over the Properties panel, with its search so far; the effect
+    /// setting whose list is open, and the number being typed.
+    pub effects_page: bool,
+    pub effect_search: String,
+    pub effect_choice: Option<tooncraft_core::editor::EffectControl>,
+    pub effect_number: Option<(tooncraft_core::editor::EffectControl, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

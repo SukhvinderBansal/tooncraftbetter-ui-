@@ -1,5 +1,8 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,6 +100,12 @@ fun EditorScreen(vm: CanvasViewModel) {
         colourWasOpen = popover == Popover.COLOUR
     }
 
+    // a notice from the core (an open area the fill tool found), shown for a moment
+    var notice by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(version) {
+        s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
+    }
+
     // playback steps on every frame the display shows
     LaunchedEffect(tl.playing) {
         while (tl.playing) {
@@ -184,6 +193,8 @@ fun EditorScreen(vm: CanvasViewModel) {
             popover = Popover.ROW_MENU
             anchor = Offset(x, y)
         })
+
+        notice?.let { (text, count) -> Notice(text, count) { notice = null } }
 
         when (popover) {
             Popover.MENU -> MenuPopover(onPick = { item ->
@@ -504,5 +515,26 @@ private fun FpsPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, tl: 
             drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - 2 * u), size = Size(x, 4 * u), cornerRadius = CornerRadius(2 * u))
             drawCircle(rgb(t.foreground), radius = 6 * u, center = Offset(x, y))
         }
+    }
+}
+
+/** A notice over the top of the canvas, fading out over the core's notice time; [count] tells
+ *  one notice from the next of the same words. */
+@Composable
+private fun Notice(text: String, count: Int, onGone: () -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    val fade = remember(count) { Animatable(1f) }
+    LaunchedEffect(count) {
+        fade.animateTo(0f, tween((z.noticeSeconds * 1000f).toInt(), easing = LinearEasing))
+        onGone()
+    }
+    Box(Modifier.fillMaxWidth().offset(0.dp, (z.topBar + z.noticeY - z.noticeHeight / 2f).dp), contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier.height(z.noticeHeight.dp)
+                .background(rgb(t.background4).copy(alpha = fade.value), RoundedCornerShape((z.noticeHeight / 2f).dp))
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) { Label(text, 15f, rgb(t.foreground).copy(alpha = fade.value)) }
     }
 }

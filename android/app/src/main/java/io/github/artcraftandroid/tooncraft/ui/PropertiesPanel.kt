@@ -118,7 +118,9 @@ fun PropertiesPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, botto
     }
     At(left + 7f, top + 50f, cw, 32f) {
         Row(Modifier.fillMaxSize().background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
-            listOf("Pixel Layer", "Animation Layer").forEachIndexed { i, text ->
+            // the drawing layer's tab is named by its kind
+            val kind = remember(version) { s.drawingLayers().firstOrNull { it.selected }?.kindLabel ?: "Pixel Layer" }
+            listOf(kind, "Animation Layer").forEachIndexed { i, text ->
                 Box(
                     Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { tab = i },
                     contentAlignment = Alignment.Center,

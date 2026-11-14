@@ -50,6 +50,12 @@ pub struct Theme {
     /// The current-frame column's tint and the dark ring round the chosen drawing.
     pub column_tint: u32,
     pub retime: u32,
+    /// Keyframe mode: the strip left of the property rows, their labels, a key's diamond and a
+    /// picked key's fill.
+    pub key_strip: u32,
+    pub key_label: u32,
+    pub key: u32,
+    pub key_picked: u32,
 }
 
 pub const DARK: Theme = Theme {
@@ -81,6 +87,10 @@ pub const DARK: Theme = Theme {
     checker_dark: 0xD1D1D1,
     column_tint: 0x6F8A91,
     retime: 0x262626,
+    key_strip: 0x232323,
+    key_label: 0xCBCFD0,
+    key: 0xEEEEEE,
+    key_picked: 0x4F7279,
 };
 
 /// The bars round the canvas.
@@ -181,11 +191,31 @@ pub const HEADER_NARROW: [(f32, f32); 10] = [
 /// with the rows (the layers and the paper's row), up to the cap.
 #[uniffi::export]
 pub fn timeline_height(rows: u32, expanded: bool) -> f32 {
+    timeline_height_with_keys(rows, 0, expanded)
+}
+
+/// As [`timeline_height`], with keyframe mode's `key_rows` property rows under the selected row.
+#[uniffi::export]
+pub fn timeline_height_with_keys(rows: u32, key_rows: u32, expanded: bool) -> f32 {
     if !expanded {
         return TIMELINE_HEADER;
     }
-    TIMELINE_HEADER + TIMELINE_RULER + TIMELINE_BOTTOM + (rows as f32 * TIMELINE_ROW).min(ROWS_CAP)
+    let content = rows as f32 * TIMELINE_ROW + key_rows as f32 * KEY_ROW;
+    TIMELINE_HEADER + TIMELINE_RULER + TIMELINE_BOTTOM + content.min(ROWS_CAP)
 }
+
+/// Keyframe mode's property rows: their height, the strip before them, the label's left, the
+/// remove cross's box left, a key's diamond (its side across the corners) and the curves button's
+/// left in the bottom bar.
+pub const KEY_ROW: f32 = 30.0;
+pub const KEY_INSET: f32 = 16.0;
+pub const KEY_LABEL_X: f32 = 33.0;
+pub const KEY_CROSS_X: f32 = 192.0;
+pub const KEY_DIAMOND: f32 = 15.0;
+pub const CURVES_X: f32 = 352.0;
+/// The bottom bar's keyframe buttons' widths: Add Keyframe, Delete Keyframe.
+pub const ADD_KEY_WIDTH: f32 = 115.0;
+pub const DELETE_KEY_WIDTH: f32 = 132.0;
 
 /// The left edge of frame `frame`'s cell from the cells' left, scrolled by `scroll`.
 #[uniffi::export]

@@ -106,6 +106,10 @@ pub enum Icon {
     LockClosed,
     /// A vector layer's badge: a curve between two square points.
     BadgeVector,
+    /// The easing popover's button: an S-curve over a grid; and a thin cross (a property row's
+    /// remove button).
+    Curves,
+    Cross,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -630,6 +634,28 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             cut_line(&[(19.0, 19.0), (31.0, 31.0)], 2.6),
             cut_line(&[(31.0, 19.0), (19.0, 31.0)], 2.6),
         ],
+        Icon::Curves => {
+            let mut out: Vec<IconShape> = [16.0f32, 22.0, 28.0, 34.0]
+                .iter()
+                .flat_map(|&v| {
+                    [
+                        IconShape::Line { points: vec![v, 12.0, v, 38.0], width: 0.7, cut: false },
+                        IconShape::Line { points: vec![12.0, v, 38.0, v], width: 0.7, cut: false },
+                    ]
+                })
+                .collect();
+            out.push(line(&rounded_ring(12.0, 12.0, 38.0, 38.0, 1.0), 1.0));
+            let s_curve: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let t = i as f32 / 12.0;
+                    let e = if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * (1.0 - t) * (1.0 - t) };
+                    (14.0 + 22.0 * t, 36.0 - 22.0 * e)
+                })
+                .collect();
+            out.push(line(&s_curve, 1.6));
+            out
+        }
+        Icon::Cross => vec![line(&[(17.0, 17.0), (33.0, 33.0)], 1.6), line(&[(33.0, 17.0), (17.0, 33.0)], 1.6)],
         Icon::BadgeVector => vec![
             line(&[(16.5, 32.5), (18.5, 26.0), (22.5, 21.5), (28.0, 18.5), (33.5, 17.5)], 2.4),
             bar(13.5, 29.5, 19.5, 35.5),
@@ -748,6 +774,8 @@ mod tests {
             Icon::ClearKeys,
             Icon::LockClosed,
             Icon::BadgeVector,
+            Icon::Curves,
+            Icon::Cross,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

@@ -146,6 +146,8 @@ pub enum Snap {
         pixels: Raster,
         /// Its picture's row in `res_shared_textures`, as read.
         shared: Option<Vec<Cell>>,
+        /// A vector layer's shapes as read (placed on the canvas).
+        vector: Option<crate::vector::VectorArt>,
     },
 }
 

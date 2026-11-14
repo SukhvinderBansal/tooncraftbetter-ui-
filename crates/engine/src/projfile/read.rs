@@ -14,11 +14,14 @@ use super::kept::{
 use super::sqlite::{self, Table, Value as Cell};
 use super::{EditState, Error, Opened, Source, is_safe_path};
 use crate::colour::Rgba;
+use crate::geom::{Affine, Vec2};
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use crate::raster::Raster;
 use crate::texture;
+use crate::vector::path::{PathPoint, Subpath};
+use crate::vector::{Paint, VectorArt, VectorShape};
 
 /// The newest versions we read: the project database's, the project record's, the older JSON
 /// project's, a scene's, a drawing's, a layer's common part's and the editor state's.
@@ -29,6 +32,7 @@ const SCENE_DATABASE_VERSION: i64 = 1;
 pub(super) const CLIP_VERSION: i64 = 5;
 const DRAWING_VERSION: i64 = 3;
 const LAYER_VERSION: i64 = 3;
+pub(super) const VECTOR_VERSION: i64 = 3;
 const EDIT_VERSION: i64 = 6;
 
 /// The most JSON read from one file or row.
@@ -552,11 +556,12 @@ impl Placement {
         if let (Some(x), Some(y)) = (at(short, 0), at(short, 1)) {
             let pivot = array_at(&tf, "pv");
             let scale = array_at(&tf, "s");
+            // without a pivot the layer turns and scales about its own origin
             return Placement {
                 x,
                 y,
-                pivot_x: at(pivot, 0).unwrap_or(x),
-                pivot_y: at(pivot, 1).unwrap_or(y),
+                pivot_x: at(pivot, 0).unwrap_or(0.0),
+                pivot_y: at(pivot, 1).unwrap_or(0.0),
                 rotation: get(&tf, "r").and_then(first_number).unwrap_or(0.0),
                 scale_x: at(scale, 0).unwrap_or(1.0),
                 scale_y: at(scale, 1).unwrap_or(1.0),
@@ -580,6 +585,20 @@ impl Placement {
     /// Only moved, if at all.
     pub(super) fn is_move(&self) -> bool {
         self.rotation.abs() < 1e-9 && (self.scale_x - 1.0).abs() < 1e-9 && (self.scale_y - 1.0).abs() < 1e-9
+    }
+
+    /// Leaves its content where it is.
+    pub(super) fn is_identity(&self) -> bool {
+        self.is_move() && (self.x - self.pivot_x).abs() < 1e-9 && (self.y - self.pivot_y).abs() < 1e-9
+    }
+
+    /// The map from the content's points to where they show.
+    pub(super) fn affine(&self) -> Affine {
+        let f = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+        Affine::translate(Vec2::new(-f(self.pivot_x), -f(self.pivot_y)))
+            .then(Affine { a: f(self.scale_x), b: 0.0, c: 0.0, d: f(self.scale_y), e: 0.0, f: 0.0 })
+            .then(Affine::rotate(f(self.rotation)))
+            .then(Affine::translate(Vec2::new(f(self.x), f(self.y))))
     }
 
     /// How far it moves its content, in whole pixels.
@@ -793,6 +812,7 @@ impl Reader {
             fill_reference: l.fill_reference,
             pixels: l.pixels.clone(),
             shared: None,
+            vector: l.vector.clone(),
         };
         self.kept.made.insert(l.id, snap);
     }
@@ -1062,6 +1082,15 @@ impl Reader {
                 let l = self.pixel_layer(uuid, layer, inherit, path, drawing);
                 out.push(l);
             }
+            1 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > VECTOR_VERSION) => {
+                self.skip("vector layer past the most read or from a newer version");
+                self.keep_layer(cx, uuid, owner, path, 0);
+            }
+            1 => {
+                self.layers_read += 1;
+                let l = self.vector_layer(uuid, layer, inherit, path, drawing);
+                out.push(l);
+            }
             5 => {
                 self.keep_one(cx, uuid, kind, layer, owner, path);
                 let within = inherit.within(layer);
@@ -1113,6 +1142,7 @@ impl Reader {
             opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             pixels,
+            vector: None,
         };
         if named {
             let snap = Snap::Pixel {
@@ -1124,8 +1154,64 @@ impl Reader {
                 fill_reference: l.fill_reference,
                 pixels: l.pixels.clone(),
                 shared: row,
+                vector: None,
             };
             self.record((Kind::Object, id), layer, 0, path, inherit, snap);
+        }
+        l
+    }
+
+    /// A vector layer: its shapes placed on the canvas by its transform (the older form's strokes
+    /// become filled shapes).
+    fn vector_layer(
+        &mut self,
+        uuid: &str,
+        layer: &Value,
+        inherit: Inherit,
+        path: &[String],
+        drawing: Id,
+    ) -> DrawingLayer {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let mut art = if i64_at(layer, "v").unwrap_or(VECTOR_VERSION) >= VECTOR_VERSION {
+            VectorArt::read(array_at(layer, "s"))
+        } else {
+            VectorArt { shapes: array_at(layer, "st").iter().filter_map(legacy_stroke).collect() }
+        };
+        let placed = Placement::of(get(layer, "tf"));
+        if !placed.is_identity() {
+            art = art.mapped(placed.affine());
+        }
+        if i64_at(layer, "bM").is_some_and(|b| b != 0) {
+            self.skip("blend mode (drawn as normal)");
+        }
+        if get(layer, "MD").and_then(|m| bool_at(m, "cl")) == Some(true) {
+            self.skip("clipping mask (drawn unclipped)");
+        }
+        let mut l = DrawingLayer {
+            id,
+            name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
+            visible: inherit.visible && bool_at(layer, "Vi").unwrap_or(true),
+            locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
+            opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
+            fill_reference: bool_at(layer, "Fr").unwrap_or(false),
+            pixels: Raster::new(self.project.width, self.project.height),
+            vector: Some(art),
+        };
+        l.redraw();
+        if named {
+            let snap = Snap::Pixel {
+                drawing,
+                name: l.name.clone(),
+                visible: l.visible,
+                locked: l.locked,
+                opacity: l.opacity,
+                fill_reference: l.fill_reference,
+                pixels: Raster::new(1, 1),
+                shared: None,
+                vector: l.vector.clone(),
+            };
+            self.record((Kind::Object, id), layer, 1, path, inherit, snap);
         }
         l
     }
@@ -1258,6 +1344,43 @@ impl Reader {
 }
 
 /// A colour from `{"r","g","b"}` (0..1 each), opaque.
+/// A stroke of the older vector layers: runs of points (start, two handles, end, two handles,
+/// end...) filled with one colour; a run of fewer than four points has no curve and is left out.
+fn legacy_stroke(v: &Value) -> Option<VectorShape> {
+    let point = |p: &Value| -> Option<Vec2> {
+        let a = p.as_array()?;
+        let v = Vec2::new(number(a.first()?)? as f32, number(a.get(1)?)? as f32);
+        v.is_finite().then_some(v)
+    };
+    let mut subpaths = Vec::new();
+    for run in array_at(v, "sp").iter().filter_map(Value::as_array) {
+        let pts: Vec<Vec2> = run.iter().take(crate::vector::MOST_POINTS).filter_map(point).collect();
+        let curves = pts.len().saturating_sub(1) / 3;
+        if curves == 0 {
+            continue;
+        }
+        let at = |i: usize| pts.get(i).copied().unwrap_or_default();
+        let mut points = Vec::with_capacity(curves);
+        for k in 0..curves {
+            let start = at(3 * k);
+            // the handle into this point is the previous curve's second (the last curve's, first)
+            let inward = if k == 0 { at(3 * curves - 1) } else { at(3 * k - 1) };
+            let outward = at(3 * k + 1);
+            points.push(PathPoint {
+                at: start,
+                inward: (inward != start).then_some(inward),
+                outward: (outward != start).then_some(outward),
+            });
+        }
+        subpaths.push(Subpath { points, closed: true });
+    }
+    let colour = get(v, "co").map_or(Rgba::BLACK, |c| {
+        let part = |k: &str, d: f64| f64_at(c, k).unwrap_or(d) as f32;
+        Rgba::new(part("r", 0.0), part("g", 0.0), part("b", 0.0), part("a", 1.0)).clamped()
+    });
+    Some(VectorShape { subpaths, fill: Paint::Colour(colour), ..VectorShape::default() })
+}
+
 fn rgb(v: &Value) -> Rgba {
     let c = |k: &str| f64_at(v, k).unwrap_or(1.0) as f32;
     Rgba::new(c("r"), c("g"), c("b"), 1.0).clamped()

@@ -649,6 +649,10 @@ fn fill_references_are_kept_and_changed_in_the_file() {
     assert!(scene.layers.values().all(|(_, j)| j.get("Fr").is_none()));
 }
 
+fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
+    crate::geom::Vec2::new(x, y)
+}
+
 #[test]
 fn the_short_transform_moves_turns_and_scales_about_its_pivot() {
     use super::read::Placement;
@@ -664,8 +668,11 @@ fn the_short_transform_moves_turns_and_scales_about_its_pivot() {
     assert!((x - 50.0).abs() < 1e-9 && (y - 50.0).abs() < 1e-9);
     let (x, y) = turned.forward(51.0, 50.0);
     assert!((x - 50.0).abs() < 1e-9 && (y - 52.0).abs() < 1e-9, "{x} {y}");
-    // the pivot left out is the position
-    assert_eq!(Placement::of(Some(&json!({"p": [5, 6]}))).offset(), (0, 0));
+    // with no pivot the layer's own origin goes to its position
+    assert_eq!(Placement::of(Some(&json!({"p": [5, 6]}))).offset(), (5, 6));
+    // the map it makes agrees with its points
+    let m = turned.affine().apply(tooncraft_point(51.0, 50.0));
+    assert!((m.x - 50.0).abs() < 1e-4 && (m.y - 52.0).abs() < 1e-4);
 }
 
 #[test]
@@ -1405,4 +1412,187 @@ fn a_deleted_scene_takes_its_own_parts_and_leaves_the_rest() {
     assert_eq!(es["pCS"].as_array().unwrap().len(), 2);
     assert_eq!(es["pCS"][0], "SCN-1");
     assert_eq!(meta(&data, "me")["tC"], "SCN-1");
+}
+
+/// The sample with a vector layer on top of its first drawing: a filled square and an open line.
+fn vector_sample() -> (Project, EditState) {
+    use crate::brush::{LineCap, LineJoin};
+    use crate::geom::Vec2;
+    use crate::vector::{VectorArt, VectorShape};
+    let (mut p, state) = sample();
+    let mut v = p.new_vector_layer("Lines");
+    let square = vec![Vec2::new(20.0, 20.0), Vec2::new(60.0, 20.0), Vec2::new(60.0, 50.0), Vec2::new(20.0, 50.0)];
+    let line = [Vec2::new(10.0, 70.0), Vec2::new(80.0, 60.0), Vec2::new(140.0, 75.0)];
+    v.vector = Some(VectorArt {
+        shapes: vec![
+            VectorShape::filled(&[square], Rgba::new(0.25, 0.5, 0.75, 1.0)),
+            VectorShape::stroked(&line, Rgba::BLACK, 6.0, LineCap::Round, LineJoin::Round),
+        ],
+    });
+    v.redraw();
+    p.scenes[0].layers[1].drawings[0].layers.insert(0, v);
+    (p, state)
+}
+
+/// The records of the vector layers in a written project.
+fn vector_records(bytes: &[u8]) -> Vec<Value> {
+    let (_, files) = unpack(bytes);
+    let mut scenes: Vec<(&String, &Vec<u8>)> = files.iter().filter(|(k, _)| k.ends_with(".tsanim")).collect();
+    scenes.sort();
+    scenes.iter().flat_map(|(_, v)| records(v).layers.into_values()).filter(|(k, _)| *k == 1).map(|(_, j)| j).collect()
+}
+
+/// A written project with the record of each vector layer changed by `f`.
+fn with_vector_records(bytes: &[u8], f: impl Fn(&mut Value)) -> Vec<u8> {
+    let (folder, mut files) = unpack(bytes);
+    for (_, file) in files.iter_mut().filter(|(k, _)| k.ends_with(".tsanim")) {
+        let all = tables(file);
+        let clip: Value = serde_json::from_slice(all["animationClip"][0][1].as_bytes().unwrap()).unwrap();
+        let layers = all["layers"]
+            .iter()
+            .map(|r| {
+                let mut j: Value = serde_json::from_slice(r[2].as_bytes().unwrap()).unwrap();
+                if r[1] == Cell::Int(1) {
+                    f(&mut j);
+                }
+                vec![r[0].clone(), r[1].clone(), b(&j)]
+            })
+            .collect();
+        *file = scene_database(&clip, layers, all["drawings"].clone(), Vec::new(), Vec::new());
+    }
+    let mut zip = ZipWriter::new(NOW);
+    zip.folder(&folder);
+    let mut paths: Vec<&String> = files.keys().collect();
+    paths.sort();
+    for path in paths {
+        zip.file(&format!("{folder}/{path}"), &files[path]);
+    }
+    zip.finish()
+}
+
+fn first_vector(p: &Project) -> &crate::project::DrawingLayer {
+    p.scenes
+        .iter()
+        .flat_map(|c| &c.layers)
+        .flat_map(|r| &r.drawings)
+        .flat_map(|d| &d.layers)
+        .find(|l| l.is_vector())
+        .unwrap()
+}
+
+#[test]
+fn vector_layers_round_trip_with_their_shapes() {
+    let (p, state) = vector_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let (was, now) = (first_vector(&p), first_vector(&back.project));
+    assert_eq!(now.vector, was.vector);
+    assert_eq!(now.pixels, was.pixels);
+    assert_eq!(now.name, "Lines");
+    // the record is the current form, defaults left out
+    let rec = vector_records(&bytes);
+    assert_eq!(rec.len(), 1);
+    let r = &rec[0];
+    assert_eq!(r["v"], json!(3));
+    assert!(r.get("op").is_none() && r.get("st").is_none(), "{r}");
+    assert!(r["tf"]["p"].is_array() && r["tf"]["pv"].is_array());
+    assert_eq!(r["s"].as_array().unwrap().len(), 2);
+    assert_eq!(r["s"][1]["p"]["s"][0]["c"], json!(false));
+    assert_eq!(r["s"][1]["sW"], json!(6));
+    // saved again unchanged, the record is the same; changed, it changes
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(vector_records(&again), rec);
+    let mut edited = back.project.clone();
+    let layer = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.is_vector()).unwrap();
+    if let Some(art) = layer.vector.as_mut() {
+        art.shapes[0].fill = crate::vector::Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
+    }
+    layer.opacity = 0.5;
+    layer.redraw();
+    let changed = write(&edited, &back.state, NOW + 120).unwrap();
+    let r2 = &vector_records(&changed)[0];
+    assert_eq!(r2["Id"], r["Id"]);
+    assert_eq!(r2["s"][0]["f"]["c"]["g"], json!(0));
+    assert_eq!(r2["op"], json!(0.5));
+    let reread = read(&changed).unwrap().project;
+    assert_eq!(first_vector(&reread).vector, first_vector(&edited).vector);
+}
+
+#[test]
+fn moved_and_older_vector_layers_read_where_they_show() {
+    let (p, state) = vector_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    // moved 10 across by its transform
+    let moved = with_vector_records(&bytes, |j| {
+        let p = j["tf"]["p"].clone();
+        j["tf"]["p"] = json!([p[0].as_f64().unwrap() + 10.0, p[1]]);
+    });
+    let back = read(&moved).unwrap().project;
+    let art = first_vector(&back).vector.clone().unwrap();
+    let first = art.shapes[0].subpaths[0].points[0].at;
+    assert!((first.x - 30.0).abs() < 1e-4 && (first.y - 20.0).abs() < 1e-4, "{first:?}");
+    // saved after a change, the shapes stay where they show and the transform leaves them there
+    let mut edited = back.clone();
+    let layer = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.is_vector()).unwrap();
+    if let Some(a) = layer.vector.as_mut() {
+        a.shapes.pop();
+    }
+    let reread = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
+    assert_eq!(first_vector(&reread).vector.as_ref().unwrap().shapes[0].subpaths[0].points[0].at, first);
+    // the older form: a stroke of curves becomes a filled shape, its opacity a channel
+    let older = with_vector_records(&bytes, |j| {
+        let m = j.as_object_mut().unwrap();
+        for k in ["s", "tf", "op"] {
+            m.remove(k);
+        }
+        let key = |v: Value| json!({"v": 1, "k": [{"v": 1, "f": 0, "vl": v, "e": {"md": 2, "tp": 0}}]});
+        m.insert("v".into(), json!(2));
+        m.insert("op".into(), key(json!(0.5)));
+        m.insert("bM".into(), json!(0));
+        m.insert(
+            "tf".into(),
+            json!({"v": 1, "pX": key(json!({"v": 1, "vl": 0, "i": 0, "o": 0})),
+                "pY": key(json!({"v": 1, "vl": 0, "i": 0, "o": 0})), "r": key(json!(0)), "sX": key(json!(1)),
+                "sY": key(json!(1)), "pi": [0, 0], "aU": true}),
+        );
+        m.insert(
+            "st".into(),
+            json!([{"v": 1, "co": {"r": 0, "g": 1, "b": 0, "a": 1},
+                "sp": [[[0, 0], [0, 0], [20, 0], [20, 0], [20, 0], [20, 20], [20, 20], [20, 20], [0, 0], [0, 0]],
+                       [[5, 5], [6, 6]]]}]),
+        );
+        m.insert("gF".into(), json!([]));
+    });
+    let back = read(&older).unwrap();
+    let l = first_vector(&back.project);
+    assert!((l.opacity - 0.5).abs() < 1e-6);
+    let art = l.vector.as_ref().unwrap();
+    assert_eq!(art.shapes.len(), 1);
+    let s = &art.shapes[0];
+    assert_eq!(s.subpaths.len(), 1);
+    assert!(s.subpaths[0].closed);
+    let pts: Vec<_> = s.subpaths[0].points.iter().map(|p| (p.at.x, p.at.y, p.inward, p.outward)).collect();
+    assert_eq!(pts, vec![(0.0, 0.0, None, None), (20.0, 0.0, None, None), (20.0, 20.0, None, None)]);
+    assert_eq!(s.fill, crate::vector::Paint::Colour(Rgba::new(0.0, 1.0, 0.0, 1.0)));
+    assert_eq!(l.pixels.pixel(15, 5), [0, 255, 0, 255]);
+    // changed, it is written in the current form
+    let mut edited = back.project.clone();
+    let layer = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.is_vector()).unwrap();
+    if let Some(a) = layer.vector.as_mut() {
+        a.shapes.push(a.shapes[0].clone());
+    }
+    let r = &vector_records(&write(&edited, &back.state, NOW).unwrap())[0];
+    assert_eq!(r["v"], json!(3));
+    assert!(r.get("st").is_none() && r.get("gF").is_none());
+    assert_eq!(r["op"], json!(0.5));
+    assert_eq!(r["s"].as_array().unwrap().len(), 2);
+    // a newer form is kept as it was, not read
+    let newer = with_vector_records(&bytes, |j| j["v"] = json!(4));
+    let back = read(&newer).unwrap();
+    let layers =
+        || back.project.scenes.iter().flat_map(|c| &c.layers).flat_map(|r| &r.drawings).flat_map(|d| &d.layers);
+    assert!(layers().all(|l| !l.is_vector()));
+    let kept = vector_records(&write(&back.project, &back.state, NOW).unwrap());
+    assert_eq!(kept[0]["v"], json!(4));
 }

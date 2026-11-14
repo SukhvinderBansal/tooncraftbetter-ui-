@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
-use super::json::{date, i64_at, int, num, object, str_at};
+use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::Placement;
+use super::read::{Placement, VECTOR_VERSION};
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
@@ -25,6 +25,7 @@ use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
 use crate::texture::{self, Texture};
+use crate::vector::VectorArt;
 
 /// A thumbnail's long side.
 pub const THUMBNAIL: u32 = 600;
@@ -139,6 +140,13 @@ impl Patch {
     fn set(&mut self, key: &str, v: Value) {
         if self.m.get(key) != Some(&v) {
             self.m.insert(key.to_owned(), v);
+            self.changed = true;
+        }
+    }
+
+    /// `key` taken out: a change, if it was there.
+    fn remove(&mut self, key: &str) {
+        if self.m.remove(key).is_some() {
             self.changed = true;
         }
     }
@@ -713,6 +721,71 @@ impl<'a> Writer<'a> {
         Ok((uuid, json, changed))
     }
 
+    /// A vector layer's record: as read with what changed written over it, or new.
+    fn vector_layer(&mut self, l: &DrawingLayer, art: &VectorArt, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, l.id);
+        // the shapes are kept where they show, so the layer's own transform leaves them there
+        let centre = {
+            let r = art.bounds();
+            if r.is_empty() { (0.0, 0.0) } else { ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0) }
+        };
+        let Some(Record {
+            json: original,
+            inherit,
+            snap: Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, vector: Some(was), .. },
+            ..
+        }) = kept.records.get(&(Kind::Object, l.id))
+        else {
+            let mut json = with(
+                base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
+                json!({"v": VECTOR_VERSION, "tf": short(centre.0, centre.1), "s": art.json()}),
+            );
+            if l.opacity != 1.0
+                && let Some(m) = json.as_object_mut()
+            {
+                m.insert("op".into(), num(l.opacity));
+            }
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        let current = i64_at(original, "v").unwrap_or(0) >= VECTOR_VERSION;
+        if *name != l.name {
+            patch.set("Na", json!(l.name));
+        }
+        if *visible != l.visible {
+            patch.set("Vi", json!(l.visible));
+        }
+        if *locked != l.locked {
+            patch.set("Lo", json!(l.locked));
+        }
+        if *fill_reference != l.fill_reference {
+            patch.set("Fr", json!(l.fill_reference));
+        }
+        if *drawing != d.id {
+            patch.set("DI", json!(d_uuid));
+        }
+        if *opacity != l.opacity {
+            patch.keyed("op", num(inherit.own_opacity(l.opacity)), !current);
+        }
+        if was != art {
+            if !current {
+                // the older form changes to the current one: plain opacity, short transform
+                let op = first_number(original.get("op").unwrap_or(&Value::Null)).unwrap_or(1.0) as f32;
+                patch.remove("st");
+                patch.remove("gF");
+                patch.set("v", json!(VECTOR_VERSION));
+                patch.set("op", num(if *opacity != l.opacity { inherit.own_opacity(l.opacity) } else { op }));
+                patch.set("tf", short(centre.0, centre.1));
+            } else if !Placement::of(original.get("tf")).is_identity() {
+                patch.set("tf", short(centre.0, centre.1));
+            }
+            patch.set("s", art.json());
+        }
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        (uuid, json, changed)
+    }
+
     fn drawing(
         &mut self,
         row: &AnimationLayer,
@@ -730,9 +803,18 @@ impl<'a> Writer<'a> {
             if self.skip.contains(&l.id) {
                 continue;
             }
-            let (l_uuid, json, ch) = self.pixel_layer(l, d, &uuid)?;
+            let (l_uuid, json, ch, kind) = match &l.vector {
+                Some(art) => {
+                    let (u, j, c) = self.vector_layer(l, art, d, &uuid);
+                    (u, j, c, 1)
+                }
+                None => {
+                    let (u, j, c) = self.pixel_layer(l, d, &uuid)?;
+                    (u, j, c, 0)
+                }
+            };
             changed |= ch;
-            rows.push(layer_row(&l_uuid, 0, &json));
+            rows.push(layer_row(&l_uuid, kind, &json));
             placed_now.push((l_uuid, self.layer_path(l, d.id)));
         }
         let record = kept.records.get(&(Kind::Object, d.id));

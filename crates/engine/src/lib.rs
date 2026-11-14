@@ -19,4 +19,5 @@ pub mod smudge;
 pub mod texture;
 pub mod thumbnail;
 pub mod timeline;
+pub mod vector;
 pub mod view;

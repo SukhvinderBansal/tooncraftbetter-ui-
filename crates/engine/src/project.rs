@@ -7,6 +7,7 @@
 use crate::colour::Rgba;
 use crate::projfile::FileIds;
 use crate::raster::Raster;
+use crate::vector::VectorArt;
 
 /// Ids are unique within a project.
 pub type Id = u64;
@@ -19,7 +20,7 @@ pub const MAX_FPS: u32 = 60;
 pub const DEFAULT_FPS: u32 = 24;
 pub const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
 
-/// One layer of a drawing: a picture.
+/// One layer of a drawing: a picture, or vector shapes (drawn into the picture for showing).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawingLayer {
     pub id: Id,
@@ -30,7 +31,31 @@ pub struct DrawingLayer {
     pub opacity: f32,
     /// The fill tool finds its areas on this layer (one at most in a drawing).
     pub fill_reference: bool,
+    /// The picture: what is painted, or a vector layer's shapes as drawn.
     pub pixels: Raster,
+    /// A vector layer's shapes; none for a pixel layer.
+    pub vector: Option<VectorArt>,
+}
+
+impl DrawingLayer {
+    pub fn is_vector(&self) -> bool {
+        self.vector.is_some()
+    }
+
+    /// A vector layer's picture drawn again from its shapes.
+    pub fn redraw(&mut self) {
+        if let Some(art) = &self.vector {
+            self.pixels = art.render(self.pixels.width(), self.pixels.height());
+        }
+    }
+
+    /// Whether nothing is drawn on it.
+    pub fn is_clear(&self) -> bool {
+        match &self.vector {
+            Some(art) => art.is_empty(),
+            None => self.pixels.is_clear(),
+        }
+    }
 }
 
 /// One drawing on an animation layer, showing from `start` for `length` frames.
@@ -55,7 +80,7 @@ impl Drawing {
 
     /// Whether nothing is drawn on any of its layers.
     pub fn is_clear(&self) -> bool {
-        self.layers.iter().all(|l| l.pixels.is_clear())
+        self.layers.iter().all(DrawingLayer::is_clear)
     }
 }
 
@@ -183,7 +208,13 @@ impl Project {
             opacity: 1.0,
             fill_reference: false,
             pixels: Raster::new(self.width, self.height),
+            vector: None,
         }
+    }
+
+    /// A new empty vector layer.
+    pub fn new_vector_layer(&mut self, name: &str) -> DrawingLayer {
+        DrawingLayer { vector: Some(VectorArt::default()), ..self.new_drawing_layer(name) }
     }
 
     /// A copy of `drawing` with new ids (its pictures shared until either changes).

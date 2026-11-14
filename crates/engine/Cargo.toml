@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 serde_json = { workspace = true }
 miniz_oxide = { workspace = true }
+i_overlay = { workspace = true }

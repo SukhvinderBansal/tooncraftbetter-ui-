@@ -6,6 +6,7 @@ pub mod outline;
 pub mod path;
 pub mod render;
 pub mod scan;
+pub mod tools;
 
 use serde_json::{Map, Value};
 
@@ -250,15 +251,25 @@ impl VectorShape {
         out
     }
 
-    /// The pixels it can touch.
+    /// The pixels it can touch (its points and handles, and its stroke's reach round them).
     pub fn bounds(&self) -> IRect {
-        let r = scan::bounds(&self.subpaths.iter().map(|s| s.flatten(FLATNESS)).collect::<Vec<_>>());
-        if r.is_empty() {
-            return r;
+        let mut r: Option<(f32, f32, f32, f32)> = None;
+        let points = self.subpaths.iter().flat_map(|s| &s.points).flat_map(|p| [Some(p.at), p.inward, p.outward]);
+        for q in points.flatten().filter(|q| q.is_finite()) {
+            r = Some(match r {
+                None => (q.x, q.y, q.x, q.y),
+                Some((a, b, c, d)) => (a.min(q.x), b.min(q.y), c.max(q.x), d.max(q.y)),
+            });
         }
-        let pad = if self.has_stroke() { self.stroke_width * 2.0 + 2.0 } else { 1.0 };
-        let p = pad.min(1.0e6).ceil() as i32;
-        IRect::new(r.x0 - p, r.y0 - p, r.x1 + p, r.y1 + p)
+        let Some((x0, y0, x1, y1)) = r else { return IRect::EMPTY };
+        let pad = if self.has_stroke() { self.stroke_width * 2.0 + 2.0 } else { 1.0 }.min(1.0e6);
+        let whole = |v: f32| v.clamp(-1.0e7, 1.0e7);
+        IRect::new(
+            whole(x0 - pad).floor() as i32,
+            whole(y0 - pad).floor() as i32,
+            whole(x1 + pad).ceil() as i32,
+            whole(y1 + pad).ceil() as i32,
+        )
     }
 
     /// Lays the shape onto `target`.

@@ -152,14 +152,16 @@ pub const DEFAULT_CONTROLS: [[f32; 2]; 2] = [[1.0 / 3.0, 1.0 / 3.0], [2.0 / 3.0,
 /// The most frames a step can hold.
 pub const MOST_STEP: u32 = 100;
 /// The most keyframes the loop can repeat.
-pub const MOST_LOOPED: u32 = 100;
+pub const MOST_LOOPED: u32 = 20;
+/// The greatest intensity: the back curve's overshoot goes past the others' 1.
+pub const MOST_BACK_INTENSITY: f32 = 1.5;
 
 /// The custom curve's presets, as control points.
 pub const PRESETS: [(&str, [[f32; 2]; 2]); 4] = [
     ("Linear", DEFAULT_CONTROLS),
-    ("Ease In", [[0.42, 0.0], [1.0, 1.0]]),
-    ("Ease In Out", [[0.42, 0.0], [0.58, 1.0]]),
-    ("Ease Out", [[0.0, 0.0], [0.58, 1.0]]),
+    ("Ease In", [[1.0, 0.0], [1.0, 1.0]]),
+    ("Ease In Out", [[2.0 / 3.0, 0.0], [1.0 / 3.0, 1.0]]),
+    ("Ease Out", [[0.0, 0.0], [0.0, 1.0]]),
 ];
 
 /// The key the step is kept under in a keyframe's curve.
@@ -171,7 +173,7 @@ const STEP_KEY: &str = "sp";
 pub struct Easing {
     pub kind: EaseKind,
     pub mode: EaseMode,
-    /// 0..1 (the polynomials, elastic and back).
+    /// 0..1 (the polynomials and elastic), 0..1.5 (back).
     pub intensity: f32,
     /// The bounce's height kept from one bounce to the next, and the first fall's share of the
     /// time, each 0..1.
@@ -232,7 +234,7 @@ impl Easing {
             EaseKind::Sine => sine(self.mode, t),
             EaseKind::Circular => circular(self.mode, t),
             EaseKind::Back => {
-                let a = self.intensity.clamp(0.0, 1.0);
+                let a = self.intensity.clamp(0.0, MOST_BACK_INTENSITY);
                 // the eased-in half: a cubic that dips below zero by the overshoot
                 let dip = |u: f32| u * u * u - a * u * (std::f32::consts::PI * u).sin();
                 symmetric(self.mode, t, dip)
@@ -263,25 +265,32 @@ impl Easing {
         self.ease(gone as f32 / span as f32)
     }
 
-    /// The curve as a keyframe keeps it.
+    /// The curve as a keyframe keeps it: the kind's own settings, those at their defaults left
+    /// out (the bounce's and the custom curve's always written).
     pub fn to_json(&self) -> Value {
         let mut m = self.other.clone();
+        for k in ["md", "it", "bnc", "fBR", "pF", "iC", "oC"] {
+            m.remove(k);
+        }
         m.insert("tp".into(), Value::from(self.kind.code()));
-        m.insert("md".into(), Value::from(self.mode.code()));
-        if self.kind.has_intensity() {
+        if self.kind.has_mode() && self.mode != EaseMode::InOut {
+            m.insert("md".into(), Value::from(self.mode.code()));
+        }
+        if self.kind.has_intensity() && self.intensity != 1.0 {
             m.insert("it".into(), num(self.intensity));
         }
         if self.kind == EaseKind::Bounce {
             m.insert("bnc".into(), num(self.bounciness));
             m.insert("fBR".into(), num(self.first_bounce));
         }
-        if self.kind == EaseKind::Loop {
+        if self.kind == EaseKind::Loop && self.looped != 1 {
             m.insert("pF".into(), Value::from(self.looped));
         }
         if self.kind == EaseKind::Custom {
+            // the first control point is the curve's way out of its start, the second its way in
             let point = |p: [f32; 2]| Value::Array(vec![num(p[0]), num(p[1])]);
-            m.insert("iC".into(), point(self.controls[0]));
-            m.insert("oC".into(), point(self.controls[1]));
+            m.insert("oC".into(), point(self.controls[0]));
+            m.insert("iC".into(), point(self.controls[1]));
         }
         if self.step > 1 {
             m.insert(STEP_KEY.into(), Value::from(self.step));
@@ -298,7 +307,10 @@ impl Easing {
         let mut e = Easing::new(kind);
         e.mode = EaseMode::from_code(i64_at(v, "md").unwrap_or(2));
         let unit = |key: &str, default: f32| f64_at(v, key).map_or(default, |x| (x as f32).clamp(0.0, 1.0));
-        e.intensity = unit("it", 1.0);
+        e.intensity = f64_at(v, "it").map_or(1.0, |x| (x as f32).clamp(0.0, MOST_BACK_INTENSITY));
+        if kind != EaseKind::Back {
+            e.intensity = e.intensity.min(1.0);
+        }
         e.bounciness = unit("bnc", DEFAULT_BOUNCINESS);
         e.first_bounce = unit("fBR", DEFAULT_FIRST_BOUNCE);
         e.looped = i64_at(v, "pF").map_or(1, |n| n.clamp(1, i64::from(MOST_LOOPED)) as u32);
@@ -317,7 +329,7 @@ impl Easing {
                 _ => default,
             }
         };
-        e.controls = [point("iC", DEFAULT_CONTROLS[0]), point("oC", DEFAULT_CONTROLS[1])];
+        e.controls = [point("oC", DEFAULT_CONTROLS[0]), point("iC", DEFAULT_CONTROLS[1])];
         e.step = i64_at(v, STEP_KEY).map_or(1, |n| n.clamp(1, i64::from(MOST_STEP)) as u32);
         if let Some(m) = v.as_object() {
             let known = ["tp", "md", "it", "bnc", "fBR", "pF", "iC", "oC", STEP_KEY];
@@ -596,7 +608,14 @@ mod tests {
     #[test]
     fn curves_are_kept_in_the_file_with_their_own_settings() {
         let linear = Easing::new(EaseKind::Linear).to_json();
-        assert_eq!(linear, serde_json::json!({"md": 2, "tp": 0}));
+        assert_eq!(linear, serde_json::json!({"tp": 0}));
+        assert_eq!(Easing::new(EaseKind::Quadratic).to_json(), serde_json::json!({"tp": 1}));
+        let custom = Easing::new(EaseKind::Custom).to_json();
+        assert!(custom.get("oC").is_some() && custom.get("iC").is_some() && custom.get("md").is_none());
+        // the older files' always-written mode reads the same
+        assert_eq!(Easing::from_json(&serde_json::json!({"md": 2, "tp": 0})), Easing::new(EaseKind::Linear));
+        let back = Easing { intensity: 1.4, ..Easing::new(EaseKind::Back) };
+        assert_eq!(Easing::from_json(&back.to_json()), back);
         let bounce = Easing { mode: EaseMode::Out, ..Easing::new(EaseKind::Bounce) }.to_json();
         assert_eq!(bounce["tp"], 5);
         assert_eq!(bounce["md"], 1);
@@ -615,7 +634,7 @@ mod tests {
         assert_eq!((e.kind, e.mode, e.intensity), (EaseKind::Linear, EaseMode::InOut, 1.0));
         assert_eq!(e.to_json()["zz"], serde_json::json!([1]));
         let c = Easing::from_json(&serde_json::json!({"tp": 13, "iC": [-1.0, 0.5], "oC": {"x": 2, "y": 0.9}}));
-        assert_eq!(c.controls, [[0.0, 0.5], [1.0, 0.9]]);
+        assert_eq!(c.controls, [[1.0, 0.9], [0.0, 0.5]]);
         assert_eq!(Easing::from_json(&serde_json::json!(null)), Easing::new(EaseKind::Linear));
     }
 }

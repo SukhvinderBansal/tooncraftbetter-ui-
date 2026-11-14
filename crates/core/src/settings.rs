@@ -496,6 +496,8 @@ pub struct AppSettings {
     pub curve: Option<Curve>,
     /// The Settings sheet's tab last shown.
     pub tab: u32,
+    /// The export settings the app keeps.
+    pub export: crate::export::ExportPrefs,
 }
 
 impl AppSettings {
@@ -555,6 +557,9 @@ impl AppSettings {
         if let Some(t) = int(v.get("tab")) {
             s.tab = t.round().clamp(0.0, 7.0) as u32;
         }
+        if let Some(e) = v.get("export") {
+            s.export = crate::export::ExportPrefs::from_json(e);
+        }
         s
     }
 
@@ -580,6 +585,7 @@ impl AppSettings {
             "keys": self.keys.to_json(),
             "pressureCurve": self.curve.as_ref().map_or(Value::Null, Curve::to_json),
             "tab": self.tab,
+            "export": self.export.to_json(),
         })
     }
 

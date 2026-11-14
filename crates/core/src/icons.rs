@@ -110,6 +110,14 @@ pub enum Icon {
     /// remove button).
     Curves,
     Cross,
+    /// The export types: a film frame with a play mark, two stacked pictures, a picture (a hill
+    /// and a sun in a frame), three pictures fanned out, a page with stacked layers, a folder.
+    ExportVideo,
+    ExportGif,
+    ExportImage,
+    ExportSequence,
+    ExportPsd,
+    ExportProject,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -661,6 +669,45 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             bar(13.5, 29.5, 19.5, 35.5),
             bar(30.5, 14.5, 36.5, 20.5),
         ],
+        Icon::ExportVideo => {
+            let mut v = vec![line(&rounded_ring(10.0, 15.0, 40.0, 35.0, 2.0), 1.8)];
+            v.push(fill(&[(22.0, 20.0), (30.5, 25.0), (22.0, 30.0)]));
+            for x in [13.0, 35.0] {
+                for y in [18.5, 23.5, 28.5] {
+                    v.push(bar(x, y, x + 2.0, y + 2.0));
+                }
+            }
+            v
+        }
+        Icon::ExportGif => vec![
+            line(&[(14.0, 14.0), (38.0, 14.0), (38.0, 31.0)], 1.6),
+            line(&rounded_ring(10.0, 18.0, 34.0, 36.0, 1.5), 1.8),
+            fill(&[(13.5, 33.0), (20.0, 25.0), (25.0, 30.5), (27.5, 28.0), (31.0, 33.0)]),
+            disc(27.0, 23.5, 2.0),
+        ],
+        Icon::ExportImage => vec![
+            line(&rounded_ring(10.0, 14.0, 40.0, 36.0, 2.0), 1.8),
+            fill(&[(13.5, 33.0), (21.5, 23.0), (28.0, 30.5)]),
+            fill(&[(24.0, 33.0), (30.0, 26.0), (36.5, 33.0)]),
+            disc(31.5, 20.5, 2.5),
+        ],
+        Icon::ExportSequence => vec![
+            line(&[(16.0, 11.0), (40.0, 11.0), (40.0, 27.0)], 1.4),
+            line(&[(13.0, 14.5), (37.0, 14.5), (37.0, 30.5)], 1.4),
+            line(&rounded_ring(10.0, 18.0, 34.0, 38.0, 1.5), 1.8),
+            fill(&[(13.5, 35.0), (20.0, 26.5), (25.5, 32.5), (28.0, 30.0), (31.0, 35.0)]),
+        ],
+        Icon::ExportPsd => vec![
+            line(&[(29.0, 10.0), (14.0, 10.0), (14.0, 40.0), (36.0, 40.0), (36.0, 17.0), (29.0, 10.0)], 1.8),
+            line(&[(29.0, 10.0), (29.0, 17.0), (36.0, 17.0)], 1.4),
+            bar(18.5, 21.5, 31.5, 24.5),
+            bar(18.5, 27.5, 31.5, 30.5),
+            bar(18.5, 33.5, 31.5, 36.5),
+        ],
+        Icon::ExportProject => vec![
+            fill(&[(8.0, 15.0), (8.6, 12.2), (10.2, 11.25), (19.5, 11.25), (21.3, 12.2), (24.0, 15.0)]),
+            fill(&rounded(8.0, 14.5, 42.0, 38.75, 1.6)),
+        ],
     }
 }
 
@@ -776,6 +823,12 @@ mod tests {
             Icon::BadgeVector,
             Icon::Curves,
             Icon::Cross,
+            Icon::ExportVideo,
+            Icon::ExportGif,
+            Icon::ExportImage,
+            Icon::ExportSequence,
+            Icon::ExportPsd,
+            Icon::ExportProject,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

@@ -415,6 +415,7 @@ impl State {
             keys: self.keymap.clone(),
             curve: self.touches.curve.clone(),
             tab: self.settings_tab,
+            export: self.export_prefs,
         }
     }
 
@@ -802,6 +803,7 @@ impl Session {
             st.keymap = kept.keys.clone();
             st.touches.curve = kept.curve.clone();
             st.settings_tab = kept.tab;
+            st.export_prefs = kept.export;
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);

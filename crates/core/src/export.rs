@@ -1,0 +1,1030 @@
+//! Exporting: the settings (the app's, the project's and the sheet's own), and the jobs that turn
+//! the project into files: a movie, an animated GIF, a picture, a sequence of pictures (of the
+//! frames, or of each row's drawings), or the project file.
+//!
+//! A job works on its own copy of the project, a frame at a time, so the interface can show its
+//! progress and call it off. A movie's frames go out to the system's encoder (the interface's
+//! part), and its encoded pictures come back here to be put in the file.
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tooncraft_engine::export::frames::{self, At, Range};
+use tooncraft_engine::export::gif::{GifOptions, GifWriter};
+use tooncraft_engine::export::image::{self, ImageFormat};
+use tooncraft_engine::export::movie::{Container, MovieWriter};
+use tooncraft_engine::export::render::{self, Resampling};
+use tooncraft_engine::export::yuv;
+use tooncraft_engine::project::{Drawing, Project};
+use tooncraft_engine::projfile::ProjectExport;
+
+/// The sheet's tabs (its export types), in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum ExportTab {
+    #[default]
+    Video,
+    Gif,
+    Image,
+    ImageSequence,
+    Psd,
+    Project,
+}
+
+impl ExportTab {
+    pub const ALL: [ExportTab; 6] = [
+        ExportTab::Video,
+        ExportTab::Gif,
+        ExportTab::Image,
+        ExportTab::ImageSequence,
+        ExportTab::Psd,
+        ExportTab::Project,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ExportTab::Video => "Video",
+            ExportTab::Gif => "GIF",
+            ExportTab::Image => "Image",
+            ExportTab::ImageSequence => "Image Sequence",
+            ExportTab::Psd => "PSD",
+            ExportTab::Project => "Project",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        ExportTab::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+
+    fn from_index(i: i64) -> ExportTab {
+        usize::try_from(i).ok().and_then(|i| ExportTab::ALL.get(i)).copied().unwrap_or_default()
+    }
+
+    /// Whether the type takes one frame.
+    pub fn single_frame(self, psd: PsdMode) -> bool {
+        match self {
+            ExportTab::Image => true,
+            ExportTab::Psd => psd == PsdMode::SingleFrame,
+            _ => false,
+        }
+    }
+}
+
+/// A movie's codec as chosen; only with transparency on in a QuickTime movie does it matter, and
+/// none of ours carries transparency, so movies are H.264.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Codec {
+    #[default]
+    H264,
+    Hevc,
+    ProRes4444,
+}
+
+impl Codec {
+    pub const ALL: [Codec; 3] = [Codec::H264, Codec::Hevc, Codec::ProRes4444];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Codec::H264 => "H.264",
+            Codec::Hevc => "HEVC/H.265",
+            Codec::ProRes4444 => "ProRes 4444",
+        }
+    }
+
+    pub fn from_raw(v: u8) -> Codec {
+        Codec::ALL.get(usize::from(v)).copied().unwrap_or_default()
+    }
+
+    pub fn raw(self) -> u8 {
+        Codec::ALL.iter().position(|c| *c == self).unwrap_or(0) as u8
+    }
+}
+
+/// Anti-aliasing quality, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AaQuality {
+    Best,
+    #[default]
+    High,
+    Medium,
+    Low,
+    None,
+}
+
+impl AaQuality {
+    pub const ALL: [AaQuality; 5] =
+        [AaQuality::Best, AaQuality::High, AaQuality::Medium, AaQuality::Low, AaQuality::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AaQuality::Best => "Best (Slowest)",
+            AaQuality::High => "High",
+            AaQuality::Medium => "Medium",
+            AaQuality::Low => "Low",
+            AaQuality::None => "None (Fastest)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AaMode {
+    #[default]
+    Automatic,
+    AlwaysEnabled,
+}
+
+impl AaMode {
+    pub const ALL: [AaMode; 2] = [AaMode::Automatic, AaMode::AlwaysEnabled];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AaMode::Automatic => "Automatic",
+            AaMode::AlwaysEnabled => "Always Enabled",
+        }
+    }
+}
+
+/// What a PSD export makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PsdMode {
+    #[default]
+    SingleFrame,
+    FrameTimeline,
+    VideoTimeline,
+    PsdSequence,
+}
+
+impl PsdMode {
+    pub const ALL: [PsdMode; 4] =
+        [PsdMode::SingleFrame, PsdMode::FrameTimeline, PsdMode::VideoTimeline, PsdMode::PsdSequence];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PsdMode::SingleFrame => "Single Frame",
+            PsdMode::FrameTimeline => "Frame Timeline",
+            PsdMode::VideoTimeline => "Video Timeline",
+            PsdMode::PsdSequence => "PSD Sequence",
+        }
+    }
+}
+
+pub const RESAMPLINGS: [Resampling; 3] =
+    [Resampling::Standard, Resampling::Nearest, Resampling::NearestWithSharpVectors];
+
+pub fn resampling_label(r: Resampling) -> &'static str {
+    match r {
+        Resampling::Standard => "Standard",
+        Resampling::Nearest => "Nearest Neighbor",
+        Resampling::NearestWithSharpVectors => "Nearest With Sharp Vectors",
+    }
+}
+
+pub fn image_label(f: ImageFormat) -> &'static str {
+    match f {
+        ImageFormat::Png => "PNG",
+        ImageFormat::Jpeg => "JPEG",
+        ImageFormat::Tiff => "TIFF",
+        ImageFormat::Bmp => "BMP",
+        ImageFormat::Tga => "TGA",
+    }
+}
+
+pub const CONTAINERS: [Container; 2] = [Container::Mp4, Container::QuickTime];
+
+pub fn container_label(c: Container) -> &'static str {
+    match c {
+        Container::Mp4 => "MP4",
+        Container::QuickTime => "MOV",
+    }
+}
+
+/// The ranges, as the sheet's segments name them.
+pub const RANGES: [(Range, &str); 2] = [(Range::CurrentClip, "Current Clip"), (Range::AllScenes, "All Scenes")];
+
+/// The PSD options, kept with the app's export settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PsdOptions {
+    pub mode: PsdMode,
+    /// Effects rasterized (else left out).
+    pub rasterize_effects: bool,
+    pub rasterize_vectors: bool,
+    pub rasterize_text: bool,
+    pub groups: bool,
+}
+
+impl Default for PsdOptions {
+    fn default() -> PsdOptions {
+        PsdOptions {
+            mode: PsdMode::SingleFrame,
+            rasterize_effects: true,
+            rasterize_vectors: false,
+            rasterize_text: false,
+            groups: false,
+        }
+    }
+}
+
+/// The export settings the app keeps across projects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportPrefs {
+    pub tab: ExportTab,
+    pub video_file: Container,
+    pub image_file: ImageFormat,
+    /// 0..1.
+    pub jpeg_quality: f32,
+    /// 1..16.
+    pub gif_bit_depth: u32,
+    /// 0..1.
+    pub gif_threshold: f32,
+    pub dithering: bool,
+    pub resampling: Resampling,
+    pub aa_quality: AaQuality,
+    pub aa_mode: AaMode,
+    pub drawing_sequences: bool,
+    pub psd: PsdOptions,
+}
+
+impl Default for ExportPrefs {
+    fn default() -> ExportPrefs {
+        ExportPrefs {
+            tab: ExportTab::Video,
+            video_file: Container::Mp4,
+            image_file: ImageFormat::Png,
+            jpeg_quality: 1.0,
+            gif_bit_depth: 16,
+            gif_threshold: 0.5,
+            dithering: true,
+            resampling: Resampling::Standard,
+            aa_quality: AaQuality::High,
+            aa_mode: AaMode::Automatic,
+            drawing_sequences: false,
+            psd: PsdOptions::default(),
+        }
+    }
+}
+
+fn index_of<T: PartialEq + Copy>(all: &[T], v: T) -> i64 {
+    all.iter().position(|x| *x == v).unwrap_or(0) as i64
+}
+
+fn pick<T: Copy + Default>(all: &[T], i: Option<i64>) -> Option<T> {
+    i.and_then(|i| usize::try_from(i).ok()).and_then(|i| all.get(i)).copied()
+}
+
+impl ExportPrefs {
+    /// From the settings file's `export` object, leniently.
+    pub fn from_json(v: &Value) -> ExportPrefs {
+        let d = ExportPrefs::default();
+        let int = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x.round() as i64);
+        let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
+        let flag = |k: &str, d: bool| v.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let p = v.get("psd");
+        let pint = |k: &str| p.and_then(|p| p.get(k)).and_then(Value::as_f64).map(|x| x.round() as i64);
+        let pflag = |k: &str, d: bool| p.and_then(|p| p.get(k)).and_then(Value::as_bool).unwrap_or(d);
+        ExportPrefs {
+            tab: int("tab").map_or(d.tab, ExportTab::from_index),
+            video_file: pick(&CONTAINERS, int("videoFileType")).unwrap_or(d.video_file),
+            image_file: pick(&ImageFormat::ALL, int("imageFileType")).unwrap_or(d.image_file),
+            jpeg_quality: num("jpegQuality").map_or(d.jpeg_quality, |x| x.clamp(0.0, 1.0) as f32),
+            gif_bit_depth: int("gifBitDepth").map_or(d.gif_bit_depth, |x| x.clamp(1, 16) as u32),
+            gif_threshold: num("gifAlphaThreshold").map_or(d.gif_threshold, |x| x.clamp(0.0, 1.0) as f32),
+            dithering: flag("dithering", d.dithering),
+            resampling: pick(&RESAMPLINGS, int("resampling")).unwrap_or(d.resampling),
+            aa_quality: pick(&AaQuality::ALL, int("aaQuality")).unwrap_or(d.aa_quality),
+            aa_mode: pick(&AaMode::ALL, int("aaMode")).unwrap_or(d.aa_mode),
+            drawing_sequences: flag("drawingSequences", d.drawing_sequences),
+            psd: PsdOptions {
+                mode: pick(&PsdMode::ALL, pint("mode")).unwrap_or(d.psd.mode),
+                rasterize_effects: pflag("rasterizeEffects", d.psd.rasterize_effects),
+                rasterize_vectors: pflag("rasterizeVectors", d.psd.rasterize_vectors),
+                rasterize_text: pflag("rasterizeText", d.psd.rasterize_text),
+                groups: pflag("groups", d.psd.groups),
+            },
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "tab": self.tab.index(),
+            "videoFileType": index_of(&CONTAINERS, self.video_file),
+            "imageFileType": index_of(&ImageFormat::ALL, self.image_file),
+            "jpegQuality": self.jpeg_quality,
+            "gifBitDepth": self.gif_bit_depth,
+            "gifAlphaThreshold": self.gif_threshold,
+            "dithering": self.dithering,
+            "resampling": index_of(&RESAMPLINGS, self.resampling),
+            "aaQuality": index_of(&AaQuality::ALL, self.aa_quality),
+            "aaMode": index_of(&AaMode::ALL, self.aa_mode),
+            "drawingSequences": self.drawing_sequences,
+            "psd": {
+                "mode": index_of(&PsdMode::ALL, self.psd.mode),
+                "rasterizeEffects": self.psd.rasterize_effects,
+                "rasterizeVectors": self.psd.rasterize_vectors,
+                "rasterizeText": self.psd.rasterize_text,
+                "groups": self.psd.groups,
+            },
+        })
+    }
+}
+
+/// The largest export side.
+pub const MOST_SIDE: u32 = 8192;
+
+/// The sheet's own settings, while it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportSheet {
+    pub name: String,
+    pub range: Range,
+    /// Numbered across the range, from 1.
+    pub first: u32,
+    pub last: u32,
+    /// The single frame (Image, a single-frame PSD), numbered across the range.
+    pub frame: u32,
+    pub keep_aspect: bool,
+    pub fps: u32,
+    /// The preview's frame, numbered across the range.
+    pub preview: u32,
+}
+
+/// What a project's range holds.
+pub fn spans(project: &Project, range: Range, scene: usize) -> Vec<(usize, u32)> {
+    frames::spans(project, range, scene)
+}
+
+/// `frame` of `scene` numbered across `range`.
+pub fn numbered(project: &Project, range: Range, scene: usize, frame: u32) -> u32 {
+    match range {
+        Range::CurrentClip => frame,
+        Range::AllScenes => {
+            let before: u32 = project.scenes.iter().take(scene).map(|c| c.length()).sum();
+            before + frame
+        }
+    }
+}
+
+impl ExportSheet {
+    /// The sheet as it opens on `project`, at `frame` of `scene`.
+    pub fn open(project: &Project, scene: usize, frame: u32) -> ExportSheet {
+        let total = frames::total(&spans(project, Range::CurrentClip, scene)).max(1);
+        let fps = project.scenes.get(scene).map_or(24, |c| c.fps);
+        ExportSheet {
+            name: project.name.clone(),
+            range: Range::CurrentClip,
+            first: 1,
+            last: total,
+            frame: frame.clamp(1, total),
+            keep_aspect: true,
+            fps,
+            preview: 1,
+        }
+    }
+
+    /// Keeps the frames within a range of `total` frames.
+    pub fn clamp(&mut self, total: u32) {
+        let total = total.max(1);
+        self.last = self.last.clamp(1, total);
+        self.first = self.first.clamp(1, self.last);
+        self.frame = self.frame.clamp(1, total);
+        self.preview = self.preview.clamp(1, total);
+    }
+}
+
+/// A name as a file's: path separators and characters file systems refuse cut out, the pieces
+/// joined by underscores ("_" when nothing is left).
+pub fn file_name(name: &str) -> String {
+    let parts: Vec<&str> = name
+        .split(|c: char| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+        .collect();
+    let joined = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
+    let trimmed = joined.trim().trim_end_matches('.').to_owned();
+    if trimmed.is_empty() { "_".to_owned() } else { trimmed }
+}
+
+/// A frame's number in a sequence: from 1, padded with zeros to as many digits as `count` has.
+pub fn numbered_name(stem: &str, n: usize, count: usize, extension: &str) -> String {
+    let digits = count.max(1).to_string().len();
+    format!("{stem}_{n:0digits$}.{extension}")
+}
+
+/// A movie's bit rate: a fifth of a bit a pixel a frame, at least a megabit a second.
+pub fn bit_rate(width: u32, height: u32, fps: u32) -> u32 {
+    let bits = f64::from(width) * f64::from(height) * f64::from(fps.max(1)) * 0.2;
+    bits.clamp(1_000_000.0, f64::from(u32::MAX)) as u32
+}
+
+/// What a job makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ExportJobKind {
+    /// The frames go through the system's encoder: [`crate::Session::export_video_frame`] and back.
+    Video,
+    /// The job makes its files itself, a step at a time.
+    Files,
+}
+
+/// A job as it starts.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportJobInfo {
+    pub kind: ExportJobKind,
+    /// Its steps (a movie's frames).
+    pub steps: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bit_rate: u32,
+}
+
+/// How far a job has got.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ExportProgress {
+    pub done: u32,
+    pub steps: u32,
+}
+
+/// A finished export: its file or folder, the name to give it, its media type.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportResult {
+    pub path: String,
+    pub file_name: String,
+    pub mime: String,
+    pub folder: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Error)]
+pub enum ExportError {
+    /// Nothing to export (no frames, or no job).
+    Nothing,
+    /// The file couldn't be written, as the system says.
+    Write {
+        message: String,
+    },
+    /// The movie couldn't be made.
+    Video {
+        message: String,
+    },
+    Cancelled,
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExportError::Nothing => write!(f, "There's nothing to export."),
+            ExportError::Write { message } => write!(f, "The export couldn't be written: {message}"),
+            ExportError::Video { message } => write!(f, "The video couldn't be made: {message}"),
+            ExportError::Cancelled => write!(f, "The export was called off."),
+        }
+    }
+}
+
+impl From<std::io::Error> for ExportError {
+    fn from(e: std::io::Error) -> ExportError {
+        ExportError::Write { message: e.to_string() }
+    }
+}
+
+/// One step of a job.
+enum Step {
+    /// A frame (scene, frame) for a movie, a GIF or a picture, lasting `seconds` in a GIF.
+    Frame(At),
+    /// A frame of a sequence, saved as file `n` of `count`.
+    SequenceFrame { at: At, n: usize, count: usize },
+    /// A drawing on its own: into `folder`, file `n` of `count` of its row.
+    Drawing { scene: usize, row: usize, drawing: usize, folder: PathBuf, stem: String, n: usize, count: usize },
+    /// The project file.
+    ProjectFile,
+}
+
+enum Output {
+    Movie(Option<MovieWriter<BufWriter<File>>>),
+    Gif(Option<GifWriter<BufWriter<File>>>),
+    Picture,
+    Folder,
+    ProjectFile,
+}
+
+/// An export under way.
+pub struct ExportJob {
+    project: Project,
+    steps: Vec<Step>,
+    done: usize,
+    width: u32,
+    height: u32,
+    fps: u32,
+    resampling: Resampling,
+    format: ImageFormat,
+    quality: f32,
+    output: Output,
+    /// The project file's bytes (a Project export), made as the job starts.
+    project_file: Vec<u8>,
+    result: ExportResult,
+}
+
+impl std::fmt::Debug for ExportJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportJob").field("done", &self.done).field("steps", &self.steps.len()).finish_non_exhaustive()
+    }
+}
+
+/// Everything a job is started from.
+pub struct JobSettings<'a> {
+    pub project: &'a Project,
+    pub scene: usize,
+    pub sheet: &'a ExportSheet,
+    pub prefs: &'a ExportPrefs,
+    pub export: &'a ProjectExport,
+    /// The project file, for a Project export.
+    pub project_file: Vec<u8>,
+}
+
+/// The export's size: the project's kept size, else the canvas's.
+pub fn export_size(project: &Project, export: &ProjectExport) -> (u32, u32) {
+    let (w, h) = export.size.unwrap_or((project.width, project.height));
+    (w.clamp(1, MOST_SIDE), h.clamp(1, MOST_SIDE))
+}
+
+/// A frame of `project` drawn for an export.
+pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
+    match project.scenes.get(at.scene) {
+        Some(clip) => render::frame(clip, at.frame, (project.width, project.height), width, height, resampling),
+        None => vec![0; width as usize * height as usize * 4],
+    }
+}
+
+/// A drawing on its own (its layers at their opacities, the row's left out), over clear.
+fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
+    let mut clip = tooncraft_engine::project::Clip {
+        id: 0,
+        name: String::new(),
+        fps: 24,
+        layers: Vec::new(),
+        background: tooncraft_engine::colour::Rgba::WHITE,
+        background_visible: false,
+        thumbnail_frame: 1,
+    };
+    let mut drawing = d.clone();
+    drawing.start = 1;
+    clip.layers.push(tooncraft_engine::project::AnimationLayer {
+        id: 0,
+        name: String::new(),
+        visible: true,
+        locked: false,
+        onion_skin: false,
+        opacity: 1.0,
+        fill_reference: false,
+        drawings: vec![drawing],
+    });
+    render::frame(&clip, 1, (project.width, project.height), width, height, resampling)
+}
+
+/// `name` made unique among `taken` ("Name", "Name 2", ...), and taken.
+fn unique(name: String, taken: &mut Vec<String>) -> String {
+    let mut out = name.clone();
+    let mut n = 2;
+    while taken.iter().any(|t| t.eq_ignore_ascii_case(&out)) {
+        out = format!("{name} {n}");
+        n += 1;
+    }
+    taken.push(out.clone());
+    out
+}
+
+impl ExportJob {
+    /// Starts a job writing into `folder` (made if missing).
+    pub fn start(s: JobSettings<'_>, folder: &Path) -> Result<(ExportJob, ExportJobInfo), ExportError> {
+        std::fs::create_dir_all(folder)?;
+        let p = s.prefs;
+        let sheet = s.sheet;
+        let stem = file_name(&sheet.name);
+        let spans = spans(s.project, sheet.range, s.scene);
+        let total = frames::total(&spans);
+        if total == 0 {
+            return Err(ExportError::Nothing);
+        }
+        let (mut width, mut height) = export_size(s.project, s.export);
+        let (first, last) = (sheet.first.clamp(1, total), sheet.last.clamp(1, total));
+        let rate = frames::rate(s.project, &spans);
+        let at = |n: u32| frames::locate(&spans, n);
+        let mut steps = Vec::new();
+        let mut fps = sheet.fps.clamp(1, 60);
+        let tab = p.tab;
+        let (output, result) = match tab {
+            ExportTab::Video => {
+                // encoders take even sizes
+                width = (width & !1).max(2);
+                height = (height & !1).max(2);
+                steps = frames::plan(first, last.max(first), rate, fps)
+                    .into_iter()
+                    .filter_map(at)
+                    .map(Step::Frame)
+                    .collect();
+                let path = folder.join(format!("{stem}.{}", p.video_file.extension()));
+                let file = BufWriter::new(File::create(&path)?);
+                let movie = MovieWriter::new(file, p.video_file, width, height, fps)?;
+                (
+                    Output::Movie(Some(movie)),
+                    ExportResult {
+                        path: path.to_string_lossy().into_owned(),
+                        file_name: format!("{stem}.{}", p.video_file.extension()),
+                        mime: p.video_file.mime().to_owned(),
+                        folder: false,
+                    },
+                )
+            }
+            ExportTab::Gif => {
+                steps = frames::plan(first, last.max(first), rate, fps)
+                    .into_iter()
+                    .filter_map(at)
+                    .map(Step::Frame)
+                    .collect();
+                let path = folder.join(format!("{stem}.gif"));
+                let opts = GifOptions {
+                    bit_depth: p.gif_bit_depth,
+                    dithering: p.dithering,
+                    alpha_threshold: (p.gif_threshold * 255.0) as u8,
+                };
+                let gif = GifWriter::new(BufWriter::new(File::create(&path)?), width, height, opts)?;
+                (
+                    Output::Gif(Some(gif)),
+                    ExportResult {
+                        path: path.to_string_lossy().into_owned(),
+                        file_name: format!("{stem}.gif"),
+                        mime: "image/gif".to_owned(),
+                        folder: false,
+                    },
+                )
+            }
+            ExportTab::Image => {
+                steps.extend(at(sheet.frame.clamp(1, total)).map(Step::Frame));
+                let name = format!("{stem}.{}", p.image_file.extension());
+                (
+                    Output::Picture,
+                    ExportResult {
+                        path: folder.join(&name).to_string_lossy().into_owned(),
+                        file_name: name,
+                        mime: p.image_file.mime().to_owned(),
+                        folder: false,
+                    },
+                )
+            }
+            ExportTab::ImageSequence => {
+                let dir = folder.join(&stem);
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir)?;
+                }
+                std::fs::create_dir_all(&dir)?;
+                if p.drawing_sequences {
+                    steps = drawing_steps(s.project, &spans, first, last, &dir);
+                } else {
+                    let count = (first..=last).count();
+                    steps = (first..=last)
+                        .enumerate()
+                        .filter_map(|(i, n)| at(n).map(|at| Step::SequenceFrame { at, n: i + 1, count }))
+                        .collect();
+                }
+                (
+                    Output::Folder,
+                    ExportResult {
+                        path: dir.to_string_lossy().into_owned(),
+                        file_name: stem.clone(),
+                        mime: "inode/directory".to_owned(),
+                        folder: true,
+                    },
+                )
+            }
+            ExportTab::Project => {
+                steps.push(Step::ProjectFile);
+                let name = crate::project_file_name(sheet.name.clone());
+                (
+                    Output::ProjectFile,
+                    ExportResult {
+                        path: folder.join(&name).to_string_lossy().into_owned(),
+                        file_name: name,
+                        mime: "application/octet-stream".to_owned(),
+                        folder: false,
+                    },
+                )
+            }
+            ExportTab::Psd => return Err(ExportError::Nothing),
+        };
+        if steps.is_empty() {
+            return Err(ExportError::Nothing);
+        }
+        if tab != ExportTab::Video && tab != ExportTab::Gif {
+            fps = rate;
+        }
+        let info = ExportJobInfo {
+            kind: if tab == ExportTab::Video { ExportJobKind::Video } else { ExportJobKind::Files },
+            steps: u32::try_from(steps.len()).unwrap_or(u32::MAX),
+            width,
+            height,
+            fps,
+            bit_rate: bit_rate(width, height, fps),
+        };
+        let job = ExportJob {
+            project: s.project.clone(),
+            steps,
+            done: 0,
+            width,
+            height,
+            fps,
+            resampling: p.resampling,
+            format: p.image_file,
+            quality: p.jpeg_quality,
+            output,
+            project_file: s.project_file,
+            result,
+        };
+        Ok((job, info))
+    }
+
+    pub fn progress(&self) -> ExportProgress {
+        ExportProgress {
+            done: u32::try_from(self.done).unwrap_or(u32::MAX),
+            steps: u32::try_from(self.steps.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn picture(&self, rgba: &[u8], path: &Path) -> Result<(), ExportError> {
+        let bytes = image::encode(self.format, self.width, self.height, rgba, self.quality)
+            .ok_or_else(|| ExportError::Write { message: "the picture couldn't be encoded".into() })?;
+        crate::write_whole(path, &bytes)?;
+        Ok(())
+    }
+
+    /// Does the next step of a job making its own files; its progress after.
+    pub fn step(&mut self) -> Result<ExportProgress, ExportError> {
+        let Some(step) = self.steps.get(self.done) else { return Ok(self.progress()) };
+        let (w, h) = (self.width, self.height);
+        match step {
+            Step::Frame(at) => {
+                let rgba = draw(&self.project, *at, w, h, self.resampling);
+                let seconds = 1.0 / f64::from(self.fps.max(1));
+                if let Output::Gif(Some(gif)) = &mut self.output {
+                    gif.frame(&rgba, seconds)?;
+                } else if matches!(self.output, Output::Picture) {
+                    self.picture(&rgba, Path::new(&self.result.path))?;
+                }
+            }
+            Step::SequenceFrame { at, n, count } => {
+                let rgba = draw(&self.project, *at, w, h, self.resampling);
+                let stem = file_name(&self.result.file_name);
+                let name = numbered_name(&stem, *n, *count, self.format.extension());
+                self.picture(&rgba, &Path::new(&self.result.path).join(name))?;
+            }
+            Step::Drawing { scene, row, drawing, folder, stem, n, count } => {
+                let d = self
+                    .project
+                    .scenes
+                    .get(*scene)
+                    .and_then(|c| c.layers.get(*row))
+                    .and_then(|r| r.drawings.get(*drawing));
+                if let Some(d) = d {
+                    let rgba = draw_drawing(&self.project, d, w, h, self.resampling);
+                    std::fs::create_dir_all(folder)?;
+                    let path = folder.join(numbered_name(stem, *n, *count, self.format.extension()));
+                    self.picture(&rgba, &path)?;
+                }
+            }
+            Step::ProjectFile => crate::write_whole(Path::new(&self.result.path), &self.project_file)?,
+        }
+        self.done += 1;
+        Ok(self.progress())
+    }
+
+    /// A movie's frame `index` for the encoder: I420 (or NV12 with `interleaved`).
+    pub fn video_frame(&self, index: usize, interleaved: bool) -> Option<Vec<u8>> {
+        let Some(Step::Frame(at)) = self.steps.get(index) else { return None };
+        let rgba = draw(&self.project, *at, self.width, self.height, self.resampling);
+        Some(if interleaved {
+            yuv::nv12(&rgba, self.width, self.height)
+        } else {
+            yuv::i420(&rgba, self.width, self.height)
+        })
+    }
+
+    /// The encoder's parameter sets (a byte stream).
+    pub fn video_config(&mut self, data: &[u8]) {
+        if let Output::Movie(Some(m)) = &mut self.output {
+            m.config(data);
+        }
+    }
+
+    /// An encoded picture (a byte stream) shown at `pts_us`.
+    pub fn video_sample(&mut self, data: &[u8], pts_us: i64, key: bool) -> Result<(), ExportError> {
+        if let Output::Movie(Some(m)) = &mut self.output {
+            m.sample(data, pts_us, key)?;
+            self.done = (self.done + 1).min(self.steps.len());
+        }
+        Ok(())
+    }
+
+    /// Takes the pictures of the movie at `path` (as a system's writer made it) into the job's.
+    pub fn rewrap(&mut self, path: &Path) -> Result<(), ExportError> {
+        let bytes = std::fs::read(path)?;
+        let track = tooncraft_engine::export::movie::read_track(&bytes)
+            .ok_or_else(|| ExportError::Video { message: "the encoder's movie couldn't be read".into() })?;
+        if let Output::Movie(Some(m)) = &mut self.output {
+            m.config_units(&[&track.sps, &track.pps]);
+            for (data, pts, key) in &track.samples {
+                m.sample_prefixed(data, *pts, *key)?;
+            }
+            self.done = self.steps.len();
+        }
+        Ok(())
+    }
+
+    /// Whether every step is done.
+    pub fn is_done(&self) -> bool {
+        self.done >= self.steps.len()
+    }
+
+    /// Finishes the files; what was made.
+    pub fn finish(mut self) -> Result<ExportResult, ExportError> {
+        match &mut self.output {
+            Output::Movie(m) => {
+                if let Some(m) = m.take() {
+                    m.finish()?;
+                }
+            }
+            Output::Gif(g) => {
+                if let Some(g) = g.take() {
+                    g.finish()?;
+                }
+            }
+            Output::Picture | Output::Folder | Output::ProjectFile => {}
+        }
+        Ok(self.result)
+    }
+
+    /// Calls the job off: what it wrote goes.
+    pub fn cancel(self) {
+        let path = PathBuf::from(&self.result.path);
+        drop(self.output);
+        let _ = if self.result.folder { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+    }
+}
+
+/// The steps of a sequence of each row's drawings in `first..=last` (numbered across `spans`):
+/// a folder for each scene, in it one for each visible row, in it a picture for each drawing.
+fn drawing_steps(project: &Project, spans: &[(usize, u32)], first: u32, last: u32, dir: &Path) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut scene_names = Vec::new();
+    let mut offset = 0u32;
+    for &(scene, len) in spans {
+        let Some(clip) = project.scenes.get(scene) else { continue };
+        let (lo, hi) = (offset + 1, offset + len);
+        offset += len;
+        if hi < first || lo > last {
+            continue;
+        }
+        let scene_dir = dir.join(unique(file_name(&clip.name), &mut scene_names));
+        let mut row_names = Vec::new();
+        for (r, row) in clip.layers.iter().enumerate().filter(|(_, r)| r.visible) {
+            let shown: Vec<usize> = row
+                .drawings
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.start + offset - len <= last && d.end() + offset - len >= first)
+                .map(|(i, _)| i)
+                .collect();
+            if shown.is_empty() {
+                continue;
+            }
+            let stem = unique(file_name(&row.name), &mut row_names);
+            let folder = scene_dir.join(&stem);
+            let count = shown.len();
+            for (k, drawing) in shown.into_iter().enumerate() {
+                steps.push(Step::Drawing {
+                    scene,
+                    row: r,
+                    drawing,
+                    folder: folder.clone(),
+                    stem: stem.clone(),
+                    n: k + 1,
+                    count,
+                });
+            }
+        }
+    }
+    steps
+}
+
+/// Packs `folder` into a zip at `out` (stored, the folder's name at its root), written as it goes.
+pub fn zip_folder(folder: &Path, out: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let root = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Export".into());
+    let mut files = Vec::new();
+    let mut stack = vec![(folder.to_path_buf(), root.clone())];
+    while let Some((dir, name)) = stack.pop() {
+        files.push((None, format!("{name}/")));
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)?.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let child = format!("{name}/{}", e.file_name().to_string_lossy());
+            if e.file_type()?.is_dir() {
+                stack.push((e.path(), child));
+            } else {
+                files.push((Some(e.path()), child));
+            }
+        }
+    }
+    let mut w = BufWriter::new(File::create(out)?);
+    let mut central = Vec::new();
+    let mut at = 0u64;
+    let (time, date) = (0u16, 0x21u16);
+    let mut count = 0u16;
+    for (path, name) in &files {
+        let data = match path {
+            Some(p) => std::fs::read(p)?,
+            None => Vec::new(),
+        };
+        let crc = tooncraft_engine::projfile::zip::crc32(&data);
+        let size = u32::try_from(data.len()).map_err(|_| std::io::Error::other("a file is too big to zip"))?;
+        let offset = u32::try_from(at).map_err(|_| std::io::Error::other("the zip is too big"))?;
+        let n = name.as_bytes();
+        let mut head = Vec::with_capacity(30 + n.len());
+        head.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        head.extend_from_slice(&20u16.to_le_bytes());
+        head.extend_from_slice(&0x0800u16.to_le_bytes());
+        head.extend_from_slice(&0u16.to_le_bytes());
+        head.extend_from_slice(&time.to_le_bytes());
+        head.extend_from_slice(&date.to_le_bytes());
+        head.extend_from_slice(&crc.to_le_bytes());
+        head.extend_from_slice(&size.to_le_bytes());
+        head.extend_from_slice(&size.to_le_bytes());
+        head.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        head.extend_from_slice(&0u16.to_le_bytes());
+        head.extend_from_slice(n);
+        w.write_all(&head)?;
+        w.write_all(&data)?;
+        at += (head.len() + data.len()) as u64;
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(head.get(4..30).unwrap_or_default());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        let attributes: u32 = if path.is_none() { 0x41ED_0010 } else { 0 };
+        central.extend_from_slice(&attributes.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(n);
+        count = count.saturating_add(1);
+    }
+    let start = u32::try_from(at).map_err(|_| std::io::Error::other("the zip is too big"))?;
+    w.write_all(&central)?;
+    let mut end = Vec::with_capacity(22);
+    end.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    end.extend_from_slice(&[0, 0, 0, 0]);
+    end.extend_from_slice(&count.to_le_bytes());
+    end.extend_from_slice(&count.to_le_bytes());
+    end.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    end.extend_from_slice(&start.to_le_bytes());
+    end.extend_from_slice(&0u16.to_le_bytes());
+    w.write_all(&end)?;
+    w.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_become_file_names() {
+        assert_eq!(file_name("My Toon"), "My Toon");
+        assert_eq!(file_name("a/b:c"), "a_b_c");
+        assert_eq!(file_name("//"), "_");
+        assert_eq!(file_name("x//y"), "x_y");
+        assert_eq!(numbered_name("Walk", 3, 12, "png"), "Walk_03.png");
+        assert_eq!(numbered_name("Walk", 3, 9, "png"), "Walk_3.png");
+        assert_eq!(numbered_name("Walk", 7, 120, "tga"), "Walk_007.tga");
+    }
+
+    #[test]
+    fn the_app_settings_read_back_and_default() {
+        let d = ExportPrefs::default();
+        assert_eq!(
+            (d.tab, d.video_file, d.image_file, d.gif_bit_depth),
+            (ExportTab::Video, Container::Mp4, ImageFormat::Png, 16)
+        );
+        assert!(d.dithering && (d.gif_threshold - 0.5).abs() < 1e-6 && (d.jpeg_quality - 1.0).abs() < 1e-6);
+        assert_eq!((d.aa_quality, d.aa_mode, d.resampling), (AaQuality::High, AaMode::Automatic, Resampling::Standard));
+        let changed = ExportPrefs {
+            tab: ExportTab::Gif,
+            video_file: Container::QuickTime,
+            image_file: ImageFormat::Tga,
+            gif_bit_depth: 5,
+            resampling: Resampling::NearestWithSharpVectors,
+            psd: PsdOptions { mode: PsdMode::VideoTimeline, groups: true, ..PsdOptions::default() },
+            ..d
+        };
+        assert_eq!(ExportPrefs::from_json(&changed.to_json()), changed);
+        let odd = ExportPrefs::from_json(&json!({"gifBitDepth": 99, "tab": "x", "aaQuality": 12}));
+        assert_eq!((odd.gif_bit_depth, odd.tab, odd.aa_quality), (16, ExportTab::Video, AaQuality::High));
+    }
+
+    #[test]
+    fn bit_rates_follow_the_size() {
+        assert_eq!(bit_rate(1920, 1080, 24), 9_953_280);
+        assert_eq!(bit_rate(100, 100, 1), 1_000_000);
+    }
+}

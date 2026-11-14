@@ -287,6 +287,8 @@ pub struct Editor {
     reset_on_pause: bool,
     play_from: u32,
     keyframe_mode: bool,
+    /// The export settings the project keeps.
+    pub(crate) export: tooncraft_engine::projfile::ProjectExport,
     timeline_expanded: bool,
     player: Player,
     view: View,
@@ -353,6 +355,7 @@ impl Editor {
             reset_on_pause: false,
             play_from: 1,
             keyframe_mode: false,
+            export: tooncraft_engine::projfile::ProjectExport::default(),
             timeline_expanded: false,
             player: Player::default(),
             view: View::fit((1, 1), (1, 1)),
@@ -378,8 +381,13 @@ impl Editor {
         e
     }
 
-    fn changed(&mut self) {
+    pub(crate) fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The open scene's index.
+    pub fn scene_index(&self) -> usize {
+        self.scene
     }
 
     /// Changes whenever anything shown changes.
@@ -2074,6 +2082,7 @@ impl Editor {
         self.looping = state.looping;
         self.magnetic = state.magnetic;
         self.keyframe_mode = state.keyframe_mode;
+        self.export = state.export;
         self.flip = (false, false);
         self.fit();
         self.changed();
@@ -2091,6 +2100,7 @@ impl Editor {
             looping: self.looping,
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
+            export: self.export,
         }
     }
 

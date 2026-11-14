@@ -17,6 +17,8 @@ pub mod chrome;
 mod colour_api;
 pub mod colours;
 pub mod editor;
+pub mod export;
+mod export_api;
 pub mod icons;
 mod keyframe_api;
 pub mod keys;
@@ -56,6 +58,12 @@ pub use brush_editor::{
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{CellInfo, DrawingLayerInfo, Editor, KeyRowInfo, RowInfo, TimelineInfo, Tool, Viewport};
+pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
+pub use export_api::{
+    ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,
+    ExportPreviewFrame, ExportRowKind, ExportSizes, ExportTabInfo, export_layout, export_overlay, export_sizes,
+    export_tabs, zip_folder,
+};
 pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{
@@ -479,6 +487,9 @@ pub(crate) struct State {
     pub(crate) keymap: keys::Keymap,
     pub(crate) settings_tab: u32,
     pub(crate) recording: Option<Shortcut>,
+    /// The export settings the app keeps, and the open export.
+    pub(crate) export_prefs: export::ExportPrefs,
+    pub(crate) export: export_api::ExportState,
 }
 
 pub(crate) struct Shared {
@@ -611,6 +622,8 @@ impl Session {
             keymap: keys::Keymap::default(),
             settings_tab: 0,
             recording: None,
+            export_prefs: export::ExportPrefs::default(),
+            export: export_api::ExportState::default(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),

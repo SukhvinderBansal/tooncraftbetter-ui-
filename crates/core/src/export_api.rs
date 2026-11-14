@@ -1,0 +1,1296 @@
+//! The Export sheet as the interfaces draw it: its tabs, each a column of cards of rows (their
+//! heights and controls as measured, each with its value as shown and whether it can be used),
+//! the pushed lists, the preview, the page's places; what each control changes; and the jobs.
+
+use std::path::{Path, PathBuf};
+
+use tooncraft_engine::export::frames::{self, Range};
+use tooncraft_engine::export::image::ImageFormat;
+use tooncraft_engine::export::movie::Container;
+
+use crate::export::{
+    self, AaMode, AaQuality, Codec, ExportError, ExportJob, ExportJobInfo, ExportPrefs, ExportProgress, ExportResult,
+    ExportSheet, ExportTab, JobSettings, PsdMode, RANGES, RESAMPLINGS,
+};
+use crate::icons::Icon;
+use crate::{Session, State, Thumbnail};
+
+/// A row's height by its control.
+pub const ROW: f32 = 47.0;
+pub const SLIDER_ROW: f32 = 63.0;
+pub const SEGMENTS_ROW: f32 = 80.0;
+pub const BUTTON_ROW: f32 = 50.0;
+/// Above a titled card's first row (its title's middle `TITLE_Y` down), above an untitled one's,
+/// below the last row, and between cards.
+pub const TITLED_TOP: f32 = 33.5;
+pub const TITLE_Y: f32 = 18.75;
+pub const UNTITLED_TOP: f32 = 3.5;
+pub const CARD_BOTTOM: f32 = 4.5;
+pub const CARD_GAP: f32 = 12.0;
+/// A boxed field and a row's segments: their height, and the gap between two side by side.
+pub const BOX_HEIGHT: f32 = 32.0;
+pub const BOX_GAP: f32 = 10.0;
+/// The page: the title bar, the cards' column (left edge, width) and the space above it, the
+/// preview card's right margin and the gap to it, the buttons' size and bottom margin.
+pub const BAR: f32 = 70.0;
+pub const COLUMN_X: f32 = 13.0;
+pub const COLUMN_W: f32 = 285.5;
+pub const COLUMN_TOP: f32 = 11.0;
+pub const PREVIEW_GAP: f32 = 11.5;
+pub const RIGHT_MARGIN: f32 = 14.0;
+pub const BUTTON_H: f32 = 44.0;
+pub const CANCEL_W: f32 = 120.0;
+pub const BUTTONS_GAP: f32 = 10.0;
+pub const BUTTONS_BOTTOM: f32 = 24.0;
+/// Below this width the type is a row of the first card; at it and above, a list of tabs on the
+/// left (each `TAB_ROW` tall in a column `TABS_W` wide).
+pub const COMPACT_BELOW: f32 = 1000.0;
+pub const TABS_W: f32 = 250.0;
+pub const TAB_ROW: f32 = 50.0;
+/// The preview card: the picture's inset (sides, top), the Frame label's and the slider's middles
+/// below the picture, and the card's bottom below the slider.
+pub const PREVIEW_INSET: f32 = 18.0;
+pub const PREVIEW_TOP: f32 = 19.0;
+pub const PREVIEW_LABEL: f32 = 24.0;
+pub const PREVIEW_SLIDER: f32 = 45.5;
+pub const PREVIEW_BOTTOM: f32 = 18.0;
+/// A pushed list's rows.
+pub const LIST_ROW: f32 = 44.0;
+
+/// What a row changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ExportControl {
+    ExportType,
+    FileType,
+    Name,
+    Range,
+    FirstFrame,
+    LastFrame,
+    Frame,
+    Width,
+    Height,
+    KeepAspect,
+    Resampling,
+    Fps,
+    EffectiveFps,
+    IncludeTransparency,
+    Codec,
+    BitDepth,
+    Dithering,
+    Threshold,
+    Quality,
+    AaQuality,
+    AaMode,
+    OnlyDrawings,
+    PsdMode,
+    EffectsBehaviour,
+    RasterizeVectors,
+    RasterizeText,
+    LayersAsGroups,
+    Reset,
+    InfoName,
+    InfoResolution,
+    InfoFps,
+    InfoSize,
+    InfoScenes,
+    InfoClips,
+    InfoVideoClips,
+    InfoAudioClips,
+}
+
+/// A boxed field of a row: its label inside on the left, its value on the right.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportBox {
+    pub control: ExportControl,
+    pub label: String,
+    pub text: String,
+}
+
+/// How a row looks, with its value as shown.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum ExportRowKind {
+    /// The label, the chosen item and a chevron; a tap pushes the list.
+    Choice {
+        value: String,
+    },
+    Toggle {
+        on: bool,
+    },
+    /// The label and value above a track; `title` draws the label as a card's title.
+    Slider {
+        position: f32,
+        text: String,
+        title: bool,
+    },
+    /// Side by side choices; `labelled` puts the label above them (a taller row).
+    Segments {
+        labels: Vec<String>,
+        chosen: u32,
+        labelled: bool,
+    },
+    /// The name, large, typed into.
+    Name {
+        text: String,
+    },
+    /// One or two boxed fields, typed into.
+    Boxes {
+        boxes: Vec<ExportBox>,
+    },
+    /// A value shown.
+    Value {
+        text: String,
+    },
+    /// A full-width button with the row's label.
+    Button,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportItem {
+    pub control: ExportControl,
+    pub label: String,
+    pub kind: ExportRowKind,
+    pub height: f32,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportCard {
+    pub title: Option<String>,
+    /// Above its first row.
+    pub top: f32,
+    pub rows: Vec<ExportItem>,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportPage {
+    pub tab: ExportTab,
+    pub cards: Vec<ExportCard>,
+    /// The cards and the gaps between them.
+    pub height: f32,
+    /// Whether the Export button does anything on this tab.
+    pub can_export: bool,
+}
+
+/// A choice row's pushed list.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportChoices {
+    pub back: String,
+    pub items: Vec<String>,
+    /// An icon before each item (the types' list), or none.
+    pub icons: Vec<Icon>,
+    pub chosen: Option<u32>,
+}
+
+/// A tab of the wide layout's list, and the types' list.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportTabInfo {
+    pub tab: ExportTab,
+    pub label: String,
+    pub icon: Icon,
+}
+
+/// Where the page's parts go in a `width` × `height` window (interface units).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ExportLayout {
+    pub compact: bool,
+    /// The cards' column.
+    pub column_x: f32,
+    pub column_w: f32,
+    pub top: f32,
+    /// The preview card, and its picture inside.
+    pub preview_x: f32,
+    pub preview_w: f32,
+    pub preview_h: f32,
+    pub picture_x: f32,
+    pub picture_y: f32,
+    pub picture_w: f32,
+    pub picture_h: f32,
+    /// The Frame label's and slider's middles.
+    pub frame_label_y: f32,
+    pub frame_slider_y: f32,
+    /// Cancel and Export.
+    pub buttons_y: f32,
+    pub cancel_x: f32,
+    pub cancel_w: f32,
+    pub export_x: f32,
+    pub export_w: f32,
+}
+
+/// The preview's frame slider: the frame and how many there are.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ExportPreviewFrame {
+    pub frame: u32,
+    pub frames: u32,
+}
+
+/// The tabs, in order, with their icons.
+#[uniffi::export]
+pub fn export_tabs() -> Vec<ExportTabInfo> {
+    ExportTab::ALL.iter().map(|&tab| ExportTabInfo { tab, label: tab.label().into(), icon: tab_icon(tab) }).collect()
+}
+
+fn tab_icon(tab: ExportTab) -> Icon {
+    match tab {
+        ExportTab::Video => Icon::ExportVideo,
+        ExportTab::Gif => Icon::ExportGif,
+        ExportTab::Image => Icon::ExportImage,
+        ExportTab::ImageSequence => Icon::ExportSequence,
+        ExportTab::Psd => Icon::ExportPsd,
+        ExportTab::Project => Icon::ExportProject,
+    }
+}
+
+/// The page's places in a window `width` × `height`, the export being `aspect` (width over
+/// height) wide.
+#[uniffi::export]
+pub fn export_layout(width: f32, height: f32, aspect: f32) -> ExportLayout {
+    let compact = width < COMPACT_BELOW;
+    let column_x = if compact { COLUMN_X } else { TABS_W + COLUMN_X };
+    let preview_x = column_x + COLUMN_W + PREVIEW_GAP;
+    let preview_w = (width - RIGHT_MARGIN - preview_x).max(100.0);
+    let top = BAR + COLUMN_TOP;
+    let buttons_y = height - BUTTONS_BOTTOM - BUTTON_H;
+    // the picture fills the card's width, unless that makes it taller than the room above the
+    // buttons allows
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 16.0 / 9.0 };
+    let room_w = preview_w - 2.0 * PREVIEW_INSET;
+    let room_h = (buttons_y - top - 20.0 - PREVIEW_TOP - PREVIEW_SLIDER - PREVIEW_BOTTOM).max(40.0);
+    let (mut pw, mut ph) = (room_w, room_w / aspect);
+    if ph > room_h {
+        ph = room_h;
+        pw = ph * aspect;
+    }
+    let picture_x = preview_x + PREVIEW_INSET + (room_w - pw) / 2.0;
+    let picture_y = top + PREVIEW_TOP;
+    let below = picture_y + ph;
+    ExportLayout {
+        compact,
+        column_x,
+        column_w: COLUMN_W,
+        top,
+        preview_x,
+        preview_w,
+        preview_h: below + PREVIEW_SLIDER + PREVIEW_BOTTOM - top,
+        picture_x,
+        picture_y,
+        picture_w: pw,
+        picture_h: ph,
+        frame_label_y: below + PREVIEW_LABEL,
+        frame_slider_y: below + PREVIEW_SLIDER,
+        buttons_y,
+        cancel_x: preview_x,
+        cancel_w: CANCEL_W,
+        export_x: preview_x + CANCEL_W + BUTTONS_GAP,
+        export_w: (preview_w - CANCEL_W - BUTTONS_GAP).max(40.0),
+    }
+}
+
+fn item(control: ExportControl, label: &str, kind: ExportRowKind, enabled: bool) -> ExportItem {
+    let height = match &kind {
+        ExportRowKind::Slider { .. } => SLIDER_ROW,
+        ExportRowKind::Segments { labelled: true, .. } => SEGMENTS_ROW,
+        ExportRowKind::Button => BUTTON_ROW,
+        _ => ROW,
+    };
+    ExportItem { control, label: label.to_owned(), kind, height, enabled }
+}
+
+fn card(title: Option<&str>, rows: Vec<ExportItem>) -> ExportCard {
+    let top = if title.is_some() { TITLED_TOP } else { UNTITLED_TOP };
+    let height = top + rows.iter().map(|r| r.height).sum::<f32>() + CARD_BOTTOM;
+    ExportCard { title: title.map(str::to_owned), top, rows, height }
+}
+
+fn choice(control: ExportControl, label: &str, value: &str, enabled: bool) -> ExportItem {
+    item(control, label, ExportRowKind::Choice { value: value.to_owned() }, enabled)
+}
+
+fn toggle(control: ExportControl, label: &str, on: bool, enabled: bool) -> ExportItem {
+    item(control, label, ExportRowKind::Toggle { on }, enabled)
+}
+
+fn percent(v: f32) -> String {
+    format!("{}%", (v * 100.0).round() as i64)
+}
+
+fn boxed(control: ExportControl, label: &str, value: u32) -> ExportBox {
+    ExportBox { control, label: label.to_owned(), text: value.to_string() }
+}
+
+/// A rate as shown: whole, or to two places without trailing zeros.
+fn rate_text(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+/// The open export: its settings, and the job under way.
+#[derive(Debug, Default)]
+pub(crate) struct ExportState {
+    pub(crate) sheet: Option<ExportSheet>,
+    pub(crate) job: Option<ExportJob>,
+    /// Set when a job is called off while a step runs.
+    pub(crate) cancelled: bool,
+}
+
+impl State {
+    fn export_total(&self) -> u32 {
+        let range = self.export.sheet.as_ref().map_or(Range::CurrentClip, |s| s.range);
+        frames::total(&export::spans(&self.editor.project, range, self.editor.scene_index())).max(1)
+    }
+
+    fn export_size(&self) -> (u32, u32) {
+        export::export_size(&self.editor.project, &self.editor.export)
+    }
+
+    fn sheet_or_open(&mut self) -> &mut ExportSheet {
+        let (frame, scene) = (self.editor.frame(), self.editor.scene_index());
+        let project = &self.editor.project;
+        self.export.sheet.get_or_insert_with(|| ExportSheet::open(project, scene, frame))
+    }
+
+    pub(crate) fn export_page(&self, compact: bool) -> ExportPage {
+        use ExportControl as C;
+        let p = &self.export_prefs;
+        let tab = p.tab;
+        let project = &self.editor.project;
+        let fallback;
+        let sheet = match &self.export.sheet {
+            Some(s) => s,
+            None => {
+                fallback = ExportSheet::open(project, self.editor.scene_index(), self.editor.frame());
+                &fallback
+            }
+        };
+        let e = &self.editor.export;
+        let (w, h) = self.export_size();
+        let mut cards = Vec::new();
+        let mut top_rows = Vec::new();
+        if compact {
+            top_rows.push(choice(C::ExportType, "Export Type", tab.label(), true));
+        }
+        match tab {
+            ExportTab::Video => {
+                top_rows.push(choice(C::FileType, "File Type", export::container_label(p.video_file), true))
+            }
+            ExportTab::Image | ExportTab::ImageSequence => {
+                top_rows.push(choice(C::FileType, "File Type", export::image_label(p.image_file), true))
+            }
+            _ => {}
+        }
+        if !top_rows.is_empty() {
+            cards.push(card(None, top_rows));
+        }
+        let segments = ExportRowKind::Segments {
+            labels: RANGES.iter().map(|(_, l)| (*l).to_owned()).collect(),
+            chosen: RANGES.iter().position(|(r, _)| *r == sheet.range).unwrap_or(0) as u32,
+            labelled: false,
+        };
+        let range_rows = |single: bool| {
+            let boxes = if single {
+                vec![boxed(C::Frame, "Frame", sheet.frame)]
+            } else {
+                vec![boxed(C::FirstFrame, "First Frame", sheet.first), boxed(C::LastFrame, "Last Frame", sheet.last)]
+            };
+            vec![
+                item(C::Range, "", segments.clone(), true),
+                item(C::FirstFrame, "", ExportRowKind::Boxes { boxes }, true),
+            ]
+        };
+        let resolution = || {
+            card(
+                Some("Resolution"),
+                vec![
+                    item(
+                        C::Width,
+                        "",
+                        ExportRowKind::Boxes {
+                            boxes: vec![boxed(C::Width, "Width", w), boxed(C::Height, "Height", h)],
+                        },
+                        true,
+                    ),
+                    toggle(C::KeepAspect, "Keep Aspect Ratio", sheet.keep_aspect, true),
+                    choice(C::Resampling, "Resampling", export::resampling_label(p.resampling), true),
+                ],
+            )
+        };
+        let aa = || {
+            vec![
+                choice(C::AaQuality, "Anti-Aliasing Quality", p.aa_quality.label(), true),
+                choice(C::AaMode, "Anti-Aliasing Mode", p.aa_mode.label(), true),
+            ]
+        };
+        let fps_row = || {
+            item(
+                C::Fps,
+                "FPS",
+                ExportRowKind::Slider {
+                    position: (sheet.fps.clamp(1, 60) - 1) as f32 / 59.0,
+                    text: sheet.fps.to_string(),
+                    title: true,
+                },
+                true,
+            )
+        };
+        let name = card(Some("Name"), vec![item(C::Name, "", ExportRowKind::Name { text: sheet.name.clone() }, true)]);
+        let reset = card(None, vec![item(C::Reset, "Reset", ExportRowKind::Button, true)]);
+        let jpeg = item(
+            C::Quality,
+            "Quality",
+            ExportRowKind::Slider { position: p.jpeg_quality, text: percent(p.jpeg_quality), title: false },
+            p.image_file == ImageFormat::Jpeg,
+        );
+        match tab {
+            ExportTab::Video => {
+                let mov = p.video_file == Container::QuickTime;
+                cards.push(name);
+                cards.push(card(Some("Range"), range_rows(false)));
+                cards.push(resolution());
+                cards.push(card(None, vec![fps_row()]));
+                cards.push(card(
+                    Some("Codec"),
+                    vec![
+                        toggle(C::IncludeTransparency, "Include Transparency", e.transparency && mov, mov),
+                        choice(C::Codec, "Codec", Codec::from_raw(e.codec).label(), mov),
+                    ],
+                ));
+                cards.push(card(Some("Quality"), aa()));
+                cards.push(reset);
+            }
+            ExportTab::Gif => {
+                cards.push(name);
+                cards.push(card(Some("Range"), range_rows(false)));
+                cards.push(resolution());
+                cards.push(card(
+                    None,
+                    vec![
+                        fps_row(),
+                        item(
+                            C::EffectiveFps,
+                            "Effective FPS",
+                            ExportRowKind::Value { text: rate_text(frames::gif_rate(sheet.fps)) },
+                            true,
+                        ),
+                    ],
+                ));
+                let mut quality = vec![
+                    item(
+                        C::BitDepth,
+                        "Bit Depth",
+                        ExportRowKind::Slider {
+                            position: (p.gif_bit_depth.clamp(1, 16) - 1) as f32 / 15.0,
+                            text: p.gif_bit_depth.to_string(),
+                            title: false,
+                        },
+                        true,
+                    ),
+                    toggle(C::Dithering, "Dithering", p.dithering, true),
+                    item(
+                        C::Threshold,
+                        "Transparency Threshold",
+                        ExportRowKind::Slider {
+                            position: p.gif_threshold,
+                            text: percent(p.gif_threshold),
+                            title: false,
+                        },
+                        true,
+                    ),
+                ];
+                quality.extend(aa());
+                cards.push(card(Some("Quality"), quality));
+                cards.push(reset);
+            }
+            ExportTab::Image | ExportTab::ImageSequence => {
+                let single = tab == ExportTab::Image;
+                cards.push(name);
+                cards.push(card(Some("Range"), range_rows(single)));
+                cards.push(resolution());
+                let mut quality = vec![jpeg];
+                quality.extend(aa());
+                cards.push(card(Some("Quality"), quality));
+                if !single {
+                    cards.push(card(
+                        None,
+                        vec![toggle(C::OnlyDrawings, "Only Export Drawings", p.drawing_sequences, true)],
+                    ));
+                }
+                cards.push(reset);
+            }
+            ExportTab::Psd => {
+                let o = &p.psd;
+                cards.push(name);
+                cards.push(card(None, vec![choice(C::PsdMode, "Mode", o.mode.label(), true)]));
+                cards.push(card(Some("Range"), range_rows(o.mode == PsdMode::SingleFrame)));
+                cards.push(card(
+                    None,
+                    vec![
+                        item(
+                            C::EffectsBehaviour,
+                            "Effects Behaviour",
+                            ExportRowKind::Segments {
+                                labels: vec!["Rasterize".into(), "Ignore".into()],
+                                chosen: u32::from(!o.rasterize_effects),
+                                labelled: true,
+                            },
+                            true,
+                        ),
+                        toggle(C::RasterizeVectors, "Rasterize Vector Shapes", o.rasterize_vectors, true),
+                        toggle(C::RasterizeText, "Rasterize Text", o.rasterize_text, true),
+                        toggle(C::LayersAsGroups, "Always Export Animation Layers As Groups", o.groups, true),
+                    ],
+                ));
+                cards.push(card(Some("Quality"), aa()));
+                cards.push(reset);
+            }
+            ExportTab::Project => {
+                let value =
+                    |control, label: &str, text: String| item(control, label, ExportRowKind::Value { text }, true);
+                let fps = project.scenes.get(self.editor.scene_index()).map_or(24, |c| c.fps);
+                cards.push(card(
+                    Some("Project Info"),
+                    vec![
+                        value(C::InfoName, "Name", project.name.clone()),
+                        value(C::InfoResolution, "Resolution", format!("{} x {}px", project.width, project.height)),
+                        value(C::InfoFps, "Frames Per Second", fps.to_string()),
+                        value(C::InfoSize, "Size", crate::settings_api::byte_text(self.project_size())),
+                    ],
+                ));
+                cards.push(card(
+                    None,
+                    vec![
+                        value(C::InfoScenes, "Number of Scenes", project.scenes.len().to_string()),
+                        value(C::InfoClips, "Number of Animation Clips", "0".into()),
+                        value(C::InfoVideoClips, "Number of Video Clips", "0".into()),
+                        value(C::InfoAudioClips, "Number of Audio Clips", "0".into()),
+                    ],
+                ));
+            }
+        }
+        let height = cards.iter().map(|c| c.height).sum::<f32>() + CARD_GAP * cards.len().saturating_sub(1) as f32;
+        ExportPage { tab, cards, height, can_export: tab != ExportTab::Psd }
+    }
+
+    /// The project file's size: as saved, else as it would be written.
+    fn project_size(&self) -> u64 {
+        if let Some(f) = &self.file
+            && let Ok(m) = std::fs::metadata(f)
+        {
+            return m.len();
+        }
+        tooncraft_engine::projfile::write(&self.editor.project, &self.editor.edit_state(), crate::unix_now())
+            .map_or(0, |b| b.len() as u64)
+    }
+
+    fn export_choices(&self, control: ExportControl) -> ExportChoices {
+        let p = &self.export_prefs;
+        let labels = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (items, chosen, icons) = match control {
+            ExportControl::ExportType => (
+                ExportTab::ALL.iter().map(|t| t.label().to_owned()).collect(),
+                p.tab.index(),
+                ExportTab::ALL.iter().map(|t| tab_icon(*t)).collect(),
+            ),
+            ExportControl::FileType if p.tab == ExportTab::Video => (
+                labels(&export::CONTAINERS.map(export::container_label)),
+                export::CONTAINERS.iter().position(|c| *c == p.video_file).unwrap_or(0),
+                Vec::new(),
+            ),
+            ExportControl::FileType => (
+                labels(&ImageFormat::ALL.map(export::image_label)),
+                ImageFormat::ALL.iter().position(|f| *f == p.image_file).unwrap_or(0),
+                Vec::new(),
+            ),
+            ExportControl::Codec => (
+                labels(&Codec::ALL.map(Codec::label)),
+                usize::from(Codec::from_raw(self.editor.export.codec).raw()),
+                Vec::new(),
+            ),
+            ExportControl::Resampling => (
+                labels(&RESAMPLINGS.map(export::resampling_label)),
+                RESAMPLINGS.iter().position(|r| *r == p.resampling).unwrap_or(0),
+                Vec::new(),
+            ),
+            ExportControl::AaQuality => (
+                labels(&AaQuality::ALL.map(AaQuality::label)),
+                AaQuality::ALL.iter().position(|q| *q == p.aa_quality).unwrap_or(0),
+                Vec::new(),
+            ),
+            ExportControl::AaMode => (
+                labels(&AaMode::ALL.map(AaMode::label)),
+                AaMode::ALL.iter().position(|m| *m == p.aa_mode).unwrap_or(0),
+                Vec::new(),
+            ),
+            ExportControl::PsdMode => (
+                labels(&PsdMode::ALL.map(PsdMode::label)),
+                PsdMode::ALL.iter().position(|m| *m == p.psd.mode).unwrap_or(0),
+                Vec::new(),
+            ),
+            _ => (Vec::new(), 0, Vec::new()),
+        };
+        ExportChoices { back: "Properties".into(), chosen: (!items.is_empty()).then_some(chosen as u32), items, icons }
+    }
+
+    fn export_choose(&mut self, control: ExportControl, i: usize) {
+        let p = &mut self.export_prefs;
+        match control {
+            ExportControl::ExportType => {
+                if let Some(t) = ExportTab::ALL.get(i) {
+                    p.tab = *t;
+                }
+            }
+            ExportControl::FileType if p.tab == ExportTab::Video => {
+                if let Some(c) = export::CONTAINERS.get(i) {
+                    p.video_file = *c;
+                }
+            }
+            ExportControl::FileType => {
+                if let Some(f) = ImageFormat::ALL.get(i) {
+                    p.image_file = *f;
+                }
+            }
+            ExportControl::Codec => {
+                if let Some(c) = Codec::ALL.get(i) {
+                    self.editor.export.codec = c.raw();
+                    self.editor.changed();
+                }
+            }
+            ExportControl::Resampling => {
+                if let Some(r) = RESAMPLINGS.get(i) {
+                    p.resampling = *r;
+                }
+            }
+            ExportControl::AaQuality => {
+                if let Some(q) = AaQuality::ALL.get(i) {
+                    p.aa_quality = *q;
+                }
+            }
+            ExportControl::AaMode => {
+                if let Some(m) = AaMode::ALL.get(i) {
+                    p.aa_mode = *m;
+                }
+            }
+            ExportControl::PsdMode => {
+                if let Some(m) = PsdMode::ALL.get(i) {
+                    p.psd.mode = *m;
+                }
+            }
+            _ => {}
+        }
+        crate::settings_api::keep_settings(self);
+    }
+
+    fn export_toggle(&mut self, control: ExportControl, on: bool) {
+        match control {
+            ExportControl::KeepAspect => {
+                self.sheet_or_open().keep_aspect = on;
+                if on {
+                    let (w, _) = self.export_size();
+                    self.set_export_side(true, w);
+                }
+            }
+            ExportControl::IncludeTransparency => {
+                self.editor.export.transparency = on;
+                self.editor.changed();
+            }
+            ExportControl::Dithering => self.export_prefs.dithering = on,
+            ExportControl::OnlyDrawings => self.export_prefs.drawing_sequences = on,
+            ExportControl::RasterizeVectors => self.export_prefs.psd.rasterize_vectors = on,
+            ExportControl::RasterizeText => self.export_prefs.psd.rasterize_text = on,
+            ExportControl::LayersAsGroups => self.export_prefs.psd.groups = on,
+            _ => {}
+        }
+        crate::settings_api::keep_settings(self);
+    }
+
+    fn export_slider(&mut self, control: ExportControl, pos: f32) {
+        let pos = if pos.is_finite() { pos.clamp(0.0, 1.0) } else { 0.0 };
+        match control {
+            ExportControl::Fps => self.sheet_or_open().fps = (1.0 + pos * 59.0).round() as u32,
+            ExportControl::BitDepth => self.export_prefs.gif_bit_depth = (1.0 + pos * 15.0).round() as u32,
+            ExportControl::Threshold => self.export_prefs.gif_threshold = (pos * 100.0).round() / 100.0,
+            ExportControl::Quality => self.export_prefs.jpeg_quality = (pos * 100.0).round() / 100.0,
+            _ => {}
+        }
+        crate::settings_api::keep_settings(self);
+    }
+
+    fn export_segment(&mut self, control: ExportControl, i: usize) {
+        match control {
+            ExportControl::Range => {
+                if let Some((range, _)) = RANGES.get(i) {
+                    let sheet = self.sheet_or_open();
+                    if sheet.range != *range {
+                        sheet.range = *range;
+                        let total = self.export_total();
+                        let (frame, scene) = (self.editor.frame(), self.editor.scene_index());
+                        let numbered = export::numbered(&self.editor.project, *range, scene, frame);
+                        let sheet = self.sheet_or_open();
+                        sheet.first = 1;
+                        sheet.last = total;
+                        sheet.frame = numbered;
+                        sheet.clamp(total);
+                    }
+                }
+            }
+            ExportControl::EffectsBehaviour => {
+                self.export_prefs.psd.rasterize_effects = i == 0;
+                crate::settings_api::keep_settings(self);
+            }
+            _ => {}
+        }
+    }
+
+    /// Sets the export's width (or height), the other side following with Keep Aspect Ratio on.
+    fn set_export_side(&mut self, width: bool, v: u32) {
+        let v = v.clamp(1, export::MOST_SIDE);
+        let (cw, ch) = (self.editor.project.width.max(1) as f32, self.editor.project.height.max(1) as f32);
+        let (w, h) = self.export_size();
+        let keep = self.export.sheet.as_ref().is_none_or(|s| s.keep_aspect);
+        let other = |x: u32, ratio: f32| ((x as f32 * ratio).round() as u32).clamp(1, export::MOST_SIDE);
+        let size = match (width, keep) {
+            (true, true) => (v, other(v, ch / cw)),
+            (false, true) => (other(v, cw / ch), v),
+            (true, false) => (v, h),
+            (false, false) => (w, v),
+        };
+        let canvas = (self.editor.project.width, self.editor.project.height);
+        self.editor.export.size = (size != canvas).then_some(size);
+        self.editor.changed();
+    }
+
+    fn export_text(&mut self, control: ExportControl, text: &str) {
+        let number = text.trim().parse::<i64>().ok().map(|n| n.clamp(0, i64::from(u32::MAX)) as u32);
+        let total = self.export_total();
+        match control {
+            ExportControl::Name => {
+                let name = text.trim();
+                self.sheet_or_open().name =
+                    if name.is_empty() { self.editor.project.name.clone() } else { name.to_owned() };
+            }
+            ExportControl::Width | ExportControl::Height => {
+                if let Some(n) = number {
+                    self.set_export_side(control == ExportControl::Width, n);
+                }
+            }
+            ExportControl::FirstFrame | ExportControl::LastFrame | ExportControl::Frame => {
+                let Some(n) = number else { return };
+                let sheet = self.sheet_or_open();
+                match control {
+                    ExportControl::FirstFrame => sheet.first = n.clamp(1, sheet.last.max(1)),
+                    ExportControl::LastFrame => sheet.last = n.clamp(sheet.first.max(1), total),
+                    _ => {
+                        sheet.frame = n;
+                        sheet.preview = n;
+                    }
+                }
+                sheet.clamp(total);
+            }
+            _ => {}
+        }
+    }
+
+    /// Reset: the tab's settings back to their defaults (the type stays).
+    fn export_reset(&mut self) {
+        let tab = self.export_prefs.tab;
+        let d = ExportPrefs::default();
+        let p = &mut self.export_prefs;
+        p.resampling = d.resampling;
+        p.aa_quality = d.aa_quality;
+        p.aa_mode = d.aa_mode;
+        match tab {
+            ExportTab::Video => p.video_file = d.video_file,
+            ExportTab::Gif => {
+                p.gif_bit_depth = d.gif_bit_depth;
+                p.gif_threshold = d.gif_threshold;
+                p.dithering = d.dithering;
+            }
+            ExportTab::Image => {
+                p.image_file = d.image_file;
+                p.jpeg_quality = d.jpeg_quality;
+            }
+            ExportTab::ImageSequence => {
+                p.image_file = d.image_file;
+                p.jpeg_quality = d.jpeg_quality;
+                p.drawing_sequences = d.drawing_sequences;
+            }
+            ExportTab::Psd => p.psd = d.psd,
+            ExportTab::Project => {}
+        }
+        if tab == ExportTab::Video {
+            self.editor.export.transparency = false;
+            self.editor.export.codec = 0;
+        }
+        self.editor.export.size = None;
+        let (project, scene, frame) = (&self.editor.project, self.editor.scene_index(), self.editor.frame());
+        let name = self.export.sheet.as_ref().map(|s| s.name.clone());
+        let mut fresh = ExportSheet::open(project, scene, frame);
+        if let Some(name) = name {
+            fresh.name = name;
+        }
+        self.export.sheet = Some(fresh);
+        self.editor.changed();
+        crate::settings_api::keep_settings(self);
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Opens the Export sheet on the project as it is now.
+    pub fn export_open(&self) {
+        self.with(|st| {
+            let (frame, scene) = (st.editor.frame(), st.editor.scene_index());
+            st.export.sheet = Some(ExportSheet::open(&st.editor.project, scene, frame));
+        });
+    }
+
+    /// Closes the sheet, calling off a job under way.
+    pub fn export_close(&self) {
+        self.with(|st| {
+            st.export.sheet = None;
+            if let Some(job) = st.export.job.take() {
+                job.cancel();
+            }
+        });
+    }
+
+    /// The tab's page; `compact` puts the type in the first card.
+    pub fn export_page(&self, compact: bool) -> ExportPage {
+        self.with(|st| st.export_page(compact))
+    }
+
+    pub fn export_tab(&self) -> ExportTab {
+        self.with(|st| st.export_prefs.tab)
+    }
+
+    pub fn set_export_tab(&self, tab: ExportTab) {
+        self.with(|st| {
+            st.export_prefs.tab = tab;
+            crate::settings_api::keep_settings(st);
+        });
+    }
+
+    pub fn export_choices(&self, control: ExportControl) -> ExportChoices {
+        self.with(|st| st.export_choices(control))
+    }
+
+    pub fn export_choose(&self, control: ExportControl, index: u32) {
+        self.with(|st| st.export_choose(control, index as usize));
+    }
+
+    pub fn export_toggle(&self, control: ExportControl, on: bool) {
+        self.with(|st| st.export_toggle(control, on));
+    }
+
+    pub fn export_slider(&self, control: ExportControl, position: f32) {
+        self.with(|st| st.export_slider(control, position));
+    }
+
+    pub fn export_segment(&self, control: ExportControl, index: u32) {
+        self.with(|st| st.export_segment(control, index as usize));
+    }
+
+    /// A typed value: the name, a frame, a side.
+    pub fn export_text(&self, control: ExportControl, text: String) {
+        self.with(|st| st.export_text(control, &text));
+    }
+
+    pub fn export_reset(&self) {
+        self.with(|st| st.export_reset());
+    }
+
+    /// The export's width over its height (the preview's shape).
+    pub fn export_aspect(&self) -> f32 {
+        self.with(|st| {
+            let (w, h) = st.export_size();
+            w as f32 / h.max(1) as f32
+        })
+    }
+
+    /// The preview slider's frame (the single frame for one-frame types) and the range's count.
+    pub fn export_preview_frame(&self) -> ExportPreviewFrame {
+        self.with(|st| {
+            let frames = st.export_total();
+            let single = st.export_prefs.tab.single_frame(st.export_prefs.psd.mode);
+            let sheet = st.sheet_or_open();
+            sheet.clamp(frames);
+            ExportPreviewFrame { frame: if single { sheet.frame } else { sheet.preview }, frames }
+        })
+    }
+
+    /// Moves the preview slider (for one-frame types, the frame exported too).
+    pub fn set_export_preview_frame(&self, frame: u32) {
+        self.with(|st| {
+            let frames = st.export_total();
+            let single = st.export_prefs.tab.single_frame(st.export_prefs.psd.mode);
+            let sheet = st.sheet_or_open();
+            sheet.preview = frame.clamp(1, frames);
+            if single {
+                sheet.frame = sheet.preview;
+            }
+        });
+    }
+
+    /// The preview's frame drawn `width` × `height` pixels, premultiplied RGBA.
+    pub fn export_preview(&self, width: u32, height: u32) -> Thumbnail {
+        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
+        let (project, at, resampling) = self.with(|st| {
+            let frames = st.export_total();
+            let single = st.export_prefs.tab.single_frame(st.export_prefs.psd.mode);
+            let scene = st.editor.scene_index();
+            let sheet = st.sheet_or_open();
+            sheet.clamp(frames);
+            let n = if single { sheet.frame } else { sheet.preview };
+            let range = sheet.range;
+            let spans = export::spans(&st.editor.project, range, scene);
+            (st.editor.project.clone(), frames::locate(&spans, n), st.export_prefs.resampling)
+        });
+        let pixels = match at {
+            Some(at) => export::draw(&project, at, w, h, resampling),
+            None => vec![0; w as usize * h as usize * 4],
+        };
+        Thumbnail { width: w, height: h, pixels }
+    }
+
+    /// Starts exporting into `folder` (an empty folder of the app's own; the result is made
+    /// there), with the sheet's settings.
+    pub fn export_start(&self, folder: String) -> Result<ExportJobInfo, ExportError> {
+        let (sheet, prefs, export, project, scene) = self.with(|st| {
+            if let Some(job) = st.export.job.take() {
+                job.cancel();
+            }
+            st.export.cancelled = false;
+            let frames = st.export_total();
+            let sheet = st.sheet_or_open();
+            sheet.clamp(frames);
+            (sheet.clone(), st.export_prefs, st.editor.export, st.editor.project.clone(), st.editor.scene_index())
+        });
+        let project_file = if prefs.tab == ExportTab::Project {
+            let state = self.with(|st| st.editor.edit_state());
+            tooncraft_engine::projfile::write(&project, &state, crate::unix_now())
+                .map_err(|e| ExportError::Write { message: e.to_string() })?
+        } else {
+            Vec::new()
+        };
+        let settings =
+            JobSettings { project: &project, scene, sheet: &sheet, prefs: &prefs, export: &export, project_file };
+        let (job, info) = ExportJob::start(settings, Path::new(&folder))?;
+        self.with(|st| st.export.job = Some(job));
+        Ok(info)
+    }
+
+    /// Does the next step of a job making its own files; how far it has got.
+    pub fn export_step(&self) -> Result<ExportProgress, ExportError> {
+        let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
+        let step = job.step();
+        self.with(|st| {
+            if st.export.cancelled {
+                job.cancel();
+                return Err(ExportError::Cancelled);
+            }
+            let progress = step?;
+            st.export.job = Some(job);
+            Ok(progress)
+        })
+    }
+
+    /// A movie's frame `index` for the encoder: I420 planes, or NV12 with `interleaved`.
+    pub fn export_video_frame(&self, index: u32, interleaved: bool) -> Option<Vec<u8>> {
+        let job = self.with(|st| st.export.job.take())?;
+        let frame = job.video_frame(index as usize, interleaved);
+        self.with(|st| {
+            if st.export.cancelled {
+                job.cancel();
+            } else {
+                st.export.job = Some(job);
+            }
+        });
+        frame
+    }
+
+    /// The encoder's parameter sets, as a byte stream.
+    pub fn export_video_config(&self, data: Vec<u8>) {
+        self.with(|st| {
+            if let Some(job) = st.export.job.as_mut() {
+                job.video_config(&data);
+            }
+        });
+    }
+
+    /// An encoded picture (a byte stream) the encoder gave out, shown at `pts_us` microseconds.
+    pub fn export_video_sample(&self, data: Vec<u8>, pts_us: i64, key: bool) -> Result<ExportProgress, ExportError> {
+        self.with(|st| {
+            let job = st.export.job.as_mut().ok_or(ExportError::Nothing)?;
+            job.video_sample(&data, pts_us, key)?;
+            Ok(job.progress())
+        })
+    }
+
+    /// Takes the pictures of the movie at `path` (the system's writer's) into the export.
+    pub fn export_video_rewrap(&self, path: String) -> Result<(), ExportError> {
+        let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
+        let done = job.rewrap(&PathBuf::from(path));
+        self.with(|st| st.export.job = Some(job));
+        done
+    }
+
+    /// Finishes the job; what it made.
+    pub fn export_finish(&self) -> Result<ExportResult, ExportError> {
+        let job = self.with(|st| st.export.job.take()).ok_or(ExportError::Nothing)?;
+        job.finish()
+    }
+
+    /// Calls the job off; what it wrote goes.
+    pub fn export_cancel(&self) {
+        self.with(|st| {
+            st.export.cancelled = true;
+            if let Some(job) = st.export.job.take() {
+                job.cancel();
+            }
+        });
+    }
+}
+
+/// Packs the folder at `folder` into a zip file at `out` (for sharing a sequence).
+#[uniffi::export]
+pub fn zip_folder(folder: String, out: String) -> Result<(), ExportError> {
+    export::zip_folder(Path::new(&folder), Path::new(&out)).map_err(ExportError::from)
+}
+
+/// The sizes the interfaces lay the sheet out by.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ExportSizes {
+    pub bar: f32,
+    pub title_y: f32,
+    pub card_gap: f32,
+    pub box_height: f32,
+    pub box_gap: f32,
+    pub tabs_w: f32,
+    pub tab_row: f32,
+    pub list_row: f32,
+}
+
+#[uniffi::export]
+pub fn export_sizes() -> ExportSizes {
+    ExportSizes {
+        bar: BAR,
+        title_y: TITLE_Y,
+        card_gap: CARD_GAP,
+        box_height: BOX_HEIGHT,
+        box_gap: BOX_GAP,
+        tabs_w: TABS_W,
+        tab_row: TAB_ROW,
+        list_row: LIST_ROW,
+    }
+}
+
+/// The progress overlay's and the alerts' words and sizes.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportOverlay {
+    pub title: String,
+    pub cancel: String,
+    /// The bar's inset each side and thickness; the Cancel button's size, radius and its middle
+    /// below the screen's.
+    pub bar_inset: f32,
+    pub bar_height: f32,
+    pub cancel_w: f32,
+    pub cancel_h: f32,
+    pub cancel_radius: f32,
+    pub cancel_below: f32,
+    /// The title's middle above the screen's.
+    pub title_above: f32,
+    /// When a share ends without the file going anywhere.
+    pub unsaved_title: String,
+    pub unsaved_message: String,
+}
+
+#[uniffi::export]
+pub fn export_overlay() -> ExportOverlay {
+    ExportOverlay {
+        title: "Exporting".into(),
+        cancel: "Cancel".into(),
+        bar_inset: 60.0,
+        bar_height: 4.0,
+        cancel_w: 205.0,
+        cancel_h: 63.0,
+        cancel_radius: 28.0,
+        cancel_below: 160.0,
+        title_above: 100.0,
+        unsaved_title: "Not Saved Anywhere".into(),
+        unsaved_message: "The export didn't go anywhere. Save it somewhere, or let it go?".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::ExportJobKind;
+
+    fn session() -> std::sync::Arc<Session> {
+        let s = Session::with_canvas(200, 100, 24);
+        s.export_open();
+        s
+    }
+
+    fn row(page: &ExportPage, control: ExportControl) -> Option<&ExportItem> {
+        page.cards.iter().flat_map(|c| &c.rows).find(|r| r.control == control)
+    }
+
+    #[test]
+    fn each_tab_has_its_cards_as_measured() {
+        let s = session();
+        let page = s.export_page(true);
+        let heights: Vec<f32> = page.cards.iter().map(|c| c.height).collect();
+        // Type and File Type, Name, Range, Resolution, FPS, Codec, Quality, Reset
+        assert_eq!(heights, vec![102.0, 85.0, 132.0, 179.0, 71.0, 132.0, 132.0, 58.0]);
+        assert_eq!(page.cards[1].title.as_deref(), Some("Name"));
+        // MP4: no transparency, no codec choice
+        assert!(!row(&page, ExportControl::IncludeTransparency).unwrap().enabled);
+        assert!(!row(&page, ExportControl::Codec).unwrap().enabled);
+        s.export_choose(ExportControl::FileType, 1);
+        let page = s.export_page(true);
+        assert!(row(&page, ExportControl::Codec).unwrap().enabled);
+        // the wide layout leaves the type out of the first card
+        assert_eq!(s.export_page(false).cards[0].rows.len(), 1);
+        s.set_export_tab(ExportTab::Gif);
+        let page = s.export_page(true);
+        assert_eq!(page.cards[0].rows.len(), 1);
+        let eff = row(&page, ExportControl::EffectiveFps).unwrap();
+        assert_eq!(eff.kind, ExportRowKind::Value { text: "25".into() });
+        s.set_export_tab(ExportTab::Image);
+        let page = s.export_page(true);
+        assert!(!row(&page, ExportControl::Quality).unwrap().enabled);
+        assert!(matches!(&page.cards[2].rows[1].kind, ExportRowKind::Boxes { boxes } if boxes.len() == 1));
+        s.set_export_tab(ExportTab::Project);
+        let page = s.export_page(true);
+        assert_eq!(page.cards.len(), 3);
+        assert_eq!(
+            row(&page, ExportControl::InfoResolution).unwrap().kind,
+            ExportRowKind::Value { text: "200 x 100px".into() }
+        );
+        s.set_export_tab(ExportTab::Psd);
+        assert!(!s.export_page(true).can_export);
+    }
+
+    #[test]
+    fn sizes_keep_their_aspect_and_frames_their_range() {
+        let s = session();
+        s.export_text(ExportControl::Width, "100".into());
+        let page = s.export_page(true);
+        let ExportRowKind::Boxes { boxes } = &row(&page, ExportControl::Width).unwrap().kind else { panic!() };
+        assert_eq!((boxes[0].text.as_str(), boxes[1].text.as_str()), ("100", "50"));
+        s.export_toggle(ExportControl::KeepAspect, false);
+        s.export_text(ExportControl::Height, "75".into());
+        assert_eq!(s.export_aspect(), 100.0 / 75.0);
+        // frames stay within the range
+        s.export_text(ExportControl::LastFrame, "40".into());
+        s.export_text(ExportControl::FirstFrame, "9".into());
+        let page = s.export_page(true);
+        let ExportRowKind::Boxes { boxes } = &row(&page, ExportControl::FirstFrame).unwrap().kind else { panic!() };
+        assert_eq!((boxes[0].text.as_str(), boxes[1].text.as_str()), ("1", "1"));
+        s.export_slider(ExportControl::Fps, 1.0);
+        assert!(matches!(&row(&s.export_page(true), ExportControl::Fps).unwrap().kind,
+            ExportRowKind::Slider { text, .. } if text == "60"));
+        // Reset brings the size back to the canvas's
+        s.export_reset();
+        assert_eq!(s.export_aspect(), 2.0);
+    }
+
+    #[test]
+    fn choices_list_their_items_and_pick() {
+        let s = session();
+        let c = s.export_choices(ExportControl::ExportType);
+        assert_eq!(c.items, vec!["Video", "GIF", "Image", "Image Sequence", "PSD", "Project"]);
+        assert_eq!((c.icons.len(), c.chosen, c.back.as_str()), (6, Some(0), "Properties"));
+        s.export_choose(ExportControl::ExportType, 3);
+        assert_eq!(s.export_tab(), ExportTab::ImageSequence);
+        let f = s.export_choices(ExportControl::FileType);
+        assert_eq!(f.items, vec!["PNG", "JPEG", "TIFF", "BMP", "TGA"]);
+        assert!(f.icons.is_empty());
+        s.export_choose(ExportControl::FileType, 1);
+        assert!(row(&s.export_page(true), ExportControl::Quality).unwrap().enabled);
+    }
+
+    #[test]
+    fn the_layout_places_the_preview_beside_the_cards() {
+        let l = export_layout(744.0, 1133.0, 16.0 / 9.0);
+        assert!(l.compact);
+        assert_eq!((l.column_x, l.top, l.preview_x, l.preview_w), (13.0, 81.0, 310.0, 420.0));
+        assert_eq!((l.picture_x, l.picture_y, l.picture_w, l.picture_h), (328.0, 100.0, 384.0, 216.0));
+        assert_eq!((l.frame_label_y, l.frame_slider_y), (340.0, 361.5));
+        assert_eq!(l.preview_h, 379.5 - 81.0);
+        assert_eq!((l.buttons_y, l.cancel_x, l.export_x, l.export_w), (1065.0, 310.0, 440.0, 290.0));
+        assert!(!export_layout(1133.0, 744.0, 1.0).compact);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tooncraft-export-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn files_jobs_make_their_files_step_by_step() {
+        let s = session();
+        s.set_export_tab(ExportTab::Gif);
+        let dir = folder("gif");
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!((info.kind, info.steps, info.width, info.height), (ExportJobKind::Files, 1, 200, 100));
+        let p = s.export_step().unwrap();
+        assert_eq!((p.done, p.steps), (1, 1));
+        let r = s.export_finish().unwrap();
+        assert_eq!(r.file_name, "Unnamed.gif");
+        let gif = std::fs::read(&r.path).unwrap();
+        assert!(gif.starts_with(b"GIF89a") && gif.ends_with(&[0x3B]));
+        // a sequence: a folder of numbered pictures
+        s.set_export_tab(ExportTab::ImageSequence);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        for _ in 0..info.steps {
+            s.export_step().unwrap();
+        }
+        let r = s.export_finish().unwrap();
+        assert!(r.folder);
+        assert!(Path::new(&r.path).join("Unnamed_1.png").exists());
+        let zip = dir.join("seq.zip");
+        zip_folder(r.path.clone(), zip.to_string_lossy().into_owned()).unwrap();
+        let bytes = std::fs::read(&zip).unwrap();
+        let reader = tooncraft_engine::projfile::zip::ZipReader::new(&bytes).unwrap();
+        assert!(reader.names().any(|n| n == "Unnamed/Unnamed_1.png"));
+        // the project file
+        s.set_export_tab(ExportTab::Project);
+        s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        s.export_step().unwrap();
+        let r = s.export_finish().unwrap();
+        assert!(tooncraft_engine::projfile::read(&std::fs::read(&r.path).unwrap()).is_ok());
+        // called off: nothing left behind
+        s.set_export_tab(ExportTab::Image);
+        let r = s.export_start(dir.to_string_lossy().into_owned());
+        assert!(r.is_ok());
+        s.export_cancel();
+        assert_eq!(s.export_step(), Err(ExportError::Nothing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_movie_takes_its_frames_back_from_the_encoder() {
+        let s = session();
+        let dir = folder("movie");
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!((info.kind, info.width, info.height, info.fps), (ExportJobKind::Video, 200, 100, 24));
+        let yuv = s.export_video_frame(0, false).unwrap();
+        assert_eq!(yuv.len(), 200 * 100 * 3 / 2);
+        // the paper (white) in the video range
+        assert_eq!(yuv[0], 235);
+        s.export_video_config(vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x1F, 0, 0, 0, 1, 0x68, 0xEE]);
+        let p = s.export_video_sample(vec![0, 0, 0, 1, 0x65, 1, 2, 3], 0, true).unwrap();
+        assert_eq!((p.done, p.steps), (1, 1));
+        let r = s.export_finish().unwrap();
+        assert_eq!((r.file_name.as_str(), r.mime.as_str()), ("Unnamed.mp4", "video/mp4"));
+        let track = tooncraft_engine::export::movie::read_track(&std::fs::read(&r.path).unwrap()).unwrap();
+        assert_eq!((track.width, track.height, track.samples.len()), (200, 100, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

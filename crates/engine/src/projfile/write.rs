@@ -64,6 +64,20 @@ fn resolution(w: u32, h: u32) -> Value {
     json!({"w": w, "h": h})
 }
 
+/// The project's export settings over the file's (`was`), its other keys kept; the size is the
+/// canvas's unless one was set.
+fn export_settings(was: Option<&Value>, e: &super::ProjectExport, canvas: (u32, u32), scene: &Value) -> Value {
+    let mut m = was.and_then(Value::as_object).cloned().unwrap_or_default();
+    let (w, h) = e.size.unwrap_or(canvas);
+    m.entry("v").or_insert(json!(1));
+    m.insert("re".into(), resolution(w, h));
+    m.entry("cI").or_insert(scene.clone());
+    m.insert("iA".into(), json!(e.audio));
+    m.insert("iT".into(), json!(e.transparency));
+    m.insert("vC".into(), json!(e.codec));
+    Value::Object(m)
+}
+
 /// The keys every layer has (the fill reference's only where it is one).
 fn base(
     uuid: &str,
@@ -1169,7 +1183,7 @@ impl<'a> Writer<'a> {
             "tM": if view.keyframe_mode { 1 } else { 0 },
             "sFW": 30,
             "cTH": null,
-            "exS": {"v": 1, "re": resolution(p.width, p.height), "iA": true, "cI": scene},
+            "exS": export_settings(None, &view.export, (p.width, p.height), &scene),
             "mT": view.magnetic,
             "sP": [],
             "cAG": [],
@@ -1206,6 +1220,11 @@ impl<'a> Writer<'a> {
         }
         if view.magnetic != then.magnetic {
             m.insert("mT".into(), json!(view.magnetic));
+        }
+        if view.export != then.export {
+            let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
+            let over = export_settings(m.get("exS"), &view.export, (self.p.width, self.p.height), &scene);
+            m.insert("exS".into(), over);
         }
         if view.onion != then.onion {
             let over = onion_over(m.get("oS"), &view.onion);

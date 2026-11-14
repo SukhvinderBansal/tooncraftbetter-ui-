@@ -365,6 +365,7 @@ pub struct EditView {
     pub looping: Loop,
     pub magnetic: bool,
     pub keyframe_mode: bool,
+    pub export: super::ProjectExport,
 }
 
 /// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
@@ -387,6 +388,7 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
         looping: state.looping,
         magnetic: state.magnetic,
         keyframe_mode: state.keyframe_mode,
+        export: state.export,
     }
 }
 

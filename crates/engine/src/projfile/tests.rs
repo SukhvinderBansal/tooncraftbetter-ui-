@@ -275,6 +275,24 @@ fn a_project_round_trips_with_its_pictures_and_editor_state() {
 }
 
 #[test]
+fn the_export_settings_are_kept_with_the_project() {
+    let (p, mut state) = sample();
+    // a new file keeps the canvas's size (read back as none set) and the defaults
+    let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert_eq!(first.state.export, super::ProjectExport::default());
+    // changed ones are written over the file's, its other keys kept
+    state.export = super::ProjectExport { size: Some((640, 360)), audio: false, transparency: true, codec: 2 };
+    let back = read(&write(&first.project, &state, NOW).unwrap()).unwrap();
+    assert_eq!(back.state.export, state.export);
+    let bytes = write(&back.project, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(
+        es["exS"],
+        json!({"v": 1, "re": {"w": 640, "h": 360}, "cI": es["sC"], "iA": false, "iT": true, "vC": 2})
+    );
+}
+
+#[test]
 fn uuids_stay_the_same_across_reading_and_writing() {
     let (p, state) = sample();
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
@@ -1624,11 +1642,14 @@ fn keyframes_round_trip_and_changed_ones_are_written() {
     assert_eq!(read_back.keyframes, p.scenes[0].layers[1].drawings[0].layers[1].keyframes);
     assert!((read_back.opacity_at(1) - (1.0 - 0.75 * 0.5)).abs() < 1e-5);
     // saved unchanged, the record stays; a key moved, its K changes; all gone, no K
+    // every scene's layer records (the scenes' files are named by UUIDs, in no set order)
     let records_of = |b: &[u8]| {
         let (_, files) = unpack(b);
-        let mut scenes: Vec<_> = files.iter().filter(|(k, _)| k.ends_with(".tsanim")).collect();
-        scenes.sort();
-        records(scenes[0].1).layers
+        let mut layers = HashMap::new();
+        for (_, bytes) in files.iter().filter(|(k, _)| k.ends_with(".tsanim")) {
+            layers.extend(records(bytes).layers);
+        }
+        layers
     };
     let first = records_of(&bytes);
     let keyed: Vec<&Value> = first.values().filter(|(_, j)| j.get("K").is_some()).map(|(_, j)| j).collect();

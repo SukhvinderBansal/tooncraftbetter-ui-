@@ -1345,6 +1345,17 @@ impl Reader {
             st.looping = looping(l);
         }
         st.keyframe_mode = i64_at(per, "tM") == Some(1);
+        if let Some(x) = get(e, "exS") {
+            let side =
+                |k: &str| get(x, "re").and_then(|r| i64_at(r, k)).filter(|v| *v > 0).map(|v| v.min(1 << 16) as u32);
+            let canvas = (self.project.width, self.project.height);
+            st.export = super::ProjectExport {
+                size: side("w").zip(side("h")).filter(|s| *s != canvas),
+                audio: bool_at(x, "iA").unwrap_or(true),
+                transparency: bool_at(x, "iT").unwrap_or(false),
+                codec: i64_at(x, "vC").unwrap_or(0).clamp(0, 2) as u8,
+            };
+        }
         st
     }
 }

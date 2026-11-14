@@ -77,6 +77,24 @@ pub struct EditState {
     pub looping: Loop,
     pub magnetic: bool,
     pub keyframe_mode: bool,
+    /// The export settings the project keeps.
+    pub export: ProjectExport,
+}
+
+/// The export settings a project keeps: the size (none: the canvas's), whether a video takes the
+/// sound and transparency, and its codec (0 H.264, 1 HEVC, 2 ProRes 4444).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectExport {
+    pub size: Option<(u32, u32)>,
+    pub audio: bool,
+    pub transparency: bool,
+    pub codec: u8,
+}
+
+impl Default for ProjectExport {
+    fn default() -> ProjectExport {
+        ProjectExport { size: None, audio: true, transparency: false, codec: 0 }
+    }
 }
 
 impl Default for EditState {
@@ -91,6 +109,7 @@ impl Default for EditState {
             looping: Loop::default(),
             magnetic: true,
             keyframe_mode: false,
+            export: ProjectExport::default(),
         }
     }
 }

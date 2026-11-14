@@ -5,6 +5,7 @@
 //! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
 
 use crate::colour::Rgba;
+use crate::keyframes::{Keyframes, OPACITY};
 use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::vector::VectorArt;
@@ -35,11 +36,18 @@ pub struct DrawingLayer {
     pub pixels: Raster,
     /// A vector layer's shapes; none for a pixel layer.
     pub vector: Option<VectorArt>,
+    /// Its properties' keyframes, at frames counted from 0 at its drawing's first frame.
+    pub keyframes: Keyframes,
 }
 
 impl DrawingLayer {
     pub fn is_vector(&self) -> bool {
         self.vector.is_some()
+    }
+
+    /// Its opacity at `local` (frames from its drawing's first): its keys', where it has any.
+    pub fn opacity_at(&self, local: i64) -> f32 {
+        self.keyframes.float_at(OPACITY, local).unwrap_or(self.opacity).clamp(0.0, 1.0)
     }
 
     /// A vector layer's picture drawn again from its shapes.
@@ -209,6 +217,7 @@ impl Project {
             fill_reference: false,
             pixels: Raster::new(self.width, self.height),
             vector: None,
+            keyframes: Keyframes::default(),
         }
     }
 

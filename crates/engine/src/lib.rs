@@ -8,6 +8,7 @@ pub mod easing;
 pub mod fill;
 pub mod geom;
 pub mod history;
+pub mod keyframes;
 pub mod onion;
 pub mod paint;
 pub mod palette;

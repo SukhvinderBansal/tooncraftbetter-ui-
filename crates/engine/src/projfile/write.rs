@@ -21,6 +21,7 @@ use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
 use crate::colour::Rgba;
+use crate::keyframes::Keyframes;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
@@ -112,6 +113,18 @@ fn still(x: f32, y: f32) -> Value {
 /// layer's position on its pivot, `(x, y)`, unturned and unscaled.
 fn short(x: f32, y: f32) -> Value {
     json!({"p": [num(x), num(y)], "pv": [num(x), num(y)]})
+}
+
+/// A layer's keyframes written over its record's where they changed (none: no `K`).
+fn set_keyframes(patch: &mut Patch, was: &Keyframes, now: &Keyframes) {
+    if was == now {
+        return;
+    }
+    if now.channels.is_empty() {
+        patch.remove("K");
+    } else {
+        patch.set("K", now.json());
+    }
 }
 
 /// Swaps the red and blue of each pixel (our RGBA and the file's BGRA, both premultiplied).
@@ -644,7 +657,7 @@ impl<'a> Writer<'a> {
         let Some(Record {
             json: original,
             inherit,
-            snap: Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, shared, .. },
+            snap: Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, shared, keyframes, .. },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
@@ -656,7 +669,7 @@ impl<'a> Writer<'a> {
                 }
                 None => (p.width as f32 / 2.0, p.height as f32 / 2.0),
             };
-            let json = with(
+            let mut json = with(
                 base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
                 json!({
                     "v": 4,
@@ -667,9 +680,15 @@ impl<'a> Writer<'a> {
                     "lMD": self.now,
                 }),
             );
+            if !l.keyframes.channels.is_empty()
+                && let Some(m) = json.as_object_mut()
+            {
+                m.insert("K".into(), l.keyframes.json());
+            }
             return Ok((uuid, json, true));
         };
         let mut patch = Patch::of(original);
+        set_keyframes(&mut patch, keyframes, &l.keyframes);
         // from version 4 the opacity is a plain number and the transform the short one
         let v4 = i64_at(original, "v").unwrap_or(0) >= 4;
         if *name != l.name {
@@ -733,7 +752,10 @@ impl<'a> Writer<'a> {
         let Some(Record {
             json: original,
             inherit,
-            snap: Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, vector: Some(was), .. },
+            snap:
+                Snap::Pixel {
+                    drawing, name, visible, locked, opacity, fill_reference, vector: Some(was), keyframes, ..
+                },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
@@ -741,14 +763,18 @@ impl<'a> Writer<'a> {
                 base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
                 json!({"v": VECTOR_VERSION, "tf": short(centre.0, centre.1), "s": art.json()}),
             );
-            if l.opacity != 1.0
-                && let Some(m) = json.as_object_mut()
-            {
-                m.insert("op".into(), num(l.opacity));
+            if let Some(m) = json.as_object_mut() {
+                if l.opacity != 1.0 {
+                    m.insert("op".into(), num(l.opacity));
+                }
+                if !l.keyframes.channels.is_empty() {
+                    m.insert("K".into(), l.keyframes.json());
+                }
             }
             return (uuid, json, true);
         };
         let mut patch = Patch::of(original);
+        set_keyframes(&mut patch, keyframes, &l.keyframes);
         let current = i64_at(original, "v").unwrap_or(0) >= VECTOR_VERSION;
         if *name != l.name {
             patch.set("Na", json!(l.name));

@@ -1596,3 +1596,53 @@ fn moved_and_older_vector_layers_read_where_they_show() {
     let kept = vector_records(&write(&back.project, &back.state, NOW).unwrap());
     assert_eq!(kept[0]["v"], json!(4));
 }
+
+#[test]
+fn keyframes_round_trip_and_changed_ones_are_written() {
+    use crate::easing::{EaseKind, Easing};
+    use crate::keyframes::{Channel, FLOAT, KeyValue, Keyframes, OPACITY, POINT, POSITION};
+    let (mut p, state) = sample();
+    let mut op = Channel::new(OPACITY, FLOAT);
+    op.set(0, KeyValue::Float(1.0), &Easing::new(EaseKind::Cubic));
+    op.set(2, KeyValue::Float(0.25), &Easing::default());
+    // a channel we keep but don't use
+    let mut pos = Channel::new(POSITION, POINT);
+    pos.set(
+        1,
+        KeyValue::Point {
+            at: crate::geom::Vec2::new(5.0, 6.0),
+            inward: crate::geom::Vec2::ZERO,
+            outward: crate::geom::Vec2::new(1.0, 0.0),
+        },
+        &Easing::default(),
+    );
+    let layer = &mut p.scenes[0].layers[1].drawings[0].layers[1];
+    layer.keyframes = Keyframes { channels: vec![op, pos] };
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    let read_back = &back.scenes[0].layers[1].drawings[0].layers[1];
+    assert_eq!(read_back.keyframes, p.scenes[0].layers[1].drawings[0].layers[1].keyframes);
+    assert!((read_back.opacity_at(1) - (1.0 - 0.75 * 0.5)).abs() < 1e-5);
+    // saved unchanged, the record stays; a key moved, its K changes; all gone, no K
+    let records_of = |b: &[u8]| {
+        let (_, files) = unpack(b);
+        let mut scenes: Vec<_> = files.iter().filter(|(k, _)| k.ends_with(".tsanim")).collect();
+        scenes.sort();
+        records(scenes[0].1).layers
+    };
+    let first = records_of(&bytes);
+    let keyed: Vec<&Value> = first.values().filter(|(_, j)| j.get("K").is_some()).map(|(_, j)| j).collect();
+    assert_eq!(keyed.len(), 1);
+    assert_eq!(keyed[0]["K"].as_array().unwrap().len(), 4);
+    assert_eq!(records_of(&write(&back, &state, NOW + 60).unwrap()), first);
+    let mut edited = back.clone();
+    let l = &mut edited.scenes[0].layers[1].drawings[0].layers[1];
+    l.keyframes.channels[0].move_key(2, 3);
+    let moved = records_of(&write(&edited, &state, NOW).unwrap());
+    let k = moved.values().find_map(|(_, j)| j.get("K")).unwrap().clone();
+    assert_eq!(k[1]["f"], json!([0, 3]));
+    let l = &mut edited.scenes[0].layers[1].drawings[0].layers[1];
+    l.keyframes.channels.clear();
+    let gone = records_of(&write(&edited, &state, NOW).unwrap());
+    assert!(gone.values().all(|(_, j)| j.get("K").is_none()));
+}

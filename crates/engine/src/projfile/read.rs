@@ -15,6 +15,7 @@ use super::sqlite::{self, Table, Value as Cell};
 use super::{EditState, Error, Opened, Source, is_safe_path};
 use crate::colour::Rgba;
 use crate::geom::{Affine, Vec2};
+use crate::keyframes::{Keyframes, OPACITY};
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
@@ -813,6 +814,7 @@ impl Reader {
             pixels: l.pixels.clone(),
             shared: None,
             vector: l.vector.clone(),
+            keyframes: l.keyframes.clone(),
         };
         self.kept.made.insert(l.id, snap);
     }
@@ -1143,6 +1145,7 @@ impl Reader {
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             pixels,
             vector: None,
+            keyframes: layer_keyframes(layer, 4),
         };
         if named {
             let snap = Snap::Pixel {
@@ -1155,6 +1158,7 @@ impl Reader {
                 pixels: l.pixels.clone(),
                 shared: row,
                 vector: None,
+                keyframes: l.keyframes.clone(),
             };
             self.record((Kind::Object, id), layer, 0, path, inherit, snap);
         }
@@ -1197,6 +1201,7 @@ impl Reader {
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             pixels: Raster::new(self.project.width, self.project.height),
             vector: Some(art),
+            keyframes: layer_keyframes(layer, VECTOR_VERSION),
         };
         l.redraw();
         if named {
@@ -1210,6 +1215,7 @@ impl Reader {
                 pixels: Raster::new(1, 1),
                 shared: None,
                 vector: l.vector.clone(),
+                keyframes: l.keyframes.clone(),
             };
             self.record((Kind::Object, id), layer, 1, path, inherit, snap);
         }
@@ -1344,6 +1350,20 @@ impl Reader {
 }
 
 /// A colour from `{"r","g","b"}` (0..1 each), opaque.
+/// A layer's keyframes: its `K`, and in a record older than version `current`, an opacity kept
+/// inline with more than one key (one key is only the plain value).
+fn layer_keyframes(layer: &Value, current: i64) -> Keyframes {
+    let mut k = Keyframes::read(get(layer, "K"));
+    if i64_at(layer, "v").unwrap_or(current) < current
+        && k.channel(OPACITY).is_none()
+        && let Some(c) = Keyframes::from_inline(OPACITY, get(layer, "op"))
+    {
+        k.channels.retain(|c| c.id != OPACITY);
+        k.channels.push(c);
+    }
+    k
+}
+
 /// A stroke of the older vector layers: runs of points (start, two handles, end, two handles,
 /// end...) filled with one colour; a run of fewer than four points has no curve and is left out.
 fn legacy_stroke(v: &Value) -> Option<VectorShape> {

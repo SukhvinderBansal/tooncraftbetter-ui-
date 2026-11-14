@@ -148,6 +148,8 @@ pub enum Snap {
         shared: Option<Vec<Cell>>,
         /// A vector layer's shapes as read (placed on the canvas).
         vector: Option<crate::vector::VectorArt>,
+        /// Its keyframes as read.
+        keyframes: crate::keyframes::Keyframes,
     },
 }
 

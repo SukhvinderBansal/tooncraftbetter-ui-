@@ -22,7 +22,9 @@ use tooncraft_gpu::{Frame, FrameLayer};
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
+mod keys;
 mod vector;
+pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use vector::OPEN_AREA;
 use vector::{VectorKind, VectorStroke};
 
@@ -308,6 +310,12 @@ pub struct Editor {
     merge_vector_strokes: bool,
     /// A notice for the interface to show once.
     notice: Option<&'static str>,
+    /// Keyframe mode's picked property row and key; Settings' keyframe options and the easing new
+    /// keys take.
+    key_pick: keys::KeyPick,
+    auto_keys: bool,
+    first_frame_key: bool,
+    default_easing: tooncraft_engine::easing::Easing,
     revision: u64,
 }
 
@@ -360,6 +368,10 @@ impl Editor {
             flip: (false, false),
             merge_vector_strokes: true,
             notice: None,
+            key_pick: keys::KeyPick::default(),
+            auto_keys: true,
+            first_frame_key: true,
+            default_easing: tooncraft_engine::easing::Easing::default(),
             revision: 1,
         };
         e.fit();
@@ -1845,10 +1857,9 @@ impl Editor {
         let v = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return false };
         let i = self.selected_drawing_layer();
         let Some(id) = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.id) else { return false };
+        let keying = self.opacity_keying();
         self.step_merging(("drawing layer opacity", id), |e| {
-            e.current_drawing_mut()
-                .and_then(|d| d.layers.get_mut(i))
-                .is_some_and(|l| std::mem::replace(&mut l.opacity, v) != v)
+            e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)).is_some_and(|l| keying.apply(l, v))
         })
     }
 
@@ -2295,11 +2306,12 @@ impl Editor {
                 ghost_layers(row, &ghosts, &mut layers);
             }
             if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
+                let local = i64::from(self.frame) - i64::from(d.start);
                 for l in d.layers.iter().rev().filter(|l| l.visible) {
                     layers.push(FrameLayer {
                         id: l.id,
                         pixels: &l.pixels,
-                        opacity: l.opacity * row.opacity,
+                        opacity: l.opacity_at(local) * row.opacity,
                         tint: None,
                     });
                 }

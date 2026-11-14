@@ -18,6 +18,7 @@ mod colour_api;
 pub mod colours;
 pub mod editor;
 pub mod icons;
+mod keyframe_api;
 pub mod keys;
 pub mod library;
 pub mod palettes;
@@ -54,7 +55,8 @@ pub use brush_editor::{
 };
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
-pub use editor::{CellInfo, DrawingLayerInfo, Editor, RowInfo, TimelineInfo, Tool, Viewport};
+pub use editor::{CellInfo, DrawingLayerInfo, Editor, KeyRowInfo, RowInfo, TimelineInfo, Tool, Viewport};
+pub use keyframe_api::{EasingSetting, EasingView};
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{
     ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,

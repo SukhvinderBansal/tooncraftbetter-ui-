@@ -1,0 +1,392 @@
+//! The editor's keyframes: the property rows keyframe mode shows under the selected row, picking a
+//! row or a key, Add Keyframe and Delete Keyframe, the easing of the keys picked, and the opacity
+//! slider keying where keys are kept.
+
+use tooncraft_engine::easing::Easing;
+use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
+use tooncraft_engine::project::DrawingLayer;
+
+use super::Editor;
+
+/// The property rows a pixel or vector layer shows, top to bottom: their names and the channels
+/// each stands for (Scale both of its own).
+pub const KEY_ROWS: [(&str, &[&str]); 4] = [
+    ("Position", &[keyframes::POSITION]),
+    ("Rotation", &[keyframes::ROTATION]),
+    ("Scale", &[keyframes::SCALE_X, keyframes::SCALE_Y]),
+    ("Opacity", &[keyframes::OPACITY]),
+];
+
+/// One property row of keyframe mode.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct KeyRowInfo {
+    pub label: String,
+    /// The frames (of the scene, from 1) its keys are on.
+    pub keys: Vec<u32>,
+    pub selected: bool,
+    /// The frame of its picked key, if one is.
+    pub picked: Option<u32>,
+}
+
+/// The row and key picked in keyframe mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct KeyPick {
+    pub row: Option<usize>,
+    /// The picked key's frame, counted from the drawing's first (0).
+    pub key: Option<i64>,
+}
+
+/// The value a property holds where it has no keys: the layer as it stands (its own transform
+/// is where it shows, so turned by nothing and at full scale).
+fn plain(layer: &DrawingLayer, channel: &str) -> Option<KeyValue> {
+    match channel {
+        keyframes::ROTATION => Some(KeyValue::Float(0.0)),
+        keyframes::SCALE_X | keyframes::SCALE_Y => Some(KeyValue::Float(1.0)),
+        keyframes::OPACITY => Some(KeyValue::Float(layer.opacity)),
+        // a position's value is where the layer's pivot sits in the file, which only saving knows
+        _ => None,
+    }
+}
+
+/// The value of `channel` at `local`: its keys' there, else the plain value.
+fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
+    match layer.keyframes.channel(channel) {
+        Some(c) => c.float_at(local).map(KeyValue::Float).or_else(|| plain(layer, channel)),
+        None => plain(layer, channel),
+    }
+}
+
+/// Keys `channel` at `local` with `value` (the first key also on frame 0 when `first` asks and
+/// the channel had none).
+fn key(k: &mut Keyframes, channel: &str, local: i64, value: KeyValue, easing: &Easing, first: Option<KeyValue>) {
+    let Some(c) = k.channel_mut(channel, keyframes::FLOAT) else { return };
+    if c.keys.is_empty()
+        && local != 0
+        && let Some(base) = first
+    {
+        c.set(0, base, easing);
+    }
+    c.set(local, value, easing);
+}
+
+impl Editor {
+    /// Settings › General › Keyframes: whether changes add keys, whether a first key also goes
+    /// on the drawing's first frame.
+    pub fn set_keyframe_settings(&mut self, auto: bool, first_frame: bool) {
+        self.auto_keys = auto;
+        self.first_frame_key = first_frame;
+    }
+
+    /// The selected drawing layer and its drawing's first frame.
+    fn keyed_layer(&self) -> Option<(&DrawingLayer, u32)> {
+        let d = self.current_drawing()?;
+        Some((d.layers.get(self.selected_drawing_layer())?, d.start))
+    }
+
+    /// The current frame counted from the current drawing's first.
+    fn local_frame(&self) -> Option<i64> {
+        self.current_drawing().map(|d| i64::from(self.frame) - i64::from(d.start))
+    }
+
+    /// Keyframe mode's property rows for the selected layer of the current drawing (none on an
+    /// empty frame).
+    pub fn key_rows(&self) -> Vec<KeyRowInfo> {
+        let Some((layer, start)) = self.keyed_layer() else { return Vec::new() };
+        let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
+        KEY_ROWS
+            .iter()
+            .enumerate()
+            .map(|(i, (label, channels))| {
+                let mut keys: Vec<u32> = channels
+                    .iter()
+                    .filter_map(|c| layer.keyframes.channel(c))
+                    .flat_map(|c| c.keys.iter().filter_map(|k| clip_frame(k.frame)))
+                    .collect();
+                keys.sort_unstable();
+                keys.dedup();
+                let selected = self.key_pick.row == Some(i);
+                KeyRowInfo {
+                    label: (*label).to_owned(),
+                    keys,
+                    selected,
+                    picked: if selected { self.key_pick.key.and_then(clip_frame) } else { None },
+                }
+            })
+            .collect()
+    }
+
+    /// Picks property row `row` (no key), or none.
+    pub fn pick_key_row(&mut self, row: Option<usize>) {
+        let row = row.filter(|r| *r < KEY_ROWS.len());
+        if self.key_pick.row != row || self.key_pick.key.is_some() {
+            self.key_pick = KeyPick { row, key: None };
+            self.changed();
+        }
+    }
+
+    /// Picks the key of row `row` on scene frame `frame` (and goes to that frame).
+    pub fn pick_key(&mut self, row: usize, frame: u32) -> bool {
+        let Some((layer, start)) = self.keyed_layer() else { return false };
+        let local = i64::from(frame) - i64::from(start);
+        let Some((_, channels)) = KEY_ROWS.get(row) else { return false };
+        let found = channels.iter().filter_map(|c| layer.keyframes.channel(c)).any(|c| c.key_at(local).is_some());
+        if !found {
+            return false;
+        }
+        self.key_pick = KeyPick { row: Some(row), key: Some(local) };
+        self.go_to_frame(frame);
+        self.changed();
+        true
+    }
+
+    /// Whether a key is picked (the curves and Delete Keyframe show).
+    pub fn key_picked(&self) -> bool {
+        self.key_pick.key.is_some()
+    }
+
+    /// Add Keyframe: a key on the current frame in the picked row's channels, holding the value
+    /// there (a position can't be keyed until the layer can be moved). One undo step.
+    pub fn add_keyframe(&mut self) -> bool {
+        let Some(row) = self.key_pick.row else { return false };
+        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let Some(local) = self.local_frame() else { return false };
+        let (easing, first) = (self.default_easing.clone(), self.first_frame_key);
+        let index = self.selected_drawing_layer();
+        let done = self.edit_drawing_layer(index, |l| {
+            let mut changed = false;
+            for c in channels {
+                let Some(value) = value_at(l, c, local) else { continue };
+                let had = l.keyframes.channel(c).and_then(|ch| ch.key_at(local)).is_some();
+                let base = first.then(|| value_at(l, c, 0)).flatten();
+                key(&mut l.keyframes, c, local, value, &easing, base);
+                changed |= !had;
+            }
+            changed
+        });
+        if done {
+            self.key_pick.key = Some(local);
+        }
+        done
+    }
+
+    /// Delete Keyframe: the picked key goes (from each channel of its row). One undo step.
+    pub fn delete_keyframe(&mut self) -> bool {
+        let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
+        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let index = self.selected_drawing_layer();
+        let done = self.edit_drawing_layer(index, |l| {
+            let mut changed = false;
+            for c in channels {
+                if let Some(ch) = l.keyframes.channels.iter_mut().find(|ch| ch.id == *c) {
+                    changed |= ch.remove(local);
+                }
+            }
+            l.keyframes.channels.retain(|c| !c.keys.is_empty());
+            changed
+        });
+        if done {
+            self.key_pick.key = None;
+        }
+        done
+    }
+
+    /// Moves the picked key to scene frame `to` (a key there gives way). One undo step.
+    pub fn move_picked_key(&mut self, to: u32) -> bool {
+        let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
+        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let Some(start) = self.current_drawing().map(|d| i64::from(d.start)) else { return false };
+        let target = (i64::from(to) - start).max(0);
+        if target == local {
+            return false;
+        }
+        let index = self.selected_drawing_layer();
+        let done = self.edit_drawing_layer(index, |l| {
+            let mut moved = false;
+            for c in channels {
+                if let Some(ch) = l.keyframes.channels.iter_mut().find(|ch| ch.id == *c) {
+                    moved |= ch.move_key(local, target);
+                }
+            }
+            moved
+        });
+        if done {
+            self.key_pick.key = Some(target);
+        }
+        done
+    }
+
+    /// The picked key's easing.
+    pub fn picked_easing(&self) -> Option<Easing> {
+        let (row, local) = (self.key_pick.row?, self.key_pick.key?);
+        let (layer, _) = self.keyed_layer()?;
+        let (_, channels) = KEY_ROWS.get(row)?;
+        channels
+            .iter()
+            .filter_map(|c| layer.keyframes.channel(c))
+            .find_map(|c| c.keys.iter().find(|k| k.frame == local))
+            .map(|k| k.easing.clone())
+    }
+
+    /// Gives the picked key (in each channel of its row) `easing`. Changes in a row make one undo
+    /// step (a slider dragged).
+    pub fn set_picked_easing(&mut self, easing: Easing) -> bool {
+        let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
+        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let index = self.selected_drawing_layer();
+        let Some(id) = self.keyed_layer().map(|(l, _)| l.id) else { return false };
+        self.step_merging(("easing", id), |e| {
+            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
+            let mut changed = false;
+            for c in channels {
+                let Some(ch) = l.keyframes.channels.iter_mut().find(|ch| ch.id == *c) else { continue };
+                if let Some(k) = ch.keys.iter_mut().find(|k| k.frame == local)
+                    && k.easing != easing
+                {
+                    k.easing = easing.clone();
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// How the opacity slider changes a layer now: keying (at the current frame counted from the
+    /// drawing's first) where the layer has opacity keys or keyframe mode adds them, with the
+    /// easing new keys take and whether a first key also goes on frame 0.
+    pub(super) fn opacity_keying(&self) -> OpacityKeying {
+        OpacityKeying {
+            local: self.local_frame().unwrap_or(0),
+            add: self.auto_keys && self.keyframe_mode,
+            first: self.first_frame_key,
+            easing: self.default_easing.clone(),
+        }
+    }
+}
+
+/// See [`Editor::opacity_keying`].
+pub(super) struct OpacityKeying {
+    local: i64,
+    add: bool,
+    first: bool,
+    easing: Easing,
+}
+
+impl OpacityKeying {
+    /// Sets `l`'s opacity to `opacity`: a key, or its plain value. Whether anything changed.
+    pub fn apply(&self, l: &mut DrawingLayer, opacity: f32) -> bool {
+        let keyed = l.keyframes.channel(keyframes::OPACITY).is_some();
+        if keyed || self.add {
+            let before = l.keyframes.clone();
+            let base = self.first.then_some(KeyValue::Float(l.opacity));
+            key(&mut l.keyframes, keyframes::OPACITY, self.local, KeyValue::Float(opacity), &self.easing, base);
+            return l.keyframes != before;
+        }
+        std::mem::replace(&mut l.opacity, opacity) != opacity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tooncraft_engine::easing::{EaseKind, Easing};
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::keyframes::OPACITY;
+    use tooncraft_engine::project::Project;
+
+    use crate::editor::{Editor, Viewport};
+
+    fn frames(c: &tooncraft_engine::keyframes::Channel) -> Vec<i64> {
+        c.keys.iter().map(|k| k.frame).collect()
+    }
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Project::new("t", 200, 100, 24));
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        // a drawing over frames 1 to 10, painted
+        let v = e.view().to_screen();
+        assert!(e.stroke_begin(v.apply(Vec2::new(50.0, 50.0)), 1.0));
+        e.stroke_to(v.apply(Vec2::new(150.0, 50.0)), 1.0);
+        e.stroke_end();
+        for _ in 0..9 {
+            e.extend_drawing();
+        }
+        e
+    }
+
+    fn opacity_keys(e: &Editor) -> Vec<i64> {
+        e.current_drawing().and_then(|d| d.layers[0].keyframes.channel(OPACITY)).map(frames).unwrap_or_default()
+    }
+
+    #[test]
+    fn property_rows_list_the_layers_keys_on_scene_frames() {
+        let mut e = editor();
+        let rows = e.key_rows();
+        assert_eq!(
+            rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            ["Position", "Rotation", "Scale", "Opacity"]
+        );
+        assert!(rows.iter().all(|r| r.keys.is_empty()));
+        // Add Keyframe on Opacity at frame 5: a key there and one on the drawing's first frame
+        e.pick_key_row(Some(3));
+        e.go_to_frame(5);
+        assert!(e.add_keyframe());
+        assert_eq!(opacity_keys(&e), vec![0, 4]);
+        assert_eq!(e.key_rows()[3].keys, vec![1, 5]);
+        assert_eq!(e.key_rows()[3].picked, Some(5));
+        // again on the same frame: nothing new
+        assert!(!e.add_keyframe());
+        // Scale keys both of its channels; Position can't be keyed yet
+        e.pick_key_row(Some(2));
+        assert!(e.add_keyframe());
+        assert_eq!(e.key_rows()[2].keys, vec![1, 5]);
+        e.pick_key_row(Some(0));
+        assert!(!e.add_keyframe());
+    }
+
+    #[test]
+    fn the_opacity_slider_keys_where_keys_are_kept_and_the_keys_tween() {
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        e.go_to_frame(6);
+        assert!(e.set_drawing_layer_opacity(0.2));
+        assert_eq!(opacity_keys(&e), vec![0, 5]);
+        // the plain value stays as it was; the frames between tween
+        let layer = &e.current_drawing().unwrap().layers[0];
+        assert_eq!(layer.opacity, 1.0);
+        assert!((layer.opacity_at(0) - 1.0).abs() < 1e-6);
+        assert!((layer.opacity_at(5) - 0.2).abs() < 1e-6);
+        assert!((layer.opacity_at(2) - 0.68).abs() < 1e-5);
+        // out of keyframe mode, a keyed property still keys
+        e.set_keyframe_mode(false);
+        e.go_to_frame(10);
+        assert!(e.set_drawing_layer_opacity(0.5));
+        assert_eq!(opacity_keys(&e), vec![0, 5, 9]);
+        // and the frame drawn shows the keyed opacity
+        let frame = e.render_frame();
+        assert!((frame.layers[0].opacity - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keys_are_picked_moved_eased_and_deleted() {
+        let mut e = editor();
+        e.pick_key_row(Some(3));
+        e.go_to_frame(4);
+        e.add_keyframe();
+        assert!(e.pick_key(3, 1));
+        assert_eq!(e.frame(), 1);
+        assert!(e.key_picked());
+        let bounce = Easing::new(EaseKind::Bounce);
+        assert!(e.set_picked_easing(bounce.clone()));
+        assert_eq!(e.picked_easing(), Some(bounce));
+        // a second change of the easing joins the first undo step
+        assert!(e.set_picked_easing(Easing::new(EaseKind::Sine)));
+        assert!(e.undo());
+        assert_eq!(e.picked_easing(), Some(Easing::new(EaseKind::Linear)));
+        assert!(e.pick_key(3, 4));
+        assert!(e.move_picked_key(7));
+        assert_eq!(opacity_keys(&e), vec![0, 6]);
+        assert!(e.delete_keyframe());
+        assert_eq!(opacity_keys(&e), vec![0]);
+        assert!(!e.key_picked());
+        assert!(!e.pick_key(3, 9));
+    }
+}

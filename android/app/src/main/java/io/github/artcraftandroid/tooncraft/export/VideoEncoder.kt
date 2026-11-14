@@ -1,0 +1,153 @@
+package io.github.artcraftandroid.tooncraft.export
+
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
+import io.github.artcraftandroid.tooncraft.core.ExportJobInfo
+import io.github.artcraftandroid.tooncraft.core.Session
+
+/**
+ * A movie's frames through the system's H.264 encoder: each frame the core draws (I420, BT.709's
+ * video range) goes in, and each encoded picture that comes out goes back to the core, which puts
+ * it in the movie file. Runs on the thread that calls [run].
+ */
+class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
+    private val width = info.width.toInt()
+    private val height = info.height.toInt()
+    private val fps = info.fps.toInt().coerceAtLeast(1)
+
+    /** Encodes every frame; [progress] after each, [cancelled] asked between them. */
+    fun run(progress: (Int) -> Unit, cancelled: () -> Boolean) {
+        val codec = start()
+        try {
+            val out = MediaCodec.BufferInfo()
+            val steps = info.steps.toInt()
+            for (i in 0 until steps) {
+                if (cancelled()) return
+                val frame = s.exportVideoFrame(i.toUInt(), false) ?: error("frame $i couldn't be drawn")
+                var index = codec.dequeueInputBuffer(TIMEOUT)
+                while (index < 0) {
+                    drain(codec, out, false)
+                    if (cancelled()) return
+                    index = codec.dequeueInputBuffer(TIMEOUT)
+                }
+                val image = codec.getInputImage(index) ?: error("the encoder gave no picture to fill")
+                fill(image, frame)
+                codec.queueInputBuffer(index, 0, width * height * 3 / 2, ptsUs(i), 0)
+                drain(codec, out, false)
+                progress(i + 1)
+            }
+            var index = codec.dequeueInputBuffer(TIMEOUT)
+            while (index < 0) {
+                drain(codec, out, false)
+                index = codec.dequeueInputBuffer(TIMEOUT)
+            }
+            codec.queueInputBuffer(index, 0, 0, ptsUs(steps), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            drain(codec, out, true)
+        } finally {
+            try {
+                codec.stop()
+            } catch (_: Exception) {
+            }
+            codec.release()
+        }
+    }
+
+    private fun ptsUs(i: Int): Long = i.toLong() * 1_000_000L / fps
+
+    /** The encoder, configured for the job; the High profile where it takes it. */
+    private fun start(): MediaCodec {
+        val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format(false))
+            ?: error("no encoder takes a ${width}x$height movie")
+        val codec = MediaCodec.createByCodecName(name)
+        try {
+            codec.configure(format(true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        } catch (_: Exception) {
+            codec.reset()
+            codec.configure(format(false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
+        codec.start()
+        return codec
+    }
+
+    private fun format(high: Boolean): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+        setInteger(MediaFormat.KEY_BIT_RATE, info.bitRate.toInt())
+        setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+        setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        if (high) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+    }
+
+    /** Copies I420 planes into the encoder's picture, by its planes' strides. */
+    private fun fill(image: android.media.Image, yuv: ByteArray) {
+        val cw = (width + 1) / 2
+        val ch = (height + 1) / 2
+        val planes = image.planes
+        val sources = listOf(Triple(0, width, height), Triple(width * height, cw, ch), Triple(width * height + cw * ch, cw, ch))
+        for ((p, src) in sources.withIndex()) {
+            val (start, w, h) = src
+            val plane = planes[p]
+            val buffer = plane.buffer
+            val row = plane.rowStride
+            val pixel = plane.pixelStride
+            for (y in 0 until h) {
+                val at = y * row
+                if (pixel == 1) {
+                    buffer.position(at)
+                    buffer.put(yuv, start + y * w, w)
+                } else {
+                    for (x in 0 until w) {
+                        val i = at + x * pixel
+                        if (i < buffer.limit()) buffer.put(i, yuv[start + y * w + x])
+                    }
+                }
+            }
+        }
+    }
+
+    /** Hands what the encoder gave out to the core; with [end], until the end of the stream. */
+    private fun drain(codec: MediaCodec, out: MediaCodec.BufferInfo, end: Boolean) {
+        while (true) {
+            val index = codec.dequeueOutputBuffer(out, if (end) TIMEOUT else 0)
+            when {
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!end) return
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    // the parameter sets, where the encoder gives them this way
+                    val format = codec.outputFormat
+                    for (key in listOf("csd-0", "csd-1")) {
+                        val b = format.getByteBuffer(key) ?: continue
+                        val bytes = ByteArray(b.remaining())
+                        b.get(bytes)
+                        s.exportVideoConfig(bytes)
+                    }
+                }
+                index >= 0 -> {
+                    val buffer = codec.getOutputBuffer(index)
+                    if (buffer != null && out.size > 0) {
+                        buffer.position(out.offset)
+                        buffer.limit(out.offset + out.size)
+                        val bytes = ByteArray(out.size)
+                        buffer.get(bytes)
+                        if (out.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                            s.exportVideoConfig(bytes)
+                        } else {
+                            s.exportVideoSample(bytes, out.presentationTimeUs, out.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+                        }
+                    }
+                    codec.releaseOutputBuffer(index, false)
+                    if (out.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val TIMEOUT = 10_000L
+    }
+}

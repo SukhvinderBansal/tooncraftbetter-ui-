@@ -56,6 +56,24 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         settingsTab = if (toFill) SettingsTab.TOOLS else session.settingsTab()
     }
 
+    /** The Export page shows. */
+    var exporting by mutableStateOf(false)
+
+    /** Opens the Export page on the project as it is. */
+    fun openExport() {
+        session.exportOpen()
+        exporting = true
+        changed()
+    }
+
+    /** Runs [block] on the main thread, then reads the session again. */
+    fun post(block: () -> Unit) {
+        main.post {
+            block()
+            changed()
+        }
+    }
+
     /** Moves on whenever the session may have changed: what the interface shows is read again. */
     var version by mutableIntStateOf(0)
         private set

@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
 
     /** A hardware keyboard's keys go to the core's shortcuts. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (vm.showingProjects) return super.onKeyDown(keyCode, event)
+        if (vm.showingProjects || vm.exporting) return super.onKeyDown(keyCode, event)
         val name = when (keyCode) {
             in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('a' + (keyCode - KeyEvent.KEYCODE_A)).toString()
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         when (shortcut) {
             Shortcut.Fullscreen -> vm.fullscreen = !vm.fullscreen
             Shortcut.Settings -> vm.openSettings(toFill = false)
+            Shortcut.Export -> vm.openExport()
             else -> {}
         }
         vm.changed()

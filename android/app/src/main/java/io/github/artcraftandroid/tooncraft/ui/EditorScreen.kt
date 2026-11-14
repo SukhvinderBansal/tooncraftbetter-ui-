@@ -202,6 +202,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 when (item) {
                     "Projects" -> vm.toProjects()
                     "Settings" -> vm.openSettings(toFill = false)
+                    "Export" -> vm.openExport()
                     "Flip Canvas X" -> s.flipCanvas(true)
                     "Flip Canvas Y" -> s.flipCanvas(false)
                 }
@@ -242,6 +243,11 @@ fun EditorScreen(vm: CanvasViewModel) {
         // the brush editor over everything while it is open
         val brushEditor = remember(version) { s.brushEditor() }
         if (brushEditor != null) BrushEditorScreen(s, vm, brushEditor, w, h)
+        // the Export page over everything while it is open
+        if (vm.exporting) ExportScreen(s, vm, w, h) {
+            vm.exporting = false
+            vm.changed()
+        }
     }
 }
 

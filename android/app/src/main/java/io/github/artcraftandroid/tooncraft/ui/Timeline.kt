@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.CellInfo
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.KeyRowInfo
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
@@ -98,10 +101,16 @@ fun Timeline(
     val frameWidth = z.frameWidth
     val latest by rememberUpdatedState(tl)
     val rowCount = tl.rows.size + 1
+    // keyframe mode: the selected row's property rows under it, pushing the rows below down
+    val keys = remember(vm.version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows() else emptyList() }
+    val latestKeys by rememberUpdatedState(keys)
+    val selRow = tl.rows.indexOfFirst { it.selected }
+    val below = keys.size * z.keyRow
+    val rowTop = { i: Int -> i * z.timelineRow + if (selRow in 0 until i) below else 0f }
 
     // the layer column
     for (i in 0 until rowCount) {
-        val y = rowsTop + i * z.timelineRow
+        val y = rowsTop + rowTop(i)
         if (y >= bottomTop) break
         val row = tl.rows.getOrNull(i)
         val selected = row?.selected == true
@@ -150,6 +159,28 @@ fun Timeline(
         }
     }
 
+    // the property rows' labels: a tap picks the row
+    if (selRow >= 0) {
+        keys.forEachIndexed { k, row ->
+            val y = rowsTop + rowTop(selRow) + z.timelineRow + k * z.keyRow
+            Box(Modifier.offset(0.dp, y.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
+            Box(
+                Modifier.offset(z.keyInset.dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
+                    .background(rgb(if (row.selected) t.rowSelected else t.row), RoundedCornerShape(4.dp))
+                    .clickable {
+                        s.pickKeyRow(k.toUInt())
+                        vm.changed()
+                    },
+            )
+            At(z.keyLabelX, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(row.label, 12f, rgb(t.keyLabel)) }
+            }
+            At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
+                Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.CROSS, rgb(t.keyLabel), rgb(t.row)) }
+            }
+        }
+    }
+
     // the ruler and the cells
     val cellsWidth = w - z.layerColumn
     Canvas(
@@ -158,7 +189,22 @@ fun Timeline(
                 detectTapGestures { at ->
                     val unit = density
                     val f = frameAt(at.x / unit, frameWidth, scroll)
-                    val i = ((at.y / unit - z.timelineRuler) / z.timelineRow).toInt()
+                    val ty = at.y / unit - z.timelineRuler
+                    // a property row: a tap on a key picks it, elsewhere the row and the frame
+                    val sel = latest.rows.indexOfFirst { it.selected }
+                    val keyTop = if (sel >= 0) (sel + 1) * z.timelineRow else 0f
+                    val k = if (sel >= 0 && ty >= keyTop) ((ty - keyTop) / z.keyRow).toInt() else -1
+                    val keyRow = latestKeys.getOrNull(k)
+                    if (keyRow != null) {
+                        if (!(keyRow.keys.contains(f) && s.pickKey(k.toUInt(), f))) {
+                            s.pickKeyRow(k.toUInt())
+                            s.goToFrame(f)
+                        }
+                        vm.changed()
+                        return@detectTapGestures
+                    }
+                    val shifted = if (sel >= 0 && ty >= keyTop) ty - latestKeys.size * z.keyRow else ty
+                    val i = (shifted / z.timelineRow).toInt()
                     val row = if (at.y / unit >= z.timelineRuler) latest.rows.getOrNull(i) else null
                     // a tap on the selected drawing opens its menu
                     val onDrawing = row != null && row.selected && row.cells.any { it.selected && it.start <= f && f < it.start + it.length }
@@ -179,7 +225,7 @@ fun Timeline(
                 }
             },
     ) {
-        drawCells(s, tl, thumbs, measurer, scroll, frameWidth)
+        drawCells(s, tl, thumbs, measurer, scroll, frameWidth, keys)
     }
 
     // the chosen drawing's grips: dragging one retimes it, one undo step a drag
@@ -188,7 +234,7 @@ fun Timeline(
     if (chosen != null) {
         val dx = z.layerColumn + frameX(chosen.start, frameWidth, scroll)
         val dw = cellWidth(chosen.length, frameWidth)
-        val gy = rowsTop + sel * z.timelineRow
+        val gy = rowsTop + rowTop(sel)
         for (end in listOf(false, true)) {
             val gx = if (end) dx + dw - 12f else dx
             if (gx + 12f < z.layerColumn || gx > w) continue
@@ -219,15 +265,18 @@ fun Timeline(
         }
     }
 
-    BottomBar(s, vm, w, bottomTop, tl)
+    BottomBar(s, vm, w, bottomTop, tl, onCurves = { onSettings(Popover.EASING, z.curvesX + 22f, bottomTop) })
 }
 
-private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, fw: Float) {
+private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, fw: Float, keys: List<KeyRowInfo>) {
     val t = Look.theme
     val z = Look.sizes
     val u = density
     val rulerH = z.timelineRuler * u
     val rowH = z.timelineRow * u
+    val selRow = tl.rows.indexOfFirst { it.selected }
+    val below = keys.size * z.keyRow * u
+    fun rowY(i: Int) = rulerH + i * rowH + if (selRow in 0 until i) below else 0f
     drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
     fun x(frame: UInt) = frameX(frame, fw, scroll) * u
     val first = frameAt(0f, fw, scroll)
@@ -259,7 +308,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     clipRect(0f, rulerH, size.width, size.height) {
         // the rows' cells
         tl.rows.forEachIndexed { i, row ->
-            val y = rulerH + i * rowH
+            val y = rowY(i)
             for (cell in row.cells) {
                 if (cell.clear) continue // an empty drawing shows as an empty frame
                 val cx = x(cell.start)
@@ -274,8 +323,36 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             }
         }
         // the paper's row, to the clip's end
+        // the property rows: the picked one's band over the drawing, and the keys' diamonds
+        if (selRow >= 0) {
+            val drawing = tl.rows[selRow].cells.firstOrNull { it.selected }
+            keys.forEachIndexed { k, row ->
+                val y = rowY(selRow) + rowH + k * z.keyRow * u
+                if (row.selected && drawing != null) {
+                    drawRoundRect(rgb(t.accent3), Offset(x(drawing.start), y), Size(cellWidth(drawing.length, fw) * u, (z.keyRow - 1) * u), CornerRadius(4 * u))
+                }
+                for (f in row.keys) {
+                    val c = Offset(x(f) + (fw - 1) * u / 2, y + z.keyRow * u / 2)
+                    val r = z.keyDiamond * u / 2
+                    val diamond = Path().apply {
+                        moveTo(c.x, c.y - r)
+                        lineTo(c.x + r, c.y)
+                        lineTo(c.x, c.y + r)
+                        lineTo(c.x - r, c.y)
+                        close()
+                    }
+                    if (row.picked == f) {
+                        drawPath(diamond, rgb(t.keyPicked))
+                        drawPath(diamond, rgb(t.key), style = Stroke(1.5f * u))
+                    } else {
+                        drawPath(diamond, rgb(t.key))
+                        drawPath(diamond, rgb(t.background2), style = Stroke(u))
+                    }
+                }
+            }
+        }
         if (tl.backgroundVisible) {
-            val y = rulerH + tl.rows.size * rowH
+            val y = rowY(tl.rows.size)
             drawRect(Color.White, Offset(x(1u), y), Size(x(tl.length + 1u) - x(1u) - u, rowH - u))
         }
         // the current frame's column, tinted round the selected row's cell, which is framed
@@ -289,7 +366,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             }
         }
         if (sel >= 0) {
-            val by = rulerH + sel * rowH
+            val by = rowY(sel)
             tint(rulerH, by)
             tint(by + rowH, size.height)
             drawRoundRect(rgb(t.accent1), Offset(fx + u, by + u), Size(colW - 2 * u, rowH - 2 * u), CornerRadius(4 * u), style = Stroke(2 * u))
@@ -373,8 +450,9 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
 }
 
 @Composable
-private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo) {
+private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onCurves: () -> Unit) {
     val t = Look.theme
+    val z = Look.sizes
     At(0f, top, 44f, 44f) {
         IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {
             s.addLayer()
@@ -393,6 +471,29 @@ private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl:
             s.setKeyframeMode(!tl.keyframeMode)
             vm.changed()
         }
+    }
+    // a key picked: the curves and the keyframe buttons
+    val picked = remember(vm.version, tl.keyframeMode) { tl.keyframeMode && s.keyPicked() }
+    if (picked) {
+        At(z.curvesX, top, 44f, 44f) { IconButton(Icon.CURVES, modifier = Modifier.fillMaxSize()) { onCurves() } }
+        val deleteX = w - z.deleteKeyWidth - 20f
+        val keyButtons = listOf(
+            Triple("Add Keyframe", deleteX - 40f - z.addKeyWidth, z.addKeyWidth) to { s.addKeyframe() },
+            Triple("Delete Keyframe", deleteX, z.deleteKeyWidth) to { s.deleteKeyframe() },
+        )
+        for ((place, action) in keyButtons) {
+            val (text, x, width) = place
+            At(x, top, width, 44f) {
+                Box(
+                    Modifier.fillMaxSize().clickable {
+                        action()
+                        vm.changed()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) { Label(text, 16.5f, rgb(t.icon)) }
+            }
+        }
+        return
     }
     val texts = listOf(
         Triple("Add Drawing", w - 349f, 106f) to { s.addDrawing() },

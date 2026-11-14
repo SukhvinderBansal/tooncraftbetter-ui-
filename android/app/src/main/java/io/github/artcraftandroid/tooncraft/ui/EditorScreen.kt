@@ -54,12 +54,12 @@ import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.moreWidth
 import io.github.artcraftandroid.tooncraft.core.sliderWidth
-import io.github.artcraftandroid.tooncraft.core.timelineHeight
+import io.github.artcraftandroid.tooncraft.core.timelineHeightWithKeys
 import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -122,7 +122,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         val w = maxWidth.value
         val h = maxHeight.value
         val density = LocalDensity.current.density
-        val timelineH = if (fullscreen) 0f else timelineHeight((tl.rows.size + 1).toUInt(), tl.expanded)
+        val keyRows = remember(version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows().size else 0 }
+        val timelineH = if (fullscreen) 0f else timelineHeightWithKeys((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.expanded)
         val bar = if (fullscreen) 0f else z.topBar
         val side = if (fullscreen) 0f else z.sideBar
         SideEffect { s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density) }
@@ -207,6 +208,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 popover = null
             }) { popover = null }
             Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
+            Popover.EASING -> EasingPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
@@ -459,7 +461,7 @@ fun Modifier.popoverCard(): Modifier =
 
 /** Taps outside a popover close it; taps on it stay with it. */
 @Composable
-private fun Scrim(onClose: () -> Unit) {
+fun Scrim(onClose: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
 }

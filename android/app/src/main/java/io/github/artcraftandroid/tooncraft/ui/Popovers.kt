@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +16,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -31,10 +35,14 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.EasingSetting
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LoopSettings
 import io.github.artcraftandroid.tooncraft.core.OnionSettings
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.easingKinds
+import io.github.artcraftandroid.tooncraft.core.easingModes
+import io.github.artcraftandroid.tooncraft.core.easingPresets
 import kotlin.math.roundToInt
 
 /** The segmented control: a track with the chosen segment raised. */
@@ -329,6 +337,178 @@ fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float,
         }
         At(left + 12f, top + 160f - 18f - 32f, 300f - 24f, 32f) {
             Segmented(listOf("Normal", "Boomerang"), if (l.boomerang) 1 else 0, Modifier.fillMaxSize()) { set(l.copy(boomerang = it == 1)) }
+        }
+    }
+}
+
+/** The easing popover above ([ax], [ay]) (the curves button): the picked key's curve kinds, its
+ *  graph with the custom curve's points, the mode segments and the settings card. */
+@Composable
+fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Float, onClose: () -> Unit) {
+    val t = Look.theme
+    val view = remember(vm.version) { s.easing() }
+    Scrim(onClose)
+    if (view == null) {
+        LaunchedEffect(Unit) { onClose() }
+        return
+    }
+    val listW = 148f
+    val graphW = if (view.hasGraph) 335f else 0f
+    val cardW = 235f
+    val width = listW + graphW + cardW
+    val height = 321f
+    val left = (ax - width / 2f).coerceIn(10f, maxOf(10f, w - 10f - width))
+    val top = ay - height - 14f
+    Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).popoverCard().blockTouches())
+    At(left + 26f, top + 14f, 160f, 25f) { Label("Easing Curve", 20f, rgb(t.foreground), semibold = true) }
+    // the kinds
+    val kinds = remember { easingKinds() }
+    Box(Modifier.offset((left + 14f).dp, (top + 52f).dp).size(120.dp, 256.dp).verticalScroll(rememberScrollState())) {
+        Column {
+            kinds.forEachIndexed { i, name ->
+                val chosen = i.toUInt() == view.kind
+                Box(
+                    Modifier.size(120.dp, 30.dp).padding(horizontal = 1.dp, vertical = 2.dp)
+                        .background(if (chosen) rgb(t.accent2) else Color.Transparent, RoundedCornerShape(5.6.dp))
+                        .clickable {
+                            s.setEasingKind(i.toUInt())
+                            vm.changed()
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) { Box(Modifier.padding(start = 13.dp)) { Label(name, 18f, if (chosen) rgb(t.foreground) else Color(0xFF898989)) } }
+            }
+        }
+    }
+    var x = left + listW
+    if (view.hasGraph) {
+        val sq = 212f
+        At(x + 63f, top + 34f, sq, sq) {
+            Canvas(
+                Modifier.fillMaxSize().pointerInput(view.isCustom) {
+                    if (!view.isCustom) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        val c = s.easing()?.controls ?: return@awaitEachGesture
+                        fun unit(o: Offset) = Offset(o.x / size.width, 1f - o.y / size.height)
+                        val p = unit(down.position)
+                        val first = (p - Offset(c[0], c[1])).getDistance() <= (p - Offset(c[2], c[3])).getDistance()
+                        drag(down.id) {
+                            val q = unit(it.position)
+                            val now = s.easing()?.controls
+                            if (now != null && now.size == 4) {
+                                if (first) s.setEasingControls(q.x, q.y, now[2], now[3], false) else s.setEasingControls(now[0], now[1], q.x, q.y, false)
+                                vm.changed()
+                            }
+                            it.consume()
+                        }
+                    }
+                },
+            ) {
+                val u = density
+                for (k in 1..3) {
+                    val g = size.width * k / 4f
+                    drawLine(Color(0xFF303030), Offset(g, 0f), Offset(g, size.height), u)
+                    drawLine(Color(0xFF303030), Offset(0f, g), Offset(size.width, g), u)
+                }
+                drawRect(Color(0xFF4C4C4C), style = Stroke(u))
+                fun at(tx: Float, v: Float) = Offset(size.width * tx, size.height * (1f - v))
+                val n = (view.curve.size - 1).coerceAtLeast(1)
+                val path = Path()
+                view.curve.forEachIndexed { i, v ->
+                    val o = at(i.toFloat() / n, v)
+                    if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
+                }
+                drawPath(path, Color.White, style = Stroke(u))
+                for (end in listOf(at(0f, 0f), at(1f, 1f))) {
+                    val d = 4 * u
+                    val diamond = Path().apply {
+                        moveTo(end.x, end.y - d)
+                        lineTo(end.x + d, end.y)
+                        lineTo(end.x, end.y + d)
+                        lineTo(end.x - d, end.y)
+                        close()
+                    }
+                    drawPath(diamond, Color.White)
+                }
+                if (view.isCustom && view.controls.size == 4) {
+                    val c = view.controls
+                    for ((from, knob) in listOf(at(0f, 0f) to at(c[0], c[1]), at(1f, 1f) to at(c[2], c[3]))) {
+                        drawLine(Color(0xFFA0A0A0), from, knob, u)
+                        drawCircle(Color.White, radius = 6 * u, center = knob, style = Stroke(2 * u))
+                    }
+                }
+            }
+        }
+        if (view.hasMode) {
+            val modes = remember { easingModes() }
+            Segmented(modes, view.mode.toInt(), Modifier.offset((x + 14f).dp, (top + 274f).dp).size(307.dp, 32.dp)) {
+                s.setEasingMode(it.toUInt())
+                vm.changed()
+            }
+        }
+        x += graphW
+    }
+    // the settings card
+    val cardLeft = x + 5f
+    val cardTop = top + 22f
+    val cw = cardW - 19f
+    Box(Modifier.offset(cardLeft.dp, cardTop.dp).size(cw.dp, 206.dp).background(rgb(t.row), RoundedCornerShape(10.dp)))
+    val rows = mutableListOf<Triple<String, String, Pair<Float, (Float) -> Unit>>>()
+    fun percent(v: Float) = "${(v * 100f).roundToInt()}%"
+    fun countAt(v: UInt, most: UInt) = (v.toFloat() - 1f) / (maxOf(most, 2u).toFloat() - 1f)
+    if (view.hasIntensity) {
+        rows += Triple("Intensity", percent(view.intensity), view.intensity / view.mostIntensity to { v: Float -> s.setEasingSetting(EasingSetting.INTENSITY, v * view.mostIntensity) })
+    }
+    if (view.isBounce) {
+        rows += Triple("Bounciness", percent(view.bounciness), view.bounciness to { v: Float -> s.setEasingSetting(EasingSetting.BOUNCINESS, v) })
+        rows += Triple("First Bounce", percent(view.firstBounce), view.firstBounce to { v: Float -> s.setEasingSetting(EasingSetting.FIRST_BOUNCE, v) })
+    }
+    if (view.isLoop) {
+        val most = view.mostLooped.toFloat()
+        rows += Triple("Previous Keyframes", view.looped.toString(), countAt(view.looped, view.mostLooped) to { v: Float -> s.setEasingSetting(EasingSetting.PREVIOUS_KEYFRAMES, 1f + v * (most - 1f)) })
+    } else {
+        val most = view.mostStep.toFloat()
+        rows += Triple("Step", view.step.toString(), countAt(view.step, view.mostStep) to { v: Float -> s.setEasingSetting(EasingSetting.STEP, 1f + v * (most - 1f)) })
+    }
+    var y = cardTop + 14f
+    for ((label, shown, slider) in rows) {
+        val (at, onValue) = slider
+        At(cardLeft + 14f, y, cw - 28f, 16f) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.align(Alignment.CenterStart)) { Label(label, 16f, rgb(t.foreground)) }
+                Box(Modifier.align(Alignment.CenterEnd)) { Label(shown, 16f, rgb(t.foreground)) }
+            }
+        }
+        At(cardLeft + 8f, y + 22f, cw - 16f, 24f) {
+            Canvas(
+                Modifier.fillMaxSize().dragValue(false) { v ->
+                    onValue(v)
+                    vm.changed()
+                },
+            ) {
+                val u = density
+                val inset = 6 * u
+                val cy = size.height / 2
+                val tx = inset + (size.width - 2 * inset) * at.coerceIn(0f, 1f)
+                drawRoundRect(rgb(t.sliderTrack), Offset(inset, cy - 2 * u), Size(size.width - 2 * inset, 4 * u), CornerRadius(2 * u))
+                drawRoundRect(rgb(t.sliderFill), Offset(inset, cy - 2 * u), Size(tx - inset, 4 * u), CornerRadius(2 * u))
+                drawCircle(rgb(t.foreground), radius = 9 * u, center = Offset(tx, cy))
+            }
+        }
+        y += 56f
+    }
+    if (view.isCustom) {
+        easingPresets().forEachIndexed { i, name ->
+            At(cardLeft, y, cw, 30f) {
+                Box(
+                    Modifier.fillMaxSize().clickable {
+                        s.setEasingPreset(i.toUInt())
+                        vm.changed()
+                    },
+                    contentAlignment = Alignment.CenterStart,
+                ) { Box(Modifier.padding(start = 14.dp)) { Label(name, 16f, rgb(t.foreground)) } }
+            }
+            y += 30f
         }
     }
 }

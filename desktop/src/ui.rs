@@ -62,6 +62,8 @@ pub struct UiState {
     pub colour: crate::colour::ColourUi,
     /// The settings sheet's own state.
     pub settings: crate::settings::SettingsUi,
+    /// A notice over the canvas, and when it came (the interface's clock, seconds).
+    pub notice: Option<(String, f64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +179,10 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
     keyboard(ui, session, state);
+    let now = ui.input(|i| i.time);
+    if let Some(text) = session.take_notice() {
+        state.notice = Some((text, now));
+    }
 
     if !state.fullscreen {
         let p = ui.painter().clone();
@@ -218,6 +224,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             state.fullscreen = false;
         }
     }
+    notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
     let colour_open = state.popover == Some(Popover::Colour);
     if state.colour_was_open && !colour_open {
@@ -225,6 +232,27 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         state.colour.closed();
     }
     state.colour_was_open = colour_open;
+}
+
+/// The notice over the top of the canvas, fading out over its time.
+fn notice(ui: &Ui, state: &mut UiState, canvas: Rect, now: f64) {
+    let Some((text, since)) = &state.notice else { return };
+    let gone = ((now - since) as f32 / chrome::NOTICE_SECONDS).clamp(0.0, 1.0);
+    if gone >= 1.0 {
+        state.notice = None;
+        return;
+    }
+    ui.ctx().request_repaint();
+    let fade = 1.0 - gone;
+    let p = ui.painter();
+    let font = FontId::proportional(15.0);
+    let width = p.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x + 32.0;
+    let r = Rect::from_center_size(
+        pos2(canvas.center().x, canvas.top() + chrome::NOTICE_Y),
+        vec2(width, chrome::NOTICE_HEIGHT),
+    );
+    p.rect_filled(r, chrome::NOTICE_HEIGHT / 2.0, c(DARK.background4).gamma_multiply(fade));
+    p.text(r.center(), Align2::CENTER_CENTER, text, font, c(DARK.foreground).gamma_multiply(fade));
 }
 
 fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {

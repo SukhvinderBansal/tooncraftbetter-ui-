@@ -85,10 +85,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     );
     let tabs =
         Rect::from_min_size(pos2(panel.left() + 7.0, panel.top() + 50.0), vec2(chrome::PANEL_WIDTH - 14.0, 32.0));
+    // the drawing layer's tab is named by its kind
+    let kind = session
+        .drawing_layers()
+        .into_iter()
+        .find(|l| l.selected)
+        .map_or_else(|| "Pixel Layer".to_owned(), |l| l.kind_label);
     if let Some(i) = crate::popovers::segmented(
         ui,
         tabs,
-        &["Pixel Layer", "Animation Layer"],
+        &[kind.as_str(), "Animation Layer"],
         state.properties_tab,
         "properties tab",
     ) {

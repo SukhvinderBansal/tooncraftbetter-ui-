@@ -59,6 +59,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
         session.layer_action(0, tooncraft_core::LayerAction::Lock);
         session.layer_action(1, tooncraft_core::LayerAction::SetAsFillReference);
     }
+    // `layers-vector`: a line of the vector pen, on a vector layer of its own over the drawing
+    if scene == "layers-vector" {
+        session.show_brush_collection(3);
+        session.pick_brush(0);
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 4.0;
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw as f32 * (0.3 + 0.3 * t),
+                y: ph as f32 * (0.3 + 0.08 * (t * std::f32::consts::PI * 2.0).sin()),
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+    }
     let header = h - tooncraft_core::chrome::timeline_height(2, true);
     match scene {
         "rowmenu" => {

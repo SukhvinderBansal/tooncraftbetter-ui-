@@ -72,12 +72,17 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
         p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
-    // the type badge: a pixel layer's dot grid
+    // the type badge: a pixel layer's dot grid, a vector layer's curve
     let badge = pos2(row.left() + chrome::LAYER_BADGE_X + chrome::LAYER_BADGE / 2.0, row.center().y);
     p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
-    for dy in [-3.0, 0.0, 3.0] {
-        for dx in [-3.0, 0.0, 3.0] {
-            p.circle_filled(badge + vec2(dx, dy), 0.9, c(DARK.foreground));
+    if layer.vector {
+        let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
+        crate::icons::draw_on(&p, r, Icon::BadgeVector, c(DARK.foreground), c(DARK.badge));
+    } else {
+        for dy in [-3.0, 0.0, 3.0] {
+            for dx in [-3.0, 0.0, 3.0] {
+                p.circle_filled(badge + vec2(dx, dy), 0.9, c(DARK.foreground));
+            }
         }
     }
     // the name, or a field while it is renamed

@@ -8,6 +8,7 @@
 mod brushes;
 mod colour;
 mod easing;
+mod export;
 mod icons;
 mod layers;
 mod popovers;
@@ -18,6 +19,7 @@ mod settings;
 mod snapshot;
 mod timeline;
 mod ui;
+mod video;
 
 use std::path::PathBuf;
 use std::sync::Arc;

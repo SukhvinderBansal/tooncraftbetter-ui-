@@ -3076,6 +3076,7 @@ dependencies = [
  "rfd",
  "tooncraft-core",
  "wgpu",
+ "windows",
  "winit",
  "winresource",
 ]

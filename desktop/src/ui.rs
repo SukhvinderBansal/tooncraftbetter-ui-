@@ -62,6 +62,8 @@ pub struct UiState {
     pub colour: crate::colour::ColourUi,
     /// The settings sheet's own state.
     pub settings: crate::settings::SettingsUi,
+    /// The Export page's own state.
+    pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
     pub notice: Option<(String, f64)>,
 }
@@ -133,6 +135,12 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if let Some(view) = session.brush_editor() {
         state.popover = None;
         crate::brushes::editor(ui, session, &mut state.brushes, &view);
+        return;
+    }
+    // so does the Export page
+    if state.export.open {
+        state.popover = None;
+        crate::export::page(ui, session, &mut state.export);
         return;
     }
     let screen = ui.max_rect();
@@ -672,6 +680,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             "Flip Canvas X" => session.flip_canvas(true),
             "Flip Canvas Y" => session.flip_canvas(false),
             "Projects" => state.to_projects = true,
+            "Export" => state.export.open(session),
             _ => {}
         }
         state.popover = None;
@@ -722,6 +731,7 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
                 state.settings.open(session.settings_tab(), false);
                 state.popover = Some(Popover::Settings);
             }
+            Some(tooncraft_core::Shortcut::Export) => state.export.open(session),
             _ => {}
         }
     }

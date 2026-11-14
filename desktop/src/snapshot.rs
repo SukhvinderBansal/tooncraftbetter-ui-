@@ -135,6 +135,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     colour_scene(&session, &mut state, scene, w);
     fill_scene(&session, &mut state, scene);
     settings_scene(&session, &mut state, scene);
+    export_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -146,6 +147,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The Export page's scenes over a drawn project: `export` (Video), `export-mov`, `export-gif`,
+/// `export-image`, `export-sequence`, `export-psd`, `export-project`, `export-type` (the types'
+/// list pushed), `export-progress` (the overlay at 40 %); 1000 wide or more, the wide layout.
+fn export_scene(session: &Session, state: &mut UiState, scene: &str) {
+    use tooncraft_core::{ExportControl, ExportTab};
+    let Some(rest) = scene.strip_prefix("export") else { return };
+    state.export.open(session);
+    let tab = match rest {
+        "-gif" => ExportTab::Gif,
+        "-image" => ExportTab::Image,
+        "-sequence" => ExportTab::ImageSequence,
+        "-psd" => ExportTab::Psd,
+        "-project" => ExportTab::Project,
+        _ => ExportTab::Video,
+    };
+    session.set_export_tab(tab);
+    match rest {
+        "-mov" => session.export_choose(ExportControl::FileType, 1),
+        "-type" => state.export.show_choices(ExportControl::ExportType),
+        "-progress" => state.export.shown_progress = Some(0.4),
+        _ => {}
+    }
 }
 
 /// The fill tool's scenes: `fill` (its options with their labels, as in the capture),
@@ -521,6 +546,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes"].contains(&scene)
         && !scene.starts_with("layers")
         && !scene.starts_with("colour")
+        && !scene.starts_with("export")
     {
         return;
     }

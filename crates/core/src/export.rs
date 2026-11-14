@@ -456,11 +456,11 @@ pub enum ExportError {
     Nothing,
     /// The file couldn't be written, as the system says.
     Write {
-        message: String,
+        reason: String,
     },
     /// The movie couldn't be made.
     Video {
-        message: String,
+        reason: String,
     },
     Cancelled,
 }
@@ -469,8 +469,8 @@ impl std::fmt::Display for ExportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ExportError::Nothing => write!(f, "There's nothing to export."),
-            ExportError::Write { message } => write!(f, "The export couldn't be written: {message}"),
-            ExportError::Video { message } => write!(f, "The video couldn't be made: {message}"),
+            ExportError::Write { reason } => write!(f, "The export couldn't be written: {reason}"),
+            ExportError::Video { reason } => write!(f, "The video couldn't be made: {reason}"),
             ExportError::Cancelled => write!(f, "The export was called off."),
         }
     }
@@ -478,7 +478,7 @@ impl std::fmt::Display for ExportError {
 
 impl From<std::io::Error> for ExportError {
     fn from(e: std::io::Error) -> ExportError {
-        ExportError::Write { message: e.to_string() }
+        ExportError::Write { reason: e.to_string() }
     }
 }
 
@@ -746,7 +746,7 @@ impl ExportJob {
 
     fn picture(&self, rgba: &[u8], path: &Path) -> Result<(), ExportError> {
         let bytes = image::encode(self.format, self.width, self.height, rgba, self.quality)
-            .ok_or_else(|| ExportError::Write { message: "the picture couldn't be encoded".into() })?;
+            .ok_or_else(|| ExportError::Write { reason: "the picture couldn't be encoded".into() })?;
         crate::write_whole(path, &bytes)?;
         Ok(())
     }
@@ -822,7 +822,7 @@ impl ExportJob {
     pub fn rewrap(&mut self, path: &Path) -> Result<(), ExportError> {
         let bytes = std::fs::read(path)?;
         let track = tooncraft_engine::export::movie::read_track(&bytes)
-            .ok_or_else(|| ExportError::Video { message: "the encoder's movie couldn't be read".into() })?;
+            .ok_or_else(|| ExportError::Video { reason: "the encoder's movie couldn't be read".into() })?;
         if let Output::Movie(Some(m)) = &mut self.output {
             m.config_units(&[&track.sps, &track.pps]);
             for (data, pts, key) in &track.samples {

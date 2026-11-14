@@ -971,7 +971,7 @@ impl Session {
         let project_file = if prefs.tab == ExportTab::Project {
             let state = self.with(|st| st.editor.edit_state());
             tooncraft_engine::projfile::write(&project, &state, crate::unix_now())
-                .map_err(|e| ExportError::Write { message: e.to_string() })?
+                .map_err(|e| ExportError::Write { reason: e.to_string() })?
         } else {
             Vec::new()
         };
@@ -1052,6 +1052,12 @@ impl Session {
             }
         });
     }
+}
+
+/// What went wrong, in words to show.
+#[uniffi::export]
+pub fn export_error_text(error: ExportError) -> String {
+    error.to_string()
 }
 
 /// Packs the folder at `folder` into a zip file at `out` (for sharing a sequence).

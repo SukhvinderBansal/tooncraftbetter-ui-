@@ -1,0 +1,364 @@
+//! The editor's tools on vector layers: a vector brush's line or traced shape, the eraser's cut,
+//! and the fill tool's recolouring and new shapes. Strokes show as pixels while drawn and become
+//! shapes when the pointer lifts.
+
+use tooncraft_engine::brush::{BrushMode, BrushSettings, Dab};
+use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::fill::VectorFillMode;
+use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::paint::{PaintMode, StrokePaint};
+use tooncraft_engine::raster::Raster;
+use tooncraft_engine::vector::path::Subpath;
+use tooncraft_engine::vector::{Paint, VectorArt, VectorShape, tools};
+
+use super::Editor;
+
+/// What a stroke on a vector layer makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VectorKind {
+    /// A line along the stroke, one width throughout (the Vector Stroke brushes).
+    Line,
+    /// The stroke stamped as a pixel brush would, traced into a filled outline (Vector Shape).
+    Shape,
+    /// The eraser: the stamped stroke's outline cut out of the shapes.
+    Erase,
+}
+
+/// A stroke on a vector layer under way.
+pub(super) struct VectorStroke {
+    pub kind: VectorKind,
+    /// The line's points so far (canvas pixels).
+    points: Vec<Vec2>,
+    /// The stroke stamped at full strength, and what stamps it: the outline is traced from it.
+    stamp: Raster,
+    stamper: Option<StrokePaint>,
+    /// The layer's picture before the stroke (the line's previews start from it).
+    base: Raster,
+    /// The shape's colours, the line's width and look, and where it goes.
+    colour: Rgba,
+    fill: Option<Rgba>,
+    width: f32,
+    brush: BrushSettings,
+    behind: bool,
+}
+
+/// The colour a vector brush lays: the colour with the brush's opacity range read at the tool's
+/// strength.
+pub(super) fn brush_colour(colour: Rgba, brush: &BrushSettings, strength: f32) -> Rgba {
+    let (lo, hi) = (brush.min_opacity.clamp(0.0, 1.0), brush.max_opacity.clamp(0.0, 1.0));
+    colour.with_alpha(colour.a * (lo + (hi - lo) * strength.clamp(0.0, 1.0)))
+}
+
+impl VectorStroke {
+    pub fn new(
+        kind: VectorKind,
+        layer: &Raster,
+        brush: &BrushSettings,
+        colours: (Rgba, Rgba),
+        strength: f32,
+        width: f32,
+    ) -> VectorStroke {
+        let (w, h) = (layer.width(), layer.height());
+        let stamper = (kind != VectorKind::Line)
+            .then(|| StrokePaint::new(&Raster::new(w, h), Rgba::BLACK, 1.0, brush, PaintMode::Paint));
+        let colour = brush_colour(colours.0, brush, strength);
+        VectorStroke {
+            kind,
+            points: Vec::new(),
+            stamp: Raster::new(w, h),
+            stamper,
+            base: layer.clone(),
+            colour,
+            fill: brush.auto_fill.then(|| colours.1.with_alpha(colour.a)),
+            width,
+            brush: brush.clone(),
+            behind: brush.draw_behind,
+        }
+    }
+
+    /// The kind a stroke of `tool`'s brush makes on a vector layer.
+    pub fn kind_for(erasing: bool, brush: &BrushSettings) -> VectorKind {
+        match (erasing, brush.mode) {
+            (true, _) => VectorKind::Erase,
+            (false, BrushMode::VectorStroke) => VectorKind::Line,
+            _ => VectorKind::Shape,
+        }
+    }
+
+    /// The line drawn along `points` as it stands.
+    fn line(&self, points: &[Vec2]) -> VectorShape {
+        let mut shape =
+            VectorShape::stroked(points, self.colour, self.width, self.brush.line_cap, self.brush.line_join);
+        if let Some(f) = self.fill {
+            shape.fill = Paint::Colour(f);
+        }
+        shape
+    }
+
+    /// Takes in new stamps: the line's points, or the stamp; and shows the stroke on `layer` (the
+    /// line drawn over the picture as it was; a shape or a cut shows as its painter paints).
+    pub fn add(&mut self, dabs: &[Dab], layer: &mut Raster) {
+        match self.kind {
+            VectorKind::Line => {
+                self.points.extend(dabs.iter().map(|d| Vec2::new(d.x, d.y)));
+                let mut shown = self.base.clone();
+                self.line(&self.points).draw(&mut shown);
+                *layer = shown;
+            }
+            VectorKind::Shape | VectorKind::Erase => {
+                if let Some(s) = self.stamper.as_mut() {
+                    let rect = s.add_dabs(dabs);
+                    if !rect.is_empty() {
+                        s.apply(&mut self.stamp, rect);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The stroke done: what it does to `art`. Returns whether anything changed.
+    pub fn finish(&self, art: &mut VectorArt, merge: bool) -> bool {
+        match self.kind {
+            VectorKind::Line => {
+                if self.points.is_empty() {
+                    return false;
+                }
+                let mut shape = self.line(&[]);
+                let fitted = tools::fit_line(&self.points, tools::line_tolerance(self.brush.vector_smoothing));
+                shape.subpaths = vec![Subpath { points: fitted, closed: false }];
+                tools::place(art, shape, self.behind, false);
+                true
+            }
+            VectorKind::Shape => match tools::traced_shape(&self.stamp, self.colour, self.brush.vector_smoothing) {
+                Some(shape) => {
+                    tools::place(art, shape, self.behind, merge);
+                    true
+                }
+                None => false,
+            },
+            VectorKind::Erase => {
+                let tolerance = tools::outline_tolerance(self.brush.vector_smoothing);
+                let cut: Vec<Vec<Vec2>> = tools::trace(&self.stamp, tools::TRACE_THRESHOLD)
+                    .iter()
+                    .map(|r| tools::simplify_closed(r, tolerance))
+                    .filter(|r| r.len() >= 3)
+                    .collect();
+                tools::erase(art, &cut)
+            }
+        }
+    }
+}
+
+impl Editor {
+    /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
+    pub fn set_merge_vector_strokes(&mut self, on: bool) {
+        self.merge_vector_strokes = on;
+    }
+
+    /// A notice to show for a moment (once), such as a fill that found no closed area.
+    pub fn take_notice(&mut self) -> Option<&'static str> {
+        self.notice.take()
+    }
+
+    /// The fill tool's tap on the vector layer `target` (canvas point `at`): recolours the shape
+    /// under it (and its connected ones of its colour), or fills the closed area round it with a
+    /// new shape under the lines around it. False when it did nothing (an open area says so).
+    pub(super) fn vector_fill(&mut self, target: tooncraft_engine::project::Id, at: Vec2) -> bool {
+        let colour = self.colour;
+        let mode = self.fill.vector_mode;
+        let Some(layer) = self.current_drawing_mut().and_then(|d| d.layers.iter_mut().find(|l| l.id == target)) else {
+            return false;
+        };
+        let Some(art) = layer.vector.as_mut() else { return false };
+        let hit = art.hit(at, 0.0);
+        let mut open = false;
+        let changed = match (mode, hit) {
+            (VectorFillMode::RecolorConnected | VectorFillMode::RecolorTapped, Some(i)) => {
+                let reach = tools::recolour_reach(art, i, mode == VectorFillMode::RecolorConnected);
+                let mut any = false;
+                for j in reach {
+                    if let Some(s) = art.shapes.get_mut(j) {
+                        any |= tools::recolour(s, colour);
+                    }
+                }
+                any
+            }
+            _ => match tools::enclosed(art, at) {
+                Some((region, lowest)) => {
+                    let shape = VectorShape::filled(&region, colour);
+                    art.shapes.insert(lowest.min(art.shapes.len()), shape);
+                    true
+                }
+                None => {
+                    open = true;
+                    false
+                }
+            },
+        };
+        if changed {
+            layer.redraw();
+        }
+        if open {
+            self.notice = Some(OPEN_AREA);
+        }
+        changed
+    }
+}
+
+/// The notice an open area gives the fill tool.
+pub const OPEN_AREA: &str = "The area isn't closed";
+
+#[cfg(test)]
+mod tests {
+    use tooncraft_engine::brush::BrushMode;
+    use tooncraft_engine::colour::Rgba;
+    use tooncraft_engine::fill::{FillSettings, VectorFillMode};
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::project::Project;
+
+    use crate::editor::{Editor, Tool, Viewport};
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Project::new("t", 200, 100, 24));
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e
+    }
+
+    fn drag(e: &mut Editor, pts: &[(f32, f32)]) -> bool {
+        let v = e.view().to_screen();
+        let mut it = pts.iter().map(|&(x, y)| v.apply(Vec2::new(x, y)));
+        let Some(first) = it.next() else { return false };
+        if !e.stroke_begin(first, 1.0) {
+            return false;
+        }
+        for p in it {
+            e.stroke_to(p, 1.0);
+        }
+        e.stroke_end();
+        true
+    }
+
+    fn tap(e: &mut Editor, x: f32, y: f32) -> bool {
+        let p = e.view().to_screen().apply(Vec2::new(x, y));
+        let done = e.stroke_begin(p, 1.0);
+        e.stroke_end();
+        done
+    }
+
+    fn with_mode(e: &mut Editor, mode: BrushMode) {
+        let id = e.tool_brush().brush.clone();
+        if let Some((c, b)) = e.library.find(&id)
+            && let Some(brush) = e.library.get_mut(c, b)
+        {
+            brush.mode = mode;
+        }
+    }
+
+    fn layers(e: &Editor) -> Vec<(String, bool)> {
+        e.current_drawing()
+            .map(|d| d.layers.iter().map(|l| (l.name.clone(), l.is_vector())).collect())
+            .unwrap_or_default()
+    }
+
+    fn art(e: &Editor) -> tooncraft_engine::vector::VectorArt {
+        e.current_drawing().and_then(|d| d.layers.iter().find_map(|l| l.vector.clone())).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_vector_line_brush_makes_a_vector_layer_and_one_line() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorStroke);
+        // over the drawing's pixel layer: a vector layer above it
+        assert!(drag(&mut e, &[(20.0, 50.0), (60.0, 40.0), (100.0, 55.0), (150.0, 50.0)]));
+        assert_eq!(layers(&e), vec![("Layer 2".to_owned(), true), ("Layer 1".to_owned(), false)]);
+        let a = art(&e);
+        assert_eq!(a.shapes.len(), 1);
+        let s = &a.shapes[0];
+        assert!(s.has_stroke() && !s.has_fill());
+        assert!(!s.subpaths[0].closed);
+        assert_eq!(s.stroke_width, e.brush_size_px());
+        // the layer shows it
+        let px = e.current_drawing().unwrap().layers[0].pixels.pixel(60, 40);
+        assert!(px[3] > 0);
+        // one undo takes back the line and the layer
+        assert!(e.undo());
+        assert_eq!(layers(&e), vec![("Layer 1".to_owned(), false)]);
+        // a second line goes on the same vector layer
+        assert!(e.redo());
+        e.select_drawing_layer(0);
+        drag(&mut e, &[(20.0, 80.0), (150.0, 80.0)]);
+        assert_eq!(art(&e).shapes.len(), 2);
+        assert_eq!(layers(&e).len(), 2);
+    }
+
+    #[test]
+    fn a_vector_shape_brush_traces_its_stroke_and_merges_what_overlaps() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorShape);
+        e.set_brush_size(0.03);
+        drag(&mut e, &[(30.0, 50.0), (90.0, 50.0)]);
+        let a = art(&e);
+        assert_eq!(a.shapes.len(), 1);
+        assert!(a.shapes[0].has_fill() && !a.shapes[0].has_stroke());
+        assert!(a.shapes[0].subpaths.iter().all(|s| s.closed));
+        // crossing it in the same colour: still one shape; elsewhere: another
+        e.select_drawing_layer(0);
+        drag(&mut e, &[(60.0, 20.0), (60.0, 80.0)]);
+        assert_eq!(art(&e).shapes.len(), 1);
+        drag(&mut e, &[(160.0, 20.0), (160.0, 80.0)]);
+        assert_eq!(art(&e).shapes.len(), 2);
+        e.set_merge_vector_strokes(false);
+        drag(&mut e, &[(150.0, 50.0), (190.0, 50.0)]);
+        assert_eq!(art(&e).shapes.len(), 3);
+    }
+
+    #[test]
+    fn a_pixel_brush_on_a_vector_layer_paints_a_new_pixel_layer_and_the_eraser_cuts() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorStroke);
+        drag(&mut e, &[(20.0, 50.0), (180.0, 50.0)]);
+        with_mode(&mut e, BrushMode::Pixel);
+        drag(&mut e, &[(20.0, 20.0), (60.0, 20.0)]);
+        assert_eq!(layers(&e).iter().map(|l| l.1).collect::<Vec<_>>(), vec![false, true, false]);
+        // the eraser across the line on the vector layer cuts it in two
+        e.select_drawing_layer(1);
+        e.tap_tool(Tool::Eraser);
+        e.set_brush_size(0.02);
+        drag(&mut e, &[(100.0, 20.0), (100.0, 80.0)]);
+        let a = art(&e);
+        assert_eq!(a.shapes.len(), 1);
+        assert_eq!(a.shapes[0].subpaths.len(), 2);
+        // the smudge leaves a vector layer alone
+        e.tap_tool(Tool::Smudge);
+        assert!(!drag(&mut e, &[(40.0, 50.0), (60.0, 50.0)]));
+    }
+
+    #[test]
+    fn the_fill_tool_recolours_shapes_and_fills_closed_areas() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorStroke);
+        e.set_brush_size(0.01);
+        // a closed box of lines
+        drag(&mut e, &[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]);
+        e.set_colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        e.tap_tool(Tool::Fill);
+        // inside: a new filled shape under the line
+        assert!(tap(&mut e, 80.0, 50.0));
+        let a = art(&e);
+        assert_eq!(a.shapes.len(), 2);
+        assert!(a.shapes[0].has_fill() && a.shapes[1].has_stroke());
+        // on the line: recoloured
+        e.set_colour(Rgba::new(0.0, 0.0, 1.0, 1.0));
+        assert!(tap(&mut e, 80.0, 20.0));
+        assert_eq!(art(&e).shapes[1].stroke, tooncraft_engine::vector::Paint::Colour(Rgba::new(0.0, 0.0, 1.0, 1.0)));
+        // outside: nothing, and a notice
+        assert!(!tap(&mut e, 180.0, 50.0));
+        assert_eq!(e.take_notice(), Some(super::OPEN_AREA));
+        assert_eq!(e.take_notice(), None);
+        // adding shapes only: a tap on the fill adds no recolouring
+        e.set_fill_settings(FillSettings { vector_mode: VectorFillMode::AddShapes, ..e.fill_settings() });
+        let before = art(&e);
+        tap(&mut e, 80.0, 50.0);
+        assert_eq!(art(&e).shapes[0].fill, before.shapes[0].fill);
+    }
+}

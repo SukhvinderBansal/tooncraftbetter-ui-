@@ -120,6 +120,11 @@ pub const FULLSCREEN_INSET: f32 = 4.0;
 pub const PANEL_WIDTH: f32 = 300.0;
 pub const PANEL_HEADER: f32 = 50.0;
 pub const PANEL_ROW: f32 = 50.0;
+/// How long a notice over the canvas shows, fading out (seconds), how far below the top bar its
+/// middle sits, and its height.
+pub const NOTICE_SECONDS: f32 = 2.0;
+pub const NOTICE_Y: f32 = 40.0;
+pub const NOTICE_HEIGHT: f32 = 36.0;
 pub const LAYER_THUMB: f32 = 40.0;
 pub const LAYER_THUMB_X: f32 = 14.0;
 pub const LAYER_THUMB_Y: f32 = 5.0;
@@ -278,6 +283,10 @@ pub struct ChromeSizes {
     pub layer_thumb_y: f32,
     pub layer_badge: f32,
     pub layer_badge_x: f32,
+    /// A notice over the canvas: how long it shows, its middle below the top bar, its height.
+    pub notice_seconds: f32,
+    pub notice_y: f32,
+    pub notice_height: f32,
     pub layer_name_x: f32,
     pub layer_eye_x: f32,
     /// A timeline row's eye, and a row marker's side.
@@ -326,6 +335,9 @@ pub fn chrome_sizes() -> ChromeSizes {
         layer_thumb_y: LAYER_THUMB_Y,
         layer_badge: LAYER_BADGE,
         layer_badge_x: LAYER_BADGE_X,
+        notice_seconds: NOTICE_SECONDS,
+        notice_y: NOTICE_Y,
+        notice_height: NOTICE_HEIGHT,
         layer_name_x: LAYER_NAME_X,
         layer_eye_x: LAYER_EYE_X,
         row_eye_x: ROW_EYE_X,

@@ -104,6 +104,8 @@ pub enum Icon {
     ClearKeys,
     /// A locked row's marker: a closed padlock.
     LockClosed,
+    /// A vector layer's badge: a curve between two square points.
+    BadgeVector,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -628,6 +630,11 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             cut_line(&[(19.0, 19.0), (31.0, 31.0)], 2.6),
             cut_line(&[(31.0, 19.0), (19.0, 31.0)], 2.6),
         ],
+        Icon::BadgeVector => vec![
+            line(&[(16.5, 32.5), (18.5, 26.0), (22.5, 21.5), (28.0, 18.5), (33.5, 17.5)], 2.4),
+            bar(13.5, 29.5, 19.5, 35.5),
+            bar(30.5, 14.5, 36.5, 20.5),
+        ],
     }
 }
 
@@ -740,6 +747,7 @@ mod tests {
             Icon::Crop,
             Icon::ClearKeys,
             Icon::LockClosed,
+            Icon::BadgeVector,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

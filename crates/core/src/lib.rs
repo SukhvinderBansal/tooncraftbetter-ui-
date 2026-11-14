@@ -812,6 +812,12 @@ impl Session {
         self.edit(|e| e.drawing_layers())
     }
 
+    /// A notice to show over the canvas for [`chrome::NOTICE_SECONDS`] (each given once), such as
+    /// a fill that found no closed area.
+    pub fn take_notice(&self) -> Option<String> {
+        self.edit(|e| e.take_notice().map(str::to_owned))
+    }
+
     /// Layer `index`'s thumbnail, `width` x `height` pixels.
     pub fn drawing_layer_thumbnail(&self, index: u32, width: u32, height: u32) -> Option<Thumbnail> {
         let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));

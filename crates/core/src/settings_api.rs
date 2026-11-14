@@ -424,6 +424,7 @@ impl State {
         self.editor.set_split_drawings(p.on(Pref::SplitDrawings));
         self.editor.set_drawing_length(p.number(Pref::DrawingLength) as u32);
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
+        self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),

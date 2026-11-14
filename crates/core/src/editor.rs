@@ -3,7 +3,7 @@
 //! Rust both apps and the tests drive.
 
 use tooncraft_engine::brush::stroke::Colours;
-use tooncraft_engine::brush::{BrushSettings, Sample, StrokeBuilder};
+use tooncraft_engine::brush::{BrushMode, BrushSettings, Sample, StrokeBuilder};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
 use tooncraft_engine::geom::Vec2;
@@ -21,6 +21,10 @@ use tooncraft_gpu::{Frame, FrameLayer};
 
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
+
+mod vector;
+pub use vector::OPEN_AREA;
+use vector::{VectorKind, VectorStroke};
 
 /// The tools of the left bar, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -108,8 +112,12 @@ struct Stroke {
     layer: usize,
     drawing: Id,
     drawing_layer: Id,
-    /// The editor before the stroke (and before any drawing it made).
+    /// The editor before the stroke (and before any drawing or layer it made), and the drawing
+    /// layer chosen then.
     before: Snapshot,
+    chosen_before: usize,
+    /// On a vector layer: what the stroke makes of it.
+    vector: Option<VectorStroke>,
 }
 
 /// How long the fill tool's press must last before a drag along changes the threshold (seconds).
@@ -203,6 +211,10 @@ pub struct DrawingLayerInfo {
     pub selected: bool,
     /// Changes whenever its thumbnail would.
     pub version: u64,
+    /// A vector layer (its badge shows a curve, not a pixel grid), and what the Properties panel
+    /// calls its kind.
+    pub vector: bool,
+    pub kind_label: String,
 }
 
 /// Everything the timeline shows.
@@ -292,6 +304,10 @@ pub struct Editor {
     merging: Option<(&'static str, Id)>,
     /// The canvas is shown mirrored across (x) or up and down (y).
     flip: (bool, bool),
+    /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
+    merge_vector_strokes: bool,
+    /// A notice for the interface to show once.
+    notice: Option<&'static str>,
     revision: u64,
 }
 
@@ -342,6 +358,8 @@ impl Editor {
             retime: None,
             merging: None,
             flip: (false, false),
+            merge_vector_strokes: true,
+            notice: None,
             revision: 1,
         };
         e.fit();
@@ -1061,12 +1079,20 @@ impl Editor {
             return false;
         }
         let before = self.snapshot();
+        let chosen_before = self.drawing_layer;
+        // a vector brush draws shapes; any other brush paints pixels
+        let vector_brush = self.tool == Tool::Brush && self.brush().mode != BrushMode::Pixel;
         // painting on an empty frame makes a drawing there first (erasing and smudging make none)
         if self.current_drawing_index().is_none() {
             if mode == PaintMode::Erase {
                 return false;
             }
-            let drawing = self.project.new_drawing(self.frame, 1);
+            let mut drawing = self.project.new_drawing(self.frame, 1);
+            if vector_brush && let Some(first) = drawing.layers.first() {
+                // its one layer, a vector one
+                let name = first.name.clone();
+                drawing.layers = vec![self.project.new_vector_layer(&name)];
+            }
             let (scene, layer) = (self.scene, self.layer);
             if let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) {
                 row.insert(drawing);
@@ -1082,6 +1108,27 @@ impl Editor {
             self.project = before.project;
             return false;
         }
+        let on_vector = target.is_vector();
+        // the smudge has nothing to smear on a vector layer
+        if self.tool == Tool::Smudge && on_vector {
+            self.project = before.project;
+            return false;
+        }
+        // a vector brush on a pixel layer draws on a new vector layer above it, a pixel brush on
+        // a vector layer on a new pixel layer above it
+        if self.tool == Tool::Brush && vector_brush != on_vector {
+            let name = Project::free_name("Layer", drawing.layers.iter().map(|l| l.name.as_str()));
+            let layer =
+                if vector_brush { self.project.new_vector_layer(&name) } else { self.project.new_drawing_layer(&name) };
+            let Some(d) = self.current_drawing_mut() else { return false };
+            d.layers.insert(k.min(d.layers.len()), layer);
+            self.drawing_layer = k;
+        }
+        let Some(target) = self.current_drawing().and_then(|d| d.layers.get(k)) else {
+            self.project = before.project;
+            self.drawing_layer = chosen_before;
+            return false;
+        };
         let mut brush = self.brush().clone();
         brush.smoothing = brush.smoothing.max(self.min_smoothing);
         let size = brush.size_px(self.brush_size());
@@ -1090,7 +1137,12 @@ impl Editor {
         } else {
             Painter::Paint(StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode))
         };
-        let (drawing, drawing_layer) = (drawing.id, target.id);
+        let vector = target.vector.is_some().then(|| {
+            let kind = VectorStroke::kind_for(mode == PaintMode::Erase, &brush);
+            VectorStroke::new(kind, &target.pixels, &brush, (self.colour, self.secondary), self.brush_strength(), size)
+        });
+        let Some(drawing) = self.current_drawing().map(|d| d.id) else { return false };
+        let drawing_layer = target.id;
         self.strokes = self.strokes.wrapping_add(1);
         let colours = Colours { primary: self.colour, secondary: self.secondary };
         self.stroke = Some(Stroke {
@@ -1105,6 +1157,8 @@ impl Editor {
             drawing,
             drawing_layer,
             before,
+            chosen_before,
+            vector,
         });
         self.stroke_to(at, pressure);
         true
@@ -1142,6 +1196,32 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
+        if let Some(v) = stroke.vector.as_mut() {
+            let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
+            let shows_as_line = v.kind == VectorKind::Line;
+            let rect = match &mut stroke.paint {
+                Painter::Paint(p) if !shows_as_line => p.add_dabs(dabs),
+                _ => tooncraft_engine::geom::IRect::EMPTY,
+            };
+            let raster = self
+                .project
+                .scenes
+                .get_mut(scene)
+                .and_then(|c| c.layers.get_mut(layer))
+                .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
+                .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
+                .map(|l| &mut l.pixels);
+            if let Some(raster) = raster {
+                v.add(dabs, raster);
+                if let Painter::Paint(p) = &stroke.paint
+                    && !rect.is_empty()
+                {
+                    p.apply(raster, rect);
+                }
+            }
+            self.changed();
+            return;
+        }
         let rect = match &mut stroke.paint {
             Painter::Paint(p) => p.add_dabs(dabs),
             // a smudge works on the layer as it goes
@@ -1191,6 +1271,31 @@ impl Editor {
         let before = stroke.before.clone();
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
+        if let Some(stroke) = self.stroke.take()
+            && let Some(v) = &stroke.vector
+        {
+            let merge = self.merge_vector_strokes;
+            let layer = self
+                .project
+                .scenes
+                .get_mut(stroke.scene)
+                .and_then(|c| c.layers.get_mut(stroke.layer))
+                .and_then(|r| r.drawings.iter_mut().find(|d| d.id == stroke.drawing))
+                .and_then(|d| d.layers.iter_mut().find(|l| l.id == stroke.drawing_layer));
+            let mut changed = false;
+            if let Some(layer) = layer {
+                if let Some(art) = layer.vector.as_mut() {
+                    changed = v.finish(art, merge);
+                }
+                layer.redraw();
+            }
+            if !changed {
+                // nothing made or cut: as if the stroke never was
+                self.drawing_layer = stroke.chosen_before;
+                self.restore(before);
+                return;
+            }
+        }
         self.stroke = None;
         self.history.record(before);
         self.changed();
@@ -1212,6 +1317,7 @@ impl Editor {
             self.set_fill_settings(FillSettings { threshold, ..self.fill });
         }
         if let Some(stroke) = self.stroke.take() {
+            self.drawing_layer = stroke.chosen_before;
             self.restore(stroke.before);
         }
     }
@@ -1390,8 +1496,11 @@ impl Editor {
             .current_drawing()
             .and_then(|d| d.layers.get(self.drawing_layer.min(d.layers.len().saturating_sub(1))))
             .filter(|l| l.visible && !l.locked)
-            .map(|l| (l.id, l.pixels.is_clear()));
-        let Some((target, empty)) = target else { return false };
+            .map(|l| (l.id, l.pixels.is_clear(), l.is_vector()));
+        let Some((target, empty, vector)) = target else { return false };
+        if vector {
+            return self.vector_fill(target, p);
+        }
         // erasing a layer with nothing on it does nothing
         if erasing && empty {
             return false;
@@ -1677,6 +1786,8 @@ impl Editor {
                     fill_reference: l.fill_reference,
                     selected: i == sel,
                     version: tooncraft_engine::thumbnail::layer_version(l),
+                    vector: l.is_vector(),
+                    kind_label: if l.is_vector() { "Vector Layer" } else { "Pixel Layer" }.to_owned(),
                 })
                 .collect()
         })

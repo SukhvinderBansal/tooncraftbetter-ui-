@@ -21,7 +21,7 @@ mod read;
 mod sqlite;
 mod sqlitewrite;
 mod write;
-mod zip;
+pub mod zip;
 
 use std::path::Path;
 

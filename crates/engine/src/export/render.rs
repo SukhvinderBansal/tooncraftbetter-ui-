@@ -1,0 +1,289 @@
+//! A scene's frame drawn as an export draws it, at the export's size.
+//!
+//! Each visible row's drawing at the frame, its visible layers from the bottom up at their
+//! opacities (the row's opacity over them), over the paper when the scene shows it. Every layer is
+//! brought to the export's size on its own and then laid over the ones below, eight bits a channel
+//! after each, as the canvas is composited. Pictures are premultiplied RGBA, row by row, top first.
+//!
+//! Bringing a layer to size: **Standard** averages the pixels each output pixel covers when it
+//! shrinks and blends the nearest four when it grows; **Nearest** takes the pixel under each output
+//! pixel's middle. Vector layers are drawn again at the export's size (sharp at any size) except
+//! with Nearest, which takes them as they show on the canvas.
+
+use crate::geom::Affine;
+use crate::project::{Clip, DrawingLayer};
+use crate::raster::{Raster, TILE};
+
+/// How layers are brought to the export's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Resampling {
+    #[default]
+    Standard,
+    Nearest,
+    NearestWithSharpVectors,
+}
+
+/// One layer of a frame and its opacity.
+struct Part<'a> {
+    layer: &'a DrawingLayer,
+    opacity: f32,
+}
+
+/// The layers frame `frame` of `clip` shows, bottom first.
+fn parts(clip: &Clip, frame: u32) -> Vec<Part<'_>> {
+    let mut out = Vec::new();
+    for row in clip.layers.iter().rev().filter(|r| r.visible) {
+        let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { continue };
+        let local = i64::from(frame) - i64::from(d.start);
+        for layer in d.layers.iter().rev().filter(|l| l.visible) {
+            let opacity = layer.opacity_at(local) * row.opacity.clamp(0.0, 1.0);
+            if opacity > 0.0 && !layer.is_clear() {
+                out.push(Part { layer, opacity });
+            }
+        }
+    }
+    out
+}
+
+/// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`.
+pub fn frame(clip: &Clip, frame: u32, canvas: (u32, u32), width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
+    let (w, h) = (width.max(1), height.max(1));
+    let mut out = vec![0u8; w as usize * h as usize * 4];
+    if clip.background_visible {
+        let paper = clip.background.with_alpha(1.0).premultiplied_bytes();
+        for px in out.as_chunks_mut::<4>().0 {
+            *px = paper;
+        }
+    }
+    let same = canvas == (w, h);
+    let (sx, sy) = (w as f32 / canvas.0.max(1) as f32, h as f32 / canvas.1.max(1) as f32);
+    let mut scratch = Vec::new();
+    for part in parts(clip, frame) {
+        let sharp = resampling != Resampling::Nearest && !same;
+        match (&part.layer.vector, sharp) {
+            (Some(art), true) => {
+                let drawn = art.mapped(Affine { a: sx, d: sy, ..Affine::IDENTITY }).render(w, h);
+                over_raster(&mut out, w, &drawn, part.opacity);
+            }
+            _ if same => over_raster(&mut out, w, &part.layer.pixels, part.opacity),
+            _ => {
+                let nearest = resampling != Resampling::Standard;
+                resample(&part.layer.pixels, w, h, nearest, &mut scratch);
+                over(&mut out, &scratch, part.opacity);
+            }
+        }
+    }
+    out
+}
+
+/// One channel of `s` over `d` at `opacity`, `keep` being what is left of `d`.
+fn blend(d: u8, s: u8, opacity: f32, keep: f32) -> u8 {
+    (f32::from(s) * opacity + f32::from(d) * keep).round().clamp(0.0, 255.0) as u8
+}
+
+fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: f32) {
+    if s[3] == 0 {
+        return;
+    }
+    let keep = 1.0 - f32::from(s[3]) / 255.0 * opacity;
+    for (d, s) in d.iter_mut().zip(s) {
+        *d = blend(*d, *s, opacity, keep);
+    }
+}
+
+/// `src` (the same size as `dst`) over `dst`.
+fn over(dst: &mut [u8], src: &[u8], opacity: f32) {
+    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+        over_pixel(d, s, opacity);
+    }
+}
+
+/// `src`'s tiles over `dst` (`width` across, the picture's size), pixel for pixel.
+fn over_raster(dst: &mut [u8], width: u32, src: &Raster, opacity: f32) {
+    let (cols, rows) = src.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(tile) = src.tile(tx, ty) else { continue };
+            for (row, line) in tile.px.as_chunks::<{ (TILE * 4) as usize }>().0.iter().enumerate() {
+                let y = ty * TILE + row as u32;
+                if y >= src.height() {
+                    break;
+                }
+                let x0 = tx * TILE;
+                let n = TILE.min(src.width().saturating_sub(x0)) as usize;
+                let at = (y as usize * width as usize + x0 as usize) * 4;
+                let Some(d) = dst.get_mut(at..at + n * 4) else { continue };
+                let Some(s) = line.get(..n * 4) else { continue };
+                over(d, s, opacity);
+            }
+        }
+    }
+}
+
+/// The source pixels (and their weights, adding up to 1) each of `out` output pixels takes along
+/// an axis `size` source pixels long.
+fn taps(size: u32, out: u32, nearest: bool) -> Vec<Vec<(u32, f32)>> {
+    let (size, out) = (size.max(1), out.max(1));
+    let scale = out as f32 / size as f32;
+    let last = size - 1;
+    (0..out)
+        .map(|i| {
+            let middle = (i as f32 + 0.5) / scale;
+            if nearest {
+                vec![((middle as u32).min(last), 1.0)]
+            } else if scale < 1.0 {
+                // the stretch of source pixels the output pixel covers, each by how much of it
+                let (a, b) = (i as f32 / scale, (i + 1) as f32 / scale);
+                let mut list = Vec::new();
+                let mut x = a.floor();
+                while x < b {
+                    let w = (b.min(x + 1.0) - a.max(x)).max(0.0);
+                    if w > 0.0 {
+                        list.push(((x as u32).min(last), w * scale));
+                    }
+                    x += 1.0;
+                }
+                list
+            } else {
+                // between the two source pixels whose middles it lies between
+                let u = (middle - 0.5).clamp(0.0, last as f32);
+                let x0 = u.floor();
+                let t = u - x0;
+                let x0 = x0 as u32;
+                if t <= 0.0 || x0 >= last { vec![(x0, 1.0)] } else { vec![(x0, 1.0 - t), (x0 + 1, t)] }
+            }
+        })
+        .collect()
+}
+
+/// `src` brought to `width` × `height` into `out`.
+fn resample(src: &Raster, width: u32, height: u32, nearest: bool, out: &mut Vec<u8>) {
+    out.clear();
+    out.resize(width as usize * height as usize * 4, 0);
+    let across = taps(src.width(), width, nearest);
+    let down = taps(src.height(), height, nearest);
+    let empty: Vec<bool> = {
+        let (cols, rows) = src.grid();
+        (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).map(|(tx, ty)| src.tile(tx, ty).is_none()).collect()
+    };
+    let cols = src.grid().0;
+    let blank = |x: u32, y: u32| empty.get(((y / TILE) * cols + x / TILE) as usize).copied().unwrap_or(true);
+    for (px, (y, x)) in
+        out.as_chunks_mut::<4>().0.iter_mut().zip((0..height).flat_map(|y| (0..width).map(move |x| (y, x))))
+    {
+        let (Some(ys), Some(xs)) = (down.get(y as usize), across.get(x as usize)) else { continue };
+        let mut sum = [0.0f32; 4];
+        for &(sy, wy) in ys {
+            for &(sx, wx) in xs {
+                if blank(sx, sy) {
+                    continue;
+                }
+                let p = src.pixel(sx, sy);
+                let w = wx * wy;
+                for (a, v) in sum.iter_mut().zip(p) {
+                    *a += f32::from(v) * w;
+                }
+            }
+        }
+        for (p, v) in px.iter_mut().zip(sum) {
+            *p = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::colour::Rgba;
+    use crate::project::Project;
+    use crate::vector::{VectorArt, VectorShape};
+
+    fn paint(r: &mut Raster, x0: u32, y0: u32, x1: u32, y1: u32, px: [u8; 4]) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let tile = r.tile_mut(x / TILE, y / TILE).unwrap();
+                let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+                tile.px[at..at + 4].copy_from_slice(&px);
+            }
+        }
+    }
+
+    fn at(p: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        [p[i], p[i + 1], p[i + 2], p[i + 3]]
+    }
+
+    #[test]
+    fn rows_and_layers_lie_over_the_paper_at_their_opacities() {
+        let mut p = Project::new("t", 100, 80, 24);
+        let clip = &mut p.scenes[0];
+        clip.background = Rgba::from_rgb_hex(0x0000FF);
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 10, 10, 30, 30, [255, 0, 0, 255]);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard);
+        assert_eq!(at(&f, 100, 15, 15), [255, 0, 0, 255]);
+        assert_eq!(at(&f, 100, 50, 50), [0, 0, 255, 255]);
+        // half the row's opacity: half red over blue
+        clip.layers[0].opacity = 0.5;
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard);
+        assert_eq!(at(&f, 100, 15, 15), [128, 0, 128, 255]);
+        // the paper hidden: clear where nothing is drawn
+        clip.background_visible = false;
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard);
+        assert_eq!(at(&f, 100, 50, 50), [0, 0, 0, 0]);
+        assert_eq!(at(&f, 100, 15, 15), [128, 0, 0, 128]);
+        // a hidden row and a frame without a drawing show nothing
+        clip.layers[0].visible = false;
+        assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard).iter().all(|v| *v == 0));
+        clip.layers[0].visible = true;
+        assert!(frame(clip, 2, (100, 80), 100, 80, Resampling::Standard).iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn standard_averages_when_shrinking_and_blends_when_growing() {
+        let mut p = Project::new("t", 4, 2, 24);
+        let clip = &mut p.scenes[0];
+        clip.background_visible = false;
+        // white on the left half
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 2, 2, [255, 255, 255, 255]);
+        // halved: two pixels, each the average of two by two
+        let f = frame(clip, 1, (4, 2), 2, 1, Resampling::Standard);
+        assert_eq!(at(&f, 2, 0, 0), [255; 4]);
+        assert_eq!(at(&f, 2, 1, 0), [0; 4]);
+        // to three across: the middle one half covered
+        let f = frame(clip, 1, (4, 2), 3, 2, Resampling::Standard);
+        assert!((127..=128).contains(&at(&f, 3, 1, 0)[3]));
+        // doubled: the edge blends, the far pixels stay as they were
+        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Standard);
+        assert_eq!(at(&f, 8, 0, 0), [255; 4]);
+        assert_eq!(at(&f, 8, 7, 0), [0; 4]);
+        assert!((1..255).contains(&at(&f, 8, 4, 0)[3]));
+        // nearest: no blend
+        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Nearest);
+        assert_eq!((at(&f, 8, 3, 0)[3], at(&f, 8, 4, 0)[3]), (255, 0));
+    }
+
+    #[test]
+    fn vector_layers_are_drawn_again_at_the_export_size_unless_nearest() {
+        let mut p = Project::new("t", 20, 20, 24);
+        let mut layer = p.new_vector_layer("v");
+        let square = vec![vec![
+            crate::geom::Vec2::new(5.0, 5.0),
+            crate::geom::Vec2::new(15.0, 5.0),
+            crate::geom::Vec2::new(15.0, 15.0),
+            crate::geom::Vec2::new(5.0, 15.0),
+        ]];
+        layer.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&square, Rgba::from_rgb_hex(0x000000))] });
+        layer.redraw();
+        let clip = &mut p.scenes[0];
+        clip.background_visible = false;
+        clip.layers[0].drawings[0].layers = vec![layer];
+        // four times as big: the square's edge at 20 (drawn again, hard on the pixel grid)
+        let sharp = frame(clip, 1, (20, 20), 80, 80, Resampling::Standard);
+        assert_eq!(at(&sharp, 80, 19, 40)[3], 0);
+        assert_eq!(at(&sharp, 80, 20, 40)[3], 255);
+        assert_eq!(sharp, frame(clip, 1, (20, 20), 80, 80, Resampling::NearestWithSharpVectors));
+        // nearest takes the canvas's picture: the same, in blocks of four
+        let blocky = frame(clip, 1, (20, 20), 80, 80, Resampling::Nearest);
+        assert_eq!(at(&blocky, 80, 20, 40), at(&blocky, 80, 23, 40));
+    }
+}

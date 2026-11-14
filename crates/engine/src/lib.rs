@@ -5,6 +5,7 @@ pub mod applz4;
 pub mod brush;
 pub mod colour;
 pub mod easing;
+pub mod export;
 pub mod fill;
 pub mod geom;
 pub mod history;

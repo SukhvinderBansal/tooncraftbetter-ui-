@@ -1,0 +1,377 @@
+//! Effects: their settings and file keys, values at frames, and what each pass draws.
+
+use serde_json::json;
+
+use super::render::{self, Img, apply, gaussian_blur, img_of, passes};
+use super::*;
+use crate::easing::Easing;
+use crate::keyframes::KeyValue;
+use crate::raster::Raster;
+
+#[test]
+fn new_effects_start_with_the_apps_settings_and_names() {
+    assert_eq!(EffectKind::new(GAUSSIAN_BLUR), EffectKind::GaussianBlur { radius: 20.0, clip_to_bounds: false });
+    let EffectKind::DropShadow { radius, colour, opacity, offset, global } = EffectKind::new(DROP_SHADOW) else {
+        panic!()
+    };
+    assert_eq!((radius, colour, opacity, offset, global), (20.0, Rgba::BLACK, 0.6, Vec2::new(20.0, 20.0), true));
+    assert_eq!(EffectKind::new(PIXELATE), EffectKind::Pixelate { cell_size: 20, pivot: Vec2::new(0.5, 0.5) });
+    let EffectKind::ChromaKey { colour, threshold, feathering } = EffectKind::new(CHROMA_KEY) else { panic!() };
+    assert_eq!((colour.rgb_hex(), threshold, feathering), (0x00B140, 0.12, 0.2));
+    assert_eq!(EffectKind::new(SHARPNESS), EffectKind::Sharpness { amount: 0.2 });
+    assert_eq!(EffectKind::new(HALFTONE), EffectKind::Halftone { size: 10.0, rotation: 0.0, bleed: 0.7 });
+    assert_eq!(
+        EffectKind::new(STROKE),
+        EffectKind::Stroke { width: 5.0, align: StrokeAlign::Outside, colour: Rgba::BLACK, anti_alias: true }
+    );
+    assert_eq!(EffectKind::new(SPIN), EffectKind::Spin { speed: 1.0, clockwise: true });
+    let EffectKind::Noise { target, operation, min, max, seed } = EffectKind::new(NOISE) else { panic!() };
+    assert_eq!((target.as_str(), operation, min, max, seed), ("y", Operation::Add, -10.0, 10.0, 0));
+    assert_eq!(EffectKind::new(WARP), EffectKind::Other { kind: WARP });
+    for kind in (100..=106).chain(120..=128) {
+        assert!(is_effect(kind));
+        assert_eq!(EffectKind::new(kind).file_kind(), kind);
+        assert_ne!(default_name(kind), "Effect");
+    }
+    assert!(!is_effect(10) && !is_effect(107) && !is_effect(129));
+    let e = Effect::new(7, ADJUSTMENTS);
+    assert_eq!((e.name.as_str(), e.visible), ("Adjustments", true));
+    // what changes nothing is passed by
+    assert!(e.kind.is_identity());
+    assert!(EffectKind::GaussianBlur { radius: 0.0, clip_to_bounds: true }.is_identity());
+    assert!(
+        EffectKind::Stroke { width: 4.0, align: StrokeAlign::Center, colour: Rgba::TRANSPARENT, anti_alias: true }
+            .is_identity()
+    );
+    assert!(EffectKind::new(SPIN).is_identity() && !EffectKind::new(SPIN).draws());
+}
+
+#[test]
+fn settings_read_with_defaults_for_missing_keys_and_write_leaving_out_what_the_app_leaves_out() {
+    let blur = Effect::read(1, GAUSSIAN_BLUR, &json!({"Na": "Soft", "Vi": false, "r": 7.5, "cB": true}));
+    assert_eq!((blur.name.as_str(), blur.visible), ("Soft", false));
+    assert_eq!(blur.kind, EffectKind::GaussianBlur { radius: 7.5, clip_to_bounds: true });
+    assert_eq!(Effect::read(1, GAUSSIAN_BLUR, &json!({})).kind, EffectKind::new(GAUSSIAN_BLUR));
+    let shadow = Effect::read(1, DROP_SHADOW, &json!({"c": {"r": 1, "g": 0.5, "b": 0}, "os": [3, -4], "gs": false}));
+    let EffectKind::DropShadow { colour, offset, global, opacity, .. } = shadow.kind.clone() else { panic!() };
+    assert_eq!((colour, offset, global, opacity), (Rgba::new(1.0, 0.5, 0.0, 1.0), Vec2::new(3.0, -4.0), false, 0.6));
+    // pixelate's cell is a whole number; a fraction is cut
+    assert_eq!(
+        Effect::read(1, PIXELATE, &json!({"cs": 12.9, "pv": [0, 1]})).kind,
+        EffectKind::Pixelate { cell_size: 12, pivot: Vec2::new(0.0, 1.0) }
+    );
+    let stroke = Effect::read(1, STROKE, &json!({"w": 2, "a": 1, "c": {"r": 0, "g": 0, "b": 1, "a": 0.25}}));
+    assert_eq!(
+        stroke.kind,
+        EffectKind::Stroke {
+            width: 2.0,
+            align: StrokeAlign::Center,
+            colour: Rgba::new(0.0, 0.0, 1.0, 0.25),
+            anti_alias: true
+        }
+    );
+    // the keys as written: defaults the app leaves out are left out
+    let out = |k: &EffectKind| k.keys().into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect::<Vec<_>>();
+    assert_eq!(out(&EffectKind::new(GAUSSIAN_BLUR)), vec![("r", json!(20))]);
+    assert_eq!(out(&EffectKind::new(ADJUSTMENTS)), vec![]);
+    assert_eq!(
+        out(&EffectKind::Adjustments { hue: 0.5, saturation: 0.0, brightness: -0.25, contrast: 0.0 }),
+        vec![("h", json!(0.5)), ("b", json!(-0.25))]
+    );
+    assert_eq!(out(&EffectKind::new(SPIN)), vec![("s", json!(1))]);
+    assert_eq!(out(&EffectKind::new(NOISE)).len(), 5);
+    let s = out(&EffectKind::new(STROKE));
+    assert_eq!(s, vec![("w", json!(5)), ("a", json!(2)), ("c", json!({"r": 0, "g": 0, "b": 0, "a": 1}))]);
+    // a new record: the common keys, the host, then the settings
+    let mut e = Effect::new(3, CHROMA_KEY);
+    e.visible = false;
+    let j = e.json("FX", "HOST", "2026-11-14T00:00:00Z");
+    assert_eq!(
+        (j["V"].clone(), j["Id"].clone(), j["LI"].clone(), j["Vi"].clone()),
+        (json!(3), json!("FX"), json!("HOST"), json!(false))
+    );
+    assert_eq!(j["Na"], json!("Chroma Key"));
+    assert!(j.get("K").is_none() && j.get("DI").is_none());
+    // read back the same
+    let back = Effect::read(3, CHROMA_KEY, &j);
+    assert_eq!(back, e);
+}
+
+#[test]
+fn keyed_settings_take_their_keys_values_and_are_kept_in_range() {
+    let mut e = Effect::new(1, DROP_SHADOW);
+    let lin = Easing::default();
+    let k = &mut e.keyframes;
+    k.channel_mut("ra", FLOAT).unwrap().set(0, KeyValue::Float(0.0), &lin);
+    k.channel_mut("ra", FLOAT).unwrap().set(10, KeyValue::Float(5000.0), &lin);
+    k.channel_mut("os.x", FLOAT).unwrap().set(0, KeyValue::Float(-10.0), &lin);
+    k.channel_mut("os.x", FLOAT).unwrap().set(4, KeyValue::Float(10.0), &lin);
+    let red = KeyValue::Other(json!({"r": 1, "g": 0, "b": 0}));
+    let blue = KeyValue::Other(json!({"r": 0, "g": 0, "b": 1}));
+    k.channel_mut("co", RGB).unwrap().set(0, red, &lin);
+    k.channel_mut("co", RGB).unwrap().set(2, blue, &lin);
+    let EffectKind::DropShadow { radius, offset, colour, .. } = e.at(1) else { panic!() };
+    assert!((radius - 500.0).abs() < 1e-3);
+    assert_eq!(offset, Vec2::new(-5.0, 20.0));
+    assert!(colour.r > 0.0 && colour.b > 0.0 && colour.a == 1.0);
+    // the radius stops at 1000
+    let EffectKind::DropShadow { radius, colour, .. } = e.at(9) else { panic!() };
+    assert_eq!((radius, colour.rgb_hex()), (1000.0, 0x0000FF));
+    // pixelate's int channel: mixed, then cut toward zero
+    let mut p = Effect::new(1, PIXELATE);
+    p.keyframes.channel_mut("cs", INT).unwrap().set(0, KeyValue::Int(0), &lin);
+    p.keyframes.channel_mut("cs", INT).unwrap().set(4, KeyValue::Int(3), &lin);
+    let cells: Vec<i64> = (0..5)
+        .map(|f| match p.at(f) {
+            EffectKind::Pixelate { cell_size, .. } => cell_size,
+            _ => -1,
+        })
+        .collect();
+    assert_eq!(cells, vec![0, 0, 1, 2, 3]);
+    // adjustments' saturation keys under "sa", not the file's "s"
+    let mut a = Effect::new(1, ADJUSTMENTS);
+    a.keyframes.channel_mut("sa", FLOAT).unwrap().set(0, KeyValue::Float(0.5), &lin);
+    assert!(matches!(a.at(3), EffectKind::Adjustments { saturation, .. } if saturation == 0.5));
+    // hidden effects and identity ones are left out of the drawn list
+    let mut hidden = Effect::new(2, GAUSSIAN_BLUR);
+    hidden.visible = false;
+    let list = [hidden, Effect::new(3, ADJUSTMENTS), Effect::new(4, SPIN), Effect::new(5, STROKE)];
+    assert_eq!(drawn_at(&list, 0), vec![EffectKind::new(STROKE)]);
+}
+
+/// A picture of `w` × `h` with an opaque `rgb` rectangle at `x`, `y` of `rw` × `rh`.
+fn layer_with_rect(w: u32, h: u32, (x, y, rw, rh): (i32, i32, u32, u32), rgb: [u8; 3]) -> Raster {
+    let mut r = Raster::new(w, h);
+    let px: Vec<u8> = (0..rw * rh).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+    r.paste(x, y, rw, rh, &px);
+    r
+}
+
+fn alpha(r: &Raster, x: u32, y: u32) -> u8 {
+    r.pixel(x, y)[3]
+}
+
+#[test]
+fn the_blur_spreads_as_a_gaussian_of_sigma_027_radius() {
+    // one opaque column in a wide picture: across it the alpha falls as the Gaussian's profile
+    let mut img = img_of(81, 3, |x, _| if x == 40 { [1.0; 4] } else { [0.0; 4] });
+    gaussian_blur(&mut img, render::SIGMA_PER_RADIUS * 20.0);
+    let sigma = 5.4f32;
+    let norm = 1.0 / (sigma * (2.0 * std::f32::consts::PI).sqrt());
+    for d in [0usize, 3, 5, 8, 12] {
+        let want = norm * (-((d * d) as f32) / (2.0 * sigma * sigma)).exp();
+        let got = img.px[81 + 40 + d][3];
+        assert!((got - want).abs() < 2e-3, "at {d}: {got} vs {want}");
+    }
+    let total: f32 = (0..81).map(|x| img.px[81 + x][3]).sum();
+    assert!((total - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn the_blur_grows_past_the_layer_unless_clipped_to_its_bounds() {
+    let layer = layer_with_rect(200, 120, (60, 40, 80, 40), [0, 0, 0]);
+    let open =
+        apply(&layer, &[EffectKind::GaussianBlur { radius: 10.0, clip_to_bounds: false }], 2048, [1.0, 0.0, 0.0, 1.0])
+            .unwrap();
+    // spreads out past the edge, fading; the middle stays solid
+    assert!(alpha(&open, 55, 60) > 0 && alpha(&open, 55, 60) < 128);
+    assert!(alpha(&open, 51, 60) < alpha(&open, 55, 60));
+    assert_eq!(alpha(&open, 100, 60), 255);
+    assert!(alpha(&open, 60, 60) > 100 && alpha(&open, 60, 60) < 160);
+    assert_eq!(alpha(&open, 45, 60), 0);
+    let clipped =
+        apply(&layer, &[EffectKind::GaussianBlur { radius: 10.0, clip_to_bounds: true }], 2048, [1.0, 0.0, 0.0, 1.0])
+            .unwrap();
+    // nothing outside the layer's rectangle, and its edges stay solid (the edge repeats)
+    assert_eq!(alpha(&clipped, 59, 60), 0);
+    assert_eq!(alpha(&clipped, 60, 60), 255);
+    assert_eq!(alpha(&clipped, 139, 79), 255);
+    // nothing painted, or nothing to do: none
+    assert!(apply(&Raster::new(10, 10), &[EffectKind::new(GAUSSIAN_BLUR)], 2048, [1.0, 0.0, 0.0, 1.0]).is_none());
+    assert!(apply(&layer, &[], 2048, [1.0, 0.0, 0.0, 1.0]).is_none());
+}
+
+#[test]
+fn a_layer_larger_than_the_quality_allows_is_worked_on_smaller() {
+    let layer = layer_with_rect(300, 100, (0, 40, 300, 20), [255, 255, 255]);
+    let blur = [EffectKind::GaussianBlur { radius: 8.0, clip_to_bounds: false }];
+    let full = apply(&layer, &blur, 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    let small = apply(&layer, &blur, 128, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // about the same spread, the scaled radius making up for the smaller picture
+    for y in [30u32, 36, 40, 50, 64] {
+        let (a, b) = (i32::from(alpha(&full, 150, y)), i32::from(alpha(&small, 150, y)));
+        assert!((a - b).abs() < 40, "row {y}: {a} vs {b}");
+    }
+    assert_eq!(render::cap(0), 512);
+    assert_eq!(render::cap(3), 4096);
+}
+
+#[test]
+fn the_drop_shadow_is_the_tinted_silhouette_blurred_and_moved_under_the_layer() {
+    let layer = layer_with_rect(120, 120, (20, 20, 40, 40), [255, 255, 255]);
+    let shadow = EffectKind::DropShadow {
+        radius: 0.0,
+        colour: Rgba::new(1.0, 0.0, 0.0, 1.0),
+        opacity: 0.5,
+        offset: Vec2::new(20.0, 10.0),
+        global: true,
+    };
+    let out = apply(&layer, std::slice::from_ref(&shadow), 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // the layer itself on top
+    assert_eq!(out.pixel(30, 30), [255, 255, 255, 255]);
+    // the shadow where it was moved to: red at half strength
+    assert_eq!(out.pixel(70, 55), [128, 0, 0, 128]);
+    assert_eq!(out.pixel(85, 55), [0, 0, 0, 0]);
+    // blurred, it spreads; turned 90° and scaled ×2 in global space, the offset keeps its way
+    let blurred = EffectKind::DropShadow {
+        radius: 10.0,
+        colour: Rgba::new(1.0, 0.0, 0.0, 1.0),
+        opacity: 0.5,
+        offset: Vec2::new(20.0, 10.0),
+        global: true,
+    };
+    let soft = apply(&layer, std::slice::from_ref(&blurred), 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    assert!(soft.pixel(81, 55)[3] > 0);
+    let turned = [0.0, 2.0, -2.0, 0.0];
+    let local = passes::shadow_reach(10.0, Vec2::new(20.0, 10.0), true, 1.0, turned);
+    assert!((local.1.x - 5.0).abs() < 1e-5 && (local.1.y + 10.0).abs() < 1e-5, "{local:?}");
+    assert!((local.0 - 5.0).abs() < 1e-4);
+    let own = passes::shadow_reach(10.0, Vec2::new(20.0, 10.0), false, 1.0, turned);
+    assert_eq!(own, (10.0, Vec2::new(20.0, 10.0)));
+}
+
+#[test]
+fn pixelate_shows_one_pixel_per_cell_with_the_grid_anchored_by_the_pivot() {
+    let src = img_of(10, 1, |x, _| [x as f32 / 10.0, 0.0, 0.0, 1.0]);
+    let red = |img: &Img| img.px.iter().map(|p| (p[0] * 10.0).round() as i32).collect::<Vec<_>>();
+    // pivot 0: cells start at the left edge, each showing its first pixel
+    let mut a = src.clone();
+    passes::pixelate(&mut a, 4.0, Vec2::new(0.0, 0.0));
+    assert_eq!(red(&a), vec![0, 0, 0, 0, 4, 4, 4, 4, 8, 8]);
+    // pivot 1: the grid lines up with the right edge (shift 2); each cell shows the pixel the
+    // shift puts at its start, 2 inside it
+    let mut b = src.clone();
+    passes::pixelate(&mut b, 4.0, Vec2::new(1.0, 0.0));
+    assert_eq!(red(&b), vec![0, 0, 4, 4, 4, 4, 8, 8, 8, 8]);
+}
+
+#[test]
+fn chroma_key_takes_out_the_key_colour_and_fades_at_the_edge_of_the_threshold() {
+    let green = [CHROMA_GREEN.r, CHROMA_GREEN.g, CHROMA_GREEN.b];
+    let mut img = img_of(3, 1, |x, _| match x {
+        0 => [green[0], green[1], green[2], 1.0],
+        1 => [1.0, 0.0, 0.0, 1.0],
+        _ => [0.0, 0.62, 0.3, 1.0],
+    });
+    passes::chroma_key(&mut img, green, 0.12, 0.2);
+    // the key itself: gone, colour and all
+    assert_eq!(img.px[0], [0.0, 0.0, 0.0, 0.0]);
+    // far from it: untouched
+    assert_eq!(img.px[1], [1.0, 0.0, 0.0, 1.0]);
+    // near: kept partly or gone
+    assert!(img.px[2][3] < 1.0);
+}
+
+#[test]
+fn adjustments_turn_the_hue_and_change_saturation_brightness_and_contrast() {
+    let (h, s, v) = {
+        let [h, s, v] = passes::to_hsb([1.0, 0.5, 0.0]);
+        (h, s, v)
+    };
+    assert!((h - 30.0 / 360.0).abs() < 1e-5 && (s - 1.0).abs() < 1e-5 && v == 1.0);
+    let back = passes::from_hsb([h, s, v]);
+    assert!(back.iter().zip([1.0, 0.5, 0.0]).all(|(a, b)| (a - b).abs() < 1e-5));
+    let mut img = img_of(1, 1, |_, _| [0.5, 0.0, 0.0, 0.5]);
+    // a third of a turn: red becomes green; alpha untouched
+    passes::adjust(&mut img, 1.0 / 3.0, 0.0, 0.0, 0.0);
+    let p = img.px[0];
+    assert!(p[0].abs() < 1e-4 && (p[1] - 0.5).abs() < 1e-4 && p[3] == 0.5);
+    // no saturation: grey by the luma weights
+    let mut grey = img_of(1, 1, |_, _| [1.0, 0.0, 0.0, 1.0]);
+    passes::adjust(&mut grey, 0.0, -1.0, 0.0, 0.0);
+    assert!((grey.px[0][0] - 0.2125).abs() < 1e-5 && (grey.px[0][1] - 0.2125).abs() < 1e-5);
+    // brightness clamps; contrast doesn't
+    let mut c = img_of(1, 1, |_, _| [0.9, 0.5, 0.1, 1.0]);
+    passes::adjust(&mut c, 0.0, 0.0, 0.2, 1.0);
+    assert!((c.px[0][0] - 1.5).abs() < 1e-5 && (c.px[0][1] - 0.9).abs() < 1e-5 && (c.px[0][2] - 0.1).abs() < 1e-5);
+}
+
+#[test]
+fn sharpness_pushes_each_pixel_from_its_neighbours_alpha_too() {
+    let mut img = img_of(3, 3, |x, y| if (x, y) == (1, 1) { [0.6, 0.6, 0.6, 1.0] } else { [0.4, 0.4, 0.4, 1.0] });
+    passes::sharpen(&mut img, 0.2);
+    // centre 0.6 against 0.4 round it: 0.6 + 1 × 0.2
+    assert!((img.px[4][0] - 0.8).abs() < 1e-5);
+    let mut edge = img_of(3, 1, |x, _| if x == 1 { [1.0; 4] } else { [0.0; 4] });
+    passes::sharpen(&mut edge, 1.0);
+    assert_eq!(edge.px[0][3], 0.0);
+    assert_eq!(edge.px[1][3], 1.0);
+}
+
+#[test]
+fn halftone_draws_black_dots_as_large_as_the_colour_is_dark() {
+    let mut dark = img_of(20, 20, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    passes::halftone(&mut dark, 10.0, 0.0, 0.0);
+    // a cell's middle covered, the corner between four cells open (radius 5, no bleed)
+    assert_eq!(dark.px[5 * 20 + 5], [0.0, 0.0, 0.0, 1.0]);
+    assert!(dark.px[0][3] < 0.1);
+    let mut light = img_of(20, 20, |_, _| [1.0, 1.0, 1.0, 1.0]);
+    passes::halftone(&mut light, 10.0, 0.0, 0.7);
+    assert!(light.px.iter().all(|p| p[3] == 0.0));
+    // a full bleed reaches the corners
+    let mut bled = img_of(20, 20, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    passes::halftone(&mut bled, 10.0, 0.0, 1.0);
+    assert!(bled.px[0][3] > 0.5);
+}
+
+#[test]
+fn strokes_run_outside_inside_or_across_the_edge() {
+    let layer = layer_with_rect(80, 80, (30, 30, 20, 20), [255, 255, 255]);
+    let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    let run = |align, aa| {
+        apply(
+            &layer,
+            &[EffectKind::Stroke { width: 4.0, align, colour: red, anti_alias: aa }],
+            2048,
+            [1.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap()
+    };
+    let outside = run(StrokeAlign::Outside, true);
+    assert_eq!(outside.pixel(40, 40), [255, 255, 255, 255]);
+    assert_eq!(outside.pixel(27, 40), [255, 0, 0, 255]);
+    assert_eq!(outside.pixel(24, 40)[3], 0);
+    let inside = run(StrokeAlign::Inside, true);
+    assert_eq!(inside.pixel(31, 40), [255, 0, 0, 255]);
+    assert_eq!(inside.pixel(40, 40), [255, 255, 255, 255]);
+    assert_eq!(inside.pixel(29, 40)[3], 0);
+    let center = run(StrokeAlign::Center, true);
+    assert_eq!(center.pixel(29, 40), [255, 0, 0, 255]);
+    assert_eq!(center.pixel(31, 40), [255, 0, 0, 255]);
+    assert_eq!(center.pixel(40, 40), [255, 255, 255, 255]);
+    // without anti-aliasing, hard to the width along the sides (the window stops there)
+    let hard = run(StrokeAlign::Outside, false);
+    assert_eq!(hard.pixel(26, 40), [255, 0, 0, 255]);
+    assert_eq!(hard.pixel(25, 40)[3], 0);
+    // a wide stroke takes the exact distances
+    let wide = apply(
+        &layer,
+        &[EffectKind::Stroke { width: 50.0, align: StrokeAlign::Outside, colour: red, anti_alias: true }],
+        2048,
+        [1.0, 0.0, 0.0, 1.0],
+    )
+    .unwrap();
+    assert_eq!(wide.pixel(1, 40), [255, 0, 0, 255]);
+}
+
+#[test]
+fn effects_run_in_order_each_on_what_the_last_made() {
+    let layer = layer_with_rect(100, 100, (40, 40, 20, 20), [0, 0, 0]);
+    let blur = EffectKind::GaussianBlur { radius: 6.0, clip_to_bounds: false };
+    let stroke = EffectKind::Stroke { width: 3.0, align: StrokeAlign::Outside, colour: Rgba::WHITE, anti_alias: true };
+    let blur_then_stroke = apply(&layer, &[blur.clone(), stroke.clone()], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    let stroke_then_blur = apply(&layer, &[stroke, blur], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // stroked after the blur, the whole faint halo counts as covered: the stroke sits beyond it
+    assert_eq!(blur_then_stroke.pixel(32, 50)[3], 255);
+    assert_ne!(blur_then_stroke, stroke_then_blur);
+}

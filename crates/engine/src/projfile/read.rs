@@ -14,6 +14,7 @@ use super::kept::{
 use super::sqlite::{self, Table, Value as Cell};
 use super::{EditState, Error, Opened, Source, is_safe_path};
 use crate::colour::Rgba;
+use crate::effects::{self, Effect, EffectKind};
 use crate::geom::{Affine, Vec2};
 use crate::keyframes::{Keyframes, OPACITY};
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
@@ -799,6 +800,7 @@ impl Reader {
             opacity: row.opacity,
             fill_reference: row.fill_reference,
             drawings: row.drawings.iter().map(|d| d.id).collect(),
+            effects: Vec::new(),
         };
         self.kept.made.insert(row.id, snap);
     }
@@ -815,6 +817,7 @@ impl Reader {
             shared: None,
             vector: l.vector.clone(),
             keyframes: l.keyframes.clone(),
+            effects: Vec::new(),
         };
         self.kept.made.insert(l.id, snap);
     }
@@ -994,6 +997,7 @@ impl Reader {
                 }
             }
         }
+        let effects = self.effects(cx, layer, owner, id);
         let row = AnimationLayer {
             id,
             name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
@@ -1003,6 +1007,7 @@ impl Reader {
             opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             drawings,
+            effects,
         };
         if named {
             let snap = Snap::Row {
@@ -1014,6 +1019,7 @@ impl Reader {
                 opacity: row.opacity,
                 fill_reference: row.fill_reference,
                 drawings: row.drawings.iter().map(|d| d.id).collect(),
+                effects: row.effects.iter().map(|e| e.id).collect(),
             };
             self.record((Kind::Object, id), layer, 10, path, inherit, snap);
         }
@@ -1081,7 +1087,8 @@ impl Reader {
             }
             0 => {
                 self.layers_read += 1;
-                let l = self.pixel_layer(uuid, layer, inherit, path, drawing);
+                let mut l = self.pixel_layer(uuid, layer, inherit, path, drawing);
+                self.layer_effects(cx, layer, owner, &mut l);
                 out.push(l);
             }
             1 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > VECTOR_VERSION) => {
@@ -1090,7 +1097,8 @@ impl Reader {
             }
             1 => {
                 self.layers_read += 1;
-                let l = self.vector_layer(uuid, layer, inherit, path, drawing);
+                let mut l = self.vector_layer(uuid, layer, inherit, path, drawing);
+                self.layer_effects(cx, layer, owner, &mut l);
                 out.push(l);
             }
             5 => {
@@ -1146,6 +1154,7 @@ impl Reader {
             pixels,
             vector: None,
             keyframes: layer_keyframes(layer, 4),
+            effects: Vec::new(),
         };
         if named {
             let snap = Snap::Pixel {
@@ -1159,6 +1168,7 @@ impl Reader {
                 shared: row,
                 vector: None,
                 keyframes: l.keyframes.clone(),
+                effects: Vec::new(),
             };
             self.record((Kind::Object, id), layer, 0, path, inherit, snap);
         }
@@ -1202,6 +1212,7 @@ impl Reader {
             pixels: Raster::new(self.project.width, self.project.height),
             vector: Some(art),
             keyframes: layer_keyframes(layer, VECTOR_VERSION),
+            effects: Vec::new(),
         };
         l.redraw();
         if named {
@@ -1216,6 +1227,7 @@ impl Reader {
                 shared: None,
                 vector: l.vector.clone(),
                 keyframes: l.keyframes.clone(),
+                effects: Vec::new(),
             };
             self.record((Kind::Object, id), layer, 1, path, inherit, snap);
         }
@@ -1278,6 +1290,46 @@ impl Reader {
                 pixels.paste(x, y, bw, bh, &out);
             }
             self.skip("turned or scaled layer (redrawn in place)");
+        }
+    }
+
+    /// The effects a layer's `Ef` lists, read in order, each recorded with `host` as the layer
+    /// carrying it. Those of a newer version are kept for `owner` as they are; ids naming no
+    /// effect stay in the list as they were.
+    fn effects(&mut self, cx: &mut Cx, layer: &Value, owner: Owner, host: Id) -> Vec<Effect> {
+        let raw = cx.raw;
+        let mut out = Vec::new();
+        for uuid in array_at(layer, "Ef").iter().filter_map(Value::as_str) {
+            let Some((kind, json)) = raw.layer(uuid).filter(|(k, _)| effects::is_effect(*k)) else { continue };
+            if !cx.layers.insert(uuid.to_owned()) {
+                continue;
+            }
+            if i64_at(json, "V").is_some_and(|v| v > LAYER_VERSION) {
+                self.skip("effect from a newer version");
+                self.keep_one(cx, uuid, kind, json, owner, &[]);
+                continue;
+            }
+            let id = self.project.new_id();
+            let effect = Effect::read(id, kind, json);
+            if matches!(effect.kind, EffectKind::Other { .. }) {
+                self.skip(format!("{} effect (kept, not drawn)", effects::default_name(kind).to_lowercase()));
+            }
+            if self.name(Kind::Object, id, Some(uuid)) {
+                cx.owners.insert(uuid.to_owned(), owner);
+                let snap = Snap::Effect { host, effect: effect.clone() };
+                self.record((Kind::Object, id), json, kind, &[], Inherit::NONE, snap);
+            }
+            out.push(effect);
+        }
+        out
+    }
+
+    /// Reads drawing layer `l`'s effects from its record `layer`.
+    fn layer_effects(&mut self, cx: &mut Cx, layer: &Value, owner: Owner, l: &mut DrawingLayer) {
+        l.effects = self.effects(cx, layer, owner, l.id);
+        if let Some(Record { snap: Snap::Pixel { effects, .. }, .. }) = self.kept.records.get_mut(&(Kind::Object, l.id))
+        {
+            *effects = l.effects.iter().map(|e| e.id).collect();
         }
     }
 

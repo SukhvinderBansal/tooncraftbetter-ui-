@@ -20,6 +20,11 @@ use tooncraft_engine::export::yuv;
 use tooncraft_engine::project::{Drawing, Project};
 use tooncraft_engine::projfile::ProjectExport;
 
+/// The size effects are worked on within for exports: the high render quality's (whether an
+/// export follows Settings' quality is to check on the reference).
+const EFFECT_CAP: u32 =
+    tooncraft_engine::effects::render::QUALITY_CAPS[tooncraft_engine::effects::render::DEFAULT_QUALITY];
+
 /// The sheet's tabs (its export types), in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, uniffi::Enum)]
 pub enum ExportTab {
@@ -545,7 +550,9 @@ pub fn export_size(project: &Project, export: &ProjectExport) -> (u32, u32) {
 /// A frame of `project` drawn for an export.
 pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
     match project.scenes.get(at.scene) {
-        Some(clip) => render::frame(clip, at.frame, (project.width, project.height), width, height, resampling),
+        Some(clip) => {
+            render::frame(clip, at.frame, (project.width, project.height), width, height, resampling, EFFECT_CAP)
+        }
         None => vec![0; width as usize * height as usize * 4],
     }
 }
@@ -572,8 +579,9 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         opacity: 1.0,
         fill_reference: false,
         drawings: vec![drawing],
+        effects: Vec::new(),
     });
-    render::frame(&clip, 1, (project.width, project.height), width, height, resampling)
+    render::frame(&clip, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
 }
 
 /// `name` made unique among `taken` ("Name", "Name 2", ...), and taken.

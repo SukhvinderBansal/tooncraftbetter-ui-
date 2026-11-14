@@ -5,14 +5,19 @@
 //! brought to the export's size on its own and then laid over the ones below, eight bits a channel
 //! after each, as the canvas is composited. Pictures are premultiplied RGBA, row by row, top first.
 //!
+//! Layers and rows with effects show the pictures their effects make (see `effects`), worked on
+//! within `cap` pixels a side.
+//!
 //! Bringing a layer to size: **Standard** averages the pixels each output pixel covers when it
 //! shrinks and blends the nearest four when it grows; **Nearest** takes the pixel under each output
 //! pixel's middle. Vector layers are drawn again at the export's size (sharp at any size) except
 //! with Nearest, which takes them as they show on the canvas.
 
+use crate::effects::EffectCache;
 use crate::geom::Affine;
-use crate::project::{Clip, DrawingLayer};
+use crate::project::Clip;
 use crate::raster::{Raster, TILE};
+use crate::vector::VectorArt;
 
 /// How layers are brought to the export's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -23,30 +28,53 @@ pub enum Resampling {
     NearestWithSharpVectors,
 }
 
-/// One layer of a frame and its opacity.
+/// One picture of a frame, its opacity, and the shapes it was drawn from when it shows a vector
+/// layer as it is.
 struct Part<'a> {
-    layer: &'a DrawingLayer,
+    pixels: &'a Raster,
+    vector: Option<&'a VectorArt>,
     opacity: f32,
 }
 
-/// The layers frame `frame` of `clip` shows, bottom first.
-fn parts(clip: &Clip, frame: u32) -> Vec<Part<'_>> {
+/// The pictures frame `frame` of `clip` shows, bottom first (`fx` holding its effects' pictures).
+fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Part<'a>> {
     let mut out = Vec::new();
     for row in clip.layers.iter().rev().filter(|r| r.visible) {
         let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { continue };
+        let row_opacity = row.opacity.clamp(0.0, 1.0);
+        if let Some(pixels) = fx.get(row.id) {
+            if row_opacity > 0.0 {
+                out.push(Part { pixels, vector: None, opacity: row_opacity });
+            }
+            continue;
+        }
         let local = i64::from(frame) - i64::from(d.start);
         for layer in d.layers.iter().rev().filter(|l| l.visible) {
-            let opacity = layer.opacity_at(local) * row.opacity.clamp(0.0, 1.0);
-            if opacity > 0.0 && !layer.is_clear() {
-                out.push(Part { layer, opacity });
+            let opacity = layer.opacity_at(local) * row_opacity;
+            let part = match fx.get(layer.id) {
+                Some(pixels) => Part { pixels, vector: None, opacity },
+                None if layer.is_clear() => continue,
+                None => Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity },
+            };
+            if opacity > 0.0 {
+                out.push(part);
             }
         }
     }
     out
 }
 
-/// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`.
-pub fn frame(clip: &Clip, frame: u32, canvas: (u32, u32), width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
+/// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`, effects
+/// worked on within `cap` pixels a side.
+pub fn frame(
+    clip: &Clip,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    cap: u32,
+) -> Vec<u8> {
     let (w, h) = (width.max(1), height.max(1));
     let mut out = vec![0u8; w as usize * h as usize * 4];
     if clip.background_visible {
@@ -58,17 +86,19 @@ pub fn frame(clip: &Clip, frame: u32, canvas: (u32, u32), width: u32, height: u3
     let same = canvas == (w, h);
     let (sx, sy) = (w as f32 / canvas.0.max(1) as f32, h as f32 / canvas.1.max(1) as f32);
     let mut scratch = Vec::new();
-    for part in parts(clip, frame) {
+    let mut fx = EffectCache::default();
+    fx.update(clip, frame, cap);
+    for part in parts(clip, frame, &fx) {
         let sharp = resampling != Resampling::Nearest && !same;
-        match (&part.layer.vector, sharp) {
+        match (part.vector, sharp) {
             (Some(art), true) => {
                 let drawn = art.mapped(Affine { a: sx, d: sy, ..Affine::IDENTITY }).render(w, h);
                 over_raster(&mut out, w, &drawn, part.opacity);
             }
-            _ if same => over_raster(&mut out, w, &part.layer.pixels, part.opacity),
+            _ if same => over_raster(&mut out, w, part.pixels, part.opacity),
             _ => {
                 let nearest = resampling != Resampling::Standard;
-                resample(&part.layer.pixels, w, h, nearest, &mut scratch);
+                resample(part.pixels, w, h, nearest, &mut scratch);
                 over(&mut out, &scratch, part.opacity);
             }
         }
@@ -219,23 +249,23 @@ mod tests {
         let clip = &mut p.scenes[0];
         clip.background = Rgba::from_rgb_hex(0x0000FF);
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 10, 10, 30, 30, [255, 0, 0, 255]);
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [255, 0, 0, 255]);
         assert_eq!(at(&f, 100, 50, 50), [0, 0, 255, 255]);
         // half the row's opacity: half red over blue
         clip.layers[0].opacity = 0.5;
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [128, 0, 128, 255]);
         // the paper hidden: clear where nothing is drawn
         clip.background_visible = false;
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 50, 50), [0, 0, 0, 0]);
         assert_eq!(at(&f, 100, 15, 15), [128, 0, 0, 128]);
         // a hidden row and a frame without a drawing show nothing
         clip.layers[0].visible = false;
-        assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard).iter().all(|v| *v == 0));
+        assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
         clip.layers[0].visible = true;
-        assert!(frame(clip, 2, (100, 80), 100, 80, Resampling::Standard).iter().all(|v| *v == 0));
+        assert!(frame(clip, 2, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
     }
 
     #[test]
@@ -246,19 +276,19 @@ mod tests {
         // white on the left half
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 2, 2, [255, 255, 255, 255]);
         // halved: two pixels, each the average of two by two
-        let f = frame(clip, 1, (4, 2), 2, 1, Resampling::Standard);
+        let f = frame(clip, 1, (4, 2), 2, 1, Resampling::Standard, 2048);
         assert_eq!(at(&f, 2, 0, 0), [255; 4]);
         assert_eq!(at(&f, 2, 1, 0), [0; 4]);
         // to three across: the middle one half covered
-        let f = frame(clip, 1, (4, 2), 3, 2, Resampling::Standard);
+        let f = frame(clip, 1, (4, 2), 3, 2, Resampling::Standard, 2048);
         assert!((127..=128).contains(&at(&f, 3, 1, 0)[3]));
         // doubled: the edge blends, the far pixels stay as they were
-        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Standard);
+        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Standard, 2048);
         assert_eq!(at(&f, 8, 0, 0), [255; 4]);
         assert_eq!(at(&f, 8, 7, 0), [0; 4]);
         assert!((1..255).contains(&at(&f, 8, 4, 0)[3]));
         // nearest: no blend
-        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Nearest);
+        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Nearest, 2048);
         assert_eq!((at(&f, 8, 3, 0)[3], at(&f, 8, 4, 0)[3]), (255, 0));
     }
 
@@ -278,12 +308,35 @@ mod tests {
         clip.background_visible = false;
         clip.layers[0].drawings[0].layers = vec![layer];
         // four times as big: the square's edge at 20 (drawn again, hard on the pixel grid)
-        let sharp = frame(clip, 1, (20, 20), 80, 80, Resampling::Standard);
+        let sharp = frame(clip, 1, (20, 20), 80, 80, Resampling::Standard, 2048);
         assert_eq!(at(&sharp, 80, 19, 40)[3], 0);
         assert_eq!(at(&sharp, 80, 20, 40)[3], 255);
-        assert_eq!(sharp, frame(clip, 1, (20, 20), 80, 80, Resampling::NearestWithSharpVectors));
+        assert_eq!(sharp, frame(clip, 1, (20, 20), 80, 80, Resampling::NearestWithSharpVectors, 2048));
         // nearest takes the canvas's picture: the same, in blocks of four
-        let blocky = frame(clip, 1, (20, 20), 80, 80, Resampling::Nearest);
+        let blocky = frame(clip, 1, (20, 20), 80, 80, Resampling::Nearest, 2048);
         assert_eq!(at(&blocky, 80, 20, 40), at(&blocky, 80, 23, 40));
+    }
+
+    #[test]
+    fn layers_and_rows_with_effects_export_their_effects_pictures() {
+        use crate::effects::{self, Effect};
+        let mut p = Project::new("t", 40, 40, 24);
+        let blur = Effect::new(p.new_id(), effects::GAUSSIAN_BLUR);
+        let shadow = Effect::new(p.new_id(), effects::DROP_SHADOW);
+        let clip = &mut p.scenes[0];
+        clip.background_visible = false;
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 10, 10, 20, 20, [255, 255, 255, 255]);
+        let plain = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        assert_eq!(at(&plain, 40, 8, 15)[3], 0);
+        clip.layers[0].drawings[0].layers[0].effects.push(blur);
+        let blurred = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        assert!(at(&blurred, 40, 8, 15)[3] > 0);
+        // a row's shadow, under its layers, at the row's opacity
+        clip.layers[0].drawings[0].layers[0].effects.clear();
+        clip.layers[0].effects.push(shadow);
+        clip.layers[0].opacity = 0.5;
+        let shadowed = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        assert_eq!(at(&shadowed, 40, 15, 15), [128, 128, 128, 128]);
+        assert!(at(&shadowed, 40, 32, 32)[3] > 0);
     }
 }

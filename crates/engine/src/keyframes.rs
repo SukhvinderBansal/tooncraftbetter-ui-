@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::colour::Rgba;
 use crate::easing::{EaseKind, Easing};
 use crate::geom::Vec2;
 use crate::projfile::json::{f64_at, get, int, num, number};
@@ -22,6 +23,8 @@ pub const OPACITY: &str = "op";
 pub const FLOAT: u8 = 0;
 pub const INT: u8 = 1;
 pub const POINT: u8 = 2;
+pub const RGB: u8 = 5;
+pub const RGBA: u8 = 6;
 
 /// The most keys read into one channel.
 const MOST_KEYS: usize = 100_000;
@@ -172,6 +175,23 @@ impl Channel {
             return Some(a + (b - a) * e);
         }
         Some(along_by_length(a, a + outward, b + inward, b, e))
+    }
+
+    /// The colour at `frame`, if the channel holds colours (`{"r","g","b"}`, with `"a"` for
+    /// RGBA) and has keys: mixed in OKLab between keys, alpha straight.
+    pub fn colour_at(&self, frame: i64) -> Option<Rgba> {
+        let colour = |v: &KeyValue| match v {
+            KeyValue::Other(v) if v.is_object() => {
+                let part = |k: &str, d: f64| f64_at(v, k).unwrap_or(d) as f32;
+                Some(Rgba::new(part("r", 0.0), part("g", 0.0), part("b", 0.0), part("a", 1.0)).clamped())
+            }
+            _ => None,
+        };
+        let (i, next) = self.place(frame)?;
+        let a = colour(&self.keys.get(i)?.value)?;
+        let Some((j, e)) = next else { return Some(a) };
+        let Some(b) = self.keys.get(j).and_then(|k| colour(&k.value)) else { return Some(a) };
+        Some(crate::colour::mix_oklab(a, b, e))
     }
 
     /// Sets the value at `frame`: the key there changed, or a new key with `easing`.

@@ -128,6 +128,8 @@ pub enum Snap {
         opacity: f32,
         fill_reference: bool,
         drawings: Vec<Id>,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
     },
     Drawing {
         row: Id,
@@ -150,6 +152,13 @@ pub enum Snap {
         vector: Option<crate::vector::VectorArt>,
         /// Its keyframes as read.
         keyframes: crate::keyframes::Keyframes,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+    },
+    /// An effect, and the layer (row or drawing layer) carrying it.
+    Effect {
+        host: Id,
+        effect: crate::effects::Effect,
     },
 }
 

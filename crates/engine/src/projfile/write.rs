@@ -21,6 +21,7 @@ use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
 use crate::colour::Rgba;
+use crate::effects::Effect;
 use crate::keyframes::Keyframes;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
@@ -493,10 +494,12 @@ impl<'a> Writer<'a> {
             w.alive.scenes.insert(clip.id);
             for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
                 w.alive.rows.insert(row.id);
+                w.alive.layers.extend(row.effects.iter().map(|e| e.id));
                 for d in row.drawings.iter().filter(|d| !w.skip.contains(&d.id)) {
                     w.alive.drawings.insert(d.id);
                     for l in d.layers.iter().filter(|l| !w.skip.contains(&l.id)) {
                         w.alive.layers.insert(l.id);
+                        w.alive.layers.extend(l.effects.iter().map(|e| e.id));
                         if let Some(Record { snap: Snap::Pixel { pixels, shared, .. }, .. }) =
                             kept.records.get(&(Kind::Object, l.id))
                             && *pixels == l.pixels
@@ -516,7 +519,7 @@ impl<'a> Writer<'a> {
                 Kind::Background => w.alive.scenes.contains(id),
                 _ => w.alive.object(*id),
             };
-            if matches!(r.snap, Snap::Row { .. } | Snap::Drawing { .. } | Snap::Pixel { .. }) {
+            if matches!(r.snap, Snap::Row { .. } | Snap::Drawing { .. } | Snap::Pixel { .. } | Snap::Effect { .. }) {
                 w.ours.insert(uuid.clone());
             }
             if !here {
@@ -550,6 +553,7 @@ impl<'a> Writer<'a> {
         }
         let same_layer = |l: &DrawingLayer, d: Id| {
             l.pixels.is_clear()
+                && l.effects.is_empty()
                 && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, .. })
                     if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
                         && *opacity == l.opacity && *fill_reference == l.fill_reference)
@@ -563,7 +567,8 @@ impl<'a> Writer<'a> {
         for clip in &self.p.scenes {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
-                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings })
+                    && row.effects.is_empty()
+                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings, .. })
                         if *scene == clip.id && *name == row.name && *visible == row.visible
                             && *locked == row.locked && *onion == row.onion_skin && *opacity == row.opacity
                             && *fill_reference == row.fill_reference
@@ -628,6 +633,88 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A layer's `Ef` (the original list from its record) with its effects as they are now
+    /// (`now`) and were when read (`then`); none when that didn't change.
+    fn effect_list(&self, original: Option<&Value>, then: &[Id], now: &[Effect]) -> Option<Vec<Value>> {
+        let ids = self.ids;
+        let before: Vec<String> = then.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
+        let after: Vec<String> = now.iter().map(|e| ids.uuid(Kind::Object, e.id)).collect();
+        let list = original.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        kept::merge(list, &before, &after, &|u| self.ours.contains(u))
+    }
+
+    /// A read layer's `Ef` written over its record where its effects changed (left out when
+    /// none are left, as the app writes it).
+    fn patch_effects(&self, patch: &mut Patch, original: &Value, then: &[Id], now: &[Effect]) {
+        if let Some(list) = self.effect_list(original.get("Ef"), then, now) {
+            if list.is_empty() {
+                patch.remove("Ef");
+            } else {
+                patch.set("Ef", Value::Array(list));
+            }
+        }
+    }
+
+    /// A new layer's record with its effects listed, if it has any.
+    fn list_effects(&self, json: &mut Value, now: &[Effect]) {
+        if !now.is_empty()
+            && let Some(m) = json.as_object_mut()
+        {
+            let list = now.iter().map(|e| json!(self.ids.uuid(Kind::Object, e.id))).collect();
+            m.insert("Ef".into(), Value::Array(list));
+        }
+    }
+
+    /// The records of `effects`, carried by layer `host` (`host_uuid`): each as read with what
+    /// changed written over it, or new; and whether any changed.
+    fn effect_rows(&self, host: Id, host_uuid: &str, effects: &[Effect]) -> (Vec<Vec<Cell>>, bool) {
+        let mut rows = Vec::new();
+        let mut changed = false;
+        for e in effects {
+            let uuid = self.ids.uuid(Kind::Object, e.id);
+            match self.kept.records.get(&(Kind::Object, e.id)) {
+                Some(Record { json: original, kind, snap: Snap::Effect { host: was_host, effect: was }, .. }) => {
+                    let mut patch = Patch::of(original);
+                    if *was_host != host {
+                        patch.set("LI", json!(host_uuid));
+                    }
+                    if was.name != e.name {
+                        patch.set("Na", json!(e.name));
+                    }
+                    if was.visible != e.visible {
+                        if e.visible {
+                            patch.remove("Vi");
+                        } else {
+                            patch.set("Vi", json!(false));
+                        }
+                    }
+                    set_keyframes(&mut patch, &was.keyframes, &e.keyframes);
+                    if was.kind != e.kind {
+                        // only the settings that changed, each as the app writes it
+                        let before = was.kind.keys();
+                        for (key, v) in e.kind.keys() {
+                            let old = before.iter().find(|(k, _)| *k == key).and_then(|(_, v)| v.clone());
+                            if old != v {
+                                match v {
+                                    Some(v) => patch.set(key, v),
+                                    None => patch.remove(key),
+                                }
+                            }
+                        }
+                    }
+                    let (json, ch) = patch.done(&["LD"], &self.now);
+                    changed |= ch;
+                    rows.push(layer_row(&uuid, *kind, &json));
+                }
+                _ => {
+                    changed = true;
+                    rows.push(layer_row(&uuid, e.kind.file_kind(), &e.json(&uuid, host_uuid, &self.now)));
+                }
+            }
+        }
+        (rows, changed)
+    }
+
     /// Packs `px` (`w` × `h` premultiplied RGBA, its top-left at `x`, `y`) as layer `l`'s picture,
     /// its row naming `owner`.
     fn put_picture(
@@ -671,7 +758,8 @@ impl<'a> Writer<'a> {
         let Some(Record {
             json: original,
             inherit,
-            snap: Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, shared, keyframes, .. },
+            snap:
+                Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, shared, keyframes, effects, .. },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
@@ -699,10 +787,12 @@ impl<'a> Writer<'a> {
             {
                 m.insert("K".into(), l.keyframes.json());
             }
+            self.list_effects(&mut json, &l.effects);
             return Ok((uuid, json, true));
         };
         let mut patch = Patch::of(original);
         set_keyframes(&mut patch, keyframes, &l.keyframes);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
         // from version 4 the opacity is a plain number and the transform the short one
         let v4 = i64_at(original, "v").unwrap_or(0) >= 4;
         if *name != l.name {
@@ -768,7 +858,16 @@ impl<'a> Writer<'a> {
             inherit,
             snap:
                 Snap::Pixel {
-                    drawing, name, visible, locked, opacity, fill_reference, vector: Some(was), keyframes, ..
+                    drawing,
+                    name,
+                    visible,
+                    locked,
+                    opacity,
+                    fill_reference,
+                    vector: Some(was),
+                    keyframes,
+                    effects,
+                    ..
                 },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
@@ -785,10 +884,12 @@ impl<'a> Writer<'a> {
                     m.insert("K".into(), l.keyframes.json());
                 }
             }
+            self.list_effects(&mut json, &l.effects);
             return (uuid, json, true);
         };
         let mut patch = Patch::of(original);
         set_keyframes(&mut patch, keyframes, &l.keyframes);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
         let current = i64_at(original, "v").unwrap_or(0) >= VECTOR_VERSION;
         if *name != l.name {
             patch.set("Na", json!(l.name));
@@ -855,6 +956,9 @@ impl<'a> Writer<'a> {
             };
             changed |= ch;
             rows.push(layer_row(&l_uuid, kind, &json));
+            let (fx, fx_changed) = self.effect_rows(l.id, &l_uuid, &l.effects);
+            changed |= fx_changed;
+            rows.extend(fx);
             placed_now.push((l_uuid, self.layer_path(l, d.id)));
         }
         let record = kept.records.get(&(Kind::Object, d.id));
@@ -911,7 +1015,7 @@ impl<'a> Writer<'a> {
             Some(Record {
                 json: original,
                 inherit,
-                snap: Snap::Row { name, visible, locked, onion, opacity, fill_reference, drawings, .. },
+                snap: Snap::Row { name, visible, locked, onion, opacity, fill_reference, drawings, effects, .. },
                 ..
             }) => {
                 let mut patch = Patch::of(original);
@@ -933,6 +1037,7 @@ impl<'a> Writer<'a> {
                 if *opacity != row.opacity {
                     patch.keyed("op", num(inherit.own_opacity(row.opacity)), false);
                 }
+                self.patch_effects(&mut patch, original, effects, &row.effects);
                 let placed_then: Placed = drawings.iter().map(|id| (ids.uuid(Kind::Object, *id), Vec::new())).collect();
                 if let Some(list) = self.order(original.get("dr"), &[], &placed_then, &placed_now) {
                     patch.set("dr", Value::Array(list));
@@ -944,7 +1049,7 @@ impl<'a> Writer<'a> {
             _ => {
                 out.changed = true;
                 let dr: Vec<&String> = placed_now.iter().map(|(u, _)| u).collect();
-                with(
+                let mut json = with(
                     base(&uuid, None, &row.name, (row.visible, row.locked, row.fill_reference), &self.now),
                     json!({
                         "v": 3,
@@ -956,9 +1061,14 @@ impl<'a> Writer<'a> {
                         "aL": false,
                         "dr": dr,
                     }),
-                )
+                );
+                self.list_effects(&mut json, &row.effects);
+                json
             }
         };
+        let (fx, fx_changed) = self.effect_rows(row.id, &uuid, &row.effects);
+        out.changed |= fx_changed;
+        out.layers.extend(fx);
         Ok(out)
     }
 
@@ -1534,12 +1644,20 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
     let (cw, ch) = (p.width.max(1) as f32, p.height.max(1) as f32);
     let (sx, sy) = (cw / out_w.max(1) as f32, ch / out_h.max(1) as f32);
     let n = sx.max(sy).ceil().clamp(1.0, 4.0) as u32;
-    // bottom first: each showing drawing's showing layers, at their strength
-    let mut stack: Vec<(&DrawingLayer, f32)> = Vec::new();
+    // bottom first: each showing drawing's showing layers (or what their effects make), at their
+    // strength
+    let mut fx = crate::effects::EffectCache::default();
+    fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY));
+    let mut stack: Vec<(&crate::raster::Raster, f32)> = Vec::new();
     for row in clip.layers.iter().rev().filter(|r| r.visible && r.opacity > 0.0) {
+        if let Some(shown) = fx.get(row.id) {
+            stack.push((shown, row.opacity));
+            continue;
+        }
         if let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) {
+            let local = i64::from(frame) - i64::from(d.start);
             for l in d.layers.iter().rev().filter(|l| l.visible && l.opacity > 0.0) {
-                stack.push((l, l.opacity * row.opacity));
+                stack.push((fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local) * row.opacity));
             }
         }
     }
@@ -1554,7 +1672,7 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
                 let cy = (y + (j as f32 + 0.5) / n as f32) * sy;
                 let mut c = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
                 for (l, strength) in &stack {
-                    let s = l.pixels.pixel(cx as u32, cy as u32).map(|v| f32::from(v) / 255.0 * strength);
+                    let s = l.pixel(cx as u32, cy as u32).map(|v| f32::from(v) / 255.0 * strength);
                     let keep = 1.0 - s[3];
                     for (c, s) in c.iter_mut().zip(s) {
                         *c = s + *c * keep;

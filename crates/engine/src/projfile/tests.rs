@@ -1667,3 +1667,169 @@ fn keyframes_round_trip_and_changed_ones_are_written() {
     let gone = records_of(&write(&edited, &state, NOW).unwrap());
     assert!(gone.values().all(|(_, j)| j.get("K").is_none()));
 }
+
+/// Every scene's layer records in a written project, by UUID.
+fn all_layer_records(bytes: &[u8]) -> HashMap<String, (i64, Value)> {
+    let (_, files) = unpack(bytes);
+    let mut layers = HashMap::new();
+    for (_, bytes) in files.iter().filter(|(k, _)| k.ends_with(".tsanim")) {
+        layers.extend(records(bytes).layers);
+    }
+    layers
+}
+
+/// A written project with each scene's layer records changed by `f` (given each record's UUID
+/// and kind), and `more` layer records added to the scene holding the row named "Body".
+fn with_layer_records(bytes: &[u8], f: impl Fn(&str, i64, &mut Value), more: Vec<Vec<Cell>>) -> Vec<u8> {
+    let (folder, mut files) = unpack(bytes);
+    let mut more = Some(more);
+    let mut names: Vec<String> = files.keys().filter(|k| k.ends_with(".tsanim")).cloned().collect();
+    names.sort();
+    for name in names {
+        let file = files.get_mut(&name).unwrap();
+        let all = tables(file);
+        let clip: Value = serde_json::from_slice(all["animationClip"][0][1].as_bytes().unwrap()).unwrap();
+        let mut layers: Vec<Vec<Cell>> = all["layers"]
+            .iter()
+            .map(|r| {
+                let mut j: Value = serde_json::from_slice(r[2].as_bytes().unwrap()).unwrap();
+                f(r[0].as_text().unwrap(), r[1].as_int().unwrap(), &mut j);
+                vec![r[0].clone(), r[1].clone(), b(&j)]
+            })
+            .collect();
+        let has_body = all["layers"]
+            .iter()
+            .any(|r| serde_json::from_slice::<Value>(r[2].as_bytes().unwrap()).unwrap()["Na"] == json!("Body"));
+        if has_body && let Some(m) = more.take() {
+            layers.extend(m);
+        }
+        *file = scene_database(&clip, layers, all["drawings"].clone(), Vec::new(), Vec::new());
+    }
+    let mut zip = ZipWriter::new(NOW);
+    zip.folder(&folder);
+    let mut paths: Vec<&String> = files.keys().collect();
+    paths.sort();
+    for path in paths {
+        zip.file(&format!("{folder}/{path}"), &files[path]);
+    }
+    zip.finish()
+}
+
+#[test]
+fn effects_round_trip_as_records_listed_by_their_layer() {
+    use crate::easing::Easing;
+    use crate::effects::{self, Effect, EffectKind, StrokeAlign};
+    use crate::keyframes::{FLOAT, KeyValue};
+    let (mut p, state) = sample();
+    let mut blur = Effect::new(p.new_id(), effects::GAUSSIAN_BLUR);
+    blur.keyframes.channel_mut("ra", FLOAT).unwrap().set(0, KeyValue::Float(4.0), &Easing::default());
+    blur.keyframes.channel_mut("ra", FLOAT).unwrap().set(2, KeyValue::Float(8.0), &Easing::default());
+    let mut stroke = Effect::new(p.new_id(), effects::STROKE);
+    stroke.kind = EffectKind::Stroke {
+        width: 3.5,
+        align: StrokeAlign::Inside,
+        colour: Rgba::new(1.0, 0.0, 0.0, 0.5),
+        anti_alias: false,
+    };
+    let adjust = Effect::new(p.new_id(), effects::ADJUSTMENTS);
+    let mut shadow = Effect::new(p.new_id(), effects::DROP_SHADOW);
+    shadow.visible = false;
+    p.scenes[0].layers[1].drawings[0].layers[1].effects = vec![blur, stroke, adjust];
+    p.scenes[0].layers[1].effects = vec![shadow];
+    let bytes = write(&p, &state, NOW).unwrap();
+    let records = all_layer_records(&bytes);
+    let host = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
+    let row = p.file.uuid(Kind::Object, p.scenes[0].layers[1].id);
+    let fx: Vec<String> =
+        p.scenes[0].layers[1].drawings[0].layers[1].effects.iter().map(|e| p.file.uuid(Kind::Object, e.id)).collect();
+    assert_eq!(records[&host].1["Ef"], json!(fx));
+    // each effect a record of its own kind, naming its layer, its defaults left out as the app does
+    let (kind, bl) = &records[&fx[0]];
+    assert_eq!(*kind, 100);
+    assert_eq!((bl["r"].clone(), bl["LI"].clone(), bl["Na"].clone()), (json!(20), json!(host), json!("Gaussian Blur")));
+    assert!(bl.get("cB").is_none() && bl.get("Vi").is_none() && bl.get("DI").is_none());
+    assert_eq!(bl["K"][0], json!("ra"));
+    let (kind, s) = &records[&fx[1]];
+    assert_eq!(*kind, 128);
+    assert_eq!((s["w"].clone(), s["a"].clone(), s["aA"].clone()), (json!(3.5), json!(0), json!(false)));
+    assert_eq!(s["c"], json!({"r": 1, "g": 0, "b": 0, "a": 0.5}));
+    let (kind, a) = &records[&fx[2]];
+    assert_eq!(*kind, 104);
+    assert!(["h", "s", "b", "c"].iter().all(|k| a.get(*k).is_none()));
+    let shadow_uuid = p.file.uuid(Kind::Object, p.scenes[0].layers[1].effects[0].id);
+    assert_eq!(records[&row].1["Ef"], json!([shadow_uuid]));
+    let (kind, d) = &records[&shadow_uuid];
+    assert_eq!(*kind, 101);
+    assert_eq!((d["os"].clone(), d["Vi"].clone()), (json!([20, 20]), json!(false)));
+    assert!((d["op"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert!(d.get("gs").is_none());
+    assert_eq!(d["c"], json!({"r": 0, "g": 0, "b": 0}));
+    // read back the same; written again unchanged, every record as it was
+    let back = read(&bytes).unwrap().project;
+    let strip = |list: &[Effect]| list.iter().map(|e| Effect { id: 0, ..e.clone() }).collect::<Vec<_>>();
+    assert_eq!(
+        strip(&back.scenes[0].layers[1].drawings[0].layers[1].effects),
+        strip(&p.scenes[0].layers[1].drawings[0].layers[1].effects)
+    );
+    assert_eq!(strip(&back.scenes[0].layers[1].effects), strip(&p.scenes[0].layers[1].effects));
+    assert_eq!(all_layer_records(&write(&back, &state, NOW + 60).unwrap()), records);
+    // a changed radius writes only its key; a deleted effect goes; the order is the layer's
+    let mut edited = back.clone();
+    let list = &mut edited.scenes[0].layers[1].drawings[0].layers[1].effects;
+    if let EffectKind::GaussianBlur { radius, .. } = &mut list[0].kind {
+        *radius = 12.5;
+    }
+    list.remove(1);
+    list.swap(0, 1);
+    let after = all_layer_records(&write(&edited, &state, NOW + 60).unwrap());
+    assert!(!after.contains_key(&fx[1]));
+    assert_eq!(after[&host].1["Ef"], json!([fx[2], fx[0]]));
+    let mut expected = records[&fx[0]].1.clone();
+    expected["r"] = json!(12.5);
+    expected["LD"] = after[&fx[0]].1["LD"].clone();
+    assert_eq!(after[&fx[0]].1, expected);
+    // a copied drawing's effects get ids of their own
+    let copy = edited.copy_drawing(&edited.scenes[0].layers[1].drawings[0].clone());
+    assert_ne!(copy.layers[1].effects[0].id, edited.scenes[0].layers[1].drawings[0].layers[1].effects[0].id);
+}
+
+#[test]
+fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
+    use crate::effects::{self, Effect, EffectKind};
+    let (mut p, state) = sample();
+    let blur = Effect::new(p.new_id(), effects::GAUSSIAN_BLUR);
+    p.scenes[0].layers[1].drawings[0].layers[1].effects = vec![blur];
+    let host = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
+    let bytes = write(&p, &state, NOW).unwrap();
+    let blur_uuid = all_layer_records(&bytes)[&host].1["Ef"][0].as_str().unwrap().to_owned();
+    // a warp effect with its own keys, and an id naming nothing, put before the blur
+    let warp = json!({"V": 3, "Id": "WARP-1", "LI": host, "Na": "Bend", "LD": "2026-01-01T00:00:00Z",
+        "w": 4, "h": 4, "o": [1, 2, 3], "z": [], "cZ": false});
+    let more = vec![vec![t("WARP-1"), Cell::Int(124), b(&warp)]];
+    let listed = json!(["WARP-1", "MISSING", blur_uuid]);
+    let edited = with_layer_records(
+        &bytes,
+        |uuid, _, j| {
+            if uuid == host {
+                j["Ef"] = listed.clone();
+            }
+        },
+        more,
+    );
+    let opened = read(&edited).unwrap();
+    let l = &opened.project.scenes[0].layers[1].drawings[0].layers[1];
+    assert_eq!(l.effects.len(), 2);
+    assert_eq!(l.effects[0].kind, EffectKind::Other { kind: 124 });
+    assert_eq!(l.effects[0].name, "Bend");
+    assert!(opened.skipped.iter().any(|(w, _)| w.contains("warp")));
+    // saved: the warp's record as it was, the list with its unknown entry in place
+    let again = all_layer_records(&write(&opened.project, &state, NOW).unwrap());
+    assert_eq!(again["WARP-1"], (124, warp.clone()));
+    assert_eq!(again[&host].1["Ef"], listed);
+    // the blur deleted: the others stay where they were
+    let mut p2 = opened.project.clone();
+    p2.scenes[0].layers[1].drawings[0].layers[1].effects.truncate(1);
+    let after = all_layer_records(&write(&p2, &state, NOW).unwrap());
+    assert_eq!(after[&host].1["Ef"], json!(["WARP-1", "MISSING"]));
+    assert!(!after.contains_key(&blur_uuid));
+}

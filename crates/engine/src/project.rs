@@ -5,6 +5,7 @@
 //! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
 
 use crate::colour::Rgba;
+use crate::effects::Effect;
 use crate::keyframes::{Keyframes, OPACITY};
 use crate::projfile::FileIds;
 use crate::raster::Raster;
@@ -38,6 +39,8 @@ pub struct DrawingLayer {
     pub vector: Option<VectorArt>,
     /// Its properties' keyframes, at frames counted from 0 at its drawing's first frame.
     pub keyframes: Keyframes,
+    /// Its effects, run first to last.
+    pub effects: Vec<Effect>,
 }
 
 impl DrawingLayer {
@@ -106,6 +109,8 @@ pub struct AnimationLayer {
     /// The fill tool finds its areas on this row (one at most in a scene).
     pub fill_reference: bool,
     pub drawings: Vec<Drawing>,
+    /// Its effects, run first to last over everything on it.
+    pub effects: Vec<Effect>,
 }
 
 /// A scene: its own timeline of animation layers over a paper colour.
@@ -197,6 +202,7 @@ impl Project {
             opacity: 1.0,
             fill_reference: false,
             drawings: vec![drawing],
+            effects: Vec::new(),
         }
     }
 
@@ -218,6 +224,7 @@ impl Project {
             pixels: Raster::new(self.width, self.height),
             vector: None,
             keyframes: Keyframes::default(),
+            effects: Vec::new(),
         }
     }
 
@@ -232,8 +239,16 @@ impl Project {
         copy.id = self.new_id();
         for layer in &mut copy.layers {
             layer.id = self.new_id();
+            self.renew_effects(&mut layer.effects);
         }
         copy
+    }
+
+    /// Gives copied effects new ids.
+    pub fn renew_effects(&mut self, effects: &mut [Effect]) {
+        for e in effects {
+            e.id = self.new_id();
+        }
     }
 
     /// A name like `base` + " N" not yet used by any of `taken`: the lowest N from 1.

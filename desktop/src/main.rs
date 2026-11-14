@@ -7,6 +7,7 @@
 
 mod brushes;
 mod colour;
+mod easing;
 mod icons;
 mod layers;
 mod popovers;

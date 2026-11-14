@@ -11,6 +11,18 @@ use crate::ui::{c, popover_card};
 /// The segmented control: a track with the chosen segment raised. Returns a newly chosen one.
 pub fn segmented(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: usize, id: &str) -> Option<usize> {
     let p = ui.painter().clone();
+    segmented_on(ui, &p, rect, labels, chosen, id)
+}
+
+/// [`segmented`] painted with `p` (over a popover).
+pub fn segmented_on(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    labels: &[&str],
+    chosen: usize,
+    id: &str,
+) -> Option<usize> {
     p.rect_filled(rect, 8, c(0x383838));
     let n = labels.len().max(1) as f32;
     let w = rect.width() / n;

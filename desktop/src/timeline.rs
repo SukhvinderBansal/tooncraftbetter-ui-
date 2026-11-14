@@ -32,6 +32,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let fw = chrome::FRAME_WIDTH;
     let scroll = state.timeline_scroll;
     let x_of = |frame: u32| cells.left() + chrome::frame_x(frame, fw, scroll);
+    // keyframe mode: the selected row's property rows under it, pushing the rows below down
+    let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
+    let sel_row = tl.rows.iter().position(|r| r.selected);
+    let below = keys.len() as f32 * chrome::KEY_ROW;
+    let y_of = |i: usize| {
+        rows.top() + i as f32 * chrome::TIMELINE_ROW + if sel_row.is_some_and(|s| i > s) { below } else { 0.0 }
+    };
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
     // the ruler: numbers centred in their cells, ticks at the boundaries, the current frame's tab
@@ -58,7 +65,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // the rows: the layers, then the paper's
     let n = tl.rows.len();
     for i in 0..=n {
-        let y = rows.top() + i as f32 * chrome::TIMELINE_ROW;
+        let y = y_of(i);
         if y >= rows.bottom() {
             break;
         }
@@ -194,8 +201,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let x = x_of(tl.frame);
     let column = Rect::from_min_max(pos2(x, rows.top()), pos2(x + fw - 1.0, rows.bottom()));
     let selected = tl.rows.iter().position(|r| r.selected);
+    if let Some(sel) = sel_row {
+        key_rows(ui, session, &p, &clip, (rect, cells), y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, scroll);
+    }
     let framed = selected.map(|sel| {
-        let y = rows.top() + sel as f32 * chrome::TIMELINE_ROW;
+        let y = y_of(sel);
         Rect::from_min_size(pos2(x, y), vec2(fw - 1.0, chrome::TIMELINE_ROW))
     });
     let tint = |r: Rect| {
@@ -241,7 +251,86 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
     }
 
-    bottom_bar(ui, session, bottom, tl);
+    bottom_bar(ui, session, state, bottom, tl);
+}
+
+/// Keyframe mode's property rows from `top` down: the label cells (a tap picks the row), and in
+/// the cells the picked row's band over the drawing and each key's diamond (a tap picks the key).
+fn key_rows(
+    ui: &mut Ui,
+    session: &Session,
+    p: &egui::Painter,
+    clip: &egui::Painter,
+    (rect, cells): (Rect, Rect),
+    top: f32,
+    keys: &[tooncraft_core::KeyRowInfo],
+    tl: &TimelineInfo,
+    x_of: &dyn Fn(u32) -> f32,
+    scroll: f32,
+) {
+    let fw = chrome::FRAME_WIDTH;
+    let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
+    for (k, row) in keys.iter().enumerate() {
+        let y = top + k as f32 * chrome::KEY_ROW;
+        p.rect_filled(
+            Rect::from_min_size(pos2(rect.left(), y), vec2(chrome::KEY_INSET, chrome::KEY_ROW)),
+            0,
+            c(DARK.key_strip),
+        );
+        let cell = Rect::from_min_max(
+            pos2(rect.left() + chrome::KEY_INSET, y),
+            pos2(rect.left() + chrome::LAYER_COLUMN, y + chrome::KEY_ROW - 1.0),
+        );
+        p.rect_filled(cell, 4, c(if row.selected { DARK.row_selected } else { DARK.row }));
+        label(
+            p,
+            pos2(rect.left() + chrome::KEY_LABEL_X, cell.center().y),
+            Align2::LEFT_CENTER,
+            &row.label,
+            12.0,
+            c(DARK.key_label),
+        );
+        let cross = Rect::from_min_size(
+            pos2(rect.left() + chrome::KEY_CROSS_X, y),
+            vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
+        );
+        crate::icons::draw_on(p, cross, Icon::Cross, c(DARK.key_label), c(DARK.row));
+        if ui.interact(cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked() {
+            session.pick_key_row(Some(k as u32));
+        }
+        // the picked row's band over the drawing's frames
+        if row.selected
+            && let Some(d) = drawing
+        {
+            let band = Rect::from_min_size(
+                pos2(x_of(d.start), y),
+                vec2(chrome::cell_width(d.length, fw), chrome::KEY_ROW - 1.0),
+            );
+            clip.rect_filled(band, 4, c(DARK.accent3));
+        }
+        let cells_row = Rect::from_min_max(pos2(cells.left(), y), pos2(cells.right(), y + chrome::KEY_ROW));
+        let response = ui.interact(cells_row, ui.scope_id().with(("key cells", k)), Sense::click());
+        for &f in &row.keys {
+            let centre = pos2(x_of(f) + (fw - 1.0) / 2.0, y + chrome::KEY_ROW / 2.0);
+            let r = chrome::KEY_DIAMOND / 2.0;
+            let diamond =
+                vec![centre + vec2(0.0, -r), centre + vec2(r, 0.0), centre + vec2(0.0, r), centre + vec2(-r, 0.0)];
+            if row.picked == Some(f) {
+                clip.add(egui::Shape::convex_polygon(diamond, c(DARK.key_picked), Stroke::new(1.5, c(DARK.key))));
+            } else {
+                clip.add(egui::Shape::convex_polygon(diamond, c(DARK.key), Stroke::new(1.0, c(DARK.background2))));
+            }
+        }
+        if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let frame = chrome::frame_at(at.x - cells.left(), fw, scroll);
+            if !(row.keys.contains(&frame) && session.pick_key(k as u32, frame)) {
+                session.pick_key_row(Some(k as u32));
+                session.go_to_frame(frame);
+            }
+        }
+    }
 }
 
 /// A 5-unit checker of the thumbnails' light and dark squares over `rect`.
@@ -337,7 +426,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     }
 }
 
-fn bottom_bar(ui: &mut Ui, session: &Session, bar: Rect, tl: &TimelineInfo) {
+fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl: &TimelineInfo) {
     let sq = |x: f32| Rect::from_min_size(pos2(bar.left() + x, bar.top()), vec2(44.0, 44.0));
     if icon_button(ui, sq(0.0), Icon::Add, false, true, "add layer").clicked() {
         session.add_layer();
@@ -350,8 +439,36 @@ fn bottom_bar(ui: &mut Ui, session: &Session, bar: Rect, tl: &TimelineInfo) {
         session.set_keyframe_mode(!tl.keyframe_mode);
     }
     let p = ui.painter().clone();
-    // the text buttons sit at the right end
     let right = bar.right();
+    // a key picked: the curves and the keyframe buttons
+    if tl.keyframe_mode && session.key_picked() {
+        let curves_open = state.popover == Some(Popover::Easing);
+        if icon_button(ui, sq(chrome::CURVES_X), Icon::Curves, curves_open, true, "curves").clicked() {
+            state.popover = if curves_open { None } else { Some(Popover::Easing) };
+            state.popover_anchor = pos2(bar.left() + chrome::CURVES_X + 22.0, bar.top());
+        }
+        let delete = Rect::from_min_size(
+            pos2(right - chrome::DELETE_KEY_WIDTH - 20.0, bar.top()),
+            vec2(chrome::DELETE_KEY_WIDTH, 44.0),
+        );
+        let add = Rect::from_min_size(
+            pos2(delete.left() - 40.0 - chrome::ADD_KEY_WIDTH, bar.top()),
+            vec2(chrome::ADD_KEY_WIDTH, 44.0),
+        );
+        for (text, r) in [("Add Keyframe", add), ("Delete Keyframe", delete)] {
+            label(&p, r.center(), Align2::CENTER_CENTER, text, 16.5, c(DARK.icon));
+            if ui.interact(r, ui.scope_id().with(text), Sense::click()).clicked() {
+                if text == "Add Keyframe" {
+                    session.add_keyframe();
+                } else {
+                    session.delete_keyframe();
+                    state.popover = None;
+                }
+            }
+        }
+        return;
+    }
+    // the text buttons sit at the right end
     for (text, x, w, size) in [
         ("Add Drawing", right - 349.0, 106.0, 17.5),
         ("Duplicate", right - 206.0, 82.0, 16.0),

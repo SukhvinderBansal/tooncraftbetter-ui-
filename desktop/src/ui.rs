@@ -80,6 +80,8 @@ pub enum Popover {
     Brushes,
     /// The Settings sheet (the menu's Settings, or the fill tool's More).
     Settings,
+    /// The picked key's easing curve.
+    Easing,
 }
 
 impl UiState {
@@ -137,8 +139,12 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let ppp = ui.ctx().pixels_per_point();
     let tools = session.tool_state();
     let tl = session.timeline();
-    let timeline_h =
-        if state.fullscreen { 0.0 } else { chrome::timeline_height(tl.rows.len() as u32 + 1, tl.expanded) };
+    let key_rows = if tl.keyframe_mode { session.key_rows().len() as u32 } else { 0 };
+    let timeline_h = if state.fullscreen {
+        0.0
+    } else {
+        chrome::timeline_height_with_keys(tl.rows.len() as u32 + 1, key_rows, tl.expanded)
+    };
     let bars = if state.fullscreen { 0.0 } else { chrome::TOP_BAR };
     let side = if state.fullscreen { 0.0 } else { chrome::SIDE_BAR };
     let canvas = Rect::from_min_max(
@@ -600,6 +606,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             r
         }
+        Popover::Easing => match crate::easing::show(ui, session, state.popover_anchor, screen) {
+            Some(r) => r,
+            None => {
+                state.popover = None;
+                return;
+            }
+        },
         Popover::Scenes => match crate::popovers::scenes(ui, session, state.popover_anchor) {
             (true, _) => {
                 state.popover = None;

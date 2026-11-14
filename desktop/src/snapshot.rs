@@ -79,6 +79,41 @@ pub fn run(args: &[String]) -> Result<(), String> {
             });
         }
     }
+    // `keyframes` / `easing`: a drawing held six frames with opacity keys, one picked (and its
+    // curve's popover open)
+    if scene == "keyframes" || scene == "easing" {
+        session.set_timeline_expanded(true);
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw as f32 * (0.35 + 0.15 * i as f32),
+                y: ph as f32 * 0.3,
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+        for _ in 0..5 {
+            session.extend_drawing();
+        }
+        session.set_keyframe_mode(true);
+        session.pick_key_row(Some(3));
+        session.go_to_frame(2);
+        session.add_keyframe();
+        session.go_to_frame(5);
+        session.add_keyframe();
+        session.pick_key(3, 5);
+        if scene == "easing" {
+            session.set_easing_kind(1);
+            state.popover = Some(crate::ui::Popover::Easing);
+            state.popover_anchor =
+                egui::pos2(tooncraft_core::chrome::CURVES_X + 22.0, h - tooncraft_core::chrome::TIMELINE_BOTTOM);
+        }
+    }
     let header = h - tooncraft_core::chrome::timeline_height(2, true);
     match scene {
         "rowmenu" => {

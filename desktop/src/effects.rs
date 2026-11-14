@@ -179,6 +179,7 @@ fn setting_row(
             }
         }
         EffectRowKind::Colour { r: red, g, b, a, .. } => {
+            let well_at = pos2(r.right() - 15.0 - 15.0, r.center().y);
             p.text(
                 label_at(r.center().y),
                 Align2::LEFT_CENTER,
@@ -186,16 +187,27 @@ fn setting_row(
                 FontId::proportional(15.0),
                 c(DARK.foreground),
             );
-            let well = Rect::from_center_size(pos2(r.right() - 15.0 - 14.0, r.center().y), vec2(28.0, 28.0));
-            // a checker under the colour, so its alpha shows
-            p.rect_filled(well, 6, egui::Color32::WHITE);
-            for q in [vec2(0.0, 0.0), vec2(14.0, 14.0)] {
-                p.rect_filled(Rect::from_min_size(well.min + q, vec2(14.0, 14.0)), 0, c(0xC8C8C8));
-            }
+            // a round well: a checker's two halves under the colour, so its alpha shows
+            p.circle_filled(well_at, 15.0, egui::Color32::WHITE);
+            p.add(egui::Shape::convex_polygon(
+                (0..=16)
+                    .map(|k| {
+                        let t = std::f32::consts::PI * (0.25 + k as f32 / 16.0);
+                        well_at + vec2(t.cos(), t.sin()) * 15.0
+                    })
+                    .collect(),
+                c(0xC8C8C8),
+                Stroke::NONE,
+            ));
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             let fill = egui::Color32::from_rgba_unmultiplied(byte(*red), byte(*g), byte(*b), byte(*a));
-            p.rect_filled(well, 6, fill);
-            p.rect_stroke(well, 6, Stroke::new(1.0, c(0x434343)), egui::StrokeKind::Inside);
+            p.circle_filled(well_at, 15.0, fill);
+            p.circle_stroke(well_at, 15.0, Stroke::new(1.0, c(0x434343)));
+            let well = Rect::from_center_size(well_at, vec2(36.0, 36.0));
+            if ui.interact(well, key, Sense::click()).clicked() && session.edit_effect_colour(row, id) {
+                state.popover = Some(crate::ui::Popover::Colour);
+                state.popover_anchor = pos2(well_at.x, well_at.y - 15.0);
+            }
         }
         EffectRowKind::Choice { options, chosen } => {
             p.text(label_at(r.center().y), Align2::LEFT_CENTER, &spec.label, FontId::proportional(14.0), c(0xB5B5B5));

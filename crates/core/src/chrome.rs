@@ -237,6 +237,31 @@ pub fn cell_width(length: u32, frame_width: f32) -> f32 {
     (frame_width * length.max(1) as f32 - 1.0).max(1.0)
 }
 
+/// The FX button (it shows once a layer of the scene has effects): its left on a narrow screen and
+/// its width; beside it the onion skin and loop buttons move right to make room.
+pub const FX_X: f32 = 123.0;
+pub const FX_WIDTH: f32 = 51.0;
+
+/// As [`header_layout`], with the FX button's left after the others when `fx` shows it.
+#[uniffi::export]
+pub fn header_layout_fx(width: f32, fx: bool) -> Vec<f32> {
+    let mut xs = header_layout(width);
+    if fx {
+        // on a narrow screen the onion skin and loop buttons follow it
+        if width <= WIDE_SCREEN {
+            let after = FX_X + FX_WIDTH;
+            if let Some(onion) = xs.get_mut(2) {
+                *onion = after;
+            }
+            if let Some(lp) = xs.get_mut(3) {
+                *lp = after + 51.0;
+            }
+        }
+        xs.push(FX_X);
+    }
+    xs
+}
+
 /// Which header button positions to use for a screen `width` wide: on a wide screen the groups
 /// spread out.
 #[uniffi::export]
@@ -452,6 +477,15 @@ mod tests {
         assert_eq!(frame_at(5.0, f32::NAN, 0.0), 1);
         assert_eq!(cell_width(1, 80.0), 79.0);
         assert_eq!(cell_width(3, 80.0), 239.0);
+    }
+
+    #[test]
+    fn the_fx_button_pushes_the_onion_skin_and_loop_along_on_a_narrow_screen() {
+        let xs = header_layout_fx(744.0, true);
+        assert_eq!((xs[2], xs[3], xs[10]), (174.0, 225.0, 123.0));
+        assert_eq!(header_layout_fx(744.0, false), header_layout(744.0));
+        let wide = header_layout_fx(1133.0, true);
+        assert_eq!(wide[2], header_layout(1133.0)[2]);
     }
 
     #[test]

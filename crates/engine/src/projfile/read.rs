@@ -1383,6 +1383,7 @@ impl Reader {
             st.onion = onion(o);
         }
         st.magnetic = bool_at(e, "mT").unwrap_or(true);
+        st.effects_enabled = bool_at(e, "eE").unwrap_or(true);
         // newer files keep these per scene (pairs of the scene's UUID and its state), older ones once
         let pairs = array_at(e, "pCS");
         let own = pairs

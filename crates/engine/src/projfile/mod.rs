@@ -77,6 +77,8 @@ pub struct EditState {
     pub looping: Loop,
     pub magnetic: bool,
     pub keyframe_mode: bool,
+    /// Effects show (the timeline's FX switch).
+    pub effects_enabled: bool,
     /// The export settings the project keeps.
     pub export: ProjectExport,
 }
@@ -109,6 +111,7 @@ impl Default for EditState {
             looping: Loop::default(),
             magnetic: true,
             keyframe_mode: false,
+            effects_enabled: true,
             export: ProjectExport::default(),
         }
     }

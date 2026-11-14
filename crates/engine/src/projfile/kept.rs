@@ -374,6 +374,7 @@ pub struct EditView {
     pub looping: Loop,
     pub magnetic: bool,
     pub keyframe_mode: bool,
+    pub effects_enabled: bool,
     pub export: super::ProjectExport,
 }
 
@@ -397,6 +398,7 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
         looping: state.looping,
         magnetic: state.magnetic,
         keyframe_mode: state.keyframe_mode,
+        effects_enabled: state.effects_enabled,
         export: state.export,
     }
 }

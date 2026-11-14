@@ -220,7 +220,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         p.rect_filled(right, 0, c(DARK.background2));
         top_bar(ui, session, state, top, &tools);
         tool_bar(ui, session, state, left, tools.tool);
-        right_bar(ui, session, state, right, &tools, tl.has_drawing);
+        right_bar(ui, session, state, right, &tools);
         if state.layers_open {
             crate::layers::show(ui, session, state, layers_part);
         }
@@ -469,14 +469,7 @@ fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, curr
     }
 }
 
-fn right_bar(
-    ui: &mut Ui,
-    session: &Session,
-    state: &mut UiState,
-    bar: Rect,
-    tools: &tooncraft_core::ToolState,
-    has_drawing: bool,
-) {
+fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {
     let button = |i: f32| {
         Rect::from_min_size(pos2(bar.left(), bar.top() + i * chrome::BUTTON), vec2(chrome::BUTTON, chrome::BUTTON))
     };
@@ -493,8 +486,10 @@ fn right_bar(
     if icon_button(ui, button(2.0), Icon::Properties, state.properties_open, true, "properties").clicked() {
         state.properties_open = !state.properties_open;
     }
-    if has_drawing && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
-        session.delete_drawing();
+    // the trash: the effect selected in the open Properties panel, else the drawing
+    let shown = state.properties_open.then_some(state.properties_tab == 1);
+    if session.trash_shown(shown) && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
+        session.trash(shown);
     }
     let undo = Rect::from_min_size(pos2(bar.left(), bar.top() + chrome::UNDO_Y), vec2(chrome::BUTTON, chrome::BUTTON));
     let redo = Rect::from_min_size(pos2(bar.left(), bar.top() + chrome::REDO_Y), vec2(chrome::BUTTON, chrome::BUTTON));

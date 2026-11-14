@@ -74,6 +74,29 @@ impl Session {
         self.edit(|e| e.set_effect_colour(row, id, control, Rgba::new(r, g, b, a)))
     }
 
+    /// Opens effect `id`'s colour well: the colour picker edits its colour until
+    /// [`Session::end_effect_colour`] (call it when the picker closes). False when it has none.
+    pub fn edit_effect_colour(&self, row: bool, id: u64) -> bool {
+        self.edit(|e| e.edit_effect_colour(row, id))
+    }
+
+    /// The colour picker closed: it goes back to the brush's colour.
+    pub fn end_effect_colour(&self) {
+        self.edit(|e| e.end_effect_colour());
+    }
+
+    /// Whether the right bar's trash shows (`properties`: the Properties panel's tab while it is
+    /// open, true for the row's).
+    pub fn trash_shown(&self, properties: Option<bool>) -> bool {
+        self.edit(|e| e.trash_shown(properties))
+    }
+
+    /// The right bar's trash: deletes the effect selected in the open Properties panel, else the
+    /// drawing.
+    pub fn trash(&self, properties: Option<bool>) -> bool {
+        self.edit(|e| e.trash(properties))
+    }
+
     /// Whether effects show on the canvas (the timeline's FX switch).
     pub fn effects_enabled(&self) -> bool {
         self.edit(|e| e.effects_enabled())

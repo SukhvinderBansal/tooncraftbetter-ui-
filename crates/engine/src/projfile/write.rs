@@ -1295,6 +1295,7 @@ impl<'a> Writer<'a> {
             "cTH": null,
             "exS": export_settings(None, &view.export, (p.width, p.height), &scene),
             "mT": view.magnetic,
+            "eE": view.effects_enabled,
             "sP": [],
             "cAG": [],
             "cCG": [],
@@ -1330,6 +1331,9 @@ impl<'a> Writer<'a> {
         }
         if view.magnetic != then.magnetic {
             m.insert("mT".into(), json!(view.magnetic));
+        }
+        if view.effects_enabled != then.effects_enabled {
+            m.insert("eE".into(), json!(view.effects_enabled));
         }
         if view.export != then.export {
             let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));

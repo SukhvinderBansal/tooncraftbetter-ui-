@@ -236,6 +236,9 @@ pub struct TimelineInfo {
     pub looping: bool,
     pub magnetic: bool,
     pub keyframe_mode: bool,
+    /// Some layer of the scene has effects (the FX button shows), and whether they show.
+    pub has_effects: bool,
+    pub effects_enabled: bool,
     pub expanded: bool,
     /// The rows, the top one first; the paper's row comes after them.
     pub rows: Vec<RowInfo>,
@@ -326,8 +329,10 @@ pub struct Editor {
     effects_enabled: bool,
     effect_quality: usize,
     effects: tooncraft_engine::effects::EffectCache,
-    /// The effect whose settings card shows.
+    /// The effect whose settings card shows; the effect colour the picker edits in place of the
+    /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
+    colour_target: Option<(bool, Id, f32)>,
     revision: u64,
 }
 
@@ -389,6 +394,7 @@ impl Editor {
             effect_quality: tooncraft_engine::effects::render::DEFAULT_QUALITY,
             effects: tooncraft_engine::effects::EffectCache::default(),
             effect_pick: None,
+            colour_target: None,
             revision: 1,
         };
         e.fit();
@@ -860,11 +866,16 @@ impl Editor {
         dx.atan2(-dy)
     }
 
+    /// The colour the picker shows: an effect's while one of its wells is open, else the brush's.
     pub fn colour(&self) -> Rgba {
-        self.colour
+        self.effect_colour().unwrap_or(self.colour)
     }
 
     pub fn set_colour(&mut self, c: Rgba) {
+        if self.colour_target.is_some() {
+            self.set_target_colour(c);
+            return;
+        }
         self.colour = c.clamped();
         let (h, s, _) = self.colour.to_hsv();
         // a grey has no hue of its own: the picker keeps the last one
@@ -876,6 +887,13 @@ impl Editor {
 
     /// The colour from hue (degrees), saturation and brightness: the picker's way.
     pub fn set_colour_hsv(&mut self, h: f32, s: f32, v: f32) {
+        if self.colour_target.is_some() {
+            if h.is_finite() {
+                self.hue = h.clamp(0.0, 360.0);
+            }
+            self.set_target_colour(Rgba::from_hsv(h, s, v));
+            return;
+        }
         self.colour = Rgba::from_hsv(h, s, v);
         if h.is_finite() {
             self.hue = h.clamp(0.0, 360.0);
@@ -885,7 +903,7 @@ impl Editor {
 
     /// The picker's hue, saturation and brightness of the colour.
     pub fn colour_hsv(&self) -> (f32, f32, f32) {
-        let (_, s, v) = self.colour.to_hsv();
+        let (_, s, v) = self.colour().to_hsv();
         (self.hue, s, v)
     }
 
@@ -926,8 +944,13 @@ impl Editor {
         self.recent.truncate(RECENT_KEPT);
     }
 
-    /// A colour picker closed: the colour it ends on joins the recent ones.
+    /// A colour picker closed: the colour it ends on joins the recent ones; one opened for an
+    /// effect's well goes back to the brush's colour.
     pub fn colour_picker_closed(&mut self) {
+        if self.colour_target.is_some() {
+            self.end_effect_colour();
+            return;
+        }
         self.remember_colour();
         self.changed();
     }
@@ -2119,6 +2142,7 @@ impl Editor {
         self.looping = state.looping;
         self.magnetic = state.magnetic;
         self.keyframe_mode = state.keyframe_mode;
+        self.effects_enabled = state.effects_enabled;
         self.export = state.export;
         self.flip = (false, false);
         self.fit();
@@ -2137,6 +2161,7 @@ impl Editor {
             looping: self.looping,
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
+            effects_enabled: self.effects_enabled,
             export: self.export,
         }
     }
@@ -2316,6 +2341,12 @@ impl Editor {
             looping: self.looping.enabled,
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
+            has_effects: clip.is_some_and(|c| {
+                c.layers.iter().any(|r| {
+                    !r.effects.is_empty() || r.drawings.iter().flat_map(|d| &d.layers).any(|l| !l.effects.is_empty())
+                })
+            }),
+            effects_enabled: self.effects_enabled,
             expanded: self.timeline_expanded,
             rows,
             background_visible: clip.is_some_and(|c| c.background_visible),

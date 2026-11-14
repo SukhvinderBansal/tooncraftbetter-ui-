@@ -369,7 +369,7 @@ fn thumbnail(
 }
 
 fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, tl: &TimelineInfo) {
-    let xs = chrome::header_layout(header.width());
+    let xs = chrome::header_layout_fx(header.width(), tl.has_effects);
     let at = |i: usize, w: f32| {
         Rect::from_min_size(
             pos2(header.left() + xs.get(i).copied().unwrap_or(0.0), header.top()),
@@ -423,6 +423,19 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     let eject = at(9, 50.0);
     if icon_button(ui, eject, if tl.expanded { Icon::UnEject } else { Icon::Eject }, false, true, "eject").clicked() {
         session.set_timeline_expanded(!tl.expanded);
+    }
+    // FX: effects shown or not, once a layer has some
+    if tl.has_effects {
+        let fx = at(10, chrome::FX_WIDTH);
+        let response = ui.interact(fx, ui.scope_id().with("fx"), Sense::click());
+        if tl.effects_enabled {
+            crate::ui::highlight(&p, fx);
+        }
+        let colour = c(if tl.effects_enabled { DARK.foreground } else { DARK.icon });
+        p.text(fx.center(), Align2::CENTER_CENTER, "FX", crate::ui::semibold(20.0), colour);
+        if response.clicked() {
+            session.set_effects_enabled(!tl.effects_enabled);
+        }
     }
 }
 

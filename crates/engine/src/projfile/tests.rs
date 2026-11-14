@@ -156,6 +156,7 @@ pub(crate) fn sample() -> (Project, EditState) {
     state.looping = Loop { enabled: true, start: Some(2), end: Some(6), mode: LoopMode::Boomerang };
     state.magnetic = false;
     state.keyframe_mode = true;
+    state.effects_enabled = false;
     (p, state)
 }
 

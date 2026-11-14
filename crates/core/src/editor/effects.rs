@@ -626,6 +626,79 @@ impl Editor {
             keyed_or_plain(e, &now, control, local, set)
         })
     }
+
+    // ---- an effect's colour well, edited by the colour picker ----
+
+    /// Opens effect `id`'s colour well: the picker shows and changes its colour (straight alpha
+    /// kept) until [`Editor::end_effect_colour`]. False when it has no colour.
+    pub fn edit_effect_colour(&mut self, row: bool, id: Id) -> bool {
+        let local = self.effect_frame(row);
+        let colour =
+            self.effect_list(row).and_then(|l| l.iter().find(|e| e.id == id)).and_then(|e| colour_of(&e.at(local)));
+        let Some(c) = colour else { return false };
+        let brush_hue = self.colour_target.map_or(self.hue, |(_, _, h)| h);
+        self.colour_target = Some((row, id, brush_hue));
+        let (h, s, _) = c.to_hsv();
+        if s > 0.0 {
+            self.hue = h;
+        }
+        self.changed();
+        true
+    }
+
+    /// The colour picker goes back to the brush's colour (and hue).
+    pub fn end_effect_colour(&mut self) {
+        if let Some((_, _, hue)) = self.colour_target.take() {
+            self.hue = hue;
+            self.changed();
+        }
+    }
+
+    /// The colour of the effect whose well is open, at the current frame.
+    pub(super) fn effect_colour(&self) -> Option<Rgba> {
+        let (row, id, _) = self.colour_target?;
+        let e = self.effect_list(row)?.iter().find(|e| e.id == id)?;
+        colour_of(&e.at(self.effect_frame(row)))
+    }
+
+    /// Sets the colour of the effect whose well is open (its alpha as it was).
+    pub(super) fn set_target_colour(&mut self, c: Rgba) {
+        let Some((row, id, _)) = self.colour_target else { return };
+        let alpha = self.effect_colour().map_or(1.0, |was| was.a);
+        self.set_effect_colour(row, id, EffectControl::Colour, c.with_alpha(alpha));
+    }
+
+    // ---- the right bar's trash ----
+
+    /// What the right bar's trash deletes: the selected effect while the Properties panel shows
+    /// its layer (`properties`: its tab, the row's or the drawing layer's), else the drawing.
+    fn trash_effect(&self, properties: Option<bool>) -> Option<(bool, Id)> {
+        let row = properties?;
+        let id = self.effect_pick?;
+        self.effect_list(row)?.iter().any(|e| e.id == id).then_some((row, id))
+    }
+
+    /// Whether the trash shows: an effect to delete, or a drawing.
+    pub fn trash_shown(&self, properties: Option<bool>) -> bool {
+        self.trash_effect(properties).is_some() || self.current_drawing().is_some()
+    }
+
+    /// The trash tapped: deletes the selected effect, else the drawing.
+    pub fn trash(&mut self, properties: Option<bool>) -> bool {
+        match self.trash_effect(properties) {
+            Some((row, id)) => self.delete_effect(row, id),
+            None => self.delete_drawing(),
+        }
+    }
+}
+
+/// The colour an effect's well shows (a shadow's opacity as its alpha), if it has one.
+fn colour_of(k: &EffectKind) -> Option<Rgba> {
+    match k {
+        EffectKind::DropShadow { colour, opacity, .. } => Some(colour.with_alpha(*opacity)),
+        EffectKind::ChromaKey { colour, .. } | EffectKind::Stroke { colour, .. } => Some(*colour),
+        _ => None,
+    }
 }
 
 /// Keys control `control` of `e` at `local` with its value in `now` where its channel has keys;
@@ -763,6 +836,42 @@ mod tests {
         );
         // the plain radius stays as it was
         assert!(matches!(list[0].kind, EffectKind::DropShadow { radius, .. } if radius == 20.0));
+    }
+
+    #[test]
+    fn a_colour_well_takes_the_pickers_colour_and_gives_the_brush_its_own_back() {
+        let mut e = editor();
+        e.set_colour(Rgba::from_rgb_hex(0x336699));
+        e.add_effect(false, effects::DROP_SHADOW);
+        let id = e.effects(false)[0].id;
+        assert!(e.edit_effect_colour(false, id));
+        // the picker shows the shadow's colour, and a change goes to it with its opacity kept
+        assert_eq!(e.colour().rgb_hex(), 0x000000);
+        e.set_colour_hsv(0.0, 1.0, 1.0);
+        let card = e.effect_card(false).unwrap();
+        assert!(matches!(card.rows[1].kind, EffectRowKind::Colour { r, a, .. } if r == 1.0 && (a - 0.6).abs() < 1e-6));
+        e.end_effect_colour();
+        assert_eq!(e.colour().rgb_hex(), 0x336699);
+        // an effect without a colour has no well
+        e.add_effect(false, effects::GAUSSIAN_BLUR);
+        let blur = e.effects(false)[1].id;
+        assert!(!e.edit_effect_colour(false, blur));
+    }
+
+    #[test]
+    fn the_trash_deletes_the_selected_effect_where_the_panel_shows_it_else_the_drawing() {
+        let mut e = editor();
+        e.add_effect(true, effects::GAUSSIAN_BLUR);
+        assert!(e.trash_shown(Some(true)));
+        // the panel shut or on the other tab: the drawing goes
+        assert_eq!(e.trash_effect(None), None);
+        assert_eq!(e.trash_effect(Some(false)), None);
+        assert!(e.trash(Some(true)));
+        assert!(e.effects(true).is_empty());
+        assert!(e.current_drawing().is_some());
+        assert!(e.trash(Some(true)));
+        assert!(e.current_drawing().is_none());
+        assert!(!e.trash_shown(None));
     }
 
     #[test]

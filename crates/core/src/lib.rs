@@ -86,8 +86,9 @@ pub use tool_api::{FillBlendMode, FillControl, FillOptions};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 pub use transform_api::{
-    TransformLooks, TransformOptions, scaling_mode_available, scaling_mode_icon, scaling_mode_label, scaling_modes,
-    transform_action_icon, transform_looks,
+    ResizeFilter, TransformLooks, TransformOptions, resize_filter_icon, resize_filter_label, resize_filters,
+    scaling_mode_available, scaling_mode_icon, scaling_mode_label, scaling_modes, transform_action_icon,
+    transform_looks,
 };
 
 /// A canvas's size in pixels.
@@ -549,8 +550,9 @@ impl Session {
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
+        let time = self.shared.started.elapsed().as_secs_f32();
         let mut st = self.shared.state.lock();
-        draw(&mut st.editor, renderer, device, queue, target, size)
+        draw(&mut st.editor, renderer, device, queue, target, size, time)
     }
 }
 
@@ -584,9 +586,14 @@ pub(crate) fn draw(
     queue: &wgpu::Queue,
     target: &wgpu::TextureView,
     size: (u32, u32),
+    time: f32,
 ) -> wgpu::CommandBuffer {
     let m = editor.view().to_screen();
-    let frame = editor.render_frame();
+    let mut frame = editor.render_frame();
+    // the selection's hatching moves with the clock
+    if let Some(s) = frame.selection.as_mut() {
+        s.time = time % 100_000.0;
+    }
     let surround = Rgba::from_rgb_hex(chrome::DARK.background0);
     renderer.render(
         device,

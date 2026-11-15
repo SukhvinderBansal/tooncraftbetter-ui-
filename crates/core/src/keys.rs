@@ -481,7 +481,7 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
             true
         }
         Shortcut::Tool { tool } => {
-            e.tap_tool(tool);
+            e.pick_tool(tool);
             true
         }
         Shortcut::SmallerBrush | Shortcut::LargerBrush => {

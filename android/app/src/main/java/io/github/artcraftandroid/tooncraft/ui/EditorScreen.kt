@@ -60,7 +60,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -157,6 +157,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, onScalingModes = { x, y ->
             popover = if (popover == Popover.SCALING_MODES) null else Popover.SCALING_MODES
             anchor = Offset(x, y)
+        }, onResizingFilters = { x, y ->
+            popover = if (popover == Popover.RESIZING_FILTERS) null else Popover.RESIZING_FILTERS
+            anchor = Offset(x, y)
         })
         // the tool bar
         tools().forEachIndexed { i, tool ->
@@ -249,6 +252,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.SCALING_MODES -> ScalingModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.RESIZING_FILTERS -> ResizingFilterList(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> TransformMenuPopover(s, vm, w)
         }
         val settingsTab = vm.settingsTab
@@ -276,6 +280,7 @@ private fun TopBar(
     onFullscreen: () -> Unit,
     onFillMore: () -> Unit,
     onScalingModes: (Float, Float) -> Unit,
+    onResizingFilters: (Float, Float) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -302,7 +307,7 @@ private fun TopBar(
         Canvas(Modifier.fillMaxSize().clickable(onClick = onFullscreen)) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.2f)) }
     }
     if (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.POINTER) {
-        TransformOptions(s, vm, w, onScalingModes)
+        TransformOptions(s, vm, w, onScalingModes, onResizingFilters)
         return
     }
     if (!tools.tool.hasOptions()) return
@@ -463,6 +468,16 @@ private fun RightBar(
         At(x, z.topBar + 3 * z.button, z.button, z.button) {
             IconButton(Icon.TRASH, modifier = Modifier.fillMaxSize()) {
                 s.trash(properties)
+                vm.changed()
+            }
+        }
+    }
+    // with a selection, the button letting it go, below the trash
+    val selected = remember(vm.version) { s.hasSelection() }
+    if (selected) {
+        At(x, z.topBar + (if (trashShown) 4 else 3) * z.button, z.button, z.button) {
+            IconButton(Icon.CLEAR_SELECTION, modifier = Modifier.fillMaxSize()) {
+                s.clearSelection()
                 vm.changed()
             }
         }

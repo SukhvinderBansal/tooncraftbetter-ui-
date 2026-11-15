@@ -97,11 +97,11 @@ pub fn menu(ui: &mut Ui, session: &Session) -> Option<Rect> {
 }
 
 /// The transform tool's options in the top bar: snapping, the scaling mode (its list opens
-/// under it) and the two flips.
+/// under it), the resizing filter while it works on a selection (its list too) and the two flips.
 pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
     let o = session.transform_options();
     let l = transform_looks();
-    let lefts = chrome::transform_option_lefts(bar.right());
+    let lefts = chrome::transform_option_lefts(bar.right(), o.filter.is_some());
     let rect = |i: usize| {
         let x = lefts.get(i).copied().unwrap_or(bar.left());
         Rect::from_min_size(pos2(x, bar.center().y - l.option_height / 2.0), vec2(l.option_width, l.option_height))
@@ -123,12 +123,78 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
         state.popover = if open { None } else { Some(Popover::ScalingMode) };
         state.popover_anchor = pos2(mode.center().x, mode.bottom());
     }
-    if icon(ui, rect(2), Icon::FlipAcross, false, "flip across") {
+    let flips = lefts.len().saturating_sub(2);
+    if let Some(f) = o.filter {
+        let r = rect(2);
+        let open = state.popover == Some(Popover::ResizingFilter);
+        if icon(ui, r, tooncraft_core::resize_filter_icon(f), open, "resizing filter") {
+            state.popover = if open { None } else { Some(Popover::ResizingFilter) };
+            state.popover_anchor = pos2(r.center().x, r.bottom());
+        }
+    }
+    if icon(ui, rect(flips), Icon::FlipAcross, false, "flip across") {
         session.flip_layer(true);
     }
-    if icon(ui, rect(3), Icon::FlipDown, false, "flip down") {
+    if icon(ui, rect(flips + 1), Icon::FlipDown, false, "flip down") {
         session.flip_layer(false);
     }
+}
+
+/// A drop-down list under `anchor`: the title, then each item (its icon and label; those not
+/// usable greyed, the current one ticked). Returns its card and the item picked.
+fn option_list(ui: &mut Ui, title: &str, items: &[(Icon, String, bool, bool)], anchor: Pos2) -> (Rect, Option<usize>) {
+    let size = vec2(220.0, 50.0 + 44.0 * items.len() as f32 + 8.0);
+    let screen = ui.ctx().content_rect();
+    let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
+    let r = Rect::from_min_size(pos2(left, anchor.y + 8.0), size);
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with(("option list", title)));
+    let p = ui.ctx().layer_painter(layer);
+    popover_card(&p, r);
+    p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_CENTER, title, semibold(19.0), c(DARK.foreground));
+    let mut picked = None;
+    for (i, (which, label, usable, current)) in items.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(r.left(), r.top() + 50.0 + 44.0 * i as f32), vec2(r.width(), 44.0));
+        let colour = if *usable { c(DARK.menu_label) } else { c(DARK.menu_label).gamma_multiply(0.3) };
+        icons::draw(
+            &p,
+            Rect::from_center_size(pos2(row.left() + 29.0, row.center().y), vec2(38.0, 38.0)),
+            *which,
+            colour,
+        );
+        p.text(pos2(row.left() + 53.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(17.0), colour);
+        if *current {
+            let t = pos2(row.right() - 24.0, row.center().y);
+            p.add(Shape::line(
+                vec![t + vec2(-6.0, 0.0), t + vec2(-2.0, 4.0), t + vec2(6.0, -5.0)],
+                Stroke::new(2.0, c(DARK.accent1)),
+            ));
+        }
+        let area = egui::Area::new(ui.scope_id().with(("option row", title, i)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(row.min);
+        if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner && *usable {
+            picked = Some(i);
+        }
+    }
+    (r, picked)
+}
+
+/// The resizing filters under their button, the current one ticked. Returns its card and
+/// whether one was picked.
+pub fn filter_list(ui: &mut Ui, session: &Session, anchor: Pos2) -> (Rect, bool) {
+    let filters = tooncraft_core::resize_filters();
+    let current = session.transform_options().filter;
+    let items: Vec<_> = filters
+        .iter()
+        .map(|f| {
+            (tooncraft_core::resize_filter_icon(*f), tooncraft_core::resize_filter_label(*f), true, Some(*f) == current)
+        })
+        .collect();
+    let (r, picked) = option_list(ui, "Resizing Filter", &items, anchor);
+    if let Some(f) = picked.and_then(|i| filters.get(i)) {
+        session.set_resize_filter(*f);
+    }
+    (r, picked.is_some())
 }
 
 /// The scaling mode list under its button: the title, then each mode (those not made yet
@@ -136,47 +202,18 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
 pub fn scaling_list(ui: &mut Ui, session: &Session, anchor: Pos2) -> (Rect, bool) {
     let modes = tooncraft_core::scaling_modes();
     let current = session.transform_options().scaling;
-    let size = vec2(220.0, 50.0 + 44.0 * modes.len() as f32 + 8.0);
-    let screen = ui.ctx().content_rect();
-    let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
-    let r = Rect::from_min_size(pos2(left, anchor.y + 8.0), size);
-    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("scaling list"));
-    let p = ui.ctx().layer_painter(layer);
-    popover_card(&p, r);
-    p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_CENTER, "Scaling Mode", semibold(19.0), c(DARK.foreground));
-    let mut picked = false;
-    for (i, m) in modes.iter().enumerate() {
-        let row = Rect::from_min_size(pos2(r.left(), r.top() + 50.0 + 44.0 * i as f32), vec2(r.width(), 44.0));
-        let usable = tooncraft_core::scaling_mode_available(*m);
-        let colour = if usable { c(DARK.menu_label) } else { c(DARK.menu_label).gamma_multiply(0.3) };
-        icons::draw(
-            &p,
-            Rect::from_center_size(pos2(row.left() + 29.0, row.center().y), vec2(38.0, 38.0)),
-            tooncraft_core::scaling_mode_icon(*m),
-            colour,
-        );
-        p.text(
-            pos2(row.left() + 53.0, row.center().y),
-            Align2::LEFT_CENTER,
-            tooncraft_core::scaling_mode_label(*m),
-            FontId::proportional(17.0),
-            colour,
-        );
-        if *m == current {
-            let t = pos2(row.right() - 24.0, row.center().y);
-            p.add(Shape::line(
-                vec![t + vec2(-6.0, 0.0), t + vec2(-2.0, 4.0), t + vec2(6.0, -5.0)],
-                Stroke::new(2.0, c(DARK.accent1)),
-            ));
-        }
-        let area =
-            egui::Area::new(ui.scope_id().with(("scaling row", i))).order(egui::Order::Foreground).fixed_pos(row.min);
-        if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner && usable {
-            session.set_scaling_mode(*m);
-            picked = true;
-        }
+    let items: Vec<_> = modes
+        .iter()
+        .map(|m| {
+            let usable = session.scaling_mode_usable(*m);
+            (tooncraft_core::scaling_mode_icon(*m), tooncraft_core::scaling_mode_label(*m), usable, *m == current)
+        })
+        .collect();
+    let (r, picked) = option_list(ui, "Scaling Mode", &items, anchor);
+    if let Some(m) = picked.and_then(|i| modes.get(i)) {
+        session.set_scaling_mode(*m);
     }
-    (r, picked)
+    (r, picked.is_some())
 }
 
 /// The Transform card: X, Y and the turn across its first row, Scale X and Scale Y across its

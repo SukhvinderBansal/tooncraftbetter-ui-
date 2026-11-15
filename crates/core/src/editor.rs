@@ -20,13 +20,14 @@ use tooncraft_engine::smudge::Smudge;
 use tooncraft_engine::timeline::ROOM_PAST_END;
 use tooncraft_engine::transform::{back_map, pixel_under, place};
 use tooncraft_engine::view::View;
-use tooncraft_gpu::{Frame, FrameLayer, UNMOVED};
+use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, UNMOVED};
 
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
 mod effects;
 mod keys;
+mod selection;
 pub(crate) mod transform;
 mod vector;
 
@@ -108,6 +109,8 @@ struct Snapshot {
     scene: usize,
     frame: u32,
     layer: usize,
+    /// The selection's mask.
+    selection: Option<Raster>,
 }
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
@@ -347,6 +350,8 @@ pub struct Editor {
     colour_target: Option<(bool, Id, f32)>,
     /// The transform tool's options and its press under way.
     xf: transform::TransformState,
+    /// The selection and the pixels it lifted.
+    sel: selection::SelectionState,
     revision: u64,
 }
 
@@ -410,6 +415,7 @@ impl Editor {
             effect_pick: None,
             colour_target: None,
             xf: transform::TransformState::default(),
+            sel: selection::SelectionState::default(),
             revision: 1,
         };
         e.fit();
@@ -451,7 +457,13 @@ impl Editor {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { project: self.project.clone(), scene: self.scene, frame: self.frame, layer: self.layer }
+        Snapshot {
+            project: self.project.clone(),
+            scene: self.scene,
+            frame: self.frame,
+            layer: self.layer,
+            selection: self.sel.mask.clone(),
+        }
     }
 
     fn restore(&mut self, s: Snapshot) {
@@ -459,6 +471,9 @@ impl Editor {
         self.scene = s.scene;
         self.frame = s.frame;
         self.layer = s.layer;
+        // the selected pixels are lifted again from what comes back
+        self.sel.mask = s.selection;
+        self.sel.lift = None;
         self.clamp_place();
         self.changed();
     }
@@ -474,6 +489,8 @@ impl Editor {
     /// as it was becomes an undo step.
     fn step(&mut self, f: impl FnOnce(&mut Editor) -> bool) -> bool {
         self.end_stroke();
+        // lifted pixels land before anything else changes
+        self.drop_lift();
         let before = self.snapshot();
         if f(self) {
             self.history.record(before);
@@ -507,6 +524,10 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         self.cancel_stroke();
+        // lifted pixels waiting to be dropped go back where they were first
+        if self.reset_lift() {
+            return true;
+        }
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
             self.restore(current);
@@ -528,7 +549,7 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.history.can_undo() || self.lift_pending()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -543,8 +564,24 @@ impl Editor {
 
     /// Picks `tool`; true when it was already the tool (a second tap, which opens its options).
     pub fn tap_tool(&mut self, tool: Tool) -> bool {
+        let again = self.pick_tool(tool);
+        // a second tap on the transform tool's button selects all of the layer's content
+        if again && tool == Tool::Pointer && self.sel.quick {
+            self.select_layer_contents();
+        }
+        again
+    }
+
+    /// Picks `tool` (a shortcut: nothing more when it is already in hand); true when it was.
+    /// Pixels lifted by a selection drop when the tool changes.
+    pub fn pick_tool(&mut self, tool: Tool) -> bool {
         let again = self.tool == tool;
-        self.tool = tool;
+        if !again {
+            self.drop_lift();
+            self.close_transform_menu();
+            self.tool = tool;
+            self.changed();
+        }
         again
     }
 
@@ -1719,6 +1756,7 @@ impl Editor {
         self.end_stroke();
         let f = frame.clamp(1, self.reach());
         if f != self.frame {
+            self.drop_lift();
             self.frame = f;
             self.changed();
         }
@@ -1828,6 +1866,7 @@ impl Editor {
     pub fn select_layer(&mut self, index: usize) {
         self.end_stroke();
         if index < self.clip().map_or(0, |c| c.layers.len()) && index != self.layer {
+            self.drop_lift();
             self.layer = index;
             self.drawing_layer = 0;
             self.changed();
@@ -1962,6 +2001,7 @@ impl Editor {
     pub fn select_drawing_layer(&mut self, index: usize) {
         if index < self.current_drawing().map_or(0, |d| d.layers.len()) && index != self.drawing_layer {
             self.end_stroke();
+            self.drop_lift();
             self.drawing_layer = index;
             self.changed();
         }
@@ -2467,7 +2507,7 @@ impl Editor {
     fn frame_layers(&self) -> Frame<'_> {
         let mut layers = Vec::new();
         let Some(clip) = self.clip() else {
-            return Frame { canvas: self.canvas_size(), paper: None, layers, revision: self.revision };
+            return Frame { canvas: self.canvas_size(), paper: None, layers, selection: None, revision: self.revision };
         };
         let length = clip.length();
         let (fps, fx) = (clip.fps, self.effects_enabled);
@@ -2491,17 +2531,45 @@ impl Editor {
                     opacity: row.opacity,
                     tint: None,
                     transform: UNMOVED,
+                    nearest: false,
                 });
             } else if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
                 let local = i64::from(self.frame) - i64::from(d.start);
+                let lifted = self.sel.lift.as_ref().filter(|lift| lift.moved());
                 for l in d.layers.iter().rev().filter(|l| l.visible) {
                     let m = row.world_of(l, self.frame, local, fps, fx);
+                    let opacity = l.opacity_at(local) * row.opacity;
+                    let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
+                    if let Some(lift) = lifted.filter(|lift| lift.layer == l.id) {
+                        // what the layer keeps, and the lifted pixels where they go
+                        let moved = lift.matrix().then(m);
+                        let nearest = self.sel.filter.nearest();
+                        let rest = selection::REST_ID;
+                        layers.push(FrameLayer {
+                            id: rest,
+                            pixels: &lift.rest,
+                            opacity,
+                            tint: None,
+                            transform,
+                            nearest: false,
+                        });
+                        layers.push(FrameLayer {
+                            id: selection::LIFTED_ID,
+                            pixels: &lift.pixels,
+                            opacity,
+                            tint: None,
+                            transform: [moved.a, moved.b, moved.c, moved.d, moved.e, moved.f],
+                            nearest,
+                        });
+                        continue;
+                    }
                     layers.push(FrameLayer {
                         id: l.id,
                         pixels: self.effects.get(l.id).unwrap_or(&l.pixels),
-                        opacity: l.opacity_at(local) * row.opacity,
+                        opacity,
                         tint: None,
-                        transform: [m.a, m.b, m.c, m.d, m.e, m.f],
+                        transform,
+                        nearest: false,
                     });
                 }
             }
@@ -2510,7 +2578,14 @@ impl Editor {
             }
         }
         let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
-        Frame { canvas: self.canvas_size(), paper, layers, revision: self.revision }
+        let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {
+            id: selection::MASK_ID,
+            pixels: mask,
+            transform: UNMOVED,
+            strength,
+            time: 0.0,
+        });
+        Frame { canvas: self.canvas_size(), paper, layers, selection, revision: self.revision }
     }
 }
 
@@ -2566,6 +2641,7 @@ fn ghost_layers<'a>(
                 opacity: g.opacity * l.opacity * row.opacity,
                 tint: g.tint.map(|t| [t.r, t.g, t.b]),
                 transform: [m.a, m.b, m.c, m.d, m.e, m.f],
+                nearest: false,
             });
         }
     }

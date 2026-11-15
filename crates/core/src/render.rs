@@ -1,5 +1,6 @@
 //! The render thread (Android): owns the window's surface and draws a frame whenever what the
-//! canvas shows changes, the window's size changes, or it is told to stop.
+//! canvas shows changes, the window's size changes, or it is told to stop; and every 16 ms while
+//! a selection's hatching moves.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,10 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
         let (size, reconfigure) = {
             let mut st = shared.state.lock();
             while !st.stop && !st.reconfigure && st.drawn == st.editor.revision() {
+                if st.editor.has_selection() {
+                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
+                    break;
+                }
                 shared.wake.wait(&mut st);
             }
             if st.stop {
@@ -75,7 +80,8 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
                 continue;
             }
             st.drawn = st.editor.revision();
-            crate::draw(&mut st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
+            let time = shared.started.elapsed().as_secs_f32();
+            crate::draw(&mut st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height), time)
         };
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);

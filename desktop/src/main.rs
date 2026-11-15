@@ -222,7 +222,8 @@ impl ApplicationHandler for App {
                 }
                 let before = session.revision();
                 screen.frame(&session, true, |ui| ui::editor(ui, &session, &mut self.ui));
-                if session.is_playing() || session.revision() != before {
+                // the selection's hatching keeps moving
+                if session.is_playing() || session.revision() != before || session.has_selection() {
                     screen.window.request_redraw();
                 }
                 if std::mem::take(&mut self.ui.to_projects) {

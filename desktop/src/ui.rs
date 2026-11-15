@@ -96,6 +96,7 @@ pub enum Popover {
     Easing,
     /// The transform tool's scaling modes.
     ScalingMode,
+    ResizingFilter,
 }
 
 impl UiState {
@@ -501,8 +502,16 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
     }
     // the trash: the effect selected in the open Properties panel, else the drawing
     let shown = state.properties_open.then_some(state.properties_tab == 1);
-    if session.trash_shown(shown) && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
+    let trash = session.trash_shown(shown);
+    if trash && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
         session.trash(shown);
+    }
+    // with a selection, the button letting it go, below the trash
+    let slot = if trash { 4.0 } else { 3.0 };
+    if session.has_selection()
+        && icon_button(ui, button(slot), Icon::ClearSelection, false, true, "clear selection").clicked()
+    {
+        session.clear_selection();
     }
     let undo = Rect::from_min_size(pos2(bar.left(), bar.top() + chrome::UNDO_Y), vec2(chrome::BUTTON, chrome::BUTTON));
     let redo = Rect::from_min_size(pos2(bar.left(), bar.top() + chrome::REDO_Y), vec2(chrome::BUTTON, chrome::BUTTON));
@@ -629,6 +638,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::ScalingMode => match crate::transform::scaling_list(ui, session, state.popover_anchor) {
+            (_, true) => {
+                state.popover = None;
+                return;
+            }
+            (r, false) => r,
+        },
+        Popover::ResizingFilter => match crate::transform::filter_list(ui, session, state.popover_anchor) {
             (_, true) => {
                 state.popover = None;
                 return;

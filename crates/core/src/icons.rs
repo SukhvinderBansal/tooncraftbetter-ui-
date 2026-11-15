@@ -126,6 +126,11 @@ pub enum Icon {
     FlipDown,
     Pivot,
     ResetTransform,
+    /// The right bar's button letting the selection go: a dashed square crossed out.
+    ClearSelection,
+    /// The resizing filters: a stair of pixels, a smooth slope.
+    FilterNearest,
+    FilterBilinear,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -760,6 +765,33 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&arc(25.0, 25.0, 11.0, 11.0, PI * 1.25, PI * 2.95, 28), 2.0),
             fill(&[(12.0, 12.5), (21.5, 14.0), (13.5, 21.5)]),
         ],
+        Icon::ClearSelection => {
+            let mut out = icon_shapes(Icon::Selection);
+            out.push(line(&[(20.0, 20.0), (30.0, 30.0)], 2.0));
+            out.push(line(&[(30.0, 20.0), (20.0, 30.0)], 2.0));
+            out
+        }
+        Icon::FilterNearest => {
+            // a slope in steps of whole squares
+            let mut out = Vec::new();
+            for k in 0..4 {
+                let x = 13.0 + 6.0 * k as f32;
+                let y = 31.0 - 6.0 * k as f32;
+                out.push(bar(x, y, x + 6.0, 37.0));
+            }
+            out
+        }
+        Icon::FilterBilinear => {
+            // the same slope, smooth: a filled ramp under a gentle curve
+            let curve: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let t = i as f32 / 12.0;
+                    let ease = t * t * (3.0 - 2.0 * t);
+                    (13.0 + 24.0 * t, 34.0 - 21.0 * ease)
+                })
+                .collect();
+            vec![faded(&[(13.0, 37.0), (13.0, 34.0), (37.0, 13.0), (37.0, 37.0)], 0.35), line(&curve, 2.0)]
+        }
     }
 }
 
@@ -858,6 +890,9 @@ mod tests {
             Icon::FlipDown,
             Icon::Pivot,
             Icon::ResetTransform,
+            Icon::ClearSelection,
+            Icon::FilterNearest,
+            Icon::FilterBilinear,
             Icon::Chevron,
             Icon::ColourClassic,
             Icon::ColourWheel,

@@ -38,7 +38,9 @@ import io.github.artcraftandroid.tooncraft.core.GizmoPoint
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TransformField
-import io.github.artcraftandroid.tooncraft.core.scalingModeAvailable
+import io.github.artcraftandroid.tooncraft.core.resizeFilterIcon
+import io.github.artcraftandroid.tooncraft.core.resizeFilterLabel
+import io.github.artcraftandroid.tooncraft.core.resizeFilters
 import io.github.artcraftandroid.tooncraft.core.scalingModeIcon
 import io.github.artcraftandroid.tooncraft.core.scalingModeLabel
 import io.github.artcraftandroid.tooncraft.core.scalingModes
@@ -114,11 +116,15 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
     }
 }
 
-/** The transform tool's options in the top bar: snapping, the scaling mode (whose list [onModes] opens), the flips. */
+/**
+ * The transform tool's options in the top bar: snapping, the scaling mode (whose list [onModes] opens), the resizing
+ * filter while it works on a selection (whose list [onFilters] opens), the flips.
+ */
 @Composable
-fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit) {
+fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit, onFilters: (Float, Float) -> Unit) {
     val o = remember(vm.version) { s.transformOptions() }
-    val lefts = remember(w) { transformOptionLefts(w) }
+    val withFilter = o.filter != null
+    val lefts = remember(w, withFilter) { transformOptionLefts(w, withFilter) }
     val z = Look.sizes
     val top = (z.topBar - looks.optionHeight) / 2f
     @Composable
@@ -142,45 +148,46 @@ fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
         vm.changed()
     }
     Option(1, scalingModeIcon(o.scaling), false) { onModes(lefts[1] + looks.optionWidth / 2f, top + looks.optionHeight) }
-    Option(2, Icon.FLIP_ACROSS, false) {
+    o.filter?.let { f -> Option(2, resizeFilterIcon(f), false) { onFilters(lefts[2] + looks.optionWidth / 2f, top + looks.optionHeight) } }
+    val flips = lefts.size - 2
+    Option(flips, Icon.FLIP_ACROSS, false) {
         s.flipLayer(true)
         vm.changed()
     }
-    Option(3, Icon.FLIP_DOWN, false) {
+    Option(flips + 1, Icon.FLIP_DOWN, false) {
         s.flipLayer(false)
         vm.changed()
     }
 }
 
-/** The scaling modes under their button: a title, each mode (those not made yet greyed), the current one ticked. */
+/** One row of a drop-down list: its icon and label, whether it can be picked, whether it is the current one. */
+private data class OptionItem(val icon: Icon, val label: String, val usable: Boolean, val current: Boolean)
+
+/** A drop-down list under its button: a title, each item (those not usable greyed), the current one ticked. */
 @Composable
-fun ScalingModeList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+private fun OptionList(title: String, items: List<OptionItem>, screenW: Float, anchorX: Float, anchorY: Float, onPick: (Int) -> Unit, onClose: () -> Unit) {
     val t = Look.theme
-    val modes = remember { scalingModes() }
-    val current = remember(vm.version) { s.transformOptions().scaling }
     val w = 220f
-    val h = 50f + 44f * modes.size + 8f
+    val h = 50f + 44f * items.size + 8f
     val left = (anchorX - w / 2f).coerceIn(10f, (screenW - w - 10f).coerceAtLeast(10f))
     val top = anchorY + 8f
     Scrim(onClose)
     Box(Modifier.offset(left.dp, top.dp).size(w.dp, h.dp).popoverCard().blockTouches())
     At(left + 16f, top, w - 32f, 50f) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Scaling Mode", 19f, rgb(t.foreground), semibold = true) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(title, 19f, rgb(t.foreground), semibold = true) }
     }
-    modes.forEachIndexed { i, m ->
-        val usable = scalingModeAvailable(m)
-        val colour = rgb(t.menuLabel).copy(alpha = if (usable) 1f else 0.3f)
+    items.forEachIndexed { i, item ->
+        val colour = rgb(t.menuLabel).copy(alpha = if (item.usable) 1f else 0.3f)
         At(left, top + 50f + 44f * i, w, 44f) {
             Box(
-                Modifier.fillMaxSize().clickable(enabled = usable) {
-                    s.setScalingMode(m)
-                    vm.changed()
+                Modifier.fillMaxSize().clickable(enabled = item.usable) {
+                    onPick(i)
                     onClose()
                 },
             ) {
-                Canvas(Modifier.offset(10.dp, 3.dp).size(38.dp, 38.dp)) { drawIcon(scalingModeIcon(m), colour, rgb(t.background3)) }
-                Box(Modifier.fillMaxSize().padding(start = 53.dp), contentAlignment = Alignment.CenterStart) { Label(scalingModeLabel(m), 17f, colour) }
-                if (m == current) {
+                Canvas(Modifier.offset(10.dp, 3.dp).size(38.dp, 38.dp)) { drawIcon(item.icon, colour, rgb(t.background3)) }
+                Box(Modifier.fillMaxSize().padding(start = 53.dp), contentAlignment = Alignment.CenterStart) { Label(item.label, 17f, colour) }
+                if (item.current) {
                     Canvas(Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(14.dp, 12.dp)) {
                         val u = density
                         val p = Path().apply {
@@ -194,6 +201,30 @@ fun ScalingModeList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Fl
             }
         }
     }
+}
+
+/** The resizing filters under their button, the current one ticked. */
+@Composable
+fun ResizingFilterList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val filters = remember { resizeFilters() }
+    val current = remember(vm.version) { s.transformOptions().filter }
+    val items = filters.map { OptionItem(resizeFilterIcon(it), resizeFilterLabel(it), true, it == current) }
+    OptionList("Resizing Filter", items, screenW, anchorX, anchorY, onPick = { i ->
+        s.setResizeFilter(filters[i])
+        vm.changed()
+    }, onClose = onClose)
+}
+
+/** The scaling modes under their button: a title, each mode (those it can't use now greyed), the current one ticked. */
+@Composable
+fun ScalingModeList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val modes = remember { scalingModes() }
+    val current = remember(vm.version) { s.transformOptions().scaling }
+    val items = remember(vm.version) { modes.map { OptionItem(scalingModeIcon(it), scalingModeLabel(it), s.scalingModeUsable(it), it == current) } }
+    OptionList("Scaling Mode", items, screenW, anchorX, anchorY, onPick = { i ->
+        s.setScalingMode(modes[i])
+        vm.changed()
+    }, onClose = onClose)
 }
 
 /** The menu a tap on the box opens, pointing at the pivot. */

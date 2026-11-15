@@ -6,6 +6,11 @@
 //! turns to every eighth of a turn. A tap on the box opens its menu. The Properties panel's
 //! Transform card shows and sets the same values.
 //!
+//! With a selection on a pixel layer the tool works on the selected pixels instead (see
+//! `selection`): the box frames them, a handle scales them about the opposite handle and the
+//! rotation handle turns them about the box's middle (both about their temporary pivot while
+//! that is on), and nothing is keyed: they are dropped back as one undo step.
+//!
 //! Every change goes through the keyframe rules: a property with keys gets a key at the frame;
 //! one without keys gets one in keyframe mode with Automatically Add Keyframes on (and one on the
 //! drawing's first frame holding the value before, with that option on); otherwise the plain value
@@ -149,6 +154,8 @@ pub struct TransformGizmo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum TransformAction {
     TogglePivotEditing,
+    /// With a selection: the lifted pixels' temporary pivot shown and used, or not.
+    ToggleTemporaryPivot,
     ResetTransform,
     Duplicate,
 }
@@ -219,6 +226,8 @@ struct Drag {
     moved: bool,
     before: Snapshot,
     layer: Id,
+    /// It holds lifted pixels, not the layer.
+    lift: bool,
     /// The layer's transform at the frame (keys over plain values) as the press began, and the
     /// same about the pivot the gizmo shows (its box's middle when it had none).
     was: Transform,
@@ -301,6 +310,33 @@ fn handle_point(b: [f32; 4], i: usize) -> Vec2 {
         6 => Vec2::new(mx, y1),
         _ => Vec2::new(x0, my),
     }
+}
+
+/// The handle across the box from handle `i`.
+fn opposite(i: usize) -> usize {
+    match i {
+        0 => 2,
+        1 => 3,
+        2 => 0,
+        3 => 1,
+        4 => 6,
+        5 => 7,
+        6 => 4,
+        _ => 5,
+    }
+}
+
+/// What the gizmo frames: the content's box and pivot (its own coordinates), the maps from its
+/// parent and from it to the screen, its transform as it is, its layer, and whether it is lifted
+/// pixels.
+struct Framed {
+    bounds: [f32; 4],
+    pivot: Vec2,
+    parent: Affine,
+    full: Affine,
+    was: Transform,
+    layer: Id,
+    lift: bool,
 }
 
 /// The screen-space box of points.
@@ -445,6 +481,11 @@ impl Editor {
         true
     }
 
+    /// Whether `mode` can be picked now.
+    pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
+        mode.available()
+    }
+
     pub fn pivot_editing(&self) -> bool {
         self.xf.pivot_editing
     }
@@ -470,7 +511,7 @@ impl Editor {
 
     /// The layer the tool moves: the selected layer of the current drawing, if it shows and isn't
     /// locked (and its row neither); its index.
-    fn transform_target(&self) -> Option<usize> {
+    pub(super) fn transform_target(&self) -> Option<usize> {
         let row = self.clip()?.layers.get(self.layer)?;
         if !row.visible || row.locked {
             return None;
@@ -506,15 +547,44 @@ impl Editor {
         Some((b, pivot))
     }
 
+    /// What the gizmo frames: the selected pixels lifted out of the selected layer while there is
+    /// a selection, else the layer.
+    fn framed(&mut self) -> Option<Framed> {
+        let screen = self.view.to_screen();
+        if self.lift_target().is_some() {
+            let lift = self.ensure_lift()?;
+            let (bounds, middle, transform, matrix, layer) =
+                (lift.bounds, lift.middle(), lift.transform, lift.matrix(), lift.layer);
+            let parent = self.lift_world()?.then(screen);
+            let pivot = if self.sel.temporary_pivot { self.sel.pivot.unwrap_or(middle) } else { middle };
+            return Some(Framed {
+                bounds,
+                pivot,
+                parent,
+                full: matrix.then(parent),
+                was: transform,
+                layer,
+                lift: true,
+            });
+        }
+        let index = self.transform_target()?;
+        let (bounds, pivot) = self.target_box(index)?;
+        let (parent, full) = self.target_maps(index)?;
+        let local = self.local_frame()?;
+        let l = self.current_drawing()?.layers.get(index)?;
+        let (layer, was) = (l.id, l.transform.tweened(&l.keyframes, local));
+        Some(Framed { bounds, pivot, parent, full, was, layer, lift: false })
+    }
+
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
-    /// selected layer is empty).
+    /// selected layer, or the selection on it, is empty).
     pub fn transform_gizmo(&mut self) -> Option<TransformGizmo> {
         if self.tool != super::Tool::Pointer || self.playing() {
             return None;
         }
-        let index = self.transform_target()?;
-        let (b, pivot) = self.target_box(index)?;
-        let (_, full) = self.target_maps(index)?;
+        let f = self.framed()?;
+        let (b, pivot, full) = (f.bounds, f.pivot, f.full);
+        let index = self.selected_drawing_layer();
         let density = self.viewport.density.max(1e-3);
         let pl = places(full, b, pivot, density);
         let pt = |p: Vec2| GizmoPoint { x: p.x / density, y: p.y / density };
@@ -524,13 +594,15 @@ impl Editor {
         }
         let dragging_pivot = self.xf.drag.as_ref().is_some_and(|d| d.grab == Grab::Pivot && d.moved);
         let (path, path_keys) =
-            if self.xf.motion_path { self.motion_path(index, density) } else { (Vec::new(), Vec::new()) };
+            if self.xf.motion_path && !f.lift { self.motion_path(index, density) } else { (Vec::new(), Vec::new()) };
+        // lifted pixels have no pivot of their own unless the temporary one is on
+        let pivot_shown = pl.pivot_shown && (!f.lift || self.sel.temporary_pivot);
         Some(TransformGizmo {
             corners: pl.handles.iter().take(4).map(|p| pt(*p)).collect(),
             handles,
             stem: pt(pl.stem),
             rotation: pt(pl.rotation),
-            pivot: pl.pivot_shown.then(|| pt(pl.pivot)),
+            pivot: pivot_shown.then(|| pt(pl.pivot)),
             dimmed: dragging_pivot,
             guides: self
                 .xf
@@ -583,10 +655,14 @@ impl Editor {
         if was_open {
             self.changed();
         }
-        let Some(index) = self.transform_target() else { return false };
-        let Some((b, pivot)) = self.target_box(index) else { return false };
-        let Some((parent, full)) = self.target_maps(index) else { return false };
-        let Some(local) = self.local_frame() else { return false };
+        let Some(f) = self.framed() else {
+            // a selection that lifts nothing: a press lets it go
+            if self.has_selection() {
+                self.clear_selection();
+            }
+            return false;
+        };
+        let (b, pivot, parent, full) = (f.bounds, f.pivot, f.parent, f.full);
         let density = self.viewport.density.max(1e-3);
         let pl = places(full, b, pivot, density);
         let near = |p: Vec2, reach: f32| (at.x - p.x).abs() <= reach && (at.y - p.y).abs() <= reach;
@@ -598,19 +674,26 @@ impl Editor {
             let [x0, y0, x1, y1] = b;
             q.x >= x0.min(x1) && q.x <= x0.max(x1) && q.y >= y0.min(y1) && q.y <= y0.max(y1)
         });
-        // the pivot only moves with pivot editing on; else a press there takes the layer
+        // the pivot only moves with pivot editing on (lifted pixels': their temporary pivot on);
+        // else a press there takes the layer
+        let pivot_moves = if f.lift { self.sel.temporary_pivot } else { self.xf.pivot_editing };
         let grab = if let Some(i) = handle {
             Grab::Handle(i)
-        } else if self.xf.pivot_editing && pl.pivot_shown && near(pl.pivot, half + HIT_PADDING * density) {
+        } else if pivot_moves && pl.pivot_shown && near(pl.pivot, half + HIT_PADDING * density) {
             Grab::Pivot
         } else if near(pl.rotation, half + HIT_PADDING * density) {
             Grab::Rotate
         } else {
             Grab::Move { on_box }
         };
-        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(index)) else { return false };
-        let (layer, was) = (l.id, l.transform.tweened(&l.keyframes, local));
-        let start = if was.pivot.is_none() { was.with_pivot(pivot) } else { was };
+        let (layer, was) = (f.layer, f.was);
+        // lifted pixels scale about the opposite handle and turn about their box's middle (both
+        // about the temporary pivot while it is on)
+        let anchor = match grab {
+            Grab::Handle(i) if f.lift && !self.sel.temporary_pivot => handle_point(b, opposite(i)),
+            _ => pivot,
+        };
+        let start = if f.lift || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
         self.xf.drag = Some(Drag {
             grab,
             from: at,
@@ -618,6 +701,7 @@ impl Editor {
             moved: false,
             before: self.snapshot(),
             layer,
+            lift: f.lift,
             was,
             start,
             parent,
@@ -640,6 +724,16 @@ impl Editor {
         self.xf.guides.clear();
         self.xf.angle = None;
         let new = self.dragged(&drag, at, density);
+        if drag.lift {
+            if drag.grab == Grab::Pivot {
+                self.sel.pivot = new.pivot;
+            }
+            if let Some(lift) = self.sel.lift.as_mut() {
+                lift.transform = new;
+            }
+            self.changed();
+            return;
+        }
         // each move starts again from the project as the press found it
         self.project = drag.before.project.clone();
         self.set_target_transform(drag.layer, &drag.was, &new);
@@ -659,7 +753,15 @@ impl Editor {
             let on_gizmo = !matches!(drag.grab, Grab::Move { on_box: false });
             if quick && on_gizmo {
                 self.xf.menu = true;
+            } else if quick && self.has_selection() {
+                // a tap round the box drops what the selection lifted, and lets the selection go
+                self.clear_selection();
             }
+            self.changed();
+            return;
+        }
+        // lifted pixels wait to be dropped: nothing to record yet
+        if drag.lift {
             self.changed();
             return;
         }
@@ -673,6 +775,15 @@ impl Editor {
     /// The press is called off: the layer goes back.
     pub(super) fn transform_cancel(&mut self) {
         if let Some(drag) = self.xf.drag.take() {
+            if drag.lift {
+                if let Some(lift) = self.sel.lift.as_mut() {
+                    lift.transform = drag.was;
+                }
+                self.xf.guides.clear();
+                self.xf.angle = None;
+                self.changed();
+                return;
+            }
             self.project = drag.before.project;
             self.xf.guides.clear();
             self.xf.angle = None;
@@ -934,6 +1045,23 @@ impl Editor {
     /// Flips the selected layer across (or up and down) about its pivot: its scale that way turned
     /// round. One undo step.
     pub fn flip_layer(&mut self, horizontally: bool) -> bool {
+        if self.lift_target().is_some() {
+            // lifted pixels flip about their box's middle (their temporary pivot while it is on)
+            let temporary = self.sel.temporary_pivot.then_some(self.sel.pivot).flatten();
+            let Some(lift) = self.ensure_lift() else { return false };
+            let about = temporary.unwrap_or(lift.middle());
+            let mut t = lift.transform.with_pivot(about);
+            if horizontally {
+                t.scale.x = -t.scale.x;
+            } else {
+                t.scale.y = -t.scale.y;
+            }
+            if let Some(lift) = self.sel.lift.as_mut() {
+                lift.transform = t;
+            }
+            self.changed();
+            return true;
+        }
         let Some(index) = self.transform_target() else { return false };
         let Some(local) = self.local_frame() else { return false };
         let Some((_, pivot)) = self.target_box(index) else { return false };
@@ -969,6 +1097,7 @@ impl Editor {
         let gizmo = self.transform_gizmo()?;
         let index = self.transform_target()?;
         let density = self.viewport.density.max(1e-3);
+        let f = self.framed()?;
         let vp = self.viewport;
         let [left, top, right, bottom] = vp.insets;
         let centre = GizmoPoint {
@@ -976,9 +1105,7 @@ impl Editor {
             y: (top + (vp.height - top - bottom) / 2.0) / density,
         };
         let pivot_point = {
-            let (_, pivot) = self.target_box(index)?;
-            let (_, full) = self.target_maps(index)?;
-            let p = full.apply(pivot);
+            let p = f.full.apply(f.pivot);
             GizmoPoint { x: p.x / density, y: p.y / density }
         };
         let l = self.current_drawing()?.layers.get(index)?;
@@ -987,6 +1114,14 @@ impl Editor {
             && pivot_point.y >= top / density
             && pivot_point.y <= (vp.height - bottom) / density;
         let anchor = if on_screen { gizmo.pivot.unwrap_or(pivot_point) } else { centre };
+        if f.lift {
+            let pivot = TransformMenuItem {
+                action: TransformAction::ToggleTemporaryPivot,
+                label: if self.sel.temporary_pivot { "Disable Pivot" } else { "Enable Pivot" }.to_owned(),
+            };
+            let duplicate = TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() };
+            return Some(TransformMenu { x: anchor.x, y: anchor.y, groups: vec![vec![pivot], vec![duplicate]] });
+        }
         let mut first = vec![TransformMenuItem {
             action: TransformAction::TogglePivotEditing,
             label: if self.xf.pivot_editing { "Disable Pivot Editing" } else { "Enable Pivot Editing" }.to_owned(),
@@ -1015,6 +1150,10 @@ impl Editor {
         match action {
             TransformAction::TogglePivotEditing => {
                 self.set_pivot_editing(!self.xf.pivot_editing);
+                true
+            }
+            TransformAction::ToggleTemporaryPivot => {
+                self.set_temporary_pivot(!self.sel.temporary_pivot);
                 true
             }
             TransformAction::ResetTransform => self.reset_transform(),

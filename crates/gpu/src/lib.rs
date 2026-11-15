@@ -8,7 +8,8 @@
 //! composite's area changes; and every time draws that canvas into the target through the view.
 //! The composite covers the page and, past its edges, whatever of the layers reaches into the
 //! part of the plane the view shows: layers moved or scaled past the page show over the surround,
-//! the paper only on the page.
+//! the paper only on the page. While there is a selection, the screen outside it is hatched over
+//! everything.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -78,6 +79,21 @@ pub struct FrameLayer<'a> {
     pub opacity: f32,
     pub tint: Option<[f32; 3]>,
     pub transform: [f32; 6],
+    /// Moved, turned or scaled, it takes the nearest pixel at any size (else it blends them until
+    /// it is scaled up past [`NEAREST_ABOVE`]).
+    pub nearest: bool,
+}
+
+/// A selection to hatch round: its mask (the coverage in a picture's alpha), the map from the
+/// mask's pixels to the canvas's, how strongly the hatching shows (0..1) and the seconds it has
+/// moved for.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameSelection<'a> {
+    pub id: u64,
+    pub pixels: &'a Raster,
+    pub transform: [f32; 6],
+    pub strength: f32,
+    pub time: f32,
 }
 
 /// A layer shown where it is.
@@ -96,6 +112,8 @@ pub struct Frame<'a> {
     pub paper: Option<[f32; 3]>,
     /// Back to front.
     pub layers: Vec<FrameLayer<'a>>,
+    /// The selection, hatched round over everything.
+    pub selection: Option<FrameSelection<'a>>,
     /// Changes whenever anything above does: the same revision reuses the last composite.
     pub revision: u64,
 }
@@ -198,8 +216,8 @@ struct LayerParams {
 }
 
 /// The parameters' map back for `transform`: none (unmoved), or its inverse and whether to take
-/// the nearest pixel.
-fn back_params(transform: [f32; 6]) -> ([f32; 4], [f32; 4]) {
+/// the nearest pixel (always with `nearest`, else when scaled up past [`NEAREST_ABOVE`]).
+fn back_params(transform: [f32; 6], nearest: bool) -> ([f32; 4], [f32; 4]) {
     let [a, b, c, d, e, f] = transform;
     let close = |x: f32, y: f32| (x - y).abs() < 1e-6;
     let unmoved = close(a, 1.0) && close(b, 0.0) && close(c, 0.0) && close(d, 1.0) && e.abs() < 1e-4 && f.abs() < 1e-4;
@@ -214,7 +232,7 @@ fn back_params(transform: [f32; 6]) -> ([f32; 4], [f32; 4]) {
     let inv = 1.0 / det;
     let (ia, ib, ic, id) = (d * inv, -b * inv, -c * inv, a * inv);
     let (ie, iff) = (-(ia * e + ic * f), -(ib * e + id * f));
-    let nearest = if det.abs().sqrt() > NEAREST_ABOVE { 1.0 } else { 0.0 };
+    let nearest = if nearest || det.abs().sqrt() > NEAREST_ABOVE { 1.0 } else { 0.0 };
     ([ia, ib, ic, id], [ie, iff, 1.0, nearest])
 }
 
@@ -227,6 +245,30 @@ struct DisplayParams {
     /// The composite's width and height, and how far across its texture they reach.
     size: [f32; 4],
     screen: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct HatchParams {
+    back: [f32; 4],
+    back_t: [f32; 4],
+    size: [f32; 4],
+    screen: [f32; 4],
+    surround: [f32; 4],
+    mask: [f32; 4],
+    mask_t: [f32; 4],
+}
+
+/// The inverse of map `[a, b, c, d, e, f]`, none when it folds the plane flat.
+fn inverse(m: [f32; 6]) -> Option<[f32; 6]> {
+    let [a, b, c, d, e, f] = m;
+    let det = a * d - b * c;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let k = 1.0 / det;
+    let (ia, ib, ic, id) = (d * k, -b * k, -c * k, a * k);
+    Some([ia, ib, ic, id, -(ia * e + ic * f), -(ib * e + id * f)])
 }
 
 /// Each layer's parameters sit this far apart in their buffer (the dynamic offset's alignment).
@@ -267,6 +309,9 @@ pub struct Renderer {
     display_pipeline: wgpu::RenderPipeline,
     display_bgl: wgpu::BindGroupLayout,
     display_params: wgpu::Buffer,
+    hatch_pipeline: wgpu::RenderPipeline,
+    hatch_bgl: wgpu::BindGroupLayout,
+    hatch_params: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
@@ -406,6 +451,20 @@ impl Renderer {
                 uniform_entry(2, wgpu::ShaderStages::VERTEX, false, size_of::<DisplayParams>() as u64),
             ],
         });
+        let hatch_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hatch"),
+            entries: &[
+                texture_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: frag,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                texture_entry(2),
+                uniform_entry(3, frag, false, size_of::<HatchParams>() as u64),
+            ],
+        });
         let list = wgpu::PrimitiveTopology::TriangleList;
         let layer_pipeline = pipeline(
             device,
@@ -437,6 +496,22 @@ impl Renderer {
             Some(PREMULTIPLIED_OVER),
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let hatch_pipeline = pipeline(
+            device,
+            "hatch",
+            include_str!("shaders/hatch.wgsl"),
+            &hatch_bgl,
+            ("vs_full", "fs_hatch"),
+            format,
+            Some(PREMULTIPLIED_OVER),
+            list,
+        );
+        let hatch_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hatch"),
+            size: size_of::<HatchParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let params_capacity = 16;
         let layer_params = params_buffer(device, params_capacity);
         let display_params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -475,6 +550,9 @@ impl Renderer {
             display_pipeline,
             display_bgl,
             display_params,
+            hatch_pipeline,
+            hatch_bgl,
+            hatch_params,
             sampler,
             blank,
             canvas: None,
@@ -538,12 +616,18 @@ impl Renderer {
         for layer in &frame.layers {
             uploaded |= self.sync_layer(device, queue, layer.id, layer.pixels);
         }
+        if let Some(sel) = frame.selection {
+            self.sync_layer(device, queue, sel.id, sel.pixels);
+        }
         self.evict();
         if uploaded || self.composed != Some(frame.revision) {
             self.compose(device, queue, &mut encoder, frame);
             self.composed = Some(frame.revision);
         }
         self.display(device, queue, &mut encoder, target, target_size, view, surround);
+        if let Some(sel) = frame.selection {
+            self.hatch(device, queue, &mut encoder, target, target_size, view, surround, sel);
+        }
         encoder.finish()
     }
 
@@ -638,11 +722,11 @@ impl Renderer {
                 s.copy_from_slice(bytemuck::bytes_of(&p));
             }
         };
-        let (back, back_move) = back_params(UNMOVED);
+        let (back, back_move) = back_params(UNMOVED, false);
         let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
         put(0, LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area });
         for (i, layer) in frame.layers.iter().enumerate() {
-            let (back, back_move) = back_params(layer.transform);
+            let (back, back_move) = back_params(layer.transform, layer.nearest);
             let p = LayerParams {
                 tint: layer.tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
                 opacity: [if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0, 0.0],
@@ -736,6 +820,49 @@ impl Renderer {
         pass.set_pipeline(&self.display_pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..4, 0..1);
+    }
+
+    /// Hatches the screen outside the selection `sel`, over what `display` drew.
+    fn hatch(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        target_size: (u32, u32),
+        view: ViewMap,
+        surround: [f32; 4],
+        sel: FrameSelection<'_>,
+    ) {
+        let (Some(canvas), Some(mask)) = (self.canvas.as_ref(), self.layers.get(&sel.id)) else { return };
+        let (Some(back), Some(into_mask)) = (inverse(view), inverse(sel.transform)) else { return };
+        let a = canvas.area;
+        let (w, h) = (a.width as f32, a.height as f32);
+        let strength = if sel.strength.is_finite() { sel.strength.clamp(0.0, 1.0) } else { 1.0 };
+        let p = HatchParams {
+            back: [back[0], back[1], back[2], back[3]],
+            back_t: [back[4], back[5], a.x as f32, a.y as f32],
+            size: [w, h, w / canvas.size.0.max(1) as f32, h / canvas.size.1.max(1) as f32],
+            screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, sel.time, strength],
+            surround,
+            mask: [into_mask[0], into_mask[1], into_mask[2], into_mask[3]],
+            mask_t: [into_mask[4], into_mask[5], 0.0, 0.0],
+        };
+        queue.write_buffer(&self.hatch_params, 0, bytemuck::bytes_of(&p));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hatch"),
+            layout: &self.hatch_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&canvas.all) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&mask.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.hatch_params.as_entire_binding() },
+            ],
+        });
+        let mut pass = begin(encoder, "hatch", target, wgpu::LoadOp::Load);
+        pass.set_pipeline(&self.hatch_pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// The page's pixels in the composite (premultiplied, row by row), as the last render made it.
@@ -885,8 +1012,10 @@ mod tests {
                     opacity: 1.0,
                     tint: None,
                     transform,
+                    nearest: false,
                 })
                 .collect(),
+            selection: None,
             revision: 1,
         }
     }

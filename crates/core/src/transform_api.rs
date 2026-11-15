@@ -1,11 +1,13 @@
 //! The transform tool for the interfaces: the gizmo over the canvas, its menu, the top bar's
-//! options (snapping, scaling mode, the flips) and the Properties panel's Transform card.
+//! options (snapping, scaling mode, the resizing filter with a selection, the flips), the
+//! Properties panel's Transform card, and the selection it works on.
 
 use crate::Session;
 use crate::editor::{
     ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformValues, transform as xf,
 };
 use crate::icons::Icon;
+use tooncraft_engine::lift::ResizingFilter;
 
 /// How the gizmo looks, for an interface that can't read the core's constants: sizes in interface
 /// units, colours as `0xRRGGBB`.
@@ -104,18 +106,66 @@ pub fn scaling_mode_icon(mode: ScalingMode) -> Icon {
 #[uniffi::export]
 pub fn transform_action_icon(action: TransformAction) -> Icon {
     match action {
-        TransformAction::TogglePivotEditing => Icon::Pivot,
+        TransformAction::TogglePivotEditing | TransformAction::ToggleTemporaryPivot => Icon::Pivot,
         TransformAction::ResetTransform => Icon::ResetTransform,
         TransformAction::Duplicate => Icon::ActionDuplicate,
     }
 }
 
-/// The transform tool's options as the top bar shows them.
+/// How pixels lifted by a selection are resampled when they are dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ResizeFilter {
+    Nearest,
+    Bilinear,
+}
+
+impl ResizeFilter {
+    fn of(f: ResizingFilter) -> ResizeFilter {
+        match f {
+            ResizingFilter::Nearest => ResizeFilter::Nearest,
+            ResizingFilter::Bilinear => ResizeFilter::Bilinear,
+        }
+    }
+
+    fn engine(self) -> ResizingFilter {
+        match self {
+            ResizeFilter::Nearest => ResizingFilter::Nearest,
+            ResizeFilter::Bilinear => ResizingFilter::Bilinear,
+        }
+    }
+}
+
+/// The resizing filters, in the drop-down's order.
+#[uniffi::export]
+pub fn resize_filters() -> Vec<ResizeFilter> {
+    vec![ResizeFilter::Nearest, ResizeFilter::Bilinear]
+}
+
+#[uniffi::export]
+pub fn resize_filter_label(filter: ResizeFilter) -> String {
+    match filter {
+        ResizeFilter::Nearest => "Nearest",
+        ResizeFilter::Bilinear => "Bilinear",
+    }
+    .to_owned()
+}
+
+#[uniffi::export]
+pub fn resize_filter_icon(filter: ResizeFilter) -> Icon {
+    match filter {
+        ResizeFilter::Nearest => Icon::FilterNearest,
+        ResizeFilter::Bilinear => Icon::FilterBilinear,
+    }
+}
+
+/// The transform tool's options as the top bar shows them: the resizing filter only while the
+/// tool works on a selection's pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TransformOptions {
     pub snapping: bool,
     pub scaling: ScalingMode,
     pub pivot_editing: bool,
+    pub filter: Option<ResizeFilter>,
 }
 
 #[uniffi::export]
@@ -134,11 +184,13 @@ impl Session {
         self.edit(|e| e.close_transform_menu());
     }
 
-    /// Does what the menu's `action` says (pivot editing is kept with the settings).
+    /// Does what the menu's `action` says (pivot editing and temporary pivots are kept with the
+    /// settings).
     pub fn transform_action(&self, action: TransformAction) -> bool {
         self.with(|st| {
             let done = st.editor.transform_action(action);
             st.prefs.set(crate::settings::Pref::PivotEditing, f64::from(u8::from(st.editor.pivot_editing())));
+            st.prefs.set(crate::settings::Pref::TemporaryPivots, f64::from(u8::from(st.editor.temporary_pivot())));
             crate::settings_api::keep_settings(st);
             done
         })
@@ -149,7 +201,28 @@ impl Session {
             snapping: e.transform_snapping(),
             scaling: e.scaling_mode(),
             pivot_editing: e.pivot_editing(),
+            filter: e.works_on_selection().then(|| ResizeFilter::of(e.resizing_filter())),
         })
+    }
+
+    /// Whether the scaling mode list offers `mode` now (the others greyed).
+    pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
+        self.edit(|e| e.scaling_mode_usable(mode))
+    }
+
+    pub fn set_resize_filter(&self, filter: ResizeFilter) {
+        self.edit(|e| e.set_resizing_filter(filter.engine()));
+    }
+
+    /// Whether something is selected (the canvas round it hatched, the right bar's button to
+    /// clear it shown).
+    pub fn has_selection(&self) -> bool {
+        self.edit(|e| e.has_selection())
+    }
+
+    /// Clears the selection, dropping the pixels it lifted. One undo step.
+    pub fn clear_selection(&self) -> bool {
+        self.edit(|e| e.clear_selection())
     }
 
     pub fn set_transform_snapping(&self, on: bool) {
@@ -184,7 +257,10 @@ mod tests {
     #[test]
     fn the_options_sit_where_the_bar_has_them() {
         // a 744-wide bar: snapping at 423, the mode at 489, the flips at 555 and 615
-        assert_eq!(crate::chrome::transform_option_lefts(744.0), vec![423.0, 489.0, 555.0, 615.0]);
+        assert_eq!(crate::chrome::transform_option_lefts(744.0, false), vec![423.0, 489.0, 555.0, 615.0]);
+        // with the resizing filter between the mode and the flips
+        assert_eq!(crate::chrome::transform_option_lefts(744.0, true), vec![357.0, 423.0, 489.0, 555.0, 615.0]);
+        assert_eq!(resize_filters().len(), 2);
         assert_eq!(scaling_modes().len(), 4);
         assert!(scaling_mode_available(ScalingMode::Freeform) && !scaling_mode_available(ScalingMode::Warp));
     }

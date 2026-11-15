@@ -683,10 +683,12 @@ impl Editor {
         self.trash_effect(properties).is_some() || self.current_drawing().is_some()
     }
 
-    /// The trash tapped: deletes the selected effect, else the drawing.
+    /// The trash tapped: deletes the selected effect, else (with a selection) the selected
+    /// pixels, else the drawing.
     pub fn trash(&mut self, properties: Option<bool>) -> bool {
         match self.trash_effect(properties) {
             Some((row, id)) => self.delete_effect(row, id),
+            None if self.has_selection() => self.clear_selected_pixels(),
             None => self.delete_drawing(),
         }
     }

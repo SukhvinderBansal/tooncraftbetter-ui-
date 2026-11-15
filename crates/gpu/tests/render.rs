@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use tooncraft_engine::raster::Raster;
-use tooncraft_gpu::{Frame, FrameLayer, Gpu, Renderer, UNMOVED, read_texture, wgpu};
+use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, Gpu, Renderer, UNMOVED, read_texture, wgpu};
 
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
@@ -67,9 +67,17 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
         canvas: (w, h),
         paper: Some([1.0, 1.0, 1.0]),
         layers: vec![
-            FrameLayer { id: 2, pixels: &ghost, opacity: 0.5, tint: Some([1.0, 0.0, 0.0]), transform: UNMOVED },
-            FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED },
+            FrameLayer {
+                id: 2,
+                pixels: &ghost,
+                opacity: 0.5,
+                tint: Some([1.0, 0.0, 0.0]),
+                transform: UNMOVED,
+                nearest: false,
+            },
+            FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED, nearest: false },
         ],
+        selection: None,
         revision: 1,
     };
     let out = target(&gpu, w, h);
@@ -95,7 +103,8 @@ fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
         let frame = Frame {
             canvas: (w, h),
             paper: Some([1.0, 1.0, 1.0]),
-            layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform }],
+            layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform, nearest: false }],
+            selection: None,
             revision: 1,
         };
         let out = target(&gpu, w, h);
@@ -131,7 +140,8 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
     let frame = Frame {
         canvas: (40, 40),
         paper: Some([1.0, 1.0, 1.0]),
-        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED }],
+        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED, nearest: false }],
+        selection: None,
         revision: 1,
     };
     let (tw, th) = (100, 100);
@@ -160,7 +170,15 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
         let frame = Frame {
             canvas: (w, h),
             paper: None,
-            layers: vec![FrameLayer { id: 1, pixels: ink, opacity: 1.0, tint: None, transform: UNMOVED }],
+            layers: vec![FrameLayer {
+                id: 1,
+                pixels: ink,
+                opacity: 1.0,
+                tint: None,
+                transform: UNMOVED,
+                nearest: false,
+            }],
+            selection: None,
             revision,
         };
         gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0; 4])]);
@@ -193,7 +211,9 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
             opacity: 1.0,
             tint: None,
             transform: [1.0, 0.0, 0.0, 1.0, 0.0, 40.0],
+            nearest: false,
         }],
+        selection: None,
         revision: 1,
     };
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
@@ -229,4 +249,56 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
     let px = read_texture(&gpu, &out, tw, th).unwrap();
     assert!(close(at(&px, tw, 70, 150), [20, 20, 20, 255]));
     assert!(close(at(&px, tw, 70, 110), [0, 0, 255, 255]));
+}
+
+#[test]
+fn the_screen_round_a_selection_is_hatched_and_a_layer_can_take_whole_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 10, 10, 11, 11, [0, 0, 0, 255]);
+    // the left half selected
+    let mut mask = Raster::new(w, h);
+    fill(&mut mask, 0, 0, 50, 80, [0, 0, 0, 255]);
+    let (tw, th) = (300, 200);
+    let out = target(&gpu, tw, th);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let surround = [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0];
+    let render = |selection: Option<FrameSelection<'_>>, nearest: bool| {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        // half a pixel along: whole pixels, or blended
+        let transform = [1.0, 0.0, 0.0, 1.0, 0.5, 0.0];
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform, nearest }],
+            selection,
+            revision: 1,
+        };
+        let map = [1.0, 0.0, 0.0, 1.0, 100.0, 60.0];
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
+        (read_texture(&gpu, &out, tw, th).unwrap(), r.read_canvas(&gpu).unwrap())
+    };
+    let (plain, page) = render(None, true);
+    assert_eq!(at(&page, w, 10, 10), [0, 0, 0, 255]);
+    let (_, blended) = render(None, false);
+    assert!(at(&blended, w, 10, 10)[0] > 60, "{:?}", at(&blended, w, 10, 10));
+    let sel = FrameSelection { id: 9, pixels: &mask, transform: UNMOVED, strength: 1.0, time: 0.0 };
+    let (hatched, _) = render(Some(sel), true);
+    // inside the selection (the page's left half) nothing changes
+    for y in 70..130 {
+        for x in 105..145 {
+            assert_eq!(at(&hatched, tw, x, y), at(&plain, tw, x, y), "{x}, {y}");
+        }
+    }
+    // outside: stripes, lighter on the dark surround and darker on the white paper
+    let row = |x0: u32, x1: u32, y: u32| (x0..x1).map(|x| at(&hatched, tw, x, y)[0]).collect::<Vec<u8>>();
+    let surround_row = row(0, 90, 20);
+    assert!(surround_row.iter().any(|v| *v > 60) && surround_row.iter().any(|v| *v <= 21), "{surround_row:?}");
+    let paper_row = row(160, 195, 100);
+    assert!(paper_row.iter().any(|v| *v < 220) && paper_row.iter().any(|v| *v >= 254), "{paper_row:?}");
+    // as strong as the setting says: none at all at 0
+    let none = FrameSelection { strength: 0.0, ..sel };
+    let (faint, _) = render(Some(none), true);
+    assert_eq!(at(&faint, tw, 30, 20), at(&plain, tw, 30, 20));
 }

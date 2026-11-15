@@ -154,6 +154,41 @@ pub fn run(args: &[String]) -> Result<(), String> {
             pen(Phase::Up, x, y);
         }
     }
+    // `selection`: the transform tool's second tap selects the stroke, whose pixels are then
+    // dragged down and right (the canvas round the selection hatched, the resizing filter in the
+    // top bar)
+    if scene == "selection" {
+        let pen = |phase, x: f32, y: f32| {
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x,
+                y,
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        };
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 3.0;
+            pen(phase, pw as f32 * (0.3 + 0.25 * t), ph as f32 * (0.3 + 0.1 * (t * std::f32::consts::PI).sin()));
+        }
+        session.tap_tool(tooncraft_core::Tool::Pointer);
+        session.tap_tool(tooncraft_core::Tool::Pointer);
+        if let Some(g) = session.transform_gizmo()
+            && let (Some(a), Some(b)) = (g.corners.first(), g.corners.get(2))
+        {
+            let k = pw as f32 / w;
+            let (x, y) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            pen(Phase::Down, x * k, y * k);
+            pen(Phase::Move, (x + 20.0) * k, (y + 15.0) * k);
+            pen(Phase::Move, (x + 40.0) * k, (y + 30.0) * k);
+            pen(Phase::Up, (x + 40.0) * k, (y + 30.0) * k);
+        }
+    }
     let header = h - tooncraft_core::chrome::timeline_height(2, true);
     match scene {
         "rowmenu" => {

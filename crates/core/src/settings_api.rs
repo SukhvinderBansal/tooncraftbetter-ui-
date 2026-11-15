@@ -431,6 +431,9 @@ impl State {
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
         self.editor.set_pivot_editing(p.on(Pref::PivotEditing));
         self.editor.set_motion_path(p.on(Pref::MotionPath));
+        self.editor.set_quick_selection(p.on(Pref::QuickSelection));
+        self.editor.set_temporary_pivot(p.on(Pref::TemporaryPivots));
+        self.editor.set_selection_visibility(p.number(Pref::SelectionMask));
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),

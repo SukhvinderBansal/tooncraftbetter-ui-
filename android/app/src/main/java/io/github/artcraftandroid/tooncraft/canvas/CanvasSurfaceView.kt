@@ -76,7 +76,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             else -> return false
         }
         // the bars show what a stroke or tap changed once it ends (undo, the drawing's thumbnail)
-        if (e.actionMasked != MotionEvent.ACTION_MOVE) vm.changed()
+        if (e.actionMasked != MotionEvent.ACTION_MOVE) vm.changed() else vm.moved()
         return true
     }
 

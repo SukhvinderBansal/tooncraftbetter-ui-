@@ -163,6 +163,7 @@ fun PropertiesPanel(
     }
     ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", if (tab == 1) "Pass Through" else "Normal")
     y += 162f
+    if (tab == 0 && y + 131f <= bottom) TransformCard(s, vm, left + 7f, y, cw)
     if (tab != 1 || y + 134f > bottom) return
     Card(left + 7f, y, cw, 134f, "Playback")
     val tl = remember(version) { s.timeline() }

@@ -1,0 +1,268 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.GizmoPoint
+import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.TransformField
+import io.github.artcraftandroid.tooncraft.core.scalingModeAvailable
+import io.github.artcraftandroid.tooncraft.core.scalingModeIcon
+import io.github.artcraftandroid.tooncraft.core.scalingModeLabel
+import io.github.artcraftandroid.tooncraft.core.scalingModes
+import io.github.artcraftandroid.tooncraft.core.transformLooks
+import io.github.artcraftandroid.tooncraft.core.transformOptionLefts
+
+private val looks = transformLooks()
+
+/** One of the gizmo's handles: a grey ring round a dark one round a light middle. */
+private fun DrawScope.handle(p: GizmoPoint) {
+    val u = density
+    val c = Offset(p.x * u, p.y * u)
+    val r = looks.handle / 2f * u
+    drawCircle(rgb(looks.handleOuter), r, c)
+    drawCircle(rgb(looks.handleRing), r - looks.handleRingWidth * u, c)
+    drawCircle(rgb(looks.handleMiddle), looks.handleMiddleSide / 2f * u, c)
+}
+
+/**
+ * The transform tool's gizmo over the canvas: the box with its handles, the rotation handle and
+ * the pivot, snapping's guides, the turn's label while it is dragged and the motion path. Read
+ * again whenever the session changes or a pointer moves on the canvas.
+ */
+@Composable
+fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, canvasLeft: Float, canvasW: Float) {
+    val g = remember(vm.version, vm.moves) { s.transformGizmo() } ?: return
+    val t = Look.theme
+    Canvas(Modifier.fillMaxSize()) {
+        val u = density
+        fun o(p: GizmoPoint) = Offset(p.x * u, p.y * u)
+        for (d in g.path) drawCircle(rgb(looks.pathDotColour), looks.pathDot / 2f * u, o(d))
+        for (k in g.pathKeys) {
+            val m = o(k)
+            val r = looks.pathKey / 2f * u
+            val diamond = Path().apply {
+                moveTo(m.x, m.y - r)
+                lineTo(m.x + r, m.y)
+                lineTo(m.x, m.y + r)
+                lineTo(m.x - r, m.y)
+                close()
+            }
+            drawPath(diamond, Color.White)
+            drawPath(diamond, rgb(looks.handleRing), style = Stroke(1f * u))
+        }
+        val line = rgb(looks.boxLine).copy(alpha = if (g.dimmed) looks.boxLineDimmed else 1f)
+        val ring = Path().apply {
+            g.corners.forEachIndexed { i, p -> if (i == 0) moveTo(p.x * u, p.y * u) else lineTo(p.x * u, p.y * u) }
+            close()
+        }
+        drawPath(ring, line, style = Stroke(looks.boxLineWidth * u))
+        drawLine(line, o(g.stem), o(g.rotation), looks.boxLineWidth * u)
+        for (h in g.handles) handle(h)
+        handle(g.rotation)
+        g.pivot?.let { pv ->
+            val m = o(pv)
+            val r = looks.pivotMark / 2f * u
+            val c = rgb(looks.pivotColour)
+            drawCircle(c, r * 0.55f, m, style = Stroke(1.5f * u))
+            for ((dx, dy) in listOf(1f to 0f, -1f to 0f, 0f to 1f, 0f to -1f)) {
+                drawLine(c, Offset(m.x + dx * r * 0.55f, m.y + dy * r * 0.55f), Offset(m.x + dx * r, m.y + dy * r), 1.5f * u)
+            }
+        }
+        for (l in g.guides) drawLine(rgb(looks.guideColour), Offset(l.x0 * u, l.y0 * u), Offset(l.x1 * u, l.y1 * u), looks.guideWidth * u)
+    }
+    g.angle?.let { text ->
+        val x = canvasLeft + canvasW / 2f - looks.angleLabelWidth / 2f
+        val y = canvasTop + looks.angleLabelY
+        Box(
+            Modifier.offset(x.dp, y.dp).size(looks.angleLabelWidth.dp, looks.angleLabelHeight.dp)
+                .background(rgb(looks.angleLabelFill), RoundedCornerShape(looks.angleLabelRadius.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Label(text, looks.angleLabelText, rgb(t.foreground).copy(alpha = looks.angleLabelAlpha)) }
+    }
+}
+
+/** The transform tool's options in the top bar: snapping, the scaling mode (whose list [onModes] opens), the flips. */
+@Composable
+fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit) {
+    val o = remember(vm.version) { s.transformOptions() }
+    val lefts = remember(w) { transformOptionLefts(w) }
+    val z = Look.sizes
+    val top = (z.topBar - looks.optionHeight) / 2f
+    @Composable
+    fun Option(i: Int, icon: Icon, on: Boolean, onTap: () -> Unit) {
+        At(lefts[i], top, looks.optionWidth, looks.optionHeight) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(if (on) rgb(looks.optionOn) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
+                    .clickable(onClick = onTap),
+                contentAlignment = Alignment.Center,
+            ) {
+                // the icon at its own size, as in the bars
+                Canvas(Modifier.requiredSize(50.dp)) {
+                    drawIcon(icon, rgb(Look.theme.foreground), if (on) rgb(looks.optionOn) else rgb(Look.theme.background2))
+                }
+            }
+        }
+    }
+    Option(0, Icon.MAGNET, o.snapping) {
+        s.setTransformSnapping(!o.snapping)
+        vm.changed()
+    }
+    Option(1, scalingModeIcon(o.scaling), false) { onModes(lefts[1] + looks.optionWidth / 2f, top + looks.optionHeight) }
+    Option(2, Icon.FLIP_ACROSS, false) {
+        s.flipLayer(true)
+        vm.changed()
+    }
+    Option(3, Icon.FLIP_DOWN, false) {
+        s.flipLayer(false)
+        vm.changed()
+    }
+}
+
+/** The scaling modes under their button: a title, each mode (those not made yet greyed), the current one ticked. */
+@Composable
+fun ScalingModeList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+    val t = Look.theme
+    val modes = remember { scalingModes() }
+    val current = remember(vm.version) { s.transformOptions().scaling }
+    val w = 220f
+    val h = 50f + 44f * modes.size + 8f
+    val left = (anchorX - w / 2f).coerceIn(10f, (screenW - w - 10f).coerceAtLeast(10f))
+    val top = anchorY + 8f
+    Scrim(onClose)
+    Box(Modifier.offset(left.dp, top.dp).size(w.dp, h.dp).popoverCard().blockTouches())
+    At(left + 16f, top, w - 32f, 50f) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Scaling Mode", 19f, rgb(t.foreground), semibold = true) }
+    }
+    modes.forEachIndexed { i, m ->
+        val usable = scalingModeAvailable(m)
+        val colour = rgb(t.menuLabel).copy(alpha = if (usable) 1f else 0.3f)
+        At(left, top + 50f + 44f * i, w, 44f) {
+            Box(
+                Modifier.fillMaxSize().clickable(enabled = usable) {
+                    s.setScalingMode(m)
+                    vm.changed()
+                    onClose()
+                },
+            ) {
+                Canvas(Modifier.offset(10.dp, 3.dp).size(38.dp, 38.dp)) { drawIcon(scalingModeIcon(m), colour, rgb(t.background3)) }
+                Box(Modifier.fillMaxSize().padding(start = 53.dp), contentAlignment = Alignment.CenterStart) { Label(scalingModeLabel(m), 17f, colour) }
+                if (m == current) {
+                    Canvas(Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(14.dp, 12.dp)) {
+                        val u = density
+                        val p = Path().apply {
+                            moveTo(1f * u, 6f * u)
+                            lineTo(5f * u, 10f * u)
+                            lineTo(13f * u, 1f * u)
+                        }
+                        drawPath(p, rgb(t.accent1), style = Stroke(2f * u))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The menu a tap on the box opens, pointing at the pivot. */
+@Composable
+fun TransformMenuPopover(s: Session, vm: CanvasViewModel, screenW: Float) {
+    val m = remember(vm.version) { s.transformMenu() } ?: return
+    val groups = m.groups.map { g -> g.map { it.action to it.label } }
+    MenuAbove(screenW, m.x, m.y - 10f, 220f, groups, onClose = {
+        s.closeTransformMenu()
+        vm.changed()
+    }) { action ->
+        s.transformAction(action)
+        vm.changed()
+    }
+}
+
+/**
+ * The Properties panel's Transform card at ([x], [y]), [w] wide: X, Y and the turn across its first
+ * row, Scale X and Scale Y across its second; each field takes a number. Returns its bottom (or
+ * [y] less the gap when there is nothing to show).
+ */
+@Composable
+fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float): Float {
+    val v = remember(vm.version) { s.transformValues() } ?: return y - 12f
+    val t = Look.theme
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, 131.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
+        Label("Transform", 16.3f, rgb(0xB2B2B2u), semibold = true)
+    }
+    val inner = w - 23f
+    val third = (inner - 22f) / 3f
+    val half = (inner - 11f) / 2f
+    val fields = listOf(
+        listOf(TransformField.X, "X", 0f, 41.5f, third),
+        listOf(TransformField.Y, "Y", third + 11f, 41.5f, third),
+        listOf(TransformField.ROTATION, "°", 2f * (third + 11f), 41.5f, third),
+        listOf(TransformField.SCALE_X, "Scale X", 0f, 88.5f, half),
+        listOf(TransformField.SCALE_Y, "Scale Y", half + 11f, 88.5f, half),
+    )
+    fields.forEachIndexed { k, f ->
+        val field = f[0] as TransformField
+        val caption = f[1] as String
+        val fx = x + 11.5f + f[2] as Float
+        val fy = y + f[3] as Float
+        val fw = f[4] as Float
+        val shown = v.texts.getOrNull(k)?.removeSuffix("°") ?: ""
+        var typed by remember(shown) { mutableStateOf(shown) }
+        val commit = {
+            typed.trim().removeSuffix("°").replace(',', '.').toFloatOrNull()?.let {
+                if (typed != shown) s.setTransformField(field, it)
+            }
+            vm.changed()
+        }
+        Box(
+            Modifier.offset(fx.dp, fy.dp).size(fw.dp, 30.dp).background(rgb(0x2E2E2Eu), RoundedCornerShape(8.dp))
+                .border(1.dp, rgb(0x434343u), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Label(caption, 14f, rgb(0xB5B5B5u))
+            BasicTextField(
+                typed,
+                { typed = it },
+                Modifier.align(Alignment.CenterEnd).padding(start = 40.dp).onFocusChanged { if (!it.isFocused && typed != shown) commit() },
+                singleLine = true,
+                textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = TextAlign.End),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                cursorBrush = SolidColor(rgb(t.foreground)),
+            )
+        }
+    }
+    return y + 131f
+}

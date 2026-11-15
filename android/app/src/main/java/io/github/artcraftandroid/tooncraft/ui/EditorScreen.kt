@@ -60,7 +60,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -131,6 +131,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         SideEffect { s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density) }
 
         AndroidView(factory = { CanvasSurfaceView(it, vm) }, modifier = Modifier.fillMaxSize())
+        // the transform tool's gizmo over the canvas, under the bars
+        TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
 
         if (fullscreen) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
@@ -152,6 +154,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, onFillMore = {
             popover = null
             vm.openSettings(toFill = true)
+        }, onScalingModes = { x, y ->
+            popover = if (popover == Popover.SCALING_MODES) null else Popover.SCALING_MODES
+            anchor = Offset(x, y)
         })
         // the tool bar
         tools().forEachIndexed { i, tool ->
@@ -243,7 +248,8 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
-            null -> {}
+            Popover.SCALING_MODES -> ScalingModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
+            null -> TransformMenuPopover(s, vm, w)
         }
         val settingsTab = vm.settingsTab
         if (settingsTab != null) SettingsSheet(s, vm, w, h, settingsTab, vm.settingsToFill) { vm.settingsTab = null }
@@ -269,6 +275,7 @@ private fun TopBar(
     onMenu: () -> Unit,
     onFullscreen: () -> Unit,
     onFillMore: () -> Unit,
+    onScalingModes: (Float, Float) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -293,6 +300,10 @@ private fun TopBar(
     }
     At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onFullscreen)) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.2f)) }
+    }
+    if (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.POINTER) {
+        TransformOptions(s, vm, w, onScalingModes)
+        return
     }
     if (!tools.tool.hasOptions()) return
     val fill = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.FILL

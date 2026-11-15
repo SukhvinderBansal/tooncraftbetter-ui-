@@ -82,6 +82,14 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         version++
     }
 
+    /** Moves on with each pointer move on the canvas: what follows a drag (the transform tool's gizmo) is read again. */
+    var moves by mutableIntStateOf(0)
+        private set
+
+    fun moved() {
+        moves++
+    }
+
     init {
         // the brush library and the brushes each tool holds, kept in the app's files
         session.setBrushFolder(File(app.filesDir, "brushes").absolutePath)

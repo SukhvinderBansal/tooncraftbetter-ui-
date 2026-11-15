@@ -134,9 +134,12 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
         val held = view?.takeIf { it.index.toInt() == i }
         // its place stays empty while its picture is dragged
         if (held != null && !held.inPlace) return@forEachIndexed
+        // swiped: the row moved right over the strip behind it
+        val swipe = held?.swipe ?: 0f
+        if (swipe > 0f) SwipeStrip(left + indentOf(layer), y, swipe, z.panelRow)
         key(layer.id) {
-            MovedRow(left, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
-                LayerRow(s, vm, layer, indentOf(layer), thumbs, live = held == null || held.scale == 1f, renaming = renaming, onRenamed = { renaming = null })
+            MovedRow(left + swipe, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
+                LayerRow(s, vm, layer, indentOf(layer), thumbs, live = held == null || (held.scale == 1f && swipe == 0f), renaming = renaming, onRenamed = { renaming = null })
             }
         }
     }
@@ -147,6 +150,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
         MovedRow(left + p.x - z.panelWidth / 2f, listTop + p.y - p.height / k / 2f, z.panelWidth, p.height / k, k, p.alpha) {
             LayerRow(s, vm, layer, indentOf(layer), thumbs, live = false, renaming = null, onRenamed = {})
         }
+        CountBadge(left + p.x + p.width / 2f, listTop + p.y - p.height / 2f, view.count)
     }
 
     addMenu?.let { y ->
@@ -194,7 +198,7 @@ private fun LayerRow(
     val t = Look.theme
     val z = Look.sizes
     val i = layer.index.toInt()
-    val under = rgb(if (layer.selected) t.rowSelected else t.row)
+    val under = rgb(if (layer.selected) t.rowSelected else if (layer.secondary) t.rowSecondary else t.row)
     Box(Modifier.fillMaxSize().padding(start = indent.dp).background(under))
     // a masked layer: the mask's arrow first; a group: its triangle; the rest moved along
     var shift = indent

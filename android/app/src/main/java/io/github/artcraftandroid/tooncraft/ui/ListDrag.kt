@@ -1,10 +1,12 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -12,13 +14,16 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.ListDragView
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.listLooks
 
 /** The clock the core is given for presses and frames: the system's monotonic time, in seconds (the display's frames run on it too). */
 fun nowSeconds(): Double = System.nanoTime() / 1e9
@@ -100,6 +105,25 @@ suspend fun PointerInputScope.listGestures(
             }
         }
     }
+}
+
+private val looks = listLooks()
+
+/** The strip a swiped row uncovers: at [x], [y], as wide as the row moved ([w]), [h] tall. */
+@Composable
+fun SwipeStrip(x: Float, y: Float, w: Float, h: Float) {
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(looks.swipeFill)))
+}
+
+/** The count of rows dragged together on their picture's top right corner ([x], [y]); none for one. */
+@Composable
+fun CountBadge(x: Float, y: Float, count: UInt) {
+    if (count < 2u) return
+    val d = looks.countBadge
+    Box(
+        Modifier.offset((x - d / 2f).dp, (y - d / 2f).dp).size(d.dp, d.dp).background(rgb(looks.countFill), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) { Label(count.toString(), looks.countText, Color.White) }
 }
 
 /** A row drawn at [x], [y] ([w] × [h]), grown by [scale] about its middle and shown at [alpha]: the lifted row and the dragged picture. */

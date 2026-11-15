@@ -152,8 +152,11 @@ fun Timeline(
         val held = view?.takeIf { it.index.toInt() == i }
         // its place stays empty while its picture is dragged
         if (held != null && !held.inPlace) continue
-        MovedRow(0f, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
-            RowCell(s, vm, i, tl, keys, indent(i), live = held == null || held.scale == 1f, renamingRow = renamingRow, onRenamed = onRenamed)
+        // swiped: the row moved right over the strip behind it
+        val swipe = held?.swipe ?: 0f
+        if (swipe > 0f) SwipeStrip(indent(i), y, swipe, z.timelineRow)
+        MovedRow(swipe, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
+            RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed)
         }
     }
     view?.preview?.let { p ->
@@ -163,6 +166,7 @@ fun Timeline(
         MovedRow(p.x - z.layerColumn / 2f, rowsTop + p.y - p.height / k / 2f, z.layerColumn, p.height / k, k, p.alpha) {
             RowCell(s, vm, i, tl, keys, indent(i), live = false, renamingRow = null, onRenamed = {})
         }
+        CountBadge(p.x + p.width / 2f, rowsTop + p.y - p.height / 2f, view.count)
     }
 
     // the ruler and the cells
@@ -274,7 +278,7 @@ private fun RowCell(
     val row = tl.rows.getOrNull(i)
     val index = row?.index ?: 0u
     val selected = row?.selected == true
-    val under = rgb(if (selected) t.rowSelected else t.row)
+    val under = rgb(if (selected) t.rowSelected else if (row?.secondary == true) t.rowSecondary else t.row)
     // the row's box starts past its groups' indent; a masked row's arrow, a group's triangle and
     // folder go before its name
     var shift = indent

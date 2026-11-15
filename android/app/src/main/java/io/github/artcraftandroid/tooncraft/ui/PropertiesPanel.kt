@@ -7,13 +7,19 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +38,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.brushSizes
 
 /** A card: the panel's lighter fill, round corners, its title at the top. */
 @Composable
@@ -78,10 +85,11 @@ private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Flo
 
 /** A caption and a value with a chevron (a list it would open). */
 @Composable
-private fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String) {
+private fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String, onTap: (() -> Unit)? = null) {
     val t = Look.theme
     At(x + 15f, y, w - 30f, 47f) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        val tap = if (onTap != null) Modifier.clickable(onClick = onTap) else Modifier
+        Row(Modifier.fillMaxSize().then(tap), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { Label(label, 14f, rgb(0xB5B5B5u)) }
             Label("$value ›", 17f, rgb(t.foreground))
         }
@@ -120,6 +128,7 @@ fun PropertiesPanel(
     val t = Look.theme
     val z = Look.sizes
     var adding by remember { mutableStateOf(false) }
+    var blending by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -143,6 +152,10 @@ fun PropertiesPanel(
         AddEffectPage(s, vm, left, top, z.panelWidth, bottom - top, tab == 1) { adding = false }
         return
     }
+    if (blending) {
+        BlendPage(s, vm, left, top, z.panelWidth, bottom - top, tab == 1) { blending = false }
+        return
+    }
     var y = EffectsCards(s, vm, left + 7f, top + 94f, cw, tab == 1, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
     if (y + 150f > bottom) return
     Card(left + 7f, y, cw, 150f, "Blending")
@@ -161,7 +174,8 @@ fun PropertiesPanel(
             }
         }
     }
-    ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", if (tab == 1) "Pass Through" else "Normal")
+    val blend = remember(version, tab) { s.blendPicker(tab == 1) }
+    if (blend != null) ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", blend.label) { blending = true }
     y += 162f
     if (tab == 0 && y + 131f <= bottom) TransformCard(s, vm, left + 7f, y, cw)
     if (tab != 1 || y + 134f > bottom) return
@@ -180,3 +194,80 @@ fun PropertiesPanel(
         }
     }
 }
+
+/**
+ * The Blend Mode picker pushed over the panel ([left], [top], [width] by [height]): back to
+ * Properties, then the modes in their groups (headings in capitals), the current one lit and
+ * scrolled to; a pick takes at once and the page stays. [row]: the animation layer's.
+ */
+@Composable
+private fun BlendPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, width: Float, height: Float, row: Boolean, onBack: () -> Unit) {
+    val t = Look.theme
+    val z = remember { brushSizes() }
+    val picker = remember(vm.version, row) { s.blendPicker(row) }
+    if (picker == null) {
+        androidx.compose.runtime.SideEffect { onBack() }
+        return
+    }
+    val quiet = remember { MutableInteractionSource() }
+    // the current mode's row brought into view as the page opens
+    val heading = 40.5f
+    val step = z.pickerRow + 1f
+    var length = 0f
+    var chosenEnd = 0f
+    var n = 0u
+    for (group in picker.groups) {
+        if (group.title != null) length += heading
+        for (item in group.items) {
+            length += step
+            if (picker.chosen == n) chosenEnd = length
+            n++
+        }
+    }
+    val room = height - z.editorHeader
+    val scroll = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    androidx.compose.runtime.LaunchedEffect(row) {
+        scroll.scrollTo(((chosenEnd - room).coerceIn(0f, (length - room).coerceAtLeast(0f)) * density).toInt())
+    }
+    Column(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches()) {
+        Row(
+            Modifier.fillMaxWidth().height(z.editorHeader.dp).background(rgb(t.background3))
+                .clickable(interactionSource = quiet, indication = null, onClick = onBack),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(BLEND_BACK), rgb(t.background3)) }
+            Label("Properties", z.pickerBackSize, rgb(BLEND_BACK))
+        }
+        Column(Modifier.verticalScroll(scroll)) {
+            var index = 0u
+            for (group in picker.groups) {
+                group.title?.let {
+                    Box(Modifier.fillMaxWidth().height(39.5.dp).padding(start = 17.dp, top = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        Label(it, 13.5f, rgb(BLEND_HEADING))
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
+                }
+                for (item in group.items) {
+                    val i = index
+                    val on = picker.chosen == i
+                    Box(
+                        Modifier.fillMaxWidth().height(z.pickerRow.dp).background(if (on) rgb(BLEND_PICKED) else rgb(t.background3))
+                            .clickable(interactionSource = quiet, indication = null) {
+                                s.chooseBlend(row, i)
+                                vm.changed()
+                            }.padding(start = 16.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) { Label(item, z.pickerLabelSize, Color.White) }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
+                    index++
+                }
+            }
+        }
+    }
+}
+
+/** The picker's back button, its group headings and its current mode's row. */
+private const val BLEND_BACK = 0x9D9D9Du
+private const val BLEND_HEADING = 0xB0B0B0u
+private const val BLEND_PICKED = 0x3C4F54u

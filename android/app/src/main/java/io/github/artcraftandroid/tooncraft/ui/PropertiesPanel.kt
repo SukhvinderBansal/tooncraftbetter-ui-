@@ -111,8 +111,9 @@ private fun Switch(x: Float, y: Float, on: Boolean, onTap: () -> Unit) {
 /**
  * The Properties panel from [top] to [bottom]: the drawing layer or its animation layer ([tab],
  * changed by [onTab]), the Effects card with the selected effect's settings (and the Add Effect
- * page over the panel), Blending (opacity, blend mode) and, for the animation layer, Playback. A
- * colour well opens the colour picker at the point [onColourWell] gets.
+ * page over the panel), Blending (opacity, blend mode), the drawing layer's Transform and, for the
+ * animation layer, Playback. A group of rows shows alone, with no tabs: its Effects, Blending and
+ * Transform. A colour well opens the colour picker at the point [onColourWell] gets.
  */
 @Composable
 fun PropertiesPanel(
@@ -136,30 +137,35 @@ fun PropertiesPanel(
     At(left + 15.5f, top, 200f, z.panelHeader) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Properties", 20.6f, rgb(t.panelTitle), semibold = true) }
     }
-    At(left + 7f, top + 50f, cw, 32f) {
-        Row(Modifier.fillMaxSize().background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
-            // the drawing layer's tab is named by its kind
-            val kind = remember(version) { s.drawingLayers().firstOrNull { it.selected }?.kindLabel ?: "Pixel Layer" }
-            listOf(kind, "Animation Layer").forEachIndexed { i, text ->
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { onTab(i) },
-                    contentAlignment = Alignment.Center,
-                ) { Label(text, 13.5f, Color.White, semibold = true) }
+    // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs
+    val labels = remember(version) { s.propertyTabs() }
+    val alone = labels.isEmpty()
+    val row = alone || tab == 1
+    if (!alone) {
+        At(left + 7f, top + 50f, cw, 32f) {
+            Row(Modifier.fillMaxSize().background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
+                labels.forEachIndexed { i, text ->
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { onTab(i) },
+                        contentAlignment = Alignment.Center,
+                    ) { Label(text, 13.5f, Color.White, semibold = true) }
+                }
             }
         }
     }
     if (adding) {
-        AddEffectPage(s, vm, left, top, z.panelWidth, bottom - top, tab == 1) { adding = false }
+        AddEffectPage(s, vm, left, top, z.panelWidth, bottom - top, row) { adding = false }
         return
     }
     if (blending) {
-        BlendPage(s, vm, left, top, z.panelWidth, bottom - top, tab == 1) { blending = false }
+        BlendPage(s, vm, left, top, z.panelWidth, bottom - top, row) { blending = false }
         return
     }
-    var y = EffectsCards(s, vm, left + 7f, top + 94f, cw, tab == 1, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
+    val cardsTop = if (alone) top + 50f else top + 94f
+    var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
     if (y + 150f > bottom) return
     Card(left + 7f, y, cw, 150f, "Blending")
-    if (tab == 1) {
+    if (row) {
         val o = remember(version) { s.layerOpacity() }
         OpacityRow(left + 7f, y + 40f, cw, o) {
             s.setLayerOpacity(it)
@@ -174,11 +180,11 @@ fun PropertiesPanel(
             }
         }
     }
-    val blend = remember(version, tab) { s.blendPicker(tab == 1) }
+    val blend = remember(version, row) { s.blendPicker(row) }
     if (blend != null) ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", blend.label) { blending = true }
     y += 162f
-    if (tab == 0 && y + 131f <= bottom) TransformCard(s, vm, left + 7f, y, cw)
-    if (tab != 1 || y + 134f > bottom) return
+    if ((!row || alone) && y + 131f <= bottom) TransformCard(s, vm, left + 7f, y, cw)
+    if (!row || alone || y + 134f > bottom) return
     Card(left + 7f, y, cw, 134f, "Playback")
     val tl = remember(version) { s.timeline() }
     val sel = tl.rows.firstOrNull { it.selected }?.index ?: 0u

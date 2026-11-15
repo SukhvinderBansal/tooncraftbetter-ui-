@@ -1,0 +1,248 @@
+//! The transform tool in egui: the gizmo over the canvas (the box, its handles, the rotation
+//! handle and pivot, snapping's guides, the turn's label, the motion path), the menu a tap on the
+//! box opens, the top bar's options with the scaling mode list, and the Properties panel's
+//! Transform card. Everything it shows and does is the core's.
+
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::icons::Icon;
+use tooncraft_core::{Session, TransformField, transform_looks};
+
+use crate::icons;
+use crate::ui::{Popover, UiState, c, medium, popover_card, semibold};
+
+fn at(p: tooncraft_core::GizmoPoint) -> Pos2 {
+    pos2(p.x, p.y)
+}
+
+/// One of the gizmo's handles: a grey ring round a dark one round a light middle.
+fn handle(p: &egui::Painter, centre: Pos2) {
+    let l = transform_looks();
+    let r = l.handle / 2.0;
+    p.circle_filled(centre, r, c(l.handle_outer));
+    p.circle_filled(centre, r - l.handle_ring_width, c(l.handle_ring));
+    p.circle_filled(centre, l.handle_middle_side / 2.0, c(l.handle_middle));
+}
+
+/// The gizmo over the canvas (`canvas`: the part of the screen the canvas shows in).
+pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
+    let Some(g) = session.transform_gizmo() else { return };
+    let l = transform_looks();
+    let p = ui.painter().with_clip_rect(canvas);
+    // the motion path under everything
+    for d in &g.path {
+        p.circle_filled(at(*d), l.path_dot / 2.0, c(l.path_dot_colour));
+    }
+    for k in &g.path_keys {
+        let m = at(*k);
+        let r = l.path_key / 2.0;
+        let diamond = vec![m + vec2(0.0, -r), m + vec2(r, 0.0), m + vec2(0.0, r), m + vec2(-r, 0.0)];
+        p.add(Shape::convex_polygon(diamond, Color32::WHITE, Stroke::new(1.0, c(l.handle_ring))));
+    }
+    let alpha = if g.dimmed { l.box_line_dimmed } else { 1.0 };
+    let line = Stroke::new(l.box_line_width, c(l.box_line).gamma_multiply(alpha));
+    let mut ring: Vec<Pos2> = g.corners.iter().map(|q| at(*q)).collect();
+    if let Some(first) = ring.first().copied() {
+        ring.push(first);
+    }
+    p.add(Shape::line(ring, line));
+    p.line_segment([at(g.stem), at(g.rotation)], line);
+    for h in &g.handles {
+        handle(&p, at(*h));
+    }
+    handle(&p, at(g.rotation));
+    if let Some(pv) = g.pivot {
+        let m = at(pv);
+        let colour = Stroke::new(1.5, c(l.pivot_colour));
+        let r = l.pivot_mark / 2.0;
+        p.circle_stroke(m, r * 0.55, colour);
+        for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+            p.line_segment([m + d * (r * 0.55), m + d * r], colour);
+        }
+    }
+    for gl in &g.guides {
+        p.line_segment([pos2(gl.x0, gl.y0), pos2(gl.x1, gl.y1)], Stroke::new(l.guide_width, c(l.guide_colour)));
+    }
+    if let Some(text) = &g.angle {
+        let r = Rect::from_center_size(
+            pos2(canvas.center().x, canvas.top() + l.angle_label_y + l.angle_label_height / 2.0),
+            vec2(l.angle_label_width, l.angle_label_height),
+        );
+        p.rect_filled(r, l.angle_label_radius, c(l.angle_label_fill));
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            text,
+            medium(l.angle_label_text),
+            c(DARK.foreground).gamma_multiply(l.angle_label_alpha),
+        );
+    }
+}
+
+/// The menu a tap on the box opens, pointing at the pivot; its card (none while it is shut).
+pub fn menu(ui: &mut Ui, session: &Session) -> Option<Rect> {
+    let m = session.transform_menu()?;
+    let groups: Vec<Vec<_>> =
+        m.groups.iter().map(|g| g.iter().map(|i| (i.action, i.label.clone())).collect()).collect();
+    let (picked, card) = crate::popovers::menu_above(ui, "transform menu", pos2(m.x, m.y - 10.0), 220.0, &groups);
+    if let Some(action) = picked {
+        session.transform_action(action);
+        return None;
+    }
+    let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !card.contains(p)));
+    if outside {
+        session.close_transform_menu();
+    }
+    Some(card)
+}
+
+/// The transform tool's options in the top bar: snapping, the scaling mode (its list opens
+/// under it) and the two flips.
+pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
+    let o = session.transform_options();
+    let l = transform_looks();
+    let lefts = chrome::transform_option_lefts(bar.right());
+    let rect = |i: usize| {
+        let x = lefts.get(i).copied().unwrap_or(bar.left());
+        Rect::from_min_size(pos2(x, bar.center().y - l.option_height / 2.0), vec2(l.option_width, l.option_height))
+    };
+    let icon = |ui: &mut Ui, r: Rect, which: Icon, on: bool, id: &str| {
+        let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
+        if on {
+            ui.painter().rect_filled(r, l.option_radius, c(l.option_on));
+        }
+        icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(50.0, 50.0)), which, c(DARK.foreground));
+        response.clicked()
+    };
+    if icon(ui, rect(0), Icon::Magnet, o.snapping, "snapping") {
+        session.set_transform_snapping(!o.snapping);
+    }
+    let mode = rect(1);
+    let open = state.popover == Some(Popover::ScalingMode);
+    if icon(ui, mode, tooncraft_core::scaling_mode_icon(o.scaling), open, "scaling mode") {
+        state.popover = if open { None } else { Some(Popover::ScalingMode) };
+        state.popover_anchor = pos2(mode.center().x, mode.bottom());
+    }
+    if icon(ui, rect(2), Icon::FlipAcross, false, "flip across") {
+        session.flip_layer(true);
+    }
+    if icon(ui, rect(3), Icon::FlipDown, false, "flip down") {
+        session.flip_layer(false);
+    }
+}
+
+/// The scaling mode list under its button: the title, then each mode (those not made yet
+/// greyed), the current one ticked. Returns its card and whether a mode was picked.
+pub fn scaling_list(ui: &mut Ui, session: &Session, anchor: Pos2) -> (Rect, bool) {
+    let modes = tooncraft_core::scaling_modes();
+    let current = session.transform_options().scaling;
+    let size = vec2(220.0, 50.0 + 44.0 * modes.len() as f32 + 8.0);
+    let screen = ui.ctx().content_rect();
+    let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
+    let r = Rect::from_min_size(pos2(left, anchor.y + 8.0), size);
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("scaling list"));
+    let p = ui.ctx().layer_painter(layer);
+    popover_card(&p, r);
+    p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_CENTER, "Scaling Mode", semibold(19.0), c(DARK.foreground));
+    let mut picked = false;
+    for (i, m) in modes.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(r.left(), r.top() + 50.0 + 44.0 * i as f32), vec2(r.width(), 44.0));
+        let usable = tooncraft_core::scaling_mode_available(*m);
+        let colour = if usable { c(DARK.menu_label) } else { c(DARK.menu_label).gamma_multiply(0.3) };
+        icons::draw(
+            &p,
+            Rect::from_center_size(pos2(row.left() + 29.0, row.center().y), vec2(38.0, 38.0)),
+            tooncraft_core::scaling_mode_icon(*m),
+            colour,
+        );
+        p.text(
+            pos2(row.left() + 53.0, row.center().y),
+            Align2::LEFT_CENTER,
+            tooncraft_core::scaling_mode_label(*m),
+            FontId::proportional(17.0),
+            colour,
+        );
+        if *m == current {
+            let t = pos2(row.right() - 24.0, row.center().y);
+            p.add(Shape::line(
+                vec![t + vec2(-6.0, 0.0), t + vec2(-2.0, 4.0), t + vec2(6.0, -5.0)],
+                Stroke::new(2.0, c(DARK.accent1)),
+            ));
+        }
+        let area =
+            egui::Area::new(ui.scope_id().with(("scaling row", i))).order(egui::Order::Foreground).fixed_pos(row.min);
+        if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner && usable {
+            session.set_scaling_mode(*m);
+            picked = true;
+        }
+    }
+    (r, picked)
+}
+
+/// The Transform card: X, Y and the turn across its first row, Scale X and Scale Y across its
+/// second; a tap on a field types into it, the value set when it lets go. Returns its bottom.
+pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top: f32, width: f32) -> f32 {
+    let Some(v) = session.transform_values() else { return top - 12.0 };
+    let r = Rect::from_min_size(pos2(left, top), vec2(width, 131.0));
+    let p = ui.painter().clone();
+    p.rect_filled(r, 10, c(0x242424));
+    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, "Transform", semibold(16.3), c(0xB2B2B2));
+    let inner = width - 23.0;
+    let third = (inner - 22.0) / 3.0;
+    let half = (inner - 11.0) / 2.0;
+    let fields = [
+        (TransformField::X, "X", 0.0, 41.5, third),
+        (TransformField::Y, "Y", third + 11.0, 41.5, third),
+        (TransformField::Rotation, "°", 2.0 * (third + 11.0), 41.5, third),
+        (TransformField::ScaleX, "Scale X", 0.0, 88.5, half),
+        (TransformField::ScaleY, "Scale Y", half + 11.0, 88.5, half),
+    ];
+    for (k, (field, caption, x, y, w)) in fields.into_iter().enumerate() {
+        let f = Rect::from_min_size(pos2(r.left() + 11.5 + x, r.top() + y), vec2(w, 30.0));
+        p.rect_filled(f, 8, c(0x2E2E2E));
+        p.rect_stroke(f, 8, Stroke::new(1.0, c(0x434343)), StrokeKind::Inside);
+        p.text(
+            pos2(f.left() + 10.0, f.center().y),
+            Align2::LEFT_CENTER,
+            caption,
+            FontId::proportional(14.0),
+            c(0xB5B5B5),
+        );
+        let text = v.texts.get(k).cloned().unwrap_or_default();
+        let shown = if field == TransformField::Rotation { text.trim_end_matches('°').to_owned() } else { text };
+        let editing = state.transform_edit.as_ref().is_some_and(|(e, _)| *e == field);
+        let key = ui.scope_id().with(("transform field", k));
+        if editing {
+            let mut done = false;
+            if let Some((_, typed)) = state.transform_edit.as_mut() {
+                let edit = ui.put(
+                    f.shrink2(vec2(10.0, 4.0)),
+                    egui::TextEdit::singleline(typed)
+                        .font(FontId::proportional(15.0))
+                        .align(egui::Align2::RIGHT_CENTER)
+                        .frame(egui::Frame::NONE),
+                );
+                edit.request_focus();
+                done = edit.lost_focus();
+            }
+            if done
+                && let Some((field, typed)) = state.transform_edit.take()
+                && let Ok(n) = typed.trim().trim_end_matches('°').replace(',', ".").parse::<f32>()
+            {
+                session.set_transform_field(field, n);
+            }
+        } else {
+            p.text(
+                pos2(f.right() - 10.0, f.center().y),
+                Align2::RIGHT_CENTER,
+                shown.clone(),
+                FontId::proportional(15.0),
+                c(DARK.foreground),
+            );
+            if ui.interact(f, key, Sense::click()).clicked() {
+                state.transform_edit = Some((field, shown));
+            }
+        }
+    }
+    r.bottom()
+}

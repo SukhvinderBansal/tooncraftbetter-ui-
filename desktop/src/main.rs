@@ -19,6 +19,7 @@ mod screen;
 mod settings;
 mod snapshot;
 mod timeline;
+mod transform;
 mod ui;
 mod video;
 

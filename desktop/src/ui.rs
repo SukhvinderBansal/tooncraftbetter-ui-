@@ -72,6 +72,10 @@ pub struct UiState {
     pub effect_search: String,
     pub effect_choice: Option<tooncraft_core::editor::EffectControl>,
     pub effect_number: Option<(tooncraft_core::editor::EffectControl, String)>,
+    /// The Transform card's field being typed into, with what is typed; the transform menu's card
+    /// as last shown (the canvas leaves its presses to it).
+    pub transform_edit: Option<(tooncraft_core::TransformField, String)>,
+    pub transform_menu: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +94,8 @@ pub enum Popover {
     Settings,
     /// The picked key's easing curve.
     Easing,
+    /// The transform tool's scaling modes.
+    ScalingMode,
 }
 
 impl UiState {
@@ -186,6 +192,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if (state.layers_open || state.properties_open) && !state.fullscreen {
         covered.push(panel);
     }
+    covered.extend(state.transform_menu);
     // both open, they share the column: the layers part as tall as its rows, at most half
     let (layers_part, properties_part) = if state.layers_open && state.properties_open {
         let rows = session.drawing_layers().len() as f32;
@@ -198,6 +205,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         (panel, panel)
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
+    crate::transform::gizmo(ui, session, canvas);
     keyboard(ui, session, state);
     let now = ui.input(|i| i.time);
     if let Some(text) = session.take_notice() {
@@ -246,6 +254,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
     notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
+    state.transform_menu = crate::transform::menu(ui, session);
     let colour_open = state.popover == Some(Popover::Colour);
     if state.colour_was_open && !colour_open {
         session.colour_picker_closed();
@@ -310,6 +319,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     if response.clicked() {
         state.fullscreen = true;
         state.popover = None;
+    }
+    if tools.tool == Tool::Pointer {
+        crate::transform::options(ui, session, state, bar);
+        return;
     }
     if !has_options(tools.tool) {
         return;
@@ -615,6 +628,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             r
         }
+        Popover::ScalingMode => match crate::transform::scaling_list(ui, session, state.popover_anchor) {
+            (_, true) => {
+                state.popover = None;
+                return;
+            }
+            (r, false) => r,
+        },
         Popover::Easing => match crate::easing::show(ui, session, state.popover_anchor, screen) {
             Some(r) => r,
             None => {

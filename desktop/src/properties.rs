@@ -125,6 +125,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     let mode = Rect::from_min_size(pos2(blending.left(), slider.bottom()), vec2(w, 47.0));
     choice_row(&p, mode, "Blend Mode", if animation { "Pass Through" } else { "Normal" });
+    if !animation {
+        crate::transform::card(ui, session, state, panel.left() + 7.0, blending.bottom() + 12.0, w);
+    }
     if animation {
         let playback =
             Rect::from_min_size(pos2(panel.left() + 7.0, blending.bottom() + 12.0), vec2(w, 40.0 + 47.0 * 2.0));

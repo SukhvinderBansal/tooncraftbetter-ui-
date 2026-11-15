@@ -114,6 +114,35 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 egui::pos2(tooncraft_core::chrome::CURVES_X + 22.0, h - tooncraft_core::chrome::TIMELINE_BOTTOM);
         }
     }
+    // `transform` / `transform-menu`: a stroke turned a twelfth of a turn by the Transform card,
+    // the transform tool picked, the Properties panel open (and the box tapped: its menu)
+    if scene == "transform" || scene == "transform-menu" {
+        let pen = |phase, x: f32, y: f32| {
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x,
+                y,
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        };
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 3.0;
+            pen(phase, pw as f32 * (0.3 + 0.25 * t), ph as f32 * (0.3 + 0.1 * (t * std::f32::consts::PI).sin()));
+        }
+        session.tap_tool(tooncraft_core::Tool::Pointer);
+        session.set_transform_field(tooncraft_core::TransformField::Rotation, 30.0);
+        state.properties_open = true;
+        if scene == "transform-menu" {
+            pen(Phase::Down, pw as f32 * 0.425, ph as f32 * 0.33);
+            pen(Phase::Up, pw as f32 * 0.425, ph as f32 * 0.33);
+        }
+    }
     let header = h - tooncraft_core::chrome::timeline_height(2, true);
     match scene {
         "rowmenu" => {

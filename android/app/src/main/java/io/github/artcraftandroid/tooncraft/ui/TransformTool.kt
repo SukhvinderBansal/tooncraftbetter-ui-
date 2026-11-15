@@ -171,11 +171,11 @@ fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
 }
 
 /** One row of a drop-down list: its icon and label, whether it can be picked, whether it is the current one. */
-private data class OptionItem(val icon: Icon, val label: String, val usable: Boolean, val current: Boolean)
+internal data class OptionItem(val icon: Icon, val label: String, val usable: Boolean, val current: Boolean)
 
 /** A drop-down list under its button: a title, each item (those not usable greyed), the current one ticked. */
 @Composable
-private fun OptionList(title: String, items: List<OptionItem>, screenW: Float, anchorX: Float, anchorY: Float, onPick: (Int) -> Unit, onClose: () -> Unit) {
+internal fun OptionList(title: String, items: List<OptionItem>, screenW: Float, anchorX: Float, anchorY: Float, onPick: (Int) -> Unit, onClose: () -> Unit) {
     val t = Look.theme
     val w = 220f
     val h = 50f + 44f * items.size + 8f

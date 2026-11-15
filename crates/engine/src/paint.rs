@@ -143,6 +143,9 @@ pub struct StrokePaint {
     behind: bool,
     gamma: bool,
     touched: IRect,
+    /// A selection's mask the stroke stays inside (the layer's size, coverage in its alpha): no
+    /// pixel takes more of the stroke than the mask covers it.
+    clip: Option<Raster>,
 }
 
 impl StrokePaint {
@@ -169,7 +172,17 @@ impl StrokePaint {
             behind: brush.draw_behind,
             gamma: brush.gamma_correct,
             touched: IRect::EMPTY,
+            clip: None,
         }
+    }
+
+    /// The stroke kept inside a selection's `mask` (a picture of the layer's size whose alpha is
+    /// the coverage; another size is left out).
+    pub fn held_in(mut self, mask: Raster) -> StrokePaint {
+        if (mask.width(), mask.height()) == (self.before.width(), self.before.height()) {
+            self.clip = Some(mask);
+        }
+        self
     }
 
     /// A stroke of plain round stamps with `fall_off`.
@@ -305,6 +318,17 @@ impl StrokePaint {
                 target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
                 continue;
             };
+            // the selection's coverage here (none: the stroke leaves this tile as it was)
+            let clip = match &self.clip {
+                Some(c) => match c.tile(tx, ty) {
+                    Some(t) => Some(t.clone()),
+                    None => {
+                        target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+                        continue;
+                    }
+                },
+                None => None,
+            };
             let second = self.second.as_ref().map(|(m, _, mode)| (m.get(index).and_then(Option::as_ref), *mode));
             let colours = self.colours.as_ref().and_then(|c| c.get(index)).and_then(Option::as_ref);
             let before = self.before.tile(tx, ty).cloned();
@@ -326,6 +350,10 @@ impl StrokePaint {
                     let (x, y) = (ox + (i as u32 % TILE) as f32 + 0.5, oy + (i as u32 / TILE) as f32 + 0.5);
                     let gv = self.look.grain_at(g, x, y);
                     cov += (blend::grain(self.look.grain_blend, cov, gv) - cov) * self.look.depth;
+                }
+                if let Some(c) = &clip {
+                    let m = c.px.get(i * 4 + 3).map_or(0.0, |v| f32::from(*v) / 255.0);
+                    cov = cov.min(m);
                 }
                 let colour = colours.and_then(|c| c.get(i)).copied().unwrap_or(stroke);
                 let v = self.composite(b, colour, alpha * cov * self.strength);
@@ -515,6 +543,26 @@ mod tests {
         // multiplied: only where both brushes went
         assert_eq!(layer.pixel(15, 10)[3], 255);
         assert_eq!(layer.pixel(45, 10)[3], 0);
+    }
+
+    #[test]
+    fn a_stroke_held_in_a_selection_takes_no_more_than_it_covers() {
+        // selected: the left part fully, a strip at half, nothing beyond (no tile on the right)
+        let mut sel = Raster::new(130, 20);
+        sel.paste(0, 0, 30, 20, &[255; 4].repeat(600));
+        sel.paste(30, 0, 10, 20, &[128; 4].repeat(200));
+        let mut layer = Raster::new(130, 20);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint).held_in(sel);
+        let dabs: Vec<Dab> = (0..13).map(|i| dab(5.0 + 10.0 * i as f32, 10.0, 8.0)).collect();
+        let r = s.add_dabs(&dabs);
+        s.apply(&mut layer, r);
+        assert_eq!(layer.pixel(15, 10)[3], 255);
+        assert_eq!(layer.pixel(35, 10)[3], 128);
+        assert_eq!(layer.pixel(50, 10)[3], 0);
+        assert_eq!(layer.pixel(100, 10)[3], 0);
+        // a mask of another size is left out
+        let free = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint).held_in(Raster::new(5, 5));
+        assert!(free.clip.is_none());
     }
 
     #[test]

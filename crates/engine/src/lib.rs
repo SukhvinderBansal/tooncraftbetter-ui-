@@ -20,6 +20,7 @@ pub mod playback;
 pub mod project;
 pub mod projfile;
 pub mod raster;
+pub mod selection;
 pub mod smudge;
 pub mod texture;
 pub mod thumbnail;

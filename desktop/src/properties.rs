@@ -241,8 +241,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         }
         card(&p, playback, "Playback");
         let tl = session.timeline();
-        let sel = tl.rows.iter().position(|r| r.selected).unwrap_or(0);
-        let onion = tl.rows.get(sel).is_some_and(|r| r.onion_skin);
+        let sel = tl.rows.iter().find(|r| r.selected).map_or(0, |r| r.index);
+        let onion = tl.rows.iter().any(|r| r.selected && r.onion_skin);
         for (k, (label, on)) in [("Onion Skin Enabled", onion), ("Muted", false)].into_iter().enumerate() {
             let row =
                 Rect::from_min_size(pos2(playback.left(), playback.top() + 40.0 + k as f32 * 47.0), vec2(w, 47.0));
@@ -256,7 +256,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
             let switch = Rect::from_min_size(pos2(row.right() - 15.0 - 51.0, row.center().y - 15.5), vec2(51.0, 31.0));
             if toggle(ui, switch, on, label) && k == 0 {
                 let action = if onion { RowAction::DisableOnionSkin } else { RowAction::EnableOnionSkin };
-                session.row_action(sel as u32, action);
+                session.row_action(sel, action);
             }
         }
     }

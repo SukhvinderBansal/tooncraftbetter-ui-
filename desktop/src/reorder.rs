@@ -3,10 +3,34 @@
 //! the rows show and what a drop does are the core's.
 
 use egui::emath::TSTransform;
-use egui::{LayerId, Order, Painter, Pos2, Rect, Ui, pos2, vec2};
-use tooncraft_core::{LayerList, ListDragView, Session};
+use egui::{Align2, LayerId, Order, Painter, Pos2, Rect, Ui, pos2, vec2};
+use tooncraft_core::{LayerList, ListDragView, Session, list_looks};
 
 use crate::ui::UiState;
+
+/// The strip a swiped row uncovers: from the row's left as far as it moved.
+pub fn swipe_strip(p: &Painter, row: Rect, swipe: f32) {
+    let strip = Rect::from_min_size(row.min, vec2(swipe, row.height()));
+    p.rect_filled(strip, 0, crate::ui::c(list_looks().swipe_fill));
+}
+
+/// The count of rows dragged together, on the top right corner of their picture `rect` (none for
+/// one).
+pub fn count_badge(p: &Painter, rect: Rect, count: u32) {
+    if count < 2 {
+        return;
+    }
+    let l = list_looks();
+    let at = pos2(rect.right(), rect.top());
+    p.circle_filled(at, l.count_badge / 2.0, crate::ui::c(l.count_fill));
+    p.text(
+        at,
+        Align2::CENTER_CENTER,
+        count.to_string(),
+        egui::FontId::proportional(l.count_text),
+        egui::Color32::WHITE,
+    );
+}
 
 /// A list of rows that can be dragged: which one, its first row's top left on the screen, its
 /// width and the height of its part on the screen.

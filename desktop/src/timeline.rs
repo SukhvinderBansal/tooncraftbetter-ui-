@@ -127,6 +127,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 let lifted = area.lifted(ui, cell, v.scale);
                 row_cell(ui, &lifted, session, state, i, tl, &keys, cell, indent(i), false);
             }
+            // swiped: the row moved right over the strip behind it
+            Some(v) if v.swipe > 0.0 => {
+                let header = Rect::from_min_size(hr.min, vec2(hr.width(), chrome::TIMELINE_ROW));
+                crate::reorder::swipe_strip(&column, header.with_min_x(header.left() + indent(i)), v.swipe);
+                let moved = cell.translate(vec2(v.swipe, 0.0));
+                row_cell(ui, &column, session, state, i, tl, &keys, moved, indent(i), false);
+            }
             _ => row_cell(ui, &column, session, state, i, tl, &keys, cell, indent(i), true),
         }
     }
@@ -135,6 +142,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     {
         let i = v.index as usize;
         row_cell(ui, &painter, session, state, i, tl, &keys, cell, indent(i), false);
+        crate::reorder::count_badge(
+            &painter,
+            Rect::from_min_size(cell.min, vec2(cell.width(), chrome::TIMELINE_ROW)),
+            v.count,
+        );
     }
     for i in 0..=n {
         let y = y_of(i);
@@ -302,7 +314,11 @@ fn row_cell(
     let full = Rect::from_min_size(cell.min, vec2(cell.width(), chrome::TIMELINE_ROW));
     let row = tl.rows.get(i);
     let selected = row.is_some_and(|r| r.selected);
-    let under = if selected { DARK.row_selected } else { DARK.row };
+    let under = match () {
+        _ if selected => DARK.row_selected,
+        _ if row.is_some_and(|r| r.secondary) => DARK.row_secondary,
+        _ => DARK.row,
+    };
     // the row's box starts past its groups' indent
     p.rect_filled(full.with_min_x(full.left() + indent), 0, c(under));
     let row_rect = full.translate(vec2(indent, 0.0));

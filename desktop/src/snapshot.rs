@@ -337,10 +337,14 @@ fn group_transform_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32,
 /// `layers-lift` (the top layer held still: grown in its place) and `timeline-drag` (three rows,
 /// the top one dragged the same way in the timeline's layer column). Groups: `layers-group` (an open
 /// group holding a stroked layer and a folded group, over two layers) and `timeline-group` (a group
-/// of rows holding a stroked row, over the first row).
+/// of rows holding a stroked row, over the first row). Several selected: `layers-several` (two of
+/// three layers stroked, the second swiped in beside the top one, the transform tool's box round
+/// both), `layers-swipe` (the second row swiped part way right), `layers-drag-several` (the two
+/// dragged together, the count on their picture) and `timeline-several` (a second row swiped in
+/// beside the top one, the box round both rows' strokes).
 fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
     use tooncraft_core::LayerList;
-    use tooncraft_core::chrome::{LAYER_COLUMN, PANEL_ROW, PANEL_WIDTH};
+    use tooncraft_core::chrome::{LAYER_COLUMN, PANEL_ROW, PANEL_WIDTH, TIMELINE_ROW};
     let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| {
         for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
             let t = i as f32 / 2.0;
@@ -387,6 +391,42 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
                 stroke(0.3, y, 0.7, y - 0.04);
             }
             (LayerList::Rows, LAYER_COLUMN)
+        }
+        "layers-several" | "layers-swipe" | "layers-drag-several" => {
+            let list = LayerList::DrawingLayers;
+            session.add_drawing_layer();
+            stroke(0.3, 0.55, 0.7, 0.5);
+            session.add_drawing_layer();
+            stroke(0.25, 0.4, 0.6, 0.45);
+            let second = PANEL_ROW * 1.5;
+            if scene == "layers-swipe" {
+                session.list_press(list, 1, 120.0, second, PANEL_WIDTH, 400.0, 1.8);
+                session.list_move(156.0, second + 1.0, 1.85);
+                return;
+            }
+            session.list_press(list, 1, 120.0, second, PANEL_WIDTH, 400.0, 0.0);
+            session.list_move(150.0, second, 0.05);
+            session.list_release(0.1);
+            session.list_drag(1.0);
+            if scene == "layers-several" {
+                session.tap_tool(tooncraft_core::Tool::Pointer);
+                return;
+            }
+            session.list_press(list, 0, 120.0, PANEL_ROW / 2.0, PANEL_WIDTH, 400.0, 1.0);
+            session.list_move(120.0, PANEL_ROW / 2.0, 1.6);
+            session.list_move(150.0, 2.0 * PANEL_ROW + 33.0, 1.7);
+            return;
+        }
+        "timeline-several" => {
+            session.add_layer();
+            stroke(0.25, 0.42, 0.5, 0.38);
+            let second = TIMELINE_ROW * 1.5;
+            session.list_press(LayerList::Rows, 1, 100.0, second, LAYER_COLUMN, 300.0, 0.0);
+            session.list_move(130.0, second, 0.05);
+            session.list_release(0.1);
+            session.list_drag(1.0);
+            session.tap_tool(tooncraft_core::Tool::Pointer);
+            return;
         }
         _ => return,
     };
@@ -856,8 +896,18 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes", "timeline-drag", "timeline-group"]
-        .contains(&scene)
+    if ![
+        "drawn",
+        "onion",
+        "loop",
+        "rowmenu",
+        "drawingmenu",
+        "scenes",
+        "timeline-drag",
+        "timeline-group",
+        "timeline-several",
+    ]
+    .contains(&scene)
         && !scene.starts_with("layers")
         && !scene.starts_with("colour")
         && !scene.starts_with("export")

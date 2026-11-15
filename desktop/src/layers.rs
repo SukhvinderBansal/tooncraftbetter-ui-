@@ -92,6 +92,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
             Some(v) if v.scale != 1.0 => {
                 layer_row(ui, &area.lifted(ui, row, v.scale), session, state, layer, row, indent, false)
             }
+            // swiped: the row moved right over the strip behind it
+            Some(v) if v.swipe > 0.0 => {
+                let clipped = p.with_clip_rect(panel);
+                crate::reorder::swipe_strip(&clipped, row.with_min_x(row.left() + indent), v.swipe);
+                layer_row(ui, &clipped, session, state, layer, row.translate(vec2(v.swipe, 0.0)), indent, false)
+            }
             _ => layer_row(ui, &p, session, state, layer, row, indent, true),
         }
     }
@@ -100,6 +106,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         && let Some(layer) = layers.get(v.index as usize)
     {
         layer_row(ui, &painter, session, state, layer, rect, indent_of(layer, deepest), false);
+        crate::reorder::count_badge(&painter, rect, v.count);
     }
     if let Some(y) = state.add_menu {
         add_menu(ui, session, state, panel, y);
@@ -152,7 +159,11 @@ fn layer_row(
     live: bool,
 ) {
     let i = layer.index as usize;
-    let under = if layer.selected { DARK.row_selected } else { DARK.row };
+    let under = match () {
+        _ if layer.selected => DARK.row_selected,
+        _ if layer.secondary => DARK.row_secondary,
+        _ => DARK.row,
+    };
     // the row's box starts past its groups' indent
     p.rect_filled(row.with_min_x(row.left() + indent), 0, c(under));
     let row = row.translate(vec2(indent, 0.0));

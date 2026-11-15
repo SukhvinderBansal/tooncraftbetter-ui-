@@ -138,9 +138,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         session.tap_tool(tooncraft_core::Tool::Pointer);
         session.set_transform_field(tooncraft_core::TransformField::Rotation, 30.0);
         state.properties_open = true;
-        if scene == "transform-menu" {
-            pen(Phase::Down, pw as f32 * 0.425, ph as f32 * 0.33);
-            pen(Phase::Up, pw as f32 * 0.425, ph as f32 * 0.33);
+        // a tap on the middle of the box
+        if scene == "transform-menu"
+            && let Some(g) = session.transform_gizmo()
+            && let (Some(a), Some(b)) = (g.corners.first(), g.corners.get(2))
+        {
+            let k = pw as f32 / w;
+            let (x, y) = ((a.x + b.x) / 2.0 * k, (a.y + b.y) / 2.0 * k);
+            pen(Phase::Down, x, y);
+            pen(Phase::Up, x, y);
         }
     }
     let header = h - tooncraft_core::chrome::timeline_height(2, true);

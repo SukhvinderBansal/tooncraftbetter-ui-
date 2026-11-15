@@ -1343,6 +1343,18 @@ impl Reader {
                 let drawing = row.drawings.iter().find(|d| d.covers(st.frame));
                 st.drawing_layer = drawing.and_then(|d| d.layers.iter().position(|l| l.id == *layer)).unwrap_or(0);
             }
+            // what was selected beside them: rows of the open scene, layers of its drawings
+            let found = |key: &str| -> Vec<Id> {
+                array_at(e, key).iter().filter_map(|u| by_uuid.get(u.as_str()?).copied()).collect()
+            };
+            let selected_row = clip.layers.get(st.layer).map(|r| r.id);
+            st.secondary_rows = found("ssAL")
+                .into_iter()
+                .filter(|id| Some(*id) != selected_row && clip.layers.iter().any(|r| r.id == *id))
+                .collect();
+            let in_scene =
+                |id: Id| clip.layers.iter().flat_map(|r| &r.drawings).any(|d| d.layers.iter().any(|l| l.id == id));
+            st.secondary_layers = found("ssCL").into_iter().filter(|id| in_scene(*id)).collect();
         }
         if let Some(o) = get(e, "oS") {
             st.onion = onion(o);

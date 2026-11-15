@@ -296,6 +296,44 @@ fn the_export_settings_are_kept_with_the_project() {
 }
 
 #[test]
+fn rows_and_layers_selected_beside_the_selected_ones_are_kept() {
+    let (p, mut state) = sample();
+    let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert!(first.state.secondary_rows.is_empty() && first.state.secondary_layers.is_empty());
+    // the hidden row selected beside the selected one, and the drawing's other layer beside its own
+    let q = &first.project;
+    let rows = &q.scenes[0].layers;
+    let other_layer = rows[1].drawings.iter().find(|d| d.covers(2)).unwrap().layers[0].id;
+    state.secondary_rows = vec![rows[0].id];
+    state.secondary_layers = vec![other_layer];
+    let bytes = write(q, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["ssAL"].as_array().map(Vec::len), Some(1));
+    let back = read(&bytes).unwrap();
+    let names = |st: &EditState, p: &Project| {
+        let rows = &p.scenes[0].layers;
+        let row: Vec<String> = st
+            .secondary_rows
+            .iter()
+            .filter_map(|id| rows.iter().find(|r| r.id == *id))
+            .map(|r| r.name.clone())
+            .collect();
+        let layers: Vec<String> = st
+            .secondary_layers
+            .iter()
+            .filter_map(|id| rows.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).find(|l| l.id == *id))
+            .map(|l| l.name.clone())
+            .collect();
+        (row, layers)
+    };
+    assert_eq!(names(&back.state, &back.project), names(&state, q));
+    assert_eq!(names(&back.state, &back.project).0, vec!["Shadow".to_owned()]);
+    // a fresh file (no state read before) writes them too
+    let fresh = read(&write(&back.project, &back.state, NOW).unwrap()).unwrap();
+    assert_eq!(names(&fresh.state, &fresh.project), names(&state, q));
+}
+
+#[test]
 fn uuids_stay_the_same_across_reading_and_writing() {
     let (p, state) = sample();
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();

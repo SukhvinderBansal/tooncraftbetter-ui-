@@ -22,9 +22,11 @@ pub struct Theme {
     pub accent1: u32,
     pub accent2: u32,
     pub accent3: u32,
-    /// A selected timeline row, and an unselected one.
+    /// A selected timeline row, and an unselected one; a row selected beside the selected one (the
+    /// accent at 15 % over an unselected one's ground).
     pub row_selected: u32,
     pub row: u32,
+    pub row_secondary: u32,
     /// The timeline ruler's ticks, and every fourth one.
     pub tick: u32,
     pub tick_strong: u32,
@@ -71,6 +73,7 @@ pub const DARK: Theme = Theme {
     accent3: 0x3C4F54,
     row_selected: 0x3F5257,
     row: 0x2D2D2D,
+    row_secondary: 0x313B3D,
     tick: 0x696969,
     tick_strong: 0xD9D9D9,
     disabled: 0x4A4A4A,
@@ -124,13 +127,13 @@ pub const OPTION_ON: u32 = 0x57808A;
 pub const OPTION_RADIUS: f32 = 8.0;
 
 /// The lefts of the transform tool's options in a top bar whose right edge is at `bar_right`:
-/// snapping, scaling mode, (with `filter` the resizing filter,) flip across and flip down (the
-/// flips one double button).
+/// snapping, (with `scaling` the scaling mode, with `filter` the resizing filter,) flip across and
+/// flip down (the flips one double button).
 #[uniffi::export]
-pub fn transform_option_lefts(bar_right: f32, filter: bool) -> Vec<f32> {
+pub fn transform_option_lefts(bar_right: f32, scaling: bool, filter: bool) -> Vec<f32> {
     let right = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0;
     let flip = right - 2.0 * OPTION_WIDTH;
-    let before: u8 = if filter { 3 } else { 2 };
+    let before: u8 = 1 + u8::from(scaling) + u8::from(filter);
     let mut lefts: Vec<f32> = (1..=before).rev().map(|k| flip - f32::from(k) * (OPTION_GAP + OPTION_WIDTH)).collect();
     lefts.extend([flip, flip + OPTION_WIDTH]);
     lefts

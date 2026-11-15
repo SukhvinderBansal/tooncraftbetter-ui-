@@ -873,6 +873,11 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A set of selections by UUID, those of anything gone left out.
+    fn selections(&self, uuids: &[String]) -> Value {
+        Value::Array(uuids.iter().filter(|u| !self.skip_uuids.contains(*u)).map(|u| json!(u)).collect())
+    }
+
     fn keep_texture(&mut self, texture: &str) {
         let kept = self.kept;
         if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
@@ -1611,8 +1616,8 @@ impl<'a> Writer<'a> {
             "sP": [],
             "cAG": [],
             "cCG": [],
-            "ssAL": [],
-            "ssCL": [],
+            "ssAL": self.selections(&view.secondary_rows),
+            "ssCL": self.selections(&view.secondary_layers),
             "ssAD": [],
             "hP": [],
             "eP": [],
@@ -1640,6 +1645,12 @@ impl<'a> Writer<'a> {
         }
         if view.drawing != then.drawing {
             m.insert("sD".into(), self.selection(&view.drawing));
+        }
+        if view.secondary_rows != then.secondary_rows {
+            m.insert("ssAL".into(), self.selections(&view.secondary_rows));
+        }
+        if view.secondary_layers != then.secondary_layers {
+            m.insert("ssCL".into(), self.selections(&view.secondary_layers));
         }
         if view.magnetic != then.magnetic {
             m.insert("mT".into(), json!(view.magnetic));

@@ -10,6 +10,9 @@
 //! holds; its menu's Enter Group picks the bottom one inside it. A group's pivot follows the
 //! middle of what it holds as that is painted, moved in or out, or transformed.
 //!
+//! With several layers or rows selected (see `multi`) one box frames them all and moves them
+//! together (see `several`).
+//!
 //! With a selection on a pixel layer the tool works on the selected pixels instead (see
 //! `selection`): the box frames them, a handle scales them about the opposite handle and the
 //! rotation handle turns them about the box's middle (both about their temporary pivot while
@@ -34,6 +37,8 @@ use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds, parents_at
 
 use super::keys::{key, value_of};
 use super::{Editor, Snapshot};
+
+mod several;
 
 // ---- the gizmo's looks (interface units, colours as 0xRRGGBB) ----
 
@@ -264,6 +269,8 @@ struct Drag {
     before: Snapshot,
     /// It holds lifted pixels, not the layer.
     lift: bool,
+    /// It holds the box round several things.
+    multi: bool,
     /// What it moves when not lifted pixels.
     target: Option<Target>,
     /// The layer's transform at the frame (keys over plain values) as the press began, and the
@@ -295,6 +302,8 @@ pub(super) struct TransformState {
     angle: Option<f32>,
     /// Each layer's content box, by its id and the version of its pixels.
     bounds: HashMap<Id, (u64, IRect)>,
+    /// The box round several selected things, as the gesture left it.
+    multi: Option<several::MultiBox>,
 }
 
 impl Default for TransformState {
@@ -309,6 +318,7 @@ impl Default for TransformState {
             guides: Vec::new(),
             angle: None,
             bounds: HashMap::new(),
+            multi: None,
         }
     }
 }
@@ -384,8 +394,9 @@ struct Framed {
     full: Affine,
     was: Transform,
     lift: bool,
-    /// What it frames when not lifted pixels.
+    /// What it frames when not lifted pixels nor several things.
     target: Option<Target>,
+    multi: bool,
 }
 
 /// What the transform tool moves.
@@ -835,13 +846,18 @@ impl Editor {
                 was: transform,
                 lift: true,
                 target: None,
+                multi: false,
             });
+        }
+        // several things selected: one box round them all (none while one of them is hidden or locked)
+        if let Some(parts) = self.multi_parts() {
+            return if parts.is_empty() { None } else { self.multi_framed(&parts) };
         }
         let target = self.transform_target()?;
         let (bounds, pivot) = self.target_box(target)?;
         let (parent, full) = self.target_maps(target)?;
         let (_, was) = self.target_now(target)?;
-        Some(Framed { bounds, pivot, parent, full, was, lift: false, target: Some(target) })
+        Some(Framed { bounds, pivot, parent, full, was, lift: false, target: Some(target), multi: false })
     }
 
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
@@ -867,8 +883,8 @@ impl Editor {
             Some(t) if self.xf.motion_path => self.motion_path(t, density),
             _ => (Vec::new(), Vec::new()),
         };
-        // lifted pixels have no pivot of their own unless the temporary one is on
-        let pivot_shown = pl.pivot_shown && (!f.lift || self.sel.temporary_pivot);
+        // lifted pixels and several things have no pivot of their own unless the temporary one is on
+        let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi) || self.sel.temporary_pivot);
         Some(TransformGizmo {
             corners: pl.handles.iter().take(4).map(|p| pt(*p)).collect(),
             handles,
@@ -1053,7 +1069,7 @@ impl Editor {
         });
         // the pivot only moves with pivot editing on (lifted pixels': their temporary pivot on);
         // else a press there takes the layer
-        let pivot_moves = if f.lift { self.sel.temporary_pivot } else { self.xf.pivot_editing };
+        let pivot_moves = if f.lift || f.multi { self.sel.temporary_pivot } else { self.xf.pivot_editing };
         let bent = if f.lift && self.xf.scaling.bends() { self.bent_grab(&f, at) } else { None };
         let grab = if let Some(g) = bent {
             g
@@ -1094,6 +1110,7 @@ impl Editor {
             moved: false,
             before: self.snapshot(),
             lift: f.lift,
+            multi: f.multi,
             target: f.target,
             was,
             start,
@@ -1166,6 +1183,11 @@ impl Editor {
             self.changed();
             return;
         }
+        if drag.multi {
+            self.apply_multi(&drag.was, &new, drag.grab == Grab::Pivot);
+            self.changed();
+            return;
+        }
         if let Some(t) = drag.target {
             self.set_target_transform(t, &drag.was, &new);
         }
@@ -1220,6 +1242,12 @@ impl Editor {
         }
         if self.project != drag.before.project {
             self.recentre_after(drag.target);
+            if drag.multi {
+                self.recentre_multi();
+                if let Some(t) = self.xf.multi.as_ref().map(|m| m.transform) {
+                    self.keep_multi(t);
+                }
+            }
             self.history.record(drag.before);
             self.merging = None;
         }
@@ -1256,6 +1284,9 @@ impl Editor {
                 return;
             }
             self.project = drag.before.project;
+            if drag.multi {
+                self.keep_multi(drag.was);
+            }
             self.xf.guides.clear();
             self.xf.angle = None;
             self.changed();
@@ -1272,8 +1303,12 @@ impl Editor {
         let from_parent = drag.parent.inverse().unwrap_or(Affine::IDENTITY);
         let reach = SNAP_DISTANCE * density;
         let targets = match drag.target {
-            Some(t) if self.xf.snapping => self.snap_targets(Some(t)),
-            _ if self.xf.snapping => self.snap_targets(None),
+            _ if self.xf.snapping && drag.multi => {
+                let skip = self.multi_skip();
+                self.snap_targets(None, &skip)
+            }
+            Some(t) if self.xf.snapping => self.snap_targets(Some(t), &[]),
+            _ if self.xf.snapping => self.snap_targets(None, &[]),
             _ => Targets::default(),
         };
         let pivot = start.pivot_point();
@@ -1404,8 +1439,8 @@ impl Editor {
 
     /// The boxes snapping pulls to (screen units): the canvas's, and those of every layer and group
     /// of layers showing on the frame but the target itself (what a group target holds stays; for
-    /// lifted pixels, their layer is left out).
-    fn snap_targets(&mut self, except: Option<Target>) -> Targets {
+    /// lifted pixels, their layer is left out) and the layers `skip` names.
+    fn snap_targets(&mut self, except: Option<Target>, skip: &[Id]) -> Targets {
         let mut t = Targets::default();
         let screen = self.view.to_screen();
         let (w, h) = self.canvas_size();
@@ -1436,7 +1471,10 @@ impl Editor {
             let Some(d) = row.drawing_at(frame).and_then(|i| row.drawings.get(i)) else { continue };
             let local = i64::from(frame) - i64::from(d.start);
             for (j, l) in d.layers.iter().enumerate() {
-                if groups::hidden_by(&d.layers, j, |l| !l.visible) || (k == selected_row && left_out == Some(j)) {
+                if groups::hidden_by(&d.layers, j, |l| !l.visible)
+                    || (k == selected_row && left_out == Some(j))
+                    || skip.contains(&l.id)
+                {
                     continue;
                 }
                 let corners: Vec<Vec2> = if l.is_group() {
@@ -1566,6 +1604,9 @@ impl Editor {
             self.changed();
             return true;
         }
+        if self.multi_parts().is_some() {
+            return self.flip_several(horizontally);
+        }
         let Some(target) = self.transform_target() else { return false };
         let Some((_, pivot)) = self.target_box(target) else { return false };
         let Some((parent, _)) = self.target_maps(target) else { return false };
@@ -1631,6 +1672,19 @@ impl Editor {
             let duplicate = TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() };
             return Some(TransformMenu { x: anchor.x, y: anchor.y, groups: vec![vec![pivot], vec![duplicate]] });
         }
+        // several things: their temporary pivot (while the handles scale), and Duplicate
+        if f.multi {
+            let pivot = TransformMenuItem {
+                action: TransformAction::ToggleTemporaryPivot,
+                label: if self.sel.temporary_pivot { "Disable Pivot" } else { "Enable Pivot" }.to_owned(),
+            };
+            let duplicate = TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() };
+            let mut groups = vec![vec![duplicate]];
+            if !self.xf.scaling.bends() {
+                groups.insert(0, vec![pivot]);
+            }
+            return Some(TransformMenu { x: anchor.x, y: anchor.y, groups });
+        }
         let target = f.target?;
         let item = |action, label: &str| TransformMenuItem { action, label: label.to_owned() };
         let mut first = vec![item(
@@ -1671,6 +1725,11 @@ impl Editor {
             }
             TransformAction::ResetTransform => self.reset_transform(),
             TransformAction::Duplicate => match self.transform_target() {
+                // several things: the selected layer and those selected beside it
+                _ if self.transforms_several() => {
+                    let i = self.selected_drawing_layer();
+                    self.duplicate_chosen(super::LayerList::DrawingLayers, i)
+                }
                 Some(Target::Row(i)) => self.duplicate_layer(i),
                 _ => {
                     let i = self.selected_drawing_layer();
@@ -1724,7 +1783,13 @@ impl Editor {
     pub fn enter_group(&mut self) -> bool {
         let Some(target) = self.transform_target() else { return false };
         match self.group_entry(target) {
-            Some(Target::Layer(i)) => self.select_drawing_layer(i),
+            Some(Target::Layer(i)) => {
+                // the layers selected beside it stay
+                let kept = std::mem::take(&mut self.secondary_layers);
+                self.select_drawing_layer(i);
+                self.secondary_layers = kept;
+                self.tidy_secondary();
+            }
             Some(Target::Row(i)) => self.select_layer(i),
             None => return false,
         }
@@ -2012,15 +2077,15 @@ mod tests {
 
     // ---- groups ----
 
+    use crate::editor::multi::DropOn;
     use crate::editor::reorder::LayerList;
-    use tooncraft_engine::groups::Drop;
 
     /// [`editor`] with the square's layer moved into a new group of layers, the group chosen.
     fn grouped() -> Editor {
         let mut e = editor();
         assert!(e.add_layer_group());
-        let id = e.current_drawing().unwrap().layers[1].id;
-        assert_eq!(e.move_nested(LayerList::DrawingLayers, id, Drop::Into(0)), Ok(true));
+        let (id, group) = (e.current_drawing().unwrap().layers[1].id, e.current_drawing().unwrap().layers[0].id);
+        assert_eq!(e.move_entries(LayerList::DrawingLayers, &[id], DropOn::Into(group)), Ok(true));
         e.select_drawing_layer(0);
         e
     }
@@ -2164,8 +2229,8 @@ mod tests {
         // a new group of rows turns about the canvas's middle
         let row = |e: &Editor, i: usize| e.clip().unwrap().layers[i].clone();
         assert_eq!(row(&e, 0).transform.pivot, Some(Vec2::new(100.0, 50.0)));
-        let id = row(&e, 1).id;
-        assert_eq!(e.move_nested(LayerList::Rows, id, Drop::Into(0)), Ok(true));
+        let (id, group) = (row(&e, 1).id, row(&e, 0).id);
+        assert_eq!(e.move_entries(LayerList::Rows, &[id], DropOn::Into(group)), Ok(true));
         assert_eq!(row(&e, 0).transform.pivot, Some(Vec2::new(50.0, 50.0)));
         e.select_layer(0);
         let g = e.transform_gizmo().unwrap();

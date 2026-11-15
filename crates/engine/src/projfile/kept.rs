@@ -392,6 +392,8 @@ pub struct EditView {
     pub keyframe_mode: bool,
     pub effects_enabled: bool,
     pub export: super::ProjectExport,
+    pub secondary_rows: Vec<String>,
+    pub secondary_layers: Vec<String>,
 }
 
 /// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
@@ -416,6 +418,8 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
         keyframe_mode: state.keyframe_mode,
         effects_enabled: state.effects_enabled,
         export: state.export,
+        secondary_rows: state.secondary_rows.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
+        secondary_layers: state.secondary_layers.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
     }
 }
 

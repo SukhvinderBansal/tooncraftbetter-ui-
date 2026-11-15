@@ -33,6 +33,7 @@ mod effects;
 mod groups;
 mod keys;
 mod masks;
+mod multi;
 pub mod reorder;
 mod select_tool;
 mod selection;
@@ -122,6 +123,8 @@ struct Snapshot {
     layer: usize,
     /// What was selected.
     selection: Option<tooncraft_engine::selection::Selection>,
+    /// The rows and layers selected beside the selected ones.
+    secondary: (Vec<Id>, Vec<Id>),
 }
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
@@ -223,6 +226,8 @@ pub struct CellInfo {
 pub struct RowInfo {
     /// Its place among the scene's rows (rows inside a folded group aren't shown).
     pub index: u32,
+    /// Selected beside the selected row (swiped in).
+    pub secondary: bool,
     /// How deep it is in groups (0 at the top level).
     pub depth: u32,
     /// A group of rows (its cell spans `span_start` to `span_end`, 0 for the scene's end), and
@@ -250,6 +255,8 @@ pub struct DrawingLayerInfo {
     pub id: u64,
     /// Its place in the drawing's list (layers inside a folded group aren't shown).
     pub index: u32,
+    /// Selected beside the selected layer (swiped in).
+    pub secondary: bool,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -304,6 +311,10 @@ pub struct Editor {
     layer: usize,
     /// The drawing layer painted on, counted from the top of the drawing's stack.
     drawing_layer: usize,
+    /// The rows, and the current drawing's layers, selected beside the selected one (never it), in
+    /// the order they were added.
+    secondary_rows: Vec<Id>,
+    secondary_layers: Vec<Id>,
     tool: Tool,
     /// The brushes, and the one each brush tool holds.
     library: BrushLibrary,
@@ -402,6 +413,8 @@ impl Editor {
             frame: 1,
             layer: 0,
             drawing_layer: 0,
+            secondary_rows: Vec::new(),
+            secondary_layers: Vec::new(),
             tool: Tool::Brush,
             library: BrushLibrary::defaults(),
             tool_brushes: DEFAULT_HELD.map(|id| ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0 }),
@@ -503,6 +516,7 @@ impl Editor {
             frame: self.frame,
             layer: self.layer,
             selection: self.sel.area.clone(),
+            secondary: (self.secondary_rows.clone(), self.secondary_layers.clone()),
         }
     }
 
@@ -524,6 +538,9 @@ impl Editor {
         self.sel.open = None;
         self.set_selection(s.selection);
         self.clamp_place();
+        // the rows and layers selected beside them come back as they were
+        (self.secondary_rows, self.secondary_layers) = s.secondary;
+        self.tidy_secondary();
         self.changed();
     }
 
@@ -543,6 +560,7 @@ impl Editor {
         let before = self.snapshot();
         if f(self) {
             self.settle_groups();
+            self.tidy_secondary();
             self.history.record(before);
             self.merging = None;
             self.changed();
@@ -1851,6 +1869,10 @@ impl Editor {
 
     pub fn go_to_frame(&mut self, frame: u32) {
         self.end_stroke();
+        // setting the frame (to the same one too) drops what is selected beside the selection
+        if !self.playing() {
+            self.clear_secondary();
+        }
         let f = frame.clamp(1, self.reach());
         if f != self.frame {
             self.drop_lift();
@@ -1963,6 +1985,7 @@ impl Editor {
     pub fn select_layer(&mut self, index: usize) {
         self.end_stroke();
         if index < self.clip().map_or(0, |c| c.layers.len()) && index != self.layer {
+            self.clear_secondary();
             self.drop_lift();
             self.layer = index;
             self.drawing_layer = 0;
@@ -1976,7 +1999,7 @@ impl Editor {
     pub fn add_drawing(&mut self) -> bool {
         self.step(|e| {
             let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
-            e.add_on_row(drawing)
+            e.add_on_row(drawing) && e.clear_secondary_in_step()
         })
     }
 
@@ -1988,7 +2011,7 @@ impl Editor {
             let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
             let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
             let copy = e.project.copy_drawing(&d);
-            e.add_on_row(copy)
+            e.add_on_row(copy) && e.clear_secondary_in_step()
         })
     }
 
@@ -2043,6 +2066,7 @@ impl Editor {
             let Some(i) = e.current_drawing_index() else { return false };
             let (layer, magnet) = (e.layer, e.magnetic);
             e.clip_mut().and_then(|c| c.layers.get_mut(layer)).and_then(|r| r.delete_drawing(i, magnet)).is_some()
+                && e.clear_secondary_in_step()
         })
     }
 
@@ -2062,7 +2086,7 @@ impl Editor {
             clip.layers.insert(place.min(clip.layers.len()), row);
             e.layer = place;
             e.drawing_layer = 0;
-            true
+            e.clear_secondary_in_step()
         })
     }
 
@@ -2094,6 +2118,7 @@ impl Editor {
                 .map(|(i, l)| DrawingLayerInfo {
                     id: l.id,
                     index: i as u32,
+                    secondary: self.secondary_layers.contains(&l.id),
                     name: l.name.clone(),
                     visible: l.visible,
                     locked: l.locked,
@@ -2168,6 +2193,7 @@ impl Editor {
 
     pub fn select_drawing_layer(&mut self, index: usize) {
         if index < self.current_drawing().map_or(0, |d| d.layers.len()) && index != self.drawing_layer {
+            self.secondary_layers.clear();
             self.end_stroke();
             self.drop_lift();
             self.drawing_layer = index;
@@ -2197,7 +2223,7 @@ impl Editor {
             layer.depth = depth;
             d.layers.insert(place.min(d.layers.len()), layer);
             e.drawing_layer = place;
-            true
+            e.clear_secondary_in_step()
         })
     }
 
@@ -2278,7 +2304,7 @@ impl Editor {
                 d.layers.drain(index..end);
                 let last = d.layers.len().saturating_sub(1);
                 e.drawing_layer = d.layers.iter().position(|l| Some(l.id) == chosen).unwrap_or(index.min(last));
-                true
+                e.clear_secondary_in_step()
             }
             _ => false,
         })
@@ -2297,7 +2323,7 @@ impl Editor {
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.splice(index..index, copies);
             e.drawing_layer = index;
-            true
+            e.clear_secondary_in_step()
         })
     }
 
@@ -2389,7 +2415,7 @@ impl Editor {
             let Some(clip) = e.clip_mut() else { return false };
             clip.layers.splice(index..index, copies);
             e.layer = index;
-            true
+            e.clear_secondary_in_step()
         })
     }
 
@@ -2408,6 +2434,7 @@ impl Editor {
         });
         if done {
             self.clamp_place();
+            self.clear_secondary();
         }
         done
     }
@@ -2483,6 +2510,9 @@ impl Editor {
         self.drawing_layer = state.drawing_layer;
         self.clamp_place();
         self.frame = state.frame.clamp(1, self.reach());
+        self.secondary_rows = state.secondary_rows.clone();
+        self.secondary_layers = state.secondary_layers.clone();
+        self.tidy_secondary();
         self.onion = state.onion;
         self.onion_enabled = state.onion_enabled;
         self.looping = state.looping;
@@ -2509,6 +2539,8 @@ impl Editor {
             keyframe_mode: self.keyframe_mode,
             effects_enabled: self.effects_enabled,
             export: self.export,
+            secondary_rows: self.secondary_rows.clone(),
+            secondary_layers: self.secondary_layers.clone(),
         }
     }
 
@@ -2605,6 +2637,7 @@ impl Editor {
         self.end_stroke();
         if self.player.is_playing() {
             self.player.pause();
+            self.clear_secondary();
             if self.reset_on_pause {
                 self.frame = self.play_from.clamp(1, self.reach());
             }
@@ -2625,6 +2658,9 @@ impl Editor {
         let was_playing = self.player.is_playing();
         let f = self.player.tick(now, self.frame, fps, len, &lp);
         let changed = f != self.frame || was_playing != self.player.is_playing();
+        if !self.player.is_playing() {
+            self.clear_secondary();
+        }
         self.frame = f;
         if changed {
             self.changed();
@@ -2634,12 +2670,14 @@ impl Editor {
 
     pub fn fast_reverse(&mut self) {
         self.player.pause();
+        self.clear_secondary();
         self.frame = self.looping.reverse_target(self.frame);
         self.changed();
     }
 
     pub fn fast_forward(&mut self) {
         self.player.pause();
+        self.clear_secondary();
         self.frame = self.looping.forward_target(self.frame, self.length());
         self.changed();
     }
@@ -2655,6 +2693,7 @@ impl Editor {
                 .filter_map(|i| c.layers.get(i).map(|row| (i, row)))
                 .map(|(i, row)| RowInfo {
                     index: i as u32,
+                    secondary: self.secondary_rows.contains(&row.id),
                     depth: row.depth as u32,
                     group: row.is_group(),
                     collapsed: row.group.is_some_and(|g| g.collapsed),

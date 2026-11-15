@@ -111,7 +111,7 @@ pub fn menu(ui: &mut Ui, session: &Session) -> Option<Rect> {
 pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
     let o = session.transform_options();
     let l = transform_looks();
-    let lefts = chrome::transform_option_lefts(bar.right(), o.filter.is_some());
+    let lefts = chrome::transform_option_lefts(bar.right(), o.scaling_shown, o.filter.is_some());
     let rect = |i: usize| {
         let x = lefts.get(i).copied().unwrap_or(bar.left());
         Rect::from_min_size(pos2(x, bar.center().y - l.option_height / 2.0), vec2(l.option_width, l.option_height))
@@ -127,15 +127,16 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
     if icon(ui, rect(0), Icon::Magnet, o.snapping, "snapping") {
         session.set_transform_snapping(!o.snapping);
     }
+    // several things selected: no scaling mode
     let mode = rect(1);
     let open = state.popover == Some(Popover::ScalingMode);
-    if icon(ui, mode, tooncraft_core::scaling_mode_icon(o.scaling), open, "scaling mode") {
+    if o.scaling_shown && icon(ui, mode, tooncraft_core::scaling_mode_icon(o.scaling), open, "scaling mode") {
         state.popover = if open { None } else { Some(Popover::ScalingMode) };
         state.popover_anchor = pos2(mode.center().x, mode.bottom());
     }
     let flips = lefts.len().saturating_sub(2);
     if let Some(f) = o.filter {
-        let r = rect(2);
+        let r = rect(1 + usize::from(o.scaling_shown));
         let open = state.popover == Some(Popover::ResizingFilter);
         if icon(ui, r, tooncraft_core::resize_filter_icon(f), open, "resizing filter") {
             state.popover = if open { None } else { Some(Popover::ResizingFilter) };

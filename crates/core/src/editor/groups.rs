@@ -3,7 +3,7 @@
 //! unlocked first.
 
 use tooncraft_engine::geom::Vec2;
-use tooncraft_engine::groups::{self, Drop, Group, Nested};
+use tooncraft_engine::groups::{Group, Nested};
 use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id, Project};
 use tooncraft_engine::transform::Transform;
 
@@ -98,96 +98,63 @@ impl Editor {
         }
     }
 
-    /// Moves entry `id` of `list` (with what is in it) to `to` as one undo step, the selection
-    /// staying on what it was on; whether it moved. Leaving or joining a locked group moves nothing:
-    /// the group comes back.
-    pub(crate) fn move_nested(&mut self, list: LayerList, id: Id, to: Drop) -> Result<bool, LockedGroup> {
-        let nest = self.nest_of(list);
-        let Some(from) = nest.iter().position(|e| e.id == id) else { return Ok(false) };
-        let old = groups::parent(&nest, from);
-        let new = groups::drop_parent(&nest, to).and_then(|(p, _)| p);
-        if let Some(g) = [old, new].into_iter().flatten().find_map(|g| nest.get(g).filter(|e| e.locked)) {
-            return Err(LockedGroup { list, id: g.id });
-        }
-        // the groups it leaves and joins follow their content
-        let left = old.and_then(|g| nest.get(g)).map(|g| g.id);
-        let homes =
-            |list: &[Entry], at: usize| [left, groups::parent(list, at).and_then(|g| list.get(g)).map(|g| g.id)];
-        Ok(match list {
-            LayerList::DrawingLayers => {
-                let chosen = nest.get(self.selected_drawing_layer()).map(|e| e.id);
-                self.step(|e| {
-                    let Some(d) = e.current_drawing_mut() else { return false };
-                    let Some(at) = groups::move_block(&mut d.layers, from, to) else { return false };
-                    if let Some(k) = d.layers.iter().position(|l| Some(l.id) == chosen) {
-                        e.drawing_layer = k;
-                    }
-                    let nest = e.nest_of(list);
-                    let gs: Vec<usize> = homes(&nest, at)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|id| nest.iter().position(|n| n.id == id))
-                        .collect();
-                    e.recentre_layer_groups(&gs);
-                    true
-                })
-            }
-            LayerList::Rows => {
-                let chosen = nest.get(self.layer).map(|e| e.id);
-                self.step(|e| {
-                    let Some(clip) = e.clip_mut() else { return false };
-                    let Some(at) = groups::move_block(&mut clip.layers, from, to) else { return false };
-                    if let Some(k) = clip.layers.iter().position(|r| Some(r.id) == chosen) {
-                        e.layer = k;
-                    }
-                    let nest = e.nest_of(list);
-                    let gs: Vec<usize> = homes(&nest, at)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|id| nest.iter().position(|n| n.id == id))
-                        .collect();
-                    e.recentre_row_groups(&gs);
-                    true
-                })
-            }
-        })
-    }
-
     /// Whether layer `index` of the current drawing can be merged onto the one under it.
     pub fn can_merge_down(&self, index: usize) -> bool {
         self.current_drawing().is_some_and(|d| super::merges_down(&d.layers, index))
     }
 
     /// Adds a group to the current drawing (inside the selected layer when it is an open group, at
-    /// its top; else right above it), and selects it. One undo step.
+    /// its top; else right above it), and selects it. With layers selected beside the selected one
+    /// in its group, the group goes right above it and they all move into it, in their order. One
+    /// undo step.
     pub fn add_layer_group(&mut self) -> bool {
+        let gathered = self.chosen_siblings(LayerList::DrawingLayers);
+        let gathering = gathered.len() >= 2;
         self.step(|e| {
             let at = e.selected_drawing_layer();
             let mut group = e.project.new_layer_group(GROUP_NAME);
+            let id = group.id;
             let Some(d) = e.current_drawing_mut() else { return false };
-            let (place, depth) = place_new(&d.layers, at);
+            let (place, depth) = match d.layers.get(at) {
+                Some(l) if gathering => (at, l.depth),
+                _ => place_new(&d.layers, at),
+            };
             group.depth = depth;
             d.layers.insert(place.min(d.layers.len()), group);
             e.drawing_layer = place;
-            true
+            if gathering {
+                e.gather_in_step(LayerList::DrawingLayers, id, &gathered);
+            }
+            e.clear_secondary_in_step()
         })
     }
 
     /// Adds a group of rows (inside the selected row when it is an open group, at its top; else
-    /// right above it), placed about the canvas's middle, and selects it. One undo step.
+    /// right above it), placed about the canvas's middle, and selects it. With rows selected beside
+    /// the selected one in its group, the group goes right above it and they all move into it, in
+    /// their order. One undo step.
     pub fn add_row_group(&mut self) -> bool {
+        let gathered = self.chosen_siblings(LayerList::Rows);
+        let gathering = gathered.len() >= 2;
         self.step(|e| {
             let (w, h) = e.canvas_size();
             let mut group = e.project.new_row_group(GROUP_NAME);
             group.transform = Transform::still_at(Vec2::new(w as f32 / 2.0, h as f32 / 2.0));
+            let id = group.id;
             let at = e.layer;
             let Some(clip) = e.clip_mut() else { return false };
-            let (place, depth) = place_new(&clip.layers, at);
+            let (place, depth) = match clip.layers.get(at) {
+                Some(r) if gathering => (at, r.depth),
+                _ => place_new(&clip.layers, at),
+            };
             group.depth = depth;
             clip.layers.insert(place.min(clip.layers.len()), group);
             e.layer = place;
             e.drawing_layer = 0;
-            true
+            if gathering {
+                e.gather_in_step(LayerList::Rows, id, &gathered);
+            }
+            e.clear_secondary_in_step()
         })
     }
 

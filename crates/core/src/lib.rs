@@ -83,6 +83,7 @@ pub use library::{
     TapOutcome, ViewMode,
 };
 pub use palettes::{PaletteAction, PaletteError};
+pub use reorder_api::{ListLooks, list_looks};
 pub use selection_api::{
     SelectionLooks, SelectionOptions, max_soft_edge, selection_action_icon, selection_action_label, selection_looks,
     selection_mode_icon, selection_mode_label, selection_mode_title, selection_modes,
@@ -978,15 +979,18 @@ impl Session {
         self.edit(|e| e.rename_drawing_layer(index as usize, &name));
     }
 
-    /// Runs a layer menu's action on layer `index`; false when it did nothing (or isn't made yet).
+    /// Runs a layer menu's action on layer `index` (Lock, Unlock, Duplicate and Delete on the
+    /// selected one: on every layer selected beside it too); false when it did nothing (or isn't
+    /// made yet).
     pub fn layer_action(&self, index: u32, action: LayerAction) -> bool {
         let i = index as usize;
+        let list = LayerList::DrawingLayers;
         self.edit(|e| match action {
-            LayerAction::Lock => e.set_drawing_layer_locked(i, true),
-            LayerAction::Unlock => e.set_drawing_layer_locked(i, false),
-            LayerAction::Duplicate => e.duplicate_drawing_layer(i),
+            LayerAction::Lock => e.lock_chosen(list, i, true),
+            LayerAction::Unlock => e.lock_chosen(list, i, false),
+            LayerAction::Duplicate => e.duplicate_chosen(list, i),
             LayerAction::Clear => e.clear_drawing_layer(i),
-            LayerAction::Delete => e.delete_drawing_layer(i),
+            LayerAction::Delete => e.delete_chosen(list, i),
             LayerAction::MergeDown => e.merge_down(i),
             LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
             LayerAction::ToggleMask => e.toggle_layer_mask(i),
@@ -1019,17 +1023,20 @@ impl Session {
         })
     }
 
-    /// Runs a row menu's action on row `index`; false when it did nothing (or isn't made yet).
+    /// Runs a row menu's action on row `index` (Lock, Unlock, Duplicate, Clear and Delete on the
+    /// selected one: on every row selected beside it too); false when it did nothing (or isn't
+    /// made yet).
     pub fn row_action(&self, index: u32, action: RowAction) -> bool {
         let i = index as usize;
+        let list = LayerList::Rows;
         self.edit(|e| match action {
-            RowAction::Lock => e.set_layer_locked(i, true),
-            RowAction::Unlock => e.set_layer_locked(i, false),
+            RowAction::Lock => e.lock_chosen(list, i, true),
+            RowAction::Unlock => e.lock_chosen(list, i, false),
             RowAction::EnableOnionSkin => e.set_layer_onion_skin(i, true),
             RowAction::DisableOnionSkin => e.set_layer_onion_skin(i, false),
-            RowAction::Duplicate => e.duplicate_layer(i),
-            RowAction::Clear => e.clear_layer(i),
-            RowAction::Delete => e.delete_layer(i),
+            RowAction::Duplicate => e.duplicate_chosen(list, i),
+            RowAction::Clear => e.clear_chosen_rows(i),
+            RowAction::Delete => e.delete_chosen(list, i),
             RowAction::SetAsFillReference | RowAction::RemoveFillReference => e.toggle_row_fill_reference(i),
             RowAction::ToggleMask => e.toggle_row_mask(i),
             RowAction::HideMask => e.set_row_mask_hidden(i, true),

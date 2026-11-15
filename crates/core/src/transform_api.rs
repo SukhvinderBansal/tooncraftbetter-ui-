@@ -155,11 +155,12 @@ pub fn resize_filter_icon(filter: ResizeFilter) -> Icon {
 }
 
 /// The transform tool's options as the top bar shows them: the resizing filter only while the
-/// tool works on a selection's pixels.
+/// tool works on a selection's pixels or on several things, the scaling mode not on several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TransformOptions {
     pub snapping: bool,
     pub scaling: ScalingMode,
+    pub scaling_shown: bool,
     pub pivot_editing: bool,
     pub filter: Option<ResizeFilter>,
 }
@@ -196,8 +197,9 @@ impl Session {
         self.edit(|e| TransformOptions {
             snapping: e.transform_snapping(),
             scaling: e.scaling_mode(),
+            scaling_shown: !e.transforms_several(),
             pivot_editing: e.pivot_editing(),
-            filter: e.works_on_selection().then(|| ResizeFilter::of(e.resizing_filter())),
+            filter: (e.works_on_selection() || e.transforms_several()).then(|| ResizeFilter::of(e.resizing_filter())),
         })
     }
 
@@ -272,9 +274,11 @@ mod tests {
     #[test]
     fn the_options_sit_where_the_bar_has_them() {
         // a 744-wide bar: snapping at 423, the mode at 489, the flips at 555 and 615
-        assert_eq!(crate::chrome::transform_option_lefts(744.0, false), vec![423.0, 489.0, 555.0, 615.0]);
+        assert_eq!(crate::chrome::transform_option_lefts(744.0, true, false), vec![423.0, 489.0, 555.0, 615.0]);
         // with the resizing filter between the mode and the flips
-        assert_eq!(crate::chrome::transform_option_lefts(744.0, true), vec![357.0, 423.0, 489.0, 555.0, 615.0]);
+        assert_eq!(crate::chrome::transform_option_lefts(744.0, true, true), vec![357.0, 423.0, 489.0, 555.0, 615.0]);
+        // several things: snapping and the filter, no scaling mode
+        assert_eq!(crate::chrome::transform_option_lefts(744.0, false, true), vec![423.0, 489.0, 555.0, 615.0]);
         assert_eq!(resize_filters().len(), 2);
         assert_eq!(scaling_modes().len(), 4);
     }

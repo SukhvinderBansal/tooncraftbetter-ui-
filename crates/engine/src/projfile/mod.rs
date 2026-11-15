@@ -81,6 +81,9 @@ pub struct EditState {
     pub effects_enabled: bool,
     /// The export settings the project keeps.
     pub export: ProjectExport,
+    /// The rows, and the current drawing's layers, selected beside the selected one (never it).
+    pub secondary_rows: Vec<crate::project::Id>,
+    pub secondary_layers: Vec<crate::project::Id>,
 }
 
 /// The export settings a project keeps: the size (none: the canvas's), whether a video takes the
@@ -113,6 +116,8 @@ impl Default for EditState {
             keyframe_mode: false,
             effects_enabled: true,
             export: ProjectExport::default(),
+            secondary_rows: Vec::new(),
+            secondary_layers: Vec::new(),
         }
     }
 }

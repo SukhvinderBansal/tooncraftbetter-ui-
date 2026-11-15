@@ -134,7 +134,7 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
 fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit, onFilters: (Float, Float) -> Unit) {
     val o = remember(vm.version) { s.transformOptions() }
     val withFilter = o.filter != null
-    val lefts = remember(w, withFilter) { transformOptionLefts(w, withFilter) }
+    val lefts = remember(w, o.scalingShown, withFilter) { transformOptionLefts(w, o.scalingShown, withFilter) }
     val z = Look.sizes
     val top = (z.topBar - looks.optionHeight) / 2f
     @Composable
@@ -157,8 +157,10 @@ fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
         s.setTransformSnapping(!o.snapping)
         vm.changed()
     }
-    Option(1, scalingModeIcon(o.scaling), false) { onModes(lefts[1] + looks.optionWidth / 2f, top + looks.optionHeight) }
-    o.filter?.let { f -> Option(2, resizeFilterIcon(f), false) { onFilters(lefts[2] + looks.optionWidth / 2f, top + looks.optionHeight) } }
+    // several things selected: no scaling mode
+    if (o.scalingShown) Option(1, scalingModeIcon(o.scaling), false) { onModes(lefts[1] + looks.optionWidth / 2f, top + looks.optionHeight) }
+    val filterAt = if (o.scalingShown) 2 else 1
+    o.filter?.let { f -> Option(filterAt, resizeFilterIcon(f), false) { onFilters(lefts[filterAt] + looks.optionWidth / 2f, top + looks.optionHeight) } }
     val flips = lefts.size - 2
     Option(flips, Icon.FLIP_ACROSS, false) {
         s.flipLayer(true)

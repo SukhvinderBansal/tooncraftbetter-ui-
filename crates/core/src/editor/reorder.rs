@@ -16,15 +16,23 @@
 //! own drawing only. Masks and the selection go by what each layer is: a masked layer is masked by
 //! whatever is under it now, and the selected layer stays selected wherever it goes.
 //!
+//! A selected row held while others are selected beside it takes them along: their places close
+//! too, a count of the rows shows on the picture's corner, and they land together in their order.
+//!
+//! A press moved sideways before the lift, nearly level, swipes the row instead: it follows the
+//! pointer to the right (dragging behind it past [`SWIPE_STRIP`]), and let go it selects the row
+//! beside the selected ones, or takes it out of them, and slides back.
+//!
 //! Places are in interface units from the list's top left (the first row's top).
 
 use std::collections::HashMap;
 
 use tooncraft_engine::geom::Vec2;
-use tooncraft_engine::groups::{self, Drop};
+use tooncraft_engine::groups;
 use tooncraft_engine::project::Id;
 
 use super::Editor;
+use super::multi::DropOn;
 use crate::chrome;
 
 /// How long a press must stay still to lift a row (seconds), and how far it may move before then.
@@ -46,8 +54,40 @@ pub const CANCEL_DRIFT: f32 = 40.0;
 /// rather than in it.
 pub const GROUP_EDGE: f32 = 0.15;
 
+/// A press moved past [`HOLD_SLOP`] before the lift swipes its row when it moved less than this up
+/// or down, or that much less than [`SWIPE_RATIO`] times as far across; the next
+/// [`SWIPE_CHECKS`] moves call the swipe off when they aren't.
+pub const SWIPE_LEVEL: f32 = 5.0;
+pub const SWIPE_RATIO: f32 = 1.6;
+const SWIPE_CHECKS: u8 = 3;
+/// How far a swiped row follows the pointer, and how it drags behind it further on.
+pub const SWIPE_STRIP: f32 = 50.0;
+const SWIPE_ELASTIC: f32 = 0.015;
+/// A swiped row going back to its place.
+pub const SWIPE_BACK_SECONDS: f64 = 0.2;
+/// The count on the picture of several rows dragged together: a disc this wide, its middle on the
+/// picture's top right corner, green, the number in white at this size.
+pub const COUNT_BADGE: f32 = 30.0;
+pub const COUNT_FILL: u32 = 0x30D158;
+pub const COUNT_TEXT: f32 = 17.0;
+
 /// The id the timeline's paper row goes by.
 const PAPER: Id = Id::MAX;
+
+/// How far right a row swiped `dx` across shows (none to the left).
+fn swipe_offset(dx: f32) -> f32 {
+    if dx <= SWIPE_STRIP {
+        dx.max(0.0)
+    } else {
+        let d = dx - SWIPE_STRIP;
+        SWIPE_STRIP + d / (SWIPE_ELASTIC * d + 1.0)
+    }
+}
+
+/// Whether a press's move `d` is level enough to swipe.
+fn level(d: Vec2) -> bool {
+    d.y.abs() < SWIPE_LEVEL || d.y.abs() * SWIPE_RATIO < d.x.abs()
+}
 
 /// The two lists whose rows can be dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -77,8 +117,13 @@ pub struct ListDragView {
     /// Where each row shows, its top from the list's top (the timeline's paper row last); the held
     /// row's is its own place.
     pub tops: Vec<f32>,
-    /// The rows not drawn: those riding along inside a dragged group.
+    /// The rows not drawn: those riding along inside a dragged group, and the other selected rows
+    /// dragged with it.
     pub riding: Vec<u32>,
+    /// How many rows are dragged together (the count shows when more than one).
+    pub count: u32,
+    /// How far right the held row shows, swiped.
+    pub swipe: f32,
     /// The held row shows in its place, `scale` times its size about its middle; else the preview
     /// stands for it and its place is empty.
     pub in_place: bool,
@@ -145,15 +190,24 @@ enum Phase {
     Dropping { since: f64, from: Vec2, into: Option<Id> },
     /// Called off: the picture fading from `from`, drifting by `drift`.
     Cancelling { since: f64, from: Vec2, drift: Vec2 },
+    /// Swiped: the row `offset` to the right, its first moves still `checks` checked for going up
+    /// or down.
+    Swiping { offset: f32, checks: u8 },
+    /// Let go (or called off) after a swipe: the row going back from `from`.
+    SwipeBack { since: f64, from: f32 },
 }
 
 /// A press on a row, and the drag it may become.
 #[derive(Clone, Debug)]
 pub(crate) struct ListDrag {
     list: LayerList,
-    /// The held row, and the rows inside it that ride along with it.
+    /// The held row, and the rows that ride along with it: inside it, and the other selected rows
+    /// dragged with it (with what is in them).
     id: Id,
     riding: Vec<Id>,
+    /// The rows that move (each with what is in it), in the list's order: the held one, and the
+    /// others selected when it is selected.
+    moving: Vec<Id>,
     /// The list's width and the height of its part on the screen.
     width: f32,
     visible: f32,
@@ -354,17 +408,26 @@ impl Editor {
     pub fn list_press(&mut self, list: LayerList, index: usize, at: Vec2, width: f32, visible: f32, now: f64) -> bool {
         let items = self.list_items(list);
         let Some(id) = items.get(index).map(|i| i.id).filter(|id| *id != PAPER) else { return false };
-        // what is inside it rides along once it is dragged
+        // a selected row takes the others selected along; what is inside them rides along too
         let nest = self.nest_of(list);
-        let riding = match nest.iter().position(|e| e.id == id) {
-            Some(k) => nest.get(k + 1..groups::block_end(&nest, k)).unwrap_or_default().iter().map(|e| e.id).collect(),
-            None => Vec::new(),
+        let tops = self.chosen_tops(list);
+        let moving: Vec<Id> = match nest.iter().position(|e| e.id == id) {
+            Some(k) if tops.contains(&k) => tops.iter().filter_map(|&t| nest.get(t).map(|e| e.id)).collect(),
+            _ => vec![id],
         };
+        let riding = moving
+            .iter()
+            .filter_map(|m| nest.iter().position(|e| e.id == *m))
+            .flat_map(|k| k..groups::block_end(&nest, k))
+            .filter_map(|k| nest.get(k).map(|e| e.id))
+            .filter(|r| *r != id)
+            .collect();
         let slides = lay(&items, None).into_iter().map(|(id, top)| (id, Slide::still(top))).collect();
         self.drag = Some(ListDrag {
             list,
             id,
             riding,
+            moving,
             width,
             visible,
             pressed: now,
@@ -383,8 +446,20 @@ impl Editor {
         let Some(drag) = self.drag.as_mut() else { return };
         drag.advance(now);
         drag.at = at;
+        let d = at - drag.start;
         match drag.phase {
-            Phase::Holding if (at - drag.start).length() > HOLD_SLOP => drag.phase = Phase::Failed,
+            // moved off before the lift: a swipe when level enough, else nothing
+            Phase::Holding if d.length() > HOLD_SLOP => {
+                drag.phase =
+                    if level(d) { Phase::Swiping { offset: swipe_offset(d.x), checks: 0 } } else { Phase::Failed };
+            }
+            Phase::Swiping { offset, checks } => {
+                drag.phase = if checks < SWIPE_CHECKS && !level(d) {
+                    Phase::SwipeBack { since: now, from: offset }
+                } else {
+                    Phase::Swiping { offset: swipe_offset(d.x), checks: checks.saturating_add(1) }
+                };
+            }
             Phase::Lifted { from } if (at - from).length() > START_DISTANCE => {
                 // the row leaves its place (with what rides along); the others close up round where
                 // it was
@@ -425,18 +500,26 @@ impl Editor {
                 self.changed();
                 false
             }
+            // a swipe to the right selects the row beside the selected ones (or takes it out)
+            Phase::Swiping { offset, .. } => {
+                drag.phase = Phase::SwipeBack { since: now, from: offset };
+                if offset > 0.0 {
+                    self.swipe_entry(list, id);
+                }
+                self.changed();
+                false
+            }
             Phase::Dragging { target: Some(t) } => {
                 let to = match t.on {
-                    None => Some(Drop::End),
-                    Some((on, how)) => self.nest_of(list).iter().position(|e| e.id == on).map(|k| match how {
-                        How::Above => Drop::Above(k),
-                        How::Below => Drop::Below(k),
-                        How::Into => Drop::Into(k),
-                    }),
+                    None => DropOn::End,
+                    Some((on, How::Above)) => DropOn::Above(on),
+                    Some((on, How::Below)) => DropOn::Below(on),
+                    Some((on, How::Into)) => DropOn::Into(on),
                 };
                 let into = t.on.filter(|(_, how)| *how == How::Into).map(|(on, _)| on);
-                match to.map(|to| self.move_nested(list, id, to)) {
-                    Some(Err(group)) => {
+                let moving = drag.moving.clone();
+                match self.move_entries(list, &moving, to) {
+                    Err(group) => {
                         // a locked group: nothing moves, the alert asks to unlock it
                         self.locked_prompt = Some(group);
                         self.call_off(&items, now);
@@ -476,6 +559,7 @@ impl Editor {
         drag.advance(now);
         match drag.phase {
             Phase::Lifted { .. } => drag.phase = Phase::Settling { since: now },
+            Phase::Swiping { offset, .. } => drag.phase = Phase::SwipeBack { since: now, from: offset },
             Phase::Dragging { .. } => self.call_off(&items, now),
             Phase::Holding | Phase::Failed => self.drag = None,
             _ => {}
@@ -503,6 +587,12 @@ impl Editor {
         let held = items.get(index).map_or(0.0, |i| i.height);
         let folded = items.get(index).is_some_and(|i| i.id != drag.id);
         let (width, list, phase, pointer, lift) = (drag.width, drag.list, drag.phase, drag.at, drag.lift_time());
+        let count = drag.moving.len() as u32;
+        let swipe = match phase {
+            Phase::Swiping { offset, .. } => offset,
+            Phase::SwipeBack { since, from } => from * (1.0 - ease_in_out(progress(now, since, SWIPE_BACK_SECONDS))),
+            _ => 0.0,
+        };
         let preview = move |x: f32, y: f32, alpha: f32| DragPreview { x, y, width, height: held, alpha };
         // a group's members ride along hidden while it is dragged
         let riding: Vec<u32> = match phase {
@@ -513,7 +603,14 @@ impl Editor {
         };
         let (in_place, scale, preview, busy) = match phase {
             Phase::Holding => (true, 1.0, None, true),
-            Phase::Failed => (true, 1.0, None, false),
+            Phase::Failed | Phase::Swiping { .. } => (true, 1.0, None, false),
+            Phase::SwipeBack { since, .. } => {
+                if progress(now, since, SWIPE_BACK_SECONDS) >= 1.0 && !sliding {
+                    self.drag = None;
+                    return None;
+                }
+                (true, 1.0, None, true)
+            }
             Phase::Lifted { .. } => {
                 let t = progress(now, lift, ANIMATION_SECONDS);
                 (true, 1.0 + (LIFT_SCALE - 1.0) * ease_in_out(t), None, t < 1.0)
@@ -568,6 +665,8 @@ impl Editor {
             index: index as u32,
             tops,
             riding,
+            count,
+            swipe,
             in_place,
             scale,
             preview,
@@ -760,5 +859,47 @@ mod tests {
         assert!(ease_in(0.5) < 0.5);
         let (a, b) = jitter(12.5);
         assert!((-1.0..=1.0).contains(&a) && (-1.0..=1.0).contains(&b) && (a, b) == jitter(12.5));
+    }
+    #[test]
+    fn a_level_press_swipes_its_row_in_and_a_selected_row_drags_the_others_along() {
+        let mut e = editor();
+        let list = LayerList::DrawingLayers;
+        // C swiped right: it follows the pointer, dragging behind past the strip, and joins B
+        let at = Vec2::new(100.0, 2.5 * R);
+        assert!(e.list_press(list, 2, at, W, 400.0, 10.0));
+        e.list_move(at + Vec2::new(12.0, 1.0), 10.1);
+        assert_eq!(e.list_drag(10.1).map(|v| v.swipe), Some(12.0));
+        e.list_move(at + Vec2::new(150.0, 2.0), 10.2);
+        let far = e.list_drag(10.2).map_or(0.0, |v| v.swipe);
+        assert!(far > SWIPE_STRIP && far < 100.0, "{far}");
+        assert!(!e.list_release(10.3));
+        assert!(e.drawing_layers().get(2).is_some_and(|l| l.secondary));
+        // it slides back, then the press is over
+        assert!(e.list_drag(10.35).is_some_and(|v| v.swipe > 0.0 && v.swipe < far));
+        assert!(e.list_drag(10.6).is_none());
+        // a press going up and down isn't a swipe; nor is one turning so in its first moves
+        assert!(e.list_press(list, 3, Vec2::new(100.0, 3.5 * R), W, 400.0, 20.0));
+        e.list_move(Vec2::new(108.0, 3.5 * R + 8.0), 20.1);
+        assert!(e.list_drag(20.1).is_some_and(|v| v.swipe == 0.0));
+        assert!(!e.list_release(20.2));
+        assert!(!e.drawing_layers().get(3).is_some_and(|l| l.secondary));
+        assert!(e.list_press(list, 3, Vec2::new(100.0, 3.5 * R), W, 400.0, 30.0));
+        e.list_move(Vec2::new(112.0, 3.5 * R), 30.1);
+        e.list_move(Vec2::new(115.0, 3.5 * R + 20.0), 30.15);
+        assert!(!e.list_release(30.2));
+        assert!(!e.drawing_layers().get(3).is_some_and(|l| l.secondary));
+        // B (selected) held and dragged below D: C goes along, its place closed, the count two
+        let now = drag_to(&mut e, list, 1, 100.0, 2.0 * R + 40.0);
+        let v = e.list_drag(now).unwrap();
+        assert_eq!((v.count, v.riding.clone()), (2, vec![2]));
+        assert!(!e.list_release(now));
+        assert_eq!(names(&e), ["A", "D", "B", "C"]);
+        assert_eq!(e.selected_drawing_layer(), 2);
+        assert!(e.drawing_layers().get(3).is_some_and(|l| l.secondary));
+        // a row not selected drags alone
+        let now = drag_to(&mut e, list, 0, 100.0, 450.0);
+        assert_eq!(e.list_drag(now).map(|v| v.count), Some(1));
+        e.list_release(now);
+        assert_eq!(names(&e), ["D", "B", "C", "A"]);
     }
 }

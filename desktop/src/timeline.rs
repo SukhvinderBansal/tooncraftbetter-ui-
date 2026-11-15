@@ -4,9 +4,10 @@
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, DARK};
-use tooncraft_core::{Session, TimelineInfo};
+use tooncraft_core::{LayerList, Session, TimelineInfo};
 
 use crate::icons::Icon;
+use crate::reorder::ListArea;
 use crate::ui::{Popover, UiState, c, icon_button, label};
 
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl: &TimelineInfo) {
@@ -62,80 +63,75 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
     }
 
-    // the rows: the layers, then the paper's
+    // the rows: the layers, then the paper's. Their headers go where a drag puts them; a press held
+    // on one lifts it to drag it elsewhere
     let n = tl.rows.len();
+    let area = ListArea {
+        list: LayerList::Rows,
+        origin: pos2(rect.left(), rows.top()),
+        width: chrome::LAYER_COLUMN,
+        visible: rows.height(),
+    };
+    let view = area.view(ui, session);
+    let header_at = |i: usize| {
+        let top = area.top(view.as_ref(), i, y_of(i) - rows.top());
+        Rect::from_min_size(pos2(rect.left(), top), vec2(chrome::LAYER_COLUMN, chrome::TIMELINE_ROW))
+    };
+    // a row's cell: its header, and in keyframe mode the selected row's property labels under it
+    let below = |i: usize| if sel_row == Some(i) { keys.len() as f32 * chrome::KEY_ROW } else { 0.0 };
+    let headers: Vec<Option<Rect>> = (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom())).collect();
+    let mut blocked: Vec<Rect> = headers.iter().flatten().map(|r| eye_rect(*r)).collect();
+    if let Some((r, _)) = &state.renaming_row
+        && let Some(Some(rect)) = headers.get(*r)
+    {
+        blocked.push(*rect);
+    }
+    if let Some(i) = area.input(ui, session, state, &headers, &blocked)
+        && let Some(row) = tl.rows.get(i)
+    {
+        // a tap on the selected row opens its menu
+        if row.selected {
+            let at = header_at(i);
+            state.popover = Some(Popover::RowMenu);
+            state.menu_row = i;
+            state.popover_anchor = pos2(at.left() + 110.0, at.top());
+        } else {
+            session.select_layer(i as u32);
+        }
+    }
+    // the column keeps its rows inside it as they slide
+    let column = p.with_clip_rect(Rect::from_min_max(
+        pos2(rect.left(), rows.top()),
+        pos2(rect.left() + chrome::LAYER_COLUMN, rows.bottom()),
+    ));
+    for i in 0..=n {
+        let hr = header_at(i);
+        if hr.top() >= rows.bottom() {
+            continue;
+        }
+        let cell = Rect::from_min_size(hr.min, vec2(hr.width(), hr.height() + below(i)));
+        match view.as_ref().filter(|v| v.index as usize == i) {
+            // its place stays empty while its picture is dragged
+            Some(v) if !v.in_place => {}
+            Some(v) if v.scale != 1.0 => {
+                let lifted = area.lifted(ui, cell, v.scale);
+                row_cell(ui, &lifted, session, state, i, tl, &keys, cell, false);
+            }
+            _ => row_cell(ui, &column, session, state, i, tl, &keys, cell, true),
+        }
+    }
+    if let Some(v) = &view
+        && let Some((cell, painter)) = area.preview(ui, v)
+    {
+        row_cell(ui, &painter, session, state, v.index as usize, tl, &keys, cell, false);
+    }
     for i in 0..=n {
         let y = y_of(i);
         if y >= rows.bottom() {
             break;
         }
-        let row_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(chrome::LAYER_COLUMN, chrome::TIMELINE_ROW));
         let cells_row = Rect::from_min_max(pos2(cells.left(), y), pos2(cells.right(), y + chrome::TIMELINE_ROW));
         let row = tl.rows.get(i);
-        let selected = row.is_some_and(|r| r.selected);
-        p.rect_filled(row_rect, 0, c(if selected { DARK.row_selected } else { DARK.row }));
-        let name = row.map_or("Background", |r| r.name.as_str());
-        let renaming = state.renaming_row.as_ref().is_some_and(|(r, _)| *r == i);
-        // a row masked by the one under it: the mask's arrow first, its name moved along
-        let shift = if row.is_some_and(|r| r.clipped) {
-            crate::layers::clip_arrow(&p, row_rect);
-            chrome::CLIP_SHIFT
-        } else {
-            0.0
-        };
-        if renaming {
-            let field = Rect::from_min_size(
-                pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - 12.0),
-                vec2(150.0 - shift, 24.0),
-            );
-            let mut done = false;
-            if let Some((_, text)) = state.renaming_row.as_mut() {
-                let edit = ui.put(field, egui::TextEdit::singleline(text).font(egui::FontId::proportional(15.0)));
-                edit.request_focus();
-                done = edit.lost_focus();
-            }
-            if done && let Some((index, text)) = state.renaming_row.take() {
-                session.rename_layer(index as u32, text);
-            }
-        } else {
-            label(
-                &p,
-                pos2(row_rect.left() + 14.0 + shift, row_rect.center().y),
-                Align2::LEFT_CENTER,
-                name,
-                15.0,
-                c(DARK.foreground),
-            );
-        }
-        let visible = row.map_or(tl.background_visible, |r| r.visible);
-        if let Some(r) = row {
-            crate::layers::markers(&p, row_rect, r.locked, r.fill_reference, chrome::ROW_EYE_X, r.visible, selected);
-        }
-        let eye = Rect::from_center_size(
-            pos2(row_rect.left() + chrome::ROW_EYE_X + 19.0, row_rect.center().y),
-            vec2(38.0, 38.0),
-        );
-        let eye_clicked =
-            icon_button(ui, eye, if visible { Icon::Eye } else { Icon::EyeClosed }, false, true, &format!("eye {i}"))
-                .clicked();
-        if eye_clicked {
-            match row {
-                Some(_) => session.set_layer_visible(i as u32, !visible),
-                None => session.set_background_visible(!visible),
-            }
-        } else if row.is_some()
-            && !renaming
-            && ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click()).clicked()
-        {
-            // a tap on the selected row opens its menu
-            if selected {
-                state.popover = Some(Popover::RowMenu);
-                state.menu_row = i;
-                state.popover_anchor = pos2(row_rect.left() + 110.0, row_rect.top());
-            } else {
-                session.select_layer(i as u32);
-            }
-        }
         // the cells
         match row {
             Some(r) => {
@@ -211,7 +207,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let column = Rect::from_min_max(pos2(x, rows.top()), pos2(x + fw - 1.0, rows.bottom()));
     let selected = tl.rows.iter().position(|r| r.selected);
     if let Some(sel) = sel_row {
-        key_rows(ui, session, &p, &clip, (rect, cells), y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, scroll);
+        key_rows(ui, session, &clip, cells, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, scroll);
     }
     let framed = selected.map(|sel| {
         let y = y_of(sel);
@@ -263,14 +259,115 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     bottom_bar(ui, session, state, bottom, tl);
 }
 
-/// Keyframe mode's property rows from `top` down: the label cells (a tap picks the row), and in
-/// the cells the picked row's band over the drawing and each key's diamond (a tap picks the key).
+/// The header of row `i` (the paper's after the last) in `cell`, drawn with `p`, and in keyframe
+/// mode under the selected row its property rows' labels (`keys`); `live`, its eye, name field and
+/// labels work (else it is the lifted row or its picture).
+#[allow(clippy::too_many_arguments)]
+fn row_cell(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    session: &Session,
+    state: &mut UiState,
+    i: usize,
+    tl: &TimelineInfo,
+    keys: &[tooncraft_core::KeyRowInfo],
+    cell: Rect,
+    live: bool,
+) {
+    let row_rect = Rect::from_min_size(cell.min, vec2(cell.width(), chrome::TIMELINE_ROW));
+    let row = tl.rows.get(i);
+    let selected = row.is_some_and(|r| r.selected);
+    let under = if selected { DARK.row_selected } else { DARK.row };
+    p.rect_filled(row_rect, 0, c(under));
+    let name = row.map_or("Background", |r| r.name.as_str());
+    let renaming = live && state.renaming_row.as_ref().is_some_and(|(r, _)| *r == i);
+    // a row masked by the one under it: the mask's arrow first, its name moved along
+    let shift = if row.is_some_and(|r| r.clipped) {
+        crate::layers::clip_arrow(p, row_rect);
+        chrome::CLIP_SHIFT
+    } else {
+        0.0
+    };
+    if renaming {
+        let field = Rect::from_min_size(
+            pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - 12.0),
+            vec2(150.0 - shift, 24.0),
+        );
+        let mut done = false;
+        if let Some((_, text)) = state.renaming_row.as_mut() {
+            let edit = ui.put(field, egui::TextEdit::singleline(text).font(egui::FontId::proportional(15.0)));
+            edit.request_focus();
+            done = edit.lost_focus();
+        }
+        if done && let Some((index, text)) = state.renaming_row.take() {
+            session.rename_layer(index as u32, text);
+        }
+    } else {
+        let at = pos2(row_rect.left() + 14.0 + shift, row_rect.center().y);
+        label(p, at, Align2::LEFT_CENTER, name, 15.0, c(DARK.foreground));
+    }
+    let visible = row.map_or(tl.background_visible, |r| r.visible);
+    if let Some(r) = row {
+        crate::layers::markers(p, row_rect, r.locked, r.fill_reference, chrome::ROW_EYE_X, r.visible, selected);
+    }
+    let eye = eye_rect(row_rect);
+    let icon = if visible { Icon::Eye } else { Icon::EyeClosed };
+    if !live {
+        crate::icons::draw_on(p, eye, icon, c(DARK.icon), c(DARK.background2));
+    } else if icon_button(ui, eye, icon, false, true, &format!("eye {i}")).clicked() {
+        match row {
+            Some(_) => session.set_layer_visible(i as u32, !visible),
+            None => session.set_background_visible(!visible),
+        }
+    }
+    if !selected {
+        return;
+    }
+    // keyframe mode's property labels (a tap picks the row)
+    for (k, key) in keys.iter().enumerate() {
+        let y = row_rect.bottom() + k as f32 * chrome::KEY_ROW;
+        p.rect_filled(
+            Rect::from_min_size(pos2(cell.left(), y), vec2(chrome::KEY_INSET, chrome::KEY_ROW)),
+            0,
+            c(DARK.key_strip),
+        );
+        let label_cell = Rect::from_min_max(
+            pos2(cell.left() + chrome::KEY_INSET, y),
+            pos2(cell.left() + chrome::LAYER_COLUMN, y + chrome::KEY_ROW - 1.0),
+        );
+        p.rect_filled(label_cell, 4, c(if key.selected { DARK.row_selected } else { DARK.row }));
+        label(
+            p,
+            pos2(cell.left() + chrome::KEY_LABEL_X, label_cell.center().y),
+            Align2::LEFT_CENTER,
+            &key.label,
+            12.0,
+            c(DARK.key_label),
+        );
+        let cross = Rect::from_min_size(
+            pos2(cell.left() + chrome::KEY_CROSS_X, y),
+            vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
+        );
+        crate::icons::draw_on(p, cross, Icon::Cross, c(DARK.key_label), c(DARK.row));
+        if live && ui.interact(label_cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked() {
+            session.pick_key_row(Some(k as u32));
+        }
+    }
+}
+
+/// The eye button's place on a row's header.
+fn eye_rect(row: Rect) -> Rect {
+    Rect::from_center_size(pos2(row.left() + chrome::ROW_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0))
+}
+
+/// Keyframe mode's property rows from `top` down in the cells: the picked row's band over the
+/// drawing and each key's diamond (a tap picks the key).
+#[allow(clippy::too_many_arguments)]
 fn key_rows(
     ui: &mut Ui,
     session: &Session,
-    p: &egui::Painter,
     clip: &egui::Painter,
-    (rect, cells): (Rect, Rect),
+    cells: Rect,
     top: f32,
     keys: &[tooncraft_core::KeyRowInfo],
     tl: &TimelineInfo,
@@ -281,32 +378,6 @@ fn key_rows(
     let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
     for (k, row) in keys.iter().enumerate() {
         let y = top + k as f32 * chrome::KEY_ROW;
-        p.rect_filled(
-            Rect::from_min_size(pos2(rect.left(), y), vec2(chrome::KEY_INSET, chrome::KEY_ROW)),
-            0,
-            c(DARK.key_strip),
-        );
-        let cell = Rect::from_min_max(
-            pos2(rect.left() + chrome::KEY_INSET, y),
-            pos2(rect.left() + chrome::LAYER_COLUMN, y + chrome::KEY_ROW - 1.0),
-        );
-        p.rect_filled(cell, 4, c(if row.selected { DARK.row_selected } else { DARK.row }));
-        label(
-            p,
-            pos2(rect.left() + chrome::KEY_LABEL_X, cell.center().y),
-            Align2::LEFT_CENTER,
-            &row.label,
-            12.0,
-            c(DARK.key_label),
-        );
-        let cross = Rect::from_min_size(
-            pos2(rect.left() + chrome::KEY_CROSS_X, y),
-            vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
-        );
-        crate::icons::draw_on(p, cross, Icon::Cross, c(DARK.key_label), c(DARK.row));
-        if ui.interact(cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked() {
-            session.pick_key_row(Some(k as u32));
-        }
         // the picked row's band over the drawing's frames
         if row.selected
             && let Some(d) = drawing

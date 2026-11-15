@@ -15,6 +15,7 @@ mod layers;
 mod popovers;
 mod projects;
 mod properties;
+mod reorder;
 mod screen;
 mod selection;
 mod settings;

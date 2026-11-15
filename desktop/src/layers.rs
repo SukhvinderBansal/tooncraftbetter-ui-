@@ -3,9 +3,10 @@
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, DARK};
-use tooncraft_core::{DrawingLayerInfo, LayerAction, Session, layer_action_label};
+use tooncraft_core::{DrawingLayerInfo, LayerAction, LayerList, Session, layer_action_label};
 
 use crate::icons::Icon;
+use crate::reorder::ListArea;
 use crate::ui::{UiState, c, icon_button, label, popover_card};
 
 /// The panel's place on a screen with the timeline `timeline_h` tall, below the top bar (and its
@@ -38,13 +39,55 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         state.layer_menu = None;
     }
     let layers = session.drawing_layers();
-    for (i, layer) in layers.iter().enumerate() {
-        let top = panel.top() + chrome::PANEL_HEADER + i as f32 * chrome::PANEL_ROW;
-        if top + chrome::PANEL_ROW > panel.bottom() {
-            break;
+    // the rows, where a drag puts them; a press held on one lifts it to drag it elsewhere
+    let list_top = panel.top() + chrome::PANEL_HEADER;
+    let area = ListArea {
+        list: LayerList::DrawingLayers,
+        origin: pos2(panel.left(), list_top),
+        width: chrome::PANEL_WIDTH,
+        visible: panel.bottom() - list_top,
+    };
+    let view = area.view(ui, session);
+    let row_at = |i: usize| {
+        let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
+        Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW))
+    };
+    let fits = |r: &Rect| r.bottom() <= panel.bottom() + 0.5;
+    let rows: Vec<Option<Rect>> = (0..layers.len()).map(|i| Some(row_at(i)).filter(fits)).collect();
+    // the eyes are buttons of their own, and a row being renamed is a text field
+    let mut blocked: Vec<Rect> = rows.iter().flatten().map(|r| eye_rect(*r)).collect();
+    if let Some((r, _)) = &state.renaming
+        && let Some(Some(rect)) = rows.get(*r)
+    {
+        blocked.push(*rect);
+    }
+    if let Some(i) = area.input(ui, session, state, &rows, &blocked)
+        && let Some(layer) = layers.get(i)
+    {
+        // a tap: the selected layer's menu, or another layer selected
+        if layer.selected {
+            state.layer_menu = Some((i, row_at(i).center().y));
+            state.add_menu = None;
+        } else {
+            session.select_drawing_layer(i as u32);
         }
-        let row = Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW));
-        layer_row(ui, session, state, i, layer, row);
+    }
+    for (i, layer) in layers.iter().enumerate() {
+        let Some(row) = rows.get(i).copied().flatten() else { continue };
+        match view.as_ref().filter(|v| v.index as usize == i) {
+            // its place stays empty while its picture is dragged
+            Some(v) if !v.in_place => {}
+            Some(v) if v.scale != 1.0 => {
+                layer_row(ui, &area.lifted(ui, row, v.scale), session, state, i, layer, row, false)
+            }
+            _ => layer_row(ui, &p, session, state, i, layer, row, true),
+        }
+    }
+    if let Some(v) = &view
+        && let Some((rect, painter)) = area.preview(ui, v)
+        && let Some(layer) = layers.get(v.index as usize)
+    {
+        layer_row(ui, &painter, session, state, v.index as usize, layer, rect, false);
     }
     if let Some(y) = state.add_menu {
         add_menu(ui, session, state, panel, y);
@@ -57,13 +100,28 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
 }
 
-fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, layer: &DrawingLayerInfo, row: Rect) {
-    let p = ui.painter().clone();
+/// The eye button's place on a layer's row.
+fn eye_rect(row: Rect) -> Rect {
+    Rect::from_center_size(pos2(row.left() + chrome::LAYER_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0))
+}
+
+/// Layer `i`'s row in `row`, drawn with `p`; `live`, its eye and name field work (else it is the
+/// lifted row or its picture).
+#[allow(clippy::too_many_arguments)]
+fn layer_row(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    session: &Session,
+    state: &mut UiState,
+    i: usize,
+    layer: &DrawingLayerInfo,
+    row: Rect,
+    live: bool,
+) {
     p.rect_filled(row, 0, c(if layer.selected { DARK.row_selected } else { DARK.row }));
-    let response = ui.interact(row, ui.scope_id().with(("drawing layer", i)), Sense::click());
     // a masked layer: the mask's arrow first, the rest moved along
     let shift = if layer.clipped {
-        clip_arrow(&p, row);
+        clip_arrow(p, row);
         chrome::CLIP_SHIFT
     } else {
         0.0
@@ -73,7 +131,7 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
         pos2(row.left() + chrome::LAYER_THUMB_X + shift, row.top() + chrome::LAYER_THUMB_Y),
         vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
     );
-    crate::timeline::checker(&p, thumb);
+    crate::timeline::checker(p, thumb);
     let ppp = ui.ctx().pixels_per_point();
     let side = (chrome::LAYER_THUMB * ppp).round() as u32;
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
@@ -84,7 +142,7 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
     p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
     if layer.vector {
         let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
-        crate::icons::draw_on(&p, r, Icon::BadgeVector, c(DARK.foreground), c(DARK.badge));
+        crate::icons::draw_on(p, r, Icon::BadgeVector, c(DARK.foreground), c(DARK.badge));
     } else {
         for dy in [-3.0, 0.0, 3.0] {
             for dx in [-3.0, 0.0, 3.0] {
@@ -94,7 +152,7 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
     }
     // the name, or a field while it is renamed
     let name_at = pos2(row.left() + chrome::LAYER_NAME_X + shift, row.center().y);
-    let renaming = state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
+    let renaming = live && state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
     if renaming {
         let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0 - shift, 24.0));
         let mut done = false;
@@ -107,21 +165,16 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
             session.rename_drawing_layer(index as u32, text);
         }
     } else {
-        label(&p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(DARK.foreground));
+        label(p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(DARK.foreground));
     }
     let under = if layer.selected { DARK.row_selected } else { DARK.row };
-    markers_on(&p, row, layer.locked, layer.fill_reference, chrome::LAYER_EYE_X, layer.visible, under);
-    let eye = Rect::from_center_size(pos2(row.left() + chrome::LAYER_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0));
+    markers_on(p, row, layer.locked, layer.fill_reference, chrome::LAYER_EYE_X, layer.visible, under);
+    let eye = eye_rect(row);
     let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
-    if icon_button(ui, eye, icon, false, true, &format!("drawing layer eye {i}")).clicked() {
+    if !live {
+        crate::icons::draw_on(p, eye, icon, c(DARK.icon), c(under));
+    } else if icon_button(ui, eye, icon, false, true, &format!("drawing layer eye {i}")).clicked() {
         session.set_drawing_layer_visible(i as u32, !layer.visible);
-    } else if response.clicked() && !renaming {
-        if layer.selected {
-            state.layer_menu = Some((i, row.center().y));
-            state.add_menu = None;
-        } else {
-            session.select_drawing_layer(i as u32);
-        }
     }
 }
 

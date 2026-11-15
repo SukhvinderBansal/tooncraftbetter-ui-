@@ -263,6 +263,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     settings_scene(&session, &mut state, scene);
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
+    reorder_scene(&session, scene, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -274,6 +275,57 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// Rows dragged to a new place: `layers-drag` (a third layer, the top one, dragged down over the
+/// second's lower part: the rows making room under the second, its picture under the pointer),
+/// `layers-lift` (the top layer held still: grown in its place) and `timeline-drag` (three rows,
+/// the top one dragged the same way in the timeline's layer column).
+fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
+    use tooncraft_core::LayerList;
+    use tooncraft_core::chrome::{LAYER_COLUMN, PANEL_ROW, PANEL_WIDTH};
+    let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 2.0;
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw * (x0 + (x1 - x0) * t),
+                y: ph * (y0 + (y1 - y0) * t),
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+    };
+    let (list, width) = match scene {
+        "layers-drag" | "layers-lift" => {
+            session.add_drawing_layer();
+            stroke(0.3, 0.55, 0.7, 0.5);
+            (LayerList::DrawingLayers, PANEL_WIDTH)
+        }
+        "timeline-drag" => {
+            for y in [0.5, 0.56] {
+                session.add_layer();
+                stroke(0.3, y, 0.7, y - 0.04);
+            }
+            (LayerList::Rows, LAYER_COLUMN)
+        }
+        _ => return,
+    };
+    // the top row pressed at its middle; the frames are drawn at 2 and 3 seconds
+    let middle = PANEL_ROW / 2.0;
+    if scene == "layers-lift" {
+        session.list_press(list, 0, 120.0, middle, width, 400.0, 1.2);
+        session.list_move(120.0, middle, 1.8);
+        return;
+    }
+    session.list_press(list, 0, 120.0, middle, width, 400.0, 0.0);
+    session.list_move(120.0, middle, 0.6);
+    session.list_move(140.0, 2.0 * PANEL_ROW + 33.0, 0.7);
 }
 
 /// The selection tool's scenes over a stroke: `selection-tool` (a rectangle selected, a lasso
@@ -730,7 +782,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes"].contains(&scene)
+    if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes", "timeline-drag"].contains(&scene)
         && !scene.starts_with("layers")
         && !scene.starts_with("colour")
         && !scene.starts_with("export")

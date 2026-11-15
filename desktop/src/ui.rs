@@ -80,6 +80,8 @@ pub struct UiState {
     /// as last shown (the canvas leaves its presses to it).
     pub transform_edit: Option<(tooncraft_core::TransformField, String)>,
     pub transform_menu: Option<Rect>,
+    /// The row of the Layers panel or the timeline a press is held on.
+    pub list_press: Option<(tooncraft_core::LayerList, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

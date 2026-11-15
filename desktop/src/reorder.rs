@@ -1,0 +1,106 @@
+//! Pressing, holding and dragging a row of the Layers panel or the timeline's layer column: the
+//! pointer handed to the core, and the painters the lifted row and its picture are drawn with. Where
+//! the rows show and what a drop does are the core's.
+
+use egui::emath::TSTransform;
+use egui::{LayerId, Order, Painter, Pos2, Rect, Ui, pos2, vec2};
+use tooncraft_core::{LayerList, ListDragView, Session};
+
+use crate::ui::UiState;
+
+/// A list of rows that can be dragged: which one, its first row's top left on the screen, its
+/// width and the height of its part on the screen.
+#[derive(Clone, Copy)]
+pub struct ListArea {
+    pub list: LayerList,
+    pub origin: Pos2,
+    pub width: f32,
+    pub visible: f32,
+}
+
+impl ListArea {
+    /// What the list shows now, while one of its rows is pressed or dragged.
+    pub fn view(&self, ui: &Ui, session: &Session) -> Option<ListDragView> {
+        let now = ui.input(|i| i.time);
+        let view = session.list_drag(now).filter(|v| v.list == self.list)?;
+        if view.animating {
+            ui.ctx().request_repaint();
+        }
+        Some(view)
+    }
+
+    /// Row `index`'s top on the screen: where the drag puts it, else in its place in the list
+    /// (`natural`, from the list's top).
+    pub fn top(&self, view: Option<&ListDragView>, index: usize, natural: f32) -> f32 {
+        self.origin.y + view.and_then(|v| v.tops.get(index)).copied().unwrap_or(natural)
+    }
+
+    /// Hands the pointer to the core: a press on one of `rows` (screen rectangles by index, none
+    /// for a row that can't be pressed) outside `blocked` starts a hold; moves and the let-go
+    /// follow. Returns the row a tap landed on.
+    pub fn input(
+        &self,
+        ui: &Ui,
+        session: &Session,
+        state: &mut UiState,
+        rows: &[Option<Rect>],
+        blocked: &[Rect],
+    ) -> Option<usize> {
+        let (pressed, down, released, at, now) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.interact_pos(),
+                i.time,
+            )
+        });
+        let local = |p: Pos2| (p.x - self.origin.x, p.y - self.origin.y);
+        if pressed
+            && state.list_press.is_none()
+            && let Some(p) = at
+            && !blocked.iter().any(|b| b.contains(p))
+            && let Some(index) =
+                rows.iter().position(|r| r.is_some_and(|r| r.contains(p) && ui.rect_contains_pointer(r)))
+        {
+            let (x, y) = local(p);
+            if session.list_press(self.list, index as u32, x, y, self.width, self.visible, now) {
+                state.list_press = Some((self.list, index));
+                ui.ctx().request_repaint();
+            }
+        }
+        let (list, index) = state.list_press?;
+        if list != self.list {
+            return None;
+        }
+        if let Some(p) = at {
+            let (x, y) = local(p);
+            session.list_move(x, y, now);
+        }
+        if released || !down {
+            state.list_press = None;
+            ui.ctx().request_repaint();
+            return session.list_release(now).then_some(index);
+        }
+        None
+    }
+
+    /// A painter for the held row grown by `scale` about the middle of `row`, over the rest.
+    pub fn lifted(&self, ui: &Ui, row: Rect, scale: f32) -> Painter {
+        let layer = LayerId::new(Order::Foreground, ui.scope_id().with(("lifted row", self.list as u8)));
+        let centre = row.center().to_vec2();
+        ui.ctx().set_transform_layer(layer, TSTransform::new(centre * (1.0 - scale), scale));
+        ui.ctx().layer_painter(layer)
+    }
+
+    /// The picture following the pointer: the rectangle to draw the row in, and a painter showing
+    /// it at its opacity.
+    pub fn preview(&self, ui: &Ui, view: &ListDragView) -> Option<(Rect, Painter)> {
+        let p = view.preview?;
+        let rect = Rect::from_center_size(pos2(self.origin.x + p.x, self.origin.y + p.y), vec2(p.width, p.height));
+        let layer = LayerId::new(Order::Foreground, ui.scope_id().with(("drag preview", self.list as u8)));
+        let mut painter = ui.ctx().layer_painter(layer);
+        painter.set_opacity(p.alpha);
+        Some((rect, painter))
+    }
+}

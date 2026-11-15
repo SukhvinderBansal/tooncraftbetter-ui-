@@ -4,7 +4,9 @@
 //! lifted out (the layer itself unchanged), the gizmo moves, turns, scales and flips them, and
 //! they are dropped back, resampled by the resizing filter, as one undo step that also clears the
 //! selection: when the tool, the layer or the frame changes, on a tap outside the box, when the
-//! selection is cleared, or before any other change.
+//! selection is cleared, or before any other change. Perspective and Warp bend them too; on a
+//! pixel layer without a selection they lift its whole content once asked ("Edit Layer
+//! Contents").
 
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::lift::{Lift, ResizingFilter};
@@ -28,6 +30,13 @@ pub(super) struct SelectionState {
     pub temporary_pivot: bool,
     /// Settings › Appearance › Selection Mask Visibility (0..1).
     pub visibility: f32,
+    /// The layer's whole content is lifted, without a selection (Perspective or Warp picked).
+    pub whole: bool,
+    /// Perspective or Warp picked on a layer without a selection, waiting for the answer to
+    /// whether to edit its whole content.
+    pub asking: Option<super::ScalingMode>,
+    /// The bent lifted pixels as they show, and what they were made from.
+    pub preview: Option<(String, Raster)>,
 }
 
 impl Default for SelectionState {
@@ -40,6 +49,9 @@ impl Default for SelectionState {
             quick: true,
             temporary_pivot: false,
             visibility: 1.0,
+            whole: false,
+            asking: None,
+            preview: None,
         }
     }
 }
@@ -170,7 +182,9 @@ impl Editor {
 
     /// The selected pixel layer's index when the transform tool works on its selected pixels.
     pub(super) fn lift_target(&self) -> Option<usize> {
-        self.sel.mask.as_ref()?;
+        if self.sel.mask.is_none() && !self.sel.whole {
+            return None;
+        }
         let i = self.transform_target()?;
         let l = self.current_drawing()?.layers.get(i)?;
         (!l.is_vector()).then_some(i)
@@ -184,12 +198,15 @@ impl Editor {
         if self.sel.lift.as_ref().is_some_and(|lift| lift.layer == l.id) {
             return self.sel.lift.as_ref();
         }
-        let world = self.drawing_layer_world(i)?;
-        let mask = self.sel.mask.as_ref()?;
-        // the selection in the layer's own coordinates
-        let back = world.inverse()?;
-        let local = place(mask, back, l.pixels.width(), l.pixels.height(), false);
-        let lift = Lift::take(l.id, &l.pixels, Some(&local))?;
+        let lift = match self.sel.mask.as_ref() {
+            Some(mask) => {
+                // the selection in the layer's own coordinates
+                let back = self.drawing_layer_world(i)?.inverse()?;
+                let local = place(mask, back, l.pixels.width(), l.pixels.height(), false);
+                Lift::take(l.id, &l.pixels, Some(&local))?
+            }
+            None => Lift::take(l.id, &l.pixels, None)?,
+        };
         self.sel.pivot = Some(lift.middle());
         self.sel.lift = Some(lift);
         self.sel.lift.as_ref()
@@ -203,6 +220,11 @@ impl Editor {
     /// Drops the lifted pixels where they show and clears the selection: one undo step. False
     /// when nothing waited to be dropped (what was lifted is let go).
     pub(crate) fn drop_lift(&mut self) -> bool {
+        self.sel.whole = false;
+        self.sel.preview = None;
+        if self.xf.scaling.bends() {
+            self.xf.scaling = super::ScalingMode::Uniform;
+        }
         let Some(lift) = self.sel.lift.take() else { return false };
         self.sel.pivot = None;
         if !lift.moved() {
@@ -239,9 +261,25 @@ impl Editor {
             return false;
         }
         lift.transform = tooncraft_engine::transform::Transform::still_at(lift.middle());
+        lift.distortion = tooncraft_engine::distort::Distortion::default();
         self.sel.pivot = Some(lift.middle());
         self.changed();
         true
+    }
+
+    /// Brings the picture of bent lifted pixels up to date (made on the processor, where they
+    /// show on their layer, each time they are bent or moved).
+    pub(super) fn update_lift_preview(&mut self) {
+        let Some(lift) = self.sel.lift.as_ref().filter(|l| !l.distortion.is_flat()) else {
+            self.sel.preview = None;
+            return;
+        };
+        let key = format!("{:?}{:?}{:?}{}", lift.transform, lift.distortion, self.sel.filter, lift.layer);
+        if self.sel.preview.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let picture = lift.placed(self.sel.filter);
+        self.sel.preview = Some((key, picture));
     }
 
     /// The map from the lifted pixels' layer to the canvas (none while nothing is lifted from the
@@ -261,7 +299,7 @@ mod tests {
     use tooncraft_engine::project::{DrawingLayer, Project};
 
     use super::{LIFTED_ID, REST_ID};
-    use crate::editor::{Editor, Tool, Viewport};
+    use crate::editor::{Editor, ScalingMode, Tool, Viewport};
 
     const BLACK: [u8; 4] = [0, 0, 0, 255];
     const RED: [u8; 4] = [255, 0, 0, 255];
@@ -426,5 +464,84 @@ mod tests {
         assert!(e.current_drawing().is_some() && e.has_selection());
         assert!(e.undo());
         assert_eq!(layer(&e).pixels.pixel(50, 50), BLACK);
+    }
+
+    #[test]
+    fn perspective_moves_the_box_s_corners_one_by_one() {
+        let mut e = editor();
+        e.set_transform_snapping(false);
+        e.tap_tool(Tool::Pointer);
+        assert!(e.set_scaling_mode(ScalingMode::Perspective));
+        let g = e.transform_gizmo().unwrap();
+        // the corners only: no edges, no rotation handle
+        assert_eq!(g.handles.len(), 4);
+        assert!(g.box_shown && !g.rotation_shown && g.warp_points.is_empty());
+        // the bottom right corner (60, 60) pulled to (80, 80)
+        drag(&mut e, Vec2::new(60.0, 60.0), Vec2::new(80.0, 80.0));
+        let g = e.transform_gizmo().unwrap();
+        assert!((g.corners[2].x - 80.0).abs() < 1e-3 && (g.corners[2].y - 80.0).abs() < 1e-3);
+        assert_eq!((g.corners[0].x, g.corners[0].y), (40.0, 40.0));
+        assert!(e.lift_pending());
+        {
+            // shown bent, as drawn where it goes on the layer
+            let f = e.render_frame();
+            assert_eq!(f.layers.len(), 2);
+            assert_eq!(f.layers[1].pixels.pixel(75, 75), BLACK);
+        }
+        e.tap_tool(Tool::Brush);
+        assert_eq!(layer(&e).pixels.pixel(75, 75), BLACK);
+        assert_eq!(layer(&e).pixels.pixel(42, 42), RED);
+        assert_eq!(layer(&e).pixels.pixel(45, 75)[3], 0);
+        // the mode goes back to Uniform with the pixels dropped
+        assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
+    }
+
+    #[test]
+    fn warp_points_bend_the_box_and_undo_flattens_it_first() {
+        let mut e = editor();
+        e.set_transform_snapping(false);
+        e.tap_tool(Tool::Pointer);
+        assert!(e.set_scaling_mode(ScalingMode::Warp));
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!(g.warp_points.len(), 16);
+        assert!(g.handles.is_empty() && !g.box_shown && !g.rotation_shown);
+        // the edges and the lines at the thirds, across and down
+        assert_eq!(g.warp_lines.len(), 8);
+        assert!((g.warp_points[5].x - (40.0 + 20.0 / 3.0)).abs() < 1e-3);
+        // the top left point (40, 40) pulled to (30, 30): the corner follows it
+        drag(&mut e, Vec2::new(40.0, 40.0), Vec2::new(30.0, 30.0));
+        let g = e.transform_gizmo().unwrap();
+        assert!((g.warp_points[0].x - 30.0).abs() < 1e-3 && (g.warp_points[0].y - 30.0).abs() < 1e-3);
+        // undo while it waits: flat again
+        assert!(e.undo());
+        assert!(!e.lift_pending());
+        drag(&mut e, Vec2::new(40.0, 40.0), Vec2::new(30.0, 30.0));
+        assert!(e.clear_selection());
+        assert_eq!(layer(&e).pixels.pixel(32, 32), RED);
+        assert_eq!(layer(&e).pixels.pixel(55, 55), BLACK);
+    }
+
+    #[test]
+    fn a_layer_without_a_selection_asks_before_its_whole_content_is_bent() {
+        let mut e = editor();
+        assert!(e.scaling_mode_usable(ScalingMode::Warp));
+        assert!(!e.set_scaling_mode(ScalingMode::Perspective));
+        assert_eq!(e.scaling_prompt(), Some(ScalingMode::Perspective));
+        // no: nothing changes
+        assert!(!e.answer_scaling_prompt(false));
+        assert_eq!(e.scaling_prompt(), None);
+        assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
+        // yes: all of the layer lifted, the corners framing it
+        e.set_scaling_mode(ScalingMode::Perspective);
+        assert!(e.answer_scaling_prompt(true));
+        assert_eq!(e.scaling_mode(), ScalingMode::Perspective);
+        assert!(!e.has_selection());
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.corners[0].x, g.corners[0].y, g.corners[2].x, g.corners[2].y), (40.0, 40.0, 60.0, 60.0));
+        e.set_transform_snapping(false);
+        drag(&mut e, Vec2::new(60.0, 40.0), Vec2::new(70.0, 30.0));
+        e.tap_tool(Tool::Brush);
+        assert_eq!(layer(&e).pixels.pixel(66, 36), BLACK);
+        assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
     }
 }

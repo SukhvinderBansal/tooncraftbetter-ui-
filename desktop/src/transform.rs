@@ -41,16 +41,26 @@ pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     }
     let alpha = if g.dimmed { l.box_line_dimmed } else { 1.0 };
     let line = Stroke::new(l.box_line_width, c(l.box_line).gamma_multiply(alpha));
-    let mut ring: Vec<Pos2> = g.corners.iter().map(|q| at(*q)).collect();
-    if let Some(first) = ring.first().copied() {
-        ring.push(first);
+    // the warp's grid lines on the bent box
+    for w in &g.warp_lines {
+        p.add(Shape::line(w.points.iter().map(|q| at(*q)).collect(), Stroke::new(w.width, c(w.colour))));
     }
-    p.add(Shape::line(ring, line));
-    p.line_segment([at(g.stem), at(g.rotation)], line);
-    for h in &g.handles {
+    if g.box_shown {
+        let mut ring: Vec<Pos2> = g.corners.iter().map(|q| at(*q)).collect();
+        if let Some(first) = ring.first().copied() {
+            ring.push(first);
+        }
+        p.add(Shape::line(ring, line));
+    }
+    if g.rotation_shown {
+        p.line_segment([at(g.stem), at(g.rotation)], line);
+    }
+    for h in g.handles.iter().chain(&g.warp_points) {
         handle(&p, at(*h));
     }
-    handle(&p, at(g.rotation));
+    if g.rotation_shown {
+        handle(&p, at(g.rotation));
+    }
     if let Some(pv) = g.pivot {
         let m = at(pv);
         let colour = Stroke::new(1.5, c(l.pivot_colour));

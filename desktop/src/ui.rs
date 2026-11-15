@@ -256,6 +256,13 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
     state.transform_menu = crate::transform::menu(ui, session);
+    // Perspective or Warp picked on a layer without a selection: edit its whole content?
+    if let Some(ask) = session.scaling_prompt() {
+        let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
+        if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+            session.answer_scaling_prompt(i == 1);
+        }
+    }
     let colour_open = state.popover == Some(Popover::Colour);
     if state.colour_was_open && !colour_open {
         session.colour_picker_closed();

@@ -60,8 +60,9 @@ pub use brush_editor::{
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{
-    CellInfo, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, KeyRowInfo, RowInfo, ScalingMode, TimelineInfo, Tool,
-    TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    CellInfo, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, GizmoPolyline, KeyRowInfo, RowInfo, ScalingMode,
+    TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem,
+    TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -87,8 +88,7 @@ pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
 pub use transform_api::{
     ResizeFilter, TransformLooks, TransformOptions, resize_filter_icon, resize_filter_label, resize_filters,
-    scaling_mode_available, scaling_mode_icon, scaling_mode_label, scaling_modes, transform_action_icon,
-    transform_looks,
+    scaling_mode_icon, scaling_mode_label, scaling_modes, transform_action_icon, transform_looks,
 };
 
 /// A canvas's size in pixels.

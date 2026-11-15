@@ -9,7 +9,9 @@
 //! With a selection on a pixel layer the tool works on the selected pixels instead (see
 //! `selection`): the box frames them, a handle scales them about the opposite handle and the
 //! rotation handle turns them about the box's middle (both about their temporary pivot while
-//! that is on), and nothing is keyed: they are dropped back as one undo step.
+//! that is on), and nothing is keyed: they are dropped back as one undo step. In Perspective
+//! mode the box's four corners move one by one; in Warp mode the sixteen points of a grid over
+//! it bend it (a pixel layer without a selection is asked whether to edit its whole content).
 //!
 //! Every change goes through the keyframe rules: a property with keys gets a key at the frame;
 //! one without keys gets one in keyframe mode with Automatically Add Keyframes on (and one on the
@@ -19,6 +21,7 @@
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
+use tooncraft_engine::distort::{Distortion, square_to_quad};
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::{DrawingLayer, Id};
@@ -57,6 +60,10 @@ pub const ANGLE_LABEL_FILL: u32 = 0x1E1E1E;
 pub const ANGLE_LABEL_TEXT: f32 = 18.0;
 pub const ANGLE_LABEL_ALPHA: f32 = 0.9;
 pub const ANGLE_LABEL_Y: f32 = 20.0;
+/// The warp's grid lines on the bent box: the edges', then the lines between them, widths
+/// (interface units); black over light, white over dark.
+pub const WARP_EDGE_WIDTH: f32 = 2.0;
+pub const WARP_LINE_WIDTH: f32 = 1.0;
 /// The motion path: a dot per frame and a diamond on each position key.
 pub const PATH_DOT: f32 = 8.0;
 pub const PATH_DOT_COLOUR: u32 = 0xC8C8C8;
@@ -89,8 +96,10 @@ pub enum ScalingMode {
     Uniform,
     /// Each way on its own (an edge handle one way only), mirrored past the pivot.
     Freeform,
-    /// Not made yet (offered greyed).
+    /// The box's corners moved one by one, straight lines kept straight (a selection's pixels,
+    /// or a pixel layer's whole content).
     Perspective,
+    /// A grid of 4 × 4 points over the box bending it smoothly (the same).
     Warp,
 }
 
@@ -107,9 +116,9 @@ impl ScalingMode {
         }
     }
 
-    /// Whether picking it does anything yet.
-    pub fn available(self) -> bool {
-        matches!(self, ScalingMode::Uniform | ScalingMode::Freeform)
+    /// Whether it bends the box rather than scaling it.
+    pub fn bends(self) -> bool {
+        matches!(self, ScalingMode::Perspective | ScalingMode::Warp)
     }
 }
 
@@ -127,6 +136,14 @@ pub struct GizmoLine {
     pub y0: f32,
     pub x1: f32,
     pub y1: f32,
+}
+
+/// A line through points on the screen, interface units: its width and colour (`0xRRGGBB`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct GizmoPolyline {
+    pub points: Vec<GizmoPoint>,
+    pub width: f32,
+    pub colour: u32,
 }
 
 /// What the transform tool shows over the canvas, in interface units from the screen's top left.
@@ -148,6 +165,13 @@ pub struct TransformGizmo {
     /// The motion path: where the pivot is on each frame of the drawing, and on its position keys.
     pub path: Vec<GizmoPoint>,
     pub path_keys: Vec<GizmoPoint>,
+    /// The box's lines show (not while warping), and the rotation handle with its stem (not while
+    /// bending the box).
+    pub box_shown: bool,
+    pub rotation_shown: bool,
+    /// Warp mode: the grid's sixteen points (across, then down) and its lines on the bent box.
+    pub warp_points: Vec<GizmoPoint>,
+    pub warp_lines: Vec<GizmoPolyline>,
 }
 
 /// What the transform menu offers.
@@ -214,6 +238,10 @@ enum Grab {
     Handle(usize),
     Rotate,
     Pivot,
+    /// Perspective: corner `k` (top left, top right, bottom left, bottom right).
+    Corner(usize),
+    /// Warp: grid point `k` (across, then down).
+    WarpPoint(usize),
 }
 
 /// A press of the transform tool under way.
@@ -238,6 +266,10 @@ struct Drag {
     full: Affine,
     /// The content's box (its own coordinates).
     bounds: [f32; 4],
+    /// Lifted pixels' perspective and warp as the press began, and where the finger was then on
+    /// the box (in fractions of it; a warp's points: before the perspective).
+    distortion: Distortion,
+    grabbed: Vec2,
 }
 
 /// The transform tool's state in the editor.
@@ -310,6 +342,12 @@ fn handle_point(b: [f32; 4], i: usize) -> Vec2 {
         6 => Vec2::new(mx, y1),
         _ => Vec2::new(x0, my),
     }
+}
+
+/// Point `q` (fractions of box `b`) in the box's own coordinates.
+fn box_point(b: [f32; 4], q: Vec2) -> Vec2 {
+    let [x0, y0, x1, y1] = b;
+    Vec2::new(x0 + q.x * (x1 - x0), y0 + q.y * (y1 - y0))
 }
 
 /// The handle across the box from handle `i`.
@@ -471,9 +509,16 @@ impl Editor {
         self.xf.scaling
     }
 
-    /// Picks how handles scale (only the modes made so far).
+    /// Picks how handles scale. Perspective and Warp bend a selection's pixels; on a pixel layer
+    /// without a selection they first ask whether to edit its whole content
+    /// ([`Editor::scaling_prompt`]); on other layers they aren't offered.
     pub fn set_scaling_mode(&mut self, mode: ScalingMode) -> bool {
-        if !mode.available() || self.xf.scaling == mode {
+        if self.xf.scaling == mode || !self.scaling_mode_usable(mode) {
+            return false;
+        }
+        if mode.bends() && self.lift_target().is_none() {
+            self.sel.asking = Some(mode);
+            self.changed();
             return false;
         }
         self.xf.scaling = mode;
@@ -481,9 +526,34 @@ impl Editor {
         true
     }
 
-    /// Whether `mode` can be picked now.
+    /// Whether `mode` can be picked now: Perspective and Warp only for a pixel layer.
     pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
-        mode.available()
+        if !mode.bends() {
+            return true;
+        }
+        let Some(i) = self.transform_target() else { return false };
+        self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.is_vector())
+    }
+
+    /// The mode waiting for the answer to whether to edit the layer's whole content.
+    pub fn scaling_prompt(&self) -> Option<ScalingMode> {
+        self.sel.asking
+    }
+
+    /// The answer: edit the layer's content (lifting all of it and picking the mode), or not.
+    pub fn answer_scaling_prompt(&mut self, edit: bool) -> bool {
+        let Some(mode) = self.sel.asking.take() else { return false };
+        self.changed();
+        if !edit {
+            return false;
+        }
+        self.sel.whole = true;
+        if self.ensure_lift().is_none() {
+            self.sel.whole = false;
+            return false;
+        }
+        self.xf.scaling = mode;
+        true
     }
 
     pub fn pivot_editing(&self) -> bool {
@@ -554,7 +624,7 @@ impl Editor {
         if self.lift_target().is_some() {
             let lift = self.ensure_lift()?;
             let (bounds, middle, transform, matrix, layer) =
-                (lift.bounds, lift.middle(), lift.transform, lift.matrix(), lift.layer);
+                (lift.frame_bounds(), lift.middle(), lift.transform, lift.matrix(), lift.layer);
             let parent = self.lift_world()?.then(screen);
             let pivot = if self.sel.temporary_pivot { self.sel.pivot.unwrap_or(middle) } else { middle };
             return Some(Framed {
@@ -583,6 +653,9 @@ impl Editor {
             return None;
         }
         let f = self.framed()?;
+        if f.lift && self.xf.scaling.bends() {
+            return self.bent_gizmo(&f);
+        }
         let (b, pivot, full) = (f.bounds, f.pivot, f.full);
         let index = self.selected_drawing_layer();
         let density = self.viewport.density.max(1e-3);
@@ -613,7 +686,104 @@ impl Editor {
             angle: self.xf.angle.map(|deg| format!("{}°", number_text(deg, 1))),
             path,
             path_keys,
+            box_shown: true,
+            rotation_shown: true,
+            warp_points: Vec::new(),
+            warp_lines: Vec::new(),
         })
+    }
+
+    /// The gizmo bending lifted pixels: the bent box's corners as handles (Perspective), or the
+    /// warp grid's points and lines on the bent box (Warp).
+    fn bent_gizmo(&self, f: &Framed) -> Option<TransformGizmo> {
+        let lift = self.sel.lift.as_ref()?;
+        let density = self.viewport.density.max(1e-3);
+        let full = lift.matrix().then(f.parent);
+        let (d, b) = (lift.distortion, lift.bounds);
+        let pt = |p: Vec2| {
+            let s = full.apply(p);
+            GizmoPoint { x: s.x / density, y: s.y / density }
+        };
+        let corners: Vec<GizmoPoint> =
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().map(|&(u, v)| pt(d.place(b, u, v))).collect();
+        let first = corners.first().copied().unwrap_or(GizmoPoint { x: 0.0, y: 0.0 });
+        let warp = self.xf.scaling == ScalingMode::Warp;
+        let guides = self
+            .xf
+            .guides
+            .iter()
+            .map(|(a, c)| GizmoLine { x0: a.x / density, y0: a.y / density, x1: c.x / density, y1: c.y / density })
+            .collect();
+        let (warp_points, warp_lines) = if warp {
+            let points = (0..16).map(|k| pt(box_point(b, d.perspective.at(d.warp.point(k))))).collect();
+            (points, self.warp_lines(full, &d, b, density))
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Some(TransformGizmo {
+            handles: if warp { Vec::new() } else { corners.clone() },
+            corners,
+            stem: first,
+            rotation: first,
+            pivot: None,
+            dimmed: false,
+            guides,
+            angle: None,
+            path: Vec::new(),
+            path_keys: Vec::new(),
+            box_shown: !warp,
+            rotation_shown: false,
+            warp_points,
+            warp_lines,
+        })
+    }
+
+    /// The warp grid's lines on the bent box (at its edges and thirds, across and down), each
+    /// black or white against what shows under its middle.
+    fn warp_lines(&self, full: Affine, d: &Distortion, b: [f32; 4], density: f32) -> Vec<GizmoPolyline> {
+        let mut out = Vec::new();
+        for k in 0..4 {
+            let t = k as f32 / 3.0;
+            let width = if k == 0 || k == 3 { WARP_EDGE_WIDTH } else { WARP_LINE_WIDTH };
+            for across in [true, false] {
+                let at = |s: f32| {
+                    let (u, v) = if across { (s, t) } else { (t, s) };
+                    full.apply(d.place(b, u, v))
+                };
+                let points = (0..=24)
+                    .map(|i| {
+                        let p = at(i as f32 / 24.0);
+                        GizmoPoint { x: p.x / density, y: p.y / density }
+                    })
+                    .collect();
+                out.push(GizmoPolyline { points, width, colour: self.line_colour_at(at(0.5)) });
+            }
+        }
+        out
+    }
+
+    /// Black over a light part of the canvas, white over a dark one (or the surround).
+    fn line_colour_at(&self, at: Vec2) -> u32 {
+        let (w, h) = self.canvas_size();
+        let on_page = self
+            .view
+            .screen_to_canvas(at)
+            .is_some_and(|p| p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32);
+        let light = on_page && self.sample(at).is_some_and(|c| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b >= 0.5);
+        if light { 0x000000 } else { 0xFFFFFF }
+    }
+
+    /// Where screen point `at` lies on lifted pixels' box, in fractions of it (a warp's points:
+    /// before the perspective).
+    fn bent_at(&self, parent: Affine, at: Vec2, warp: bool) -> Option<Vec2> {
+        let lift = self.sel.lift.as_ref()?;
+        let q = lift.matrix().then(parent).inverse()?.apply(at);
+        let [x0, y0, x1, y1] = lift.bounds;
+        let fr = Vec2::new((q.x - x0) / (x1 - x0), (q.y - y0) / (y1 - y0));
+        if !fr.is_finite() {
+            return None;
+        }
+        if warp { lift.distortion.perspective.back(fr) } else { Some(fr) }
     }
 
     /// The motion path of the target (when its position is keyed): where its pivot shows on each
@@ -677,7 +847,12 @@ impl Editor {
         // the pivot only moves with pivot editing on (lifted pixels': their temporary pivot on);
         // else a press there takes the layer
         let pivot_moves = if f.lift { self.sel.temporary_pivot } else { self.xf.pivot_editing };
-        let grab = if let Some(i) = handle {
+        let bent = if f.lift && self.xf.scaling.bends() { self.bent_grab(&f, at) } else { None };
+        let grab = if let Some(g) = bent {
+            g
+        } else if f.lift && self.xf.scaling.bends() {
+            Grab::Move { on_box }
+        } else if let Some(i) = handle {
             Grab::Handle(i)
         } else if pivot_moves && pl.pivot_shown && near(pl.pivot, half + HIT_PADDING * density) {
             Grab::Pivot
@@ -694,6 +869,17 @@ impl Editor {
             _ => pivot,
         };
         let start = if f.lift || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
+        // a warp point dragged comes to the front
+        if let (Grab::WarpPoint(k), Some(lift)) = (grab, self.sel.lift.as_mut()) {
+            lift.distortion.warp.bring_to_front(k);
+        }
+        let distortion = self.sel.lift.as_ref().map(|l| l.distortion).unwrap_or_default();
+        let grabbed = match grab {
+            Grab::Corner(_) | Grab::WarpPoint(_) => {
+                self.bent_at(parent, at, matches!(grab, Grab::WarpPoint(_))).unwrap_or(Vec2::ZERO)
+            }
+            _ => Vec2::ZERO,
+        };
         self.xf.drag = Some(Drag {
             grab,
             from: at,
@@ -707,9 +893,39 @@ impl Editor {
             parent,
             full,
             bounds: b,
+            distortion,
+            grabbed,
         });
         self.changed();
         true
+    }
+
+    /// The corner (Perspective) or warp point (Warp) of lifted pixels' bent box under screen
+    /// point `at`.
+    fn bent_grab(&self, f: &Framed, at: Vec2) -> Option<Grab> {
+        let lift = self.sel.lift.as_ref()?;
+        let density = self.viewport.density.max(1e-3);
+        let full = lift.matrix().then(f.parent);
+        let (d, b) = (lift.distortion, lift.bounds);
+        let reach = (HANDLE / 2.0 + HIT_PADDING) * density;
+        // the nearest handle within reach
+        let nearest = |points: Vec<(usize, Vec2)>| {
+            points
+                .into_iter()
+                .filter(|(_, p)| (at.x - p.x).abs() <= reach && (at.y - p.y).abs() <= reach)
+                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
+                .map(|(k, _)| k)
+        };
+        if self.xf.scaling == ScalingMode::Warp {
+            let points = (0..16).map(|k| (k, full.apply(box_point(b, d.perspective.at(d.warp.point(k)))))).collect();
+            return nearest(points).map(Grab::WarpPoint);
+        }
+        // the offsets' order: top left, top right, bottom left, bottom right
+        let corners = [(0, 0.0, 0.0), (1, 1.0, 0.0), (2, 0.0, 1.0), (3, 1.0, 1.0)]
+            .iter()
+            .map(|&(k, u, v)| (k, full.apply(d.place(b, u, v))))
+            .collect();
+        nearest(corners).map(Grab::Corner)
     }
 
     /// The press goes on to screen point `at`.
@@ -723,6 +939,10 @@ impl Editor {
         let drag = drag.clone();
         self.xf.guides.clear();
         self.xf.angle = None;
+        if let Grab::Corner(k) | Grab::WarpPoint(k) = drag.grab {
+            self.bend(&drag, k, at);
+            return;
+        }
         let new = self.dragged(&drag, at, density);
         if drag.lift {
             if drag.grab == Grab::Pivot {
@@ -737,6 +957,27 @@ impl Editor {
         // each move starts again from the project as the press found it
         self.project = drag.before.project.clone();
         self.set_target_transform(drag.layer, &drag.was, &new);
+        self.changed();
+    }
+
+    /// A corner or warp point of lifted pixels' box dragged to screen point `at`: its offset
+    /// moves as far as the finger has on the box (a perspective folding the box flat is refused).
+    fn bend(&mut self, drag: &Drag, k: usize, at: Vec2) {
+        let warp = matches!(drag.grab, Grab::WarpPoint(_));
+        let Some(now) = self.bent_at(drag.parent, at, warp) else { return };
+        let delta = now - drag.grabbed;
+        let mut d = drag.distortion;
+        let slot = if warp { d.warp.offsets.get_mut(k) } else { d.perspective.offsets.get_mut(k) };
+        if let Some(o) = slot {
+            *o = *o + delta;
+        }
+        let quad = [0, 1, 3, 2].map(|i| d.perspective.corner(i));
+        if !warp && square_to_quad(quad).is_none() {
+            return;
+        }
+        if let Some(lift) = self.sel.lift.as_mut() {
+            lift.distortion = d;
+        }
         self.changed();
     }
 
@@ -778,6 +1019,7 @@ impl Editor {
             if drag.lift {
                 if let Some(lift) = self.sel.lift.as_mut() {
                     lift.transform = drag.was;
+                    lift.distortion = drag.distortion;
                 }
                 self.xf.guides.clear();
                 self.xf.angle = None;
@@ -863,6 +1105,7 @@ impl Editor {
                 Transform { auto_pivot: false, ..start.with_pivot(inv.apply(q)) }
             }
             Grab::Handle(i) => self.scaled(drag, i, at, &targets, reach),
+            Grab::Corner(_) | Grab::WarpPoint(_) => start,
         }
     }
 

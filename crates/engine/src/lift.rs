@@ -1,8 +1,10 @@
-//! Pixels lifted out of a pixel layer by a selection, to be moved, turned, scaled and flipped,
-//! then dropped back: while lifted, the layer shows what was left and the lifted pixels where
-//! their transform puts them; dropping draws them there for good, resampled by the resizing
-//! filter.
+//! Pixels lifted out of a pixel layer by a selection (or all of it), to be moved, turned, scaled,
+//! flipped, put in perspective and warped, then dropped back: while lifted, the layer shows what
+//! was left and the lifted pixels where they go; dropping draws them there for good, resampled by
+//! the resizing filter. A perspective or warp bends the lifted box first, then the transform
+//! places what it made.
 
+use crate::distort::{Distortion, place_mesh};
 use crate::geom::{Affine, IRect, Vec2};
 use crate::project::Id;
 use crate::raster::{Raster, TILE};
@@ -37,7 +39,12 @@ pub struct Lift {
     pub bounds: [f32; 4],
     /// Where the lifted pixels go: moved, turned, scaled and flipped about the box's middle.
     pub transform: Transform,
+    /// The box's perspective and warp, before the transform.
+    pub distortion: Distortion,
 }
+
+/// A bent box is drawn as this many quads across and down.
+pub const MESH_CELLS: u32 = 20;
 
 impl Lift {
     /// Lifts the part of `pixels` (layer `layer`'s) that `mask` covers: each pixel by the mask's
@@ -78,7 +85,14 @@ impl Lift {
         }
         let bounds = [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
         let middle = Vec2::new((bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0);
-        Some(Lift { layer, rest, pixels: lifted, bounds, transform: Transform::still_at(middle) })
+        Some(Lift {
+            layer,
+            rest,
+            pixels: lifted,
+            bounds,
+            transform: Transform::still_at(middle),
+            distortion: Distortion::default(),
+        })
     }
 
     /// The lifted box's middle (the layer's own coordinates).
@@ -92,9 +106,15 @@ impl Lift {
         self.transform.matrix()
     }
 
-    /// Whether they have been moved, turned, scaled or flipped.
+    /// Whether they have been moved, turned, scaled, flipped, put in perspective or warped.
     pub fn moved(&self) -> bool {
-        !self.transform.is_identity()
+        !self.transform.is_identity() || !self.distortion.is_flat()
+    }
+
+    /// The box the transform's handles act on: the lifted box, or round where its perspective
+    /// and warp bent it.
+    pub fn frame_bounds(&self) -> [f32; 4] {
+        if self.distortion.is_flat() { self.bounds } else { self.distortion.reach(self.bounds) }
     }
 
     /// The lifted pixels where they go, on a clear picture of the layer's size.
@@ -103,7 +123,14 @@ impl Lift {
         if !self.moved() {
             return self.pixels.clone();
         }
-        place(&self.pixels, self.matrix(), w, h, filter.nearest())
+        if self.distortion.is_flat() {
+            return place(&self.pixels, self.matrix(), w, h, filter.nearest());
+        }
+        let (m, d, b) = (self.matrix(), self.distortion, self.bounds);
+        let depth = |u: f32, v: f32| d.warp.depth(Vec2::new(u, v));
+        let order: Option<&dyn Fn(f32, f32) -> f32> = if d.warp.level() { None } else { Some(&depth) };
+        let map = |u: f32, v: f32| m.apply(d.place(b, u, v));
+        place_mesh(&self.pixels, b, map, (w, h), filter.nearest(), (MESH_CELLS, MESH_CELLS), order)
     }
 
     /// The layer's pixels with the lifted ones dropped where they go (left where they were, the
@@ -128,11 +155,11 @@ impl Lift {
         out
     }
 
-    /// Where the lifted box shows (the layer's own coordinates): its corners in turn.
+    /// Where the lifted box's corners show (the layer's own coordinates): top left, top right,
+    /// bottom right, bottom left.
     pub fn corners(&self) -> [Vec2; 4] {
-        let [x0, y0, x1, y1] = self.bounds;
         let m = self.matrix();
-        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| m.apply(Vec2::new(x, y)))
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| m.apply(self.distortion.place(self.bounds, u, v)))
     }
 
     /// The box round what was lifted, as pixels.
@@ -223,6 +250,32 @@ mod tests {
         assert_eq!(out.pixel(105, 20), RED);
         assert_eq!(out.pixel(20, 60), BLUE);
         assert_eq!(lift.corners()[0], Vec2::new(120.0, 10.0));
+    }
+
+    #[test]
+    fn a_perspective_or_warp_bends_the_box_before_the_transform_places_it() {
+        let mut layer = Raster::new(200, 100);
+        paint(&mut layer, 20, 20, 60, 60, RED);
+        let mut lift = Lift::take(1, &layer, None).unwrap();
+        // the bottom right corner pulled half the box right and down
+        lift.distortion.perspective.offsets[3] = Vec2::new(0.5, 0.5);
+        assert!(lift.moved());
+        let fb = lift.frame_bounds();
+        assert!(fb.iter().zip([20.0, 20.0, 80.0, 80.0]).all(|(a, b)| (a - b).abs() < 1e-3), "{fb:?}");
+        assert!(lift.corners()[2].distance(Vec2::new(80.0, 80.0)) < 1e-3);
+        let out = lift.dropped(ResizingFilter::Nearest);
+        assert_eq!(out.pixel(74, 74), RED);
+        assert_eq!(out.pixel(25, 25), RED);
+        assert_eq!(out.pixel(25, 75)[3], 0);
+        // then moved 100 right: the bent box goes with it
+        lift.transform.position = lift.transform.position + Vec2::new(100.0, 0.0);
+        assert!(lift.corners()[2].distance(Vec2::new(180.0, 80.0)) < 1e-3);
+        assert_eq!(lift.dropped(ResizingFilter::Nearest).pixel(174, 74), RED);
+        // a warp's corner point pulls the corner with it
+        let mut lift = Lift::take(1, &layer, None).unwrap();
+        lift.distortion.warp.offsets[0] = Vec2::new(-0.25, -0.25);
+        assert!(lift.corners()[0].distance(Vec2::new(10.0, 10.0)) < 1e-3);
+        assert_eq!(lift.dropped(ResizingFilter::Nearest).pixel(12, 12), RED);
     }
 
     #[test]

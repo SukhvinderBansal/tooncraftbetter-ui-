@@ -156,8 +156,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // `selection`: the transform tool's second tap selects the stroke, whose pixels are then
     // dragged down and right (the canvas round the selection hatched, the resizing filter in the
-    // top bar)
-    if scene == "selection" {
+    // top bar); `transform-perspective` / `transform-warp`: the selected pixels bent instead, by
+    // the bottom right corner or a grid point
+    if scene == "selection" || scene == "transform-perspective" || scene == "transform-warp" {
         let pen = |phase, x: f32, y: f32| {
             session.pointer(PointerEvent {
                 id: 1,
@@ -178,7 +179,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         session.tap_tool(tooncraft_core::Tool::Pointer);
         session.tap_tool(tooncraft_core::Tool::Pointer);
-        if let Some(g) = session.transform_gizmo()
+        let k = pw as f32 / w;
+        let pull = |from: tooncraft_core::GizmoPoint, dx: f32, dy: f32| {
+            pen(Phase::Down, from.x * k, from.y * k);
+            pen(Phase::Move, (from.x + dx / 2.0) * k, (from.y + dy / 2.0) * k);
+            pen(Phase::Move, (from.x + dx) * k, (from.y + dy) * k);
+            pen(Phase::Up, (from.x + dx) * k, (from.y + dy) * k);
+        };
+        if scene == "transform-perspective" {
+            session.set_scaling_mode(tooncraft_core::ScalingMode::Perspective);
+            if let Some(corner) = session.transform_gizmo().and_then(|g| g.handles.get(2).copied()) {
+                pull(corner, 60.0, 50.0);
+            }
+        } else if scene == "transform-warp" {
+            session.set_scaling_mode(tooncraft_core::ScalingMode::Warp);
+            if let Some(point) = session.transform_gizmo().and_then(|g| g.warp_points.get(5).copied()) {
+                pull(point, -20.0, 45.0);
+            }
+        } else if let Some(g) = session.transform_gizmo()
             && let (Some(a), Some(b)) = (g.corners.first(), g.corners.get(2))
         {
             let k = pw as f32 / w;

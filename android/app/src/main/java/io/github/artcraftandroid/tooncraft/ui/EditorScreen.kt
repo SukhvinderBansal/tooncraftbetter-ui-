@@ -255,6 +255,14 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.RESIZING_FILTERS -> ResizingFilterList(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> TransformMenuPopover(s, vm, w)
         }
+        // Perspective or Warp picked on a layer without a selection: edit its whole content?
+        val scalingAsk = remember(version) { s.scalingPrompt() }
+        if (scalingAsk != null) {
+            Alert(w, h, scalingAsk.title, scalingAsk.message, listOf("Cancel" to false, scalingAsk.confirm to true)) { choice ->
+                s.answerScalingPrompt(choice == 1)
+                vm.changed()
+            }
+        }
         val settingsTab = vm.settingsTab
         if (settingsTab != null) SettingsSheet(s, vm, w, h, settingsTab, vm.settingsToFill) { vm.settingsTab = null }
         // the brush editor over everything while it is open

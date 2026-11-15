@@ -86,14 +86,24 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
             drawPath(diamond, rgb(looks.handleRing), style = Stroke(1f * u))
         }
         val line = rgb(looks.boxLine).copy(alpha = if (g.dimmed) looks.boxLineDimmed else 1f)
-        val ring = Path().apply {
-            g.corners.forEachIndexed { i, p -> if (i == 0) moveTo(p.x * u, p.y * u) else lineTo(p.x * u, p.y * u) }
-            close()
+        // the warp's grid lines on the bent box
+        for (w in g.warpLines) {
+            val path = Path().apply {
+                w.points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x * u, p.y * u) else lineTo(p.x * u, p.y * u) }
+            }
+            drawPath(path, rgb(w.colour), style = Stroke(w.width * u))
         }
-        drawPath(ring, line, style = Stroke(looks.boxLineWidth * u))
-        drawLine(line, o(g.stem), o(g.rotation), looks.boxLineWidth * u)
+        if (g.boxShown) {
+            val ring = Path().apply {
+                g.corners.forEachIndexed { i, p -> if (i == 0) moveTo(p.x * u, p.y * u) else lineTo(p.x * u, p.y * u) }
+                close()
+            }
+            drawPath(ring, line, style = Stroke(looks.boxLineWidth * u))
+        }
+        if (g.rotationShown) drawLine(line, o(g.stem), o(g.rotation), looks.boxLineWidth * u)
         for (h in g.handles) handle(h)
-        handle(g.rotation)
+        for (h in g.warpPoints) handle(h)
+        if (g.rotationShown) handle(g.rotation)
         g.pivot?.let { pv ->
             val m = o(pv)
             val r = looks.pivotMark / 2f * u

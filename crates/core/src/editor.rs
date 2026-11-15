@@ -34,7 +34,7 @@ mod vector;
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use transform::{
-    GizmoLine, GizmoPoint, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
+    GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
     TransformMenuItem, TransformValues,
 };
 pub use vector::OPEN_AREA;
@@ -2495,6 +2495,7 @@ impl Editor {
     /// its own onion skin on), never while playing. Layers and rows with effects show what their
     /// effects make of them (while effects are shown).
     pub fn render_frame(&mut self) -> Frame<'_> {
+        self.update_lift_preview();
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
         match self.project.scenes.get(self.scene) {
             Some(clip) if self.effects_enabled => self.effects.update(clip, self.frame, cap),
@@ -2541,7 +2542,8 @@ impl Editor {
                     let opacity = l.opacity_at(local) * row.opacity;
                     let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
                     if let Some(lift) = lifted.filter(|lift| lift.layer == l.id) {
-                        // what the layer keeps, and the lifted pixels where they go
+                        // what the layer keeps, and the lifted pixels where they go (bent: as
+                        // drawn where they show on the layer)
                         let moved = lift.matrix().then(m);
                         let nearest = self.sel.filter.nearest();
                         let rest = selection::REST_ID;
@@ -2553,6 +2555,11 @@ impl Editor {
                             transform,
                             nearest: false,
                         });
+                        if let Some((_, bent)) = self.sel.preview.as_ref().filter(|_| !lift.distortion.is_flat()) {
+                            let id = selection::LIFTED_ID;
+                            layers.push(FrameLayer { id, pixels: bent, opacity, tint: None, transform, nearest });
+                            continue;
+                        }
                         layers.push(FrameLayer {
                             id: selection::LIFTED_ID,
                             pixels: &lift.pixels,

@@ -87,12 +87,6 @@ pub fn scaling_mode_label(mode: ScalingMode) -> String {
     mode.label().to_owned()
 }
 
-/// Whether picking `mode` does anything yet (the others show greyed).
-#[uniffi::export]
-pub fn scaling_mode_available(mode: ScalingMode) -> bool {
-    mode.available()
-}
-
 #[uniffi::export]
 pub fn scaling_mode_icon(mode: ScalingMode) -> Icon {
     match mode {
@@ -210,6 +204,25 @@ impl Session {
         self.edit(|e| e.scaling_mode_usable(mode))
     }
 
+    /// Perspective or Warp picked on a pixel layer without a selection: the alert asking whether
+    /// to edit the layer's whole content.
+    pub fn scaling_prompt(&self) -> Option<crate::brush_api::Confirm> {
+        self.edit(|e| {
+            e.scaling_prompt().map(|mode| crate::brush_api::Confirm {
+                title: mode.label().to_owned(),
+                message: "Nothing is selected. Bend all of this layer's pixels? They change once the tool lets \
+                          them go."
+                    .to_owned(),
+                confirm: "Edit Layer Contents".to_owned(),
+            })
+        })
+    }
+
+    /// The alert's answer: edit the layer's whole content in that mode, or leave it.
+    pub fn answer_scaling_prompt(&self, edit: bool) -> bool {
+        self.edit(|e| e.answer_scaling_prompt(edit))
+    }
+
     pub fn set_resize_filter(&self, filter: ResizeFilter) {
         self.edit(|e| e.set_resizing_filter(filter.engine()));
     }
@@ -262,6 +275,5 @@ mod tests {
         assert_eq!(crate::chrome::transform_option_lefts(744.0, true), vec![357.0, 423.0, 489.0, 555.0, 615.0]);
         assert_eq!(resize_filters().len(), 2);
         assert_eq!(scaling_modes().len(), 4);
-        assert!(scaling_mode_available(ScalingMode::Freeform) && !scaling_mode_available(ScalingMode::Warp));
     }
 }

@@ -4,6 +4,7 @@
 pub mod applz4;
 pub mod brush;
 pub mod colour;
+pub mod distort;
 pub mod easing;
 pub mod effects;
 pub mod export;

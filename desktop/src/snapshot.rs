@@ -115,8 +115,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     // `transform` / `transform-menu`: a stroke turned a twelfth of a turn by the Transform card,
-    // the transform tool picked, the Properties panel open (and the box tapped: its menu)
-    if scene == "transform" || scene == "transform-menu" {
+    // the transform tool picked, the Properties panel open (and the box tapped: its menu);
+    // `transform-past`: the stroke moved down across the page's bottom edge instead
+    if scene == "transform" || scene == "transform-menu" || scene == "transform-past" {
         let pen = |phase, x: f32, y: f32| {
             session.pointer(PointerEvent {
                 id: 1,
@@ -136,8 +137,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             pen(phase, pw as f32 * (0.3 + 0.25 * t), ph as f32 * (0.3 + 0.1 * (t * std::f32::consts::PI).sin()));
         }
         session.tap_tool(tooncraft_core::Tool::Pointer);
-        session.set_transform_field(tooncraft_core::TransformField::Rotation, 30.0);
-        state.properties_open = true;
+        if scene == "transform-past" {
+            session.set_transform_field(tooncraft_core::TransformField::Y, 1050.0);
+        } else {
+            session.set_transform_field(tooncraft_core::TransformField::Rotation, 30.0);
+            state.properties_open = true;
+        }
         // a tap on the middle of the box
         if scene == "transform-menu"
             && let Some(g) = session.transform_gizmo()

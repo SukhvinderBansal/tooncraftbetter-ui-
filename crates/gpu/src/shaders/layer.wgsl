@@ -1,16 +1,20 @@
 // One layer composited onto the canvas: its texture at an opacity, optionally tinted (its colour
 // replaced, its coverage kept). Premultiplied in and out. Unmoved, pixel for pixel; moved, turned
 // or scaled, each canvas pixel looks back into the layer through the inverse map and blends the
-// four pixels nearest (or takes the one under it when the layer is scaled up a lot).
+// four pixels nearest (or takes the one under it when the layer is scaled up a lot). The
+// composite may reach past the page: its pixels are the canvas's from the area's corner on. The
+// paper is drawn the same way, on the page only.
 
 struct LayerParams {
-    // rgb: the tint; a: 1 to tint
+    // rgb: the tint (the paper's colour for the paper); a: 1 to tint
     tint: vec4<f32>,
-    // x: opacity
+    // x: opacity; y: 1 for the paper
     opacity: vec4<f32>,
     // the map back from the canvas into the layer: (a, b, c, d) and (e, f, moved, nearest)
     back: vec4<f32>,
     back_move: vec4<f32>,
+    // the composite's corner on the canvas, and the page's width and height
+    area: vec4<f32>,
 };
 
 @group(0) @binding(0) var layer_tex: texture_2d<f32>;
@@ -34,12 +38,18 @@ fn fetch(q: vec2<i32>) -> vec4<f32> {
 
 @fragment
 fn fs_layer(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    // where this pixel sits on the canvas
+    let at = p.xy + params.area.xy;
+    if (params.opacity.y > 0.5) {
+        let page = at.x >= 0.0 && at.y >= 0.0 && at.x < params.area.z && at.y < params.area.w;
+        return select(vec4<f32>(0.0), vec4<f32>(params.tint.rgb, 1.0), page);
+    }
     var c: vec4<f32>;
     if (params.back_move.z < 0.5) {
-        c = fetch(vec2<i32>(p.xy));
+        c = fetch(vec2<i32>(floor(at)));
     } else {
         let m = params.back;
-        let q = vec2<f32>(m.x * p.x + m.z * p.y + params.back_move.x, m.y * p.x + m.w * p.y + params.back_move.y);
+        let q = vec2<f32>(m.x * at.x + m.z * at.y + params.back_move.x, m.y * at.x + m.w * at.y + params.back_move.y);
         if (params.back_move.w > 0.5) {
             c = fetch(vec2<i32>(floor(q)));
         } else {

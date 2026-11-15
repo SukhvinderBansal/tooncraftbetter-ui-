@@ -176,3 +176,57 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
     let third = draw(&mut r, &cleared, 1);
     assert_eq!(at(&third, w, 129, 69), [0, 0, 0, 0]);
 }
+
+#[test]
+fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_page_only() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 10, 30, 30, 70, [0, 0, 255, 255]);
+    // moved 40 down: 70..110, across the bottom edge (80)
+    let frame = Frame {
+        canvas: (w, h),
+        paper: Some([1.0, 1.0, 1.0]),
+        layers: vec![FrameLayer {
+            id: 1,
+            pixels: &ink,
+            opacity: 1.0,
+            tint: None,
+            transform: [1.0, 0.0, 0.0, 1.0, 0.0, 40.0],
+        }],
+        revision: 1,
+    };
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let (tw, th) = (200, 200);
+    let out = target(&gpu, tw, th);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    // the page at (50, 50), at its size
+    let map = [1.0, 0.0, 0.0, 1.0, 50.0, 50.0];
+    let surround = [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0];
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
+    // the painted tiles (0..64 by 0..80) moved: down to 120
+    let (area, all) = r.read_composite(&gpu).unwrap();
+    assert_eq!((area.x, area.y, area.width, area.height), (0, 0, 100, 120));
+    // past the edge: the layer alone, no paper under it
+    assert!(close(at(&all, area.width, 20, 100), [0, 0, 255, 255]));
+    assert_eq!(at(&all, area.width, 50, 100), [0, 0, 0, 0]);
+    // the page reads back at its size: the paper, the layer's top part
+    let page = r.read_canvas(&gpu).unwrap();
+    assert_eq!(page.len(), (w * h * 4) as usize);
+    assert!(close(at(&page, w, 50, 60), [255, 255, 255, 255]));
+    assert!(close(at(&page, w, 20, 75), [0, 0, 255, 255]));
+    // on the screen: the stroke below the page, over the surround beside it
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 70, 150), [0, 0, 255, 255]), "{:?}", at(&px, tw, 70, 150));
+    assert!(close(at(&px, tw, 100, 150), [20, 20, 20, 255]));
+    assert!(close(at(&px, tw, 100, 100), [255, 255, 255, 255]));
+    assert!(close(at(&px, tw, 70, 170), [20, 20, 20, 255]));
+    // moved back onto the page: the composite is the page again
+    let frame = Frame { layers: vec![FrameLayer { transform: UNMOVED, ..frame.layers[0] }], revision: 2, ..frame };
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
+    let (area, _) = r.read_composite(&gpu).unwrap();
+    assert_eq!((area.x, area.y, area.width, area.height), (0, 0, 100, 80));
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 70, 150), [20, 20, 20, 255]));
+    assert!(close(at(&px, tw, 70, 110), [0, 0, 255, 255]));
+}

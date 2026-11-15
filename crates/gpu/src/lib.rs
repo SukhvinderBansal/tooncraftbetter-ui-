@@ -4,8 +4,11 @@
 //! The core describes a frame as its layers back to front (each a picture with an opacity and
 //! perhaps a tint: the onion skin's neighbours are layers too). The renderer keeps a texture per
 //! picture, sending only the tiles whose version changed; composites them over the paper into a
-//! canvas texture (with smaller copies for zooming out) only when the frame's revision changes;
-//! and every time draws that canvas into the target through the view.
+//! canvas texture (with smaller copies for zooming out) only when the frame's revision or the
+//! composite's area changes; and every time draws that canvas into the target through the view.
+//! The composite covers the page and, past its edges, whatever of the layers reaches into the
+//! part of the plane the view shows: layers moved or scaled past the page show over the surround,
+//! the paper only on the page.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -100,15 +103,98 @@ pub struct Frame<'a> {
 /// The view: the canvas-to-target map `p ↦ (a·x + c·y + e, b·x + d·y + f)` in target pixels.
 pub type ViewMap = [f32; 6];
 
+/// The part of the canvas plane a composite covers, in canvas pixels: the page and what of the
+/// layers shows past its edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The view's part of the plane is taken in steps this large (canvas pixels), so small pans and
+/// zooms keep the composite.
+pub const AREA_STEP: f64 = 256.0;
+
+/// The bounding box `[x0, y0, x1, y1]` of `points`.
+fn bounds_of(points: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]> {
+    points.into_iter().fold(None, |acc, (u, v)| {
+        Some(match acc {
+            None => [u, v, u, v],
+            Some([x0, y0, x1, y1]) => [x0.min(u), y0.min(v), x1.max(u), y1.max(v)],
+        })
+    })
+}
+
+/// Where the composite of `frame` reaches: the page (the canvas's size cut to `max_side`), and
+/// past it whatever the layers cover within the plane's part that `view` shows in a target of
+/// `target` pixels (taken in steps of [`AREA_STEP`]), at most a page's size beyond each edge and
+/// `max_side` across.
+pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_side: u32) -> Area {
+    let max_side = max_side.max(1);
+    let (pw, ph) = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
+    let page = Area { x: 0, y: 0, width: pw, height: ph };
+    let (pw, ph) = (f64::from(pw), f64::from(ph));
+    // where the layers reach
+    let corners = frame.layers.iter().flat_map(|layer| {
+        let b = layer.pixels.tile_bounds();
+        let [a, bb, c, d, e, f] = layer.transform.map(f64::from);
+        let shows = !b.is_empty() && layer.transform.iter().all(|v| v.is_finite()) && (a * d - bb * c).abs() > 1e-12;
+        let corners = if shows { vec![(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] } else { Vec::new() };
+        corners.into_iter().map(move |(x, y)| {
+            let (x, y) = (f64::from(x), f64::from(y));
+            (a * x + c * y + e, bb * x + d * y + f)
+        })
+    });
+    let Some(reach) = bounds_of(corners) else { return page };
+    if reach[0] >= 0.0 && reach[1] >= 0.0 && reach[2] <= pw && reach[3] <= ph {
+        return page;
+    }
+    // the part of the plane the target shows
+    let [va, vb, vc, vd, ve, vf] = view.map(f64::from);
+    let det = va * vd - vb * vc;
+    if !view.iter().all(|v| v.is_finite()) || det.abs() < 1e-12 {
+        return page;
+    }
+    let (tw, th) = (f64::from(target.0), f64::from(target.1));
+    let back = |(sx, sy): (f64, f64)| {
+        let (dx, dy) = (sx - ve, sy - vf);
+        ((vd * dx - vc * dy) / det, (va * dy - vb * dx) / det)
+    };
+    let Some(shown) = bounds_of([(0.0, 0.0), (tw, 0.0), (tw, th), (0.0, th)].map(back)) else { return page };
+    let down = |v: f64| (v / AREA_STEP).floor() * AREA_STEP;
+    let up = |v: f64| (v / AREA_STEP).ceil() * AREA_STEP;
+    let x0 = reach[0].max(down(shown[0])).max(-pw).min(0.0).floor();
+    let y0 = reach[1].max(down(shown[1])).max(-ph).min(0.0).floor();
+    let x1 = reach[2].min(up(shown[2])).min(2.0 * pw).max(pw).ceil();
+    let y1 = reach[3].min(up(shown[3])).min(2.0 * ph).max(ph).ceil();
+    // cut to the largest texture, sharing what is left between the two sides
+    let fit = |before: f64, after: f64, side: f64| -> (f64, f64) {
+        let room = f64::from(max_side) - side;
+        if before + after <= room {
+            return (before, after);
+        }
+        let b = (before * room / (before + after)).floor();
+        (b, (room - b).max(0.0))
+    };
+    let (left, right) = fit(-x0, x1 - pw, pw);
+    let (top, bottom) = fit(-y0, y1 - ph, ph);
+    Area { x: -(left as i32), y: -(top as i32), width: (pw + left + right) as u32, height: (ph + top + bottom) as u32 }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LayerParams {
     tint: [f32; 4],
+    /// The opacity, and 1 to draw the paper in place of a layer.
     opacity: [f32; 4],
     /// The map back from the canvas into the layer's pixels (a, b, c, d) and (e, f, moved,
     /// nearest).
     back: [f32; 4],
     back_move: [f32; 4],
+    /// The composite's corner on the canvas, and the page's width and height.
+    area: [f32; 4],
 }
 
 /// The parameters' map back for `transform`: none (unmoved), or its inverse and whether to take
@@ -136,7 +222,10 @@ fn back_params(transform: [f32; 6]) -> ([f32; 4], [f32; 4]) {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DisplayParams {
     m: [f32; 4],
+    /// The view's move, and the composite's corner on the canvas.
     t: [f32; 4],
+    /// The composite's width and height, and how far across its texture they reach.
+    size: [f32; 4],
     screen: [f32; 4],
 }
 
@@ -155,7 +244,12 @@ struct LayerTex {
 
 struct CanvasTex {
     texture: wgpu::Texture,
+    /// The texture's size: at least the area's.
     size: (u32, u32),
+    /// The part of the plane it holds, from its top left corner.
+    area: Area,
+    /// The page's size.
+    page: (u32, u32),
     /// One view per mip level, and one of them all.
     levels: Vec<wgpu::TextureView>,
     all: wgpu::TextureView,
@@ -174,6 +268,8 @@ pub struct Renderer {
     display_bgl: wgpu::BindGroupLayout,
     display_params: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    /// Bound in place of a picture where none is read (the paper).
+    blank: wgpu::TextureView,
     canvas: Option<CanvasTex>,
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
@@ -356,6 +452,18 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let blank = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("blank"),
+                size: extent(1, 1),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: CANVAS_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Renderer {
             format,
             layer_pipeline,
@@ -368,6 +476,7 @@ impl Renderer {
             display_bgl,
             display_params,
             sampler,
+            blank,
             canvas: None,
             composed: None,
             layers: HashMap::new(),
@@ -406,9 +515,23 @@ impl Renderer {
         self.renders += 1;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
         let max_side = device.limits().max_texture_dimension_2d;
-        let size = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
-        if self.canvas.as_ref().is_none_or(|c| c.size != size) {
-            self.canvas = Some(canvas_texture(device, size));
+        let area = composite_area(frame, view, target_size, max_side);
+        let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
+        let wanted = texture_size(area, page, max_side);
+        let fits = |c: &CanvasTex| {
+            c.size.0 >= area.width
+                && c.size.1 >= area.height
+                && c.size.0 <= wanted.0 + 512
+                && c.size.1 <= wanted.1 + 512
+        };
+        if self.canvas.as_ref().is_none_or(|c| !fits(c)) {
+            self.canvas = Some(canvas_texture(device, wanted, area, page));
+            self.composed = None;
+        }
+        if let Some(c) = self.canvas.as_mut()
+            && (c.area, c.page) != (area, page)
+        {
+            (c.area, c.page) = (area, page);
             self.composed = None;
         }
         let mut uploaded = false;
@@ -499,13 +622,25 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame<'_>,
     ) {
-        let count = frame.layers.len() as u64;
+        // the paper in slot 0, each layer in its own after it
+        let count = frame.layers.len() as u64 + 1;
         if count > self.params_capacity {
             self.params_capacity = count.next_power_of_two();
             self.layer_params = params_buffer(device, self.params_capacity);
         }
         let Some(canvas) = self.canvas.as_ref() else { return };
-        let mut params = vec![0u8; (PARAMS_STRIDE * count.max(1)) as usize];
+        let (a, page) = (canvas.area, canvas.page);
+        let area = [a.x as f32, a.y as f32, page.0 as f32, page.1 as f32];
+        let mut params = vec![0u8; (PARAMS_STRIDE * count) as usize];
+        let mut put = |slot: usize, p: LayerParams| {
+            let at = slot * PARAMS_STRIDE as usize;
+            if let Some(s) = params.get_mut(at..at + size_of::<LayerParams>()) {
+                s.copy_from_slice(bytemuck::bytes_of(&p));
+            }
+        };
+        let (back, back_move) = back_params(UNMOVED);
+        let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
+        put(0, LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area });
         for (i, layer) in frame.layers.iter().enumerate() {
             let (back, back_move) = back_params(layer.transform);
             let p = LayerParams {
@@ -513,43 +648,36 @@ impl Renderer {
                 opacity: [if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0, 0.0],
                 back,
                 back_move,
+                area,
             };
-            let at = i * PARAMS_STRIDE as usize;
-            if let Some(slot) = params.get_mut(at..at + size_of::<LayerParams>()) {
-                slot.copy_from_slice(bytemuck::bytes_of(&p));
-            }
+            put(i + 1, p);
         }
         queue.write_buffer(&self.layer_params, 0, &params);
-        let groups: Vec<Option<wgpu::BindGroup>> = frame
-            .layers
-            .iter()
-            .map(|layer| {
-                let tex = self.layers.get(&layer.id)?;
-                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("layer"),
-                    layout: &self.layer_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex.view) },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &self.layer_params,
-                                offset: 0,
-                                size: NonZeroU64::new(size_of::<LayerParams>() as u64),
-                            }),
-                        },
-                    ],
-                }))
+        let group = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("layer"),
+                layout: &self.layer_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.layer_params,
+                            offset: 0,
+                            size: NonZeroU64::new(size_of::<LayerParams>() as u64),
+                        }),
+                    },
+                ],
             })
-            .collect();
-        let clear = match frame.paper {
-            Some([r, g, b]) => wgpu::Color { r: f64::from(r), g: f64::from(g), b: f64::from(b), a: 1.0 },
-            None => wgpu::Color::TRANSPARENT,
         };
+        let paper = frame.paper.map(|_| group(&self.blank));
+        let groups: Vec<Option<wgpu::BindGroup>> =
+            frame.layers.iter().map(|layer| self.layers.get(&layer.id).map(|tex| group(&tex.view))).collect();
         if let Some(level0) = canvas.levels.first() {
-            let mut pass = begin(encoder, "compose", level0, wgpu::LoadOp::Clear(clear));
+            let mut pass = begin(encoder, "compose", level0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&self.layer_pipeline);
-            for (i, group) in groups.iter().enumerate() {
+            let slots = std::iter::once(paper.as_ref()).chain(groups.iter().map(Option::as_ref));
+            for (i, group) in slots.enumerate() {
                 let Some(group) = group else { continue };
                 pass.set_bind_group(0, group, &[(i as u64 * PARAMS_STRIDE) as u32]);
                 pass.draw(0..3, 0..1);
@@ -587,9 +715,12 @@ impl Renderer {
             return;
         }
         let [va, vb, vc, vd, ve, vf] = view;
+        let a = canvas.area;
+        let (w, h) = (a.width as f32, a.height as f32);
         let p = DisplayParams {
             m: [va, vb, vc, vd],
-            t: [ve, vf, canvas.size.0 as f32, canvas.size.1 as f32],
+            t: [ve, vf, a.x as f32, a.y as f32],
+            size: [w, h, w / canvas.size.0.max(1) as f32, h / canvas.size.1.max(1) as f32],
             screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.display_params, 0, bytemuck::bytes_of(&p));
@@ -607,11 +738,29 @@ impl Renderer {
         pass.draw(0..4, 0..1);
     }
 
-    /// The composite's pixels (premultiplied, row by row), as the last render made it.
+    /// The page's pixels in the composite (premultiplied, row by row), as the last render made it.
     pub fn read_canvas(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
         let canvas = self.canvas.as_ref().ok_or("nothing rendered yet")?;
-        read_texture(gpu, &canvas.texture, canvas.size.0, canvas.size.1)
+        let origin = (canvas.area.x.unsigned_abs(), canvas.area.y.unsigned_abs());
+        read_texture_rect(gpu, &canvas.texture, origin, canvas.page)
     }
+
+    /// The whole composite (premultiplied, row by row) and the part of the plane it covers.
+    pub fn read_composite(&self, gpu: &Gpu) -> Result<(Area, Vec<u8>), String> {
+        let canvas = self.canvas.as_ref().ok_or("nothing rendered yet")?;
+        let a = canvas.area;
+        Ok((a, read_texture_rect(gpu, &canvas.texture, (0, 0), (a.width, a.height))?))
+    }
+}
+
+/// The size of the composite's texture for `area`: the page's own when it is only the page, else
+/// the area's rounded up (so small changes keep the texture).
+fn texture_size(area: Area, page: (u32, u32), max_side: u32) -> (u32, u32) {
+    if (area.x, area.y, area.width, area.height) == (0, 0, page.0, page.1) {
+        return page;
+    }
+    let up = |v: u32| v.div_ceil(256).saturating_mul(256).min(max_side.max(v));
+    (up(area.width), up(area.height))
 }
 
 fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
@@ -623,7 +772,7 @@ fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-fn canvas_texture(device: &wgpu::Device, size: (u32, u32)) -> CanvasTex {
+fn canvas_texture(device: &wgpu::Device, size: (u32, u32), area: Area, page: (u32, u32)) -> CanvasTex {
     let mips = size.0.max(size.1).max(1).ilog2() + 1;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("canvas"),
@@ -648,7 +797,7 @@ fn canvas_texture(device: &wgpu::Device, size: (u32, u32)) -> CanvasTex {
         })
         .collect();
     let all = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    CanvasTex { texture, size, levels, all }
+    CanvasTex { texture, size, area, page, levels, all }
 }
 
 fn extent(width: u32, height: u32) -> wgpu::Extent3d {
@@ -657,6 +806,16 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 
 /// Reads a texture's first level back: 4 bytes a pixel, rows top to bottom without padding.
 pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    read_texture_rect(gpu, texture, (0, 0), (width, height))
+}
+
+/// Reads `size` pixels of a texture's first level from `origin`, as [`read_texture`] does.
+pub fn read_texture_rect(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    origin: (u32, u32),
+    (width, height): (u32, u32),
+) -> Result<Vec<u8>, String> {
     let row = width as usize * 4;
     let padded = row.div_ceil(256) * 256;
     let size = (padded * height as usize) as u64;
@@ -671,7 +830,7 @@ pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32)
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
+            origin: wgpu::Origin3d { x: origin.0, y: origin.1, z: 0 },
             aspect: wgpu::TextureAspect::All,
         },
         wgpu::TexelCopyBufferInfo {
@@ -699,4 +858,100 @@ pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32)
     drop(view);
     buffer.unmap();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painted(w: u32, h: u32, x: u32, y: u32) -> Raster {
+        let mut r = Raster::new(w, h);
+        if let Some(t) = r.tile_mut(x / TILE, y / TILE) {
+            t.px[0..4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+        r
+    }
+
+    fn frame<'a>(canvas: (u32, u32), layers: &[(&'a Raster, [f32; 6])]) -> Frame<'a> {
+        Frame {
+            canvas,
+            paper: Some([1.0; 3]),
+            layers: layers
+                .iter()
+                .enumerate()
+                .map(|(i, &(pixels, transform))| FrameLayer {
+                    id: i as u64,
+                    pixels,
+                    opacity: 1.0,
+                    tint: None,
+                    transform,
+                })
+                .collect(),
+            revision: 1,
+        }
+    }
+
+    /// The whole page and plenty round it in a 1000 × 1000 target.
+    const FAR: ViewMap = [0.1, 0.0, 0.0, 0.1, 400.0, 400.0];
+
+    #[test]
+    fn the_area_is_the_page_while_everything_stays_on_it() {
+        let ink = painted(1000, 600, 500, 300);
+        let f = frame((1000, 600), &[(&ink, UNMOVED), (&ink, [1.0, 0.0, 0.0, 1.0, 10.0, 0.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: 0, y: 0, width: 1000, height: 600 });
+        // nothing painted reaches nowhere, however far it is moved
+        let empty = Raster::new(1000, 600);
+        let f = frame((1000, 600), &[(&empty, [1.0, 0.0, 0.0, 1.0, 5000.0, 0.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: 0, y: 0, width: 1000, height: 600 });
+    }
+
+    #[test]
+    fn a_layer_moved_past_the_page_widens_the_area_by_its_painted_tiles() {
+        // a dot in the tile at (0..64, 0..64), moved 100 left and 30 up
+        let ink = painted(1000, 600, 0, 0);
+        let f = frame((1000, 600), &[(&ink, [1.0, 0.0, 0.0, 1.0, -100.0, -30.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: -100, y: -30, width: 1100, height: 630 });
+        // turned a quarter about the origin: x' = -y, y' = x; the tile lands at (-64..0, 0..64)
+        let f = frame((1000, 600), &[(&ink, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: -64, y: 0, width: 1064, height: 600 });
+    }
+
+    #[test]
+    fn the_area_reaches_no_further_than_a_page_beyond_or_the_view_shows() {
+        let ink = painted(1000, 600, 999, 599);
+        // moved far right and down: a page's size past the edges at most
+        let f = frame((1000, 600), &[(&ink, [1.0, 0.0, 0.0, 1.0, 5000.0, 5000.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: 0, y: 0, width: 2000, height: 1200 });
+        // a view showing only x up to (1000 - 400) / 0.1 = 6000, y up to 6000: so far, in steps
+        let f = frame((1000, 600), &[(&ink, [1.0, 0.0, 0.0, 1.0, 300.0, 0.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: 0, y: 0, width: 1300, height: 600 });
+        // zoomed in on the page's middle: what lies past the edge isn't shown, so not composited
+        let close = [4.0, 0.0, 0.0, 4.0, -1500.0, -1000.0];
+        assert_eq!(composite_area(&f, close, (1000, 1000), 8192), Area { x: 0, y: 0, width: 1000, height: 600 });
+        // a view reaching 156 past the right edge takes the plane up to its next step, 1280
+        let edge = [1.0, 0.0, 0.0, 1.0, -156.0, 0.0];
+        assert_eq!(composite_area(&f, edge, (1000, 600), 8192), Area { x: 0, y: 0, width: 1280, height: 600 });
+    }
+
+    #[test]
+    fn the_area_fits_the_largest_texture_sharing_the_room_between_its_sides() {
+        let ink = Raster::new(1000, 600);
+        let mut ink = ink;
+        for (x, y) in [(0, 0), (999, 599)] {
+            if let Some(t) = ink.tile_mut(x / TILE, y / TILE) {
+                t.px[0..4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        // scaled 3 times about the page's middle: reaching a page past each side
+        let f = frame((1000, 600), &[(&ink, [3.0, 0.0, 0.0, 3.0, -1000.0, -600.0])]);
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: -1000, y: -600, width: 3000, height: 1800 });
+        assert_eq!(composite_area(&f, FAR, (1000, 1000), 2000), Area { x: -500, y: -600, width: 2000, height: 1800 });
+    }
+
+    #[test]
+    fn the_texture_is_the_page_s_size_or_the_area_s_rounded_up() {
+        assert_eq!(texture_size(Area { x: 0, y: 0, width: 1000, height: 600 }, (1000, 600), 8192), (1000, 600));
+        assert_eq!(texture_size(Area { x: -10, y: 0, width: 1010, height: 600 }, (1000, 600), 8192), (1024, 768));
+        assert_eq!(texture_size(Area { x: -10, y: 0, width: 1010, height: 600 }, (1000, 600), 1010), (1010, 768));
+    }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -100,15 +102,18 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                     }
                 },
         )
+        // a masked layer: the mask's arrow first, the rest moved along
+        val shift = if (layer.clipped) z.clipShift else 0f
+        if (layer.clipped) ClipArrow(left, y, z.panelRow)
         // the thumbnail over the checker
-        At(left + z.layerThumbX, y + z.layerThumbY, z.layerThumb, z.layerThumb) {
+        At(left + z.layerThumbX + shift, y + z.layerThumbY, z.layerThumb, z.layerThumb) {
             Canvas(Modifier.fillMaxSize()) {
                 checkerIn(0f, 0f, size.width, size.height)
                 thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
             }
         }
         // the type badge: a pixel layer's dot grid, a vector layer's curve
-        At(left + z.layerBadgeX, y + (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
+        At(left + z.layerBadgeX + shift, y + (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
             Canvas(Modifier.fillMaxSize()) {
                 drawCircle(rgb(t.badge))
                 if (layer.vector) {
@@ -119,7 +124,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             }
         }
         val edit = renaming
-        At(left + z.layerNameX, y, 146f, z.panelRow) {
+        At(left + z.layerNameX + shift, y, 146f - shift, z.panelRow) {
             if (edit != null && edit.first == i) {
                 val focus = remember { FocusRequester() }
                 var text by remember { mutableStateOf(edit.second) }
@@ -175,6 +180,21 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                 s.layerAction(index.toUInt(), action)
                 vm.changed()
             }
+        }
+    }
+}
+
+/**
+ * The arrow a row masked by the one under it shows at its left (a row [rowH] tall at [left], [top]):
+ * the arrow's icon cut to its narrow column, in the foreground's colour faded.
+ */
+@Composable
+fun ClipArrow(left: Float, top: Float, rowH: Float) {
+    val z = Look.sizes
+    val colour = rgb(Look.theme.foreground).copy(alpha = z.clipArrowAlpha)
+    At(left + z.clipArrowX, top + (rowH - z.clipArrowHeight) / 2f, z.clipArrowWidth, z.clipArrowHeight) {
+        Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.requiredSize(z.clipArrowHeight.dp)) { drawIcon(Icon.CLIPPING_MASK, colour, colour) }
         }
     }
 }

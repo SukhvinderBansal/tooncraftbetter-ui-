@@ -148,6 +148,12 @@ impl Drawing {
     pub fn is_clear(&self) -> bool {
         self.layers.iter().all(DrawingLayer::is_clear)
     }
+
+    /// Moves layer `from` (counted from the top) to place `to` (counted once it has moved); whether
+    /// it moved.
+    pub fn move_layer(&mut self, from: usize, to: usize) -> bool {
+        move_item(&mut self.layers, from, to)
+    }
 }
 
 /// A row of the timeline: drawings placed along the frames, in order, never overlapping.
@@ -204,6 +210,23 @@ impl Clip {
     pub fn length(&self) -> u32 {
         self.layers.iter().flat_map(|l| l.drawings.iter().map(Drawing::end)).max().unwrap_or(1).max(1)
     }
+
+    /// Moves row `from` (counted from the top) to place `to` (counted once it has moved), with its
+    /// drawings; whether it moved.
+    pub fn move_row(&mut self, from: usize, to: usize) -> bool {
+        move_item(&mut self.layers, from, to)
+    }
+}
+
+/// Moves the item at `from` in `list` to `to`, its place once moved; whether it moved (not when
+/// they are the same or either is outside the list).
+pub fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize) -> bool {
+    if from == to || from >= list.len() || to >= list.len() {
+        return false;
+    }
+    let item = list.remove(from);
+    list.insert(to, item);
+    true
 }
 
 /// A project: its name, canvas size and scenes.
@@ -368,6 +391,32 @@ mod tests {
         assert_ne!(copy.id, d.id);
         assert_ne!(copy.layers[0].id, d.layers[0].id);
         assert_eq!(copy.layers[0].pixels, d.layers[0].pixels);
+    }
+
+    #[test]
+    fn layers_and_rows_move_to_their_new_place() {
+        let mut p = Project::new("x", 8, 8, 24);
+        let mut d = p.new_drawing(1, 1);
+        d.layers = ["A", "B", "C", "D"].iter().map(|n| p.new_drawing_layer(n)).collect();
+        let order = |d: &Drawing| d.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        // down past two, then the bottom one up to the top
+        assert!(d.move_layer(0, 2));
+        assert_eq!(order(&d), ["B", "C", "A", "D"]);
+        assert!(d.move_layer(3, 0));
+        assert_eq!(order(&d), ["D", "B", "C", "A"]);
+        // to where it is, or outside the list: nothing moves
+        assert!(!d.move_layer(1, 1));
+        assert!(!d.move_layer(4, 0));
+        assert!(!d.move_layer(0, 4));
+        assert_eq!(order(&d), ["D", "B", "C", "A"]);
+        // a row takes its drawings along
+        let second = p.new_animation_layer("Layer 2");
+        let clip = &mut p.scenes[0];
+        clip.layers.insert(0, second);
+        let ids: Vec<Id> = clip.layers.iter().map(|r| r.drawings[0].id).collect();
+        assert!(clip.move_row(0, 1));
+        assert_eq!((clip.layers[0].name.as_str(), clip.layers[1].name.as_str()), ("Layer 1", "Layer 2"));
+        assert_eq!((clip.layers[0].drawings[0].id, clip.layers[1].drawings[0].id), (ids[1], ids[0]));
     }
 
     #[test]

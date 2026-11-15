@@ -32,6 +32,7 @@ mod blend;
 mod effects;
 mod keys;
 mod masks;
+pub mod reorder;
 mod select_tool;
 mod selection;
 pub(crate) mod transform;
@@ -40,6 +41,7 @@ mod vector;
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use masks::MaskMenu;
+pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
@@ -366,6 +368,8 @@ pub struct Editor {
     xf: transform::TransformState,
     /// The selection and the pixels it lifted.
     sel: selection::SelectionState,
+    /// A press on a row of the Layers panel or the timeline, and the drag it may become.
+    drag: Option<reorder::ListDrag>,
     revision: u64,
 }
 
@@ -430,6 +434,7 @@ impl Editor {
             colour_target: None,
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
+            drag: None,
             revision: 1,
         };
         e.fit();
@@ -481,10 +486,15 @@ impl Editor {
     }
 
     fn restore(&mut self, s: Snapshot) {
+        // the drawing layer chosen stays chosen wherever it is now (it goes by what it is)
+        let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
         self.project = s.project;
         self.scene = s.scene;
         self.frame = s.frame;
         self.layer = s.layer;
+        if let Some(k) = chosen.and_then(|id| self.current_drawing()?.layers.iter().position(|l| l.id == id)) {
+            self.drawing_layer = k;
+        }
         // the selected pixels are lifted again from what comes back
         self.sel.lift = None;
         self.sel.open = None;

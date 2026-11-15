@@ -746,6 +746,37 @@ fn blend_modes_are_kept_in_the_file_only_where_not_the_kinds_own() {
     assert_eq!(again.scenes[0].layers[1].drawings[0].layers[0].blend, multiply);
 }
 
+#[test]
+fn moved_rows_and_layers_are_written_in_their_new_order() {
+    let (p, state) = sample();
+    let back = read(&write(&p, &state, NOW).unwrap()).unwrap().project;
+    let mut edited = back.clone();
+    assert!(edited.scenes[0].move_row(0, 1));
+    assert!(edited.scenes[0].layers[0].drawings[0].move_layer(0, 1));
+    let again = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
+    let rows: Vec<&str> = again.scenes[0].layers.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(rows, ["Body", "Shadow"]);
+    let layers: Vec<&str> = again.scenes[0].layers[0].drawings[0].layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(layers, ["Layer 1", "Ink"]);
+    assert_eq!(pictures(&again), pictures(&edited));
+    // in a file with rows we don't show: the row moved under a group lands under it, nothing lost
+    let files = rich_project();
+    let opened = read(&pack(&files)).unwrap();
+    let mut p = opened.project.clone();
+    let names = |p: &Project| p.scenes[0].layers.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&p), ["Top", "Body"]);
+    assert!(p.scenes[0].move_row(0, 1));
+    let bytes = write(&p, &opened.state, NOW).unwrap();
+    let order = records(&unpack(&bytes).1["Animations/SCN-1.tsanim"]).clip["lO"].clone();
+    let order: Vec<&str> = order.as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let at = |id: &str| order.iter().position(|u| *u == id).unwrap();
+    assert!(at("ROW-B") < at("G1"), "{order:?}");
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["BG1", "CAM-1", "G1", "ROW-B", "SND-1", "SYM-L", "TRF-1"]);
+    assert_eq!(names(&read(&bytes).unwrap().project), ["Body", "Top"]);
+}
+
 fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
     crate::geom::Vec2::new(x, y)
 }

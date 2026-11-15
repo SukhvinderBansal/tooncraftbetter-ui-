@@ -27,6 +27,7 @@ pub mod keys;
 pub mod library;
 pub mod palettes;
 pub mod projects;
+mod reorder_api;
 mod selection_api;
 pub mod settings;
 mod settings_api;
@@ -65,9 +66,9 @@ pub use brush_editor::{
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{
-    CellInfo, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, GizmoPolyline, KeyRowInfo, RowInfo, ScalingMode,
-    SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, TimelineInfo, Tool, TransformAction,
-    TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    CellInfo, DragPreview, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, GizmoPolyline, KeyRowInfo, LayerList,
+    ListDragView, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, TimelineInfo,
+    Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{

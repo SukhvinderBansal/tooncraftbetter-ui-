@@ -3,7 +3,8 @@
 // or scaled, each canvas pixel looks back into the layer through the inverse map and blends the
 // four pixels nearest (or takes the one under it when the layer is scaled up a lot). The
 // composite may reach past the page: its pixels are the canvas's from the area's corner on. The
-// paper is drawn the same way, on the page only.
+// paper is drawn the same way, on the page only. A layer with a blend mode is laid by `fs_layer_blend`
+// onto a copy of what is under it (the backdrop), writing the result in place.
 
 struct LayerParams {
     // rgb: the tint (the paper's colour for the paper); a: 1 to tint
@@ -15,10 +16,13 @@ struct LayerParams {
     back_move: vec4<f32>,
     // the composite's corner on the canvas, and the page's width and height
     area: vec4<f32>,
+    // x: the blend mode's number
+    mode: vec4<f32>,
 };
 
 @group(0) @binding(0) var layer_tex: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: LayerParams;
+@group(0) @binding(3) var backdrop_tex: texture_2d<f32>;
 
 @vertex
 fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -38,6 +42,17 @@ fn fetch(q: vec2<i32>) -> vec4<f32> {
 
 @fragment
 fn fs_layer(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return layer_colour(p);
+}
+
+@fragment
+fn fs_layer_blend(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let under = textureLoad(backdrop_tex, vec2<i32>(floor(p.xy)), 0);
+    return blend_onto(under, layer_colour(p), u32(params.mode.x));
+}
+
+// The layer's colour at target pixel `p`, at its opacity (premultiplied).
+fn layer_colour(p: vec4<f32>) -> vec4<f32> {
     // where this pixel sits on the canvas
     let at = p.xy + params.area.xy;
     if (params.opacity.y > 0.5) {

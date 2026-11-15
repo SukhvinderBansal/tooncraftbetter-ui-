@@ -579,7 +579,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!(skipped.get("text layer"), Some(&1));
     assert_eq!(skipped.get("sound row"), Some(&1));
     assert_eq!(skipped.get("missing picture"), Some(&1));
-    assert_eq!(skipped.get("blend mode (drawn as normal)"), Some(&1));
+    assert_eq!(skipped.get("blend mode (drawn as normal)"), None);
     assert_eq!(skipped.get("group (its rows kept)"), Some(&1));
     assert_eq!(skipped.get("symbol (a scene of its own inside scenes)"), Some(&1));
     // written and read again, it keeps what it had and its UUIDs (but the empty layer made up
@@ -712,6 +712,38 @@ fn masks_are_kept_in_the_file_only_where_a_switch_is_on() {
     assert_eq!(again.scenes[0].layers[1].drawings[0].layers[1].masking, Masking { hidden: true, ..Masking::default() });
     let (_, files) = unpack(&bytes);
     assert_eq!(masking_records(&files).len(), 2);
+}
+
+#[test]
+fn blend_modes_are_kept_in_the_file_only_where_not_the_kinds_own() {
+    use crate::blending::{Blend, NORMAL};
+    use crate::brush::BlendMode;
+    let (mut p, state) = sample();
+    let multiply = Blend::Mode(BlendMode::Multiply);
+    p.scenes[0].layers[0].blend = Blend::Mode(BlendMode::Screen);
+    p.scenes[0].layers[1].drawings[0].layers[0].blend = multiply;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    assert_eq!(back.scenes[0].layers[0].blend, Blend::Mode(BlendMode::Screen));
+    assert_eq!(back.scenes[0].layers[1].blend, Blend::PassThrough);
+    assert_eq!(back.scenes[0].layers[1].drawings[0].layers[0].blend, multiply);
+    assert_eq!(back.scenes[0].layers[1].drawings[0].layers[1].blend, NORMAL);
+    let (_, files) = unpack(&bytes);
+    let modes: Vec<i64> = files
+        .iter()
+        .filter(|(k, _)| k.ends_with(".tsanim"))
+        .flat_map(|(_, v)| records(v).layers.into_values())
+        .filter_map(|(_, j)| j.get("bM").and_then(Value::as_i64))
+        .collect();
+    let mut sorted = modes.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, [3, 8]);
+    // read and changed back to the kind's own: the key goes
+    let mut edited = back.clone();
+    edited.scenes[0].layers[0].blend = Blend::PassThrough;
+    let again = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
+    assert_eq!(again.scenes[0].layers[0].blend, Blend::PassThrough);
+    assert_eq!(again.scenes[0].layers[1].drawings[0].layers[0].blend, multiply);
 }
 
 fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {

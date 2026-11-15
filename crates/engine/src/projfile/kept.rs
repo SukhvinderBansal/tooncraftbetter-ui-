@@ -131,6 +131,7 @@ pub enum Snap {
         /// Its effects from the file, in order.
         effects: Vec<Id>,
         masking: crate::mask::Masking,
+        blend: crate::blending::Blend,
     },
     Drawing {
         row: Id,
@@ -158,6 +159,7 @@ pub enum Snap {
         /// Its transform as read.
         transform: crate::transform::Transform,
         masking: crate::mask::Masking,
+        blend: crate::blending::Blend,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {

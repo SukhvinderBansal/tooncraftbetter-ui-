@@ -2,6 +2,7 @@
 //! platform code: `tooncraft-gpu` draws what this crate describes, and `tooncraft-core` drives it.
 
 pub mod applz4;
+pub mod blending;
 pub mod brush;
 pub mod colour;
 pub mod distort;
@@ -12,6 +13,7 @@ pub mod fill;
 pub mod geom;
 pub mod history;
 pub mod keyframes;
+pub mod layered;
 pub mod lift;
 pub mod mask;
 pub mod onion;

@@ -4,6 +4,7 @@
 //!
 //! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
 
+use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::{Affine, Vec2};
@@ -50,6 +51,8 @@ pub struct DrawingLayer {
     pub groups: Vec<Parent>,
     /// Masked by the layer under it, or used as a mask.
     pub masking: Masking,
+    /// How it meets what is under it (Normal; a vector layer can be Pass Through, drawn as Normal).
+    pub blend: Blend,
 }
 
 impl DrawingLayer {
@@ -167,6 +170,9 @@ pub struct AnimationLayer {
     pub groups: Vec<Parent>,
     /// Masked by the row under it, or used as a mask.
     pub masking: Masking,
+    /// How it meets what is under it: Pass Through (its layers each with their own, at full
+    /// opacity), or laid together first with a mode of its own.
+    pub blend: Blend,
 }
 
 impl AnimationLayer {
@@ -270,6 +276,7 @@ impl Project {
             effects: Vec::new(),
             groups: Vec::new(),
             masking: Masking::default(),
+            blend: Blend::PassThrough,
         }
     }
 
@@ -295,6 +302,7 @@ impl Project {
             transform: Transform::default(),
             groups: Vec::new(),
             masking: Masking::default(),
+            blend: blending::NORMAL,
         }
     }
 

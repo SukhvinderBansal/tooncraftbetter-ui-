@@ -1,0 +1,434 @@
+//! What a stack of layers shows, laid out: pictures, masked groups and isolated groups, and how
+//! each is laid onto what is under it.
+//!
+//! A picture is laid with its own mode (see `blending`). A masked group (see `mask`) lays its base
+//! as an opaque colour (unless the base hides itself), its run over that, keeps the whole where the
+//! base covers, and is laid with the base's mode. An isolated group (a row or a group below full
+//! opacity or with a mode of its own, the onion skin's neighbours) lays its items together over
+//! nothing first, then is laid with its opacity, tint and mode.
+//!
+//! A row at full opacity in Pass Through has no group of its own: its layers meet everything under
+//! it, each with its own mode.
+
+use std::sync::Arc;
+
+use crate::blending::blend_pixel;
+use crate::brush::BlendMode;
+use crate::effects::EffectCache;
+use crate::geom::Affine;
+use crate::mask::{arrange, keep_where};
+use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer};
+use crate::raster::{Raster, TILE_BYTES, Tile, next_version};
+use crate::transform::{back_map, pixel_under};
+
+/// What a stack shows with its masks and groups laid out.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Layered<T> {
+    One(T),
+    /// A base and its run: `members` laid over the base (as an opaque colour; over nothing when it
+    /// hides itself), kept where `base` covers (or where it doesn't, `inverted`), laid with `blend`.
+    Masked {
+        base: Vec<Layered<T>>,
+        show_base: bool,
+        inverted: bool,
+        members: Vec<Layered<T>>,
+        blend: BlendMode,
+    },
+    /// `items` laid together over nothing, then laid at `opacity`, coloured `tint` (straight RGB,
+    /// its coverage kept) if any, with `blend`.
+    Group {
+        items: Vec<Layered<T>>,
+        opacity: f32,
+        blend: BlendMode,
+        tint: Option<[f32; 3]>,
+    },
+}
+
+impl<T> Layered<T> {
+    /// Every picture in it, back to front (a base's once).
+    pub fn leaves(&self) -> Vec<&T> {
+        let mut out = Vec::new();
+        self.collect(&mut out);
+        out
+    }
+
+    fn collect<'a>(&'a self, out: &mut Vec<&'a T>) {
+        match self {
+            Layered::One(t) => out.push(t),
+            Layered::Masked { base, members, .. } => {
+                for item in base.iter().chain(members) {
+                    item.collect(out);
+                }
+            }
+            Layered::Group { items, .. } => {
+                for item in items {
+                    item.collect(out);
+                }
+            }
+        }
+    }
+
+    /// How deep its groups go (a picture: 0).
+    pub fn depth(&self) -> usize {
+        let deepest = |list: &[Layered<T>]| list.iter().map(Layered::depth).max().unwrap_or(0);
+        match self {
+            Layered::One(_) => 0,
+            Layered::Masked { base, members, .. } => 1 + deepest(base).max(deepest(members)),
+            Layered::Group { items, .. } => 1 + deepest(items),
+        }
+    }
+}
+
+/// A drawing's layers laid out with their masks: `leaf` gives each showing layer's pictures (a
+/// hidden one shows nothing but still takes part in its masks).
+pub fn drawing_items<'a, T>(
+    d: &'a Drawing,
+    mut leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
+) -> Vec<Layered<T>> {
+    let stack = d
+        .layers
+        .iter()
+        .rev()
+        .map(|l| (l.masking, l.blend.mode(), if l.visible { leaf(l) } else { Vec::new() }))
+        .collect();
+    arrange(stack)
+}
+
+/// What row `row` lays of `content` (its drawing laid out): straight onto what is under it at full
+/// opacity in Pass Through, else as one group at its opacity and mode.
+pub fn row_items<T>(row: &AnimationLayer, content: Vec<Layered<T>>) -> Vec<Layered<T>> {
+    if row.blend.is_pass_through() && row.opacity >= 1.0 {
+        content
+    } else {
+        vec![Layered::Group {
+            items: content,
+            opacity: row.opacity.clamp(0.0, 1.0),
+            blend: row.blend.mode(),
+            tint: None,
+        }]
+    }
+}
+
+/// A scene's rows laid out with their masks: `items` gives what each showing row lays (a hidden
+/// row, or one at no opacity, lays nothing but still takes part in its masks).
+pub fn clip_items<'a, T>(
+    clip: &'a Clip,
+    mut items: impl FnMut(&'a AnimationLayer) -> Vec<Layered<T>>,
+) -> Vec<Layered<T>> {
+    let stack = clip
+        .layers
+        .iter()
+        .rev()
+        .map(|r| (r.masking, r.blend.mode(), if r.visible && r.opacity > 0.0 { items(r) } else { Vec::new() }))
+        .collect();
+    arrange(stack)
+}
+
+/// A base as a masked group lays it under its run: its colour, opaque (black where it has none).
+fn opaque(c: [f32; 4]) -> [f32; 4] {
+    if c[3] > 0.0 { [c[0] / c[3], c[1] / c[3], c[2] / c[3], 1.0] } else { [0.0, 0.0, 0.0, 1.0] }
+}
+
+/// A group's colour `g` at `opacity`, coloured `tint` if any.
+fn tinted(g: [f32; 4], opacity: f32, tint: Option<[f32; 3]>) -> [f32; 4] {
+    let g = match tint {
+        Some([r, gr, b]) => [r * g[3], gr * g[3], b * g[3], g[3]],
+        None => g,
+    };
+    g.map(|v| v * opacity.clamp(0.0, 1.0))
+}
+
+/// The colour `items` lay over `under` at one point, each picture's colour there (premultiplied,
+/// 0..1) and mode given by `leaf`.
+pub fn colour_over<T>(under: [f32; 4], items: &[Layered<T>], leaf: &impl Fn(&T) -> ([f32; 4], BlendMode)) -> [f32; 4] {
+    items.iter().fold(under, |c, item| match item {
+        Layered::One(t) => {
+            let (s, mode) = leaf(t);
+            blend_pixel(c, s, mode)
+        }
+        Layered::Masked { base, show_base, inverted, members, blend } => {
+            let b = colour_over([0.0; 4], base, leaf);
+            let g = colour_over(if *show_base { opaque(b) } else { [0.0; 4] }, members, leaf);
+            let k = if *inverted { 1.0 - b[3] } else { b[3] }.clamp(0.0, 1.0);
+            blend_pixel(c, g.map(|v| v * k), *blend)
+        }
+        Layered::Group { items, opacity, blend, tint } => {
+            let g = colour_over([0.0; 4], items, leaf);
+            blend_pixel(c, tinted(g, *opacity, *tint), *blend)
+        }
+    })
+}
+
+/// `src` laid over `dst` (pictures of one size) at `opacity` with `mode`.
+pub fn lay(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
+    if mode == BlendMode::Normal {
+        dst.composite_over(src, opacity);
+        return;
+    }
+    let o = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return };
+    let (cols, rows) = dst.grid();
+    if src.grid() != (cols, rows) || o <= 0.0 {
+        return;
+    }
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(top) = src.tile(tx, ty).cloned() else { continue };
+            let Some(tile) = dst.tile_mut(tx, ty) else { continue };
+            for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
+                if s[3] == 0 {
+                    continue;
+                }
+                let under = d.map(|v| f32::from(v) / 255.0);
+                let over = s.map(|v| f32::from(v) / 255.0 * o);
+                *d = blend_pixel(under, over, mode).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+    dst.drop_clear_tiles();
+}
+
+/// `picture`'s colours made opaque (black where it has none): a shown base under its run.
+fn opaque_picture(picture: &Raster) -> Raster {
+    let mut out = Raster::new(picture.width(), picture.height());
+    let mut black = vec![0u8; TILE_BYTES];
+    for px in black.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    let black = Arc::new(Tile { px: black.into_boxed_slice(), version: next_version() });
+    let (cols, rows) = out.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            match picture.tile(tx, ty) {
+                None => out.set_tile(tx, ty, Some(black.clone())),
+                Some(t) => {
+                    let mut px = t.px.clone();
+                    for p in px.as_chunks_mut::<4>().0 {
+                        let c = opaque(p.map(|v| f32::from(v) / 255.0));
+                        *p = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+                    }
+                    out.set_tile(tx, ty, Some(Arc::new(Tile { px, version: next_version() })));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A group's own picture (the size of `like`, its opacity, tint and mask applied) and the mode it
+/// is laid with; none for a single picture.
+pub fn group_picture<T>(
+    item: &Layered<T>,
+    like: &Raster,
+    leaf: &impl Fn(&T, &mut Raster),
+) -> Option<(Raster, BlendMode)> {
+    let blank = || Raster::new(like.width(), like.height());
+    match item {
+        Layered::One(_) => None,
+        Layered::Masked { base, show_base, inverted, members, blend } => {
+            let mut b = blank();
+            composite(base, &mut b, leaf);
+            let mut g = if *show_base { opaque_picture(&b) } else { blank() };
+            composite(members, &mut g, leaf);
+            keep_where(&mut g, &b, *inverted);
+            Some((g, *blend))
+        }
+        Layered::Group { items, opacity, blend, tint } => {
+            let mut g = blank();
+            composite(items, &mut g, leaf);
+            let (cols, rows) = g.grid();
+            if tint.is_some() || *opacity < 1.0 {
+                for ty in 0..rows {
+                    for tx in 0..cols {
+                        if g.tile(tx, ty).is_none() {
+                            continue;
+                        }
+                        if let Some(t) = g.tile_mut(tx, ty) {
+                            for p in t.px.as_chunks_mut::<4>().0 {
+                                let c = tinted(p.map(|v| f32::from(v) / 255.0), *opacity, *tint);
+                                *p = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+                            }
+                        }
+                    }
+                }
+                g.drop_clear_tiles();
+            }
+            Some((g, *blend))
+        }
+    }
+}
+
+/// `items` laid over `dst` (pictures of one size), each picture laid on by `leaf` (with its own
+/// opacity and mode, over what it is given).
+pub fn composite<T>(items: &[Layered<T>], dst: &mut Raster, leaf: &impl Fn(&T, &mut Raster)) {
+    for item in items {
+        match group_picture(item, dst, leaf) {
+            Some((g, mode)) => lay(dst, &g, 1.0, mode),
+            None => {
+                if let Layered::One(t) = item {
+                    leaf(t, dst);
+                }
+            }
+        }
+    }
+}
+
+/// A picture laid on the canvas, to look up points in: its pixels, its strength (opacity), the map
+/// back from the canvas into it (none: unmoved) and its mode.
+pub type Placed<'a> = (&'a Raster, f32, Option<Affine>, BlendMode);
+
+/// What frame `frame` of `clip` shows, bottom first, laid out, to look up points in: each showing
+/// layer's picture (or, with `fx`, what its effects or its row's make) at its strength and mode,
+/// where its transform (with its Noise and Spin, `modifiers`) puts it.
+pub fn frame_stack<'a>(
+    clip: &'a Clip,
+    frame: u32,
+    fx: Option<&'a EffectCache>,
+    modifiers: bool,
+) -> Vec<Layered<Placed<'a>>> {
+    clip_items(clip, |row| {
+        let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { return Vec::new() };
+        if let Some(shown) = fx.and_then(|fx| fx.get(row.id)) {
+            return vec![Layered::One((shown, row.opacity, None, row.blend.mode()))];
+        }
+        let local = i64::from(frame) - i64::from(d.start);
+        let content = drawing_items(d, |l| {
+            let back = back_map(row.world_of(l, frame, local, clip.fps, modifiers));
+            let pixels = fx.and_then(|fx| fx.get(l.id)).unwrap_or(&l.pixels);
+            vec![Layered::One((pixels, l.opacity_at(local), back, l.blend.mode()))]
+        });
+        row_items(row, content)
+    })
+}
+
+/// The colour `stack` shows at canvas point `(x, y)` over `under` (premultiplied, 0..1).
+pub fn colour_at(stack: &[Layered<Placed<'_>>], under: [f32; 4], x: f32, y: f32) -> [f32; 4] {
+    colour_over(under, stack, &|&(pixels, strength, back, mode): &Placed<'_>| {
+        (pixel_under(pixels, back, x, y).map(|v| f32::from(v) / 255.0 * strength), mode)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blending::Blend;
+    use crate::mask::Masking;
+
+    fn one(n: u32) -> Vec<Layered<u32>> {
+        vec![Layered::One(n)]
+    }
+
+    #[test]
+    fn a_masked_group_lays_its_base_opaque_then_keeps_it_where_the_base_covers() {
+        // the base: opaque red at x 0, half covered at x 1, nothing at x 2; the member: blue all over
+        let colours = |n: &(u32, u32)| -> ([f32; 4], BlendMode) {
+            let c = match *n {
+                (0, 0) => [1.0, 0.0, 0.0, 1.0],
+                (0, 1) => [0.5, 0.0, 0.0, 0.5],
+                (0, _) => [0.0; 4],
+                (_, _) => [0.0, 0.0, 1.0, 1.0],
+            };
+            (c, BlendMode::Normal)
+        };
+        let at = |x: u32, show_base: bool, inverted: bool, members: bool| {
+            let items = vec![Layered::Masked {
+                base: vec![Layered::One((0, x))],
+                show_base,
+                inverted,
+                members: if members { vec![Layered::One((1, x))] } else { Vec::new() },
+                blend: BlendMode::Normal,
+            }];
+            colour_over([1.0; 4], &items, &|t| colours(t))
+        };
+        assert_eq!(at(0, true, false, true), [0.0, 0.0, 1.0, 1.0]);
+        // off the base: the white under it
+        assert_eq!(at(2, true, false, true), [1.0; 4]);
+        // half covered: half the blue over white
+        assert_eq!(at(1, false, false, true), [0.5, 0.5, 1.0, 1.0]);
+        assert_eq!(at(1, true, false, true), [0.5, 0.5, 1.0, 1.0]);
+        // inverted: where the base isn't
+        assert_eq!(at(2, false, true, true), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(at(0, false, true, true), [1.0; 4]);
+        // a shown base on its own comes out as it is, soft edge and all
+        let half_red_over_white = [1.0, 0.5, 0.5, 1.0];
+        assert_eq!(at(1, true, false, false), half_red_over_white);
+    }
+
+    #[test]
+    fn a_group_lays_its_items_together_then_at_its_opacity_tint_and_mode() {
+        let colours = |n: &u32| -> ([f32; 4], BlendMode) {
+            match n {
+                0 => ([1.0, 0.0, 0.0, 1.0], BlendMode::Normal),
+                _ => ([0.5, 0.5, 0.5, 1.0], BlendMode::Multiply),
+            }
+        };
+        // the grey multiplies only the red inside the group, then the group lies at half over white
+        let items = vec![Layered::Group {
+            items: vec![Layered::One(0), Layered::One(1)],
+            opacity: 0.5,
+            blend: BlendMode::Normal,
+            tint: None,
+        }];
+        let c = colour_over([1.0; 4], &items, &colours);
+        assert!((c[0] - 0.75).abs() < 1e-5 && (c[1] - 0.5).abs() < 1e-5);
+        // tinted: the group's coverage in the tint's colour
+        let items = vec![Layered::Group {
+            items: vec![Layered::One(0)],
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            tint: Some([0.0, 1.0, 0.0]),
+        }];
+        assert_eq!(colour_over([0.0; 4], &items, &colours), [0.0, 1.0, 0.0, 1.0]);
+        // multiplied as a group onto white: the group as it is
+        let items =
+            vec![Layered::Group { items: vec![Layered::One(0)], opacity: 1.0, blend: BlendMode::Multiply, tint: None }];
+        assert_eq!(colour_over([1.0; 4], &items, &colours), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(items[0].depth(), 1);
+        assert_eq!(items[0].leaves(), vec![&0]);
+    }
+
+    #[test]
+    fn rows_in_pass_through_at_full_opacity_lay_their_layers_straight() {
+        let mut p = crate::project::Project::new("t", 4, 4, 24);
+        let row = &mut p.scenes[0].layers[0];
+        assert!(row_items(row, one(1)) == one(1));
+        row.opacity = 0.5;
+        assert!(matches!(
+            row_items(row, one(1)).as_slice(),
+            [Layered::Group { opacity: 0.5, blend: BlendMode::Normal, .. }]
+        ));
+        row.opacity = 1.0;
+        row.blend = Blend::Mode(BlendMode::Screen);
+        assert!(matches!(row_items(row, one(1)).as_slice(), [Layered::Group { blend: BlendMode::Screen, .. }]));
+        // hidden rows lay nothing but still take part
+        row.masking = Masking { hidden: true, ..Masking::default() };
+        row.visible = false;
+        assert!(clip_items(&p.scenes[0], |_| one(9)).is_empty());
+    }
+
+    #[test]
+    fn rasters_lay_groups_and_modes_as_points_do() {
+        let (w, h) = (4, 1);
+        let mut base = Raster::new(w, h);
+        base.paste(0, 0, 2, 1, &[0, 0, 0, 255, 0, 0, 0, 128]);
+        let mut member = Raster::new(w, h);
+        member.paste(0, 0, 4, 1, &[0, 0, 255, 255].repeat(4));
+        let pictures = [base, member];
+        let items = vec![Layered::Masked {
+            base: vec![Layered::One(0usize)],
+            show_base: false,
+            inverted: false,
+            members: vec![Layered::One(1usize)],
+            blend: BlendMode::Normal,
+        }];
+        let mut dst = Raster::new(w, h);
+        composite(&items, &mut dst, &|i: &usize, d: &mut Raster| d.composite_over(&pictures[*i], 1.0));
+        assert_eq!(dst.pixel(0, 0), [0, 0, 255, 255]);
+        assert_eq!(dst.pixel(1, 0), [0, 0, 128, 128]);
+        assert_eq!(dst.pixel(2, 0), [0, 0, 0, 0]);
+        // multiplied onto red: the blue's multiple of red is black
+        let mut red = Raster::new(w, h);
+        red.paste(0, 0, 4, 1, &[255, 0, 0, 255].repeat(4));
+        lay(&mut red, &pictures[1], 1.0, BlendMode::Multiply);
+        assert_eq!(red.pixel(3, 0), [0, 0, 0, 255]);
+    }
+}

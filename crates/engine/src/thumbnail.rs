@@ -6,7 +6,7 @@
 use std::hash::{Hash, Hasher};
 
 use crate::geom::Affine;
-use crate::mask::{Layered, arrange, colour_over};
+use crate::layered::{Layered, colour_over, drawing_items};
 use crate::project::{Drawing, DrawingLayer};
 use crate::transform::{back_map, pixel_under};
 
@@ -25,12 +25,12 @@ pub fn version(drawing: &Drawing) -> u64 {
     h.finish()
 }
 
-/// Changes whenever the layer's picture, visibility, opacity or masking changes.
+/// Changes whenever the layer's picture, visibility, opacity, masking or blend mode changes.
 pub fn layer_version(layer: &DrawingLayer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (layer.id, layer.visible, layer.opacity.to_bits()).hash(&mut h);
     let m = layer.masking;
-    (m.clipped, m.hidden, m.inverted).hash(&mut h);
+    (m.clipped, m.hidden, m.inverted, layer.blend.raw()).hash(&mut h);
     let m = first_frame_map(layer);
     [m.a, m.b, m.c, m.d, m.e, m.f].map(f32::to_bits).hash(&mut h);
     let (cols, rows) = layer.pixels.grid();
@@ -42,20 +42,14 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
     h.finish()
 }
 
-/// The drawing's picture, `width` × `height` pixels (at least one each way), its masks laid as
-/// they show.
+/// The drawing's picture, `width` × `height` pixels (at least one each way), its masks and blend
+/// modes laid as they show.
 pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
-    let stack = drawing
-        .layers
-        .iter()
-        .rev()
-        .map(|l| {
-            let shows = l.visible && l.opacity > 0.0;
-            (l.masking, if shows { vec![Layered::One((l, back_map(first_frame_map(l))))] } else { Vec::new() })
-        })
-        .collect();
+    let items = drawing_items(drawing, |l| {
+        if l.opacity > 0.0 { vec![Layered::One((l, back_map(first_frame_map(l))))] } else { Vec::new() }
+    });
     let canvas = drawing.layers.first().map(|l| (l.pixels.width(), l.pixels.height()));
-    render_items(&arrange(stack), canvas, width, height)
+    render_items(&items, canvas, width, height)
 }
 
 /// One layer's picture, whether it shows or not, unmasked (the Layers panel's thumbnail).
@@ -93,7 +87,7 @@ fn render_items(
                     continue;
                 }
                 let c = colour_over([0.0; 4], items, &|&(l, back): &(&DrawingLayer, Option<Affine>)| {
-                    pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * l.opacity)
+                    (pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * l.opacity), l.blend.mode())
                 });
                 for (a, c) in sum.iter_mut().zip(c) {
                     *a += c;

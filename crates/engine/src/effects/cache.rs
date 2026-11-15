@@ -8,23 +8,29 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{EffectKind, drawn_at, render};
+use crate::brush::BlendMode;
 use crate::geom::Affine;
-use crate::mask::{Layered, Masking, arrange, composite};
+use crate::layered::{Layered, composite, lay};
+use crate::mask::{Masking, arrange};
 use crate::project::{AnimationLayer, Clip, Drawing, Id};
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
 
-/// A layer as it shows in its row: its picture, opacity and where it lies on the canvas.
-type Shown<'a> = (&'a Raster, f32, Affine);
+/// A layer as it shows in its row: its picture, opacity, where it lies on the canvas and its mode.
+type Shown<'a> = (&'a Raster, f32, Affine, BlendMode);
 
 /// A row's turn and scale onto the canvas: none (rows aren't moved; their layers are).
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// One picture under a picture of effects: its tiles' versions, its opacity's bits, where it lies
+/// (the map's bits), its masking and its mode's number.
+type Source = (Vec<u64>, u32, [u32; 6], Masking, i64);
 
 /// What a picture of effects was made from: the pictures under them (by their tiles' versions,
 /// their opacities and where they show), the effects' settings and the working size.
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
-    sources: Vec<(Vec<u64>, u32, [u32; 6], Masking)>,
+    sources: Vec<Source>,
     effects: Vec<EffectKind>,
     cap: u32,
 }
@@ -91,7 +97,7 @@ impl EffectCache {
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
             let key =
-                Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), Masking::default())], effects, cap };
+                Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), Masking::default(), 0)], effects, cap };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
                 let made = render::apply(&l.pixels, &key.effects, cap, [m.a, m.b, m.c, m.d]);
                 self.entries.insert(l.id, (key, made));
@@ -104,19 +110,22 @@ impl EffectCache {
         live.insert(row.id);
         // the drawing's layers as they show, bottom first (a hidden one shows nothing but takes
         // part in its masks)
-        let shown: Vec<(Masking, Option<Shown<'_>>)> = d
+        let shown: Vec<(Masking, BlendMode, Option<Shown<'_>>)> = d
             .layers
             .iter()
             .rev()
             .map(|l| {
-                (l.masking, l.visible.then(|| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l))))
+                let mode = l.blend.mode();
+                let shows =
+                    l.visible.then(|| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l), mode));
+                (l.masking, mode, shows)
             })
             .collect();
         let sources = shown
             .iter()
-            .map(|(k, s)| match s {
-                Some((r, o, m)) => (fingerprint(r), o.to_bits(), bits(*m), *k),
-                None => (Vec::new(), 0, [0; 6], *k),
+            .map(|(k, mode, s)| match s {
+                Some((r, o, m, _)) => (fingerprint(r), o.to_bits(), bits(*m), *k, mode.raw()),
+                None => (Vec::new(), 0, [0; 6], *k, mode.raw()),
             })
             .collect();
         let key = Key { sources, effects, cap };
@@ -125,12 +134,14 @@ impl EffectCache {
         }
         let (w, h) = d.layers.first().map_or((1, 1), |l| (l.pixels.width(), l.pixels.height()));
         let mut together = Raster::new(w, h);
-        let laid = arrange(shown.into_iter().map(|(k, s)| (k, s.map(Layered::One).into_iter().collect())).collect());
-        composite(&laid, &mut together, &|&(r, opacity, m): &Shown<'_>, dst: &mut Raster| {
+        let laid = arrange(
+            shown.into_iter().map(|(k, mode, s)| (k, mode, s.map(Layered::One).into_iter().collect())).collect(),
+        );
+        composite(&laid, &mut together, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
             if is_identity(m) {
-                dst.composite_over(r, opacity);
+                lay(dst, r, opacity, mode);
             } else {
-                dst.composite_over(&place(r, m, w, h, false), opacity);
+                lay(dst, &place(r, m, w, h, false), opacity, mode);
             }
         });
         let made = render::apply(&together, &key.effects, cap, IDENTITY).or(Some(together));

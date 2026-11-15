@@ -177,7 +177,7 @@ pub fn mask_menu(list: &[Masking], i: usize, floor: bool) -> MaskMenu {
 mod tests {
     use tooncraft_engine::colour::Rgba;
     use tooncraft_engine::geom::{Affine, Vec2};
-    use tooncraft_engine::mask::Layered;
+    use tooncraft_engine::layered::Layered;
     use tooncraft_engine::project::Project;
 
     use super::*;

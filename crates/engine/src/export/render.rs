@@ -6,8 +6,7 @@
 //! after each, as the canvas is composited. Pictures are premultiplied RGBA, row by row, top first.
 //!
 //! Layers and rows with effects show the pictures their effects make (see `effects`), worked on
-//! within `cap` pixels a side. Layers and rows masked by the one under them are laid as masks lay
-//! them (see `mask`). A layer moved, turned or scaled by its transform (at the frame, with
+//! within `cap` pixels a side. Masks, blend modes and rows' groups are laid as `layered` lays them. A layer moved, turned or scaled by its transform (at the frame, with
 //! its Noise and Spin) is first placed on the canvas, blended between pixels.
 //!
 //! Bringing a layer to size: **Standard** averages the pixels each output pixel covers when it
@@ -15,9 +14,11 @@
 //! pixel's middle. Vector layers are drawn again at the export's size (sharp at any size) except
 //! with Nearest, which takes them as they show on the canvas.
 
+use crate::blending::blend_pixel;
+use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::geom::Affine;
-use crate::mask::{Layered, arrange, composite};
+use crate::layered::{Layered, clip_items, drawing_items, group_picture, lay, row_items};
 use crate::project::Clip;
 use crate::raster::{Raster, TILE};
 use crate::transform::{is_identity, place};
@@ -32,65 +33,46 @@ pub enum Resampling {
     NearestWithSharpVectors,
 }
 
-/// One picture of a frame, its opacity, the shapes it was drawn from when it shows a vector
-/// layer as it is, and where it shows on the canvas.
+/// One picture of a frame, its opacity and mode, the shapes it was drawn from when it shows a
+/// vector layer as it is, and where it shows on the canvas.
 struct Part<'a> {
     pixels: &'a Raster,
     vector: Option<&'a VectorArt>,
     opacity: f32,
+    blend: BlendMode,
     matrix: Affine,
 }
 
-/// The pictures frame `frame` of `clip` shows, bottom first, with their masks laid out (`fx`
-/// holding its effects' pictures). Hidden rows and layers show nothing but still take part in their
-/// masks.
+/// The pictures frame `frame` of `clip` shows, bottom first, with their masks and groups laid out
+/// (`fx` holding its effects' pictures).
 fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Part<'a>>> {
-    let mut rows = Vec::new();
-    for row in clip.layers.iter().rev() {
-        let mut items = Vec::new();
-        let drawing = row.drawings.iter().find(|d| d.covers(frame)).filter(|_| row.visible);
-        if let Some(d) = drawing {
-            let row_opacity = row.opacity.clamp(0.0, 1.0);
-            if let Some(pixels) = fx.get(row.id) {
-                if row_opacity > 0.0 {
-                    items.push(Layered::One(Part {
-                        pixels,
-                        vector: None,
-                        opacity: row_opacity,
-                        matrix: Affine::IDENTITY,
-                    }));
-                }
-            } else {
-                let local = i64::from(frame) - i64::from(d.start);
-                let stack = d
-                    .layers
-                    .iter()
-                    .rev()
-                    .map(|layer| {
-                        let opacity = layer.opacity_at(local) * row_opacity;
-                        let matrix = row.world_of(layer, frame, local, clip.fps, true);
-                        let part = match fx.get(layer.id) {
-                            _ if !layer.visible || opacity <= 0.0 => None,
-                            Some(pixels) => Some(Part { pixels, vector: None, opacity, matrix }),
-                            None if layer.is_clear() => None,
-                            None => {
-                                Some(Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, matrix })
-                            }
-                        };
-                        (layer.masking, part.map(Layered::One).into_iter().collect())
-                    })
-                    .collect();
-                items.extend(arrange(stack));
-            }
+    clip_items(clip, |row| {
+        let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { return Vec::new() };
+        if let Some(pixels) = fx.get(row.id) {
+            let opacity = row.opacity.clamp(0.0, 1.0);
+            let blend = row.blend.mode();
+            return vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: Affine::IDENTITY })];
         }
-        rows.push((row.masking, items));
-    }
-    arrange(rows)
+        let local = i64::from(frame) - i64::from(d.start);
+        let content = drawing_items(d, |layer| {
+            let opacity = layer.opacity_at(local);
+            let matrix = row.world_of(layer, frame, local, clip.fps, true);
+            let blend = layer.blend.mode();
+            let part = match fx.get(layer.id) {
+                _ if opacity <= 0.0 => None,
+                Some(pixels) => Some(Part { pixels, vector: None, opacity, blend, matrix }),
+                None if layer.is_clear() => None,
+                None => Some(Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, blend, matrix }),
+            };
+            part.map(Layered::One).into_iter().collect()
+        });
+        row_items(row, content)
+    })
 }
 
 /// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`, effects
-/// worked on within `cap` pixels a side. A masked group is laid together on the canvas first and
-/// then brought to size as one picture.
+/// worked on within `cap` pixels a side. A masked or isolated group is laid together on the canvas
+/// first and then brought to size as one picture.
 pub fn frame(
     clip: &Clip,
     frame: u32,
@@ -115,7 +97,7 @@ pub fn frame(
     fx.update(clip, frame, cap);
     let nearest = resampling != Resampling::Standard;
     let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));
-    let mut lay = |part: &Part<'_>, out: &mut Vec<u8>| {
+    let mut put = |part: &Part<'_>, out: &mut Vec<u8>| {
         let moved = !is_identity(part.matrix);
         let sharp = resampling != Resampling::Nearest && (!same || moved);
         let placed;
@@ -125,32 +107,37 @@ pub fn frame(
         } else {
             part.pixels
         };
+        let mode = part.blend;
         match (part.vector, sharp) {
             (Some(art), true) => {
                 let drawn = art.mapped(part.matrix.then(Affine { a: sx, d: sy, ..Affine::IDENTITY })).render(w, h);
-                over_raster(out, w, &drawn, part.opacity);
+                over_raster(out, w, &drawn, part.opacity, mode);
             }
-            _ if same => over_raster(out, w, pixels, part.opacity),
+            _ if same => over_raster(out, w, pixels, part.opacity, mode),
             _ => {
                 resample(pixels, w, h, nearest, &mut scratch);
-                over(out, &scratch, part.opacity);
+                over(out, &scratch, part.opacity, mode);
             }
         }
     };
+    let leaf = |part: &Part<'_>, dst: &mut Raster| {
+        if is_identity(part.matrix) {
+            lay(dst, part.pixels, part.opacity, part.blend);
+        } else {
+            lay(dst, &place(part.pixels, part.matrix, cw, ch, nearest), part.opacity, part.blend);
+        }
+    };
+    let like = Raster::new(cw, ch);
     for item in parts(clip, frame, &fx) {
-        match &item {
-            Layered::One(part) => lay(part, &mut out),
-            Layered::Masked { .. } => {
-                let mut together = Raster::new(cw, ch);
-                composite(std::slice::from_ref(&item), &mut together, &|part: &Part<'_>, dst: &mut Raster| {
-                    if is_identity(part.matrix) {
-                        dst.composite_over(part.pixels, part.opacity);
-                    } else {
-                        dst.composite_over(&place(part.pixels, part.matrix, cw, ch, nearest), part.opacity);
-                    }
-                });
-                let group = Part { pixels: &together, vector: None, opacity: 1.0, matrix: Affine::IDENTITY };
-                lay(&group, &mut out);
+        match group_picture(&item, &like, &leaf) {
+            Some((together, blend)) => {
+                let group = Part { pixels: &together, vector: None, opacity: 1.0, blend, matrix: Affine::IDENTITY };
+                put(&group, &mut out);
+            }
+            None => {
+                if let Layered::One(part) = &item {
+                    put(part, &mut out);
+                }
             }
         }
     }
@@ -162,8 +149,14 @@ fn blend(d: u8, s: u8, opacity: f32, keep: f32) -> u8 {
     (f32::from(s) * opacity + f32::from(d) * keep).round().clamp(0.0, 255.0) as u8
 }
 
-fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: f32) {
+fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: f32, mode: BlendMode) {
     if s[3] == 0 {
+        return;
+    }
+    if mode != BlendMode::Normal {
+        let under = d.map(|v| f32::from(v) / 255.0);
+        let top = s.map(|v| f32::from(v) / 255.0 * opacity);
+        *d = blend_pixel(under, top, mode).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
         return;
     }
     let keep = 1.0 - f32::from(s[3]) / 255.0 * opacity;
@@ -172,15 +165,15 @@ fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: f32) {
     }
 }
 
-/// `src` (the same size as `dst`) over `dst`.
-fn over(dst: &mut [u8], src: &[u8], opacity: f32) {
+/// `src` (the same size as `dst`) over `dst` with `mode`.
+fn over(dst: &mut [u8], src: &[u8], opacity: f32, mode: BlendMode) {
     for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-        over_pixel(d, s, opacity);
+        over_pixel(d, s, opacity, mode);
     }
 }
 
-/// `src`'s tiles over `dst` (`width` across, the picture's size), pixel for pixel.
-fn over_raster(dst: &mut [u8], width: u32, src: &Raster, opacity: f32) {
+/// `src`'s tiles over `dst` (`width` across, the picture's size), pixel for pixel, with `mode`.
+fn over_raster(dst: &mut [u8], width: u32, src: &Raster, opacity: f32, mode: BlendMode) {
     let (cols, rows) = src.grid();
     for ty in 0..rows {
         for tx in 0..cols {
@@ -195,7 +188,7 @@ fn over_raster(dst: &mut [u8], width: u32, src: &Raster, opacity: f32) {
                 let at = (y as usize * width as usize + x0 as usize) * 4;
                 let Some(d) = dst.get_mut(at..at + n * 4) else { continue };
                 let Some(s) = line.get(..n * 4) else { continue };
-                over(d, s, opacity);
+                over(d, s, opacity, mode);
             }
         }
     }
@@ -303,10 +296,10 @@ mod tests {
         let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [255, 0, 0, 255]);
         assert_eq!(at(&f, 100, 50, 50), [0, 0, 255, 255]);
-        // half the row's opacity: half red over blue
+        // half the row's opacity: half red over blue (laid as one group, eight bits a channel)
         clip.layers[0].opacity = 0.5;
         let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
-        assert_eq!(at(&f, 100, 15, 15), [128, 0, 128, 255]);
+        assert_eq!(at(&f, 100, 15, 15), [128, 0, 127, 255]);
         // the paper hidden: clear where nothing is drawn
         clip.background_visible = false;
         let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
@@ -357,6 +350,33 @@ mod tests {
         let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [0, 255, 0, 255]);
         assert_eq!(at(&f, 100, 50, 50), [0; 4]);
+    }
+
+    #[test]
+    fn layers_and_rows_with_modes_meet_what_is_under_them() {
+        use crate::blending::Blend;
+        use crate::brush::BlendMode;
+        let mut p = Project::new("t", 100, 80, 24);
+        let row = p.new_animation_layer("over");
+        let clip = &mut p.scenes[0];
+        clip.background = Rgba::from_rgb_hex(0x0000FF);
+        // red on the left half of the bottom row; grey all over on a row above, multiplied
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 50, 80, [255, 0, 0, 255]);
+        clip.layers.insert(0, row);
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 100, 80, [128, 128, 128, 255]);
+        clip.layers[0].drawings[0].layers[0].blend = Blend::Mode(BlendMode::Multiply);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 100, 20, 20), [128, 0, 0, 255]);
+        assert_eq!(at(&f, 100, 80, 20), [0, 0, 128, 255]);
+        // the row in Normal of its own: its layer multiplies nothing under it, the grey lies over all
+        clip.layers[0].blend = Blend::Mode(BlendMode::Normal);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 100, 20, 20), [128, 128, 128, 255]);
+        // the row in Screen: the grey screened onto the red and the blue
+        clip.layers[0].blend = Blend::Mode(BlendMode::Screen);
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 100, 20, 20), [255, 128, 128, 255]);
+        assert_eq!(at(&f, 100, 80, 20), [128, 128, 255, 255]);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use tooncraft_engine::mask::Layered;
+use tooncraft_engine::brush::BlendMode;
+use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::Raster;
 use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, Gpu, Renderer, UNMOVED, read_texture, wgpu};
 
@@ -75,6 +76,7 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
                 tint: Some([1.0, 0.0, 0.0]),
                 transform: UNMOVED,
                 nearest: false,
+                blend: BlendMode::Normal,
             }),
             Layered::One(FrameLayer {
                 id: 1,
@@ -83,6 +85,7 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
                 tint: None,
                 transform: UNMOVED,
                 nearest: false,
+                blend: BlendMode::Normal,
             }),
         ],
         selection: None,
@@ -112,7 +115,15 @@ fn a_masked_group_shows_where_its_base_covers_or_where_it_doesnt_inverted() {
     let mut ink = Raster::new(w, h);
     fill(&mut ink, 0, 0, w, h, [255, 0, 0, 255]);
     fn layer(id: u64, pixels: &Raster) -> FrameLayer<'_> {
-        FrameLayer { id, pixels, opacity: 1.0, tint: None, transform: UNMOVED, nearest: false }
+        FrameLayer {
+            id,
+            pixels,
+            opacity: 1.0,
+            tint: None,
+            transform: UNMOVED,
+            nearest: false,
+            blend: BlendMode::Normal,
+        }
     }
     let render = |show_base: bool, inverted: bool| {
         let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
@@ -124,6 +135,7 @@ fn a_masked_group_shows_where_its_base_covers_or_where_it_doesnt_inverted() {
                 show_base,
                 inverted,
                 members: vec![Layered::One(layer(2, &ink))],
+                blend: BlendMode::Normal,
             }],
             selection: None,
             revision: 1,
@@ -149,6 +161,75 @@ fn a_masked_group_shows_where_its_base_covers_or_where_it_doesnt_inverted() {
 }
 
 #[test]
+fn layers_and_groups_with_blend_modes_meet_what_is_under_them() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    // red on the left half; grey all over on top
+    let mut red = Raster::new(w, h);
+    fill(&mut red, 0, 0, 50, h, [255, 0, 0, 255]);
+    let mut grey = Raster::new(w, h);
+    fill(&mut grey, 0, 0, w, h, [128, 128, 128, 255]);
+    let mut soft = Raster::new(w, h);
+    fill(&mut soft, 60, 0, 70, h, [64, 0, 0, 128]);
+    fn layer(id: u64, pixels: &Raster, opacity: f32, blend: BlendMode) -> FrameLayer<'_> {
+        FrameLayer { id, pixels, opacity, tint: None, transform: UNMOVED, nearest: false, blend }
+    }
+    let render = |layers: Vec<Layered<FrameLayer<'_>>>| {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let frame = Frame { canvas: (w, h), paper: Some([1.0, 1.0, 1.0]), layers, selection: None, revision: 1 };
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    // grey multiplied onto red and white: dark red and grey
+    let px = render(vec![
+        Layered::One(layer(1, &red, 1.0, BlendMode::Normal)),
+        Layered::One(layer(2, &grey, 1.0, BlendMode::Multiply)),
+    ]);
+    assert!(close(at(&px, w, 20, 20), [128, 0, 0, 255]), "{:?}", at(&px, w, 20, 20));
+    assert!(close(at(&px, w, 80, 20), [128, 128, 128, 255]));
+    // the same two as a group at half: the grey multiplies the red only, then half of that over white
+    let px = render(vec![Layered::Group {
+        items: vec![
+            Layered::One(layer(1, &red, 1.0, BlendMode::Normal)),
+            Layered::One(layer(2, &grey, 1.0, BlendMode::Multiply)),
+        ],
+        opacity: 0.5,
+        blend: BlendMode::Normal,
+        tint: None,
+    }]);
+    assert!(close(at(&px, w, 20, 20), [191, 128, 128, 255]), "{:?}", at(&px, w, 20, 20));
+    assert!(close(at(&px, w, 80, 20), [191, 191, 191, 255]), "{:?}", at(&px, w, 80, 20));
+    // a group in Screen over the red, tinted green: green screened onto red and white
+    let px = render(vec![
+        Layered::One(layer(1, &red, 1.0, BlendMode::Normal)),
+        Layered::Group {
+            items: vec![Layered::One(layer(2, &grey, 1.0, BlendMode::Normal))],
+            opacity: 1.0,
+            blend: BlendMode::Screen,
+            tint: Some([0.0, 1.0, 0.0]),
+        },
+    ]);
+    assert!(close(at(&px, w, 20, 20), [255, 255, 0, 255]), "{:?}", at(&px, w, 20, 20));
+    // a shown soft base with an empty run comes out as it is
+    let plain = render(vec![Layered::One(layer(3, &soft, 1.0, BlendMode::Normal))]);
+    let masked = render(vec![Layered::Masked {
+        base: vec![Layered::One(layer(3, &soft, 1.0, BlendMode::Normal))],
+        show_base: true,
+        inverted: false,
+        members: Vec::new(),
+        blend: BlendMode::Normal,
+    }]);
+    assert!(
+        close(at(&masked, w, 65, 20), at(&plain, w, 65, 20)),
+        "{:?} {:?}",
+        at(&masked, w, 65, 20),
+        at(&plain, w, 65, 20)
+    );
+}
+
+#[test]
 fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
     let Some(gpu) = gpu() else { return };
     let (w, h) = (100, 80);
@@ -166,6 +247,7 @@ fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
                 tint: None,
                 transform,
                 nearest: false,
+                blend: BlendMode::Normal,
             })],
             selection: None,
             revision: 1,
@@ -210,6 +292,7 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
             tint: None,
             transform: UNMOVED,
             nearest: false,
+            blend: BlendMode::Normal,
         })],
         selection: None,
         revision: 1,
@@ -247,6 +330,7 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
                 tint: None,
                 transform: UNMOVED,
                 nearest: false,
+                blend: BlendMode::Normal,
             })],
             selection: None,
             revision,
@@ -282,6 +366,7 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
             tint: None,
             transform: [1.0, 0.0, 0.0, 1.0, 0.0, 40.0],
             nearest: false,
+            blend: BlendMode::Normal,
         })],
         selection: None,
         revision: 1,
@@ -349,6 +434,7 @@ fn the_screen_round_a_selection_is_hatched_and_a_layer_can_take_whole_pixels() {
                 tint: None,
                 transform,
                 nearest,
+                blend: BlendMode::Normal,
             })],
             selection,
             revision: 1,

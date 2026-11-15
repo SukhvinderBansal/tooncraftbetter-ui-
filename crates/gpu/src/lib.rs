@@ -11,14 +11,17 @@
 //! the paper only on the page. While there is a selection, the screen outside it is hatched over
 //! everything.
 //!
-//! Masked groups (a base and the layers clipped to it) are laid together in a scratch texture,
-//! their base alone in another, and the first is laid on through the second's alpha.
+//! Groups are laid together in a scratch texture and then laid on as one: a masked group (a base
+//! and the layers clipped to it, its base alone in a second texture, laid on through its alpha) and
+//! an isolated one (a row below full opacity or with a mode of its own, the onion skin's
+//! neighbours). A layer or group with a blend mode is laid onto a copy of what is under it.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::mpsc;
 
-use tooncraft_engine::mask::Layered;
+use tooncraft_engine::brush::BlendMode;
+use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES};
 
 pub use wgpu;
@@ -86,6 +89,8 @@ pub struct FrameLayer<'a> {
     /// Moved, turned or scaled, it takes the nearest pixel at any size (else it blends them until
     /// it is scaled up past [`NEAREST_ABOVE`]).
     pub nearest: bool,
+    /// How it meets what is under it.
+    pub blend: BlendMode,
 }
 
 /// A selection to hatch round: its mask (the coverage in a picture's alpha), the map from the
@@ -100,7 +105,7 @@ pub struct FrameSelection<'a> {
     pub time: f32,
 }
 
-/// What a frame shows, back to front: layers, and masked groups of them.
+/// What a frame shows, back to front: layers, and masked and isolated groups of them.
 pub type FrameItem<'a> = Layered<FrameLayer<'a>>;
 
 /// A layer shown where it is.
@@ -219,8 +224,8 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LayerParams {
     tint: [f32; 4],
-    /// The opacity, 1 to draw the paper in place of a layer, and (a masked group) 1 to keep it
-    /// where its mask isn't.
+    /// The opacity, 1 to draw the paper in place of a layer, and (a group) 1 to keep it where its
+    /// mask isn't and 1 when it has a mask.
     opacity: [f32; 4],
     /// The map back from the canvas into the layer's pixels (a, b, c, d) and (e, f, moved,
     /// nearest).
@@ -228,6 +233,8 @@ struct LayerParams {
     back_move: [f32; 4],
     /// The composite's corner on the canvas, and the page's width and height.
     area: [f32; 4],
+    /// The blend mode's number.
+    mode: [f32; 4],
 }
 
 /// The parameters' map back for `transform`: none (unmoved), or its inverse and whether to take
@@ -299,48 +306,88 @@ struct LayerTex {
     used: u64,
 }
 
-/// A texture the size of the canvas's, to lay a masked group or its mask in.
+/// A texture the size of the canvas's, to lay a group or its mask in, or a copy of a target under a
+/// blend mode.
 struct Scratch {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
-/// A frame's items with their parameters' slots: a layer (its picture's id), or a masked group at
-/// a depth (its base, whether that shows, and the layers clipped to it).
+/// A frame's items with their parameters' slots: a layer (its picture's id and mode), or a group at
+/// a depth (a masked group's base and whether that shows, its members) and its mode.
 enum Planned {
-    Layer { slot: usize, id: u64 },
-    Group { slot: usize, depth: usize, base: Vec<Planned>, show_base: bool, members: Vec<Planned> },
+    Layer {
+        slot: usize,
+        id: u64,
+        blend: BlendMode,
+    },
+    Group {
+        slot: usize,
+        depth: usize,
+        base: Option<Vec<Planned>>,
+        show_base: bool,
+        members: Vec<Planned>,
+        blend: BlendMode,
+    },
+}
+
+fn mode_param(blend: BlendMode) -> [f32; 4] {
+    [blend.raw() as f32, 0.0, 0.0, 0.0]
+}
+
+fn tint_param(tint: Option<[f32; 3]>) -> [f32; 4] {
+    tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0])
+}
+
+fn opacity_param(o: f32) -> f32 {
+    if o.is_finite() { o.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// Gives `items` (in groups `depth` deep) their parameters, in order after those in `params`.
 fn plan(items: &[FrameItem<'_>], depth: usize, area: [f32; 4], params: &mut Vec<LayerParams>) -> Vec<Planned> {
+    let (still, still_move) = back_params(UNMOVED, false);
     items
         .iter()
         .map(|item| match item {
             Layered::One(layer) => {
                 let (back, back_move) = back_params(layer.transform, layer.nearest);
                 params.push(LayerParams {
-                    tint: layer.tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
-                    opacity: [
-                        if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 0.0 },
-                        0.0,
-                        0.0,
-                        0.0,
-                    ],
+                    tint: tint_param(layer.tint),
+                    opacity: [opacity_param(layer.opacity), 0.0, 0.0, 0.0],
                     back,
                     back_move,
                     area,
+                    mode: mode_param(layer.blend),
                 });
-                Planned::Layer { slot: params.len() - 1, id: layer.id }
+                Planned::Layer { slot: params.len() - 1, id: layer.id, blend: layer.blend }
             }
-            Layered::Masked { base, show_base, inverted, members } => {
-                let (back, back_move) = back_params(UNMOVED, false);
+            Layered::Masked { base, show_base, inverted, members, blend } => {
                 let inverted = if *inverted { 1.0 } else { 0.0 };
-                params.push(LayerParams { tint: [0.0; 4], opacity: [1.0, 0.0, inverted, 0.0], back, back_move, area });
+                params.push(LayerParams {
+                    tint: [0.0; 4],
+                    opacity: [1.0, 0.0, inverted, 1.0],
+                    back: still,
+                    back_move: still_move,
+                    area,
+                    mode: mode_param(*blend),
+                });
                 let slot = params.len() - 1;
                 let base = plan(base, depth + 1, area, params);
                 let members = plan(members, depth + 1, area, params);
-                Planned::Group { slot, depth, base, show_base: *show_base, members }
+                Planned::Group { slot, depth, base: Some(base), show_base: *show_base, members, blend: *blend }
+            }
+            Layered::Group { items, opacity, blend, tint } => {
+                params.push(LayerParams {
+                    tint: tint_param(*tint),
+                    opacity: [opacity_param(*opacity), 0.0, 0.0, 0.0],
+                    back: still,
+                    back_move: still_move,
+                    area,
+                    mode: mode_param(*blend),
+                });
+                let slot = params.len() - 1;
+                let members = plan(items, depth + 1, area, params);
+                Planned::Group { slot, depth, base: None, show_base: false, members, blend: *blend }
             }
         })
         .collect()
@@ -352,10 +399,45 @@ fn depth_of(items: &[Planned]) -> usize {
         .iter()
         .map(|p| match p {
             Planned::Layer { .. } => 0,
-            Planned::Group { base, members, .. } => 1 + depth_of(base).max(depth_of(members)),
+            Planned::Group { base, members, .. } => 1 + base.as_deref().map_or(0, depth_of).max(depth_of(members)),
         })
         .max()
         .unwrap_or(0)
+}
+
+/// Whether anything in `items` is laid with a mode other than Normal.
+fn blends(items: &[Planned]) -> bool {
+    items.iter().any(|p| match p {
+        Planned::Layer { blend, .. } => *blend != BlendMode::Normal,
+        Planned::Group { base, members, blend, .. } => {
+            *blend != BlendMode::Normal || base.as_deref().is_some_and(blends) || blends(members)
+        }
+    })
+}
+
+/// A target being drawn into: its texture (to copy from) and its view.
+#[derive(Clone, Copy)]
+struct Target<'t> {
+    texture: &'t wgpu::Texture,
+    view: &'t wgpu::TextureView,
+}
+
+/// What a pass draws: a slot laid over (a layer, a group's composite) or written in place (blended,
+/// a base made opaque), and through which pipeline.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Draw {
+    Layer,
+    LayerBlend,
+    Group,
+    GroupBlend,
+    Opaque,
+}
+
+/// The bindings of a frame's slots, and of the passes making shown bases opaque (by their group's
+/// slot).
+struct Binds {
+    slots: Vec<Option<wgpu::BindGroup>>,
+    opaque: HashMap<usize, wgpu::BindGroup>,
 }
 
 struct CanvasTex {
@@ -375,7 +457,10 @@ struct CanvasTex {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     layer_pipeline: wgpu::RenderPipeline,
+    layer_blend_pipeline: wgpu::RenderPipeline,
     group_pipeline: wgpu::RenderPipeline,
+    group_blend_pipeline: wgpu::RenderPipeline,
+    opaque_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     layer_params: wgpu::Buffer,
     params_capacity: u64,
@@ -391,8 +476,10 @@ pub struct Renderer {
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
     canvas: Option<CanvasTex>,
-    /// Two a level of masked groups: the group's, then its mask's.
+    /// Two a level of groups: the group's, then its mask's.
     scratch: Vec<Scratch>,
+    /// A copy of the target under a layer or group with a blend mode.
+    backdrop: Option<Scratch>,
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
@@ -513,6 +600,7 @@ impl Renderer {
                 texture_entry(0),
                 uniform_entry(1, frag, true, size_of::<LayerParams>() as u64),
                 texture_entry(2),
+                texture_entry(3),
             ],
         });
         let down_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -547,26 +635,16 @@ impl Renderer {
             ],
         });
         let list = wgpu::PrimitiveTopology::TriangleList;
-        let layer_pipeline = pipeline(
-            device,
-            "layer",
-            include_str!("shaders/layer.wgsl"),
-            &layer_bgl,
-            ("vs_full", "fs_layer"),
-            CANVAS_FORMAT,
-            Some(PREMULTIPLIED_OVER),
-            list,
-        );
-        let group_pipeline = pipeline(
-            device,
-            "group",
-            include_str!("shaders/group.wgsl"),
-            &layer_bgl,
-            ("vs_full", "fs_group"),
-            CANVAS_FORMAT,
-            Some(PREMULTIPLIED_OVER),
-            list,
-        );
+        let layer_source = concat!(include_str!("shaders/blend.wgsl"), include_str!("shaders/layer.wgsl"));
+        let group_source = concat!(include_str!("shaders/blend.wgsl"), include_str!("shaders/group.wgsl"));
+        let canvas_pipeline = |label, source, entry, blend| {
+            pipeline(device, label, source, &layer_bgl, ("vs_full", entry), CANVAS_FORMAT, blend, list)
+        };
+        let layer_pipeline = canvas_pipeline("layer", layer_source, "fs_layer", Some(PREMULTIPLIED_OVER));
+        let layer_blend_pipeline = canvas_pipeline("layer blend", layer_source, "fs_layer_blend", None);
+        let group_pipeline = canvas_pipeline("group", group_source, "fs_group", Some(PREMULTIPLIED_OVER));
+        let group_blend_pipeline = canvas_pipeline("group blend", group_source, "fs_group_blend", None);
+        let opaque_pipeline = canvas_pipeline("opaque base", group_source, "fs_opaque", None);
         let down_pipeline = pipeline(
             device,
             "down",
@@ -633,7 +711,10 @@ impl Renderer {
         Renderer {
             format,
             layer_pipeline,
+            layer_blend_pipeline,
             group_pipeline,
+            group_blend_pipeline,
+            opaque_pipeline,
             layer_bgl,
             layer_params,
             params_capacity,
@@ -649,6 +730,7 @@ impl Renderer {
             blank,
             canvas: None,
             scratch: Vec::new(),
+            backdrop: None,
             composed: None,
             layers: HashMap::new(),
             renders: 0,
@@ -809,7 +891,8 @@ impl Renderer {
         // the paper in slot 0, then each layer and masked group in order
         let (back, back_move) = back_params(UNMOVED, false);
         let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
-        let mut params = vec![LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area }];
+        let mut params =
+            vec![LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area, mode: [0.0; 4] }];
         let planned = plan(&frame.layers, 0, area, &mut params);
         let count = params.len() as u64;
         if count > self.params_capacity {
@@ -831,8 +914,17 @@ impl Renderer {
         }
         self.scratch.truncate(wanted);
         while self.scratch.len() < wanted {
-            self.scratch.push(scratch_texture(device, size));
+            self.scratch.push(scratch_texture(device, size, false));
         }
+        // the copy under a blend mode
+        if !blends(&planned) || self.backdrop.as_ref().is_some_and(|b| (b.texture.width(), b.texture.height()) != size)
+        {
+            self.backdrop = None;
+        }
+        if blends(&planned) && self.backdrop.is_none() {
+            self.backdrop = Some(scratch_texture(device, size, true));
+        }
+        let backdrop = self.backdrop.as_ref().map_or(&self.blank, |b| &b.view);
         let bind = |view: &wgpu::TextureView, mask: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("layer"),
@@ -848,17 +940,19 @@ impl Renderer {
                         }),
                     },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(mask) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(backdrop) },
                 ],
             })
         };
-        let mut binds: Vec<Option<wgpu::BindGroup>> = (0..count).map(|_| None).collect();
-        if let Some(b) = binds.first_mut() {
+        let mut binds = Binds { slots: (0..count).map(|_| None).collect(), opaque: HashMap::new() };
+        if let Some(b) = binds.slots.first_mut() {
             *b = frame.paper.map(|_| bind(&self.blank, &self.blank));
         }
         self.bind_all(&planned, &mut binds, &bind);
         let Some(canvas) = self.canvas.as_ref() else { return };
         if let Some(level0) = canvas.levels.first() {
-            self.draw_list(encoder, &planned, &binds, level0, true, Some(0));
+            let target = Target { texture: &canvas.texture, view: level0 };
+            self.draw_list(encoder, &planned, &binds, target, true, Some(0));
         }
         // the smaller copies, each from the one before
         for pair in canvas.levels.windows(2) {
@@ -875,28 +969,33 @@ impl Renderer {
         }
     }
 
-    /// Makes the bindings of each of `items`: a layer's picture, or a masked group's scratch
-    /// textures.
+    /// Makes the bindings of each of `items`: a layer's picture, or a group's scratch textures (and,
+    /// for a shown base, the one making it opaque).
     fn bind_all(
         &self,
         items: &[Planned],
-        binds: &mut [Option<wgpu::BindGroup>],
+        binds: &mut Binds,
         bind: &impl Fn(&wgpu::TextureView, &wgpu::TextureView) -> wgpu::BindGroup,
     ) {
         for item in items {
             match item {
-                Planned::Layer { slot, id } => {
-                    if let (Some(b), Some(tex)) = (binds.get_mut(*slot), self.layers.get(id)) {
+                Planned::Layer { slot, id, .. } => {
+                    if let (Some(b), Some(tex)) = (binds.slots.get_mut(*slot), self.layers.get(id)) {
                         *b = Some(bind(&tex.view, &self.blank));
                     }
                 }
-                Planned::Group { slot, depth, base, members, .. } => {
+                Planned::Group { slot, depth, base, show_base, members, .. } => {
                     if let (Some(b), Some(group), Some(mask)) =
-                        (binds.get_mut(*slot), self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1))
+                        (binds.slots.get_mut(*slot), self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1))
                     {
                         *b = Some(bind(&group.view, &mask.view));
+                        if *show_base {
+                            binds.opaque.insert(*slot, bind(&mask.view, &self.blank));
+                        }
                     }
-                    self.bind_all(base, binds, bind);
+                    if let Some(base) = base {
+                        self.bind_all(base, binds, bind);
+                    }
                     self.bind_all(members, binds, bind);
                 }
             }
@@ -904,56 +1003,102 @@ impl Renderer {
     }
 
     /// Draws `items` into `target` (cleared first with `clear`), after slot `first` (the paper):
-    /// each masked group laid together in its level's scratch texture, its base alone in the
-    /// other, then laid on through it.
+    /// each group laid together in its level's scratch texture (a masked group's base alone in the
+    /// other) and then laid on; anything with a blend mode laid onto a copy of the target.
     fn draw_list(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         items: &[Planned],
-        binds: &[Option<wgpu::BindGroup>],
-        target: &wgpu::TextureView,
+        binds: &Binds,
+        target: Target<'_>,
         clear: bool,
         first: Option<usize>,
     ) {
-        let mut pending: Vec<(usize, bool)> = first.into_iter().map(|slot| (slot, false)).collect();
+        let mut pending: Vec<(usize, Draw)> = first.into_iter().map(|slot| (slot, Draw::Layer)).collect();
         let mut cleared = !clear;
         for item in items {
             match item {
-                Planned::Layer { slot, .. } => pending.push((*slot, false)),
-                Planned::Group { slot, depth, base, show_base, members } => {
+                Planned::Layer { slot, blend, .. } if *blend == BlendMode::Normal => pending.push((*slot, Draw::Layer)),
+                Planned::Layer { slot, .. } => {
+                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    self.copy_backdrop(encoder, target);
+                    pending.push((*slot, Draw::LayerBlend));
+                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                }
+                Planned::Group { slot, depth, base, show_base, members, blend } => {
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
                     if let (Some(group), Some(mask)) = (self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1)) {
-                        self.draw_list(encoder, base, binds, &mask.view, true, None);
-                        if *show_base {
-                            self.draw_list(encoder, base, binds, &group.view, true, None);
+                        let group = Target { texture: &group.texture, view: &group.view };
+                        let mask = Target { texture: &mask.texture, view: &mask.view };
+                        let mut group_clear = true;
+                        if let Some(base) = base {
+                            self.draw_list(encoder, base, binds, mask, true, None);
+                            if *show_base {
+                                // the base's colours, opaque, under its run
+                                let mut opaque = vec![(*slot, Draw::Opaque)];
+                                let mut fresh = false;
+                                self.flush(encoder, &mut opaque, binds, group, &mut fresh);
+                                group_clear = false;
+                            }
                         }
-                        self.draw_list(encoder, members, binds, &group.view, !*show_base, None);
+                        self.draw_list(encoder, members, binds, group, group_clear, None);
                     }
-                    pending.push((*slot, true));
+                    if *blend == BlendMode::Normal {
+                        pending.push((*slot, Draw::Group));
+                    } else {
+                        self.copy_backdrop(encoder, target);
+                        pending.push((*slot, Draw::GroupBlend));
+                        self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    }
                 }
             }
         }
         self.flush(encoder, &mut pending, binds, target, &mut cleared);
     }
 
-    /// Draws the slots waiting (layers, or masked groups' composites) into `target` in one pass,
-    /// clearing it first if it isn't yet.
+    /// Copies `target` as it is now into the backdrop, for what is laid on it with a blend mode.
+    fn copy_backdrop(&self, encoder: &mut wgpu::CommandEncoder, target: Target<'_>) {
+        let Some(backdrop) = self.backdrop.as_ref() else { return };
+        let (w, h) = (backdrop.texture.width(), backdrop.texture.height());
+        if (target.texture.width(), target.texture.height()) != (w, h) {
+            return;
+        }
+        let at = |texture| wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        encoder.copy_texture_to_texture(at(target.texture), at(&backdrop.texture), extent(w, h));
+    }
+
+    /// Draws the slots waiting into `target` in one pass, clearing it first if it isn't yet.
     fn flush(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        pending: &mut Vec<(usize, bool)>,
-        binds: &[Option<wgpu::BindGroup>],
-        target: &wgpu::TextureView,
+        pending: &mut Vec<(usize, Draw)>,
+        binds: &Binds,
+        target: Target<'_>,
         cleared: &mut bool,
     ) {
         if *cleared && pending.is_empty() {
             return;
         }
         let load = if *cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
-        let mut pass = begin(encoder, "compose", target, load);
-        for (slot, group) in pending.drain(..) {
-            let Some(Some(bind)) = binds.get(slot) else { continue };
-            pass.set_pipeline(if group { &self.group_pipeline } else { &self.layer_pipeline });
+        let mut pass = begin(encoder, "compose", target.view, load);
+        for (slot, draw) in pending.drain(..) {
+            let bind = match draw {
+                Draw::Opaque => binds.opaque.get(&slot),
+                _ => binds.slots.get(slot).and_then(Option::as_ref),
+            };
+            let Some(bind) = bind else { continue };
+            pass.set_pipeline(match draw {
+                Draw::Layer => &self.layer_pipeline,
+                Draw::LayerBlend => &self.layer_blend_pipeline,
+                Draw::Group => &self.group_pipeline,
+                Draw::GroupBlend => &self.group_blend_pipeline,
+                Draw::Opaque => &self.opaque_pipeline,
+            });
             pass.set_bind_group(0, bind, &[(slot as u64 * PARAMS_STRIDE) as u32]);
             pass.draw(0..3, 0..1);
         }
@@ -1077,15 +1222,21 @@ fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-fn scratch_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
+/// A texture the canvas's size: to draw a group into (and copy from), or (`backdrop`) to copy into.
+fn scratch_texture(device: &wgpu::Device, size: (u32, u32), backdrop: bool) -> Scratch {
+    let usage = if backdrop {
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
+    } else {
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("masked group"),
+        label: Some(if backdrop { "backdrop" } else { "group" }),
         size: extent(size.0, size.1),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: CANVAS_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1207,6 +1358,7 @@ mod tests {
                         tint: None,
                         transform,
                         nearest: false,
+                        blend: BlendMode::Normal,
                     })
                 })
                 .collect(),

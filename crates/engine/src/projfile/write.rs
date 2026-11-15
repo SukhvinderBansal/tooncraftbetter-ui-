@@ -20,6 +20,7 @@ use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
+use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::Vec2;
@@ -132,6 +133,19 @@ fn set_masking(patch: &mut Patch, was: Masking, now: Masking) {
     m.insert("hM".into(), json!(now.hidden));
     m.insert("iv".into(), json!(now.inverted));
     patch.set("MD", Value::Object(m));
+}
+
+/// A layer's blend mode written over its record's where it changed: none kept when it is the
+/// kind's `default` (as files keep them).
+fn set_blend(patch: &mut Patch, was: Blend, now: Blend, default: Blend) {
+    if was == now {
+        return;
+    }
+    if now == default {
+        patch.remove("bM");
+    } else {
+        patch.set("bM", json!(now.raw()));
+    }
 }
 
 /// A new layer's transform: its own, or, for one never placed, one leaving it where it is about
@@ -585,10 +599,10 @@ impl<'a> Writer<'a> {
         let same_layer = |l: &DrawingLayer, d: Id| {
             l.pixels.is_clear()
                 && l.effects.is_empty()
-                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, transform, masking, .. })
+                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, transform, masking, blend, .. })
                     if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
                         && *opacity == l.opacity && *fill_reference == l.fill_reference && *transform == l.transform
-                        && *masking == l.masking)
+                        && *masking == l.masking && *blend == l.blend)
         };
         let same_drawing = |d: &Drawing, row: Id| {
             d.layers.iter().all(|l| same_layer(l, d.id))
@@ -600,10 +614,11 @@ impl<'a> Writer<'a> {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
                     && row.effects.is_empty()
-                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings, masking, .. })
+                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings, masking, blend, .. })
                         if *scene == clip.id && *name == row.name && *visible == row.visible
                             && *locked == row.locked && *onion == row.onion_skin && *opacity == row.opacity
                             && *fill_reference == row.fill_reference && *masking == row.masking
+                            && *blend == row.blend
                             && drawings.iter().eq(row.drawings.iter().map(|d| &d.id)));
                 if same_row {
                     out.insert(row.id);
@@ -803,6 +818,7 @@ impl<'a> Writer<'a> {
                     effects,
                     transform,
                     masking,
+                    blend,
                     ..
                 },
             ..
@@ -822,12 +838,16 @@ impl<'a> Writer<'a> {
                 json!({
                     "v": 4,
                     "op": num(l.opacity),
-                    "bM": 0,
                     "tf": transform.json(),
                     "aL": false,
                     "lMD": self.now,
                 }),
             );
+            if l.blend != blending::NORMAL
+                && let Some(m) = json.as_object_mut()
+            {
+                m.insert("bM".into(), json!(l.blend.raw()));
+            }
             if !l.keyframes.channels.is_empty()
                 && let Some(m) = json.as_object_mut()
             {
@@ -854,6 +874,7 @@ impl<'a> Writer<'a> {
             patch.set("Fr", json!(l.fill_reference));
         }
         set_masking(&mut patch, *masking, l.masking);
+        set_blend(&mut patch, *blend, l.blend, blending::NORMAL);
         if *opacity != l.opacity {
             patch.keyed("op", num(inherit.own_opacity(l.opacity)), !v4);
         }
@@ -906,6 +927,7 @@ impl<'a> Writer<'a> {
                     effects,
                     transform,
                     masking,
+                    blend,
                     ..
                 },
             ..
@@ -918,6 +940,9 @@ impl<'a> Writer<'a> {
             if let Some(m) = json.as_object_mut() {
                 if l.opacity != 1.0 {
                     m.insert("op".into(), num(l.opacity));
+                }
+                if l.blend != blending::NORMAL {
+                    m.insert("bM".into(), json!(l.blend.raw()));
                 }
                 if !l.keyframes.channels.is_empty() {
                     m.insert("K".into(), l.keyframes.json());
@@ -943,6 +968,7 @@ impl<'a> Writer<'a> {
             patch.set("Fr", json!(l.fill_reference));
         }
         set_masking(&mut patch, *masking, l.masking);
+        set_blend(&mut patch, *blend, l.blend, blending::NORMAL);
         if *drawing != d.id {
             patch.set("DI", json!(d_uuid));
         }
@@ -1058,7 +1084,19 @@ impl<'a> Writer<'a> {
                 json: original,
                 inherit,
                 snap:
-                    Snap::Row { name, visible, locked, onion, opacity, fill_reference, drawings, effects, masking, .. },
+                    Snap::Row {
+                        name,
+                        visible,
+                        locked,
+                        onion,
+                        opacity,
+                        fill_reference,
+                        drawings,
+                        effects,
+                        masking,
+                        blend,
+                        ..
+                    },
                 ..
             }) => {
                 let mut patch = Patch::of(original);
@@ -1078,6 +1116,7 @@ impl<'a> Writer<'a> {
                     patch.set("oS", json!(row.onion_skin));
                 }
                 set_masking(&mut patch, *masking, row.masking);
+                set_blend(&mut patch, *blend, row.blend, Blend::PassThrough);
                 if *opacity != row.opacity {
                     patch.keyed("op", num(inherit.own_opacity(row.opacity)), false);
                 }
@@ -1100,12 +1139,16 @@ impl<'a> Writer<'a> {
                         "iA": false,
                         "mu": false,
                         "op": num(row.opacity),
-                        "bM": 200,
                         "oS": row.onion_skin,
                         "aL": false,
                         "dr": dr,
                     }),
                 );
+                if row.blend != Blend::PassThrough
+                    && let Some(m) = json.as_object_mut()
+                {
+                    m.insert("bM".into(), json!(row.blend.raw()));
+                }
                 self.list_effects(&mut json, &row.effects);
                 json
             }
@@ -1703,7 +1746,7 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
     // strength, masks laid out
     let mut fx = crate::effects::EffectCache::default();
     fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY));
-    let stack = crate::mask::frame_stack(clip, frame, Some(&fx), true);
+    let stack = crate::layered::frame_stack(clip, frame, Some(&fx), true);
     let paper = clip.background_visible.then(|| clip.background.clamped());
     let mut out = vec![0u8; out_w as usize * out_h as usize * 4];
     for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -1714,7 +1757,7 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
                 let cx = (x + (k as f32 + 0.5) / n as f32) * sx;
                 let cy = (y + (j as f32 + 0.5) / n as f32) * sy;
                 let under = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
-                let c = crate::mask::colour_at(&stack, under, cx, cy);
+                let c = crate::layered::colour_at(&stack, under, cx, cy);
                 for (a, c) in sum.iter_mut().zip(c) {
                     *a += c;
                 }

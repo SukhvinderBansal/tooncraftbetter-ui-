@@ -10,6 +10,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod blend_api;
 mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
@@ -52,6 +53,7 @@ use tooncraft_gpu::{Renderer, wgpu};
 
 use crate::editor::MaskMenu;
 
+pub use blend_api::BlendPicker;
 pub use brush_api::{
     BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
     CollectionView, Confirm, LibraryAdd, SharedFile, TextureInfo, brush_action_icon, brush_action_label, brush_sizes,

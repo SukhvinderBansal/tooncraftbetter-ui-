@@ -13,6 +13,7 @@ use super::kept::{
 };
 use super::sqlite::{self, Table, Value as Cell};
 use super::{EditState, Error, Opened, Source, is_safe_path};
+use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::{self, Effect, EffectKind};
 use crate::geom::Vec2;
@@ -664,6 +665,7 @@ impl Reader {
             drawings: row.drawings.iter().map(|d| d.id).collect(),
             effects: Vec::new(),
             masking: row.masking,
+            blend: row.blend,
         };
         self.kept.made.insert(row.id, snap);
     }
@@ -683,6 +685,7 @@ impl Reader {
             effects: Vec::new(),
             transform: l.transform,
             masking: l.masking,
+            blend: l.blend,
         };
         self.kept.made.insert(l.id, snap);
     }
@@ -877,6 +880,7 @@ impl Reader {
             effects,
             groups: self.row_groups.clone(),
             masking: Masking::read(get(layer, "MD")),
+            blend: blend_of(layer, Blend::PassThrough),
         };
         if named {
             let snap = Snap::Row {
@@ -890,6 +894,7 @@ impl Reader {
                 drawings: row.drawings.iter().map(|d| d.id).collect(),
                 effects: row.effects.iter().map(|e| e.id).collect(),
                 masking: row.masking,
+                blend: row.blend,
             };
             self.record((Kind::Object, id), layer, 10, path, inherit, snap);
         }
@@ -1011,9 +1016,6 @@ impl Reader {
                 row = self.shared_rows.get(at).cloned();
             }
         }
-        if i64_at(layer, "bM").is_some_and(|b| b != 0) {
-            self.skip("blend mode (drawn as normal)");
-        }
         let l = DrawingLayer {
             id,
             name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
@@ -1028,6 +1030,7 @@ impl Reader {
             transform,
             groups: self.layer_groups.clone(),
             masking: Masking::read(get(layer, "MD")),
+            blend: blend_of(layer, blending::NORMAL),
         };
         if named {
             let snap = Snap::Pixel {
@@ -1044,6 +1047,7 @@ impl Reader {
                 effects: Vec::new(),
                 transform: l.transform,
                 masking: l.masking,
+                blend: l.blend,
             };
             self.record((Kind::Object, id), layer, 0, path, inherit, snap);
         }
@@ -1068,9 +1072,6 @@ impl Reader {
             VectorArt { shapes: array_at(layer, "st").iter().filter_map(legacy_stroke).collect() }
         };
         let (transform, keyframes) = placed(layer, VECTOR_VERSION);
-        if i64_at(layer, "bM").is_some_and(|b| b != 0) {
-            self.skip("blend mode (drawn as normal)");
-        }
         let mut l = DrawingLayer {
             id,
             name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
@@ -1085,6 +1086,7 @@ impl Reader {
             transform,
             groups: self.layer_groups.clone(),
             masking: Masking::read(get(layer, "MD")),
+            blend: blend_of(layer, blending::NORMAL),
         };
         l.redraw();
         if named {
@@ -1102,6 +1104,7 @@ impl Reader {
                 effects: Vec::new(),
                 transform: l.transform,
                 masking: l.masking,
+                blend: l.blend,
             };
             self.record((Kind::Object, id), layer, 1, path, inherit, snap);
         }
@@ -1276,6 +1279,11 @@ impl Reader {
         }
         st
     }
+}
+
+/// A layer record's blend mode: `default` when it keeps none (or one we don't know).
+fn blend_of(layer: &Value, default: Blend) -> Blend {
+    i64_at(layer, "bM").and_then(Blend::from_raw).unwrap_or(default)
 }
 
 /// A colour from `{"r","g","b"}` (0..1 each), opaque.

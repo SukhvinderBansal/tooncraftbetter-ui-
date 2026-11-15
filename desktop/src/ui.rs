@@ -69,6 +69,10 @@ pub struct UiState {
     /// The Add Effect page shows over the Properties panel, with its search so far; the effect
     /// setting whose list is open, and the number being typed.
     pub effects_page: bool,
+    /// The Blend Mode picker pushed in the Properties panel.
+    pub blend_page: bool,
+    /// How far its list is scrolled (none: not yet, so it opens on the current mode).
+    pub blend_scroll: Option<f32>,
     pub effect_search: String,
     pub effect_choice: Option<tooncraft_core::editor::EffectControl>,
     pub effect_number: Option<(tooncraft_core::editor::EffectControl, String)>,

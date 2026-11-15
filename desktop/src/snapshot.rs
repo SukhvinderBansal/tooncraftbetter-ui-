@@ -26,9 +26,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // the drawn scene shows the sliders' labels too
     let mut state = UiState::default();
-    state.labels = scene == "drawn" || scene.starts_with("layers") || scene == "properties";
-    state.layers_open = scene.starts_with("layers") || scene == "properties";
-    state.properties_open = scene == "properties";
+    state.labels = scene == "drawn" || scene.starts_with("layers") || scene.starts_with("properties");
+    state.layers_open = scene.starts_with("layers") || scene.starts_with("properties");
+    state.properties_open = scene.starts_with("properties");
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     // each frame a second later, so anything fading in has finished
     let clock = std::cell::Cell::new(0.0f64);
@@ -50,6 +50,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     stage(&session, scene, (pw as f32, ph as f32));
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
+    }
+    // `properties-blend`: the drawing layer set to Multiply, its Blend Mode picker open;
+    // `properties-blend-row`: the row's picker (Pass Through first)
+    if scene == "properties-blend" {
+        session.choose_blend(false, 2);
+        state.blend_page = true;
+    }
+    if scene == "properties-blend-row" {
+        state.properties_tab = 1;
+        state.blend_page = true;
     }
     // `layers-mask`: a thick red stroke on the top layer, masked by the stroke under it (its arrow
     // in the panel), the lower layer's menu open (Hide Mask)

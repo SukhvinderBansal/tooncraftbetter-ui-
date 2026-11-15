@@ -72,6 +72,101 @@ fn toggle(ui: &mut Ui, r: Rect, on: bool, id: &str) -> bool {
     ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
 }
 
+/// The Blend Mode picker pushed over the panel: back to Properties, then the modes in their groups
+/// (headings in capitals), the current one lit; a pick takes at once and the page stays.
+fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, row: bool) {
+    let Some(picker) = session.blend_picker(row) else {
+        state.blend_page = false;
+        return;
+    };
+    let s = tooncraft_core::brush_sizes();
+    let p = ui.painter().clone();
+    p.rect_filled(panel, 0, c(DARK.background2));
+    ui.interact(panel, ui.scope_id().with("blend page"), Sense::click());
+    let head = Rect::from_min_size(panel.min, vec2(panel.width(), s.editor_header));
+    p.rect_filled(head, 0, c(DARK.background3));
+    crate::icons::draw_on(
+        &p,
+        Rect::from_center_size(pos2(panel.left() + 21.0, head.center().y), vec2(40.0, 40.0)),
+        crate::icons::Icon::Back,
+        c(BACK_TEXT),
+        c(DARK.background3),
+    );
+    p.text(
+        pos2(panel.left() + 36.0, head.center().y),
+        Align2::LEFT_CENTER,
+        "Properties",
+        FontId::proportional(s.picker_back_size),
+        c(BACK_TEXT),
+    );
+    let back = Rect::from_min_size(head.min, vec2(150.0, head.height()));
+    if ui.interact(back, ui.scope_id().with("blend back"), Sense::click()).clicked() {
+        state.blend_page = false;
+        state.blend_scroll = None;
+        return;
+    }
+    // the list's height, and where the current mode's row ends in it
+    let heading = 40.5;
+    let step = s.picker_row + 1.0;
+    let (mut length, mut chosen_end) = (0.0f32, 0.0f32);
+    let mut n = 0u32;
+    for group in &picker.groups {
+        length += if group.title.is_some() { heading } else { 0.0 };
+        for _ in &group.items {
+            length += step;
+            if picker.chosen == Some(n) {
+                chosen_end = length;
+            }
+            n += 1;
+        }
+    }
+    let room = (panel.bottom() - head.bottom()).max(0.0);
+    let most = (length - room).max(0.0);
+    let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
+    let wheel = if ui.rect_contains_pointer(panel) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    let scroll = (scroll - wheel).clamp(0.0, most);
+    state.blend_scroll = Some(scroll);
+    let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
+    let p = p.with_clip_rect(list);
+    let sep = c(DARK.background4);
+    let (x0, x1) = (panel.left(), panel.right());
+    let mut y = head.bottom() - scroll;
+    let mut index = 0u32;
+    for group in &picker.groups {
+        if let Some(title) = &group.title {
+            p.text(pos2(x0 + 17.0, y + 23.0), Align2::LEFT_CENTER, title, FontId::proportional(13.5), c(HEADING));
+            y += 39.5;
+            p.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, sep));
+            y += 1.0;
+        }
+        for item in &group.items {
+            let line = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
+            if line.top() < panel.bottom() && line.bottom() > list.top() {
+                let on = picker.chosen == Some(index);
+                p.rect_filled(line, 0, c(if on { PICKED } else { DARK.background3 }));
+                p.text(
+                    pos2(x0 + 16.0, line.center().y),
+                    Align2::LEFT_CENTER,
+                    item,
+                    FontId::proportional(s.picker_label_size),
+                    Color32::WHITE,
+                );
+                p.line_segment([pos2(x0, line.bottom() + 0.5), pos2(x1, line.bottom() + 0.5)], Stroke::new(1.0, sep));
+                if ui.interact(line, ui.scope_id().with(("blend pick", row, index)), Sense::click()).clicked() {
+                    session.choose_blend(row, index);
+                }
+            }
+            y += s.picker_row + 1.0;
+            index += 1;
+        }
+    }
+}
+
+/// The picker's back button, its group headings and its current mode's row.
+const BACK_TEXT: u32 = 0x9D9D9D;
+const HEADING: u32 = 0xB0B0B0;
+const PICKED: u32 = 0x3C4F54;
+
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let p = ui.painter().clone();
     p.rect_filled(panel, 0, c(DARK.background1));
@@ -106,6 +201,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         crate::effects::add_page(ui, session, state, panel, animation);
         return;
     }
+    if state.blend_page {
+        blend_page(ui, session, state, panel, animation);
+        return;
+    }
     let top = tabs.bottom() + 12.0;
     let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
@@ -124,7 +223,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         session.set_drawing_layer_opacity(v);
     }
     let mode = Rect::from_min_size(pos2(blending.left(), slider.bottom()), vec2(w, 47.0));
-    choice_row(&p, mode, "Blend Mode", if animation { "Pass Through" } else { "Normal" });
+    if let Some(picker) = session.blend_picker(animation) {
+        choice_row(&p, mode, "Blend Mode", &picker.label);
+        if ui.interact(mode, ui.scope_id().with(("blend mode", animation)), Sense::click()).clicked() {
+            state.blend_page = true;
+            state.blend_scroll = None;
+        }
+    }
     if !animation {
         crate::transform::card(ui, session, state, panel.left() + 7.0, blending.bottom() + 12.0, w);
     }

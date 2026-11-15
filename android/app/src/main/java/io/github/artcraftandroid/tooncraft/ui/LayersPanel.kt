@@ -49,6 +49,7 @@ import io.github.artcraftandroid.tooncraft.core.LayerAction
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.layerActionLabel
+import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.rowMarkers
 import java.nio.ByteBuffer
 
@@ -74,6 +75,8 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val t = Look.theme
     val z = Look.sizes
     val layers = remember(vm.version) { s.drawingLayers() }
+    val deepest = layers.maxOfOrNull { it.depth } ?: 0u
+    val indentOf = { layer: DrawingLayerInfo -> listIndent(layer.depth, deepest, z.panelWidth) }
     val thumbs = remember { LayerThumbs() }
     var addMenu by remember { mutableStateOf<Float?>(null) }
     var layerMenu by remember { mutableStateOf<Pair<Int, Float>?>(null) }
@@ -98,7 +101,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
     val latestTops by rememberUpdatedState(List(layers.size) { rowTop(it) })
     val latestLayers by rememberUpdatedState(layers)
-    val latestRenaming by rememberUpdatedState(renaming?.first)
+    val latestRenaming by rememberUpdatedState(renaming?.first?.let { r -> layers.indexOfFirst { it.index.toInt() == r } })
     val latestBottom by rememberUpdatedState(bottom)
     val latestListTop by rememberUpdatedState(listTop)
     Box(
@@ -114,10 +117,10 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                 // a tap: the selected layer's menu, or another layer selected
                 val layer = latestLayers.getOrNull(i) ?: return@listGestures
                 if (layer.selected) {
-                    layerMenu = i to (latestListTop + (latestTops.getOrNull(i) ?: 0f) + z.panelRow / 2f)
+                    layerMenu = layer.index.toInt() to (latestListTop + (latestTops.getOrNull(i) ?: 0f) + z.panelRow / 2f)
                     addMenu = null
                 } else {
-                    s.selectDrawingLayer(i.toUInt())
+                    s.selectDrawingLayer(layer.index)
                 }
                 vm.changed()
             }
@@ -126,33 +129,35 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     layers.forEachIndexed { i, layer ->
         val y = listTop + rowTop(i)
         if (y + z.panelRow > bottom + 0.5f) return@forEachIndexed
+        // what is inside a dragged group rides along unseen
+        if (view?.riding?.contains(i.toUInt()) == true) return@forEachIndexed
         val held = view?.takeIf { it.index.toInt() == i }
         // its place stays empty while its picture is dragged
         if (held != null && !held.inPlace) return@forEachIndexed
         key(layer.id) {
             MovedRow(left, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
-                LayerRow(s, vm, i, layer, thumbs, live = held == null || held.scale == 1f, renaming = renaming, onRenamed = { renaming = null })
+                LayerRow(s, vm, layer, indentOf(layer), thumbs, live = held == null || held.scale == 1f, renaming = renaming, onRenamed = { renaming = null })
             }
         }
     }
     view?.preview?.let { p ->
         val layer = layers.getOrNull(view.index.toInt()) ?: return@let
-        MovedRow(left + p.x - p.width / 2f, listTop + p.y - p.height / 2f, p.width, p.height, 1f, p.alpha) {
-            LayerRow(s, vm, view.index.toInt(), layer, thumbs, live = false, renaming = null, onRenamed = {})
+        // shrinking into a group's row: the row at its size, scaled down
+        val k = (p.width / z.panelWidth).coerceIn(0.001f, 1f)
+        MovedRow(left + p.x - z.panelWidth / 2f, listTop + p.y - p.height / k / 2f, z.panelWidth, p.height / k, k, p.alpha) {
+            LayerRow(s, vm, layer, indentOf(layer), thumbs, live = false, renaming = null, onRenamed = {})
         }
     }
 
     addMenu?.let { y ->
         Menu(left, y, 160f, listOf(listOf(0 to "Layer", 1 to "Group")), onClose = { addMenu = null }) { item ->
             addMenu = null
-            if (item == 0) {
-                s.addDrawingLayer()
-                vm.changed()
-            }
+            if (item == 0) s.addDrawingLayer() else s.addLayerGroup()
+            vm.changed()
         }
     }
     layerMenu?.let { (index, y) ->
-        val layer = layers.getOrNull(index)
+        val layer = layers.firstOrNull { it.index.toInt() == index }
         if (layer == null) {
             layerMenu = null
             return@let
@@ -171,16 +176,16 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
 }
 
 /**
- * Layer [i]'s row, inside a box the row's size: its thumbnail, badge, name (a field while
- * [renaming] it), markers and eye; [live], its eye and field work (else it is the lifted row or its
- * picture).
+ * A layer's row, inside a box the row's size, moved [indent] right for its groups: its thumbnail,
+ * badge, name (a field while [renaming] it), markers and eye, and a group's folding triangle;
+ * [live], its eye, triangle and field work (else it is the lifted row or its picture).
  */
 @Composable
 private fun LayerRow(
     s: Session,
     vm: CanvasViewModel,
-    i: Int,
     layer: DrawingLayerInfo,
+    indent: Float,
     thumbs: LayerThumbs,
     live: Boolean,
     renaming: Pair<Int, String>?,
@@ -188,11 +193,22 @@ private fun LayerRow(
 ) {
     val t = Look.theme
     val z = Look.sizes
+    val i = layer.index.toInt()
     val under = rgb(if (layer.selected) t.rowSelected else t.row)
-    Box(Modifier.fillMaxSize().background(under))
-    // a masked layer: the mask's arrow first, the rest moved along
-    val shift = if (layer.clipped) z.clipShift else 0f
-    if (layer.clipped) ClipArrow(0f, 0f, z.panelRow)
+    Box(Modifier.fillMaxSize().padding(start = indent.dp).background(under))
+    // a masked layer: the mask's arrow first; a group: its triangle; the rest moved along
+    var shift = indent
+    if (layer.clipped) {
+        ClipArrow(shift, 0f, z.panelRow)
+        shift += z.clipShift
+    }
+    if (layer.group) {
+        Disclosure(shift, z.panelRow, layer.collapsed, under, live) {
+            s.setGroupCollapsed(LayerList.DRAWING_LAYERS, layer.index, !layer.collapsed)
+            vm.changed()
+        }
+        shift += z.groupShift
+    }
     // the thumbnail over the checker
     At(z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
         Canvas(Modifier.fillMaxSize()) {
@@ -200,12 +216,12 @@ private fun LayerRow(
             thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         }
     }
-    // the type badge: a pixel layer's dot grid, a vector layer's curve
+    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder
     At(z.layerBadgeX + shift, (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
         Canvas(Modifier.fillMaxSize()) {
             drawCircle(rgb(t.badge))
-            if (layer.vector) {
-                drawIcon(Icon.BADGE_VECTOR, rgb(t.foreground), rgb(t.badge))
+            if (layer.vector || layer.group) {
+                drawIcon(if (layer.group) Icon.ACTION_GROUP else Icon.BADGE_VECTOR, rgb(t.foreground), rgb(t.badge))
             } else {
                 for (dy in -1..1) for (dx in -1..1) drawCircle(rgb(t.foreground), radius = 0.9f * density, center = center + Offset(dx * 3f * density, dy * 3f * density))
             }
@@ -244,6 +260,22 @@ private fun LayerRow(
             }
         } else {
             Canvas(Modifier.fillMaxSize()) { drawIcon(eye, rgb(t.icon), under) }
+        }
+    }
+}
+
+/**
+ * A group's folding triangle on a row [rowH] tall, past [left] (pointing down while open); [live], a
+ * tap folds or opens it.
+ */
+@Composable
+fun Disclosure(left: Float, rowH: Float, collapsed: Boolean, under: Color, live: Boolean, onTap: () -> Unit) {
+    val z = Look.sizes
+    val icon = if (collapsed) Icon.DISCLOSURE_CLOSED else Icon.DISCLOSURE_OPEN
+    At(left + z.disclosureX, 0f, z.disclosureWidth, rowH) {
+        val tap = if (live) Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap) else Modifier
+        Box(Modifier.fillMaxSize().then(tap), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.requiredSize(z.disclosureWidth.dp)) { drawIcon(icon, rgb(Look.theme.foreground), under) }
         }
     }
 }

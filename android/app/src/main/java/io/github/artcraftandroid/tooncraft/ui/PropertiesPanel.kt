@@ -181,14 +181,14 @@ fun PropertiesPanel(
     if (tab != 1 || y + 134f > bottom) return
     Card(left + 7f, y, cw, 134f, "Playback")
     val tl = remember(version) { s.timeline() }
-    val sel = tl.rows.indexOfFirst { it.selected }.coerceAtLeast(0)
-    val onion = tl.rows.getOrNull(sel)?.onionSkin == true
+    val sel = tl.rows.firstOrNull { it.selected }?.index ?: 0u
+    val onion = tl.rows.firstOrNull { it.selected }?.onionSkin == true
     listOf("Onion Skin Enabled" to onion, "Muted" to false).forEachIndexed { k, (label, on) ->
         val ry = y + 40f + k * 47f
         At(left + 7f + 15f, ry, 200f, 47f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, 15f, rgb(t.foreground)) } }
         Switch(left + 7f + cw - 15f - 51f, ry + 8f, on) {
             if (k == 0) {
-                s.rowAction(sel.toUInt(), if (onion) RowAction.DISABLE_ONION_SKIN else RowAction.ENABLE_ONION_SKIN)
+                s.rowAction(sel, if (onion) RowAction.DISABLE_ONION_SKIN else RowAction.ENABLE_ONION_SKIN)
                 vm.changed()
             }
         }

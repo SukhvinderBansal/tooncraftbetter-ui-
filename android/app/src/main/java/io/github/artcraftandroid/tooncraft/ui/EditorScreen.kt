@@ -59,7 +59,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -235,8 +235,15 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
+            Popover.ADD_ROW_MENU -> {
+                MenuAbove(w, anchor.x, anchor.y, 230f, listOf(listOf(true to "Group", false to "Layer")), onClose = { popover = null }) { group ->
+                    popover = null
+                    if (group) s.addRowGroup() else s.addLayer()
+                    vm.changed()
+                }
+            }
             Popover.ROW_MENU -> {
-                val row = tl.rows.getOrNull(menuRow)
+                val row = tl.rows.firstOrNull { it.index.toInt() == menuRow }
                 val groups = s.rowMenu(menuRow.toUInt()).map { g -> g.map { it to rowActionLabel(it) } }
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
@@ -270,6 +277,14 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (scalingAsk != null) {
             Alert(w, h, scalingAsk.title, scalingAsk.message, listOf("Cancel" to false, scalingAsk.confirm to true)) { choice ->
                 s.answerScalingPrompt(choice == 1)
+                vm.changed()
+            }
+        }
+        // a drag refused by a locked group: unlock it?
+        val lockedAsk = remember(version) { s.lockedGroupPrompt() }
+        if (lockedAsk != null) {
+            Alert(w, h, lockedAsk.title, lockedAsk.message, listOf("Cancel" to false, lockedAsk.confirm to true)) { choice ->
+                s.answerLockedGroupPrompt(choice == 1)
                 vm.changed()
             }
         }

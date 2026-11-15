@@ -52,6 +52,7 @@ import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.headerLayoutFx
+import io.github.artcraftandroid.tooncraft.core.listIndent
 import java.nio.ByteBuffer
 
 /** The drawings' thumbnails as bitmaps, made again only when a drawing (or the size) changes. */
@@ -117,7 +118,9 @@ fun Timeline(
     val headerTop = { i: Int -> drag.top(view, i, rowTop(i)) }
     val cellBelow = { i: Int -> if (i == selRow) below else 0f }
     val latestHeaders by rememberUpdatedState(List(tl.rows.size) { headerTop(it) })
-    val latestRenamingRow by rememberUpdatedState(renamingRow?.first)
+    val latestRenamingRow by rememberUpdatedState(renamingRow?.first?.let { r -> tl.rows.indexOfFirst { it.index.toInt() == r } })
+    val deepest = tl.rows.maxOfOrNull { it.depth } ?: 0u
+    val indent = { i: Int -> tl.rows.getOrNull(i)?.let { listIndent(it.depth, deepest, z.layerColumn) } ?: 0f }
     val latestVisible by rememberUpdatedState(bottomTop - rowsTop)
     val latestRowsTop by rememberUpdatedState(rowsTop)
     Box(
@@ -133,9 +136,9 @@ fun Timeline(
                 // a tap on the selected row opens its menu
                 val row = latest.rows.getOrNull(i) ?: return@listGestures
                 if (row.selected) {
-                    onRowMenu(i, 110f, latestRowsTop + (latestHeaders.getOrNull(i) ?: 0f))
+                    onRowMenu(row.index.toInt(), 110f, latestRowsTop + (latestHeaders.getOrNull(i) ?: 0f))
                 } else {
-                    s.selectLayer(i.toUInt())
+                    s.selectLayer(row.index)
                     vm.changed()
                 }
             }
@@ -144,16 +147,21 @@ fun Timeline(
     for (i in 0 until rowCount) {
         val y = rowsTop + headerTop(i)
         if (y >= bottomTop) continue
+        // what is inside a dragged group rides along unseen
+        if (view?.riding?.contains(i.toUInt()) == true) continue
         val held = view?.takeIf { it.index.toInt() == i }
         // its place stays empty while its picture is dragged
         if (held != null && !held.inPlace) continue
         MovedRow(0f, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
-            RowCell(s, vm, i, tl, keys, live = held == null || held.scale == 1f, renamingRow = renamingRow, onRenamed = onRenamed)
+            RowCell(s, vm, i, tl, keys, indent(i), live = held == null || held.scale == 1f, renamingRow = renamingRow, onRenamed = onRenamed)
         }
     }
     view?.preview?.let { p ->
-        MovedRow(p.x - p.width / 2f, rowsTop + p.y - p.height / 2f, p.width, p.height, 1f, p.alpha) {
-            RowCell(s, vm, view.index.toInt(), tl, keys, live = false, renamingRow = null, onRenamed = {})
+        // shrinking into a group's row: the row at its size, scaled down
+        val k = (p.width / z.layerColumn).coerceIn(0.001f, 1f)
+        val i = view.index.toInt()
+        MovedRow(p.x - z.layerColumn / 2f, rowsTop + p.y - p.height / k / 2f, z.layerColumn, p.height / k, k, p.alpha) {
+            RowCell(s, vm, i, tl, keys, indent(i), live = false, renamingRow = null, onRenamed = {})
         }
     }
 
@@ -188,7 +196,7 @@ fun Timeline(
                         val cx = z.layerColumn + frameX(latest.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
                         onSettings(Popover.DRAWING_MENU, cx, rulerTop + z.timelineRuler + i * z.timelineRow)
                     } else {
-                        if (row != null) s.selectLayer(i.toUInt())
+                        if (row != null) s.selectLayer(row.index)
                         s.goToFrame(f)
                         vm.changed()
                     }
@@ -241,7 +249,7 @@ fun Timeline(
         }
     }
 
-    BottomBar(s, vm, w, bottomTop, tl, onCurves = { onSettings(Popover.EASING, z.curvesX + 22f, bottomTop) })
+    BottomBar(s, vm, w, bottomTop, tl, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { onSettings(Popover.EASING, z.curvesX + 22f, bottomTop) })
 }
 
 /**
@@ -256,6 +264,7 @@ private fun RowCell(
     i: Int,
     tl: TimelineInfo,
     keys: List<KeyRowInfo>,
+    indent: Float,
     live: Boolean,
     renamingRow: Pair<Int, String>?,
     onRenamed: () -> Unit,
@@ -263,14 +272,33 @@ private fun RowCell(
     val t = Look.theme
     val z = Look.sizes
     val row = tl.rows.getOrNull(i)
+    val index = row?.index ?: 0u
     val selected = row?.selected == true
     val under = rgb(if (selected) t.rowSelected else t.row)
+    // the row's box starts past its groups' indent; a masked row's arrow, a group's triangle and
+    // folder go before its name
+    var shift = indent
+    Box(Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = indent.dp).background(under))
+    if (row?.clipped == true) {
+        ClipArrow(shift, 0f, z.timelineRow)
+        shift += z.clipShift
+    }
+    if (row?.group == true) {
+        Disclosure(shift, z.timelineRow, row.collapsed, under, live) {
+            s.setGroupCollapsed(LayerList.ROWS, row.index, !row.collapsed)
+            vm.changed()
+        }
+        shift += z.groupShift
+        At(14f + shift, (z.timelineRow - z.layerThumb) / 2f, z.layerThumb, z.layerThumb) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ACTION_GROUP, rgb(t.foreground), under) }
+        }
+        shift += z.layerThumb + 6f
+    }
     Box(
-        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).background(under)
-            .padding(start = (14f + if (row?.clipped == true) z.clipShift else 0f).dp),
+        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = (14f + shift).dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (live && renamingRow != null && renamingRow.first == i) {
+        if (live && renamingRow != null && row != null && renamingRow.first == row.index.toInt()) {
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             var text by remember { mutableStateOf(renamingRow.second) }
             androidx.compose.foundation.text.BasicTextField(
@@ -281,7 +309,7 @@ private fun RowCell(
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
-                    s.renameLayer(i.toUInt(), text)
+                    s.renameLayer(index, text)
                     onRenamed()
                     vm.changed()
                 }),
@@ -293,14 +321,12 @@ private fun RowCell(
         }
     }
     val visible = row?.visible ?: tl.backgroundVisible
-    // a row masked by the one under it: the mask's arrow before its name
-    if (row?.clipped == true) ClipArrow(0f, 0f, z.timelineRow)
     if (row != null) RowMarkers(0f, 0f, z.timelineRow, row.locked, row.fillReference, z.rowEyeX, row.visible, under)
     val eye = if (visible) Icon.EYE else Icon.EYE_CLOSED
     At(z.rowEyeX, (z.timelineRow - 38f) / 2f, 38f, 38f) {
         if (live) {
             IconButton(eye, on = false, modifier = Modifier.fillMaxSize().background(under)) {
-                if (row != null) s.setLayerVisible(i.toUInt(), !visible) else s.setBackgroundVisible(!visible)
+                if (row != null) s.setLayerVisible(index, !visible) else s.setBackgroundVisible(!visible)
                 vm.changed()
             }
         } else {
@@ -376,12 +402,19 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the rows' cells
         tl.rows.forEachIndexed { i, row ->
             val y = rowY(i)
+            if (row.group) {
+                // a group's one cell, over its frames (the scene's whole length unless bounded)
+                val end = if (row.spanEnd == 0u) tl.length else row.spanEnd
+                val gx = x(row.spanStart)
+                val gw = x(maxOf(end, row.spanStart) + 1u) - u - gx
+                drawRoundRect(rgb(t.foreground).copy(alpha = z.groupCellAlpha), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
+            }
             for (cell in row.cells) {
                 if (cell.clear) continue // an empty drawing shows as an empty frame
                 val cx = x(cell.start)
                 if (cx > size.width || cx + cellWidth(cell.length, fw) * u < 0f) continue
                 val slot = IntSize(((fw - 1) * u).toInt().coerceAtLeast(1), rowH.toInt())
-                val image = thumbs.get(s, i, cell, slot)
+                val image = thumbs.get(s, row.index.toInt(), cell, slot)
                 for (k in 0 until cell.length.toInt()) {
                     val sx = cx + k * fw * u
                     if (k == 0) checker(sx, y, (fw - 1) * u, rowH) else drawRect(rgb(t.cellHold), Offset(sx, y), Size((fw - 1) * u, rowH))
@@ -534,14 +567,11 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
 }
 
 @Composable
-private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onCurves: () -> Unit) {
+private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onAdd: () -> Unit, onCurves: () -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     At(0f, top, 44f, 44f) {
-        IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {
-            s.addLayer()
-            vm.changed()
-        }
+        IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) { onAdd() }
     }
     At(220f, top, 44f, 44f) {
         IconButton(Icon.MAGNET, on = tl.magnetic, modifier = Modifier.fillMaxSize()) {

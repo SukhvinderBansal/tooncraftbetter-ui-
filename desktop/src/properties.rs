@@ -180,23 +180,17 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     );
     let tabs =
         Rect::from_min_size(pos2(panel.left() + 7.0, panel.top() + 50.0), vec2(chrome::PANEL_WIDTH - 14.0, 32.0));
-    // the drawing layer's tab is named by its kind
-    let kind = session
-        .drawing_layers()
-        .into_iter()
-        .find(|l| l.selected)
-        .map_or_else(|| "Pixel Layer".to_owned(), |l| l.kind_label);
-    if let Some(i) = crate::popovers::segmented(
-        ui,
-        tabs,
-        &[kind.as_str(), "Animation Layer"],
-        state.properties_tab,
-        "properties tab",
-    ) {
-        state.properties_tab = i;
+    // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs
+    let labels = session.property_tabs();
+    let alone = labels.is_empty();
+    if !alone {
+        let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+        if let Some(i) = crate::popovers::segmented(ui, tabs, &names, state.properties_tab, "properties tab") {
+            state.properties_tab = i;
+        }
     }
     let w = chrome::PANEL_WIDTH - 14.0;
-    let animation = state.properties_tab == 1;
+    let animation = alone || state.properties_tab == 1;
     if state.effects_page {
         crate::effects::add_page(ui, session, state, panel, animation);
         return;
@@ -205,7 +199,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         blend_page(ui, session, state, panel, animation);
         return;
     }
-    let top = tabs.bottom() + 12.0;
+    let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };
     let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
     if blending.top() > panel.bottom() {
@@ -230,10 +224,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
             state.blend_scroll = None;
         }
     }
-    if !animation {
+    if !animation || alone {
         crate::transform::card(ui, session, state, panel.left() + 7.0, blending.bottom() + 12.0, w);
     }
-    if animation {
+    if animation && !alone {
         let playback =
             Rect::from_min_size(pos2(panel.left() + 7.0, blending.bottom() + 12.0), vec2(w, 40.0 + 47.0 * 2.0));
         if playback.bottom() > panel.bottom() {

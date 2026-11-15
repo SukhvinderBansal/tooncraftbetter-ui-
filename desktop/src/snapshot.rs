@@ -264,6 +264,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
+    group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -275,6 +276,60 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The transform tool on groups: `layers-group-transform` (a group of two strokes over the drawing's
+/// two layers, turned a little by the Transform card, its box tapped: the menu with Enter Group) and
+/// `properties-group-rows` (a group of rows holding a stroked row, chosen: the gizmo round the row's
+/// stroke, the Properties panel with no tabs and the group's Transform card).
+fn group_transform_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32, f32)) {
+    if scene != "layers-group-transform" && scene != "properties-group-rows" {
+        return;
+    }
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x,
+            y,
+            pressure: 0.8,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 3.0;
+            pen(phase, pw * (x0 + (x1 - x0) * t), ph * (y0 + (y1 - y0) * t));
+        }
+    };
+    if scene == "properties-group-rows" {
+        session.add_row_group();
+        session.add_layer();
+        stroke(0.2, 0.36, 0.45, 0.42);
+        session.select_layer(0);
+        session.tap_tool(tooncraft_core::Tool::Pointer);
+        return;
+    }
+    // a brush on an open group paints a new layer at its top
+    session.add_layer_group();
+    stroke(0.18, 0.36, 0.45, 0.42);
+    session.select_drawing_layer(0);
+    stroke(0.2, 0.47, 0.46, 0.4);
+    session.select_drawing_layer(0);
+    session.tap_tool(tooncraft_core::Tool::Pointer);
+    session.set_transform_field(tooncraft_core::TransformField::Rotation, 12.0);
+    if let Some(g) = session.transform_gizmo()
+        && let (Some(a), Some(b)) = (g.corners.first(), g.corners.get(2))
+    {
+        let k = pw / w;
+        let (x, y) = ((a.x + b.x) / 2.0 * k, (a.y + b.y) / 2.0 * k);
+        pen(Phase::Down, x, y);
+        pen(Phase::Up, x, y);
+    }
 }
 
 /// Rows dragged to a new place: `layers-drag` (a third layer, the top one, dragged down over the

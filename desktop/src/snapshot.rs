@@ -51,6 +51,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
     }
+    // `layers-mask`: a thick red stroke on the top layer, masked by the stroke under it (its arrow
+    // in the panel), the lower layer's menu open (Hide Mask)
+    if scene == "layers-mask" {
+        session.set_colour(0xE5_43_2B);
+        session.set_brush_size(1.0);
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 3.0;
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw as f32 * (0.3 + 0.45 * t),
+                y: ph as f32 * 0.4,
+                pressure: 1.0,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+        session.layer_action(0, tooncraft_core::LayerAction::ToggleMask);
+        state.layer_menu = Some((1, 225.0));
+    }
     // `layers-markers`: the row and the drawing layer locked and set as fill references
     if scene == "layers-markers" {
         session.row_action(0, tooncraft_core::RowAction::Lock);

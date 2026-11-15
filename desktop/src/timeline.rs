@@ -76,9 +76,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         p.rect_filled(row_rect, 0, c(if selected { DARK.row_selected } else { DARK.row }));
         let name = row.map_or("Background", |r| r.name.as_str());
         let renaming = state.renaming_row.as_ref().is_some_and(|(r, _)| *r == i);
+        // a row masked by the one under it: the mask's arrow first, its name moved along
+        let shift = if row.is_some_and(|r| r.clipped) {
+            crate::layers::clip_arrow(&p, row_rect);
+            chrome::CLIP_SHIFT
+        } else {
+            0.0
+        };
         if renaming {
-            let field =
-                Rect::from_min_size(pos2(row_rect.left() + 14.0, row_rect.center().y - 12.0), vec2(150.0, 24.0));
+            let field = Rect::from_min_size(
+                pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - 12.0),
+                vec2(150.0 - shift, 24.0),
+            );
             let mut done = false;
             if let Some((_, text)) = state.renaming_row.as_mut() {
                 let edit = ui.put(field, egui::TextEdit::singleline(text).font(egui::FontId::proportional(15.0)));
@@ -91,7 +100,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         } else {
             label(
                 &p,
-                pos2(row_rect.left() + 14.0, row_rect.center().y),
+                pos2(row_rect.left() + 14.0 + shift, row_rect.center().y),
                 Align2::LEFT_CENTER,
                 name,
                 15.0,

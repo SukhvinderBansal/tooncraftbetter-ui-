@@ -61,9 +61,16 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
     let p = ui.painter().clone();
     p.rect_filled(row, 0, c(if layer.selected { DARK.row_selected } else { DARK.row }));
     let response = ui.interact(row, ui.scope_id().with(("drawing layer", i)), Sense::click());
+    // a masked layer: the mask's arrow first, the rest moved along
+    let shift = if layer.clipped {
+        clip_arrow(&p, row);
+        chrome::CLIP_SHIFT
+    } else {
+        0.0
+    };
     // the thumbnail over the checker
     let thumb = Rect::from_min_size(
-        pos2(row.left() + chrome::LAYER_THUMB_X, row.top() + chrome::LAYER_THUMB_Y),
+        pos2(row.left() + chrome::LAYER_THUMB_X + shift, row.top() + chrome::LAYER_THUMB_Y),
         vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
     );
     crate::timeline::checker(&p, thumb);
@@ -73,7 +80,7 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
         p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
     // the type badge: a pixel layer's dot grid, a vector layer's curve
-    let badge = pos2(row.left() + chrome::LAYER_BADGE_X + chrome::LAYER_BADGE / 2.0, row.center().y);
+    let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
     p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
     if layer.vector {
         let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
@@ -86,10 +93,10 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
         }
     }
     // the name, or a field while it is renamed
-    let name_at = pos2(row.left() + chrome::LAYER_NAME_X, row.center().y);
+    let name_at = pos2(row.left() + chrome::LAYER_NAME_X + shift, row.center().y);
     let renaming = state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
     if renaming {
-        let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0, 24.0));
+        let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0 - shift, 24.0));
         let mut done = false;
         if let Some((_, text)) = state.renaming.as_mut() {
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
@@ -116,6 +123,17 @@ fn layer_row(ui: &mut Ui, session: &Session, state: &mut UiState, i: usize, laye
             session.select_drawing_layer(i as u32);
         }
     }
+}
+
+/// The arrow a row masked by the one under it shows at its left, in the foreground's colour faded.
+pub fn clip_arrow(p: &egui::Painter, row: Rect) {
+    let column = Rect::from_min_size(
+        pos2(row.left() + chrome::CLIP_ARROW_X, row.center().y - chrome::CLIP_ARROW_HEIGHT / 2.0),
+        vec2(chrome::CLIP_ARROW_WIDTH, chrome::CLIP_ARROW_HEIGHT),
+    );
+    let icon = Rect::from_center_size(column.center(), vec2(chrome::CLIP_ARROW_HEIGHT, chrome::CLIP_ARROW_HEIGHT));
+    let colour = c(DARK.foreground).gamma_multiply(chrome::CLIP_ARROW_ALPHA);
+    crate::icons::draw_on(&p.with_clip_rect(column), icon, Icon::ClippingMask, colour, colour);
 }
 
 /// A layer's thumbnail as a texture, made again only when the layer changed.

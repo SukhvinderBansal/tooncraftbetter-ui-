@@ -39,6 +39,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         state.layer_menu = None;
     }
     let layers = session.drawing_layers();
+    let deepest = layers.iter().map(|l| l.depth).max().unwrap_or(0);
     // the rows, where a drag puts them; a press held on one lifts it to drag it elsewhere
     let list_top = panel.top() + chrome::PANEL_HEADER;
     let area = ListArea {
@@ -54,10 +55,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     };
     let fits = |r: &Rect| r.bottom() <= panel.bottom() + 0.5;
     let rows: Vec<Option<Rect>> = (0..layers.len()).map(|i| Some(row_at(i)).filter(fits)).collect();
-    // the eyes are buttons of their own, and a row being renamed is a text field
+    // the eyes and the groups' triangles are buttons of their own, and a row being renamed is a
+    // text field
     let mut blocked: Vec<Rect> = rows.iter().flatten().map(|r| eye_rect(*r)).collect();
+    for (layer, row) in layers.iter().zip(&rows) {
+        if let Some(r) = row.filter(|_| layer.group) {
+            blocked.push(disclosure_rect(r, indent_of(layer, deepest)));
+        }
+    }
     if let Some((r, _)) = &state.renaming
-        && let Some(Some(rect)) = rows.get(*r)
+        && let Some(Some(rect)) = layers.iter().position(|l| l.index as usize == *r).and_then(|k| rows.get(k))
     {
         blocked.push(*rect);
     }
@@ -66,38 +73,48 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     {
         // a tap: the selected layer's menu, or another layer selected
         if layer.selected {
-            state.layer_menu = Some((i, row_at(i).center().y));
+            state.layer_menu = Some((layer.index as usize, row_at(i).center().y));
             state.add_menu = None;
         } else {
-            session.select_drawing_layer(i as u32);
+            session.select_drawing_layer(layer.index);
         }
     }
+    let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
     for (i, layer) in layers.iter().enumerate() {
         let Some(row) = rows.get(i).copied().flatten() else { continue };
+        if riding(i) {
+            continue;
+        }
+        let indent = indent_of(layer, deepest);
         match view.as_ref().filter(|v| v.index as usize == i) {
             // its place stays empty while its picture is dragged
             Some(v) if !v.in_place => {}
             Some(v) if v.scale != 1.0 => {
-                layer_row(ui, &area.lifted(ui, row, v.scale), session, state, i, layer, row, false)
+                layer_row(ui, &area.lifted(ui, row, v.scale), session, state, layer, row, indent, false)
             }
-            _ => layer_row(ui, &p, session, state, i, layer, row, true),
+            _ => layer_row(ui, &p, session, state, layer, row, indent, true),
         }
     }
     if let Some(v) = &view
         && let Some((rect, painter)) = area.preview(ui, v)
         && let Some(layer) = layers.get(v.index as usize)
     {
-        layer_row(ui, &painter, session, state, v.index as usize, layer, rect, false);
+        layer_row(ui, &painter, session, state, layer, rect, indent_of(layer, deepest), false);
     }
     if let Some(y) = state.add_menu {
         add_menu(ui, session, state, panel, y);
     }
     if let Some((index, y)) = state.layer_menu {
-        match layers.get(index) {
-            Some(_) => layer_menu(ui, session, state, panel, index, y),
-            None => state.layer_menu = None,
+        match layers.iter().any(|l| l.index as usize == index) {
+            true => layer_menu(ui, session, state, panel, index, y),
+            false => state.layer_menu = None,
         }
     }
+}
+
+/// How far a layer's row moves right for the groups it is in.
+fn indent_of(layer: &DrawingLayerInfo, deepest: u32) -> f32 {
+    chrome::list_indent(layer.depth, deepest, chrome::PANEL_WIDTH)
 }
 
 /// The eye button's place on a layer's row.
@@ -105,27 +122,54 @@ fn eye_rect(row: Rect) -> Rect {
     Rect::from_center_size(pos2(row.left() + chrome::LAYER_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0))
 }
 
-/// Layer `i`'s row in `row`, drawn with `p`; `live`, its eye and name field work (else it is the
-/// lifted row or its picture).
+/// A group's folding triangle's place on its row, moved `indent` right.
+pub fn disclosure_rect(row: Rect, indent: f32) -> Rect {
+    Rect::from_min_size(
+        pos2(row.left() + indent + chrome::DISCLOSURE_X, row.top()),
+        vec2(chrome::DISCLOSURE_WIDTH, row.height()),
+    )
+}
+
+/// A group's folding triangle in `rect`: pointing down while open.
+pub fn disclosure(p: &egui::Painter, rect: Rect, collapsed: bool, under: u32) {
+    let icon = if collapsed { Icon::DisclosureClosed } else { Icon::DisclosureOpen };
+    let side = rect.width();
+    let at = Rect::from_center_size(rect.center(), vec2(side, side));
+    crate::icons::draw_on(p, at, icon, c(DARK.foreground), c(under));
+}
+
+/// Layer `layer`'s row in `row`, its content moved `indent` right for its groups, drawn with `p`;
+/// `live`, its eye, triangle and name field work (else it is the lifted row or its picture).
 #[allow(clippy::too_many_arguments)]
 fn layer_row(
     ui: &mut Ui,
     p: &egui::Painter,
     session: &Session,
     state: &mut UiState,
-    i: usize,
     layer: &DrawingLayerInfo,
     row: Rect,
+    indent: f32,
     live: bool,
 ) {
-    p.rect_filled(row, 0, c(if layer.selected { DARK.row_selected } else { DARK.row }));
-    // a masked layer: the mask's arrow first, the rest moved along
-    let shift = if layer.clipped {
+    let i = layer.index as usize;
+    let under = if layer.selected { DARK.row_selected } else { DARK.row };
+    // the row's box starts past its groups' indent
+    p.rect_filled(row.with_min_x(row.left() + indent), 0, c(under));
+    let row = row.translate(vec2(indent, 0.0));
+    // a masked layer: the mask's arrow first; a group: its triangle; the rest moved along
+    let mut shift = 0.0;
+    if layer.clipped {
         clip_arrow(p, row);
-        chrome::CLIP_SHIFT
-    } else {
-        0.0
-    };
+        shift += chrome::CLIP_SHIFT;
+    }
+    if layer.group {
+        let rect = disclosure_rect(row.translate(vec2(shift, 0.0)), 0.0);
+        disclosure(p, rect, layer.collapsed, under);
+        if live && ui.interact(rect, ui.scope_id().with(("fold layer", layer.id)), Sense::click()).clicked() {
+            session.set_group_collapsed(LayerList::DrawingLayers, layer.index, !layer.collapsed);
+        }
+        shift += chrome::GROUP_SHIFT;
+    }
     // the thumbnail over the checker
     let thumb = Rect::from_min_size(
         pos2(row.left() + chrome::LAYER_THUMB_X + shift, row.top() + chrome::LAYER_THUMB_Y),
@@ -137,12 +181,13 @@ fn layer_row(
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
         p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
-    // the type badge: a pixel layer's dot grid, a vector layer's curve
+    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder
     let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
     p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
-    if layer.vector {
+    if layer.vector || layer.group {
         let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
-        crate::icons::draw_on(p, r, Icon::BadgeVector, c(DARK.foreground), c(DARK.badge));
+        let icon = if layer.group { Icon::ActionGroup } else { Icon::BadgeVector };
+        crate::icons::draw_on(p, r, icon, c(DARK.foreground), c(DARK.badge));
     } else {
         for dy in [-3.0, 0.0, 3.0] {
             for dx in [-3.0, 0.0, 3.0] {
@@ -154,7 +199,7 @@ fn layer_row(
     let name_at = pos2(row.left() + chrome::LAYER_NAME_X + shift, row.center().y);
     let renaming = live && state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
     if renaming {
-        let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0 - shift, 24.0));
+        let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0 - shift - indent, 24.0));
         let mut done = false;
         if let Some((_, text)) = state.renaming.as_mut() {
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
@@ -167,7 +212,8 @@ fn layer_row(
     } else {
         label(p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(DARK.foreground));
     }
-    let under = if layer.selected { DARK.row_selected } else { DARK.row };
+    // the markers and the eye stay at the row's right
+    let row = row.translate(vec2(-indent, 0.0));
     markers_on(p, row, layer.locked, layer.fill_reference, chrome::LAYER_EYE_X, layer.visible, under);
     let eye = eye_rect(row);
     let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
@@ -281,7 +327,8 @@ fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
     if let Some(action) = menu_rows(ui, &p, card, &groups, "layer action") {
         state.layer_menu = None;
         if action == LayerAction::Rename {
-            let name = session.drawing_layers().get(index).map(|l| l.name.clone()).unwrap_or_default();
+            let layers = session.drawing_layers();
+            let name = layers.iter().find(|l| l.index as usize == index).map(|l| l.name.clone()).unwrap_or_default();
             state.renaming = Some((index, name));
         } else {
             session.layer_action(index as u32, action);
@@ -299,7 +346,10 @@ fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y:
             session.add_drawing_layer();
             state.add_menu = None;
         }
-        Some(_) => state.add_menu = None,
+        Some(_) => {
+            session.add_layer_group();
+            state.add_menu = None;
+        }
         None if clicked_outside(ui, card) => state.add_menu = None,
         None => {}
     }

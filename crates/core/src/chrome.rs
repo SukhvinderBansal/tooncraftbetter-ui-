@@ -195,6 +195,26 @@ pub const CLIP_ARROW_WIDTH: f32 = 14.0;
 pub const CLIP_ARROW_HEIGHT: f32 = 38.0;
 pub const CLIP_ARROW_ALPHA: f32 = 0.7;
 pub const CLIP_SHIFT: f32 = CLIP_ARROW_X + CLIP_ARROW_WIDTH + 6.0 - 14.0;
+/// A group's row (a Layers panel row or a timeline row): its folding triangle's column (its left
+/// from the row's and its width), and how far what follows moves right (the row's left margin 4 in
+/// place of 14, the triangle, then a gap of 6). Rows in groups move right by `list_indent`.
+pub const DISCLOSURE_X: f32 = 4.0;
+pub const DISCLOSURE_WIDTH: f32 = 20.0;
+pub const GROUP_SHIFT: f32 = DISCLOSURE_X + DISCLOSURE_WIDTH + 6.0 - 14.0;
+/// The most a row moves right a level deeper in groups, and the width a list keeps clear of it.
+pub const GROUP_INDENT: f32 = 12.0;
+pub const GROUP_INDENT_KEEP: f32 = 190.0;
+/// A group of rows' cell in the frames grid: the foreground at this alpha.
+pub const GROUP_CELL_ALPHA: f32 = 0.15;
+
+/// How far a row `depth` levels deep in groups moves right in a list `width` wide whose deepest row
+/// is `deepest` levels deep: each level as much as fits, at most [`GROUP_INDENT`].
+#[uniffi::export]
+pub fn list_indent(depth: u32, deepest: u32, width: f32) -> f32 {
+    let room = (width - GROUP_INDENT_KEEP).max(0.0);
+    let each = if deepest == 0 { GROUP_INDENT } else { GROUP_INDENT.min(room / deepest as f32) };
+    (each * depth as f32).min(room)
+}
 /// Menus: their width, rows, the gap round a group's separator, the padding at the ends, and the
 /// labels' left.
 pub const MENU_WIDTH: f32 = 230.0;
@@ -415,6 +435,10 @@ pub struct ChromeSizes {
     pub clip_arrow_height: f32,
     pub clip_arrow_alpha: f32,
     pub clip_shift: f32,
+    pub disclosure_x: f32,
+    pub disclosure_width: f32,
+    pub group_shift: f32,
+    pub group_cell_alpha: f32,
     pub menu_width: f32,
     pub menu_row: f32,
     pub menu_gap: f32,
@@ -478,6 +502,10 @@ pub fn chrome_sizes() -> ChromeSizes {
         clip_arrow_height: CLIP_ARROW_HEIGHT,
         clip_arrow_alpha: CLIP_ARROW_ALPHA,
         clip_shift: CLIP_SHIFT,
+        disclosure_x: DISCLOSURE_X,
+        disclosure_width: DISCLOSURE_WIDTH,
+        group_shift: GROUP_SHIFT,
+        group_cell_alpha: GROUP_CELL_ALPHA,
         menu_width: MENU_WIDTH,
         menu_row: MENU_ROW,
         menu_gap: MENU_GAP,
@@ -567,6 +595,10 @@ mod tests {
         assert!(row_markers(false, false, ROW_EYE_X).is_empty());
         let one = row_markers(true, false, ROW_EYE_X);
         assert_eq!(one, vec![RowMarker { icon: Icon::LockClosed, x: 132.0 }]);
+        // rows in groups: 12 a level while it fits, less when the tree is deep
+        assert_eq!(list_indent(2, 2, PANEL_WIDTH), 24.0);
+        assert_eq!(list_indent(1, 20, PANEL_WIDTH), 5.5);
+        assert_eq!(list_indent(3, 3, LAYER_COLUMN), (LAYER_COLUMN - 190.0).min(36.0));
         let both = row_markers(true, true, LAYER_EYE_X);
         assert_eq!(
             both,

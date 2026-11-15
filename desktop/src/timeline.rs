@@ -80,9 +80,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // a row's cell: its header, and in keyframe mode the selected row's property labels under it
     let below = |i: usize| if sel_row == Some(i) { keys.len() as f32 * chrome::KEY_ROW } else { 0.0 };
     let headers: Vec<Option<Rect>> = (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom())).collect();
+    let deepest = tl.rows.iter().map(|r| r.depth).max().unwrap_or(0);
+    let indent = |i: usize| tl.rows.get(i).map_or(0.0, |r| chrome::list_indent(r.depth, deepest, chrome::LAYER_COLUMN));
+    // the eyes and the groups' triangles are buttons of their own, and a row being renamed is a
+    // text field
     let mut blocked: Vec<Rect> = headers.iter().flatten().map(|r| eye_rect(*r)).collect();
+    for (i, (row, header)) in tl.rows.iter().zip(&headers).enumerate() {
+        if let Some(h) = header.filter(|_| row.group) {
+            blocked.push(crate::layers::disclosure_rect(h, indent(i)));
+        }
+    }
     if let Some((r, _)) = &state.renaming_row
-        && let Some(Some(rect)) = headers.get(*r)
+        && let Some(Some(rect)) = tl.rows.iter().position(|row| row.index as usize == *r).and_then(|k| headers.get(k))
     {
         blocked.push(*rect);
     }
@@ -93,12 +102,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if row.selected {
             let at = header_at(i);
             state.popover = Some(Popover::RowMenu);
-            state.menu_row = i;
+            state.menu_row = row.index as usize;
             state.popover_anchor = pos2(at.left() + 110.0, at.top());
         } else {
-            session.select_layer(i as u32);
+            session.select_layer(row.index);
         }
     }
+    let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
     // the column keeps its rows inside it as they slide
     let column = p.with_clip_rect(Rect::from_min_max(
         pos2(rect.left(), rows.top()),
@@ -106,7 +116,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     ));
     for i in 0..=n {
         let hr = header_at(i);
-        if hr.top() >= rows.bottom() {
+        if hr.top() >= rows.bottom() || riding(i) {
             continue;
         }
         let cell = Rect::from_min_size(hr.min, vec2(hr.width(), hr.height() + below(i)));
@@ -115,15 +125,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             Some(v) if !v.in_place => {}
             Some(v) if v.scale != 1.0 => {
                 let lifted = area.lifted(ui, cell, v.scale);
-                row_cell(ui, &lifted, session, state, i, tl, &keys, cell, false);
+                row_cell(ui, &lifted, session, state, i, tl, &keys, cell, indent(i), false);
             }
-            _ => row_cell(ui, &column, session, state, i, tl, &keys, cell, true),
+            _ => row_cell(ui, &column, session, state, i, tl, &keys, cell, indent(i), true),
         }
     }
     if let Some(v) = &view
         && let Some((cell, painter)) = area.preview(ui, v)
     {
-        row_cell(ui, &painter, session, state, v.index as usize, tl, &keys, cell, false);
+        let i = v.index as usize;
+        row_cell(ui, &painter, session, state, i, tl, &keys, cell, indent(i), false);
     }
     for i in 0..=n {
         let y = y_of(i);
@@ -134,6 +145,19 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let row = tl.rows.get(i);
         // the cells
         match row {
+            Some(r) if r.group => {
+                // a group's one cell, over its frames (the scene's whole length unless bounded)
+                let end = if r.span_end == 0 { tl.length } else { r.span_end };
+                let span = Rect::from_min_max(
+                    pos2(x_of(r.span_start), y),
+                    pos2(x_of(end.max(r.span_start) + 1) - 1.0, y + chrome::TIMELINE_ROW - 1.0),
+                );
+                clip.rect_filled(
+                    span,
+                    chrome::CELL_RADIUS,
+                    c(DARK.foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA),
+                );
+            }
             Some(r) => {
                 for cell in &r.cells {
                     let x = x_of(cell.start);
@@ -151,7 +175,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                     let ppp = ui.ctx().pixels_per_point();
                     let size =
                         [((fw - 1.0) * ppp).round().max(1.0) as u32, (chrome::TIMELINE_ROW * ppp).round() as u32];
-                    let texture = thumbnail(ui, session, state, i as u32, cell, size);
+                    let texture = thumbnail(ui, session, state, r.index, cell, size);
                     for k in 0..cell.length {
                         let slot =
                             Rect::from_min_size(pos2(x + k as f32 * fw, y), vec2(fw - 1.0, chrome::TIMELINE_ROW));
@@ -193,8 +217,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 state.popover = Some(Popover::DrawingMenu);
                 state.popover_anchor = pos2(x_of(tl.frame) + (fw - 1.0) / 2.0, y);
             } else {
-                if row.is_some() {
-                    session.select_layer(i as u32);
+                if let Some(r) = row {
+                    session.select_layer(r.index);
                 }
                 session.go_to_frame(frame);
             }
@@ -272,26 +296,44 @@ fn row_cell(
     tl: &TimelineInfo,
     keys: &[tooncraft_core::KeyRowInfo],
     cell: Rect,
+    indent: f32,
     live: bool,
 ) {
-    let row_rect = Rect::from_min_size(cell.min, vec2(cell.width(), chrome::TIMELINE_ROW));
+    let full = Rect::from_min_size(cell.min, vec2(cell.width(), chrome::TIMELINE_ROW));
     let row = tl.rows.get(i);
     let selected = row.is_some_and(|r| r.selected);
     let under = if selected { DARK.row_selected } else { DARK.row };
-    p.rect_filled(row_rect, 0, c(under));
+    // the row's box starts past its groups' indent
+    p.rect_filled(full.with_min_x(full.left() + indent), 0, c(under));
+    let row_rect = full.translate(vec2(indent, 0.0));
     let name = row.map_or("Background", |r| r.name.as_str());
-    let renaming = live && state.renaming_row.as_ref().is_some_and(|(r, _)| *r == i);
-    // a row masked by the one under it: the mask's arrow first, its name moved along
-    let shift = if row.is_some_and(|r| r.clipped) {
+    let renaming =
+        live && row.is_some_and(|r| state.renaming_row.as_ref().is_some_and(|(k, _)| *k == r.index as usize));
+    // a row masked by the one under it: the mask's arrow first; a group: its triangle and folder;
+    // its name moved along
+    let mut shift = 0.0;
+    if row.is_some_and(|r| r.clipped) {
         crate::layers::clip_arrow(p, row_rect);
-        chrome::CLIP_SHIFT
-    } else {
-        0.0
-    };
+        shift += chrome::CLIP_SHIFT;
+    }
+    if let Some(r) = row.filter(|r| r.group) {
+        let rect = crate::layers::disclosure_rect(row_rect.translate(vec2(shift, 0.0)), 0.0);
+        crate::layers::disclosure(p, rect, r.collapsed, under);
+        if live && ui.interact(rect, ui.scope_id().with(("fold row", r.index)), Sense::click()).clicked() {
+            session.set_group_collapsed(LayerList::Rows, r.index, !r.collapsed);
+        }
+        shift += chrome::GROUP_SHIFT;
+        let folder = Rect::from_min_size(
+            pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - chrome::LAYER_THUMB / 2.0),
+            vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
+        );
+        crate::icons::draw_on(p, folder, Icon::ActionGroup, c(DARK.foreground), c(under));
+        shift += chrome::LAYER_THUMB + 6.0;
+    }
     if renaming {
         let field = Rect::from_min_size(
             pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - 12.0),
-            vec2(150.0 - shift, 24.0),
+            vec2(150.0 - shift - indent, 24.0),
         );
         let mut done = false;
         if let Some((_, text)) = state.renaming_row.as_mut() {
@@ -306,6 +348,8 @@ fn row_cell(
         let at = pos2(row_rect.left() + 14.0 + shift, row_rect.center().y);
         label(p, at, Align2::LEFT_CENTER, name, 15.0, c(DARK.foreground));
     }
+    // the markers and the eye stay at the row's right
+    let row_rect = full;
     let visible = row.map_or(tl.background_visible, |r| r.visible);
     if let Some(r) = row {
         crate::layers::markers(p, row_rect, r.locked, r.fill_reference, chrome::ROW_EYE_X, r.visible, selected);
@@ -316,7 +360,7 @@ fn row_cell(
         crate::icons::draw_on(p, eye, icon, c(DARK.icon), c(DARK.background2));
     } else if icon_button(ui, eye, icon, false, true, &format!("eye {i}")).clicked() {
         match row {
-            Some(_) => session.set_layer_visible(i as u32, !visible),
+            Some(r) => session.set_layer_visible(r.index, !visible),
             None => session.set_background_visible(!visible),
         }
     }
@@ -522,7 +566,8 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
 fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl: &TimelineInfo) {
     let sq = |x: f32| Rect::from_min_size(pos2(bar.left() + x, bar.top()), vec2(44.0, 44.0));
     if icon_button(ui, sq(0.0), Icon::Add, false, true, "add layer").clicked() {
-        session.add_layer();
+        state.popover = Some(Popover::AddRowMenu);
+        state.popover_anchor = pos2(bar.left() + 22.0, bar.top());
     }
     if icon_button(ui, sq(220.0), Icon::Magnet, tl.magnetic, true, "magnetic").clicked() {
         session.set_magnetic(!tl.magnetic);

@@ -94,11 +94,15 @@ impl ListArea {
     }
 
     /// The picture following the pointer: the rectangle to draw the row in, and a painter showing
-    /// it at its opacity.
+    /// it at its opacity (and, shrinking into a group's row, at its size).
     pub fn preview(&self, ui: &Ui, view: &ListDragView) -> Option<(Rect, Painter)> {
         let p = view.preview?;
-        let rect = Rect::from_center_size(pos2(self.origin.x + p.x, self.origin.y + p.y), vec2(p.width, p.height));
+        let centre = pos2(self.origin.x + p.x, self.origin.y + p.y);
+        let k = if self.width > 0.0 { (p.width / self.width).clamp(0.0, 1.0) } else { 1.0 };
+        let size = if k > 0.0 { vec2(p.width / k, p.height / k) } else { vec2(p.width, p.height) };
+        let rect = Rect::from_center_size(centre, size);
         let layer = LayerId::new(Order::Foreground, ui.scope_id().with(("drag preview", self.list as u8)));
+        ui.ctx().set_transform_layer(layer, TSTransform::new(centre.to_vec2() * (1.0 - k), k));
         let mut painter = ui.ctx().layer_painter(layer);
         painter.set_opacity(p.alpha);
         Some((rect, painter))

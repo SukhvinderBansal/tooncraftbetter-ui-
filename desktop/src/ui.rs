@@ -92,6 +92,8 @@ pub enum Popover {
     Loop,
     Colour,
     RowMenu,
+    /// The timeline's "+": a group of rows or a row.
+    AddRowMenu,
     DrawingMenu,
     Scenes,
     /// The brush library, for the brush tool in hand.
@@ -273,6 +275,13 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
         if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
             session.answer_scaling_prompt(i == 1);
+        }
+    }
+    // a drag refused by a locked group: unlock it?
+    if let Some(ask) = session.locked_group_prompt() {
+        let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
+        if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+            session.answer_locked_group_prompt(i == 1);
         }
     }
     let colour_open = state.popover == Some(Popover::Colour);
@@ -624,8 +633,22 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             r
         }
+        Popover::AddRowMenu => {
+            let groups = vec![vec![(true, "Group".to_owned()), (false, "Layer".to_owned())]];
+            let (picked, r) = crate::popovers::menu_above(ui, "add row menu", state.popover_anchor, 230.0, &groups);
+            if let Some(group) = picked {
+                state.popover = None;
+                if group {
+                    session.add_row_group();
+                } else {
+                    session.add_layer();
+                }
+                return;
+            }
+            r
+        }
         Popover::RowMenu => {
-            let row = tl.rows.get(state.menu_row);
+            let row = tl.rows.iter().find(|r| r.index as usize == state.menu_row);
             let groups: Vec<Vec<_>> = session
                 .row_menu(state.menu_row as u32)
                 .into_iter()

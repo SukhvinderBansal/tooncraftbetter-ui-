@@ -280,7 +280,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// Rows dragged to a new place: `layers-drag` (a third layer, the top one, dragged down over the
 /// second's lower part: the rows making room under the second, its picture under the pointer),
 /// `layers-lift` (the top layer held still: grown in its place) and `timeline-drag` (three rows,
-/// the top one dragged the same way in the timeline's layer column).
+/// the top one dragged the same way in the timeline's layer column). Groups: `layers-group` (an open
+/// group holding a stroked layer and a folded group, over two layers) and `timeline-group` (a group
+/// of rows holding a stroked row, over the first row).
 fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
     use tooncraft_core::LayerList;
     use tooncraft_core::chrome::{LAYER_COLUMN, PANEL_ROW, PANEL_WIDTH};
@@ -302,6 +304,23 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
         }
     };
     let (list, width) = match scene {
+        "layers-group" => {
+            session.add_drawing_layer();
+            stroke(0.3, 0.55, 0.7, 0.5);
+            session.add_layer_group();
+            session.add_layer_group();
+            session.set_group_collapsed(LayerList::DrawingLayers, 1, true);
+            session.select_drawing_layer(0);
+            session.add_drawing_layer();
+            stroke(0.25, 0.4, 0.75, 0.62);
+            return;
+        }
+        "timeline-group" => {
+            session.add_row_group();
+            session.add_layer();
+            stroke(0.3, 0.45, 0.7, 0.6);
+            return;
+        }
         "layers-drag" | "layers-lift" => {
             session.add_drawing_layer();
             stroke(0.3, 0.55, 0.7, 0.5);
@@ -782,7 +801,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         return;
     }
     session.set_timeline_expanded(true);
-    if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes", "timeline-drag"].contains(&scene)
+    if !["drawn", "onion", "loop", "rowmenu", "drawingmenu", "scenes", "timeline-drag", "timeline-group"]
+        .contains(&scene)
         && !scene.starts_with("layers")
         && !scene.starts_with("colour")
         && !scene.starts_with("export")

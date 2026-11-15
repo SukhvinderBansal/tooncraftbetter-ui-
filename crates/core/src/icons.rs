@@ -148,6 +148,9 @@ pub enum Icon {
     /// Create Mask: a faint sheet in a frame with a disc on it.
     ClippingMask,
     Mask,
+    /// A group's folding triangle: pointing right while folded, down while open.
+    DisclosureClosed,
+    DisclosureOpen,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -873,6 +876,8 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             faded(&rounded(15.0, 15.0, 35.0, 35.0, 2.5), 0.35),
             disc(25.0, 25.0, 6.5),
         ],
+        Icon::DisclosureClosed => vec![fill(&[(19.0, 15.0), (33.0, 25.0), (19.0, 35.0)])],
+        Icon::DisclosureOpen => vec![fill(&[(15.0, 19.0), (35.0, 19.0), (25.0, 33.0)])],
     }
 }
 
@@ -986,6 +991,8 @@ mod tests {
             Icon::ClippingMask,
             Icon::Mask,
             Icon::Chevron,
+            Icon::DisclosureClosed,
+            Icon::DisclosureOpen,
             Icon::ColourClassic,
             Icon::ColourWheel,
             Icon::ColourValues,

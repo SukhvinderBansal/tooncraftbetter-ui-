@@ -30,6 +30,7 @@ pub mod settings;
 mod settings_api;
 mod tool_api;
 pub mod touch;
+mod transform_api;
 
 #[cfg(target_os = "android")]
 mod render;
@@ -58,7 +59,10 @@ pub use brush_editor::{
 };
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
-pub use editor::{CellInfo, DrawingLayerInfo, Editor, KeyRowInfo, RowInfo, TimelineInfo, Tool, Viewport};
+pub use editor::{
+    CellInfo, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, KeyRowInfo, RowInfo, ScalingMode, TimelineInfo, Tool,
+    TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,
@@ -81,6 +85,10 @@ pub use settings_api::{
 pub use tool_api::{FillBlendMode, FillControl, FillOptions};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
+pub use transform_api::{
+    TransformLooks, TransformOptions, scaling_mode_available, scaling_mode_icon, scaling_mode_label, scaling_modes,
+    transform_action_icon, transform_looks,
+};
 
 /// A canvas's size in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]

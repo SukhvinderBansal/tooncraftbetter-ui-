@@ -1,25 +1,32 @@
 //! The pictures effects make for a frame, kept until what they were made from changes.
 //!
-//! A drawing layer with effects shows the picture its effects make of it. A row with effects
-//! shows its drawing's layers laid together (each with its own effects and opacity) with the
-//! row's effects run over them, as one picture, at the row's opacity.
+//! A drawing layer with effects shows the picture its effects make of it, in its own coordinates
+//! (its transform places it after). A row with effects shows its drawing's layers laid together
+//! where they show on the canvas (each with its own effects, transform and opacity) with the row's
+//! effects run over them, as one picture, at the row's opacity.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{EffectKind, drawn_at, render};
+use crate::geom::Affine;
 use crate::project::{AnimationLayer, Clip, Drawing, Id};
 use crate::raster::Raster;
+use crate::transform::{is_identity, place};
 
-/// A drawing layer's or row's turn and scale onto the canvas: none yet (layers aren't moved).
+/// A row's turn and scale onto the canvas: none (rows aren't moved; their layers are).
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// What a picture of effects was made from: the pictures under them (by their tiles' versions,
-/// and their opacities), the effects' settings and the working size.
+/// their opacities and where they show), the effects' settings and the working size.
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
-    sources: Vec<(Vec<u64>, u32)>,
+    sources: Vec<(Vec<u64>, u32, [u32; 6])>,
     effects: Vec<EffectKind>,
     cap: u32,
+}
+
+fn bits(m: Affine) -> [u32; 6] {
+    [m.a, m.b, m.c, m.d, m.e, m.f].map(f32::to_bits)
 }
 
 /// A picture's size and its tiles' versions: the same for the same pixels (copies share tiles).
@@ -52,22 +59,36 @@ impl EffectCache {
         let mut live = HashSet::new();
         for row in clip.layers.iter().filter(|r| r.visible) {
             let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { continue };
-            self.update_row(row, d, frame, cap, &mut live);
+            self.update_row(row, d, (frame, clip.fps), cap, &mut live);
         }
         self.entries.retain(|id, _| live.contains(id));
     }
 
-    fn update_row(&mut self, row: &AnimationLayer, d: &Drawing, frame: u32, cap: u32, live: &mut HashSet<Id>) {
+    fn update_row(
+        &mut self,
+        row: &AnimationLayer,
+        d: &Drawing,
+        (frame, fps): (u32, u32),
+        cap: u32,
+        live: &mut HashSet<Id>,
+    ) {
         let local = i64::from(frame) - i64::from(d.start);
+        let world = |l: &crate::project::DrawingLayer| row.world_of(l, frame, local, fps, true);
         for l in d.layers.iter().filter(|l| l.visible) {
             let effects = drawn_at(&l.effects, local);
             if effects.is_empty() {
                 continue;
             }
             live.insert(l.id);
-            let key = Key { sources: vec![(fingerprint(&l.pixels), 0)], effects, cap };
+            // the effects work in the layer's own space; a shadow in global space reads its turn
+            // and scale
+            let m = world(l);
+            // only a shadow in global space reads the turn and scale: the others are made once
+            let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
+            let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
+            let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear))], effects, cap };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
-                let made = render::apply(&l.pixels, &key.effects, cap, IDENTITY);
+                let made = render::apply(&l.pixels, &key.effects, cap, [m.a, m.b, m.c, m.d]);
                 self.entries.insert(l.id, (key, made));
             }
         }
@@ -77,22 +98,26 @@ impl EffectCache {
         }
         live.insert(row.id);
         // the drawing's layers as they show, bottom first
-        let shown: Vec<(&Raster, f32)> = d
+        let shown: Vec<(&Raster, f32, Affine)> = d
             .layers
             .iter()
             .rev()
             .filter(|l| l.visible)
-            .map(|l| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local)))
+            .map(|l| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l)))
             .collect();
-        let sources = shown.iter().map(|(r, o)| (fingerprint(r), o.to_bits())).collect();
+        let sources = shown.iter().map(|(r, o, m)| (fingerprint(r), o.to_bits(), bits(*m))).collect();
         let key = Key { sources, effects, cap };
         if self.entries.get(&row.id).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let mut together =
-            Raster::new(shown.first().map_or(1, |s| s.0.width()), shown.first().map_or(1, |s| s.0.height()));
-        for (r, opacity) in &shown {
-            together.composite_over(r, *opacity);
+        let (w, h) = (shown.first().map_or(1, |s| s.0.width()), shown.first().map_or(1, |s| s.0.height()));
+        let mut together = Raster::new(w, h);
+        for (r, opacity, m) in &shown {
+            if is_identity(*m) {
+                together.composite_over(r, *opacity);
+            } else {
+                together.composite_over(&place(r, *m, w, h, false), *opacity);
+            }
         }
         let made = render::apply(&together, &key.effects, cap, IDENTITY).or(Some(together));
         self.entries.insert(row.id, (key, made));

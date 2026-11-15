@@ -580,6 +580,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         fill_reference: false,
         drawings: vec![drawing],
         effects: Vec::new(),
+        groups: Vec::new(),
     });
     render::frame(&clip, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
 }

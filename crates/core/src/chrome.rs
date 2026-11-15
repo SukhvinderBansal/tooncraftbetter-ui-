@@ -115,6 +115,24 @@ pub const SLIDER_TRACK: f32 = 4.0;
 pub const MORE_NARROW: f32 = 60.0;
 pub const MORE_WIDE: f32 = 100.0;
 pub const MORE_GAP: f32 = 6.0;
+/// The transform tool's options in the top bar: buttons this wide and tall (centred on the bar),
+/// this far apart between groups; a chosen one filled and rounded.
+pub const OPTION_WIDTH: f32 = 60.0;
+pub const OPTION_HEIGHT: f32 = 40.0;
+pub const OPTION_GAP: f32 = 6.0;
+pub const OPTION_ON: u32 = 0x57808A;
+pub const OPTION_RADIUS: f32 = 8.0;
+
+/// The lefts of the transform tool's four options (snapping, scaling mode, flip across, flip
+/// down: the flips one double button) in a top bar whose right edge is at `bar_right`.
+#[uniffi::export]
+pub fn transform_option_lefts(bar_right: f32) -> Vec<f32> {
+    let right = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0;
+    let flip = right - 2.0 * OPTION_WIDTH;
+    let mode = flip - OPTION_GAP - OPTION_WIDTH;
+    let snap = mode - OPTION_GAP - OPTION_WIDTH;
+    vec![snap, mode, flip, flip + OPTION_WIDTH]
+}
 /// The tab the disclosure arrow opens under the top bar: its depth, how far the sliders drop into
 /// it, and where their labels' middles sit from the bar's top.
 pub const LABELS_TAB: f32 = 50.0;

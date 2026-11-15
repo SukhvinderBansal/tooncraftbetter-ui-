@@ -1,10 +1,17 @@
-//! A drawing's small picture for its timeline cell: its visible layers composited over clear,
-//! filling the cell (the canvas scaled to cover it, centred, its overflow cut off), each pixel the
-//! average of a few samples of the canvas under it. Premultiplied RGBA.
+//! A drawing's small picture for its timeline cell: its visible layers composited over clear (each
+//! where its transform puts it on the drawing's first frame), filling the cell (the canvas scaled to
+//! cover it, centred, its overflow cut off), each pixel the average of a few samples of the canvas
+//! under it. Premultiplied RGBA.
 
 use std::hash::{Hash, Hasher};
 
 use crate::project::{Drawing, DrawingLayer};
+use crate::transform::{back_map, pixel_under};
+
+/// Where a layer shows on its drawing's first frame.
+fn first_frame_map(layer: &DrawingLayer) -> crate::geom::Affine {
+    layer.matrix_at(0, 1, false)
+}
 
 /// Changes whenever what the drawing's thumbnail shows changes: its layers, their visibility and
 /// opacity, and every tile's version.
@@ -20,6 +27,8 @@ pub fn version(drawing: &Drawing) -> u64 {
 pub fn layer_version(layer: &DrawingLayer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (layer.id, layer.visible, layer.opacity.to_bits()).hash(&mut h);
+    let m = first_frame_map(layer);
+    [m.a, m.b, m.c, m.d, m.e, m.f].map(f32::to_bits).hash(&mut h);
     let (cols, rows) = layer.pixels.grid();
     for ty in 0..rows {
         for tx in 0..cols {
@@ -51,6 +60,7 @@ fn render_layers(layers: &[&DrawingLayer], width: u32, height: u32) -> Vec<u8> {
     // samples across each output pixel: enough to see thin lines, at most four by four
     let n = (1.0 / scale).ceil().clamp(1.0, 4.0) as u32;
     let step = 1.0 / (scale * n as f32);
+    let back: Vec<_> = layers.iter().map(|l| back_map(first_frame_map(l))).collect();
     for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
         let mut sum = [0.0f32; 4];
@@ -62,8 +72,8 @@ fn render_layers(layers: &[&DrawingLayer], width: u32, height: u32) -> Vec<u8> {
                     continue;
                 }
                 let mut c = [0.0f32; 4];
-                for l in layers {
-                    let s = l.pixels.pixel(cx as u32, cy as u32).map(|v| f32::from(v) / 255.0 * l.opacity);
+                for (l, back) in layers.iter().zip(&back) {
+                    let s = pixel_under(&l.pixels, *back, cx, cy).map(|v| f32::from(v) / 255.0 * l.opacity);
                     let keep = 1.0 - s[3];
                     for (c, s) in c.iter_mut().zip(s) {
                         *c = s + *c * keep;

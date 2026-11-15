@@ -557,12 +557,16 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!((body.start, body.length, body.layers.len()), (1, 4, 1));
     let paint = &body.layers[0];
     assert_eq!((paint.name.as_str(), paint.opacity), ("Paint", 0.75));
-    // the picture at its area moved by its transform, red first, its colours turned to ours
-    assert_eq!(paint.pixels.pixel(15, 18), [255, 0, 0, 255]);
-    assert_eq!(paint.pixels.pixel(16, 18), [0, 255, 0, 255]);
-    assert_eq!(paint.pixels.pixel(17, 18), [0, 0, 255, 255]);
-    assert_eq!(paint.pixels.pixel(18, 19), [64, 64, 64, 128]);
-    assert_eq!(paint.pixels.painted_bounds(), crate::geom::IRect::new(15, 18, 19, 20));
+    // the picture at its area, red first, its colours turned to ours; its transform moves it 5
+    // right and 2 up
+    assert_eq!(paint.pixels.pixel(10, 20), [255, 0, 0, 255]);
+    assert_eq!(paint.pixels.pixel(11, 20), [0, 255, 0, 255]);
+    assert_eq!(paint.pixels.pixel(12, 20), [0, 0, 255, 255]);
+    assert_eq!(paint.pixels.pixel(13, 21), [64, 64, 64, 128]);
+    assert_eq!(paint.pixels.painted_bounds(), crate::geom::IRect::new(10, 20, 14, 22));
+    assert_eq!(paint.transform.position, tooncraft_point(25.0, 13.0));
+    assert_eq!(paint.transform.pivot, Some(tooncraft_point(20.0, 15.0)));
+    assert_eq!(paint.matrix_at(0, 12, false).apply(tooncraft_point(10.0, 20.0)), tooncraft_point(15.0, 18.0));
     // the editor's state
     let st = &o.state;
     assert_eq!((st.scene, st.frame, st.layer, st.drawing_layer), (0, 3, 0, 0));
@@ -673,29 +677,7 @@ fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
 }
 
 #[test]
-fn the_short_transform_moves_turns_and_scales_about_its_pivot() {
-    use super::read::Placement;
-    // moved: the content shows 20 across and 10 down from where it was drawn
-    let moved = Placement::of(Some(&json!({"p": [30, 20], "pv": [10, 10]})));
-    assert!(moved.is_move());
-    assert_eq!(moved.offset(), (20, 10));
-    // turned a quarter clockwise (y down) and stretched twice across, about its pivot
-    let turned =
-        Placement::of(Some(&json!({"p": [50, 50], "pv": [50, 50], "r": std::f64::consts::FRAC_PI_2, "s": [2, 1]})));
-    assert!(!turned.is_move());
-    let (x, y) = turned.forward(50.0, 50.0);
-    assert!((x - 50.0).abs() < 1e-9 && (y - 50.0).abs() < 1e-9);
-    let (x, y) = turned.forward(51.0, 50.0);
-    assert!((x - 50.0).abs() < 1e-9 && (y - 52.0).abs() < 1e-9, "{x} {y}");
-    // with no pivot the layer's own origin goes to its position
-    assert_eq!(Placement::of(Some(&json!({"p": [5, 6]}))).offset(), (5, 6));
-    // the map it makes agrees with its points
-    let m = turned.affine().apply(tooncraft_point(51.0, 50.0));
-    assert!((m.x - 50.0).abs() < 1e-4 && (m.y - 52.0).abs() < 1e-4);
-}
-
-#[test]
-fn a_turned_layer_is_redrawn_where_it_shows() {
+fn a_turned_layer_keeps_its_pixels_and_its_transform() {
     let mut files = older_project();
     let mut clip: Value = serde_json::from_slice(&files["Animations/SCENE-1.tsanim"]).unwrap();
     // the paint layer turned half a turn round its pivot (20, 15), not moved
@@ -705,12 +687,70 @@ fn a_turned_layer_is_redrawn_where_it_shows() {
     tf["r"]["k"][0]["vl"] = json!(std::f64::consts::PI);
     files.insert("Animations/SCENE-1.tsanim".into(), serde_json::to_vec(&clip).unwrap());
     let o = read::project(&MapSource(files)).unwrap();
-    let paint = &o.project.scenes[0].layers[1].drawings[0].layers[0].pixels;
-    // the area (10..14, 20..22) turned round (20, 15) lands on (26..30, 8..10), mirrored both ways
-    assert_eq!(paint.painted_bounds(), crate::geom::IRect::new(26, 8, 30, 10));
-    assert_eq!(paint.pixel(29, 9), [255, 0, 0, 255]);
-    assert_eq!(paint.pixel(26, 9), [255, 255, 255, 255]);
-    assert_eq!(paint.pixel(27, 8), [64, 64, 64, 128]);
+    let paint = &o.project.scenes[0].layers[1].drawings[0].layers[0];
+    assert_eq!(paint.pixels.painted_bounds(), crate::geom::IRect::new(10, 20, 14, 22));
+    assert!((paint.transform.rotation - std::f32::consts::PI).abs() < 1e-6);
+    // the area (10..14, 20..22) turned round (20, 15) shows at (26..30, 8..10)
+    let m = paint.matrix_at(0, 12, false);
+    let corner = m.apply(tooncraft_point(10.0, 20.0));
+    assert!(corner.distance(tooncraft_point(30.0, 10.0)) < 1e-4, "{corner:?}");
+    // written back untouched: its record as it was
+    let bytes = write(&o.project, &o.state, NOW).unwrap();
+    let (_, written) = unpack(&bytes);
+    let scene = records(&written["Animations/SCENE-1.tsanim"]);
+    assert_eq!(scene.layers["PIX-1"].1["tf"], clip["ly"][5]["l"]["tf"]);
+}
+
+#[test]
+fn transforms_and_their_keys_are_written_and_read_back() {
+    use crate::easing::{EaseKind, Easing};
+    use crate::keyframes::{FLOAT, KeyValue, POINT, POSITION, ROTATION};
+    let (mut p, state) = sample();
+    let linear = Easing::new(EaseKind::Linear);
+    let l = &mut p.scenes[0].layers[1].drawings[0].layers[1];
+    l.settle_pivot();
+    let pivot = l.transform.pivot.unwrap();
+    l.transform.position = pivot + tooncraft_point(7.0, -3.0);
+    l.transform.rotation = 0.5;
+    l.transform.scale = tooncraft_point(2.0, -1.0);
+    let pos = l.keyframes.channel_mut(POSITION, POINT).unwrap();
+    pos.set(
+        0,
+        KeyValue::Point { at: pivot, inward: tooncraft_point(0.0, 0.0), outward: tooncraft_point(4.0, 0.0) },
+        &linear,
+    );
+    pos.set(
+        3,
+        KeyValue::Point {
+            at: pivot + tooncraft_point(10.0, 0.0),
+            inward: tooncraft_point(0.0, 0.0),
+            outward: tooncraft_point(0.0, 0.0),
+        },
+        &linear,
+    );
+    let rot = l.keyframes.channel_mut(ROTATION, FLOAT).unwrap();
+    rot.set(0, KeyValue::Float(0.0), &linear);
+    rot.set(2, KeyValue::Float(1.0), &linear);
+    let (want_t, want_k) = (l.transform, l.keyframes.clone());
+    let bytes = write(&p, &state, NOW).unwrap();
+    // the short form, the keys in K
+    let (_, files) = unpack(&bytes);
+    let scene = files.iter().find(|(k, _)| k.ends_with(".tsanim")).map(|(_, v)| records(v)).unwrap();
+    let uuid = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
+    let rec = &scene.layers[&uuid].1;
+    assert_eq!(rec["tf"]["s"], json!([2, -1]));
+    assert!(rec["tf"].get("pX").is_none() && rec["tf"]["r"].is_number());
+    assert!(rec["K"].as_array().unwrap().iter().any(|v| v == "pos"));
+    let back = read(&bytes).unwrap().project;
+    let l = &back.scenes[0].layers[1].drawings[0].layers[1];
+    assert_eq!(l.transform, want_t);
+    assert_eq!(l.keyframes.channel(POSITION), want_k.channel(POSITION));
+    assert_eq!(l.keyframes.channel(ROTATION), want_k.channel(ROTATION));
+    // moved again after reading: only the transform is written over the record
+    let mut edited = back.clone();
+    edited.scenes[0].layers[1].drawings[0].layers[1].transform.rotation = 0.25;
+    let again = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
+    assert_eq!(again.scenes[0].layers[1].drawings[0].layers[1].transform.rotation, 0.25);
 }
 
 #[test]
@@ -1549,9 +1589,12 @@ fn moved_and_older_vector_layers_read_where_they_show() {
     });
     let back = read(&moved).unwrap().project;
     let art = first_vector(&back).vector.clone().unwrap();
+    // the shapes where they were drawn, the transform showing them 10 across
     let first = art.shapes[0].subpaths[0].points[0].at;
-    assert!((first.x - 30.0).abs() < 1e-4 && (first.y - 20.0).abs() < 1e-4, "{first:?}");
-    // saved after a change, the shapes stay where they show and the transform leaves them there
+    assert!((first.x - 20.0).abs() < 1e-4 && (first.y - 20.0).abs() < 1e-4, "{first:?}");
+    let shown = first_vector(&back).matrix_at(0, 24, false).apply(first);
+    assert!((shown.x - 30.0).abs() < 1e-4 && (shown.y - 20.0).abs() < 1e-4, "{shown:?}");
+    // saved after a change, the shapes and the transform stay as they were
     let mut edited = back.clone();
     let layer = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.is_vector()).unwrap();
     if let Some(a) = layer.vector.as_mut() {
@@ -1559,6 +1602,7 @@ fn moved_and_older_vector_layers_read_where_they_show() {
     }
     let reread = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
     assert_eq!(first_vector(&reread).vector.as_ref().unwrap().shapes[0].subpaths[0].points[0].at, first);
+    assert_eq!(first_vector(&reread).transform, first_vector(&back).transform);
     // the older form: a stroke of curves becomes a filled shape, its opacity a channel
     let older = with_vector_records(&bytes, |j| {
         let m = j.as_object_mut().unwrap();

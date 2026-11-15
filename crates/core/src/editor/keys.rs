@@ -3,6 +3,7 @@
 //! slider keying where keys are kept.
 
 use tooncraft_engine::easing::Easing;
+use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::DrawingLayer;
 
@@ -36,30 +37,53 @@ pub(super) struct KeyPick {
     pub key: Option<i64>,
 }
 
-/// The value a property holds where it has no keys: the layer as it stands (its own transform
-/// is where it shows, so turned by nothing and at full scale).
+/// The value a property holds where it has no keys: the layer's plain value.
 fn plain(layer: &DrawingLayer, channel: &str) -> Option<KeyValue> {
+    let t = &layer.transform;
     match channel {
-        keyframes::ROTATION => Some(KeyValue::Float(0.0)),
-        keyframes::SCALE_X | keyframes::SCALE_Y => Some(KeyValue::Float(1.0)),
+        keyframes::POSITION => Some(KeyValue::Point { at: t.position, inward: Vec2::ZERO, outward: Vec2::ZERO }),
+        keyframes::POSITION_X => Some(KeyValue::Float(t.position.x)),
+        keyframes::POSITION_Y => Some(KeyValue::Float(t.position.y)),
+        keyframes::ROTATION => Some(KeyValue::Float(t.rotation)),
+        keyframes::SCALE_X => Some(KeyValue::Float(t.scale.x)),
+        keyframes::SCALE_Y => Some(KeyValue::Float(t.scale.y)),
         keyframes::OPACITY => Some(KeyValue::Float(layer.opacity)),
-        // a position's value is where the layer's pivot sits in the file, which only saving knows
         _ => None,
     }
 }
 
-/// The value of `channel` at `local`: its keys' there, else the plain value.
-fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
-    match layer.keyframes.channel(channel) {
-        Some(c) => c.float_at(local).map(KeyValue::Float).or_else(|| plain(layer, channel)),
-        None => plain(layer, channel),
+/// The value of `channel` at `local`: its keys' there, else the plain value. A position keeps
+/// its motion path's handles where a key sits.
+pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
+    let Some(c) = layer.keyframes.channel(channel) else { return plain(layer, channel) };
+    if c.kind == keyframes::POINT {
+        if let Some(k) = c.keys.iter().find(|k| k.frame == local) {
+            return Some(k.value.clone());
+        }
+        return c
+            .point_at(local)
+            .map(|at| KeyValue::Point { at, inward: Vec2::ZERO, outward: Vec2::ZERO })
+            .or_else(|| plain(layer, channel));
     }
+    c.float_at(local).map(KeyValue::Float).or_else(|| plain(layer, channel))
+}
+
+/// The kind of value `channel` keeps.
+fn kind_of(channel: &str) -> u8 {
+    if channel == keyframes::POSITION { keyframes::POINT } else { keyframes::FLOAT }
 }
 
 /// Keys `channel` at `local` with `value` (the first key also on frame 0 when `first` asks and
 /// the channel had none).
-fn key(k: &mut Keyframes, channel: &str, local: i64, value: KeyValue, easing: &Easing, first: Option<KeyValue>) {
-    let Some(c) = k.channel_mut(channel, keyframes::FLOAT) else { return };
+pub(super) fn key(
+    k: &mut Keyframes,
+    channel: &str,
+    local: i64,
+    value: KeyValue,
+    easing: &Easing,
+    first: Option<KeyValue>,
+) {
+    let Some(c) = k.channel_mut(channel, kind_of(channel)) else { return };
     if c.keys.is_empty()
         && local != 0
         && let Some(base) = first
@@ -84,7 +108,7 @@ impl Editor {
     }
 
     /// The current frame counted from the current drawing's first.
-    fn local_frame(&self) -> Option<i64> {
+    pub(super) fn local_frame(&self) -> Option<i64> {
         self.current_drawing().map(|d| i64::from(self.frame) - i64::from(d.start))
     }
 
@@ -145,7 +169,7 @@ impl Editor {
     }
 
     /// Add Keyframe: a key on the current frame in the picked row's channels, holding the value
-    /// there (a position can't be keyed until the layer can be moved). One undo step.
+    /// there. One undo step.
     pub fn add_keyframe(&mut self) -> bool {
         let Some(row) = self.key_pick.row else { return false };
         let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
@@ -334,12 +358,16 @@ mod tests {
         assert_eq!(e.key_rows()[3].picked, Some(5));
         // again on the same frame: nothing new
         assert!(!e.add_keyframe());
-        // Scale keys both of its channels; Position can't be keyed yet
+        // Scale keys both of its channels; Position keys where the layer is
         e.pick_key_row(Some(2));
         assert!(e.add_keyframe());
         assert_eq!(e.key_rows()[2].keys, vec![1, 5]);
         e.pick_key_row(Some(0));
-        assert!(!e.add_keyframe());
+        assert!(e.add_keyframe());
+        assert_eq!(e.key_rows()[0].keys, vec![1, 5]);
+        let l = &e.current_drawing().unwrap().layers[0];
+        let pos = l.keyframes.channel(tooncraft_engine::keyframes::POSITION).unwrap();
+        assert_eq!(pos.point_at(4), Some(l.transform.position));
     }
 
     #[test]

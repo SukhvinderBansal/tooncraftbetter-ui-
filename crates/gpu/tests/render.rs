@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use tooncraft_engine::raster::Raster;
-use tooncraft_gpu::{Frame, FrameLayer, Gpu, Renderer, read_texture, wgpu};
+use tooncraft_gpu::{Frame, FrameLayer, Gpu, Renderer, UNMOVED, read_texture, wgpu};
 
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
@@ -67,8 +67,8 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
         canvas: (w, h),
         paper: Some([1.0, 1.0, 1.0]),
         layers: vec![
-            FrameLayer { id: 2, pixels: &ghost, opacity: 0.5, tint: Some([1.0, 0.0, 0.0]) },
-            FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None },
+            FrameLayer { id: 2, pixels: &ghost, opacity: 0.5, tint: Some([1.0, 0.0, 0.0]), transform: UNMOVED },
+            FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED },
         ],
         revision: 1,
     };
@@ -85,6 +85,45 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
 }
 
 #[test]
+fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 10, 10, 20, 20, [0, 0, 0, 255]);
+    let render = |transform: [f32; 6]| {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform }],
+            revision: 1,
+        };
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    let white = [255, 255, 255, 255];
+    let black = [0, 0, 0, 255];
+    // moved 50 right and 30 down
+    let px = render([1.0, 0.0, 0.0, 1.0, 50.0, 30.0]);
+    assert!(close(at(&px, w, 65, 45), black));
+    assert!(close(at(&px, w, 15, 15), white));
+    // turned a quarter clockwise about the origin and moved on: (x, y) shows at (60 - y, x)
+    let px = render([0.0, 1.0, -1.0, 0.0, 60.0, 0.0]);
+    assert!(close(at(&px, w, 45, 15), black), "{:?}", at(&px, w, 45, 15));
+    assert!(close(at(&px, w, 15, 15), white));
+    // three times as large: 30..60 each way, its pixels kept as they are
+    let px = render([3.0, 0.0, 0.0, 3.0, 0.0, 0.0]);
+    assert!(close(at(&px, w, 31, 31), black));
+    assert!(close(at(&px, w, 59, 59), black));
+    assert!(close(at(&px, w, 61, 61), white));
+    // folded flat: gone
+    let px = render([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert!(close(at(&px, w, 15, 15), white));
+}
+
+#[test]
 fn the_canvas_shows_through_the_view_over_the_surround() {
     let Some(gpu) = gpu() else { return };
     let ink = Raster::new(40, 40);
@@ -92,7 +131,7 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
     let frame = Frame {
         canvas: (40, 40),
         paper: Some([1.0, 1.0, 1.0]),
-        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None }],
+        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED }],
         revision: 1,
     };
     let (tw, th) = (100, 100);
@@ -121,7 +160,7 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
         let frame = Frame {
             canvas: (w, h),
             paper: None,
-            layers: vec![FrameLayer { id: 1, pixels: ink, opacity: 1.0, tint: None }],
+            layers: vec![FrameLayer { id: 1, pixels: ink, opacity: 1.0, tint: None, transform: UNMOVED }],
             revision,
         };
         gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0; 4])]);

@@ -118,6 +118,14 @@ pub enum Icon {
     ExportSequence,
     ExportPsd,
     ExportProject,
+    ScaleUniform,
+    ScaleFreeform,
+    ScalePerspective,
+    ScaleWarp,
+    FlipAcross,
+    FlipDown,
+    Pivot,
+    ResetTransform,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -708,6 +716,50 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             fill(&[(8.0, 15.0), (8.6, 12.2), (10.2, 11.25), (19.5, 11.25), (21.3, 12.2), (24.0, 15.0)]),
             fill(&rounded(8.0, 14.5, 42.0, 38.75, 1.6)),
         ],
+        // a frame with a smaller square held in its corner: both ways alike
+        Icon::ScaleUniform => {
+            vec![line(&rounded_ring(15.0, 15.0, 35.0, 35.0, 2.5), 2.0), fill(&rounded(15.0, 23.0, 27.0, 35.0, 2.0))]
+        }
+        // a frame with a long thin box in its corner: each way on its own
+        Icon::ScaleFreeform => {
+            vec![line(&rounded_ring(15.0, 15.0, 35.0, 35.0, 2.5), 2.0), fill(&rounded(15.0, 27.0, 31.0, 35.0, 2.0))]
+        }
+        Icon::ScalePerspective => {
+            vec![line(&[(19.0, 15.0), (31.0, 15.0), (37.0, 35.0), (13.0, 35.0), (19.0, 15.0)], 2.0)]
+        }
+        Icon::ScaleWarp => {
+            let mut top = arc(25.0, 27.0, 11.0, 7.0, PI * 1.15, PI * 1.85, 10);
+            let mut bottom = arc(25.0, 43.0, 11.0, 7.0, PI * 1.85, PI * 1.15, 10);
+            top.append(&mut bottom);
+            if let Some(&first) = top.first() {
+                top.push(first);
+            }
+            vec![line(&top, 2.0)]
+        }
+        // two triangles back to back across a line, one filled
+        Icon::FlipAcross => vec![
+            line(&[(25.0, 12.0), (25.0, 38.0)], 1.5),
+            fill(&[(22.0, 16.0), (22.0, 34.0), (12.0, 34.0)]),
+            line(&[(28.0, 16.0), (28.0, 34.0), (38.0, 34.0), (28.0, 16.0)], 1.5),
+        ],
+        Icon::FlipDown => vec![
+            line(&[(12.0, 25.0), (38.0, 25.0)], 1.5),
+            fill(&[(16.0, 22.0), (34.0, 22.0), (34.0, 12.0)]),
+            line(&[(16.0, 28.0), (34.0, 28.0), (34.0, 38.0), (16.0, 28.0)], 1.5),
+        ],
+        // a ring with ticks out to the four sides
+        Icon::Pivot => vec![
+            line(&arc(25.0, 25.0, 7.5, 7.5, 0.0, PI * 2.0, 24), 2.0),
+            line(&[(25.0, 11.0), (25.0, 17.5)], 2.0),
+            line(&[(25.0, 32.5), (25.0, 39.0)], 2.0),
+            line(&[(11.0, 25.0), (17.5, 25.0)], 2.0),
+            line(&[(32.5, 25.0), (39.0, 25.0)], 2.0),
+        ],
+        // most of a circle with an arrowhead at its start
+        Icon::ResetTransform => vec![
+            line(&arc(25.0, 25.0, 11.0, 11.0, PI * 1.25, PI * 2.95, 28), 2.0),
+            fill(&[(12.0, 12.5), (21.5, 14.0), (13.5, 21.5)]),
+        ],
     }
 }
 
@@ -798,6 +850,14 @@ mod tests {
             Icon::TabWetMix,
             Icon::TabColour,
             Icon::TabGeneral,
+            Icon::ScaleUniform,
+            Icon::ScaleFreeform,
+            Icon::ScalePerspective,
+            Icon::ScaleWarp,
+            Icon::FlipAcross,
+            Icon::FlipDown,
+            Icon::Pivot,
+            Icon::ResetTransform,
             Icon::Chevron,
             Icon::ColourClassic,
             Icon::ColourWheel,

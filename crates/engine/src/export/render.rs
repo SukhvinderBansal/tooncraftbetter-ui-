@@ -6,7 +6,8 @@
 //! after each, as the canvas is composited. Pictures are premultiplied RGBA, row by row, top first.
 //!
 //! Layers and rows with effects show the pictures their effects make (see `effects`), worked on
-//! within `cap` pixels a side.
+//! within `cap` pixels a side. A layer moved, turned or scaled by its transform (at the frame, with
+//! its Noise and Spin) is first placed on the canvas, blended between pixels.
 //!
 //! Bringing a layer to size: **Standard** averages the pixels each output pixel covers when it
 //! shrinks and blends the nearest four when it grows; **Nearest** takes the pixel under each output
@@ -17,6 +18,7 @@ use crate::effects::EffectCache;
 use crate::geom::Affine;
 use crate::project::Clip;
 use crate::raster::{Raster, TILE};
+use crate::transform::{is_identity, place};
 use crate::vector::VectorArt;
 
 /// How layers are brought to the export's size.
@@ -28,12 +30,13 @@ pub enum Resampling {
     NearestWithSharpVectors,
 }
 
-/// One picture of a frame, its opacity, and the shapes it was drawn from when it shows a vector
-/// layer as it is.
+/// One picture of a frame, its opacity, the shapes it was drawn from when it shows a vector
+/// layer as it is, and where it shows on the canvas.
 struct Part<'a> {
     pixels: &'a Raster,
     vector: Option<&'a VectorArt>,
     opacity: f32,
+    matrix: Affine,
 }
 
 /// The pictures frame `frame` of `clip` shows, bottom first (`fx` holding its effects' pictures).
@@ -44,17 +47,18 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Part<'a>> {
         let row_opacity = row.opacity.clamp(0.0, 1.0);
         if let Some(pixels) = fx.get(row.id) {
             if row_opacity > 0.0 {
-                out.push(Part { pixels, vector: None, opacity: row_opacity });
+                out.push(Part { pixels, vector: None, opacity: row_opacity, matrix: Affine::IDENTITY });
             }
             continue;
         }
         let local = i64::from(frame) - i64::from(d.start);
         for layer in d.layers.iter().rev().filter(|l| l.visible) {
             let opacity = layer.opacity_at(local) * row_opacity;
+            let matrix = row.world_of(layer, frame, local, clip.fps, true);
             let part = match fx.get(layer.id) {
-                Some(pixels) => Part { pixels, vector: None, opacity },
+                Some(pixels) => Part { pixels, vector: None, opacity, matrix },
                 None if layer.is_clear() => continue,
-                None => Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity },
+                None => Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, matrix },
             };
             if opacity > 0.0 {
                 out.push(part);
@@ -88,17 +92,25 @@ pub fn frame(
     let mut scratch = Vec::new();
     let mut fx = EffectCache::default();
     fx.update(clip, frame, cap);
+    let nearest = resampling != Resampling::Standard;
     for part in parts(clip, frame, &fx) {
-        let sharp = resampling != Resampling::Nearest && !same;
+        let moved = !is_identity(part.matrix);
+        let sharp = resampling != Resampling::Nearest && (!same || moved);
+        let placed;
+        let pixels = if moved && !(sharp && part.vector.is_some()) {
+            placed = place(part.pixels, part.matrix, canvas.0.max(1), canvas.1.max(1), nearest);
+            &placed
+        } else {
+            part.pixels
+        };
         match (part.vector, sharp) {
             (Some(art), true) => {
-                let drawn = art.mapped(Affine { a: sx, d: sy, ..Affine::IDENTITY }).render(w, h);
+                let drawn = art.mapped(part.matrix.then(Affine { a: sx, d: sy, ..Affine::IDENTITY })).render(w, h);
                 over_raster(&mut out, w, &drawn, part.opacity);
             }
-            _ if same => over_raster(&mut out, w, part.pixels, part.opacity),
+            _ if same => over_raster(&mut out, w, pixels, part.opacity),
             _ => {
-                let nearest = resampling != Resampling::Standard;
-                resample(part.pixels, w, h, nearest, &mut scratch);
+                resample(pixels, w, h, nearest, &mut scratch);
                 over(&mut out, &scratch, part.opacity);
             }
         }

@@ -409,6 +409,7 @@ impl State {
         prefs.set(Pref::FlipCanvasX, f64::from(u8::from(x)));
         prefs.set(Pref::FlipCanvasY, f64::from(u8::from(y)));
         prefs.set(Pref::SplitDrawings, f64::from(u8::from(self.editor.split_drawings())));
+        prefs.set(Pref::PivotEditing, f64::from(u8::from(self.editor.pivot_editing())));
         AppSettings {
             fill: self.editor.fill_settings(),
             prefs,
@@ -428,6 +429,8 @@ impl State {
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
+        self.editor.set_pivot_editing(p.on(Pref::PivotEditing));
+        self.editor.set_motion_path(p.on(Pref::MotionPath));
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),

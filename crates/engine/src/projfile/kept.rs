@@ -154,6 +154,8 @@ pub enum Snap {
         keyframes: crate::keyframes::Keyframes,
         /// Its effects from the file, in order.
         effects: Vec<Id>,
+        /// Its transform as read.
+        transform: crate::transform::Transform,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {

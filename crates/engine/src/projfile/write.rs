@@ -15,18 +15,20 @@ use serde_json::{Map, Value, json};
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::{Placement, VECTOR_VERSION};
+use super::read::VECTOR_VERSION;
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
 use crate::colour::Rgba;
 use crate::effects::Effect;
+use crate::geom::Vec2;
 use crate::keyframes::Keyframes;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
 use crate::texture::{self, Texture};
+use crate::transform::Transform;
 use crate::vector::VectorArt;
 
 /// A thumbnail's long side.
@@ -109,25 +111,31 @@ fn with(mut m: Map<String, Value>, more: Value) -> Value {
     Value::Object(m)
 }
 
-/// A transform leaving the layer where it is: its position on its pivot, `(x, y)`.
-fn still(x: f32, y: f32) -> Value {
-    let position = |v: f32| constant(json!({"v": 1, "vl": num(v), "i": 0, "o": 0}));
-    json!({
-        "v": 1,
-        "pX": position(x),
-        "pY": position(y),
-        "r": constant(json!(0)),
-        "sX": constant(json!(1)),
-        "sY": constant(json!(1)),
-        "pi": [num(x), num(y)],
-        "aU": true,
-    })
+/// A new layer's transform: its own, or, for one never placed, one leaving it where it is about
+/// the middle of its content (`centre`).
+fn placed(t: Transform, centre: (f32, f32)) -> Transform {
+    if t.pivot.is_none() && t.is_identity() { Transform::still_at(Vec2::new(centre.0, centre.1)) } else { t }
 }
 
-/// The short transform a pixel layer of version 4 takes (the app reads no other there): the
-/// layer's position on its pivot, `(x, y)`, unturned and unscaled.
-fn short(x: f32, y: f32) -> Value {
-    json!({"p": [num(x), num(y)], "pv": [num(x), num(y)]})
+/// A layer's transform and keyframes written over its record's where they changed: the short
+/// transform on a record of the current form; on an older one its keyed form (one key a part),
+/// written again with the keys whenever either changed, so its own inline keys never disagree
+/// with `K`.
+fn set_transform(patch: &mut Patch, was: (&Transform, &Keyframes), now: (&Transform, &Keyframes), current: bool) {
+    let moved = was.0 != now.0;
+    if current {
+        if moved {
+            patch.set("tf", now.0.json());
+        }
+        set_keyframes(patch, was.1, now.1);
+    } else if moved || was.1 != now.1 {
+        patch.set("tf", now.0.legacy_json());
+        if now.1.channels.is_empty() {
+            patch.remove("K");
+        } else {
+            patch.set("K", now.1.json());
+        }
+    }
 }
 
 /// A layer's keyframes written over its record's where they changed (none: no `K`).
@@ -554,9 +562,9 @@ impl<'a> Writer<'a> {
         let same_layer = |l: &DrawingLayer, d: Id| {
             l.pixels.is_clear()
                 && l.effects.is_empty()
-                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, .. })
+                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, transform, .. })
                     if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
-                        && *opacity == l.opacity && *fill_reference == l.fill_reference)
+                        && *opacity == l.opacity && *fill_reference == l.fill_reference && *transform == l.transform)
         };
         let same_drawing = |d: &Drawing, row: Id| {
             d.layers.iter().all(|l| same_layer(l, d.id))
@@ -759,7 +767,19 @@ impl<'a> Writer<'a> {
             json: original,
             inherit,
             snap:
-                Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, shared, keyframes, effects, .. },
+                Snap::Pixel {
+                    drawing,
+                    name,
+                    visible,
+                    locked,
+                    opacity,
+                    fill_reference,
+                    shared,
+                    keyframes,
+                    effects,
+                    transform,
+                    ..
+                },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
@@ -771,13 +791,14 @@ impl<'a> Writer<'a> {
                 }
                 None => (p.width as f32 / 2.0, p.height as f32 / 2.0),
             };
+            let transform = placed(l.transform, centre);
             let mut json = with(
                 base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
                 json!({
                     "v": 4,
                     "op": num(l.opacity),
                     "bM": 0,
-                    "tf": short(centre.0, centre.1),
+                    "tf": transform.json(),
                     "aL": false,
                     "lMD": self.now,
                 }),
@@ -791,10 +812,10 @@ impl<'a> Writer<'a> {
             return Ok((uuid, json, true));
         };
         let mut patch = Patch::of(original);
-        set_keyframes(&mut patch, keyframes, &l.keyframes);
-        self.patch_effects(&mut patch, original, effects, &l.effects);
         // from version 4 the opacity is a plain number and the transform the short one
         let v4 = i64_at(original, "v").unwrap_or(0) >= 4;
+        set_transform(&mut patch, (transform, keyframes), (&l.transform, &l.keyframes), v4);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
         if *name != l.name {
             patch.set("Na", json!(l.name));
         }
@@ -821,23 +842,13 @@ impl<'a> Writer<'a> {
                 }
             }
         } else {
-            // a new picture, placed so that it shows where it is now: under the layer's own
-            // placement while that only moves it, else with a placement leaving it where it is
+            // a new picture, in the layer's own coordinates (its transform places it)
             patch.changed = true;
             if patch.has("lMD") {
                 patch.set("lMD", json!(self.now));
             }
             if let Some((r, px)) = l.pixels.cropped() {
-                let placed = Placement::of(original.get("tf"));
-                let at = if placed.is_move() {
-                    let (dx, dy) = placed.offset();
-                    (r.x0.saturating_sub(dx), r.y0.saturating_sub(dy))
-                } else {
-                    let (cx, cy) = ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0);
-                    patch.set("tf", if v4 { short(cx, cy) } else { still(cx, cy) });
-                    (r.x0, r.y0)
-                };
-                self.put_picture(l, &uuid, at, (r.width(), r.height()), px)?;
+                self.put_picture(l, &uuid, (r.x0, r.y0), (r.width(), r.height()), px)?;
             }
         }
         let (json, changed) = patch.done(&["LD"], &self.now);
@@ -848,7 +859,7 @@ impl<'a> Writer<'a> {
     fn vector_layer(&mut self, l: &DrawingLayer, art: &VectorArt, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
         let (ids, kept) = (self.ids, self.kept);
         let uuid = ids.uuid(Kind::Object, l.id);
-        // the shapes are kept where they show, so the layer's own transform leaves them there
+        // the shapes are kept in the layer's own coordinates; its transform places them
         let centre = {
             let r = art.bounds();
             if r.is_empty() { (0.0, 0.0) } else { ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0) }
@@ -867,6 +878,7 @@ impl<'a> Writer<'a> {
                     vector: Some(was),
                     keyframes,
                     effects,
+                    transform,
                     ..
                 },
             ..
@@ -874,7 +886,7 @@ impl<'a> Writer<'a> {
         else {
             let mut json = with(
                 base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
-                json!({"v": VECTOR_VERSION, "tf": short(centre.0, centre.1), "s": art.json()}),
+                json!({"v": VECTOR_VERSION, "tf": placed(l.transform, centre).json(), "s": art.json()}),
             );
             if let Some(m) = json.as_object_mut() {
                 if l.opacity != 1.0 {
@@ -888,9 +900,9 @@ impl<'a> Writer<'a> {
             return (uuid, json, true);
         };
         let mut patch = Patch::of(original);
-        set_keyframes(&mut patch, keyframes, &l.keyframes);
-        self.patch_effects(&mut patch, original, effects, &l.effects);
         let current = i64_at(original, "v").unwrap_or(0) >= VECTOR_VERSION;
+        set_transform(&mut patch, (transform, keyframes), (&l.transform, &l.keyframes), current);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
         if *name != l.name {
             patch.set("Na", json!(l.name));
         }
@@ -917,9 +929,11 @@ impl<'a> Writer<'a> {
                 patch.remove("gF");
                 patch.set("v", json!(VECTOR_VERSION));
                 patch.set("op", num(if *opacity != l.opacity { inherit.own_opacity(l.opacity) } else { op }));
-                patch.set("tf", short(centre.0, centre.1));
-            } else if !Placement::of(original.get("tf")).is_identity() {
-                patch.set("tf", short(centre.0, centre.1));
+                patch.set("tf", l.transform.json());
+                // the older transform's own keys live on in the keys
+                if !l.keyframes.channels.is_empty() {
+                    patch.set("K", l.keyframes.json());
+                }
             }
             patch.set("s", art.json());
         }
@@ -1652,16 +1666,17 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
     // strength
     let mut fx = crate::effects::EffectCache::default();
     fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY));
-    let mut stack: Vec<(&crate::raster::Raster, f32)> = Vec::new();
+    let mut stack: Vec<(&crate::raster::Raster, f32, Option<crate::geom::Affine>)> = Vec::new();
     for row in clip.layers.iter().rev().filter(|r| r.visible && r.opacity > 0.0) {
         if let Some(shown) = fx.get(row.id) {
-            stack.push((shown, row.opacity));
+            stack.push((shown, row.opacity, None));
             continue;
         }
         if let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) {
             let local = i64::from(frame) - i64::from(d.start);
             for l in d.layers.iter().rev().filter(|l| l.visible && l.opacity > 0.0) {
-                stack.push((fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local) * row.opacity));
+                let back = crate::transform::back_map(row.world_of(l, frame, local, clip.fps, true));
+                stack.push((fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local) * row.opacity, back));
             }
         }
     }
@@ -1675,8 +1690,8 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
                 let cx = (x + (k as f32 + 0.5) / n as f32) * sx;
                 let cy = (y + (j as f32 + 0.5) / n as f32) * sy;
                 let mut c = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
-                for (l, strength) in &stack {
-                    let s = l.pixel(cx as u32, cy as u32).map(|v| f32::from(v) / 255.0 * strength);
+                for (l, strength, back) in &stack {
+                    let s = crate::transform::pixel_under(l, *back, cx, cy).map(|v| f32::from(v) / 255.0 * strength);
                     let keep = 1.0 - s[3];
                     for (c, s) in c.iter_mut().zip(s) {
                         *c = s + *c * keep;

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use super::ids::{FileIds, Kind, is_plain};
-use super::json::{array_at, bool_at, f64_at, first_key, first_number, get, i64_at, int, number, str_at};
+use super::json::{array_at, bool_at, f64_at, first_key, get, i64_at, int, number, str_at};
 use super::kept::{
     self, Extra, Inherit, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneKept, SceneTable, Snap, opacity,
 };
@@ -15,13 +15,14 @@ use super::sqlite::{self, Table, Value as Cell};
 use super::{EditState, Error, Opened, Source, is_safe_path};
 use crate::colour::Rgba;
 use crate::effects::{self, Effect, EffectKind};
-use crate::geom::{Affine, Vec2};
+use crate::geom::Vec2;
 use crate::keyframes::{Keyframes, OPACITY};
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use crate::raster::Raster;
 use crate::texture;
+use crate::transform::{Parent, Transform};
 use crate::vector::path::{PathPoint, Subpath};
 use crate::vector::{Paint, VectorArt, VectorShape};
 
@@ -536,150 +537,6 @@ fn kind_name(kind: i64) -> String {
     }
 }
 
-/// A layer's own placement: its position, pivot, rotation (radians) and scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Placement {
-    x: f64,
-    y: f64,
-    pivot_x: f64,
-    pivot_y: f64,
-    rotation: f64,
-    scale_x: f64,
-    scale_y: f64,
-}
-
-impl Placement {
-    /// From a transform's JSON, each part at its first key: the keyframed form (`pX pY r sX sY
-    /// pi`) or the short one newer layers have (`p r s pv`).
-    pub(super) fn of(tf: Option<&Value>) -> Placement {
-        let tf = tf.cloned().unwrap_or(Value::Null);
-        let at = |a: &[Value], i: usize| a.get(i).and_then(number);
-        let short = array_at(&tf, "p");
-        if let (Some(x), Some(y)) = (at(short, 0), at(short, 1)) {
-            let pivot = array_at(&tf, "pv");
-            let scale = array_at(&tf, "s");
-            // without a pivot the layer turns and scales about its own origin
-            return Placement {
-                x,
-                y,
-                pivot_x: at(pivot, 0).unwrap_or(0.0),
-                pivot_y: at(pivot, 1).unwrap_or(0.0),
-                rotation: get(&tf, "r").and_then(first_number).unwrap_or(0.0),
-                scale_x: at(scale, 0).unwrap_or(1.0),
-                scale_y: at(scale, 1).unwrap_or(1.0),
-            };
-        }
-        let pivot = array_at(&tf, "pi");
-        let p = |i: usize| pivot.get(i).and_then(number).unwrap_or(0.0);
-        let (pivot_x, pivot_y) = (p(0), p(1));
-        let part = |k: &str| get(&tf, k).and_then(first_number);
-        Placement {
-            x: part("pX").unwrap_or(pivot_x),
-            y: part("pY").unwrap_or(pivot_y),
-            pivot_x,
-            pivot_y,
-            rotation: part("r").unwrap_or(0.0),
-            scale_x: part("sX").unwrap_or(1.0),
-            scale_y: part("sY").unwrap_or(1.0),
-        }
-    }
-
-    /// Only moved, if at all.
-    pub(super) fn is_move(&self) -> bool {
-        self.rotation.abs() < 1e-9 && (self.scale_x - 1.0).abs() < 1e-9 && (self.scale_y - 1.0).abs() < 1e-9
-    }
-
-    /// Leaves its content where it is.
-    pub(super) fn is_identity(&self) -> bool {
-        self.is_move() && (self.x - self.pivot_x).abs() < 1e-9 && (self.y - self.pivot_y).abs() < 1e-9
-    }
-
-    /// The map from the content's points to where they show.
-    pub(super) fn affine(&self) -> Affine {
-        let f = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
-        Affine::translate(Vec2::new(-f(self.pivot_x), -f(self.pivot_y)))
-            .then(Affine { a: f(self.scale_x), b: 0.0, c: 0.0, d: f(self.scale_y), e: 0.0, f: 0.0 })
-            .then(Affine::rotate(f(self.rotation)))
-            .then(Affine::translate(Vec2::new(f(self.x), f(self.y))))
-    }
-
-    /// How far it moves its content, in whole pixels.
-    pub(super) fn offset(&self) -> (i32, i32) {
-        let whole = |v: f64| if v.is_finite() { v.round().clamp(-1.0e7, 1.0e7) as i32 } else { 0 };
-        (whole(self.x - self.pivot_x), whole(self.y - self.pivot_y))
-    }
-
-    /// Where the canvas point `(px, py)` of the layer's content shows.
-    pub(super) fn forward(&self, px: f64, py: f64) -> (f64, f64) {
-        let (c, s) = (self.rotation.cos(), self.rotation.sin());
-        let (dx, dy) = ((px - self.pivot_x) * self.scale_x, (py - self.pivot_y) * self.scale_y);
-        (self.x + c * dx - s * dy, self.y + s * dx + c * dy)
-    }
-
-    /// The content point showing at `(qx, qy)`.
-    fn back(&self, qx: f64, qy: f64) -> (f64, f64) {
-        let (c, s) = (self.rotation.cos(), self.rotation.sin());
-        let (dx, dy) = (qx - self.x, qy - self.y);
-        let (ux, uy) = (c * dx + s * dy, -s * dx + c * dy);
-        (self.pivot_x + ux / self.scale_x, self.pivot_y + uy / self.scale_y)
-    }
-
-    /// `px` (`w` × `h` premultiplied RGBA with its top-left at `ox`, `oy`) as it shows placed,
-    /// sampled between pixels, cut to a `canvas`: its top-left, size and pixels.
-    fn resample(
-        &self,
-        px: &[u8],
-        w: u32,
-        h: u32,
-        ox: i32,
-        oy: i32,
-        canvas: (u32, u32),
-    ) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
-        let finite = [self.x, self.y, self.pivot_x, self.pivot_y, self.rotation, self.scale_x, self.scale_y];
-        if !finite.iter().all(|v| v.is_finite()) || self.scale_x.abs() < 1e-6 || self.scale_y.abs() < 1e-6 {
-            return None;
-        }
-        let (x0, y0, x1, y1) =
-            (f64::from(ox), f64::from(oy), f64::from(ox) + f64::from(w), f64::from(oy) + f64::from(h));
-        let corners = [self.forward(x0, y0), self.forward(x1, y0), self.forward(x0, y1), self.forward(x1, y1)];
-        let lo_x = corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min).floor().max(0.0);
-        let lo_y = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min).floor().max(0.0);
-        let hi_x = corners.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max).ceil().min(f64::from(canvas.0));
-        let hi_y = corners.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max).ceil().min(f64::from(canvas.1));
-        if hi_x <= lo_x || hi_y <= lo_y {
-            return None;
-        }
-        let (bw, bh) = ((hi_x - lo_x) as u32, (hi_y - lo_y) as u32);
-        let mut out = vec![0u8; bw as usize * bh as usize * 4];
-        let at = |x: i64, y: i64| -> [f32; 4] {
-            if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
-                return [0.0; 4];
-            }
-            let i = (y as usize * w as usize + x as usize) * 4;
-            match px.get(i..i + 4) {
-                Some(&[r, g, b, a]) => [f32::from(r), f32::from(g), f32::from(b), f32::from(a)],
-                _ => [0.0; 4],
-            }
-        };
-        for (i, dst) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (qx, qy) = (lo_x + (i as u32 % bw) as f64 + 0.5, lo_y + (i as u32 / bw) as f64 + 0.5);
-            let (sx, sy) = self.back(qx, qy);
-            let (fx, fy) = (sx - x0 - 0.5, sy - y0 - 0.5);
-            let (ix, iy) = (fx.floor(), fy.floor());
-            let (tx, ty) = ((fx - ix) as f32, (fy - iy) as f32);
-            let (ix, iy) = (ix as i64, iy as i64);
-            let (a, b, c, d) = (at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1));
-            for (k, v) in dst.iter_mut().enumerate() {
-                let get = |p: [f32; 4]| p.get(k).copied().unwrap_or(0.0);
-                let top = get(a) + (get(b) - get(a)) * tx;
-                let bottom = get(c) + (get(d) - get(c)) * tx;
-                *v = (top + (bottom - top) * ty).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-        Some((lo_x as i32, lo_y as i32, bw, bh, out))
-    }
-}
-
 /// One scene being read: its records, which of them are taken, and to whom each belongs.
 struct Cx<'r> {
     raw: &'r RawClip,
@@ -705,6 +562,10 @@ struct Reader {
     used: HashSet<String>,
     skipped: BTreeMap<String, usize>,
     layers_read: usize,
+    /// The groups around the rows being read, and around the drawing layers being read, outermost
+    /// first.
+    row_groups: Vec<Parent>,
+    layer_groups: Vec<Parent>,
     kept: Kept,
     /// The owner of each part kept, by UUID, across the scenes (for their pictures' rows).
     owner_of: HashMap<String, Owner>,
@@ -818,6 +679,7 @@ impl Reader {
             vector: l.vector.clone(),
             keyframes: l.keyframes.clone(),
             effects: Vec::new(),
+            transform: l.transform,
         };
         self.kept.made.insert(l.id, snap);
     }
@@ -876,9 +738,11 @@ impl Reader {
                 self.keep_one(cx, uuid, kind, layer, owner, path);
                 let within = inherit.within(layer);
                 let inner = [path, &[uuid.to_owned()]].concat();
+                self.row_groups.push(group_parent(layer));
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
                     self.animation_layer(cx, child, within, &inner, rows, background);
                 }
+                self.row_groups.pop();
                 self.skip("group (its rows kept)");
             }
             k => {
@@ -1008,6 +872,7 @@ impl Reader {
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             drawings,
             effects,
+            groups: self.row_groups.clone(),
         };
         if named {
             let snap = Snap::Row {
@@ -1105,9 +970,11 @@ impl Reader {
                 self.keep_one(cx, uuid, kind, layer, owner, path);
                 let within = inherit.within(layer);
                 let inner = [path, &[uuid.to_owned()]].concat();
+                self.layer_groups.push(group_parent(layer));
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
                     self.content_layer(cx, child, within, &inner, out, drawing);
                 }
+                self.layer_groups.pop();
                 self.skip("group (its layers kept)");
             }
             k => {
@@ -1129,8 +996,9 @@ impl Reader {
         let named = self.name(Kind::Object, id, Some(uuid));
         let mut pixels = Raster::new(self.project.width, self.project.height);
         let mut row = None;
+        let (transform, keyframes) = placed(layer, 4);
         if let Some((shared, at)) = self.shared.get(uuid).cloned() {
-            self.paint(&mut pixels, &shared, get(layer, "tf"));
+            self.paint(&mut pixels, &shared);
             if is_plain(&shared.texture) {
                 self.name(Kind::Texture, id, Some(&shared.texture));
             }
@@ -1153,8 +1021,10 @@ impl Reader {
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             pixels,
             vector: None,
-            keyframes: layer_keyframes(layer, 4),
+            keyframes,
             effects: Vec::new(),
+            transform,
+            groups: self.layer_groups.clone(),
         };
         if named {
             let snap = Snap::Pixel {
@@ -1169,6 +1039,7 @@ impl Reader {
                 vector: None,
                 keyframes: l.keyframes.clone(),
                 effects: Vec::new(),
+                transform: l.transform,
             };
             self.record((Kind::Object, id), layer, 0, path, inherit, snap);
         }
@@ -1187,15 +1058,12 @@ impl Reader {
     ) -> DrawingLayer {
         let id = self.project.new_id();
         let named = self.name(Kind::Object, id, Some(uuid));
-        let mut art = if i64_at(layer, "v").unwrap_or(VECTOR_VERSION) >= VECTOR_VERSION {
+        let art = if i64_at(layer, "v").unwrap_or(VECTOR_VERSION) >= VECTOR_VERSION {
             VectorArt::read(array_at(layer, "s"))
         } else {
             VectorArt { shapes: array_at(layer, "st").iter().filter_map(legacy_stroke).collect() }
         };
-        let placed = Placement::of(get(layer, "tf"));
-        if !placed.is_identity() {
-            art = art.mapped(placed.affine());
-        }
+        let (transform, keyframes) = placed(layer, VECTOR_VERSION);
         if i64_at(layer, "bM").is_some_and(|b| b != 0) {
             self.skip("blend mode (drawn as normal)");
         }
@@ -1211,8 +1079,10 @@ impl Reader {
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             pixels: Raster::new(self.project.width, self.project.height),
             vector: Some(art),
-            keyframes: layer_keyframes(layer, VECTOR_VERSION),
+            keyframes,
             effects: Vec::new(),
+            transform,
+            groups: self.layer_groups.clone(),
         };
         l.redraw();
         if named {
@@ -1228,14 +1098,16 @@ impl Reader {
                 vector: l.vector.clone(),
                 keyframes: l.keyframes.clone(),
                 effects: Vec::new(),
+                transform: l.transform,
             };
             self.record((Kind::Object, id), layer, 1, path, inherit, snap);
         }
         l
     }
 
-    /// Paints a layer's picture where it belongs.
-    fn paint(&mut self, pixels: &mut Raster, shared: &Shared, tf: Option<&Value>) {
+    /// Paints a layer's picture where it belongs in the layer's own coordinates (its transform
+    /// places it on the canvas).
+    fn paint(&mut self, pixels: &mut Raster, shared: &Shared) {
         if !is_plain(&shared.texture) {
             self.skip("picture with an unusable name");
             return;
@@ -1280,17 +1152,7 @@ impl Reader {
                 .flat_map(|row| row.get(..aw as usize * 4).unwrap_or_default().iter().copied())
                 .collect();
         }
-        let placed = Placement::of(tf);
-        if placed.is_move() {
-            let (dx, dy) = placed.offset();
-            pixels.paste(shared.x.saturating_add(dx), shared.y.saturating_add(dy), aw, ah, &px);
-        } else {
-            let canvas = (pixels.width(), pixels.height());
-            if let Some((x, y, bw, bh, out)) = placed.resample(&px, aw, ah, shared.x, shared.y, canvas) {
-                pixels.paste(x, y, bw, bh, &out);
-            }
-            self.skip("turned or scaled layer (redrawn in place)");
-        }
+        pixels.paste(shared.x, shared.y, aw, ah, &px);
     }
 
     /// The effects a layer's `Ef` lists, read in order, each recorded with `host` as the layer
@@ -1416,6 +1278,25 @@ impl Reader {
 /// A colour from `{"r","g","b"}` (0..1 each), opaque.
 /// A layer's keyframes: its `K`, and in a record older than version `current`, an opacity kept
 /// inline with more than one key (one key is only the plain value).
+/// A drawing layer's transform and keys: an older record's keyed transform gives its parts with
+/// more than one key as channels (unless its keys hold them already).
+fn placed(layer: &Value, current: i64) -> (Transform, Keyframes) {
+    let (transform, channels) = Transform::read(get(layer, "tf"));
+    let mut keys = layer_keyframes(layer, current);
+    for c in channels {
+        if keys.channels.iter().all(|k| k.id != c.id) {
+            keys.channels.push(c);
+        }
+    }
+    (transform, keys)
+}
+
+/// A group's transform and keys, for the layers in it.
+fn group_parent(group: &Value) -> Parent {
+    let (transform, keyframes) = placed(group, i64::MAX);
+    Parent { transform, keyframes }
+}
+
 fn layer_keyframes(layer: &Value, current: i64) -> Keyframes {
     let mut k = Keyframes::read(get(layer, "K"));
     if i64_at(layer, "v").unwrap_or(current) < current
@@ -1619,6 +1500,8 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         used: HashSet::new(),
         skipped: BTreeMap::new(),
         layers_read: 0,
+        row_groups: Vec::new(),
+        layer_groups: Vec::new(),
         kept: Kept::default(),
         owner_of: HashMap::new(),
     };

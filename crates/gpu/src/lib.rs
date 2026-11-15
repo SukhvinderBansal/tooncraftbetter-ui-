@@ -64,7 +64,9 @@ impl Gpu {
     }
 }
 
-/// One layer of a frame: a picture, its opacity, and its tint (its colour replaced) if any.
+/// One layer of a frame: a picture, its opacity, its tint (its colour replaced) if any, and where
+/// it shows: the map `[a, b, c, d, e, f]` from its pixels to the canvas's,
+/// `(a·x + c·y + e, b·x + d·y + f)`.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameLayer<'a> {
     /// Names the picture's texture: the same id means the same texture, updated tile by tile.
@@ -72,7 +74,15 @@ pub struct FrameLayer<'a> {
     pub pixels: &'a Raster,
     pub opacity: f32,
     pub tint: Option<[f32; 3]>,
+    pub transform: [f32; 6],
 }
+
+/// A layer shown where it is.
+pub const UNMOVED: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// A layer scaled up more than this many times shows its pixels as they are; less, blended between
+/// them.
+pub const NEAREST_ABOVE: f32 = 2.0;
 
 /// What a frame of the canvas shows.
 #[derive(Clone, Debug)]
@@ -95,6 +105,31 @@ pub type ViewMap = [f32; 6];
 struct LayerParams {
     tint: [f32; 4],
     opacity: [f32; 4],
+    /// The map back from the canvas into the layer's pixels (a, b, c, d) and (e, f, moved,
+    /// nearest).
+    back: [f32; 4],
+    back_move: [f32; 4],
+}
+
+/// The parameters' map back for `transform`: none (unmoved), or its inverse and whether to take
+/// the nearest pixel.
+fn back_params(transform: [f32; 6]) -> ([f32; 4], [f32; 4]) {
+    let [a, b, c, d, e, f] = transform;
+    let close = |x: f32, y: f32| (x - y).abs() < 1e-6;
+    let unmoved = close(a, 1.0) && close(b, 0.0) && close(c, 0.0) && close(d, 1.0) && e.abs() < 1e-4 && f.abs() < 1e-4;
+    let det = a * d - b * c;
+    if unmoved || !transform.iter().all(|v| v.is_finite()) {
+        return ([1.0, 0.0, 0.0, 1.0], [0.0; 4]);
+    }
+    if det.abs() < 1e-12 {
+        // folded away: nothing of it shows
+        return ([0.0; 4], [-1.0e9, -1.0e9, 1.0, 1.0]);
+    }
+    let inv = 1.0 / det;
+    let (ia, ib, ic, id) = (d * inv, -b * inv, -c * inv, a * inv);
+    let (ie, iff) = (-(ia * e + ic * f), -(ib * e + id * f));
+    let nearest = if det.abs().sqrt() > NEAREST_ABOVE { 1.0 } else { 0.0 };
+    ([ia, ib, ic, id], [ie, iff, 1.0, nearest])
 }
 
 #[repr(C)]
@@ -472,9 +507,12 @@ impl Renderer {
         let Some(canvas) = self.canvas.as_ref() else { return };
         let mut params = vec![0u8; (PARAMS_STRIDE * count.max(1)) as usize];
         for (i, layer) in frame.layers.iter().enumerate() {
+            let (back, back_move) = back_params(layer.transform);
             let p = LayerParams {
                 tint: layer.tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
                 opacity: [if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0, 0.0],
+                back,
+                back_move,
             };
             let at = i * PARAMS_STRIDE as usize;
             if let Some(slot) = params.get_mut(at..at + size_of::<LayerParams>()) {

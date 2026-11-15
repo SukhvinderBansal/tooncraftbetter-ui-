@@ -2,11 +2,13 @@
 //! command the interfaces offer (drawing, the timeline, playback, onion skin, undo), as plain
 //! Rust both apps and the tests drive.
 
+use std::borrow::Cow;
+
 use tooncraft_engine::brush::stroke::Colours;
 use tooncraft_engine::brush::{BrushMode, BrushSettings, Sample, StrokeBuilder};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
-use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::history::History;
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
@@ -16,18 +18,24 @@ use tooncraft_engine::projfile::EditState;
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::smudge::Smudge;
 use tooncraft_engine::timeline::ROOM_PAST_END;
+use tooncraft_engine::transform::{back_map, pixel_under, place};
 use tooncraft_engine::view::View;
-use tooncraft_gpu::{Frame, FrameLayer};
+use tooncraft_gpu::{Frame, FrameLayer, UNMOVED};
 
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
 mod effects;
 mod keys;
+pub(crate) mod transform;
 mod vector;
 
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use keys::{KEY_ROWS, KeyRowInfo};
+pub use transform::{
+    GizmoLine, GizmoPoint, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
+    TransformMenuItem, TransformValues,
+};
 pub use vector::OPEN_AREA;
 use vector::{VectorKind, VectorStroke};
 
@@ -123,6 +131,10 @@ struct Stroke {
     chosen_before: usize,
     /// On a vector layer: what the stroke makes of it.
     vector: Option<VectorStroke>,
+    /// The map from the canvas into the layer's own pixels (its transform undone), and the
+    /// layer's turn on the canvas.
+    back: Affine,
+    turn: f32,
 }
 
 /// How long the fill tool's press must last before a drag along changes the threshold (seconds).
@@ -333,6 +345,8 @@ pub struct Editor {
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
     colour_target: Option<(bool, Id, f32)>,
+    /// The transform tool's options and its press under way.
+    xf: transform::TransformState,
     revision: u64,
 }
 
@@ -395,6 +409,7 @@ impl Editor {
             effects: tooncraft_engine::effects::EffectCache::default(),
             effect_pick: None,
             colour_target: None,
+            xf: transform::TransformState::default(),
             revision: 1,
         };
         e.fit();
@@ -1099,7 +1114,6 @@ impl Editor {
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
             return Some(Rgba::WHITE);
         }
-        let (x, y) = (p.x as u32, p.y as u32);
         let clip = self.clip()?;
         let mut c = if clip.background_visible {
             [clip.background.r, clip.background.g, clip.background.b, 1.0]
@@ -1108,8 +1122,12 @@ impl Editor {
         };
         for row in clip.layers.iter().rev().filter(|r| r.visible) {
             let Some(d) = row.drawing_at(self.frame).and_then(|i| row.drawings.get(i)) else { continue };
+            let local = i64::from(self.frame) - i64::from(d.start);
             for l in d.layers.iter().rev().filter(|l| l.visible) {
-                let s = l.pixels.pixel(x, y).map(|v| f32::from(v) / 255.0 * l.opacity);
+                // the pixel under the point, wherever the layer's transform puts it
+                let back = back_map(row.world_of(l, self.frame, local, clip.fps, self.effects_enabled));
+                let opacity = l.opacity_at(local) * row.opacity;
+                let s = pixel_under(&l.pixels, back, p.x, p.y).map(|v| f32::from(v) / 255.0 * opacity);
                 let keep = 1.0 - s[3];
                 for (c, s) in c.iter_mut().zip(s) {
                     *c = s + *c * keep;
@@ -1150,6 +1168,7 @@ impl Editor {
                 return true;
             }
             Tool::Fill => return self.fill_begin(at),
+            Tool::Pointer => return self.transform_begin(at),
             _ => return false,
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
@@ -1207,9 +1226,17 @@ impl Editor {
             self.drawing_layer = chosen_before;
             return false;
         };
+        // the stroke lands in the layer's own pixels: through its transform undone, the brush as
+        // large there as it shows on the canvas
+        let world = self.drawing_layer_world(k).unwrap_or(Affine::IDENTITY);
+        let Some(back) = world.inverse() else {
+            self.project = before.project;
+            self.drawing_layer = chosen_before;
+            return false;
+        };
         let mut brush = self.brush().clone();
         brush.smoothing = brush.smoothing.max(self.min_smoothing);
-        let size = brush.size_px(self.brush_size());
+        let size = brush.size_px(self.brush_size()) / world.scale_factor().max(1e-6);
         let paint = if self.tool == Tool::Smudge {
             Painter::Smudge(Smudge::new(&brush, self.brush_strength()))
         } else {
@@ -1237,6 +1264,8 @@ impl Editor {
             before,
             chosen_before,
             vector,
+            back,
+            turn: world.rotation(),
         });
         self.stroke_to(at, pressure);
         true
@@ -1254,13 +1283,16 @@ impl Editor {
             self.fill_drag(at);
             return;
         }
-        let Some(p) = self.view.screen_to_canvas(at) else { return };
-        if self.stroke.is_none() {
+        if self.transform_pressing() {
+            self.transform_to(at);
             return;
         }
+        let Some(p) = self.view.screen_to_canvas(at) else { return };
+        let Some((back, turn)) = self.stroke.as_ref().map(|s| (s.back, s.turn)) else { return };
+        let p = back.apply(p);
         let sample = Sample {
             tilt: self.pen_tilt,
-            orientation: self.canvas_orientation(),
+            orientation: self.canvas_orientation() - turn,
             time: self.pen_time,
             ..Sample::new(p.x, p.y, pressure)
         };
@@ -1331,6 +1363,10 @@ impl Editor {
     /// The stroke ends: it becomes an undo step. A pipette pick ends here: its colour joins the
     /// recent ones.
     pub fn stroke_end(&mut self) {
+        if self.transform_pressing() {
+            self.transform_end();
+            return;
+        }
         if std::mem::take(&mut self.picking) {
             self.remember_colour();
             self.changed();
@@ -1341,12 +1377,17 @@ impl Editor {
                 self.project = before.project.clone();
                 self.pour_fill(press.at);
             }
+            let i = self.selected_drawing_layer();
+            if let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
+                l.settle_pivot();
+            }
             self.history.record(before);
             self.changed();
         }
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
         let before = stroke.before.clone();
+        let target = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
         if let Some(stroke) = self.stroke.take()
@@ -1375,12 +1416,34 @@ impl Editor {
             }
         }
         self.stroke = None;
+        // the pivot follows what the stroke made
+        let (scene, row, drawing, layer) = target;
+        if let Some(l) = self
+            .project
+            .scenes
+            .get_mut(scene)
+            .and_then(|c| c.layers.get_mut(row))
+            .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
+            .and_then(|d| d.layers.iter_mut().find(|l| l.id == layer))
+        {
+            l.settle_pivot();
+        }
         self.history.record(before);
         self.changed();
     }
 
+    /// Where layer `index` of the current drawing shows on the canvas now: the map from its pixels.
+    pub(crate) fn drawing_layer_world(&self, index: usize) -> Option<Affine> {
+        let clip = self.clip()?;
+        let row = clip.layers.get(self.layer)?;
+        let d = row.drawings.get(row.drawing_at(self.frame)?)?;
+        let l = d.layers.get(index)?;
+        let local = i64::from(self.frame) - i64::from(d.start);
+        Some(row.world_of(l, self.frame, local, clip.fps, self.effects_enabled))
+    }
+
     fn end_stroke(&mut self) {
-        if self.stroke.is_some() || self.filling.is_some() {
+        if self.stroke.is_some() || self.filling.is_some() || self.transform_pressing() {
             self.stroke_end();
         }
     }
@@ -1389,6 +1452,7 @@ impl Editor {
     /// back to how it was before it. A fill poured by that finger is taken back too.
     pub fn cancel_stroke(&mut self) {
         self.picking = false;
+        self.transform_cancel();
         if let Some(press) = self.filling.take() {
             let threshold = press.threshold_then;
             self.restore(press.before);
@@ -1401,7 +1465,7 @@ impl Editor {
     }
 
     pub fn stroking(&self) -> bool {
-        self.stroke.is_some() || self.filling.is_some()
+        self.stroke.is_some() || self.filling.is_some() || self.transform_pressing()
     }
 
     // ---- the fill tool ----
@@ -1442,33 +1506,46 @@ impl Editor {
     /// reference that isn't what is filled overrides the source: a row marked as one (its drawing
     /// on the current frame), else a layer of the drawing filled; otherwise every visible layer of
     /// the visible rows over the paper, or the layer itself.
-    fn fill_source(&self, target: Id) -> (Vec<(&Raster, f32)>, [u8; 4], bool) {
+    fn fill_source(&self, target: Id) -> FillSource<'_> {
         let Some(clip) = self.clip() else { return (Vec::new(), [0; 4], false) };
-        fn drawing_at(row: &AnimationLayer, frame: u32) -> Option<&Drawing> {
+        let frame = self.frame;
+        fn drawing_of(row: &AnimationLayer, frame: u32) -> Option<&Drawing> {
             row.drawing_at(frame).and_then(|i| row.drawings.get(i))
         }
-        fn stack(d: &Drawing) -> Vec<(&Raster, f32)> {
-            d.layers.iter().rev().filter(|l| l.visible).map(|l| (&l.pixels, l.opacity.clamp(0.0, 1.0))).collect()
-        }
-        let frame = self.frame;
-        let drawing_of = |row| drawing_at(row, frame);
+        // every source as it lies under the target layer's own pixels
+        let target_back = self
+            .drawing_layer_world(self.selected_drawing_layer())
+            .and_then(|m| m.inverse())
+            .unwrap_or(Affine::IDENTITY);
+        let (w, h) = self.canvas_size();
+        let how = Under { frame, fps: clip.fps, fx: self.effects_enabled, back: target_back, size: (w, h) };
         if let Some((i, row)) = clip.layers.iter().enumerate().find(|(_, r)| r.fill_reference)
             && i != self.layer
         {
-            return (drawing_of(row).map(stack).unwrap_or_default(), [0; 4], false);
+            let stack = drawing_of(row, frame).map_or_else(Vec::new, |d| {
+                d.layers
+                    .iter()
+                    .rev()
+                    .filter(|l| l.visible)
+                    .map(|l| (how.under(row, d, l), l.opacity.clamp(0.0, 1.0)))
+                    .collect()
+            });
+            return (stack, [0; 4], false);
         }
-        let current = clip.layers.get(self.layer).and_then(drawing_of);
-        if let Some(reference) = current.and_then(|d| d.layers.iter().find(|l| l.fill_reference))
+        let current_row = clip.layers.get(self.layer);
+        let current = current_row.and_then(|r| drawing_of(r, frame));
+        if let (Some(row), Some(d)) = (current_row, current)
+            && let Some(reference) = d.layers.iter().find(|l| l.fill_reference)
             && reference.id != target
         {
-            return (vec![(&reference.pixels, 1.0)], [0; 4], false);
+            return (vec![(how.under(row, d, reference), 1.0)], [0; 4], false);
         }
         if self.fill.all_layers {
             let mut out = Vec::new();
             for row in clip.layers.iter().rev().filter(|r| r.visible) {
-                let Some(d) = drawing_of(row) else { continue };
+                let Some(d) = drawing_of(row, frame) else { continue };
                 for l in d.layers.iter().rev().filter(|l| l.visible || l.id == target) {
-                    out.push((&l.pixels, (row.opacity * l.opacity).clamp(0.0, 1.0)));
+                    out.push((how.under(row, d, l), (row.opacity * l.opacity).clamp(0.0, 1.0)));
                 }
             }
             let paper =
@@ -1476,7 +1553,7 @@ impl Editor {
             return (out, paper, false);
         }
         let own = current.and_then(|d| d.layers.iter().find(|l| l.id == target));
-        (own.map(|l| (&l.pixels, 1.0)).into_iter().collect(), [0; 4], true)
+        (own.map(|l| (Cow::Borrowed(&l.pixels), 1.0)).into_iter().collect(), [0; 4], true)
     }
 
     /// The fill tool goes down at screen point `at`: the area under it takes the colour on the
@@ -1548,12 +1625,8 @@ impl Editor {
     /// frame); false when nothing could be filled (the project may have changed then: the caller
     /// puts it back).
     fn pour_fill(&mut self, at: Vec2) -> bool {
-        let Some(p) = self.view.screen_to_canvas(at) else { return false };
+        let Some(on_canvas) = self.view.screen_to_canvas(at) else { return false };
         let (w, h) = self.canvas_size();
-        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
-            return false;
-        }
-        let seed = (p.x as u32, p.y as u32);
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         if !row.visible || row.locked {
             return false;
@@ -1576,6 +1649,13 @@ impl Editor {
             .filter(|l| l.visible && !l.locked)
             .map(|l| (l.id, l.pixels.is_clear(), l.is_vector()));
         let Some((target, empty, vector)) = target else { return false };
+        // the tap as it lies on the layer's own pixels (its transform undone)
+        let world = self.drawing_layer_world(self.selected_drawing_layer()).unwrap_or(Affine::IDENTITY);
+        let Some(p) = world.inverse().map(|b| b.apply(on_canvas)) else { return false };
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        let seed = (p.x as u32, p.y as u32);
         if vector {
             return self.vector_fill(target, p);
         }
@@ -1585,7 +1665,9 @@ impl Editor {
         }
         let (settings, colour) = (self.fill, self.colour);
         let (layers, under, alone) = self.fill_source(target);
-        let area = fill::find_area(&layers, under, w, h, seed, colour, erasing, &settings);
+        let sources: Vec<(&Raster, f32)> = layers.iter().map(|(r, o)| (r.as_ref(), *o)).collect();
+        let area = fill::find_area(&sources, under, w, h, seed, colour, erasing, &settings);
+        drop(sources);
         drop(layers);
         let Some(area) = area.filter(|a| !a.coverage.is_empty()) else { return false };
         let how = Pour::for_fill(&settings, area.tapped, alone);
@@ -1993,15 +2075,22 @@ impl Editor {
 
     /// Paints layer `index` onto the one below it and removes it.
     pub fn merge_down(&mut self, index: usize) -> bool {
+        let (frame, fps) = (self.frame, self.fps());
         let done = self.step(|e| {
             let Some(d) = e.current_drawing_mut() else { return false };
             if index + 1 >= d.layers.len() {
                 return false;
             }
+            let local = i64::from(frame) - i64::from(d.start);
             let upper = d.layers.remove(index);
             let Some(lower) = d.layers.get_mut(index) else { return false };
             if upper.visible {
-                lower.pixels.composite_over(&upper.pixels, upper.opacity);
+                // the upper layer's pixels as they lie on the lower one's
+                let m =
+                    lower.matrix_at(local, fps, false).inverse().map(|b| upper.matrix_at(local, fps, false).then(b));
+                let Some(m) = m else { return true };
+                let (w, h) = (lower.pixels.width(), lower.pixels.height());
+                lower.pixels.composite_over(&place(&upper.pixels, m, w, h, false), upper.opacity);
             }
             true
         });
@@ -2381,6 +2470,7 @@ impl Editor {
             return Frame { canvas: self.canvas_size(), paper: None, layers, revision: self.revision };
         };
         let length = clip.length();
+        let (fps, fx) = (clip.fps, self.effects_enabled);
         for (i, row) in clip.layers.iter().enumerate().rev() {
             if !row.visible {
                 continue;
@@ -2392,23 +2482,31 @@ impl Editor {
             };
             let order = self.onion.order;
             if order == OnionOrder::Behind {
-                ghost_layers(row, &ghosts, &mut layers);
+                ghost_layers(row, &ghosts, (self.frame, fps), &mut layers);
             }
             if let Some(shown) = self.effects.get(row.id) {
-                layers.push(FrameLayer { id: row.id, pixels: shown, opacity: row.opacity, tint: None });
+                layers.push(FrameLayer {
+                    id: row.id,
+                    pixels: shown,
+                    opacity: row.opacity,
+                    tint: None,
+                    transform: UNMOVED,
+                });
             } else if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
                 let local = i64::from(self.frame) - i64::from(d.start);
                 for l in d.layers.iter().rev().filter(|l| l.visible) {
+                    let m = row.world_of(l, self.frame, local, fps, fx);
                     layers.push(FrameLayer {
                         id: l.id,
                         pixels: self.effects.get(l.id).unwrap_or(&l.pixels),
                         opacity: l.opacity_at(local) * row.opacity,
                         tint: None,
+                        transform: [m.a, m.b, m.c, m.d, m.e, m.f],
                     });
                 }
             }
             if order == OnionOrder::InFront {
-                ghost_layers(row, &ghosts, &mut layers);
+                ghost_layers(row, &ghosts, (self.frame, fps), &mut layers);
             }
         }
         let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
@@ -2416,16 +2514,58 @@ impl Editor {
     }
 }
 
-/// The layers of the onion skin's neighbours on `row`, in drawing order.
-fn ghost_layers<'a>(row: &'a AnimationLayer, ghosts: &[Ghost], out: &mut Vec<FrameLayer<'a>>) {
+/// A fill's sources: the pictures (placed under the layer filled) with their opacities, the colour
+/// under them, and whether it is the layer filled alone.
+type FillSource<'a> = (Vec<(Cow<'a, Raster>, f32)>, [u8; 4], bool);
+
+/// How a fill's sources are brought under the layer filled: at the frame, through each one's
+/// transform and the filled layer's undone.
+struct Under {
+    frame: u32,
+    fps: u32,
+    fx: bool,
+    back: Affine,
+    size: (u32, u32),
+}
+
+impl Under {
+    fn under<'a>(
+        &self,
+        row: &AnimationLayer,
+        d: &Drawing,
+        l: &'a tooncraft_engine::project::DrawingLayer,
+    ) -> Cow<'a, Raster> {
+        let local = i64::from(self.frame) - i64::from(d.start);
+        let m = row.world_of(l, self.frame, local, self.fps, self.fx).then(self.back);
+        if tooncraft_engine::transform::is_identity(m) {
+            Cow::Borrowed(&l.pixels)
+        } else {
+            Cow::Owned(place(&l.pixels, m, self.size.0, self.size.1, false))
+        }
+    }
+}
+
+/// The layers of the onion skin's neighbours on `row`, in drawing order, each where its transform
+/// puts it on its drawing's frame nearest to scene frame `frame` (its last before it, its first
+/// after it).
+fn ghost_layers<'a>(
+    row: &'a AnimationLayer,
+    ghosts: &[Ghost],
+    (frame, fps): (u32, u32),
+    out: &mut Vec<FrameLayer<'a>>,
+) {
     for g in ghosts {
         let Some(d) = row.drawings.get(g.drawing) else { continue };
+        let local = (i64::from(frame) - i64::from(d.start)).clamp(0, i64::from(d.length.max(1)) - 1);
+        let shown = u32::try_from(i64::from(d.start) + local).unwrap_or(d.start);
         for l in d.layers.iter().rev().filter(|l| l.visible) {
+            let m = row.world_of(l, shown, local, fps, false);
             out.push(FrameLayer {
                 id: l.id,
                 pixels: &l.pixels,
                 opacity: g.opacity * l.opacity * row.opacity,
                 tint: g.tint.map(|t| [t.r, t.g, t.b]),
+                transform: [m.a, m.b, m.c, m.d, m.e, m.f],
             });
         }
     }

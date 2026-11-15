@@ -44,20 +44,67 @@ pub fn modified(effects: &[Effect], channel: &str, value: f32, frame: i64, fps: 
     v
 }
 
-/// The turns a spin has made by frame `frame`: each frame before it adds its speed's share of a
-/// second.
+/// The turns a spin has made by frame `frame` (from 0). With one speed (no keys, or one), speed ×
+/// frames ÷ the rate. With keyed speeds: before the first key, its speed; a stretch between keys
+/// already passed whose curve is one of the smooth ones eased in and out, the mean of its two
+/// speeds over its length; any other stretch passed, and the one `frame` is in, frame by frame at
+/// the speed each frame has; after the last key, its speed (frame by frame after a looping key).
 fn spin_turns(e: &Effect, frame: i64, fps: u32) -> f32 {
+    use crate::easing::{EaseKind, EaseMode};
     let fps = fps.max(1) as f32;
     let speed = |f: i64| match e.at(f) {
         EffectKind::Spin { speed, .. } if speed.is_finite() => speed,
         _ => 0.0,
     };
-    if e.keyframes.channel("sp").is_none() {
-        return speed(0) * frame as f32 / fps;
+    let n = frame.clamp(-100_000, 100_000);
+    let keys = e.keyframes.channel("sp").map_or(&[][..], |c| c.keys.as_slice());
+    let value = |i: usize| match keys.get(i).map(|k| &k.value) {
+        Some(crate::keyframes::KeyValue::Float(v)) if v.is_finite() => *v,
+        _ => 0.0,
+    };
+    let frames = |from: i64, to: i64| (from..to).map(speed).sum::<f32>();
+    if keys.len() < 2 || n <= 0 {
+        if n < 0 {
+            return -frames(n, 0) / fps;
+        }
+        return speed(0) * n as f32 / fps;
     }
-    let steps = frame.clamp(-100_000, 100_000);
-    let (from, to, sign) = if steps >= 0 { (0, steps, 1.0) } else { (steps, 0, -1.0) };
-    sign * (from..to).map(speed).sum::<f32>() / fps
+    let first = keys.first().map_or(0, |k| k.frame);
+    let mut turns = value(0) * first.clamp(0, n) as f32;
+    for (i, pair) in keys.windows(2).enumerate() {
+        let [a, b] = pair else { continue };
+        if a.frame >= n {
+            break;
+        }
+        let smooth = matches!(
+            a.easing.kind,
+            EaseKind::Linear
+                | EaseKind::Quadratic
+                | EaseKind::Cubic
+                | EaseKind::Quartic
+                | EaseKind::Quintic
+                | EaseKind::Bounce
+                | EaseKind::Elastic
+                | EaseKind::Exponential
+                | EaseKind::Sine
+                | EaseKind::Circular
+        ) && a.easing.mode == EaseMode::InOut;
+        if b.frame <= n && smooth {
+            turns += (value(i) + value(i + 1)) / 2.0 * (b.frame - a.frame) as f32;
+        } else {
+            turns += frames(a.frame.max(0), b.frame.min(n));
+        }
+    }
+    if let Some(last) = keys.last()
+        && last.frame < n
+    {
+        turns += if last.easing.kind == EaseKind::Loop {
+            frames(last.frame.max(0), n)
+        } else {
+            value(keys.len() - 1) * (n - last.frame.max(0)) as f32
+        };
+    }
+    turns / fps
 }
 
 /// The noise for frame `frame`: an even draw in `min..=max` from a generator seeded with
@@ -185,5 +232,18 @@ mod tests {
         keyed.keyframes.channel_mut("sp", FLOAT).unwrap().set(12, KeyValue::Float(3.0), &hold);
         let r = modified(std::slice::from_ref(&keyed), ROTATION, 0.0, 24, 24);
         assert!((r - TAU * (0.5 + 1.5)).abs() < 1e-4, "{r}");
+        // eased in and out (linear): a stretch passed counts the mean of its speeds; the stretch
+        // under way adds frame by frame
+        let mut smooth = Effect::new(3, SPIN);
+        let linear = Easing::new(crate::easing::EaseKind::Linear);
+        smooth.keyframes.channel_mut("sp", FLOAT).unwrap().set(0, KeyValue::Float(1.0), &linear);
+        smooth.keyframes.channel_mut("sp", FLOAT).unwrap().set(24, KeyValue::Float(3.0), &linear);
+        let r = modified(std::slice::from_ref(&smooth), ROTATION, 0.0, 24, 24);
+        assert!((r - TAU * 2.0).abs() < 1e-4, "{r}");
+        let r = modified(std::slice::from_ref(&smooth), ROTATION, 0.0, 12, 24);
+        assert!((r - TAU * 17.5 / 24.0).abs() < 1e-4, "{r}");
+        // after the last key, its speed
+        let r = modified(std::slice::from_ref(&smooth), ROTATION, 0.0, 36, 24);
+        assert!((r - TAU * (2.0 + 1.5)).abs() < 1e-4, "{r}");
     }
 }

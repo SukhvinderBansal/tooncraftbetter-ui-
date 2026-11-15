@@ -6,9 +6,11 @@
 
 use crate::colour::Rgba;
 use crate::effects::Effect;
-use crate::keyframes::{Keyframes, OPACITY};
+use crate::geom::{Affine, Vec2};
+use crate::keyframes::{Keyframes, OPACITY, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
 use crate::projfile::FileIds;
 use crate::raster::Raster;
+use crate::transform::{Parent, Transform, parents_at};
 use crate::vector::VectorArt;
 
 /// Ids are unique within a project.
@@ -41,6 +43,10 @@ pub struct DrawingLayer {
     pub keyframes: Keyframes,
     /// Its effects, run first to last.
     pub effects: Vec<Effect>,
+    /// Where its content shows (its plain values; keys in `keyframes` override them).
+    pub transform: Transform,
+    /// The groups it is in within its drawing, outermost first (read from a file; kept as read).
+    pub groups: Vec<Parent>,
 }
 
 impl DrawingLayer {
@@ -51,6 +57,49 @@ impl DrawingLayer {
     /// Its opacity at `local` (frames from its drawing's first): its keys', where it has any.
     pub fn opacity_at(&self, local: i64) -> f32 {
         self.keyframes.float_at(OPACITY, local).unwrap_or(self.opacity).clamp(0.0, 1.0)
+    }
+
+    /// Its transform at `local` (frames from its drawing's first): its keys' values over its plain
+    /// ones, then (with `modifiers`, while effects show) its Noise and Spin effects, in order; `fps`
+    /// is the scene's rate.
+    pub fn transform_at(&self, local: i64, fps: u32, modifiers: bool) -> Transform {
+        let mut t = self.transform.tweened(&self.keyframes, local);
+        if modifiers && self.effects.iter().any(|e| e.visible) {
+            let m = |channel: &str, v: f32| crate::effects::modifiers::modified(&self.effects, channel, v, local, fps);
+            t.position = Vec2::new(m(POSITION_X, t.position.x), m(POSITION_Y, t.position.y));
+            t.rotation = m(ROTATION, t.rotation);
+            t.scale = Vec2::new(m(SCALE_X, t.scale.x), m(SCALE_Y, t.scale.y));
+        }
+        t
+    }
+
+    /// The map from its content to its drawing's space (the canvas, unless its row is in a group)
+    /// at `local`: its own transform, then its groups'.
+    pub fn matrix_at(&self, local: i64, fps: u32, modifiers: bool) -> Affine {
+        self.transform_at(local, fps, modifiers).matrix().then(parents_at(&self.groups, local))
+    }
+
+    /// The middle of what it shows (its own coordinates), none when it is empty.
+    pub fn content_centre(&self) -> Option<Vec2> {
+        let r = match &self.vector {
+            Some(art) => art.bounds(),
+            None => self.pixels.painted_bounds(),
+        };
+        (!r.is_empty()).then(|| Vec2::new((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0))
+    }
+
+    /// Keeps the pivot on the middle of its content while it follows it and no transform keys are
+    /// kept, moving the position so nothing shows moved. Whether it changed.
+    pub fn settle_pivot(&mut self) -> bool {
+        if !self.transform.auto_pivot || crate::transform::has_keys(&self.keyframes) {
+            return false;
+        }
+        let Some(centre) = self.content_centre() else { return false };
+        if self.transform.pivot == Some(centre) {
+            return false;
+        }
+        self.transform = self.transform.with_pivot(centre);
+        true
     }
 
     /// A vector layer's picture drawn again from its shapes.
@@ -111,6 +160,17 @@ pub struct AnimationLayer {
     pub drawings: Vec<Drawing>,
     /// Its effects, run first to last over everything on it.
     pub effects: Vec<Effect>,
+    /// The groups it is in, outermost first (read from a file; kept as read).
+    pub groups: Vec<Parent>,
+}
+
+impl AnimationLayer {
+    /// The map from drawing layer `layer`'s content to the canvas at scene frame `frame` (from 1),
+    /// `local` frames into its drawing: the layer's own, then its row's groups'.
+    pub fn world_of(&self, layer: &DrawingLayer, frame: u32, local: i64, fps: u32, modifiers: bool) -> Affine {
+        let m = layer.matrix_at(local, fps, modifiers);
+        if self.groups.is_empty() { m } else { m.then(parents_at(&self.groups, i64::from(frame) - 1)) }
+    }
 }
 
 /// A scene: its own timeline of animation layers over a paper colour.
@@ -203,6 +263,7 @@ impl Project {
             fill_reference: false,
             drawings: vec![drawing],
             effects: Vec::new(),
+            groups: Vec::new(),
         }
     }
 
@@ -225,6 +286,8 @@ impl Project {
             vector: None,
             keyframes: Keyframes::default(),
             effects: Vec::new(),
+            transform: Transform::default(),
+            groups: Vec::new(),
         }
     }
 

@@ -235,6 +235,21 @@ impl Raster {
         }
     }
 
+    /// The tiles ever painted, as one rectangle (cut to the picture): quick, and holding every
+    /// painted pixel.
+    pub fn tile_bounds(&self) -> IRect {
+        let mut out = IRect::EMPTY;
+        for ty in 0..self.rows {
+            for tx in 0..self.cols {
+                if self.tile(tx, ty).is_some() {
+                    let (x, y) = ((tx * TILE) as i32, (ty * TILE) as i32);
+                    out = out.union(IRect::new(x, y, x + TILE as i32, y + TILE as i32));
+                }
+            }
+        }
+        out.intersect(self.bounds())
+    }
+
     /// The smallest rectangle holding every painted pixel, empty when nothing is.
     pub fn painted_bounds(&self) -> IRect {
         let mut out = IRect::EMPTY;

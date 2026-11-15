@@ -16,6 +16,7 @@ mod popovers;
 mod projects;
 mod properties;
 mod screen;
+mod selection;
 mod settings;
 mod snapshot;
 mod timeline;

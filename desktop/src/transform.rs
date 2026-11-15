@@ -152,7 +152,12 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
 
 /// A drop-down list under `anchor`: the title, then each item (its icon and label; those not
 /// usable greyed, the current one ticked). Returns its card and the item picked.
-fn option_list(ui: &mut Ui, title: &str, items: &[(Icon, String, bool, bool)], anchor: Pos2) -> (Rect, Option<usize>) {
+pub(crate) fn option_list(
+    ui: &mut Ui,
+    title: &str,
+    items: &[(Icon, String, bool, bool)],
+    anchor: Pos2,
+) -> (Rect, Option<usize>) {
     let size = vec2(220.0, 50.0 + 44.0 * items.len() as f32 + 8.0);
     let screen = ui.ctx().content_rect();
     let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);

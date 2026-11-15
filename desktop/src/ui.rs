@@ -97,6 +97,10 @@ pub enum Popover {
     /// The transform tool's scaling modes.
     ScalingMode,
     ResizingFilter,
+    /// The selection tool's modes, its More menu, and the Soft Edge slider.
+    SelectionMode,
+    SelectionMore,
+    SoftEdge,
 }
 
 impl UiState {
@@ -207,6 +211,8 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
     crate::transform::gizmo(ui, session, canvas);
+    let t = state.now();
+    crate::selection::overlay(ui, session, canvas, t);
     keyboard(ui, session, state);
     let now = ui.input(|i| i.time);
     if let Some(text) = session.take_notice() {
@@ -330,6 +336,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     }
     if tools.tool == Tool::Pointer {
         crate::transform::options(ui, session, state, bar);
+        return;
+    }
+    if tools.tool == Tool::Selection {
+        crate::selection::options(ui, session, state, bar);
         return;
     }
     if !has_options(tools.tool) {
@@ -651,6 +661,34 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             (r, false) => r,
         },
+        Popover::SelectionMode => match crate::selection::mode_list(ui, session, state.popover_anchor) {
+            (_, true) => {
+                state.popover = None;
+                return;
+            }
+            (r, false) => r,
+        },
+        Popover::SelectionMore => match crate::selection::more_menu(ui, session, state.popover_anchor) {
+            crate::selection::MoreOutcome::Open(r) => r,
+            crate::selection::MoreOutcome::Done => {
+                state.popover = None;
+                return;
+            }
+            crate::selection::MoreOutcome::SoftEdge => {
+                state.popover = Some(Popover::SoftEdge);
+                return;
+            }
+        },
+        Popover::SoftEdge => {
+            let bar = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
+            match crate::selection::soft_edge(ui, session, bar) {
+                Some(r) => r,
+                None => {
+                    state.popover = None;
+                    return;
+                }
+            }
+        }
         Popover::ResizingFilter => match crate::transform::filter_list(ui, session, state.popover_anchor) {
             (_, true) => {
                 state.popover = None;

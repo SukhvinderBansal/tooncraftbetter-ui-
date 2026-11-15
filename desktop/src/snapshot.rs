@@ -229,6 +229,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     fill_scene(&session, &mut state, scene);
     settings_scene(&session, &mut state, scene);
     export_scene(&session, &mut state, scene);
+    selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -240,6 +241,66 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The selection tool's scenes over a stroke: `selection-tool` (a rectangle selected, a lasso
+/// being drawn round part of the stroke with its close handle, the More menu open) and
+/// `selection-soft` (the rectangle given a 40-pixel soft edge, its popover open). `size`: the
+/// picture's pixels.
+fn selection_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, size: (f32, f32)) {
+    use tooncraft_core::{SelectionMode, Tool};
+    if scene != "selection-tool" && scene != "selection-soft" {
+        return;
+    }
+    let (pw, ph) = size;
+    // a tenth of a second between events (the tool takes at most 60 points a second)
+    let clock = std::cell::Cell::new(0.0f64);
+    let pen = |phase, x: f32, y: f32| {
+        // the brush's stroke all at once (its size follows the pen's speed), the areas over time
+        if session.tool_state().tool == Tool::Selection {
+            clock.set(clock.get() + 0.1);
+        }
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 0.8,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: clock.get(),
+        });
+    };
+    let stroke = |points: &[(f32, f32)]| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i + 1 == points.len() => Phase::Up,
+                _ => Phase::Move,
+            };
+            pen(phase, x, y);
+        }
+    };
+    // (where the page is both before and after the timeline opens)
+    stroke(&[(0.3, 0.43), (0.38, 0.46), (0.46, 0.44), (0.55, 0.42)]);
+    session.tap_tool(Tool::Selection);
+    session.set_selection_mode(SelectionMode::Rectangle);
+    stroke(&[(0.25, 0.38), (0.4, 0.45), (0.45, 0.5)]);
+    if scene == "selection-soft" {
+        session.set_soft_edge(40.0);
+        state.popover = Some(crate::ui::Popover::SoftEdge);
+        return;
+    }
+    session.set_selection_mode(SelectionMode::Freehand);
+    stroke(&[(0.42, 0.4), (0.5, 0.38), (0.62, 0.41), (0.66, 0.46)]);
+    stroke(&[(0.6, 0.52), (0.5, 0.5)]);
+    let lefts = tooncraft_core::chrome::selection_option_lefts(w);
+    if let Some(x) = lefts.get(4) {
+        state.popover = Some(crate::ui::Popover::SelectionMore);
+        state.popover_anchor = egui::pos2(x + 30.0, tooncraft_core::chrome::TOP_BAR / 2.0 + 20.0);
+    }
 }
 
 /// The Export page's scenes over a drawn project: `export` (Video), `export-mov`, `export-gif`,

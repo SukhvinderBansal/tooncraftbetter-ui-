@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use tooncraft_engine::mask::Layered;
 use tooncraft_engine::raster::Raster;
 use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, Gpu, Renderer, UNMOVED, read_texture, wgpu};
 
@@ -67,15 +68,22 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
         canvas: (w, h),
         paper: Some([1.0, 1.0, 1.0]),
         layers: vec![
-            FrameLayer {
+            Layered::One(FrameLayer {
                 id: 2,
                 pixels: &ghost,
                 opacity: 0.5,
                 tint: Some([1.0, 0.0, 0.0]),
                 transform: UNMOVED,
                 nearest: false,
-            },
-            FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED, nearest: false },
+            }),
+            Layered::One(FrameLayer {
+                id: 1,
+                pixels: &ink,
+                opacity: 1.0,
+                tint: None,
+                transform: UNMOVED,
+                nearest: false,
+            }),
         ],
         selection: None,
         revision: 1,
@@ -93,6 +101,54 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
 }
 
 #[test]
+fn a_masked_group_shows_where_its_base_covers_or_where_it_doesnt_inverted() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    // the base: a black square on the left, half transparent at its right column; the member: red
+    // all over
+    let mut base = Raster::new(w, h);
+    fill(&mut base, 10, 10, 39, 40, [0, 0, 0, 255]);
+    fill(&mut base, 39, 10, 40, 40, [0, 0, 0, 128]);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 0, 0, w, h, [255, 0, 0, 255]);
+    fn layer(id: u64, pixels: &Raster) -> FrameLayer<'_> {
+        FrameLayer { id, pixels, opacity: 1.0, tint: None, transform: UNMOVED, nearest: false }
+    }
+    let render = |show_base: bool, inverted: bool| {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            layers: vec![Layered::Masked {
+                base: vec![Layered::One(layer(1, &base))],
+                show_base,
+                inverted,
+                members: vec![Layered::One(layer(2, &ink))],
+            }],
+            selection: None,
+            revision: 1,
+        };
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    let (red, white) = ([255, 0, 0, 255], [255, 255, 255, 255]);
+    let px = render(false, false);
+    assert!(close(at(&px, w, 20, 20), red));
+    assert!(close(at(&px, w, 70, 20), white));
+    // the soft column: half the red over white
+    assert!(close(at(&px, w, 39, 20), [255, 128, 128, 255]), "{:?}", at(&px, w, 39, 20));
+    // a shown base under the red changes nothing where the red covers it
+    let px = render(true, false);
+    assert!(close(at(&px, w, 20, 20), red));
+    assert!(close(at(&px, w, 70, 20), white));
+    let px = render(false, true);
+    assert!(close(at(&px, w, 20, 20), white));
+    assert!(close(at(&px, w, 70, 20), red));
+}
+
+#[test]
 fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
     let Some(gpu) = gpu() else { return };
     let (w, h) = (100, 80);
@@ -103,7 +159,14 @@ fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
         let frame = Frame {
             canvas: (w, h),
             paper: Some([1.0, 1.0, 1.0]),
-            layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform, nearest: false }],
+            layers: vec![Layered::One(FrameLayer {
+                id: 1,
+                pixels: &ink,
+                opacity: 1.0,
+                tint: None,
+                transform,
+                nearest: false,
+            })],
             selection: None,
             revision: 1,
         };
@@ -140,7 +203,14 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
     let frame = Frame {
         canvas: (40, 40),
         paper: Some([1.0, 1.0, 1.0]),
-        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None, transform: UNMOVED, nearest: false }],
+        layers: vec![Layered::One(FrameLayer {
+            id: 7,
+            pixels: &ink,
+            opacity: 1.0,
+            tint: None,
+            transform: UNMOVED,
+            nearest: false,
+        })],
         selection: None,
         revision: 1,
     };
@@ -170,14 +240,14 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
         let frame = Frame {
             canvas: (w, h),
             paper: None,
-            layers: vec![FrameLayer {
+            layers: vec![Layered::One(FrameLayer {
                 id: 1,
                 pixels: ink,
                 opacity: 1.0,
                 tint: None,
                 transform: UNMOVED,
                 nearest: false,
-            }],
+            })],
             selection: None,
             revision,
         };
@@ -205,14 +275,14 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
     let frame = Frame {
         canvas: (w, h),
         paper: Some([1.0, 1.0, 1.0]),
-        layers: vec![FrameLayer {
+        layers: vec![Layered::One(FrameLayer {
             id: 1,
             pixels: &ink,
             opacity: 1.0,
             tint: None,
             transform: [1.0, 0.0, 0.0, 1.0, 0.0, 40.0],
             nearest: false,
-        }],
+        })],
         selection: None,
         revision: 1,
     };
@@ -242,7 +312,8 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
     assert!(close(at(&px, tw, 100, 100), [255, 255, 255, 255]));
     assert!(close(at(&px, tw, 70, 170), [20, 20, 20, 255]));
     // moved back onto the page: the composite is the page again
-    let frame = Frame { layers: vec![FrameLayer { transform: UNMOVED, ..frame.layers[0] }], revision: 2, ..frame };
+    let first = *frame.leaves()[0];
+    let frame = Frame { layers: vec![Layered::One(FrameLayer { transform: UNMOVED, ..first })], revision: 2, ..frame };
     gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
     let (area, _) = r.read_composite(&gpu).unwrap();
     assert_eq!((area.x, area.y, area.width, area.height), (0, 0, 100, 80));
@@ -271,7 +342,14 @@ fn the_screen_round_a_selection_is_hatched_and_a_layer_can_take_whole_pixels() {
         let frame = Frame {
             canvas: (w, h),
             paper: Some([1.0, 1.0, 1.0]),
-            layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None, transform, nearest }],
+            layers: vec![Layered::One(FrameLayer {
+                id: 1,
+                pixels: &ink,
+                opacity: 1.0,
+                tint: None,
+                transform,
+                nearest,
+            })],
             selection,
             revision: 1,
         };

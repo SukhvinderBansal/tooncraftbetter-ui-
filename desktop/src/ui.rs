@@ -620,12 +620,8 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         }
         Popover::RowMenu => {
             let row = tl.rows.get(state.menu_row);
-            let groups = tooncraft_core::row_actions(
-                row.is_some_and(|r| r.locked),
-                row.is_some_and(|r| r.onion_skin),
-                row.is_some_and(|r| r.fill_reference),
-            );
-            let groups: Vec<Vec<_>> = groups
+            let groups: Vec<Vec<_>> = session
+                .row_menu(state.menu_row as u32)
                 .into_iter()
                 .map(|g| g.into_iter().map(|a| (a, tooncraft_core::row_action_label(a))).collect())
                 .collect();

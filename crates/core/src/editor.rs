@@ -10,6 +10,7 @@ use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::history::History;
+use tooncraft_engine::mask::{Layered, Masking, arrange};
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::playback::{Loop, Player};
@@ -18,15 +19,16 @@ use tooncraft_engine::projfile::EditState;
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::smudge::Smudge;
 use tooncraft_engine::timeline::ROOM_PAST_END;
-use tooncraft_engine::transform::{back_map, pixel_under, place};
+use tooncraft_engine::transform::place;
 use tooncraft_engine::view::View;
-use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, UNMOVED};
+use tooncraft_gpu::{Frame, FrameItem, FrameLayer, FrameSelection, UNMOVED};
 
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
 mod effects;
 mod keys;
+mod masks;
 mod select_tool;
 mod selection;
 pub(crate) mod transform;
@@ -34,6 +36,7 @@ mod vector;
 
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use keys::{KEY_ROWS, KeyRowInfo};
+pub use masks::MaskMenu;
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
@@ -219,6 +222,8 @@ pub struct RowInfo {
     pub onion_skin: bool,
     /// The scene's fill reference.
     pub fill_reference: bool,
+    /// Masked by the row under it (its row shows the mask's arrow).
+    pub clipped: bool,
     pub selected: bool,
     pub cells: Vec<CellInfo>,
 }
@@ -232,6 +237,8 @@ pub struct DrawingLayerInfo {
     pub locked: bool,
     /// The drawing's fill reference.
     pub fill_reference: bool,
+    /// Masked by the layer under it (its row shows the mask's arrow).
+    pub clipped: bool,
     pub selected: bool,
     /// Changes whenever its thumbnail would.
     pub version: u64,
@@ -1165,26 +1172,14 @@ impl Editor {
             return Some(Rgba::WHITE);
         }
         let clip = self.clip()?;
-        let mut c = if clip.background_visible {
+        let under = if clip.background_visible {
             [clip.background.r, clip.background.g, clip.background.b, 1.0]
         } else {
             [0.0; 4]
         };
-        for row in clip.layers.iter().rev().filter(|r| r.visible) {
-            let Some(d) = row.drawing_at(self.frame).and_then(|i| row.drawings.get(i)) else { continue };
-            let local = i64::from(self.frame) - i64::from(d.start);
-            for l in d.layers.iter().rev().filter(|l| l.visible) {
-                // the pixel under the point, wherever the layer's transform puts it
-                let back = back_map(row.world_of(l, self.frame, local, clip.fps, self.effects_enabled));
-                let opacity = l.opacity_at(local) * row.opacity;
-                let s = pixel_under(&l.pixels, back, p.x, p.y).map(|v| f32::from(v) / 255.0 * opacity);
-                let keep = 1.0 - s[3];
-                for (c, s) in c.iter_mut().zip(s) {
-                    *c = s + *c * keep;
-                }
-            }
-        }
-        let [r, g, b, a] = c;
+        // the pixels under the point, wherever the layers' transforms put them, masks laid out
+        let stack = tooncraft_engine::mask::frame_stack(clip, self.frame, None, self.effects_enabled);
+        let [r, g, b, a] = tooncraft_engine::mask::colour_at(&stack, under, p.x, p.y);
         Some(if a <= 0.0 { Rgba::WHITE } else { Rgba::new(r / a, g / a, b / a, 1.0) })
     }
 
@@ -2024,6 +2019,7 @@ impl Editor {
                     visible: l.visible,
                     locked: l.locked,
                     fill_reference: l.fill_reference,
+                    clipped: l.masking.clipped,
                     selected: i == sel,
                     version: tooncraft_engine::thumbnail::layer_version(l),
                     vector: l.is_vector(),
@@ -2154,7 +2150,9 @@ impl Editor {
         })
     }
 
-    /// Paints layer `index` onto the one below it and removes it.
+    /// Paints layer `index` onto the one below it and removes it, as the two show: an upper layer
+    /// masked by the lower is kept where the lower covers (the lower's own pixels left out when it
+    /// hides itself), and the result is no longer a mask.
     pub fn merge_down(&mut self, index: usize) -> bool {
         let (frame, fps) = (self.frame, self.fps());
         let done = self.step(|e| {
@@ -2165,13 +2163,21 @@ impl Editor {
             let local = i64::from(frame) - i64::from(d.start);
             let upper = d.layers.remove(index);
             let Some(lower) = d.layers.get_mut(index) else { return false };
-            if upper.visible {
-                // the upper layer's pixels as they lie on the lower one's
-                let m =
-                    lower.matrix_at(local, fps, false).inverse().map(|b| upper.matrix_at(local, fps, false).then(b));
-                let Some(m) = m else { return true };
-                let (w, h) = (lower.pixels.width(), lower.pixels.height());
-                lower.pixels.composite_over(&place(&upper.pixels, m, w, h, false), upper.opacity);
+            let (w, h) = (lower.pixels.width(), lower.pixels.height());
+            // the upper layer's pixels as they lie on the lower one's
+            let m = lower.matrix_at(local, fps, false).inverse().map(|b| upper.matrix_at(local, fps, false).then(b));
+            let placed = m.filter(|_| upper.visible).map(|m| place(&upper.pixels, m, w, h, false));
+            if upper.masking.clipped && !lower.masking.clipped {
+                let base = lower.pixels.clone();
+                let mut group = if lower.masking.hidden { Raster::new(w, h) } else { base.clone() };
+                if let Some(p) = &placed {
+                    group.composite_over(p, upper.opacity);
+                }
+                tooncraft_engine::mask::keep_where(&mut group, &base, lower.masking.inverted);
+                lower.pixels = group;
+                lower.masking = Masking::default();
+            } else if let Some(p) = &placed {
+                lower.pixels.composite_over(p, upper.opacity);
             }
             true
         });
@@ -2489,6 +2495,7 @@ impl Editor {
                     locked: row.locked,
                     onion_skin: row.onion_skin,
                     fill_reference: row.fill_reference,
+                    clipped: row.masking.clipped,
                     selected: i == self.layer,
                     cells: row
                         .drawings
@@ -2553,14 +2560,24 @@ impl Editor {
     }
 
     fn frame_layers(&self) -> Frame<'_> {
-        let mut layers = Vec::new();
         let Some(clip) = self.clip() else {
-            return Frame { canvas: self.canvas_size(), paper: None, layers, selection: None, revision: self.revision };
+            return Frame {
+                canvas: self.canvas_size(),
+                paper: None,
+                layers: Vec::new(),
+                selection: None,
+                revision: self.revision,
+            };
         };
         let length = clip.length();
         let (fps, fx) = (clip.fps, self.effects_enabled);
+        // each row bottom first, with what it shows (nothing when hidden: it still takes part in
+        // its masks)
+        let mut rows: Vec<(Masking, Vec<FrameItem<'_>>)> = Vec::new();
         for (i, row) in clip.layers.iter().enumerate().rev() {
+            let mut items = Vec::new();
             if !row.visible {
+                rows.push((row.masking, items));
                 continue;
             }
             let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
@@ -2570,66 +2587,58 @@ impl Editor {
             };
             let order = self.onion.order;
             if order == OnionOrder::Behind {
-                ghost_layers(row, &ghosts, (self.frame, fps), &mut layers);
+                ghost_layers(row, &ghosts, (self.frame, fps), &mut items);
             }
             if let Some(shown) = self.effects.get(row.id) {
-                layers.push(FrameLayer {
+                items.push(Layered::One(FrameLayer {
                     id: row.id,
                     pixels: shown,
                     opacity: row.opacity,
                     tint: None,
                     transform: UNMOVED,
                     nearest: false,
-                });
+                }));
             } else if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
                 let local = i64::from(self.frame) - i64::from(d.start);
                 let lifted = self.sel.lift.as_ref().filter(|lift| lift.moved());
-                for l in d.layers.iter().rev().filter(|l| l.visible) {
-                    let m = row.world_of(l, self.frame, local, fps, fx);
-                    let opacity = l.opacity_at(local) * row.opacity;
-                    let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
-                    if let Some(lift) = lifted.filter(|lift| lift.layer == l.id) {
-                        // what the layer keeps, and the lifted pixels where they go (bent: as
-                        // drawn where they show on the layer)
-                        let moved = lift.matrix().then(m);
-                        let nearest = self.sel.filter.nearest();
-                        let rest = selection::REST_ID;
-                        layers.push(FrameLayer {
-                            id: rest,
-                            pixels: &lift.rest,
-                            opacity,
-                            tint: None,
-                            transform,
-                            nearest: false,
-                        });
-                        if let Some((_, bent)) = self.sel.preview.as_ref().filter(|_| !lift.distortion.is_flat()) {
-                            let id = selection::LIFTED_ID;
-                            layers.push(FrameLayer { id, pixels: bent, opacity, tint: None, transform, nearest });
-                            continue;
+                let mut stack = Vec::new();
+                for l in d.layers.iter().rev() {
+                    let mut own = Vec::new();
+                    if l.visible {
+                        let m = row.world_of(l, self.frame, local, fps, fx);
+                        let opacity = l.opacity_at(local) * row.opacity;
+                        let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
+                        let layer = |id, pixels, transform, nearest| {
+                            Layered::One(FrameLayer { id, pixels, opacity, tint: None, transform, nearest })
+                        };
+                        match lifted.filter(|lift| lift.layer == l.id) {
+                            Some(lift) => {
+                                // what the layer keeps, and the lifted pixels where they go (bent:
+                                // as drawn where they show on the layer)
+                                own.push(layer(selection::REST_ID, &lift.rest, transform, false));
+                                let nearest = self.sel.filter.nearest();
+                                match self.sel.preview.as_ref().filter(|_| !lift.distortion.is_flat()) {
+                                    Some((_, bent)) => own.push(layer(selection::LIFTED_ID, bent, transform, nearest)),
+                                    None => {
+                                        let moved = lift.matrix().then(m);
+                                        let to = [moved.a, moved.b, moved.c, moved.d, moved.e, moved.f];
+                                        own.push(layer(selection::LIFTED_ID, &lift.pixels, to, nearest));
+                                    }
+                                }
+                            }
+                            None => {
+                                own.push(layer(l.id, self.effects.get(l.id).unwrap_or(&l.pixels), transform, false))
+                            }
                         }
-                        layers.push(FrameLayer {
-                            id: selection::LIFTED_ID,
-                            pixels: &lift.pixels,
-                            opacity,
-                            tint: None,
-                            transform: [moved.a, moved.b, moved.c, moved.d, moved.e, moved.f],
-                            nearest,
-                        });
-                        continue;
                     }
-                    layers.push(FrameLayer {
-                        id: l.id,
-                        pixels: self.effects.get(l.id).unwrap_or(&l.pixels),
-                        opacity,
-                        tint: None,
-                        transform,
-                        nearest: false,
-                    });
+                    stack.push((l.masking, own));
                 }
+                items.extend(arrange(stack));
             }
             if order == OnionOrder::InFront {
-                ghost_layers(row, &ghosts, (self.frame, fps), &mut layers);
+                ghost_layers(row, &ghosts, (self.frame, fps), &mut items);
             }
+            rows.push((row.masking, items));
         }
         let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
         let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {
@@ -2639,7 +2648,7 @@ impl Editor {
             strength,
             time: 0.0,
         });
-        Frame { canvas: self.canvas_size(), paper, layers, selection, revision: self.revision }
+        Frame { canvas: self.canvas_size(), paper, layers: arrange(rows), selection, revision: self.revision }
     }
 }
 
@@ -2677,27 +2686,31 @@ impl Under {
 /// The layers of the onion skin's neighbours on `row`, in drawing order, each where its transform
 /// puts it on its drawing's frame nearest to scene frame `frame` (its last before it, its first
 /// after it).
-fn ghost_layers<'a>(
-    row: &'a AnimationLayer,
-    ghosts: &[Ghost],
-    (frame, fps): (u32, u32),
-    out: &mut Vec<FrameLayer<'a>>,
-) {
+fn ghost_layers<'a>(row: &'a AnimationLayer, ghosts: &[Ghost], (frame, fps): (u32, u32), out: &mut Vec<FrameItem<'a>>) {
     for g in ghosts {
         let Some(d) = row.drawings.get(g.drawing) else { continue };
         let local = (i64::from(frame) - i64::from(d.start)).clamp(0, i64::from(d.length.max(1)) - 1);
         let shown = u32::try_from(i64::from(d.start) + local).unwrap_or(d.start);
-        for l in d.layers.iter().rev().filter(|l| l.visible) {
-            let m = row.world_of(l, shown, local, fps, false);
-            out.push(FrameLayer {
-                id: l.id,
-                pixels: &l.pixels,
-                opacity: g.opacity * l.opacity * row.opacity,
-                tint: g.tint.map(|t| [t.r, t.g, t.b]),
-                transform: [m.a, m.b, m.c, m.d, m.e, m.f],
-                nearest: false,
-            });
-        }
+        let stack = d
+            .layers
+            .iter()
+            .rev()
+            .map(|l| {
+                let own = l.visible.then(|| {
+                    let m = row.world_of(l, shown, local, fps, false);
+                    Layered::One(FrameLayer {
+                        id: l.id,
+                        pixels: &l.pixels,
+                        opacity: g.opacity * l.opacity * row.opacity,
+                        tint: g.tint.map(|t| [t.r, t.g, t.b]),
+                        transform: [m.a, m.b, m.c, m.d, m.e, m.f],
+                        nearest: false,
+                    })
+                });
+                (l.masking, own.into_iter().collect())
+            })
+            .collect();
+        out.extend(arrange(stack));
     }
 }
 
@@ -2924,17 +2937,17 @@ mod tests {
         e.set_onion_skin(true);
         let f = e.render_frame();
         // frame 3: drawings 2 and 1 behind, the farthest first, tinted red
-        assert_eq!(f.layers.len(), 3);
-        assert!(f.layers[0].opacity < f.layers[1].opacity);
-        assert!(f.layers[0].tint.is_some() && f.layers[2].tint.is_none());
+        assert_eq!(f.leaves().len(), 3);
+        assert!(f.leaves()[0].opacity < f.leaves()[1].opacity);
+        assert!(f.leaves()[0].tint.is_some() && f.leaves()[2].tint.is_none());
         e.onion.order = OnionOrder::InFront;
         let f = e.render_frame();
-        assert!(f.layers[0].tint.is_none() && f.layers[2].tint.is_some());
+        assert!(f.leaves()[0].tint.is_none() && f.leaves()[2].tint.is_some());
         // a hidden row and a hidden paper show nothing
         e.set_layer_visible(0, false);
         e.set_background_visible(false);
         let f = e.render_frame();
-        assert!(f.layers.is_empty() && f.paper.is_none());
+        assert!(f.leaves().is_empty() && f.paper.is_none());
     }
 
     #[test]
@@ -3108,7 +3121,7 @@ mod tests {
         assert!(e.set_layer_opacity(0.4));
         assert!(!e.set_layer_opacity(f32::NAN));
         let f = e.render_frame();
-        assert!((f.layers[0].opacity - 0.2).abs() < 1e-6);
+        assert!((f.leaves()[0].opacity - 0.2).abs() < 1e-6);
         e.undo();
         assert_eq!(e.layer_opacity(), 1.0);
         // the dragged slider was one step

@@ -186,6 +186,15 @@ pub const LAYER_BADGE_X: f32 = 60.0;
 pub const LAYER_NAME_X: f32 = 89.0;
 pub const LAYER_EYE_X: f32 = 248.0;
 pub const PANEL_ADD_X: f32 = 242.0;
+/// A row masked by the one under it (a Layers panel row or a timeline row): the arrow's column
+/// (its left from the row's, its width and height; the arrow's 38-unit icon cut to it), its
+/// colour's alpha over the foreground, and how far what follows moves right (the row's left margin
+/// 5 in place of 14, the arrow, then a gap of 6).
+pub const CLIP_ARROW_X: f32 = 5.0;
+pub const CLIP_ARROW_WIDTH: f32 = 14.0;
+pub const CLIP_ARROW_HEIGHT: f32 = 38.0;
+pub const CLIP_ARROW_ALPHA: f32 = 0.7;
+pub const CLIP_SHIFT: f32 = CLIP_ARROW_X + CLIP_ARROW_WIDTH + 6.0 - 14.0;
 /// Menus: their width, rows, the gap round a group's separator, the padding at the ends, and the
 /// labels' left.
 pub const MENU_WIDTH: f32 = 230.0;
@@ -401,6 +410,11 @@ pub struct ChromeSizes {
     pub row_eye_x: f32,
     pub marker: f32,
     pub panel_add_x: f32,
+    pub clip_arrow_x: f32,
+    pub clip_arrow_width: f32,
+    pub clip_arrow_height: f32,
+    pub clip_arrow_alpha: f32,
+    pub clip_shift: f32,
     pub menu_width: f32,
     pub menu_row: f32,
     pub menu_gap: f32,
@@ -459,6 +473,11 @@ pub fn chrome_sizes() -> ChromeSizes {
         row_eye_x: ROW_EYE_X,
         marker: MARKER,
         panel_add_x: PANEL_ADD_X,
+        clip_arrow_x: CLIP_ARROW_X,
+        clip_arrow_width: CLIP_ARROW_WIDTH,
+        clip_arrow_height: CLIP_ARROW_HEIGHT,
+        clip_arrow_alpha: CLIP_ARROW_ALPHA,
+        clip_shift: CLIP_SHIFT,
         menu_width: MENU_WIDTH,
         menu_row: MENU_ROW,
         menu_gap: MENU_GAP,

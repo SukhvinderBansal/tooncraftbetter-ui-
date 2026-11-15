@@ -10,11 +10,15 @@
 //! part of the plane the view shows: layers moved or scaled past the page show over the surround,
 //! the paper only on the page. While there is a selection, the screen outside it is hatched over
 //! everything.
+//!
+//! Masked groups (a base and the layers clipped to it) are laid together in a scratch texture,
+//! their base alone in another, and the first is laid on through the second's alpha.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::mpsc;
 
+use tooncraft_engine::mask::Layered;
 use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES};
 
 pub use wgpu;
@@ -96,6 +100,9 @@ pub struct FrameSelection<'a> {
     pub time: f32,
 }
 
+/// What a frame shows, back to front: layers, and masked groups of them.
+pub type FrameItem<'a> = Layered<FrameLayer<'a>>;
+
 /// A layer shown where it is.
 pub const UNMOVED: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
@@ -111,11 +118,18 @@ pub struct Frame<'a> {
     /// The paper's colour (sRGB, opaque), or none for a clear canvas.
     pub paper: Option<[f32; 3]>,
     /// Back to front.
-    pub layers: Vec<FrameLayer<'a>>,
+    pub layers: Vec<FrameItem<'a>>,
     /// The selection, hatched round over everything.
     pub selection: Option<FrameSelection<'a>>,
     /// Changes whenever anything above does: the same revision reuses the last composite.
     pub revision: u64,
+}
+
+impl<'a> Frame<'a> {
+    /// Every layer it shows, back to front.
+    pub fn leaves(&self) -> Vec<&FrameLayer<'a>> {
+        self.layers.iter().flat_map(Layered::leaves).collect()
+    }
 }
 
 /// The view: the canvas-to-target map `p ↦ (a·x + c·y + e, b·x + d·y + f)` in target pixels.
@@ -155,7 +169,7 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
     let page = Area { x: 0, y: 0, width: pw, height: ph };
     let (pw, ph) = (f64::from(pw), f64::from(ph));
     // where the layers reach
-    let corners = frame.layers.iter().flat_map(|layer| {
+    let corners = frame.leaves().into_iter().flat_map(|layer| {
         let b = layer.pixels.tile_bounds();
         let [a, bb, c, d, e, f] = layer.transform.map(f64::from);
         let shows = !b.is_empty() && layer.transform.iter().all(|v| v.is_finite()) && (a * d - bb * c).abs() > 1e-12;
@@ -205,7 +219,8 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LayerParams {
     tint: [f32; 4],
-    /// The opacity, and 1 to draw the paper in place of a layer.
+    /// The opacity, 1 to draw the paper in place of a layer, and (a masked group) 1 to keep it
+    /// where its mask isn't.
     opacity: [f32; 4],
     /// The map back from the canvas into the layer's pixels (a, b, c, d) and (e, f, moved,
     /// nearest).
@@ -284,6 +299,65 @@ struct LayerTex {
     used: u64,
 }
 
+/// A texture the size of the canvas's, to lay a masked group or its mask in.
+struct Scratch {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// A frame's items with their parameters' slots: a layer (its picture's id), or a masked group at
+/// a depth (its base, whether that shows, and the layers clipped to it).
+enum Planned {
+    Layer { slot: usize, id: u64 },
+    Group { slot: usize, depth: usize, base: Vec<Planned>, show_base: bool, members: Vec<Planned> },
+}
+
+/// Gives `items` (in groups `depth` deep) their parameters, in order after those in `params`.
+fn plan(items: &[FrameItem<'_>], depth: usize, area: [f32; 4], params: &mut Vec<LayerParams>) -> Vec<Planned> {
+    items
+        .iter()
+        .map(|item| match item {
+            Layered::One(layer) => {
+                let (back, back_move) = back_params(layer.transform, layer.nearest);
+                params.push(LayerParams {
+                    tint: layer.tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
+                    opacity: [
+                        if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 0.0 },
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                    back,
+                    back_move,
+                    area,
+                });
+                Planned::Layer { slot: params.len() - 1, id: layer.id }
+            }
+            Layered::Masked { base, show_base, inverted, members } => {
+                let (back, back_move) = back_params(UNMOVED, false);
+                let inverted = if *inverted { 1.0 } else { 0.0 };
+                params.push(LayerParams { tint: [0.0; 4], opacity: [1.0, 0.0, inverted, 0.0], back, back_move, area });
+                let slot = params.len() - 1;
+                let base = plan(base, depth + 1, area, params);
+                let members = plan(members, depth + 1, area, params);
+                Planned::Group { slot, depth, base, show_base: *show_base, members }
+            }
+        })
+        .collect()
+}
+
+/// How many groups deep `items` go.
+fn depth_of(items: &[Planned]) -> usize {
+    items
+        .iter()
+        .map(|p| match p {
+            Planned::Layer { .. } => 0,
+            Planned::Group { base, members, .. } => 1 + depth_of(base).max(depth_of(members)),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 struct CanvasTex {
     texture: wgpu::Texture,
     /// The texture's size: at least the area's.
@@ -301,6 +375,7 @@ struct CanvasTex {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     layer_pipeline: wgpu::RenderPipeline,
+    group_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     layer_params: wgpu::Buffer,
     params_capacity: u64,
@@ -316,6 +391,8 @@ pub struct Renderer {
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
     canvas: Option<CanvasTex>,
+    /// Two a level of masked groups: the group's, then its mask's.
+    scratch: Vec<Scratch>,
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
@@ -432,7 +509,11 @@ impl Renderer {
         let frag = wgpu::ShaderStages::FRAGMENT;
         let layer_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer"),
-            entries: &[texture_entry(0), uniform_entry(1, frag, true, size_of::<LayerParams>() as u64)],
+            entries: &[
+                texture_entry(0),
+                uniform_entry(1, frag, true, size_of::<LayerParams>() as u64),
+                texture_entry(2),
+            ],
         });
         let down_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("down"),
@@ -472,6 +553,16 @@ impl Renderer {
             include_str!("shaders/layer.wgsl"),
             &layer_bgl,
             ("vs_full", "fs_layer"),
+            CANVAS_FORMAT,
+            Some(PREMULTIPLIED_OVER),
+            list,
+        );
+        let group_pipeline = pipeline(
+            device,
+            "group",
+            include_str!("shaders/group.wgsl"),
+            &layer_bgl,
+            ("vs_full", "fs_group"),
             CANVAS_FORMAT,
             Some(PREMULTIPLIED_OVER),
             list,
@@ -542,6 +633,7 @@ impl Renderer {
         Renderer {
             format,
             layer_pipeline,
+            group_pipeline,
             layer_bgl,
             layer_params,
             params_capacity,
@@ -556,6 +648,7 @@ impl Renderer {
             sampler,
             blank,
             canvas: None,
+            scratch: Vec::new(),
             composed: None,
             layers: HashMap::new(),
             renders: 0,
@@ -613,7 +706,7 @@ impl Renderer {
             self.composed = None;
         }
         let mut uploaded = false;
-        for layer in &frame.layers {
+        for layer in frame.leaves() {
             uploaded |= self.sync_layer(device, queue, layer.id, layer.pixels);
         }
         if let Some(sel) = frame.selection {
@@ -706,38 +799,41 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame<'_>,
     ) {
-        // the paper in slot 0, each layer in its own after it
-        let count = frame.layers.len() as u64 + 1;
+        let Some((area, size)) = self
+            .canvas
+            .as_ref()
+            .map(|c| ([c.area.x as f32, c.area.y as f32, c.page.0 as f32, c.page.1 as f32], c.size))
+        else {
+            return;
+        };
+        // the paper in slot 0, then each layer and masked group in order
+        let (back, back_move) = back_params(UNMOVED, false);
+        let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
+        let mut params = vec![LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area }];
+        let planned = plan(&frame.layers, 0, area, &mut params);
+        let count = params.len() as u64;
         if count > self.params_capacity {
             self.params_capacity = count.next_power_of_two();
             self.layer_params = params_buffer(device, self.params_capacity);
         }
-        let Some(canvas) = self.canvas.as_ref() else { return };
-        let (a, page) = (canvas.area, canvas.page);
-        let area = [a.x as f32, a.y as f32, page.0 as f32, page.1 as f32];
-        let mut params = vec![0u8; (PARAMS_STRIDE * count) as usize];
-        let mut put = |slot: usize, p: LayerParams| {
+        let mut bytes = vec![0u8; (PARAMS_STRIDE * count) as usize];
+        for (slot, p) in params.iter().enumerate() {
             let at = slot * PARAMS_STRIDE as usize;
-            if let Some(s) = params.get_mut(at..at + size_of::<LayerParams>()) {
-                s.copy_from_slice(bytemuck::bytes_of(&p));
+            if let Some(s) = bytes.get_mut(at..at + size_of::<LayerParams>()) {
+                s.copy_from_slice(bytemuck::bytes_of(p));
             }
-        };
-        let (back, back_move) = back_params(UNMOVED, false);
-        let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
-        put(0, LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area });
-        for (i, layer) in frame.layers.iter().enumerate() {
-            let (back, back_move) = back_params(layer.transform, layer.nearest);
-            let p = LayerParams {
-                tint: layer.tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
-                opacity: [if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0, 0.0],
-                back,
-                back_move,
-                area,
-            };
-            put(i + 1, p);
         }
-        queue.write_buffer(&self.layer_params, 0, &params);
-        let group = |view: &wgpu::TextureView| {
+        queue.write_buffer(&self.layer_params, 0, &bytes);
+        // two scratch textures a level of groups, the canvas's size
+        let wanted = 2 * depth_of(&planned);
+        if self.scratch.first().is_some_and(|s| (s.texture.width(), s.texture.height()) != size) {
+            self.scratch.clear();
+        }
+        self.scratch.truncate(wanted);
+        while self.scratch.len() < wanted {
+            self.scratch.push(scratch_texture(device, size));
+        }
+        let bind = |view: &wgpu::TextureView, mask: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("layer"),
                 layout: &self.layer_bgl,
@@ -751,21 +847,18 @@ impl Renderer {
                             size: NonZeroU64::new(size_of::<LayerParams>() as u64),
                         }),
                     },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(mask) },
                 ],
             })
         };
-        let paper = frame.paper.map(|_| group(&self.blank));
-        let groups: Vec<Option<wgpu::BindGroup>> =
-            frame.layers.iter().map(|layer| self.layers.get(&layer.id).map(|tex| group(&tex.view))).collect();
+        let mut binds: Vec<Option<wgpu::BindGroup>> = (0..count).map(|_| None).collect();
+        if let Some(b) = binds.first_mut() {
+            *b = frame.paper.map(|_| bind(&self.blank, &self.blank));
+        }
+        self.bind_all(&planned, &mut binds, &bind);
+        let Some(canvas) = self.canvas.as_ref() else { return };
         if let Some(level0) = canvas.levels.first() {
-            let mut pass = begin(encoder, "compose", level0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-            pass.set_pipeline(&self.layer_pipeline);
-            let slots = std::iter::once(paper.as_ref()).chain(groups.iter().map(Option::as_ref));
-            for (i, group) in slots.enumerate() {
-                let Some(group) = group else { continue };
-                pass.set_bind_group(0, group, &[(i as u64 * PARAMS_STRIDE) as u32]);
-                pass.draw(0..3, 0..1);
-            }
+            self.draw_list(encoder, &planned, &binds, level0, true, Some(0));
         }
         // the smaller copies, each from the one before
         for pair in canvas.levels.windows(2) {
@@ -780,6 +873,91 @@ impl Renderer {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// Makes the bindings of each of `items`: a layer's picture, or a masked group's scratch
+    /// textures.
+    fn bind_all(
+        &self,
+        items: &[Planned],
+        binds: &mut [Option<wgpu::BindGroup>],
+        bind: &impl Fn(&wgpu::TextureView, &wgpu::TextureView) -> wgpu::BindGroup,
+    ) {
+        for item in items {
+            match item {
+                Planned::Layer { slot, id } => {
+                    if let (Some(b), Some(tex)) = (binds.get_mut(*slot), self.layers.get(id)) {
+                        *b = Some(bind(&tex.view, &self.blank));
+                    }
+                }
+                Planned::Group { slot, depth, base, members, .. } => {
+                    if let (Some(b), Some(group), Some(mask)) =
+                        (binds.get_mut(*slot), self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1))
+                    {
+                        *b = Some(bind(&group.view, &mask.view));
+                    }
+                    self.bind_all(base, binds, bind);
+                    self.bind_all(members, binds, bind);
+                }
+            }
+        }
+    }
+
+    /// Draws `items` into `target` (cleared first with `clear`), after slot `first` (the paper):
+    /// each masked group laid together in its level's scratch texture, its base alone in the
+    /// other, then laid on through it.
+    fn draw_list(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        items: &[Planned],
+        binds: &[Option<wgpu::BindGroup>],
+        target: &wgpu::TextureView,
+        clear: bool,
+        first: Option<usize>,
+    ) {
+        let mut pending: Vec<(usize, bool)> = first.into_iter().map(|slot| (slot, false)).collect();
+        let mut cleared = !clear;
+        for item in items {
+            match item {
+                Planned::Layer { slot, .. } => pending.push((*slot, false)),
+                Planned::Group { slot, depth, base, show_base, members } => {
+                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    if let (Some(group), Some(mask)) = (self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1)) {
+                        self.draw_list(encoder, base, binds, &mask.view, true, None);
+                        if *show_base {
+                            self.draw_list(encoder, base, binds, &group.view, true, None);
+                        }
+                        self.draw_list(encoder, members, binds, &group.view, !*show_base, None);
+                    }
+                    pending.push((*slot, true));
+                }
+            }
+        }
+        self.flush(encoder, &mut pending, binds, target, &mut cleared);
+    }
+
+    /// Draws the slots waiting (layers, or masked groups' composites) into `target` in one pass,
+    /// clearing it first if it isn't yet.
+    fn flush(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pending: &mut Vec<(usize, bool)>,
+        binds: &[Option<wgpu::BindGroup>],
+        target: &wgpu::TextureView,
+        cleared: &mut bool,
+    ) {
+        if *cleared && pending.is_empty() {
+            return;
+        }
+        let load = if *cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
+        let mut pass = begin(encoder, "compose", target, load);
+        for (slot, group) in pending.drain(..) {
+            let Some(Some(bind)) = binds.get(slot) else { continue };
+            pass.set_pipeline(if group { &self.group_pipeline } else { &self.layer_pipeline });
+            pass.set_bind_group(0, bind, &[(slot as u64 * PARAMS_STRIDE) as u32]);
+            pass.draw(0..3, 0..1);
+        }
+        *cleared = true;
     }
 
     fn display(
@@ -899,6 +1077,21 @@ fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
+fn scratch_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("masked group"),
+        size: extent(size.0, size.1),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CANVAS_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Scratch { texture, view }
+}
+
 fn canvas_texture(device: &wgpu::Device, size: (u32, u32), area: Area, page: (u32, u32)) -> CanvasTex {
     let mips = size.0.max(size.1).max(1).ilog2() + 1;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1006,13 +1199,15 @@ mod tests {
             layers: layers
                 .iter()
                 .enumerate()
-                .map(|(i, &(pixels, transform))| FrameLayer {
-                    id: i as u64,
-                    pixels,
-                    opacity: 1.0,
-                    tint: None,
-                    transform,
-                    nearest: false,
+                .map(|(i, &(pixels, transform))| {
+                    Layered::One(FrameLayer {
+                        id: i as u64,
+                        pixels,
+                        opacity: 1.0,
+                        tint: None,
+                        transform,
+                        nearest: false,
+                    })
                 })
                 .collect(),
             selection: None,

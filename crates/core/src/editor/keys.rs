@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(opacity_keys(&e), vec![0, 5, 9]);
         // and the frame drawn shows the keyed opacity
         let frame = e.render_frame();
-        assert!((frame.layers[0].opacity - 0.5).abs() < 1e-6);
+        assert!((frame.leaves()[0].opacity - 0.5).abs() < 1e-6);
     }
 
     #[test]

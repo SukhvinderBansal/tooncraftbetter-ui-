@@ -1633,7 +1633,7 @@ mod tests {
         assert_eq!(e.sample(Vec2::new(150.0, 50.0)), Some(tooncraft_engine::colour::Rgba::BLACK));
         assert_eq!(e.sample(Vec2::new(50.0, 50.0)), Some(tooncraft_engine::colour::Rgba::WHITE));
         let frame = e.frame_layers();
-        assert_eq!(frame.layers.last().unwrap().transform, [1.0, 0.0, 0.0, 1.0, 100.0, 0.0]);
+        assert_eq!(frame.leaves().last().unwrap().transform, [1.0, 0.0, 0.0, 1.0, 100.0, 0.0]);
     }
 
     #[test]

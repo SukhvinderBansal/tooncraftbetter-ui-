@@ -54,6 +54,7 @@ pub fn selection_action_icon(action: SelectionAction) -> Icon {
         SelectionAction::Paste => Icon::ActionPaste,
         SelectionAction::Invert => Icon::Invert,
         SelectionAction::SoftEdge => Icon::SoftEdge,
+        SelectionAction::CreateMask => Icon::Mask,
     }
 }
 
@@ -206,7 +207,7 @@ mod tests {
         assert!(s.has_selection() && s.selection_overlay(0.0).is_none());
         let shape = s.edit(|e| e.selection().map(|sel| sel.areas[0].shape.clone()));
         assert!(matches!(shape, Some(tooncraft_engine::selection::Shape::Rect(_))));
-        assert_eq!(s.selection_actions().len(), 4);
+        assert_eq!(s.selection_actions().len(), 5);
         assert!(s.deselect());
         assert!(!s.has_selection());
     }

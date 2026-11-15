@@ -49,7 +49,6 @@ import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.drawingActions
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
-import io.github.artcraftandroid.tooncraft.core.rowActions
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
@@ -238,7 +237,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
             Popover.ROW_MENU -> {
                 val row = tl.rows.getOrNull(menuRow)
-                val groups = rowActions(row?.locked == true, row?.onionSkin == true, row?.fillReference == true).map { g -> g.map { it to rowActionLabel(it) } }
+                val groups = s.rowMenu(menuRow.toUInt()).map { g -> g.map { it to rowActionLabel(it) } }
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
                     if (action == RowAction.RENAME) {

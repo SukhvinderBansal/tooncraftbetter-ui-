@@ -470,10 +470,10 @@ mod tests {
         assert!(e.lift_pending() && e.can_undo());
         {
             let f = e.render_frame();
-            let ids: Vec<u64> = f.layers.iter().map(|l| l.id).collect();
+            let ids: Vec<u64> = f.leaves().iter().map(|l| l.id).collect();
             assert_eq!(ids, vec![REST_ID, LIFTED_ID]);
             assert!(f.selection.is_some());
-            let moved = f.layers[1].transform;
+            let moved = f.leaves()[1].transform;
             assert_eq!((moved[4], moved[5]), (30.0, 0.0));
         }
         // a tap round the box drops them and lets the selection go
@@ -585,8 +585,8 @@ mod tests {
         {
             // shown bent, as drawn where it goes on the layer
             let f = e.render_frame();
-            assert_eq!(f.layers.len(), 2);
-            assert_eq!(f.layers[1].pixels.pixel(75, 75), BLACK);
+            assert_eq!(f.leaves().len(), 2);
+            assert_eq!(f.leaves()[1].pixels.pixel(75, 75), BLACK);
         }
         e.tap_tool(Tool::Brush);
         assert_eq!(layer(&e).pixels.pixel(75, 75), BLACK);

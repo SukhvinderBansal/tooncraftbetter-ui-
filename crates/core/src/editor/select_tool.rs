@@ -63,6 +63,7 @@ pub enum SelectionAction {
     Paste,
     Invert,
     SoftEdge,
+    CreateMask,
 }
 
 impl SelectionAction {
@@ -73,6 +74,7 @@ impl SelectionAction {
             SelectionAction::Paste => "Paste",
             SelectionAction::Invert => "Invert",
             SelectionAction::SoftEdge => "Soft Edge",
+            SelectionAction::CreateMask => "Create Mask",
         }
     }
 }
@@ -352,7 +354,7 @@ impl Editor {
             out.push(SelectionAction::Paste);
         }
         if self.sel.area.as_ref().is_some_and(|a| !a.areas.is_empty()) {
-            out.extend([SelectionAction::Invert, SelectionAction::SoftEdge]);
+            out.extend([SelectionAction::Invert, SelectionAction::SoftEdge, SelectionAction::CreateMask]);
         }
         out
     }
@@ -365,6 +367,7 @@ impl Editor {
             SelectionAction::Paste => self.paste(),
             SelectionAction::Invert => self.invert_selection(),
             SelectionAction::SoftEdge => false,
+            SelectionAction::CreateMask => self.create_mask(),
         }
     }
 
@@ -689,7 +692,13 @@ mod tests {
         stroke(&mut e, &[(30.0, 30.0), (50.0, 70.0)]);
         assert_eq!(
             e.selection_actions(),
-            vec![SelectionAction::Copy, SelectionAction::Cut, SelectionAction::Invert, SelectionAction::SoftEdge]
+            vec![
+                SelectionAction::Copy,
+                SelectionAction::Cut,
+                SelectionAction::Invert,
+                SelectionAction::SoftEdge,
+                SelectionAction::CreateMask
+            ]
         );
         // cut: the left half goes, the selection with it
         assert!(e.selection_action(SelectionAction::Cut));

@@ -50,6 +50,8 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, Project};
 use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
+use crate::editor::MaskMenu;
+
 pub use brush_api::{
     BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
     CollectionView, Confirm, LibraryAdd, SharedFile, TextureInfo, brush_action_icon, brush_action_label, brush_sizes,
@@ -239,16 +241,18 @@ pub enum RowAction {
     CreateSymbol,
     Rasterize,
     ToggleMask,
+    HideMask,
+    ShowMask,
+    InvertMask,
     Clear,
     Delete,
 }
 
 /// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not,
-/// and the scene's fill reference or not.
-#[uniffi::export]
-pub fn row_actions(locked: bool, onion_skin: bool, fill_reference: bool) -> Vec<Vec<RowAction>> {
+/// and the scene's fill reference or not, with `masks` its mask items.
+fn row_actions(locked: bool, onion_skin: bool, fill_reference: bool, masks: MaskMenu) -> Vec<Vec<RowAction>> {
     use RowAction as A;
-    vec![
+    let mut groups = vec![
         vec![
             A::Rename,
             if locked { A::Unlock } else { A::Lock },
@@ -259,9 +263,29 @@ pub fn row_actions(locked: bool, onion_skin: bool, fill_reference: bool) -> Vec<
         ],
         vec![A::LockTransparency, if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
         vec![A::CreateSymbol, A::Rasterize],
-        vec![A::ToggleMask],
+        mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         vec![A::Clear, A::Delete],
-    ]
+    ];
+    groups.retain(|g| !g.is_empty());
+    groups
+}
+
+/// A menu's mask items in order (`items`: Toggle, Hide, Show and Invert Mask), as `masks` offers
+/// them.
+fn mask_items<T: Copy>(masks: MaskMenu, [toggle, hide, show, invert]: [T; 4]) -> Vec<T> {
+    let mut out = Vec::new();
+    if masks.toggle {
+        out.push(toggle);
+    }
+    match masks.hide {
+        Some(true) => out.push(show),
+        Some(false) => out.push(hide),
+        None => {}
+    }
+    if masks.invert {
+        out.push(invert);
+    }
+    out
 }
 
 #[uniffi::export]
@@ -281,6 +305,9 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::CreateSymbol => "Create Symbol",
         RowAction::Rasterize => "Rasterize",
         RowAction::ToggleMask => "Toggle Mask",
+        RowAction::HideMask => "Hide Mask",
+        RowAction::ShowMask => "Show Mask",
+        RowAction::InvertMask => "Invert Mask",
         RowAction::Clear => "Clear",
         RowAction::Delete => "Delete",
     }
@@ -335,23 +362,27 @@ pub enum LayerAction {
     Clear,
     Delete,
     ToggleMask,
+    HideMask,
+    ShowMask,
+    InvertMask,
     Rasterize,
     MergeDown,
     MergeAllVisible,
 }
 
 /// The layer menu's groups for a layer that is `locked` or not, and its drawing's fill reference
-/// or not.
-#[uniffi::export]
-pub fn layer_actions(locked: bool, fill_reference: bool) -> Vec<Vec<LayerAction>> {
+/// or not, with `masks` its mask items.
+fn layer_actions(locked: bool, fill_reference: bool, masks: MaskMenu) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
-    vec![
+    let mut groups = vec![
         vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
         vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
         vec![A::Clear, A::Delete],
-        vec![A::ToggleMask],
+        mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         vec![A::Rasterize, A::MergeDown, A::MergeAllVisible],
-    ]
+    ];
+    groups.retain(|g| !g.is_empty());
+    groups
 }
 
 /// What a layer action reads as in the menu.
@@ -368,6 +399,9 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::Clear => "Clear",
         LayerAction::Delete => "Delete",
         LayerAction::ToggleMask => "Toggle Mask",
+        LayerAction::HideMask => "Hide Mask",
+        LayerAction::ShowMask => "Show Mask",
+        LayerAction::InvertMask => "Invert Mask",
         LayerAction::Rasterize => "Rasterize",
         LayerAction::MergeDown => "Merge Down",
         LayerAction::MergeAllVisible => "Merge All Visible",
@@ -891,12 +925,33 @@ impl Session {
             LayerAction::Delete => e.delete_drawing_layer(i),
             LayerAction::MergeDown => e.merge_down(i),
             LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
+            LayerAction::ToggleMask => e.toggle_layer_mask(i),
+            LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
+            LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
+            LayerAction::InvertMask => e.invert_layer_mask(i),
             // renaming asks the interface for the name (rename_drawing_layer); the rest come later
-            LayerAction::Rename
-            | LayerAction::Copy
-            | LayerAction::ToggleMask
-            | LayerAction::Rasterize
-            | LayerAction::MergeAllVisible => false,
+            LayerAction::Rename | LayerAction::Copy | LayerAction::Rasterize | LayerAction::MergeAllVisible => false,
+        })
+    }
+
+    /// The menu of layer `index` of the current drawing (tap the selected layer), in its groups.
+    pub fn layer_menu(&self, index: u32) -> Vec<Vec<LayerAction>> {
+        self.edit(|e| {
+            let i = index as usize;
+            let layer = e.drawing_layers().into_iter().nth(i);
+            let (locked, fill_reference) = layer.map_or((false, false), |l| (l.locked, l.fill_reference));
+            layer_actions(locked, fill_reference, e.layer_mask_menu(i))
+        })
+    }
+
+    /// The menu of row `index` (tap the selected row), in its groups.
+    pub fn row_menu(&self, index: u32) -> Vec<Vec<RowAction>> {
+        self.edit(|e| {
+            let i = index as usize;
+            let row = e.timeline().rows.into_iter().nth(i);
+            let (locked, onion, fill) =
+                row.map_or((false, false, false), |r| (r.locked, r.onion_skin, r.fill_reference));
+            row_actions(locked, onion, fill, e.row_mask_menu(i))
         })
     }
 
@@ -912,6 +967,10 @@ impl Session {
             RowAction::Clear => e.clear_layer(i),
             RowAction::Delete => e.delete_layer(i),
             RowAction::SetAsFillReference | RowAction::RemoveFillReference => e.toggle_row_fill_reference(i),
+            RowAction::ToggleMask => e.toggle_row_mask(i),
+            RowAction::HideMask => e.set_row_mask_hidden(i, true),
+            RowAction::ShowMask => e.set_row_mask_hidden(i, false),
+            RowAction::InvertMask => e.invert_row_mask(i),
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,
         })

@@ -144,6 +144,10 @@ pub enum Icon {
     ActionPaste,
     Invert,
     SoftEdge,
+    /// A layer masked by the one under it: a narrow arrow running down and hooking to the left;
+    /// Create Mask: a faint sheet in a frame with a disc on it.
+    ClippingMask,
+    Mask,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -858,6 +862,17 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             faded(&arc(25.0, 25.0, 10.0, 10.0, 0.0, PI * 2.0, 32), 0.4),
             fill(&arc(25.0, 25.0, 7.5, 7.5, 0.0, PI * 2.0, 32)),
         ],
+        Icon::ClippingMask => {
+            // down the middle, then a quarter turn to the left, the head pointing left
+            let mut path = vec![(29.0, 9.0), (29.0, 30.0)];
+            path.extend(arc(23.0, 30.0, 6.0, 6.0, 0.0, FRAC_PI_2, 6));
+            vec![line(&path, 2.0), fill(&[(16.0, 36.0), (22.0, 31.5), (22.0, 40.5)])]
+        }
+        Icon::Mask => vec![
+            line(&rounded_ring(12.0, 12.0, 38.0, 38.0, 4.0), 1.8),
+            faded(&rounded(15.0, 15.0, 35.0, 35.0, 2.5), 0.35),
+            disc(25.0, 25.0, 6.5),
+        ],
     }
 }
 
@@ -968,6 +983,8 @@ mod tests {
             Icon::ActionPaste,
             Icon::Invert,
             Icon::SoftEdge,
+            Icon::ClippingMask,
+            Icon::Mask,
             Icon::Chevron,
             Icon::ColourClassic,
             Icon::ColourWheel,

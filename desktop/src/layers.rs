@@ -3,7 +3,7 @@
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, DARK};
-use tooncraft_core::{DrawingLayerInfo, LayerAction, Session, layer_action_label, layer_actions};
+use tooncraft_core::{DrawingLayerInfo, LayerAction, Session, layer_action_label};
 
 use crate::icons::Icon;
 use crate::ui::{UiState, c, icon_button, label, popover_card};
@@ -51,7 +51,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     if let Some((index, y)) = state.layer_menu {
         match layers.get(index) {
-            Some(layer) => layer_menu(ui, session, state, panel, index, (layer.locked, layer.fill_reference), y),
+            Some(_) => layer_menu(ui, session, state, panel, index, y),
             None => state.layer_menu = None,
         }
     }
@@ -199,16 +199,9 @@ fn menu_height(groups: usize, rows: usize) -> f32 {
         + groups.saturating_sub(1) as f32 * (2.0 * chrome::MENU_GAP + 1.0)
 }
 
-fn layer_menu(
-    ui: &mut Ui,
-    session: &Session,
-    state: &mut UiState,
-    panel: Rect,
-    index: usize,
-    (locked, fill_reference): (bool, bool),
-    y: f32,
-) {
-    let groups: Vec<Vec<(LayerAction, String)>> = layer_actions(locked, fill_reference)
+fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, index: usize, y: f32) {
+    let groups: Vec<Vec<(LayerAction, String)>> = session
+        .layer_menu(index as u32)
         .into_iter()
         .map(|g| g.into_iter().map(|a| (a, layer_action_label(a))).collect())
         .collect();

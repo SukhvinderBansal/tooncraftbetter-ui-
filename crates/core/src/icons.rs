@@ -131,6 +131,19 @@ pub enum Icon {
     /// The resizing filters: a stair of pixels, a smooth slope.
     FilterNearest,
     FilterBilinear,
+    /// The selection tool's options: take away (a minus); the modes: a lasso loop, a dashed
+    /// square, a dashed circle.
+    Subtract,
+    SelectFreehand,
+    SelectRectangle,
+    SelectEllipse,
+    /// The selection's More menu: copy (two sheets), cut (scissors), paste (a clipboard), invert (a
+    /// half-filled disc), soft edge (a disc fading out).
+    ActionCopy,
+    ActionCut,
+    ActionPaste,
+    Invert,
+    SoftEdge,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -792,6 +805,59 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
                 .collect();
             vec![faded(&[(13.0, 37.0), (13.0, 34.0), (37.0, 13.0), (37.0, 37.0)], 0.35), line(&curve, 2.0)]
         }
+        Icon::Subtract => vec![line(&[(17.0, 25.0), (33.0, 25.0)], 1.6)],
+        Icon::SelectFreehand => {
+            // a loop open at its lower left, trailing a short tail
+            let mut lasso = arc(26.0, 22.0, 11.0, 7.5, PI * 0.72, PI * 2.62, 30);
+            lasso.extend([(20.0, 31.0), (17.5, 35.0), (19.5, 38.5)]);
+            vec![line(&lasso, 1.8)]
+        }
+        Icon::SelectRectangle => {
+            // two dashes along each side, the corners drawn
+            let (a, b) = (15.0, 35.0);
+            vec![
+                line(&[(a, a + 6.0), (a, a), (a + 6.0, a)], 1.8),
+                line(&[(b - 6.0, a), (b, a), (b, a + 6.0)], 1.8),
+                line(&[(b, b - 6.0), (b, b), (b - 6.0, b)], 1.8),
+                line(&[(a + 6.0, b), (a, b), (a, b - 6.0)], 1.8),
+                line(&[(22.5, a), (27.5, a)], 1.8),
+                line(&[(22.5, b), (27.5, b)], 1.8),
+                line(&[(a, 22.5), (a, 27.5)], 1.8),
+                line(&[(b, 22.5), (b, 27.5)], 1.8),
+            ]
+        }
+        Icon::SelectEllipse => (0..8)
+            .map(|k| {
+                let from = PI * 0.25 * k as f32;
+                line(&arc(25.0, 25.0, 10.5, 10.5, from, from + PI * 0.16, 4), 1.8)
+            })
+            .collect(),
+        Icon::ActionCopy => {
+            let front = rounded_ring(20.0, 20.0, 36.0, 36.0, 3.0);
+            vec![line(&[(17.0, 30.0), (14.0, 30.0), (14.0, 14.0), (30.0, 14.0), (30.0, 17.0)], 1.8), line(&front, 1.8)]
+        }
+        Icon::ActionCut => vec![
+            line(&arc(19.0, 33.0, 4.0, 4.0, 0.0, PI * 2.0, 20), 1.8),
+            line(&arc(31.0, 33.0, 4.0, 4.0, 0.0, PI * 2.0, 20), 1.8),
+            line(&[(21.5, 29.5), (31.0, 12.0)], 1.8),
+            line(&[(28.5, 29.5), (19.0, 12.0)], 1.8),
+        ],
+        Icon::ActionPaste => vec![
+            line(&rounded_ring(15.0, 14.0, 35.0, 38.0, 2.5), 1.8),
+            fill(&rounded(20.0, 11.0, 30.0, 17.0, 1.5)),
+            bar(19.5, 24.0, 30.5, 25.6),
+            bar(19.5, 29.5, 27.0, 31.1),
+        ],
+        Icon::Invert => {
+            let mut half = arc(25.0, 25.0, 10.0, 10.0, FRAC_PI_2, PI * 1.5, 16);
+            half.push((25.0, 15.0));
+            vec![line(&arc(25.0, 25.0, 10.0, 10.0, 0.0, PI * 2.0, 32), 1.8), fill(&half)]
+        }
+        Icon::SoftEdge => vec![
+            faded(&arc(25.0, 25.0, 12.5, 12.5, 0.0, PI * 2.0, 32), 0.2),
+            faded(&arc(25.0, 25.0, 10.0, 10.0, 0.0, PI * 2.0, 32), 0.4),
+            fill(&arc(25.0, 25.0, 7.5, 7.5, 0.0, PI * 2.0, 32)),
+        ],
     }
 }
 
@@ -893,6 +959,15 @@ mod tests {
             Icon::ClearSelection,
             Icon::FilterNearest,
             Icon::FilterBilinear,
+            Icon::Subtract,
+            Icon::SelectFreehand,
+            Icon::SelectRectangle,
+            Icon::SelectEllipse,
+            Icon::ActionCopy,
+            Icon::ActionCut,
+            Icon::ActionPaste,
+            Icon::Invert,
+            Icon::SoftEdge,
             Icon::Chevron,
             Icon::ColourClassic,
             Icon::ColourWheel,

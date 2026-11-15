@@ -1,25 +1,41 @@
-//! The selection and the pixels it lifts. A selection is a mask over the canvas (its coverage in a
-//! picture's alpha, canvas coordinates); while one exists the canvas outside it is hatched, and the
-//! transform tool works on the selected pixels of a pixel layer instead of the layer: they are
+//! The selection and the pixels it lifts. A selection is a list of areas over the canvas (see the
+//! engine's `selection`), one per open project, kept through layer, frame and tool changes but not
+//! in the project file; the selection tool draws its areas (`select_tool`). While one exists the
+//! canvas outside it is hatched, brushes, the eraser, the smudge and the fill stay inside it, and
+//! the transform tool works on the selected pixels of a pixel layer instead of the layer: they are
 //! lifted out (the layer itself unchanged), the gizmo moves, turns, scales and flips them, and
 //! they are dropped back, resampled by the resizing filter, as one undo step that also clears the
 //! selection: when the tool, the layer or the frame changes, on a tap outside the box, when the
-//! selection is cleared, or before any other change. Perspective and Warp bend them too; on a
-//! pixel layer without a selection they lift its whole content once asked ("Edit Layer
-//! Contents").
+//! selection is cleared, or before any other change. Perspective and Warp bend them too.
 
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::lift::{Lift, ResizingFilter};
 use tooncraft_engine::raster::Raster;
-use tooncraft_engine::transform::place;
+use tooncraft_engine::selection::{MAX_SOFT_EDGE, Selection, Shape};
 
 use super::Editor;
+use super::select_tool::{OpenArea, SelectionMode};
+
+/// How far the transform tool's second tap grows the box round the layer's content, canvas
+/// pixels.
+pub const QUICK_MARGIN: f32 = 10.0;
 
 /// The selection's state in the editor.
 #[derive(Clone, Debug)]
 pub(super) struct SelectionState {
-    /// What is selected, canvas coordinates (none: no selection; a clear mask: an empty one).
+    /// What is selected (none: no selection).
+    pub area: Option<Selection>,
+    /// Its mask over the canvas (kept with `area`), for the hatching.
     pub mask: Option<Raster>,
+    /// The area being drawn with the selection tool.
+    pub open: Option<OpenArea>,
+    /// The selection tool's options: new areas take away (else add); how areas are drawn;
+    /// Settings › Tools › Manually Close Selections.
+    pub subtract: bool,
+    pub mode: SelectionMode,
+    pub manual_close: bool,
+    /// What Copy and Cut put by, for Paste.
+    pub clipboard: Option<tooncraft_engine::project::DrawingLayer>,
     /// The selected pixels lifted out of a layer, and where they go.
     pub lift: Option<Lift>,
     /// Where the lifted pixels' own pivot is (their coordinates) while temporary pivots are on.
@@ -30,8 +46,6 @@ pub(super) struct SelectionState {
     pub temporary_pivot: bool,
     /// Settings › Appearance › Selection Mask Visibility (0..1).
     pub visibility: f32,
-    /// The layer's whole content is lifted, without a selection (Perspective or Warp picked).
-    pub whole: bool,
     /// Perspective or Warp picked on a layer without a selection, waiting for the answer to
     /// whether to edit its whole content.
     pub asking: Option<super::ScalingMode>,
@@ -42,14 +56,19 @@ pub(super) struct SelectionState {
 impl Default for SelectionState {
     fn default() -> SelectionState {
         SelectionState {
+            area: None,
             mask: None,
+            open: None,
+            subtract: false,
+            mode: SelectionMode::Freehand,
+            manual_close: true,
+            clipboard: None,
             lift: None,
             pivot: None,
             filter: ResizingFilter::Bilinear,
             quick: true,
             temporary_pivot: false,
             visibility: 1.0,
-            whole: false,
             asking: None,
             preview: None,
         }
@@ -62,22 +81,23 @@ pub(super) const REST_ID: u64 = u64::MAX - 1;
 pub(super) const LIFTED_ID: u64 = u64::MAX - 2;
 pub(super) const MASK_ID: u64 = u64::MAX - 3;
 
-/// A mask covering rectangle `r` of a picture of `size`, fully.
-fn rect_mask(size: (u32, u32), r: IRect) -> Raster {
-    let mut m = Raster::new(size.0, size.1);
-    let r = r.intersect(m.bounds());
-    if r.is_empty() {
-        return m;
-    }
-    let row = vec![255u8; r.width() as usize * 4];
-    let block: Vec<u8> = row.iter().copied().cycle().take(row.len() * r.height() as usize).collect();
-    m.paste(r.x0, r.y0, r.width(), r.height(), &block);
-    m
-}
-
 impl Editor {
+    /// Whether something is selected, or the selection tool is drawing the first area.
     pub fn has_selection(&self) -> bool {
-        self.sel.mask.is_some()
+        self.sel.area.is_some() || self.sel.open.is_some()
+    }
+
+    /// The selection (none while nothing is selected).
+    pub fn selection(&self) -> Option<&Selection> {
+        self.sel.area.as_ref()
+    }
+
+    /// Sets what is selected, its mask over the canvas with it.
+    pub(super) fn set_selection(&mut self, area: Option<Selection>) {
+        let (w, h) = self.canvas_size();
+        self.sel.mask = area.as_ref().map(|a| a.mask(Affine::IDENTITY, w, h));
+        self.sel.area = area;
+        self.changed();
     }
 
     pub fn resizing_filter(&self) -> ResizingFilter {
@@ -122,36 +142,91 @@ impl Editor {
         self.sel.mask.as_ref().map(|m| (m, self.sel.visibility))
     }
 
-    /// Selects all of the selected pixel layer's content (the transform tool's second tap): the
-    /// rectangle round its painted pixels, where the layer shows on the canvas; an empty layer or
-    /// frame gives an empty selection. One undo step.
+    /// The selection's mask in the own pixels of layer `index` of the current drawing (none
+    /// without a selection).
+    pub(super) fn layer_mask(&self, index: usize) -> Option<Raster> {
+        let area = self.sel.area.as_ref()?;
+        let l = self.current_drawing()?.layers.get(index)?;
+        let back = self.drawing_layer_world(index)?.inverse()?;
+        Some(area.mask(back, l.pixels.width(), l.pixels.height()))
+    }
+
+    /// The transform tool's second tap: with nothing selected, selects a rectangle round the
+    /// selected layer's content on this frame, grown by [`QUICK_MARGIN`] each side (round the
+    /// canvas when it has none); with a selection, lets it go. One undo step.
+    pub fn quick_select(&mut self) -> bool {
+        if self.has_selection() {
+            return self.clear_selection();
+        }
+        self.select_layer_contents()
+    }
+
+    /// Selects a rectangle round the selected layer's content on this frame (where it shows on
+    /// the canvas), grown by [`QUICK_MARGIN`] each side; round the canvas when it has none. One
+    /// undo step.
     pub fn select_layer_contents(&mut self) -> bool {
         let i = self.selected_drawing_layer();
         let (w, h) = self.canvas_size();
-        let mask = match self.current_drawing().and_then(|d| d.layers.get(i)) {
-            Some(l) if l.is_vector() => return false,
-            Some(l) => {
-                let own = rect_mask((l.pixels.width(), l.pixels.height()), l.pixels.painted_bounds());
-                let world = self.drawing_layer_world(i).unwrap_or(Affine::IDENTITY);
-                place(&own, world, w, h, false)
-            }
-            None => Raster::new(w, h),
+        let content = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.pixels.painted_bounds());
+        let world = self.drawing_layer_world(i).unwrap_or(Affine::IDENTITY);
+        let [x0, y0, x1, y1] = match content.filter(|r| !r.is_empty()) {
+            Some(r) => mapped_box(r, world),
+            None => [0.0, 0.0, w as f32, h as f32],
         };
+        let m = QUICK_MARGIN;
+        let area = Selection::of(Shape::Rect([x0 - m, y0 - m, x1 + m, y1 + m]));
         self.step(|e| {
-            e.sel.mask = Some(mask);
+            e.set_selection(Some(area));
             true
         })
     }
 
-    /// Clears the selection (the right bar's button), dropping what it lifted. One undo step.
+    /// Lets the selection go (the top bar's Deselect, the right bar's button), dropping what it
+    /// lifted and any area being drawn. One undo step.
     pub fn clear_selection(&mut self) -> bool {
-        if self.sel.mask.is_none() {
-            return false;
+        let open = self.sel.open.take().is_some();
+        if self.sel.area.is_none() {
+            if open {
+                self.changed();
+            }
+            return open;
         }
         if self.drop_lift() {
             return true;
         }
-        self.step(|e| e.sel.mask.take().is_some())
+        self.step(|e| {
+            e.set_selection(None);
+            true
+        })
+    }
+
+    /// Inverts the selection (not an undo step of its own).
+    pub fn invert_selection(&mut self) -> bool {
+        let Some(mut area) = self.sel.area.clone().filter(|a| !a.areas.is_empty()) else { return false };
+        self.end_stroke();
+        self.drop_lift();
+        area.inverted = !area.inverted;
+        self.set_selection(Some(area));
+        true
+    }
+
+    /// The selection's soft edge, canvas pixels (none without a selection).
+    pub fn soft_edge(&self) -> Option<f32> {
+        self.sel.area.as_ref().map(|a| a.soft_edge)
+    }
+
+    /// Sets the soft edge (0..200 canvas pixels): one undo step while it is dragged.
+    pub fn set_soft_edge(&mut self, px: f32) -> bool {
+        let v = if px.is_finite() { px.clamp(0.0, MAX_SOFT_EDGE) } else { return false };
+        let Some(mut area) = self.sel.area.clone() else { return false };
+        if area.soft_edge == v {
+            return false;
+        }
+        area.soft_edge = v;
+        self.step_merging(("soft edge", 0), |e| {
+            e.set_selection(Some(area));
+            true
+        })
     }
 
     /// Whether the transform tool works on a selection's pixels (its top bar shows the resizing
@@ -160,31 +235,33 @@ impl Editor {
         self.tool == super::Tool::Pointer && self.lift_target().is_some()
     }
 
-    /// Clears the selected pixels of the selected pixel layer (the trash, with a selection):
-    /// those lifted and moved are let go of too. One undo step; the selection stays.
+    /// Clears the selected pixels of the selected pixel layer (the trash, with a selection) and
+    /// lets the selection go. One undo step; what was lifted and moved is let go of too.
     pub fn clear_selected_pixels(&mut self) -> bool {
-        if self.sel.mask.is_none() {
+        if self.sel.area.is_none() {
             return false;
         }
-        let Some(rest) = self.ensure_lift().map(|l| (l.layer, l.rest.clone())) else { return false };
         self.sel.lift = None;
         self.sel.pivot = None;
-        let (id, rest) = rest;
+        let i = self.selected_drawing_layer();
+        let Some(mask) = self.layer_mask(i) else { return false };
+        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)).filter(|l| !l.is_vector() && !l.locked)
+        else {
+            return false;
+        };
+        let Some(cut) = Lift::take(l.id, &l.pixels, Some(&mask)) else { return false };
         self.step(|e| {
-            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) else {
-                return false;
-            };
-            l.pixels = rest;
+            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
+            l.pixels = cut.rest;
             l.settle_pivot();
+            e.set_selection(None);
             true
         })
     }
 
     /// The selected pixel layer's index when the transform tool works on its selected pixels.
     pub(super) fn lift_target(&self) -> Option<usize> {
-        if self.sel.mask.is_none() && !self.sel.whole {
-            return None;
-        }
+        self.sel.area.as_ref()?;
         let i = self.transform_target()?;
         let l = self.current_drawing()?.layers.get(i)?;
         (!l.is_vector()).then_some(i)
@@ -198,15 +275,11 @@ impl Editor {
         if self.sel.lift.as_ref().is_some_and(|lift| lift.layer == l.id) {
             return self.sel.lift.as_ref();
         }
-        let lift = match self.sel.mask.as_ref() {
-            Some(mask) => {
-                // the selection in the layer's own coordinates
-                let back = self.drawing_layer_world(i)?.inverse()?;
-                let local = place(mask, back, l.pixels.width(), l.pixels.height(), false);
-                Lift::take(l.id, &l.pixels, Some(&local))?
-            }
-            None => Lift::take(l.id, &l.pixels, None)?,
-        };
+        let id = l.id;
+        // the selection in the layer's own coordinates
+        let local = self.layer_mask(i)?;
+        let l = self.current_drawing()?.layers.get(i)?;
+        let lift = Lift::take(id, &l.pixels, Some(&local))?;
         self.sel.pivot = Some(lift.middle());
         self.sel.lift = Some(lift);
         self.sel.lift.as_ref()
@@ -220,7 +293,6 @@ impl Editor {
     /// Drops the lifted pixels where they show and clears the selection: one undo step. False
     /// when nothing waited to be dropped (what was lifted is let go).
     pub(crate) fn drop_lift(&mut self) -> bool {
-        self.sel.whole = false;
         self.sel.preview = None;
         if self.xf.scaling.bends() {
             self.xf.scaling = super::ScalingMode::Uniform;
@@ -246,7 +318,7 @@ impl Editor {
             }
         }
         if found {
-            self.sel.mask = None;
+            self.set_selection(None);
             self.history.record(before);
             self.merging = None;
         }
@@ -290,6 +362,17 @@ impl Editor {
         let i = d.layers.iter().position(|l| l.id == lift.layer)?;
         self.drawing_layer_world(i)
     }
+}
+
+/// The box round rectangle `r` (a layer's own pixels) where `m` puts it.
+fn mapped_box(r: IRect, m: Affine) -> [f32; 4] {
+    let corners =
+        [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| m.apply(Vec2::new(x as f32, y as f32)));
+    let xs = corners.map(|p| p.x);
+    let ys = corners.map(|p| p.y);
+    let min = |v: [f32; 4]| v.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = |v: [f32; 4]| v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    [min(xs), min(ys), max(xs), max(ys)]
 }
 
 #[cfg(test)]
@@ -336,16 +419,15 @@ mod tests {
     }
 
     #[test]
-    fn a_second_tap_selects_the_layer_s_content_and_the_box_frames_the_selected_pixels() {
+    fn a_second_tap_selects_round_the_layer_s_content_and_a_third_lets_it_go() {
         let mut e = editor();
         assert!(!e.has_selection() && !e.works_on_selection());
         assert!(e.tap_tool(Tool::Pointer));
         assert!(e.has_selection() && e.works_on_selection());
-        // the rectangle round the content
+        // the rectangle round the content, 10 pixels larger each side
         let mask = e.sel.mask.as_ref().unwrap();
-        assert_eq!(mask.pixel(45, 45)[3], 255);
-        assert_eq!(mask.pixel(59, 59)[3], 255);
-        assert_eq!(mask.pixel(60, 50)[3], 0);
+        assert_eq!((mask.pixel(30, 30)[3], mask.pixel(69, 69)[3]), (255, 255));
+        assert_eq!((mask.pixel(29, 50)[3], mask.pixel(70, 50)[3]), (0, 0));
         // the box hugs the selected pixels; no pivot of their own
         let g = e.transform_gizmo().unwrap();
         assert_eq!((g.corners[0].x, g.corners[0].y, g.corners[2].x, g.corners[2].y), (40.0, 40.0, 60.0, 60.0));
@@ -353,10 +435,27 @@ mod tests {
         // the selection is an undo step
         assert!(e.undo());
         assert!(!e.has_selection());
+        // a third tap lets it go, as a step of its own
+        e.tap_tool(Tool::Pointer);
+        assert!(e.has_selection());
+        e.tap_tool(Tool::Pointer);
+        assert!(!e.has_selection());
+        assert!(e.undo());
+        assert!(e.has_selection());
         // with the setting off, a second tap selects nothing
+        e.clear_selection();
         e.set_quick_selection(false);
         e.tap_tool(Tool::Pointer);
         assert!(!e.has_selection());
+    }
+
+    #[test]
+    fn a_second_tap_on_an_empty_layer_selects_round_the_canvas() {
+        let mut e = editor();
+        e.current_drawing_mut().unwrap().layers[0].pixels.clear();
+        e.tap_tool(Tool::Pointer);
+        let s = e.selection().unwrap();
+        assert_eq!(s.areas[0].shape, tooncraft_engine::selection::Shape::Rect([-10.0, -10.0, 210.0, 110.0]));
     }
 
     #[test]
@@ -449,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn the_trash_with_a_selection_clears_the_selected_pixels() {
+    fn the_trash_with_a_selection_clears_the_selected_pixels_and_lets_it_go() {
         let mut e = editor();
         // a dot outside what the second tap will select (after it: the selection is its rectangle)
         e.tap_tool(Tool::Pointer);
@@ -460,10 +559,11 @@ mod tests {
         assert!(e.trash(None));
         assert_eq!(layer(&e).pixels.pixel(50, 50)[3], 0);
         assert_eq!(layer(&e).pixels.pixel(100, 80), BLACK);
-        // the drawing and the selection are still there; one undo puts the pixels back
-        assert!(e.current_drawing().is_some() && e.has_selection());
+        // the drawing stays, the selection goes; one undo puts both back
+        assert!(e.current_drawing().is_some() && !e.has_selection());
         assert!(e.undo());
         assert_eq!(layer(&e).pixels.pixel(50, 50), BLACK);
+        assert!(e.has_selection());
     }
 
     #[test]
@@ -522,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_without_a_selection_asks_before_its_whole_content_is_bent() {
+    fn a_layer_without_a_selection_asks_then_selects_round_its_content_to_bend_it() {
         let mut e = editor();
         assert!(e.scaling_mode_usable(ScalingMode::Warp));
         assert!(!e.set_scaling_mode(ScalingMode::Perspective));
@@ -531,11 +631,11 @@ mod tests {
         assert!(!e.answer_scaling_prompt(false));
         assert_eq!(e.scaling_prompt(), None);
         assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
-        // yes: all of the layer lifted, the corners framing it
+        // yes: the content selected (as the second tap would), the corners framing it
         e.set_scaling_mode(ScalingMode::Perspective);
         assert!(e.answer_scaling_prompt(true));
         assert_eq!(e.scaling_mode(), ScalingMode::Perspective);
-        assert!(!e.has_selection());
+        assert!(e.has_selection());
         let g = e.transform_gizmo().unwrap();
         assert_eq!((g.corners[0].x, g.corners[0].y, g.corners[2].x, g.corners[2].y), (40.0, 40.0, 60.0, 60.0));
         e.set_transform_snapping(false);

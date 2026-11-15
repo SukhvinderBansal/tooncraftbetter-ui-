@@ -26,6 +26,7 @@ pub mod keys;
 pub mod library;
 pub mod palettes;
 pub mod projects;
+mod selection_api;
 pub mod settings;
 mod settings_api;
 mod tool_api;
@@ -61,8 +62,8 @@ pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{
     CellInfo, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, GizmoPolyline, KeyRowInfo, RowInfo, ScalingMode,
-    TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem,
-    TransformValues, Viewport,
+    SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, TimelineInfo, Tool, TransformAction,
+    TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -77,6 +78,10 @@ pub use library::{
     TapOutcome, ViewMode,
 };
 pub use palettes::{PaletteAction, PaletteError};
+pub use selection_api::{
+    SelectionLooks, SelectionOptions, max_soft_edge, selection_action_icon, selection_action_label, selection_looks,
+    selection_mode_icon, selection_mode_label, selection_mode_title, selection_modes,
+};
 pub use settings::Pref;
 pub use settings_api::{
     InfoValue, PressureCurveView, SettingsButton, SettingsCard, SettingsChoices, SettingsControl, SettingsGroup,

@@ -27,12 +27,14 @@ use crate::brushes::{self, BrushLibrary};
 
 mod effects;
 mod keys;
+mod select_tool;
 mod selection;
 pub(crate) mod transform;
 mod vector;
 
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use keys::{KEY_ROWS, KeyRowInfo};
+pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
     TransformMenuItem, TransformValues,
@@ -109,8 +111,8 @@ struct Snapshot {
     scene: usize,
     frame: u32,
     layer: usize,
-    /// The selection's mask.
-    selection: Option<Raster>,
+    /// What was selected.
+    selection: Option<tooncraft_engine::selection::Selection>,
 }
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
@@ -134,6 +136,8 @@ struct Stroke {
     chosen_before: usize,
     /// On a vector layer: what the stroke makes of it.
     vector: Option<VectorStroke>,
+    /// With a selection, a smudge's: the mask it stays inside and the layer before it.
+    held: Option<(Raster, Raster)>,
     /// The map from the canvas into the layer's own pixels (its transform undone), and the
     /// layer's turn on the canvas.
     back: Affine,
@@ -462,7 +466,7 @@ impl Editor {
             scene: self.scene,
             frame: self.frame,
             layer: self.layer,
-            selection: self.sel.mask.clone(),
+            selection: self.sel.area.clone(),
         }
     }
 
@@ -472,8 +476,9 @@ impl Editor {
         self.frame = s.frame;
         self.layer = s.layer;
         // the selected pixels are lifted again from what comes back
-        self.sel.mask = s.selection;
         self.sel.lift = None;
+        self.sel.open = None;
+        self.set_selection(s.selection);
         self.clamp_place();
         self.changed();
     }
@@ -524,6 +529,11 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         self.cancel_stroke();
+        // an area being drawn goes first
+        if self.sel.open.take().is_some() {
+            self.changed();
+            return true;
+        }
         // lifted pixels waiting to be dropped go back where they were first
         if self.reset_lift() {
             return true;
@@ -549,7 +559,7 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo() || self.lift_pending()
+        self.history.can_undo() || self.lift_pending() || self.sel.open.is_some()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -565,9 +575,10 @@ impl Editor {
     /// Picks `tool`; true when it was already the tool (a second tap, which opens its options).
     pub fn tap_tool(&mut self, tool: Tool) -> bool {
         let again = self.pick_tool(tool);
-        // a second tap on the transform tool's button selects all of the layer's content
+        // a second tap on the transform tool's button selects round the layer's content, or
+        // lets a selection go
         if again && tool == Tool::Pointer && self.sel.quick {
-            self.select_layer_contents();
+            self.quick_select();
         }
         again
     }
@@ -578,6 +589,8 @@ impl Editor {
         let again = self.tool == tool;
         if !again {
             self.drop_lift();
+            // a lasso waiting to be closed is closed
+            self.commit_open_area();
             self.close_transform_menu();
             self.tool = tool;
             self.changed();
@@ -1206,6 +1219,7 @@ impl Editor {
             }
             Tool::Fill => return self.fill_begin(at),
             Tool::Pointer => return self.transform_begin(at),
+            Tool::Selection => return self.selection_begin(at),
             _ => return false,
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
@@ -1271,13 +1285,21 @@ impl Editor {
             self.drawing_layer = chosen_before;
             return false;
         };
+        // with a selection, a pixel layer's stroke stays inside it
+        let clip = if target.vector.is_none() { self.layer_mask(k) } else { None };
         let mut brush = self.brush().clone();
         brush.smoothing = brush.smoothing.max(self.min_smoothing);
         let size = brush.size_px(self.brush_size()) / world.scale_factor().max(1e-6);
+        let mut held = None;
         let paint = if self.tool == Tool::Smudge {
+            held = clip.map(|m| (m, target.pixels.clone()));
             Painter::Smudge(Smudge::new(&brush, self.brush_strength()))
         } else {
-            Painter::Paint(StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode))
+            let p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+            Painter::Paint(match clip {
+                Some(m) => p.held_in(m),
+                None => p,
+            })
         };
         let vector = target.vector.is_some().then(|| {
             let kind = VectorStroke::kind_for(mode == PaintMode::Erase, &brush);
@@ -1301,6 +1323,7 @@ impl Editor {
             before,
             chosen_before,
             vector,
+            held,
             back,
             turn: world.rotation(),
         });
@@ -1322,6 +1345,10 @@ impl Editor {
         }
         if self.transform_pressing() {
             self.transform_to(at);
+            return;
+        }
+        if self.selection_drawing() {
+            self.selection_to(at);
             return;
         }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
@@ -1390,7 +1417,10 @@ impl Editor {
             match &mut stroke.paint {
                 Painter::Paint(p) => p.apply(raster, rect),
                 Painter::Smudge(s) => {
-                    s.add_dabs(raster, dabs);
+                    let touched = s.add_dabs(raster, dabs);
+                    if let Some((mask, before)) = &stroke.held {
+                        tooncraft_engine::selection::hold_in(raster, before, mask, touched);
+                    }
                 }
             }
         }
@@ -1402,6 +1432,10 @@ impl Editor {
     pub fn stroke_end(&mut self) {
         if self.transform_pressing() {
             self.transform_end();
+            return;
+        }
+        if self.selection_drawing() {
+            self.selection_end();
             return;
         }
         if std::mem::take(&mut self.picking) {
@@ -1480,7 +1514,7 @@ impl Editor {
     }
 
     fn end_stroke(&mut self) {
-        if self.stroke.is_some() || self.filling.is_some() || self.transform_pressing() {
+        if self.stroke.is_some() || self.filling.is_some() || self.transform_pressing() || self.selection_drawing() {
             self.stroke_end();
         }
     }
@@ -1490,6 +1524,7 @@ impl Editor {
     pub fn cancel_stroke(&mut self) {
         self.picking = false;
         self.transform_cancel();
+        self.selection_cancel();
         if let Some(press) = self.filling.take() {
             let threshold = press.threshold_then;
             self.restore(press.before);
@@ -1502,7 +1537,7 @@ impl Editor {
     }
 
     pub fn stroking(&self) -> bool {
-        self.stroke.is_some() || self.filling.is_some() || self.transform_pressing()
+        self.stroke.is_some() || self.filling.is_some() || self.transform_pressing() || self.selection_drawing()
     }
 
     // ---- the fill tool ----
@@ -1708,6 +1743,8 @@ impl Editor {
         drop(layers);
         let Some(area) = area.filter(|a| !a.coverage.is_empty()) else { return false };
         let how = Pour::for_fill(&settings, area.tapped, alone);
+        // with a selection, the fill stays inside it
+        let held = self.layer_mask(self.selected_drawing_layer());
         let Some(raster) = self
             .current_drawing_mut()
             .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
@@ -1715,7 +1752,11 @@ impl Editor {
         else {
             return false;
         };
-        fill::pour(raster, &area.coverage, colour, how);
+        let before = held.as_ref().map(|_| raster.clone());
+        let touched = fill::pour(raster, &area.coverage, colour, how);
+        if let (Some(mask), Some(before)) = (&held, &before) {
+            tooncraft_engine::selection::hold_in(raster, before, mask, touched);
+        }
         true
     }
 
@@ -2261,6 +2302,12 @@ impl Editor {
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         self.project = project;
+        // a project opens with nothing selected (what was copied stays, for Paste)
+        self.sel.lift = None;
+        self.sel.open = None;
+        self.sel.preview = None;
+        self.sel.asking = None;
+        self.set_selection(None);
         self.scene = state.scene;
         self.layer = state.layer;
         self.drawing_layer = state.drawing_layer;

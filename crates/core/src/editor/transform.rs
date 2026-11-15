@@ -540,16 +540,15 @@ impl Editor {
         self.sel.asking
     }
 
-    /// The answer: edit the layer's content (lifting all of it and picking the mode), or not.
+    /// The answer: edit the layer's content (selecting round it, as the tool's second tap does,
+    /// lifting it and picking the mode), or not.
     pub fn answer_scaling_prompt(&mut self, edit: bool) -> bool {
         let Some(mode) = self.sel.asking.take() else { return false };
         self.changed();
-        if !edit {
+        if !edit || !self.select_layer_contents() {
             return false;
         }
-        self.sel.whole = true;
         if self.ensure_lift().is_none() {
-            self.sel.whole = false;
             return false;
         }
         self.xf.scaling = mode;

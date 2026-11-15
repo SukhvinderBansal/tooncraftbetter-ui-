@@ -135,6 +135,29 @@ pub fn transform_option_lefts(bar_right: f32, filter: bool) -> Vec<f32> {
     lefts.extend([flip, flip + OPTION_WIDTH]);
     lefts
 }
+/// The lefts of the selection tool's options in a top bar whose right edge is at `bar_right`:
+/// Add, Subtract, the mode, Deselect and More, a gap between each.
+#[uniffi::export]
+pub fn selection_option_lefts(bar_right: f32) -> Vec<f32> {
+    let last = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0 - OPTION_WIDTH;
+    (0..5u8).rev().map(|k| last - f32::from(k) * (OPTION_GAP + OPTION_WIDTH)).collect()
+}
+
+/// The Soft Edge popover: its size, the title's place and size, the slider's place and height
+/// (inset each side by the title's left), the value's size.
+pub const SOFT_EDGE_WIDTH: f32 = 300.0;
+pub const SOFT_EDGE_HEIGHT: f32 = 80.0;
+pub const SOFT_EDGE_INSET: f32 = 14.0;
+pub const SOFT_EDGE_TITLE: f32 = 20.0;
+pub const SOFT_EDGE_SLIDER_TOP: f32 = 31.0;
+pub const SOFT_EDGE_SLIDER_HEIGHT: f32 = 35.0;
+pub const SOFT_EDGE_VALUE: f32 = 18.0;
+/// Where the Soft Edge popover points: the screen's middle, this far below its top.
+pub const SOFT_EDGE_Y: f32 = 60.0;
+/// The More menu under the selection tool's More: its width and rows.
+pub const SELECTION_MENU_WIDTH: f32 = 200.0;
+pub const SELECTION_MENU_ROW: f32 = 44.0;
+
 /// The tab the disclosure arrow opens under the top bar: its depth, how far the sliders drop into
 /// it, and where their labels' middles sit from the bar's top.
 pub const LABELS_TAB: f32 = 50.0;

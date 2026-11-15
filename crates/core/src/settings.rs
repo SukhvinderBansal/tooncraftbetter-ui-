@@ -498,6 +498,16 @@ pub struct AppSettings {
     pub tab: u32,
     /// The export settings the app keeps.
     pub export: crate::export::ExportPrefs,
+    /// The selection tool's options.
+    pub selection: SelectionToolPrefs,
+}
+
+/// The selection tool's options kept between runs: new areas take away (else add); how areas are
+/// drawn (0 freehand, 1 rectangle, 2 ellipse).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectionToolPrefs {
+    pub subtract: bool,
+    pub mode: u32,
 }
 
 impl AppSettings {
@@ -560,6 +570,14 @@ impl AppSettings {
         if let Some(e) = v.get("export") {
             s.export = crate::export::ExportPrefs::from_json(e);
         }
+        if let Some(sel) = v.get("selection") {
+            if let Some(on) = sel.get("subtractNewAreas").and_then(Value::as_bool) {
+                s.selection.subtract = on;
+            }
+            if let Some(m) = int(sel.get("selectionMode")) {
+                s.selection.mode = m.round().clamp(0.0, 2.0) as u32;
+            }
+        }
         s
     }
 
@@ -586,6 +604,10 @@ impl AppSettings {
             "pressureCurve": self.curve.as_ref().map_or(Value::Null, Curve::to_json),
             "tab": self.tab,
             "export": self.export.to_json(),
+            "selection": {
+                "subtractNewAreas": self.selection.subtract,
+                "selectionMode": self.selection.mode,
+            },
         })
     }
 

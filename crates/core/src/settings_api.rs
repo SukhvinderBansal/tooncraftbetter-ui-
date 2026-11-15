@@ -417,6 +417,10 @@ impl State {
             curve: self.touches.curve.clone(),
             tab: self.settings_tab,
             export: self.export_prefs,
+            selection: crate::settings::SelectionToolPrefs {
+                subtract: self.editor.selection_subtracts(),
+                mode: self.editor.selection_mode().raw(),
+            },
         }
     }
 
@@ -432,6 +436,7 @@ impl State {
         self.editor.set_pivot_editing(p.on(Pref::PivotEditing));
         self.editor.set_motion_path(p.on(Pref::MotionPath));
         self.editor.set_quick_selection(p.on(Pref::QuickSelection));
+        self.editor.set_manual_close(p.on(Pref::ManualClose));
         self.editor.set_temporary_pivot(p.on(Pref::TemporaryPivots));
         self.editor.set_selection_visibility(p.number(Pref::SelectionMask));
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
@@ -811,6 +816,8 @@ impl Session {
             st.touches.curve = kept.curve.clone();
             st.settings_tab = kept.tab;
             st.export_prefs = kept.export;
+            st.editor.set_selection_subtracts(kept.selection.subtract);
+            st.editor.set_selection_mode(crate::editor::SelectionMode::from_raw(kept.selection.mode));
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);

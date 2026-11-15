@@ -457,6 +457,8 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
     match shortcut {
         Shortcut::Undo => e.undo(),
         Shortcut::Redo => e.redo(),
+        Shortcut::Copy => e.copy_selection(false),
+        Shortcut::Paste => e.paste(),
         Shortcut::AddDrawing => e.add_drawing(),
         Shortcut::DuplicateDrawing => e.duplicate_drawing(),
         Shortcut::ExtendDrawing => e.extend_drawing(),
@@ -607,6 +609,8 @@ mod tests {
         run(&mut e, Shortcut::FlipCanvasX, 0.0);
         assert_eq!(e.flipped(), (true, false));
         assert!(!run(&mut e, Shortcut::Fullscreen, 0.0));
-        assert!(!run(&mut e, Shortcut::Copy, 0.0));
+        // copy takes the layer (nothing selected) for paste
+        assert!(run(&mut e, Shortcut::Copy, 0.0));
+        assert!(!run(&mut e, Shortcut::CopyAnimationLayer, 0.0));
     }
 }

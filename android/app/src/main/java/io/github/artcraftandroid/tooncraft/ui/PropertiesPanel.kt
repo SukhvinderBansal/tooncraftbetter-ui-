@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -101,14 +101,25 @@ private fun Switch(x: Float, y: Float, on: Boolean, onTap: () -> Unit) {
 }
 
 /**
- * The Properties panel from [top] to [bottom]: the drawing layer or its animation layer, the
- * Effects card's header, Blending (opacity, blend mode) and, for the animation layer, Playback.
+ * The Properties panel from [top] to [bottom]: the drawing layer or its animation layer ([tab],
+ * changed by [onTab]), the Effects card with the selected effect's settings (and the Add Effect
+ * page over the panel), Blending (opacity, blend mode) and, for the animation layer, Playback. A
+ * colour well opens the colour picker at the point [onColourWell] gets.
  */
 @Composable
-fun PropertiesPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: Float) {
+fun PropertiesPanel(
+    s: Session,
+    vm: CanvasViewModel,
+    w: Float,
+    top: Float,
+    bottom: Float,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    onColourWell: (Float, Float) -> Unit,
+) {
     val t = Look.theme
     val z = Look.sizes
-    var tab by remember { mutableIntStateOf(0) }
+    var adding by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -122,16 +133,17 @@ fun PropertiesPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, botto
             val kind = remember(version) { s.drawingLayers().firstOrNull { it.selected }?.kindLabel ?: "Pixel Layer" }
             listOf(kind, "Animation Layer").forEachIndexed { i, text ->
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { tab = i },
+                    Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { onTab(i) },
                     contentAlignment = Alignment.Center,
                 ) { Label(text, 13.5f, Color.White, semibold = true) }
             }
         }
     }
-    var y = top + 94f
-    Card(left + 7f, y, cw, 47f, "Effects")
-    At(left + 7f + cw - 45f, y + 3.5f, 40f, 40f) { IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {} }
-    y += 59f
+    if (adding) {
+        AddEffectPage(s, vm, left, top, z.panelWidth, bottom - top, tab == 1) { adding = false }
+        return
+    }
+    var y = EffectsCards(s, vm, left + 7f, top + 94f, cw, tab == 1, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
     if (y + 150f > bottom) return
     Card(left + 7f, y, cw, 150f, "Blending")
     if (tab == 1) {

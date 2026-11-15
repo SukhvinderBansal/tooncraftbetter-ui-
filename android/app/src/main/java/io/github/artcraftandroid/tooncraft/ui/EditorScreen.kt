@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,6 +84,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     var fullscreen by vm::fullscreen
     var layersOpen by remember { mutableStateOf(false) }
     var propertiesOpen by remember { mutableStateOf(false) }
+    var propertiesTab by remember { mutableIntStateOf(0) }
     var popover by remember { mutableStateOf<Popover?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var menuRow by remember { mutableStateOf(0) }
@@ -171,7 +173,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
         }
-        RightBar(s, vm, w, tools, tl, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
+        RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
             popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
             anchor = Offset(w - z.sideBar / 2f, z.topBar + z.button / 2f)
         })
@@ -185,7 +187,12 @@ fun EditorScreen(vm: CanvasViewModel) {
             panelBottom
         }
         if (layersOpen) LayersPanel(s, vm, w, panelTop, split)
-        if (propertiesOpen) PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom)
+        if (propertiesOpen) {
+            PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }) { x, y ->
+                popover = Popover.COLOUR
+                anchor = Offset(x, y)
+            }
+        }
         Timeline(s, vm, w, h - timelineH, timelineH, tl, renamingRow, onRenamed = { renamingRow = null }, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
             popover = which
             anchor = Offset(x, y)
@@ -421,7 +428,7 @@ private fun RightBar(
     vm: CanvasViewModel,
     w: Float,
     tools: ToolState,
-    tl: TimelineInfo,
+    properties: Boolean?,
     layersOpen: Boolean,
     propertiesOpen: Boolean,
     onLayers: () -> Unit,
@@ -439,10 +446,12 @@ private fun RightBar(
     }
     At(x, z.topBar + z.button, z.button, z.button) { IconButton(Icon.LAYERS, on = layersOpen, modifier = Modifier.fillMaxSize(), onClick = onLayers) }
     At(x, z.topBar + 2 * z.button, z.button, z.button) { IconButton(Icon.PROPERTIES, on = propertiesOpen, modifier = Modifier.fillMaxSize(), onClick = onProperties) }
-    if (tl.hasDrawing) {
+    // the trash: the effect selected in the open Properties panel, else the drawing
+    val trashShown = remember(vm.version, properties) { s.trashShown(properties) }
+    if (trashShown) {
         At(x, z.topBar + 3 * z.button, z.button, z.button) {
             IconButton(Icon.TRASH, modifier = Modifier.fillMaxSize()) {
-                s.deleteDrawing()
+                s.trash(properties)
                 vm.changed()
             }
         }

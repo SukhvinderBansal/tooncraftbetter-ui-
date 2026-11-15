@@ -50,7 +50,7 @@ import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
-import io.github.artcraftandroid.tooncraft.core.headerLayout
+import io.github.artcraftandroid.tooncraft.core.headerLayoutFx
 import java.nio.ByteBuffer
 
 /** The drawings' thumbnails as bitmaps, made again only when a drawing (or the size) changes. */
@@ -408,7 +408,7 @@ private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float) {
 private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
-    val xs = headerLayout(w)
+    val xs = headerLayoutFx(w, tl.hasEffects)
     val items = listOf(
         Triple(Icon.PREVIOUS_FRAME, false) { s.previousFrame() },
         Triple(Icon.NEXT_FRAME, false) { s.nextFrame() },
@@ -445,6 +445,23 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
         IconButton(if (tl.expanded) Icon.UN_EJECT else Icon.EJECT, modifier = Modifier.fillMaxSize()) {
             s.setTimelineExpanded(!tl.expanded)
             vm.changed()
+        }
+    }
+    // FX: effects shown or not, once a layer has some
+    if (tl.hasEffects && xs.size > 10) {
+        At(xs[10], top, 51f, z.timelineHeader) {
+            Box(
+                Modifier.fillMaxSize().clickable {
+                    s.setEffectsEnabled(!tl.effectsEnabled)
+                    vm.changed()
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (tl.effectsEnabled) {
+                    Box(Modifier.size(z.highlight.dp).background(rgb(t.accent3), RoundedCornerShape(z.highlightRadius.dp)))
+                }
+                Label("FX", 20f, rgb(if (tl.effectsEnabled) t.foreground else t.icon), semibold = true)
+            }
         }
     }
 }

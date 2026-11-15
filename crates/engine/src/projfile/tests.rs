@@ -735,8 +735,14 @@ fn transforms_and_their_keys_are_written_and_read_back() {
     let bytes = write(&p, &state, NOW).unwrap();
     // the short form, the keys in K
     let (_, files) = unpack(&bytes);
-    let scene = files.iter().find(|(k, _)| k.ends_with(".tsanim")).map(|(_, v)| records(v)).unwrap();
     let uuid = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
+    // the scene holding the layer (the files come in no set order)
+    let scene = files
+        .iter()
+        .filter(|(k, _)| k.ends_with(".tsanim"))
+        .map(|(_, v)| records(v))
+        .find(|r| r.layers.contains_key(&uuid))
+        .unwrap();
     let rec = &scene.layers[&uuid].1;
     assert_eq!(rec["tf"]["s"], json!([2, -1]));
     assert!(rec["tf"].get("pX").is_none() && rec["tf"]["r"].is_number());

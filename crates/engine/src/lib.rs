@@ -13,6 +13,7 @@ pub mod geom;
 pub mod history;
 pub mod keyframes;
 pub mod lift;
+pub mod mask;
 pub mod onion;
 pub mod paint;
 pub mod palette;

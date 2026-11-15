@@ -17,6 +17,7 @@ use crate::colour::Rgba;
 use crate::effects::{self, Effect, EffectKind};
 use crate::geom::Vec2;
 use crate::keyframes::{Keyframes, OPACITY};
+use crate::mask::Masking;
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
@@ -662,6 +663,7 @@ impl Reader {
             fill_reference: row.fill_reference,
             drawings: row.drawings.iter().map(|d| d.id).collect(),
             effects: Vec::new(),
+            masking: row.masking,
         };
         self.kept.made.insert(row.id, snap);
     }
@@ -680,6 +682,7 @@ impl Reader {
             keyframes: l.keyframes.clone(),
             effects: Vec::new(),
             transform: l.transform,
+            masking: l.masking,
         };
         self.kept.made.insert(l.id, snap);
     }
@@ -873,6 +876,7 @@ impl Reader {
             drawings,
             effects,
             groups: self.row_groups.clone(),
+            masking: Masking::read(get(layer, "MD")),
         };
         if named {
             let snap = Snap::Row {
@@ -885,6 +889,7 @@ impl Reader {
                 fill_reference: row.fill_reference,
                 drawings: row.drawings.iter().map(|d| d.id).collect(),
                 effects: row.effects.iter().map(|e| e.id).collect(),
+                masking: row.masking,
             };
             self.record((Kind::Object, id), layer, 10, path, inherit, snap);
         }
@@ -1009,9 +1014,6 @@ impl Reader {
         if i64_at(layer, "bM").is_some_and(|b| b != 0) {
             self.skip("blend mode (drawn as normal)");
         }
-        if get(layer, "MD").and_then(|m| bool_at(m, "cl")) == Some(true) {
-            self.skip("clipping mask (drawn unclipped)");
-        }
         let l = DrawingLayer {
             id,
             name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
@@ -1025,6 +1027,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: self.layer_groups.clone(),
+            masking: Masking::read(get(layer, "MD")),
         };
         if named {
             let snap = Snap::Pixel {
@@ -1040,6 +1043,7 @@ impl Reader {
                 keyframes: l.keyframes.clone(),
                 effects: Vec::new(),
                 transform: l.transform,
+                masking: l.masking,
             };
             self.record((Kind::Object, id), layer, 0, path, inherit, snap);
         }
@@ -1067,9 +1071,6 @@ impl Reader {
         if i64_at(layer, "bM").is_some_and(|b| b != 0) {
             self.skip("blend mode (drawn as normal)");
         }
-        if get(layer, "MD").and_then(|m| bool_at(m, "cl")) == Some(true) {
-            self.skip("clipping mask (drawn unclipped)");
-        }
         let mut l = DrawingLayer {
             id,
             name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
@@ -1083,6 +1084,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: self.layer_groups.clone(),
+            masking: Masking::read(get(layer, "MD")),
         };
         l.redraw();
         if named {
@@ -1099,6 +1101,7 @@ impl Reader {
                 keyframes: l.keyframes.clone(),
                 effects: Vec::new(),
                 transform: l.transform,
+                masking: l.masking,
             };
             self.record((Kind::Object, id), layer, 1, path, inherit, snap);
         }

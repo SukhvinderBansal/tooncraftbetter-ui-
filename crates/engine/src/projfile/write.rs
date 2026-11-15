@@ -24,6 +24,7 @@ use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::Vec2;
 use crate::keyframes::Keyframes;
+use crate::mask::Masking;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
@@ -81,12 +82,14 @@ fn export_settings(was: Option<&Value>, e: &super::ProjectExport, canvas: (u32, 
     Value::Object(m)
 }
 
-/// The keys every layer has (the fill reference's only where it is one).
+/// The keys every layer has (the fill reference's only where it is one, the masking record only
+/// where a switch is on).
 fn base(
     uuid: &str,
     drawing: Option<&str>,
     name: &str,
     (visible, locked, fill_reference): (bool, bool, bool),
+    masking: Masking,
     now: &str,
 ) -> Map<String, Value> {
     let mut m = Map::new();
@@ -99,7 +102,9 @@ fn base(
     if fill_reference {
         m.insert("Fr".into(), json!(true));
     }
-    m.insert("MD".into(), json!({"v": 1, "cl": false, "hM": false, "iv": false}));
+    if masking.any() {
+        m.insert("MD".into(), masking.json());
+    }
     m.insert("LD".into(), json!(now));
     m
 }
@@ -109,6 +114,24 @@ fn with(mut m: Map<String, Value>, more: Value) -> Value {
         m.extend(more);
     }
     Value::Object(m)
+}
+
+/// A layer's masking switches written over its record's masking record, its other keys kept; none
+/// kept once every switch is off (as files keep them).
+fn set_masking(patch: &mut Patch, was: Masking, now: Masking) {
+    if was == now {
+        return;
+    }
+    if !now.any() {
+        patch.remove("MD");
+        return;
+    }
+    let mut m = patch.m.get("MD").and_then(Value::as_object).cloned().unwrap_or_default();
+    m.entry("v").or_insert(json!(1));
+    m.insert("cl".into(), json!(now.clipped));
+    m.insert("hM".into(), json!(now.hidden));
+    m.insert("iv".into(), json!(now.inverted));
+    patch.set("MD", Value::Object(m));
 }
 
 /// A new layer's transform: its own, or, for one never placed, one leaving it where it is about
@@ -562,9 +585,10 @@ impl<'a> Writer<'a> {
         let same_layer = |l: &DrawingLayer, d: Id| {
             l.pixels.is_clear()
                 && l.effects.is_empty()
-                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, transform, .. })
+                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, transform, masking, .. })
                     if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
-                        && *opacity == l.opacity && *fill_reference == l.fill_reference && *transform == l.transform)
+                        && *opacity == l.opacity && *fill_reference == l.fill_reference && *transform == l.transform
+                        && *masking == l.masking)
         };
         let same_drawing = |d: &Drawing, row: Id| {
             d.layers.iter().all(|l| same_layer(l, d.id))
@@ -576,10 +600,10 @@ impl<'a> Writer<'a> {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
                     && row.effects.is_empty()
-                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings, .. })
+                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings, masking, .. })
                         if *scene == clip.id && *name == row.name && *visible == row.visible
                             && *locked == row.locked && *onion == row.onion_skin && *opacity == row.opacity
-                            && *fill_reference == row.fill_reference
+                            && *fill_reference == row.fill_reference && *masking == row.masking
                             && drawings.iter().eq(row.drawings.iter().map(|d| &d.id)));
                 if same_row {
                     out.insert(row.id);
@@ -778,6 +802,7 @@ impl<'a> Writer<'a> {
                     keyframes,
                     effects,
                     transform,
+                    masking,
                     ..
                 },
             ..
@@ -793,7 +818,7 @@ impl<'a> Writer<'a> {
             };
             let transform = placed(l.transform, centre);
             let mut json = with(
-                base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
+                base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), l.masking, &self.now),
                 json!({
                     "v": 4,
                     "op": num(l.opacity),
@@ -828,6 +853,7 @@ impl<'a> Writer<'a> {
         if *fill_reference != l.fill_reference {
             patch.set("Fr", json!(l.fill_reference));
         }
+        set_masking(&mut patch, *masking, l.masking);
         if *opacity != l.opacity {
             patch.keyed("op", num(inherit.own_opacity(l.opacity)), !v4);
         }
@@ -879,13 +905,14 @@ impl<'a> Writer<'a> {
                     keyframes,
                     effects,
                     transform,
+                    masking,
                     ..
                 },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
             let mut json = with(
-                base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), &self.now),
+                base(&uuid, Some(d_uuid), &l.name, (l.visible, l.locked, l.fill_reference), l.masking, &self.now),
                 json!({"v": VECTOR_VERSION, "tf": placed(l.transform, centre).json(), "s": art.json()}),
             );
             if let Some(m) = json.as_object_mut() {
@@ -915,6 +942,7 @@ impl<'a> Writer<'a> {
         if *fill_reference != l.fill_reference {
             patch.set("Fr", json!(l.fill_reference));
         }
+        set_masking(&mut patch, *masking, l.masking);
         if *drawing != d.id {
             patch.set("DI", json!(d_uuid));
         }
@@ -1029,7 +1057,8 @@ impl<'a> Writer<'a> {
             Some(Record {
                 json: original,
                 inherit,
-                snap: Snap::Row { name, visible, locked, onion, opacity, fill_reference, drawings, effects, .. },
+                snap:
+                    Snap::Row { name, visible, locked, onion, opacity, fill_reference, drawings, effects, masking, .. },
                 ..
             }) => {
                 let mut patch = Patch::of(original);
@@ -1048,6 +1077,7 @@ impl<'a> Writer<'a> {
                 if *onion != row.onion_skin {
                     patch.set("oS", json!(row.onion_skin));
                 }
+                set_masking(&mut patch, *masking, row.masking);
                 if *opacity != row.opacity {
                     patch.keyed("op", num(inherit.own_opacity(row.opacity)), false);
                 }
@@ -1064,7 +1094,7 @@ impl<'a> Writer<'a> {
                 out.changed = true;
                 let dr: Vec<&String> = placed_now.iter().map(|(u, _)| u).collect();
                 let mut json = with(
-                    base(&uuid, None, &row.name, (row.visible, row.locked, row.fill_reference), &self.now),
+                    base(&uuid, None, &row.name, (row.visible, row.locked, row.fill_reference), row.masking, &self.now),
                     json!({
                         "v": 3,
                         "iA": false,
@@ -1125,7 +1155,14 @@ impl<'a> Writer<'a> {
                     new_paper = true;
                     changed = true;
                     let json = with(
-                        base(&paper, None, "Background", (clip.background_visible, false, false), &self.now),
+                        base(
+                            &paper,
+                            None,
+                            "Background",
+                            (clip.background_visible, false, false),
+                            Masking::default(),
+                            &self.now,
+                        ),
                         json!({"v": 2, "co": rgb(clip.background), "if": false, "iS": false}),
                     );
                     layer_rows.push(layer_row(&paper, 11, &json));
@@ -1656,30 +1693,17 @@ pub fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
 }
 
 /// Frame `frame` of `clip` as straight RGBA, `out_w` × `out_h` pixels: the paper (when it shows)
-/// under each showing row's drawing, each output pixel the average of samples of the canvas
-/// under it.
+/// under each showing row's drawing (masks laid as they show), each output pixel the average of
+/// samples of the canvas under it.
 pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
     let (cw, ch) = (p.width.max(1) as f32, p.height.max(1) as f32);
     let (sx, sy) = (cw / out_w.max(1) as f32, ch / out_h.max(1) as f32);
     let n = sx.max(sy).ceil().clamp(1.0, 4.0) as u32;
     // bottom first: each showing drawing's showing layers (or what their effects make), at their
-    // strength
+    // strength, masks laid out
     let mut fx = crate::effects::EffectCache::default();
     fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY));
-    let mut stack: Vec<(&crate::raster::Raster, f32, Option<crate::geom::Affine>)> = Vec::new();
-    for row in clip.layers.iter().rev().filter(|r| r.visible && r.opacity > 0.0) {
-        if let Some(shown) = fx.get(row.id) {
-            stack.push((shown, row.opacity, None));
-            continue;
-        }
-        if let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) {
-            let local = i64::from(frame) - i64::from(d.start);
-            for l in d.layers.iter().rev().filter(|l| l.visible && l.opacity > 0.0) {
-                let back = crate::transform::back_map(row.world_of(l, frame, local, clip.fps, true));
-                stack.push((fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local) * row.opacity, back));
-            }
-        }
-    }
+    let stack = crate::mask::frame_stack(clip, frame, Some(&fx), true);
     let paper = clip.background_visible.then(|| clip.background.clamped());
     let mut out = vec![0u8; out_w as usize * out_h as usize * 4];
     for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -1689,14 +1713,8 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
             for k in 0..n {
                 let cx = (x + (k as f32 + 0.5) / n as f32) * sx;
                 let cy = (y + (j as f32 + 0.5) / n as f32) * sy;
-                let mut c = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
-                for (l, strength, back) in &stack {
-                    let s = crate::transform::pixel_under(l, *back, cx, cy).map(|v| f32::from(v) / 255.0 * strength);
-                    let keep = 1.0 - s[3];
-                    for (c, s) in c.iter_mut().zip(s) {
-                        *c = s + *c * keep;
-                    }
-                }
+                let under = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
+                let c = crate::mask::colour_at(&stack, under, cx, cy);
                 for (a, c) in sum.iter_mut().zip(c) {
                     *a += c;
                 }

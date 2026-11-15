@@ -2,16 +2,20 @@
 //!
 //! A drawing layer with effects shows the picture its effects make of it, in its own coordinates
 //! (its transform places it after). A row with effects shows its drawing's layers laid together
-//! where they show on the canvas (each with its own effects, transform and opacity) with the row's
-//! effects run over them, as one picture, at the row's opacity.
+//! where they show on the canvas (each with its own effects, transform and opacity, masks laid as
+//! they show) with the row's effects run over them, as one picture, at the row's opacity.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{EffectKind, drawn_at, render};
 use crate::geom::Affine;
+use crate::mask::{Layered, Masking, arrange, composite};
 use crate::project::{AnimationLayer, Clip, Drawing, Id};
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
+
+/// A layer as it shows in its row: its picture, opacity and where it lies on the canvas.
+type Shown<'a> = (&'a Raster, f32, Affine);
 
 /// A row's turn and scale onto the canvas: none (rows aren't moved; their layers are).
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -20,7 +24,7 @@ const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// their opacities and where they show), the effects' settings and the working size.
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
-    sources: Vec<(Vec<u64>, u32, [u32; 6])>,
+    sources: Vec<(Vec<u64>, u32, [u32; 6], Masking)>,
     effects: Vec<EffectKind>,
     cap: u32,
 }
@@ -86,7 +90,8 @@ impl EffectCache {
             // only a shadow in global space reads the turn and scale: the others are made once
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
-            let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear))], effects, cap };
+            let key =
+                Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), Masking::default())], effects, cap };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
                 let made = render::apply(&l.pixels, &key.effects, cap, [m.a, m.b, m.c, m.d]);
                 self.entries.insert(l.id, (key, made));
@@ -97,28 +102,37 @@ impl EffectCache {
             return;
         }
         live.insert(row.id);
-        // the drawing's layers as they show, bottom first
-        let shown: Vec<(&Raster, f32, Affine)> = d
+        // the drawing's layers as they show, bottom first (a hidden one shows nothing but takes
+        // part in its masks)
+        let shown: Vec<(Masking, Option<Shown<'_>>)> = d
             .layers
             .iter()
             .rev()
-            .filter(|l| l.visible)
-            .map(|l| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l)))
+            .map(|l| {
+                (l.masking, l.visible.then(|| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l))))
+            })
             .collect();
-        let sources = shown.iter().map(|(r, o, m)| (fingerprint(r), o.to_bits(), bits(*m))).collect();
+        let sources = shown
+            .iter()
+            .map(|(k, s)| match s {
+                Some((r, o, m)) => (fingerprint(r), o.to_bits(), bits(*m), *k),
+                None => (Vec::new(), 0, [0; 6], *k),
+            })
+            .collect();
         let key = Key { sources, effects, cap };
         if self.entries.get(&row.id).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let (w, h) = (shown.first().map_or(1, |s| s.0.width()), shown.first().map_or(1, |s| s.0.height()));
+        let (w, h) = d.layers.first().map_or((1, 1), |l| (l.pixels.width(), l.pixels.height()));
         let mut together = Raster::new(w, h);
-        for (r, opacity, m) in &shown {
-            if is_identity(*m) {
-                together.composite_over(r, *opacity);
+        let laid = arrange(shown.into_iter().map(|(k, s)| (k, s.map(Layered::One).into_iter().collect())).collect());
+        composite(&laid, &mut together, &|&(r, opacity, m): &Shown<'_>, dst: &mut Raster| {
+            if is_identity(m) {
+                dst.composite_over(r, opacity);
             } else {
-                together.composite_over(&place(r, *m, w, h, false), *opacity);
+                dst.composite_over(&place(r, m, w, h, false), opacity);
             }
-        }
+        });
         let made = render::apply(&together, &key.effects, cap, IDENTITY).or(Some(together));
         self.entries.insert(row.id, (key, made));
     }

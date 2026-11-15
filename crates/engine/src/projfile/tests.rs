@@ -672,6 +672,48 @@ fn fill_references_are_kept_and_changed_in_the_file() {
     assert!(scene.layers.values().all(|(_, j)| j.get("Fr").is_none()));
 }
 
+/// Every layer record's masking record, across the scenes.
+fn masking_records(files: &HashMap<String, Vec<u8>>) -> Vec<Value> {
+    files
+        .iter()
+        .filter(|(k, _)| k.ends_with(".tsanim"))
+        .flat_map(|(_, v)| records(v).layers.into_values())
+        .filter_map(|(_, j)| j.get("MD").cloned())
+        .collect()
+}
+
+#[test]
+fn masks_are_kept_in_the_file_only_where_a_switch_is_on() {
+    use crate::mask::Masking;
+    let clipped = Masking { clipped: true, ..Masking::default() };
+    let hidden = Masking { hidden: true, inverted: true, ..Masking::default() };
+    let (mut p, state) = sample();
+    p.scenes[0].layers[0].masking = clipped;
+    p.scenes[0].layers[1].drawings[0].layers[0].masking = clipped;
+    p.scenes[0].layers[1].drawings[0].layers[1].masking = hidden;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    assert_eq!(back.scenes[0].layers[0].masking, clipped);
+    assert_eq!(back.scenes[0].layers[1].masking, Masking::default());
+    assert_eq!(back.scenes[0].layers[1].drawings[0].layers[0].masking, clipped);
+    assert_eq!(back.scenes[0].layers[1].drawings[0].layers[1].masking, hidden);
+    // the record only where a switch is on
+    let (_, files) = unpack(&bytes);
+    let with = masking_records(&files);
+    assert_eq!(with.len(), 3);
+    assert!(with.contains(&json!({"v": 1, "cl": false, "hM": true, "iv": true})));
+    // read and changed: written changed; every switch off: the record goes
+    let mut edited = back.clone();
+    edited.scenes[0].layers[0].masking = Masking::default();
+    edited.scenes[0].layers[1].drawings[0].layers[1].masking = Masking { inverted: false, ..hidden };
+    let bytes = write(&edited, &state, NOW).unwrap();
+    let again = read(&bytes).unwrap().project;
+    assert_eq!(again.scenes[0].layers[0].masking, Masking::default());
+    assert_eq!(again.scenes[0].layers[1].drawings[0].layers[1].masking, Masking { hidden: true, ..Masking::default() });
+    let (_, files) = unpack(&bytes);
+    assert_eq!(masking_records(&files).len(), 2);
+}
+
 fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
     crate::geom::Vec2::new(x, y)
 }

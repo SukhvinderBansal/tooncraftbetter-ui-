@@ -6,7 +6,8 @@
 //! after each, as the canvas is composited. Pictures are premultiplied RGBA, row by row, top first.
 //!
 //! Layers and rows with effects show the pictures their effects make (see `effects`), worked on
-//! within `cap` pixels a side. A layer moved, turned or scaled by its transform (at the frame, with
+//! within `cap` pixels a side. Layers and rows masked by the one under them are laid as masks lay
+//! them (see `mask`). A layer moved, turned or scaled by its transform (at the frame, with
 //! its Noise and Spin) is first placed on the canvas, blended between pixels.
 //!
 //! Bringing a layer to size: **Standard** averages the pixels each output pixel covers when it
@@ -16,6 +17,7 @@
 
 use crate::effects::EffectCache;
 use crate::geom::Affine;
+use crate::mask::{Layered, arrange, composite};
 use crate::project::Clip;
 use crate::raster::{Raster, TILE};
 use crate::transform::{is_identity, place};
@@ -39,37 +41,56 @@ struct Part<'a> {
     matrix: Affine,
 }
 
-/// The pictures frame `frame` of `clip` shows, bottom first (`fx` holding its effects' pictures).
-fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Part<'a>> {
-    let mut out = Vec::new();
-    for row in clip.layers.iter().rev().filter(|r| r.visible) {
-        let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { continue };
-        let row_opacity = row.opacity.clamp(0.0, 1.0);
-        if let Some(pixels) = fx.get(row.id) {
-            if row_opacity > 0.0 {
-                out.push(Part { pixels, vector: None, opacity: row_opacity, matrix: Affine::IDENTITY });
+/// The pictures frame `frame` of `clip` shows, bottom first, with their masks laid out (`fx`
+/// holding its effects' pictures). Hidden rows and layers show nothing but still take part in their
+/// masks.
+fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Part<'a>>> {
+    let mut rows = Vec::new();
+    for row in clip.layers.iter().rev() {
+        let mut items = Vec::new();
+        let drawing = row.drawings.iter().find(|d| d.covers(frame)).filter(|_| row.visible);
+        if let Some(d) = drawing {
+            let row_opacity = row.opacity.clamp(0.0, 1.0);
+            if let Some(pixels) = fx.get(row.id) {
+                if row_opacity > 0.0 {
+                    items.push(Layered::One(Part {
+                        pixels,
+                        vector: None,
+                        opacity: row_opacity,
+                        matrix: Affine::IDENTITY,
+                    }));
+                }
+            } else {
+                let local = i64::from(frame) - i64::from(d.start);
+                let stack = d
+                    .layers
+                    .iter()
+                    .rev()
+                    .map(|layer| {
+                        let opacity = layer.opacity_at(local) * row_opacity;
+                        let matrix = row.world_of(layer, frame, local, clip.fps, true);
+                        let part = match fx.get(layer.id) {
+                            _ if !layer.visible || opacity <= 0.0 => None,
+                            Some(pixels) => Some(Part { pixels, vector: None, opacity, matrix }),
+                            None if layer.is_clear() => None,
+                            None => {
+                                Some(Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, matrix })
+                            }
+                        };
+                        (layer.masking, part.map(Layered::One).into_iter().collect())
+                    })
+                    .collect();
+                items.extend(arrange(stack));
             }
-            continue;
         }
-        let local = i64::from(frame) - i64::from(d.start);
-        for layer in d.layers.iter().rev().filter(|l| l.visible) {
-            let opacity = layer.opacity_at(local) * row_opacity;
-            let matrix = row.world_of(layer, frame, local, clip.fps, true);
-            let part = match fx.get(layer.id) {
-                Some(pixels) => Part { pixels, vector: None, opacity, matrix },
-                None if layer.is_clear() => continue,
-                None => Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, matrix },
-            };
-            if opacity > 0.0 {
-                out.push(part);
-            }
-        }
+        rows.push((row.masking, items));
     }
-    out
+    arrange(rows)
 }
 
 /// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`, effects
-/// worked on within `cap` pixels a side.
+/// worked on within `cap` pixels a side. A masked group is laid together on the canvas first and
+/// then brought to size as one picture.
 pub fn frame(
     clip: &Clip,
     frame: u32,
@@ -93,12 +114,13 @@ pub fn frame(
     let mut fx = EffectCache::default();
     fx.update(clip, frame, cap);
     let nearest = resampling != Resampling::Standard;
-    for part in parts(clip, frame, &fx) {
+    let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));
+    let mut lay = |part: &Part<'_>, out: &mut Vec<u8>| {
         let moved = !is_identity(part.matrix);
         let sharp = resampling != Resampling::Nearest && (!same || moved);
         let placed;
         let pixels = if moved && !(sharp && part.vector.is_some()) {
-            placed = place(part.pixels, part.matrix, canvas.0.max(1), canvas.1.max(1), nearest);
+            placed = place(part.pixels, part.matrix, cw, ch, nearest);
             &placed
         } else {
             part.pixels
@@ -106,12 +128,29 @@ pub fn frame(
         match (part.vector, sharp) {
             (Some(art), true) => {
                 let drawn = art.mapped(part.matrix.then(Affine { a: sx, d: sy, ..Affine::IDENTITY })).render(w, h);
-                over_raster(&mut out, w, &drawn, part.opacity);
+                over_raster(out, w, &drawn, part.opacity);
             }
-            _ if same => over_raster(&mut out, w, pixels, part.opacity),
+            _ if same => over_raster(out, w, pixels, part.opacity),
             _ => {
                 resample(pixels, w, h, nearest, &mut scratch);
-                over(&mut out, &scratch, part.opacity);
+                over(out, &scratch, part.opacity);
+            }
+        }
+    };
+    for item in parts(clip, frame, &fx) {
+        match &item {
+            Layered::One(part) => lay(part, &mut out),
+            Layered::Masked { .. } => {
+                let mut together = Raster::new(cw, ch);
+                composite(std::slice::from_ref(&item), &mut together, &|part: &Part<'_>, dst: &mut Raster| {
+                    if is_identity(part.matrix) {
+                        dst.composite_over(part.pixels, part.opacity);
+                    } else {
+                        dst.composite_over(&place(part.pixels, part.matrix, cw, ch, nearest), part.opacity);
+                    }
+                });
+                let group = Part { pixels: &together, vector: None, opacity: 1.0, matrix: Affine::IDENTITY };
+                lay(&group, &mut out);
             }
         }
     }
@@ -278,6 +317,46 @@ mod tests {
         assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
         clip.layers[0].visible = true;
         assert!(frame(clip, 2, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn masked_layers_and_rows_export_as_their_masks_lay_them() {
+        use crate::mask::Masking;
+        let mut p = Project::new("t", 100, 80, 24);
+        let top = p.new_drawing_layer("top");
+        let row = p.new_animation_layer("over");
+        let clip = &mut p.scenes[0];
+        clip.background_visible = false;
+        let d = &mut clip.layers[0].drawings[0];
+        d.layers.insert(0, top);
+        // the base: a red square; over it, clipped: blue all over
+        paint(&mut d.layers[1].pixels, 10, 10, 30, 30, [255, 0, 0, 255]);
+        paint(&mut d.layers[0].pixels, 0, 0, 100, 80, [0, 0, 255, 255]);
+        d.layers[0].masking.clipped = true;
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 100, 15, 15), [0, 0, 255, 255]);
+        assert_eq!(at(&f, 100, 50, 50), [0; 4]);
+        // the base hiding itself, inside out: blue round the square only
+        clip.layers[0].drawings[0].layers[1].masking = Masking { hidden: true, inverted: true, ..Masking::default() };
+        let f = frame(clip, 1, (100, 80), 50, 40, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 50, 7, 7), [0; 4]);
+        assert_eq!(at(&f, 50, 25, 25), [0, 0, 255, 255]);
+        // a hidden base masks everything away (not inside out)
+        let d = &mut clip.layers[0].drawings[0];
+        d.layers[1].masking.inverted = false;
+        d.layers[1].visible = false;
+        assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
+        // rows: green all over on a row above, clipped to the row under it (now the square)
+        let d = &mut clip.layers[0].drawings[0];
+        d.layers[1].visible = true;
+        d.layers[1].masking = Masking::default();
+        d.layers[0].visible = false;
+        clip.layers.insert(0, row);
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 100, 80, [0, 255, 0, 255]);
+        clip.layers[0].masking.clipped = true;
+        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 100, 15, 15), [0, 255, 0, 255]);
+        assert_eq!(at(&f, 100, 50, 50), [0; 4]);
     }
 
     #[test]

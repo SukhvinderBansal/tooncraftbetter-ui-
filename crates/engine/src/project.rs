@@ -8,6 +8,7 @@ use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::{Affine, Vec2};
 use crate::keyframes::{Keyframes, OPACITY, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
+use crate::mask::Masking;
 use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::transform::{Parent, Transform, parents_at};
@@ -47,6 +48,8 @@ pub struct DrawingLayer {
     pub transform: Transform,
     /// The groups it is in within its drawing, outermost first (read from a file; kept as read).
     pub groups: Vec<Parent>,
+    /// Masked by the layer under it, or used as a mask.
+    pub masking: Masking,
 }
 
 impl DrawingLayer {
@@ -162,6 +165,8 @@ pub struct AnimationLayer {
     pub effects: Vec<Effect>,
     /// The groups it is in, outermost first (read from a file; kept as read).
     pub groups: Vec<Parent>,
+    /// Masked by the row under it, or used as a mask.
+    pub masking: Masking,
 }
 
 impl AnimationLayer {
@@ -264,6 +269,7 @@ impl Project {
             drawings: vec![drawing],
             effects: Vec::new(),
             groups: Vec::new(),
+            masking: Masking::default(),
         }
     }
 
@@ -288,6 +294,7 @@ impl Project {
             effects: Vec::new(),
             transform: Transform::default(),
             groups: Vec::new(),
+            masking: Masking::default(),
         }
     }
 

@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod blend;
 mod effects;
+mod groups;
 mod keys;
 mod masks;
 pub mod reorder;
@@ -220,6 +221,16 @@ pub struct CellInfo {
 /// One row of the timeline.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct RowInfo {
+    /// Its place among the scene's rows (rows inside a folded group aren't shown).
+    pub index: u32,
+    /// How deep it is in groups (0 at the top level).
+    pub depth: u32,
+    /// A group of rows (its cell spans `span_start` to `span_end`, 0 for the scene's end), and
+    /// whether it is folded.
+    pub group: bool,
+    pub collapsed: bool,
+    pub span_start: u32,
+    pub span_end: u32,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -237,6 +248,8 @@ pub struct RowInfo {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DrawingLayerInfo {
     pub id: u64,
+    /// Its place in the drawing's list (layers inside a folded group aren't shown).
+    pub index: u32,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -250,6 +263,11 @@ pub struct DrawingLayerInfo {
     /// A vector layer (its badge shows a curve, not a pixel grid), and what the Properties panel
     /// calls its kind.
     pub vector: bool,
+    /// A group (its badge shows a folder; its triangle folds it), whether it is folded, and how deep
+    /// the layer is in groups (0 at the top level).
+    pub group: bool,
+    pub collapsed: bool,
+    pub depth: u32,
     pub kind_label: String,
 }
 
@@ -370,6 +388,8 @@ pub struct Editor {
     sel: selection::SelectionState,
     /// A press on a row of the Layers panel or the timeline, and the drag it may become.
     drag: Option<reorder::ListDrag>,
+    /// A locked group a move would have left or joined: the alert asking to unlock it.
+    locked_prompt: Option<groups::LockedGroup>,
     revision: u64,
 }
 
@@ -435,6 +455,7 @@ impl Editor {
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
             drag: None,
+            locked_prompt: None,
             revision: 1,
         };
         e.fit();
@@ -488,7 +509,10 @@ impl Editor {
     fn restore(&mut self, s: Snapshot) {
         // the drawing layer chosen stays chosen wherever it is now (it goes by what it is)
         let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
+        // folding a group is no step: it stays as it is
+        let foldings = self.foldings();
         self.project = s.project;
+        self.refold(&foldings);
         self.scene = s.scene;
         self.frame = s.frame;
         self.layer = s.layer;
@@ -518,12 +542,20 @@ impl Editor {
         self.drop_lift();
         let before = self.snapshot();
         if f(self) {
+            self.settle_groups();
             self.history.record(before);
             self.merging = None;
             self.changed();
             true
         } else {
             false
+        }
+    }
+
+    /// Keeps what the open scene's groups pass on to what is in them as the lists now have it.
+    fn settle_groups(&mut self) {
+        if let Some(clip) = self.clip_mut() {
+            clip.settle_groups();
         }
     }
 
@@ -540,6 +572,7 @@ impl Editor {
         self.end_stroke();
         let changed = f(self);
         if changed {
+            self.settle_groups();
             self.changed();
         }
         changed
@@ -1225,13 +1258,24 @@ impl Editor {
                 }
                 return true;
             }
+            Tool::Fill if self.group_chosen() => return false,
             Tool::Fill => return self.fill_begin(at),
             Tool::Pointer => return self.transform_begin(at),
             Tool::Selection => return self.selection_begin(at),
             _ => return false,
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if !row.visible || row.locked {
+        if !row.visible || row.locked || row.is_group() {
+            return false;
+        }
+        // with a group chosen, a brush paints on a new layer (at the top of an open group, above a
+        // folded one); the eraser and the smudge have nothing to work on
+        if self
+            .current_drawing()
+            .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+            .is_some_and(|l| l.is_group())
+            && (mode == PaintMode::Erase || !self.add_drawing_layer())
+        {
             return false;
         }
         let before = self.snapshot();
@@ -1944,10 +1988,23 @@ impl Editor {
         })
     }
 
+    /// Whether the chosen row, or the chosen layer of its drawing, is a group.
+    fn group_chosen(&self) -> bool {
+        let row = self.clip().and_then(|c| c.layers.get(self.layer));
+        row.is_some_and(AnimationLayer::is_group)
+            || self
+                .current_drawing()
+                .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+                .is_some_and(|l| l.is_group())
+    }
+
     fn add_on_row(&mut self, drawing: Drawing) -> bool {
         let (scene, layer, frame, split, magnet) =
             (self.scene, self.layer, self.frame, self.split_drawings, self.magnetic);
         let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return false };
+        if row.is_group() {
+            return false;
+        }
         self.frame = row.add_drawing(frame, drawing, split, magnet);
         true
     }
@@ -1985,18 +2042,21 @@ impl Editor {
         })
     }
 
-    /// Adds an animation layer above the selected one and selects it.
+    /// Adds an animation layer above the selected one (at the top of it when it is an open group)
+    /// and selects it.
     pub fn add_layer(&mut self) -> bool {
         self.step(|e| {
             let name = {
                 let Some(clip) = e.clip() else { return false };
                 Project::free_name("Layer", clip.layers.iter().map(|l| l.name.as_str()))
             };
-            let row = e.project.new_animation_layer(&name);
+            let mut row = e.project.new_animation_layer(&name);
             let at = e.layer;
             let Some(clip) = e.clip_mut() else { return false };
-            clip.layers.insert(at.min(clip.layers.len()), row);
-            e.layer = at;
+            let (place, depth) = groups::place_new(&clip.layers, at);
+            row.depth = depth;
+            clip.layers.insert(place.min(clip.layers.len()), row);
+            e.layer = place;
             e.drawing_layer = 0;
             true
         })
@@ -2019,33 +2079,73 @@ impl Editor {
         self.current_drawing().map_or(0, |d| self.drawing_layer.min(d.layers.len().saturating_sub(1)))
     }
 
-    /// The current drawing's layers, the top one first (none on an empty frame).
+    /// The current drawing's layers as the Layers panel shows them, the top one first (none on an
+    /// empty frame; none inside a folded group).
     pub fn drawing_layers(&self) -> Vec<DrawingLayerInfo> {
         let sel = self.selected_drawing_layer();
         self.current_drawing().map_or_else(Vec::new, |d| {
-            d.layers
-                .iter()
-                .enumerate()
+            tooncraft_engine::groups::shown(&d.layers)
+                .into_iter()
+                .filter_map(|i| d.layers.get(i).map(|l| (i, l)))
                 .map(|(i, l)| DrawingLayerInfo {
                     id: l.id,
+                    index: i as u32,
                     name: l.name.clone(),
                     visible: l.visible,
                     locked: l.locked,
                     fill_reference: l.fill_reference,
                     clipped: l.masking.clipped,
                     selected: i == sel,
-                    version: tooncraft_engine::thumbnail::layer_version(l),
+                    version: self.layer_thumbnail_version(d, i),
                     vector: l.is_vector(),
-                    kind_label: if l.is_vector() { "Vector Layer" } else { "Pixel Layer" }.to_owned(),
+                    group: l.is_group(),
+                    collapsed: l.group.is_some_and(|g| g.collapsed),
+                    depth: l.depth as u32,
+                    kind_label: match () {
+                        _ if l.is_group() => "Group Layer",
+                        _ if l.is_vector() => "Vector Layer",
+                        _ => "Pixel Layer",
+                    }
+                    .to_owned(),
                 })
                 .collect()
         })
     }
 
-    /// Layer `index`'s thumbnail, `width` x `height` pixels.
+    /// Changes whenever layer `i`'s thumbnail would: a group's whenever any layer in it changes.
+    fn layer_thumbnail_version(&self, d: &Drawing, i: usize) -> u64 {
+        match d.layers.get(i) {
+            Some(l) if l.is_group() => {
+                let end = tooncraft_engine::groups::block_end(&d.layers, i);
+                let inside = Drawing { layers: d.layers.get(i..end).unwrap_or_default().to_vec(), ..d.clone() };
+                tooncraft_engine::thumbnail::version(&inside)
+            }
+            Some(l) => tooncraft_engine::thumbnail::layer_version(l),
+            None => 0,
+        }
+    }
+
+    /// Layer `index`'s thumbnail, `width` x `height` pixels: a group's shows what is in it laid
+    /// together.
     pub fn drawing_layer_thumbnail(&self, index: usize, width: u32, height: u32) -> Option<Vec<u8>> {
-        let layer = self.current_drawing()?.layers.get(index)?;
-        Some(tooncraft_engine::thumbnail::render_layer(layer, width, height))
+        let d = self.current_drawing()?;
+        let layer = d.layers.get(index)?;
+        if !layer.is_group() {
+            return Some(tooncraft_engine::thumbnail::render_layer(layer, width, height));
+        }
+        // the group whole, whether it shows or not, as if alone in its drawing
+        let end = tooncraft_engine::groups::block_end(&d.layers, index);
+        let mut layers = d.layers.get(index..end).unwrap_or_default().to_vec();
+        if let Some(g) = layers.first_mut() {
+            (g.visible, g.opacity, g.masking) = (true, 1.0, Masking::default());
+        }
+        let depth = layer.depth;
+        for l in &mut layers {
+            l.depth -= depth;
+        }
+        let mut inside = Drawing { layers, ..d.clone() };
+        inside.settle_groups();
+        Some(tooncraft_engine::thumbnail::render(&inside, width, height))
     }
 
     pub fn select_drawing_layer(&mut self, index: usize) {
@@ -2066,16 +2166,19 @@ impl Editor {
         self.step(|e| e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)).is_some_and(f))
     }
 
-    /// Adds a pixel layer above the selected one in the current drawing, and selects it.
+    /// Adds a pixel layer above the selected one in the current drawing (at the top of it when it
+    /// is an open group), and selects it.
     pub fn add_drawing_layer(&mut self) -> bool {
         self.step(|e| {
             let Some(d) = e.current_drawing() else { return false };
             let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
             let at = e.selected_drawing_layer();
-            let layer = e.project.new_drawing_layer(&name);
+            let mut layer = e.project.new_drawing_layer(&name);
             let Some(d) = e.current_drawing_mut() else { return false };
-            d.layers.insert(at.min(d.layers.len()), layer);
-            e.drawing_layer = at;
+            let (place, depth) = groups::place_new(&d.layers, at);
+            layer.depth = depth;
+            d.layers.insert(place.min(d.layers.len()), layer);
+            e.drawing_layer = place;
             true
         })
     }
@@ -2124,40 +2227,57 @@ impl Editor {
         self.edit_drawing_layer(index, |l| !name.is_empty() && std::mem::replace(&mut l.name, name.clone()) != name)
     }
 
-    /// Clears layer `index`'s picture.
+    /// Clears layer `index`'s picture; a group loses what is in it.
     pub fn clear_drawing_layer(&mut self, index: usize) -> bool {
-        self.edit_drawing_layer(index, |l| {
-            let had = !l.pixels.is_clear();
-            l.pixels.clear();
-            had
-        })
-    }
-
-    /// Deletes layer `index`; a drawing keeps at least one layer.
-    pub fn delete_drawing_layer(&mut self, index: usize) -> bool {
-        let done = self.step(|e| match e.current_drawing_mut() {
-            Some(d) if d.layers.len() > 1 && index < d.layers.len() => {
-                d.layers.remove(index);
-                true
+        let done = self.step(|e| {
+            let Some(d) = e.current_drawing_mut() else { return false };
+            if d.layers.get(index).is_some_and(|l| l.is_group()) {
+                let end = tooncraft_engine::groups::block_end(&d.layers, index);
+                return d.layers.drain(index + 1..end).count() > 0;
             }
-            _ => false,
+            d.layers.get_mut(index).is_some_and(|l| {
+                let had = !l.pixels.is_clear();
+                l.pixels.clear();
+                had
+            })
         });
-        if done && self.drawing_layer > index {
-            self.drawing_layer -= 1;
+        if done {
+            self.drawing_layer = self.selected_drawing_layer();
         }
         done
     }
 
-    /// Copies layer `index` (with a new id) above it, and selects the copy.
+    /// Deletes layer `index` (a group with what is in it); a drawing keeps at least one layer. The
+    /// selection stays where it was (on the layer under, when it was among those deleted).
+    pub fn delete_drawing_layer(&mut self, index: usize) -> bool {
+        let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
+        self.step(|e| match e.current_drawing_mut() {
+            Some(d) if index < d.layers.len() => {
+                let end = tooncraft_engine::groups::block_end(&d.layers, index);
+                if end - index >= d.layers.len() {
+                    return false;
+                }
+                d.layers.drain(index..end);
+                let last = d.layers.len().saturating_sub(1);
+                e.drawing_layer = d.layers.iter().position(|l| Some(l.id) == chosen).unwrap_or(index.min(last));
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Copies layer `index` (a group with what is in it, all with new ids) above it, beside it, and
+    /// selects the copy.
     pub fn duplicate_drawing_layer(&mut self, index: usize) -> bool {
         self.step(|e| {
-            let Some(original) = e.current_drawing().and_then(|d| d.layers.get(index)).cloned() else {
+            let Some(d) = e.current_drawing() else { return false };
+            let end = tooncraft_engine::groups::block_end(&d.layers, index);
+            let Some(block) = d.layers.get(index..end).map(<[_]>::to_vec).filter(|b| !b.is_empty()) else {
                 return false;
             };
-            let mut copy = tooncraft_engine::project::DrawingLayer { id: e.project.new_id(), ..original };
-            e.project.renew_effects(&mut copy.effects);
+            let copies = groups::copy_layers(&mut e.project, &block);
             let Some(d) = e.current_drawing_mut() else { return false };
-            d.layers.insert(index, copy);
+            d.layers.splice(index..index, copies);
             e.drawing_layer = index;
             true
         })
@@ -2171,7 +2291,7 @@ impl Editor {
         let (frame, fps) = (self.frame, self.fps());
         let done = self.step(|e| {
             let Some(d) = e.current_drawing_mut() else { return false };
-            if index + 1 >= d.layers.len() {
+            if !merges_down(&d.layers, index) {
                 return false;
             }
             let local = i64::from(frame) - i64::from(d.start);
@@ -2227,6 +2347,9 @@ impl Editor {
     /// Clears every drawing on the row (the drawings stay, empty).
     pub fn clear_layer(&mut self, index: usize) -> bool {
         self.edit_row(index, |r| {
+            if r.is_group() {
+                return false;
+            }
             let mut had = false;
             for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
                 had |= !l.pixels.is_clear();
@@ -2239,22 +2362,28 @@ impl Editor {
     /// Copies the row (its drawings with new ids) above it, and selects the copy.
     pub fn duplicate_layer(&mut self, index: usize) -> bool {
         self.step(|e| {
-            let Some(row) = e.clip().and_then(|c| c.layers.get(index)).cloned() else { return false };
-            let drawings = row.drawings.iter().map(|d| e.project.copy_drawing(d)).collect();
-            let mut copy = AnimationLayer { id: e.project.new_id(), drawings, ..row };
-            e.project.renew_effects(&mut copy.effects);
+            let Some(c) = e.clip() else { return false };
+            let end = tooncraft_engine::groups::block_end(&c.layers, index);
+            let Some(block) = c.layers.get(index..end).map(<[_]>::to_vec).filter(|b| !b.is_empty()) else {
+                return false;
+            };
+            let copies = groups::copy_rows(&mut e.project, &block);
             let Some(clip) = e.clip_mut() else { return false };
-            clip.layers.insert(index, copy);
+            clip.layers.splice(index..index, copies);
             e.layer = index;
             true
         })
     }
 
-    /// Deletes the row; a scene keeps at least one.
+    /// Deletes the row (a group with what is in it); a scene keeps at least one.
     pub fn delete_layer(&mut self, index: usize) -> bool {
         let done = self.step(|e| match e.clip_mut() {
-            Some(c) if c.layers.len() > 1 && index < c.layers.len() => {
-                c.layers.remove(index);
+            Some(c) if index < c.layers.len() => {
+                let end = tooncraft_engine::groups::block_end(&c.layers, index);
+                if end - index >= c.layers.len() {
+                    return false;
+                }
+                c.layers.drain(index..end);
                 true
             }
             _ => false,
@@ -2503,10 +2632,16 @@ impl Editor {
         let clip = self.clip();
         let selected_drawing = self.current_drawing_index();
         let rows = clip.map_or_else(Vec::new, |c| {
-            c.layers
-                .iter()
-                .enumerate()
+            tooncraft_engine::groups::shown(&c.layers)
+                .into_iter()
+                .filter_map(|i| c.layers.get(i).map(|row| (i, row)))
                 .map(|(i, row)| RowInfo {
+                    index: i as u32,
+                    depth: row.depth as u32,
+                    group: row.is_group(),
+                    collapsed: row.group.is_some_and(|g| g.collapsed),
+                    span_start: row.group.and_then(|g| g.start).unwrap_or(1),
+                    span_end: row.group.and_then(|g| g.end).unwrap_or(0),
                     name: row.name.clone(),
                     visible: row.visible,
                     locked: row.locked,
@@ -2589,7 +2724,7 @@ impl Editor {
         let length = clip.length();
         let (fps, fx) = (clip.fps, self.effects_enabled);
         let lifted = self.sel.lift.as_ref().filter(|lift| lift.moved());
-        let layers = clip_items(clip, |row| {
+        let layers = clip_items(clip, self.frame, |row| {
             let i = clip.layers.iter().position(|r| r.id == row.id).unwrap_or(usize::MAX);
             let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
                 self.onion.ghosts(row, self.frame, length)
@@ -2613,7 +2748,7 @@ impl Editor {
                 }));
             } else if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
                 let local = i64::from(self.frame) - i64::from(d.start);
-                let content = drawing_items(d, |l| {
+                let content = drawing_items(d, local, |l| {
                     let m = row.world_of(l, self.frame, local, fps, fx);
                     let (opacity, blend) = (l.opacity_at(local), l.blend.mode());
                     let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
@@ -2656,6 +2791,15 @@ impl Editor {
     }
 }
 
+/// Whether layer `index` of `layers` can be merged onto the one under it: both pictures, side by
+/// side in one group.
+pub(crate) fn merges_down(layers: &[tooncraft_engine::project::DrawingLayer], index: usize) -> bool {
+    match (layers.get(index), layers.get(index + 1)) {
+        (Some(upper), Some(lower)) => !upper.is_group() && !lower.is_group() && upper.depth == lower.depth,
+        _ => false,
+    }
+}
+
 /// A fill's sources: the pictures (placed under the layer filled) with their opacities, the colour
 /// under them, and whether it is the layer filled alone.
 type FillSource<'a> = (Vec<(Cow<'a, Raster>, f32)>, [u8; 4], bool);
@@ -2695,7 +2839,7 @@ fn ghost_layers<'a>(row: &'a AnimationLayer, ghosts: &[Ghost], (frame, fps): (u3
         let Some(d) = row.drawings.get(g.drawing) else { continue };
         let local = (i64::from(frame) - i64::from(d.start)).clamp(0, i64::from(d.length.max(1)) - 1);
         let shown = u32::try_from(i64::from(d.start) + local).unwrap_or(d.start);
-        let items = drawing_items(d, |l| {
+        let items = drawing_items(d, local, |l| {
             let m = row.world_of(l, shown, local, fps, false);
             vec![Layered::One(FrameLayer {
                 id: l.id,

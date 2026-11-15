@@ -7,16 +7,17 @@
 //! opacity or with a mode of its own, the onion skin's neighbours) lays its items together over
 //! nothing first, then is laid with its opacity, tint and mode.
 //!
-//! A row at full opacity in Pass Through has no group of its own: its layers meet everything under
-//! it, each with its own mode.
+//! A row or a group at full opacity in Pass Through has no group of its own: its layers meet
+//! everything under it, each with its own mode. A group's members make their masks among themselves.
 
 use std::sync::Arc;
 
-use crate::blending::blend_pixel;
+use crate::blending::{Blend, blend_pixel};
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::geom::Affine;
-use crate::mask::{arrange, keep_where};
+use crate::groups::{Nested, block_end};
+use crate::mask::{Masking, arrange, keep_where};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer};
 use crate::raster::{Raster, TILE_BYTES, Tile, next_version};
 use crate::transform::{back_map, pixel_under};
@@ -79,49 +80,81 @@ impl<T> Layered<T> {
     }
 }
 
-/// A drawing's layers laid out with their masks: `leaf` gives each showing layer's pictures (a
-/// hidden one shows nothing but still takes part in its masks).
+/// What one entry of a list lays: its switches, the mode it lays a masked group with as a base,
+/// and its pictures.
+type Entry<T> = (Masking, BlendMode, Vec<Layered<T>>);
+
+/// The entries of `list` from `from` up to `to` (the top one first) laid out with their masks, each
+/// by `entry` (given, for a group, what is in it laid out).
+fn nest<'a, E: Nested, T>(
+    list: &'a [E],
+    from: usize,
+    to: usize,
+    entry: &mut dyn FnMut(&'a E, Option<Vec<Layered<T>>>) -> Entry<T>,
+) -> Vec<Layered<T>> {
+    let mut level = Vec::new();
+    let mut i = from;
+    while let Some(e) = list.get(i).filter(|_| i < to) {
+        let end = block_end(list, i).min(to);
+        let inner = e.is_group().then(|| nest(list, i + 1, end, entry));
+        level.push(entry(e, inner));
+        i = end.max(i + 1);
+    }
+    level.reverse();
+    arrange(level)
+}
+
+/// What a row or group lays of `content` (what is in it, laid out): straight onto what is under it
+/// at full opacity in Pass Through, else as one group at its opacity and mode.
+pub fn grouped<T>(blend: Blend, opacity: f32, content: Vec<Layered<T>>) -> Vec<Layered<T>> {
+    if blend.is_pass_through() && opacity >= 1.0 {
+        content
+    } else {
+        vec![Layered::Group { items: content, opacity: opacity.clamp(0.0, 1.0), blend: blend.mode(), tint: None }]
+    }
+}
+
+/// A drawing's layers laid out with their groups and masks, `local` frames into it: `leaf` gives
+/// each showing layer's pictures (a hidden one shows nothing but still takes part in its masks); a
+/// group lays what is in it as `grouped` says.
 pub fn drawing_items<'a, T>(
     d: &'a Drawing,
+    local: i64,
     mut leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
 ) -> Vec<Layered<T>> {
-    let stack = d
-        .layers
-        .iter()
-        .rev()
-        .map(|l| (l.masking, l.blend.mode(), if l.visible { leaf(l) } else { Vec::new() }))
-        .collect();
-    arrange(stack)
+    nest(&d.layers, 0, d.layers.len(), &mut |l: &'a DrawingLayer, inner| {
+        let items = match inner {
+            _ if !l.visible => Vec::new(),
+            Some(content) => grouped(l.blend, l.opacity_at(local), content),
+            None => leaf(l),
+        };
+        (l.masking, l.blend.mode(), items)
+    })
 }
 
 /// What row `row` lays of `content` (its drawing laid out): straight onto what is under it at full
 /// opacity in Pass Through, else as one group at its opacity and mode.
 pub fn row_items<T>(row: &AnimationLayer, content: Vec<Layered<T>>) -> Vec<Layered<T>> {
-    if row.blend.is_pass_through() && row.opacity >= 1.0 {
-        content
-    } else {
-        vec![Layered::Group {
-            items: content,
-            opacity: row.opacity.clamp(0.0, 1.0),
-            blend: row.blend.mode(),
-            tint: None,
-        }]
-    }
+    grouped(row.blend, row.opacity, content)
 }
 
-/// A scene's rows laid out with their masks: `items` gives what each showing row lays (a hidden
-/// row, or one at no opacity, lays nothing but still takes part in its masks).
+/// A scene's rows laid out with their groups and masks at scene frame `frame` (from 1): `items`
+/// gives what each showing row lays (a hidden row, or one at no opacity, lays nothing but still
+/// takes part in its masks); a group of rows lays what is in it as `grouped` says.
 pub fn clip_items<'a, T>(
     clip: &'a Clip,
+    frame: u32,
     mut items: impl FnMut(&'a AnimationLayer) -> Vec<Layered<T>>,
 ) -> Vec<Layered<T>> {
-    let stack = clip
-        .layers
-        .iter()
-        .rev()
-        .map(|r| (r.masking, r.blend.mode(), if r.visible && r.opacity > 0.0 { items(r) } else { Vec::new() }))
-        .collect();
-    arrange(stack)
+    nest(&clip.layers, 0, clip.layers.len(), &mut |r: &'a AnimationLayer, inner| {
+        let opacity = r.opacity_at(frame);
+        let items = match inner {
+            _ if !r.visible || opacity <= 0.0 || !r.shows_on(frame) => Vec::new(),
+            Some(content) => grouped(r.blend, opacity, content),
+            None => items(r),
+        };
+        (r.masking, r.blend.mode(), items)
+    })
 }
 
 /// A base as a masked group lays it under its run: its colour, opaque (black where it has none).
@@ -285,13 +318,13 @@ pub fn frame_stack<'a>(
     fx: Option<&'a EffectCache>,
     modifiers: bool,
 ) -> Vec<Layered<Placed<'a>>> {
-    clip_items(clip, |row| {
+    clip_items(clip, frame, |row| {
         let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { return Vec::new() };
         if let Some(shown) = fx.and_then(|fx| fx.get(row.id)) {
             return vec![Layered::One((shown, row.opacity, None, row.blend.mode()))];
         }
         let local = i64::from(frame) - i64::from(d.start);
-        let content = drawing_items(d, |l| {
+        let content = drawing_items(d, local, |l| {
             let back = back_map(row.world_of(l, frame, local, clip.fps, modifiers));
             let pixels = fx.and_then(|fx| fx.get(l.id)).unwrap_or(&l.pixels);
             vec![Layered::One((pixels, l.opacity_at(local), back, l.blend.mode()))]
@@ -311,7 +344,57 @@ pub fn colour_at(stack: &[Layered<Placed<'_>>], under: [f32; 4], x: f32, y: f32)
 mod tests {
     use super::*;
     use crate::blending::Blend;
+    use crate::groups::Group;
     use crate::mask::Masking;
+    use crate::project::Project;
+
+    #[test]
+    fn groups_lay_their_members_straight_or_as_one_and_mask_among_themselves() {
+        let mut p = Project::new("g", 4, 4, 24);
+        // top first: G (a group) holding a (clipped) and b; then c under G
+        let mut g = p.new_layer_group("G");
+        let mut a = p.new_drawing_layer("a");
+        let mut b = p.new_drawing_layer("b");
+        let c = p.new_drawing_layer("c");
+        (a.depth, b.depth) = (1, 1);
+        a.masking.clipped = true;
+        let ids = [g.id, a.id, b.id, c.id];
+        let name = |l: &DrawingLayer| ids.iter().position(|i| *i == l.id).unwrap_or(9) as u32;
+        let mut d = p.new_drawing(1, 1);
+        d.layers = vec![g.clone(), a.clone(), b.clone(), c.clone()];
+        // Pass Through at full: the members straight on c, a masked by b (never by c)
+        let laid = drawing_items(&d, 0, |l| one(name(l)));
+        let masked = Layered::Masked {
+            base: one(2),
+            show_base: true,
+            inverted: false,
+            members: one(1),
+            blend: BlendMode::Normal,
+        };
+        assert_eq!(laid, vec![Layered::One(3), masked.clone()]);
+        // b clipped too: a and b have no base in the group, and show unmasked
+        d.layers[2].masking.clipped = true;
+        assert_eq!(drawing_items(&d, 0, |l| one(name(l))), vec![Layered::One(3), Layered::One(2), Layered::One(1)]);
+        d.layers[2].masking.clipped = false;
+        // below full or with a mode: one group at its opacity and mode
+        g.opacity = 0.5;
+        d.layers[0] = g.clone();
+        let laid = drawing_items(&d, 0, |l| one(name(l)));
+        assert_eq!(
+            laid,
+            vec![
+                Layered::One(3),
+                Layered::Group { items: vec![masked], opacity: 0.5, blend: BlendMode::Normal, tint: None }
+            ]
+        );
+        // hidden: nothing of it; empty: nothing at all
+        d.layers[0].visible = false;
+        assert_eq!(drawing_items(&d, 0, |l| one(name(l))), one(3));
+        d.layers = vec![p.new_layer_group("E"), c];
+        d.layers[0].group = Some(Group::default());
+        assert_eq!(drawing_items(&d, 0, |l| one(name(l))), one(3));
+        let _ = (a, b);
+    }
 
     fn one(n: u32) -> Vec<Layered<u32>> {
         vec![Layered::One(n)]
@@ -402,7 +485,7 @@ mod tests {
         // hidden rows lay nothing but still take part
         row.masking = Masking { hidden: true, ..Masking::default() };
         row.visible = false;
-        assert!(clip_items(&p.scenes[0], |_| one(9)).is_empty());
+        assert!(clip_items(&p.scenes[0], 1, |_| one(9)).is_empty());
     }
 
     #[test]

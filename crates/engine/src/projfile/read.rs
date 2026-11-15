@@ -17,6 +17,7 @@ use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::{self, Effect, EffectKind};
 use crate::geom::Vec2;
+use crate::groups::Group;
 use crate::keyframes::{Keyframes, OPACITY};
 use crate::mask::Masking;
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
@@ -24,7 +25,7 @@ use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use crate::raster::Raster;
 use crate::texture;
-use crate::transform::{Parent, Transform};
+use crate::transform::Transform;
 use crate::vector::path::{PathPoint, Subpath};
 use crate::vector::{Paint, VectorArt, VectorShape};
 
@@ -564,10 +565,6 @@ struct Reader {
     used: HashSet<String>,
     skipped: BTreeMap<String, usize>,
     layers_read: usize,
-    /// The groups around the rows being read, and around the drawing layers being read, outermost
-    /// first.
-    row_groups: Vec<Parent>,
-    layer_groups: Vec<Parent>,
     kept: Kept,
     /// The owner of each part kept, by UUID, across the scenes (for their pictures' rows).
     owner_of: HashMap<String, Owner>,
@@ -642,7 +639,9 @@ impl Reader {
             };
             self.record((Kind::Object, id), &raw.clip, 0, &[], Inherit::NONE, snap);
         }
-        Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame }
+        let mut clip = Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame };
+        clip.settle_groups();
+        clip
     }
 
     /// Notes a row reading made up (with its drawings and layers), as made.
@@ -741,15 +740,30 @@ impl Reader {
                 rows.push(row);
             }
             5 => {
-                self.keep_one(cx, uuid, kind, layer, owner, path);
-                let within = inherit.within(layer);
                 let inner = [path, &[uuid.to_owned()]].concat();
-                self.row_groups.push(group_parent(layer));
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
-                    self.animation_layer(cx, child, within, &inner, rows, background);
+                    self.animation_layer(cx, child, inherit, &inner, rows, background);
                 }
-                self.row_groups.pop();
-                self.skip("group (its rows kept)");
+                // after what is in it: over it once the rows are turned top first
+                let g = self.group(cx, uuid, layer, path, cx.clip, None);
+                rows.push(AnimationLayer {
+                    id: g.id,
+                    name: g.name,
+                    visible: g.visible,
+                    locked: g.locked,
+                    onion_skin: false,
+                    opacity: g.opacity,
+                    fill_reference: g.fill_reference,
+                    drawings: Vec::new(),
+                    effects: g.effects,
+                    groups: Vec::new(),
+                    masking: g.masking,
+                    blend: g.blend,
+                    group: Some(Group { collapsed: g.collapsed, start: g.start, end: g.end }),
+                    depth: path.len(),
+                    transform: g.transform,
+                    keyframes: g.keyframes,
+                });
             }
             k => {
                 self.skip(kind_name(k));
@@ -878,9 +892,13 @@ impl Reader {
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             drawings,
             effects,
-            groups: self.row_groups.clone(),
+            groups: Vec::new(),
             masking: Masking::read(get(layer, "MD")),
             blend: blend_of(layer, Blend::PassThrough),
+            group: None,
+            depth: path.len(),
+            transform: Transform::default(),
+            keyframes: Keyframes::default(),
         };
         if named {
             let snap = Snap::Row {
@@ -977,15 +995,30 @@ impl Reader {
                 out.push(l);
             }
             5 => {
-                self.keep_one(cx, uuid, kind, layer, owner, path);
-                let within = inherit.within(layer);
                 let inner = [path, &[uuid.to_owned()]].concat();
-                self.layer_groups.push(group_parent(layer));
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
-                    self.content_layer(cx, child, within, &inner, out, drawing);
+                    self.content_layer(cx, child, inherit, &inner, out, drawing);
                 }
-                self.layer_groups.pop();
-                self.skip("group (its layers kept)");
+                // after what is in it: over it once the list is turned top first
+                let g = self.group(cx, uuid, layer, path, drawing, Some(drawing));
+                out.push(DrawingLayer {
+                    id: g.id,
+                    name: g.name,
+                    visible: g.visible,
+                    locked: g.locked,
+                    opacity: g.opacity,
+                    fill_reference: g.fill_reference,
+                    pixels: Raster::new(self.project.width, self.project.height),
+                    vector: None,
+                    keyframes: g.keyframes,
+                    effects: g.effects,
+                    transform: g.transform,
+                    groups: Vec::new(),
+                    masking: g.masking,
+                    blend: g.blend,
+                    group: Some(Group { collapsed: g.collapsed, start: None, end: None }),
+                    depth: path.len(),
+                });
             }
             k => {
                 self.skip(kind_name(k));
@@ -1028,9 +1061,11 @@ impl Reader {
             keyframes,
             effects: Vec::new(),
             transform,
-            groups: self.layer_groups.clone(),
+            groups: Vec::new(),
             masking: Masking::read(get(layer, "MD")),
             blend: blend_of(layer, blending::NORMAL),
+            group: None,
+            depth: path.len(),
         };
         if named {
             let snap = Snap::Pixel {
@@ -1084,9 +1119,11 @@ impl Reader {
             keyframes,
             effects: Vec::new(),
             transform,
-            groups: self.layer_groups.clone(),
+            groups: Vec::new(),
             masking: Masking::read(get(layer, "MD")),
             blend: blend_of(layer, blending::NORMAL),
+            group: None,
+            depth: path.len(),
         };
         l.redraw();
         if named {
@@ -1190,6 +1227,66 @@ impl Reader {
             out.push(effect);
         }
         out
+    }
+
+    /// A group's own values from its record `layer` (its members are read on their own), recorded
+    /// as ours: in drawing `drawing`, else in the scene (`parent` the one or the other).
+    fn group(
+        &mut self,
+        cx: &mut Cx,
+        uuid: &str,
+        layer: &Value,
+        path: &[String],
+        parent: Id,
+        drawing: Option<Id>,
+    ) -> GroupRead {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let owner = match drawing {
+            Some(d) => Owner::Drawing(d),
+            None => Owner::Row(id),
+        };
+        if named {
+            cx.owners.insert(uuid.to_owned(), owner);
+        }
+        let (transform, keyframes) = placed(layer, i64::MAX);
+        let effects = self.effects(cx, layer, owner, id);
+        let g = GroupRead {
+            id,
+            name: str_at(layer, "Na").unwrap_or("Group").to_owned(),
+            visible: bool_at(layer, "Vi").unwrap_or(true),
+            locked: bool_at(layer, "Lo").unwrap_or(false),
+            opacity: opacity(get(layer, "op")),
+            fill_reference: bool_at(layer, "Fr").unwrap_or(false),
+            keyframes,
+            transform,
+            effects,
+            masking: Masking::read(get(layer, "MD")),
+            blend: blend_of(layer, Blend::PassThrough),
+            collapsed: bool_at(layer, "co").unwrap_or(false),
+            start: frame_at(layer, "sF"),
+            end: frame_at(layer, "eF"),
+        };
+        if named {
+            let snap = Snap::Group {
+                parent,
+                name: g.name.clone(),
+                visible: g.visible,
+                locked: g.locked,
+                opacity: g.opacity,
+                fill_reference: g.fill_reference,
+                keyframes: g.keyframes.clone(),
+                transform: g.transform,
+                effects: g.effects.iter().map(|e| e.id).collect(),
+                masking: g.masking,
+                blend: g.blend,
+                collapsed: g.collapsed,
+                start: g.start,
+                end: g.end,
+            };
+            self.record((Kind::Object, id), layer, 5, path, Inherit::NONE, snap);
+        }
+        g
     }
 
     /// Reads drawing layer `l`'s effects from its record `layer`.
@@ -1302,10 +1399,27 @@ fn placed(layer: &Value, current: i64) -> (Transform, Keyframes) {
     (transform, keys)
 }
 
-/// A group's transform and keys, for the layers in it.
-fn group_parent(group: &Value) -> Parent {
-    let (transform, keyframes) = placed(group, i64::MAX);
-    Parent { transform, keyframes }
+/// A group's own values, as read.
+struct GroupRead {
+    id: Id,
+    name: String,
+    visible: bool,
+    locked: bool,
+    opacity: f32,
+    fill_reference: bool,
+    keyframes: Keyframes,
+    transform: Transform,
+    effects: Vec<Effect>,
+    masking: Masking,
+    blend: Blend,
+    collapsed: bool,
+    start: Option<u32>,
+    end: Option<u32>,
+}
+
+/// A frame number (from 1) kept under `key`, if any.
+fn frame_at(layer: &Value, key: &str) -> Option<u32> {
+    i64_at(layer, key).map(|f| f.clamp(1, MOST_FRAMES) as u32)
 }
 
 fn layer_keyframes(layer: &Value, current: i64) -> Keyframes {
@@ -1511,8 +1625,6 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         used: HashSet::new(),
         skipped: BTreeMap::new(),
         layers_read: 0,
-        row_groups: Vec::new(),
-        layer_groups: Vec::new(),
         kept: Kept::default(),
         owner_of: HashMap::new(),
     };

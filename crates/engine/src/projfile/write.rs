@@ -24,6 +24,7 @@ use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::Vec2;
+use crate::groups::{self, Nested};
 use crate::keyframes::Keyframes;
 use crate::mask::Masking;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
@@ -42,6 +43,72 @@ const CLIP_RECORD_VERSION: i64 = 5;
 
 /// Objects in a list, bottom first, each with the groups it is in.
 type Placed = Vec<(String, Vec<String>)>;
+
+/// A group record's version, and its new records' timing: a loop mode and start and end frames.
+const GROUP_VERSION: i64 = 2;
+
+/// A group's own values, from a drawing layer or a row.
+struct GroupOf<'g> {
+    id: Id,
+    name: &'g str,
+    visible: bool,
+    locked: bool,
+    opacity: f32,
+    fill_reference: bool,
+    keyframes: &'g Keyframes,
+    transform: &'g Transform,
+    effects: &'g [Effect],
+    masking: Masking,
+    blend: Blend,
+    collapsed: bool,
+    start: Option<u32>,
+    end: Option<u32>,
+}
+
+impl<'g> GroupOf<'g> {
+    fn layer(l: &'g DrawingLayer) -> GroupOf<'g> {
+        GroupOf {
+            id: l.id,
+            name: &l.name,
+            visible: l.visible,
+            locked: l.locked,
+            opacity: l.opacity,
+            fill_reference: l.fill_reference,
+            keyframes: &l.keyframes,
+            transform: &l.transform,
+            effects: &l.effects,
+            masking: l.masking,
+            blend: l.blend,
+            collapsed: l.is_collapsed(),
+            start: l.group.and_then(|g| g.start),
+            end: l.group.and_then(|g| g.end),
+        }
+    }
+
+    fn row(r: &'g AnimationLayer) -> GroupOf<'g> {
+        GroupOf {
+            id: r.id,
+            name: &r.name,
+            visible: r.visible,
+            locked: r.locked,
+            opacity: r.opacity,
+            fill_reference: r.fill_reference,
+            keyframes: &r.keyframes,
+            transform: &r.transform,
+            effects: &r.effects,
+            masking: r.masking,
+            blend: r.blend,
+            collapsed: r.is_collapsed(),
+            start: r.group.and_then(|g| g.start),
+            end: r.group.and_then(|g| g.end),
+        }
+    }
+}
+
+/// Whether a record's transform is in the short form (`tf` without the older keyed parts).
+fn short_transform(record: &Value) -> bool {
+    record.get("tf").is_none_or(|t| t.get("pX").is_none())
+}
 
 fn blob(v: &Value) -> Cell {
     Cell::Blob(serde_json::to_vec(v).unwrap_or_default())
@@ -564,7 +631,10 @@ impl<'a> Writer<'a> {
                 Kind::Background => w.alive.scenes.contains(id),
                 _ => w.alive.object(*id),
             };
-            if matches!(r.snap, Snap::Row { .. } | Snap::Drawing { .. } | Snap::Pixel { .. } | Snap::Effect { .. }) {
+            if matches!(
+                r.snap,
+                Snap::Row { .. } | Snap::Drawing { .. } | Snap::Pixel { .. } | Snap::Effect { .. } | Snap::Group { .. }
+            ) {
                 w.ours.insert(uuid.clone());
             }
             if !here {
@@ -640,20 +710,150 @@ impl<'a> Writer<'a> {
         self.kept.records.get(&(Kind::Object, id)).map(|r| r.path.clone()).unwrap_or_default()
     }
 
-    /// The groups row `row` is in: those it was read in, while it is in the scene it was read in.
-    fn row_path(&self, row: &AnimationLayer, scene: Id) -> Vec<String> {
-        match self.kept.records.get(&(Kind::Object, row.id)) {
-            Some(Record { path, snap: Snap::Row { scene: s, .. }, .. }) if *s == scene => path.clone(),
-            _ => Vec::new(),
-        }
+    /// The groups each entry of `list` is in now, outermost first, by their UUIDs.
+    fn paths_in<T: Nested>(&self, list: &[T], id_of: impl Fn(&T) -> Id) -> Vec<Vec<String>> {
+        (0..list.len())
+            .map(|i| {
+                groups::ancestors(list, i)
+                    .into_iter()
+                    .filter_map(|g| list.get(g))
+                    .map(|g| self.ids.uuid(Kind::Object, id_of(g)))
+                    .collect()
+            })
+            .collect()
     }
 
-    /// The groups layer `l` is in: those it was read in, while it is in the drawing it was read in.
-    fn layer_path(&self, l: &DrawingLayer, drawing: Id) -> Vec<String> {
-        match self.kept.records.get(&(Kind::Object, l.id)) {
-            Some(Record { path, snap: Snap::Pixel { drawing: d, .. }, .. }) if *d == drawing => path.clone(),
-            _ => Vec::new(),
+    /// Object `id`'s record `json` naming the group it is in now (the last of `path`) where that
+    /// changed since it was read (or, for a new record, where it is in one); whether it changed.
+    fn place_in_group(&self, json: &mut Value, id: Id, path: &[String]) -> bool {
+        let now = path.last();
+        let was = self.kept.records.get(&(Kind::Object, id)).map(|r| r.path.last());
+        if was.is_some_and(|w| w == now) {
+            return false;
         }
+        let Some(m) = json.as_object_mut() else { return false };
+        match now {
+            Some(g) => m.insert("PI".into(), json!(g)),
+            None => m.remove("PI"),
+        };
+        was.is_some()
+    }
+
+    /// A group's record (`drawing` its drawing's UUID; none for a group of rows), in the groups
+    /// `path` now, its members from the list's objects as they were (`then`) and are (`now`): as
+    /// read with what changed written over it, or new; and whether it changed.
+    fn group_record(
+        &self,
+        g: &GroupOf<'_>,
+        drawing: Option<&str>,
+        path: &[String],
+        (then, now): (&Placed, &Placed),
+    ) -> (String, Value, bool) {
+        let uuid = self.ids.uuid(Kind::Object, g.id);
+        let inside = [path, std::slice::from_ref(&uuid)].concat();
+        let after = kept::positioned(now, &inside);
+        let Some(Record {
+            json: original,
+            path: was_path,
+            snap:
+                Snap::Group {
+                    name,
+                    visible,
+                    locked,
+                    opacity,
+                    fill_reference,
+                    keyframes,
+                    transform,
+                    effects,
+                    masking,
+                    blend,
+                    collapsed,
+                    start,
+                    end,
+                    ..
+                },
+            ..
+        }) = self.kept.records.get(&(Kind::Object, g.id))
+        else {
+            // a group made since
+            let mut json = with(
+                base(&uuid, drawing, g.name, (g.visible, g.locked, g.fill_reference), g.masking, &self.now),
+                json!({"v": GROUP_VERSION, "ch": after, "tf": g.transform.json()}),
+            );
+            // as the app writes it: the opacity only when not full, folded only when it is
+            if let Some(m) = json.as_object_mut() {
+                if g.opacity < 1.0 {
+                    m.insert("op".into(), num(g.opacity));
+                }
+                if g.collapsed {
+                    m.insert("co".into(), json!(true));
+                }
+                for (key, frame) in [("sF", g.start), ("eF", g.end)] {
+                    if let Some(f) = frame {
+                        m.insert(key.into(), json!(f));
+                    }
+                }
+                if g.blend != Blend::PassThrough {
+                    m.insert("bM".into(), json!(g.blend.raw()));
+                }
+                if !g.keyframes.channels.is_empty() {
+                    m.insert("K".into(), g.keyframes.json());
+                }
+            }
+            self.list_effects(&mut json, g.effects);
+            self.place_in_group(&mut json, g.id, path);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        if *name != g.name {
+            patch.set("Na", json!(g.name));
+        }
+        if *visible != g.visible {
+            patch.set("Vi", json!(g.visible));
+        }
+        if *locked != g.locked {
+            patch.set("Lo", json!(g.locked));
+        }
+        if *fill_reference != g.fill_reference {
+            patch.set("Fr", json!(g.fill_reference));
+        }
+        if *collapsed != g.collapsed {
+            if g.collapsed {
+                patch.set("co", json!(true));
+            } else {
+                patch.remove("co");
+            }
+        }
+        for (key, was, now) in [("sF", *start, g.start), ("eF", *end, g.end)] {
+            if was != now {
+                match now {
+                    Some(f) => patch.set(key, json!(f)),
+                    None => patch.remove(key),
+                }
+            }
+        }
+        set_masking(&mut patch, *masking, g.masking);
+        set_blend(&mut patch, *blend, g.blend, Blend::PassThrough);
+        if *opacity != g.opacity {
+            // a plain opacity is left out at full; an older record's keyed one keeps its keys
+            if g.opacity >= 1.0 && !original.get("op").is_some_and(|o| o.get("k").is_some()) {
+                patch.remove("op");
+            } else {
+                patch.keyed("op", num(g.opacity), false);
+            }
+        }
+        let short = short_transform(original);
+        set_transform(&mut patch, (transform, keyframes), (g.transform, g.keyframes), short);
+        self.patch_effects(&mut patch, original, effects, g.effects);
+        // its members: ours as they are now, the others where they were
+        let before = kept::positioned(then, &[was_path.as_slice(), std::slice::from_ref(&uuid)].concat());
+        let list = original.get("ch").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        if let Some(list) = kept::merge(list, &before, &after, &|u| self.ours.contains(u)) {
+            patch.set("ch", Value::Array(list));
+        }
+        let (mut json, mut changed) = patch.done(&["LD"], &self.now);
+        changed |= self.place_in_group(&mut json, g.id, path);
+        (uuid, json, changed)
     }
 
     /// The list `original` at `prefix` (a group's children, or a top list) with our objects
@@ -1006,13 +1206,25 @@ impl<'a> Writer<'a> {
         let uuid = ids.uuid(Kind::Object, d.id);
         let mut rows = Vec::new();
         let mut changed = false;
-        // its layers, bottom first
-        let mut placed_now: Placed = Vec::new();
-        for l in d.layers.iter().rev() {
-            if self.skip.contains(&l.id) {
-                continue;
+        // its layers and groups, bottom first, each with the groups it is in now and was in
+        let paths = self.paths_in(&d.layers, |l| l.id);
+        let written: Vec<(&DrawingLayer, &Vec<String>)> =
+            d.layers.iter().zip(&paths).rev().filter(|(l, _)| !self.skip.contains(&l.id)).collect();
+        let placed_now: Placed = written.iter().map(|(l, p)| (ids.uuid(Kind::Object, l.id), (*p).clone())).collect();
+        let record = kept.records.get(&(Kind::Object, d.id));
+        let placed_then: Placed = match record.map(|r| &r.snap) {
+            Some(Snap::Drawing { layers, .. }) => {
+                layers.iter().rev().map(|id| (ids.uuid(Kind::Object, *id), self.path(*id))).collect()
             }
-            let (l_uuid, json, ch, kind) = match &l.vector {
+            _ => Vec::new(),
+        };
+        for (l, path) in written {
+            let (l_uuid, mut json, ch, kind) = match &l.vector {
+                _ if l.is_group() => {
+                    let (u, j, c) =
+                        self.group_record(&GroupOf::layer(l), Some(&uuid), path, (&placed_then, &placed_now));
+                    (u, j, c, 5)
+                }
                 Some(art) => {
                     let (u, j, c) = self.vector_layer(l, art, d, &uuid);
                     (u, j, c, 1)
@@ -1023,19 +1235,14 @@ impl<'a> Writer<'a> {
                 }
             };
             changed |= ch;
+            if kind != 5 {
+                changed |= self.place_in_group(&mut json, l.id, path);
+            }
             rows.push(layer_row(&l_uuid, kind, &json));
             let (fx, fx_changed) = self.effect_rows(l.id, &l_uuid, &l.effects);
             changed |= fx_changed;
             rows.extend(fx);
-            placed_now.push((l_uuid, self.layer_path(l, d.id)));
         }
-        let record = kept.records.get(&(Kind::Object, d.id));
-        let placed_then: Placed = match record.map(|r| &r.snap) {
-            Some(Snap::Drawing { layers, .. }) => {
-                layers.iter().rev().map(|id| (ids.uuid(Kind::Object, *id), self.path(*id))).collect()
-            }
-            _ => Vec::new(),
-        };
         let json = match record {
             Some(Record { json: original, snap: Snap::Drawing { row: was, start, length, .. }, .. }) => {
                 let mut patch = Patch::of(original);
@@ -1212,26 +1419,37 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        // the rows, bottom first (ours are top first)
-        let mut placed_now: Placed = Vec::new();
-        let mut orders: HashMap<Id, (Placed, Placed)> = HashMap::new();
-        for row in clip.layers.iter().rev() {
-            if self.skip.contains(&row.id) {
-                continue;
-            }
-            let out = self.row(row, &mut orders)?;
-            changed |= out.changed;
-            layer_rows.push(layer_row(&out.uuid, 10, &out.json));
-            layer_rows.extend(out.layers);
-            drawing_rows.extend(out.drawings);
-            placed_now.push((out.uuid, self.row_path(row, clip.id)));
-        }
+        // the rows and groups, bottom first (ours are top first), each with the groups it is in
+        // now and was in
+        let paths = self.paths_in(&clip.layers, |r| r.id);
+        let written: Vec<(&AnimationLayer, &Vec<String>)> =
+            clip.layers.iter().zip(&paths).rev().filter(|(r, _)| !self.skip.contains(&r.id)).collect();
+        let placed_now: Placed = written.iter().map(|(r, p)| (ids.uuid(Kind::Object, r.id), (*p).clone())).collect();
         let placed_then: Placed = match record.map(|r| &r.snap) {
             Some(Snap::Clip { rows, .. }) => {
                 rows.iter().rev().map(|id| (ids.uuid(Kind::Object, *id), self.path(*id))).collect()
             }
             _ => Vec::new(),
         };
+        let mut orders: HashMap<Id, (Placed, Placed)> = HashMap::new();
+        for (row, path) in written {
+            if row.is_group() {
+                let g = GroupOf::row(row);
+                let (uuid, json, ch) = self.group_record(&g, None, path, (&placed_then, &placed_now));
+                changed |= ch;
+                layer_rows.push(layer_row(&uuid, 5, &json));
+                let (fx, fx_changed) = self.effect_rows(row.id, &uuid, &row.effects);
+                changed |= fx_changed;
+                layer_rows.extend(fx);
+                continue;
+            }
+            let mut out = self.row(row, &mut orders)?;
+            changed |= out.changed;
+            changed |= self.place_in_group(&mut out.json, row.id, path);
+            layer_rows.push(layer_row(&out.uuid, 10, &out.json));
+            layer_rows.extend(out.layers);
+            drawing_rows.extend(out.drawings);
+        }
         // the parts we don't show that belong here; a group's children with ours where they are now
         let rows_here: HashSet<Id> =
             clip.layers.iter().map(|r| r.id).filter(|id| self.alive.rows.contains(id)).collect();

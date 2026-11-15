@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use super::{EffectKind, drawn_at, render};
 use crate::brush::BlendMode;
 use crate::geom::Affine;
-use crate::layered::{Layered, composite, lay};
-use crate::mask::{Masking, arrange};
+use crate::layered::{Layered, composite, drawing_items, lay};
+use crate::mask::Masking;
 use crate::project::{AnimationLayer, Clip, Drawing, Id};
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
@@ -22,9 +22,10 @@ type Shown<'a> = (&'a Raster, f32, Affine, BlendMode);
 /// A row's turn and scale onto the canvas: none (rows aren't moved; their layers are).
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
-/// One picture under a picture of effects: its tiles' versions, its opacity's bits, where it lies
-/// (the map's bits), its masking and its mode's number.
-type Source = (Vec<u64>, u32, [u32; 6], Masking, i64);
+/// One entry under a picture of effects: its picture's tiles' versions (none for a group or a
+/// hidden layer), its opacity's bits, where it lies (the map's bits), and its masking, mode's
+/// number, depth, whether it is a group and whether it shows.
+type Source = (Vec<u64>, u32, [u32; 6], (Masking, i64, usize, bool, bool));
 
 /// What a picture of effects was made from: the pictures under them (by their tiles' versions,
 /// their opacities and where they show), the effects' settings and the working size.
@@ -84,7 +85,7 @@ impl EffectCache {
     ) {
         let local = i64::from(frame) - i64::from(d.start);
         let world = |l: &crate::project::DrawingLayer| row.world_of(l, frame, local, fps, true);
-        for l in d.layers.iter().filter(|l| l.visible) {
+        for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
             let effects = drawn_at(&l.effects, local);
             if effects.is_empty() {
                 continue;
@@ -96,8 +97,8 @@ impl EffectCache {
             // only a shadow in global space reads the turn and scale: the others are made once
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
-            let key =
-                Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), Masking::default(), 0)], effects, cap };
+            let place = (Masking::default(), 0, 0, false, true);
+            let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
                 let made = render::apply(&l.pixels, &key.effects, cap, [m.a, m.b, m.c, m.d]);
                 self.entries.insert(l.id, (key, made));
@@ -108,24 +109,19 @@ impl EffectCache {
             return;
         }
         live.insert(row.id);
-        // the drawing's layers as they show, bottom first (a hidden one shows nothing but takes
-        // part in its masks)
-        let shown: Vec<(Masking, BlendMode, Option<Shown<'_>>)> = d
+        // the drawing's layers and groups as they show (a hidden one shows nothing but takes part
+        // in its masks)
+        let sources = d
             .layers
             .iter()
-            .rev()
             .map(|l| {
-                let mode = l.blend.mode();
-                let shows =
-                    l.visible.then(|| (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l), mode));
-                (l.masking, mode, shows)
-            })
-            .collect();
-        let sources = shown
-            .iter()
-            .map(|(k, mode, s)| match s {
-                Some((r, o, m, _)) => (fingerprint(r), o.to_bits(), bits(*m), *k, mode.raw()),
-                None => (Vec::new(), 0, [0; 6], *k, mode.raw()),
+                let place = (l.masking, l.blend.mode().raw(), l.depth, l.is_group(), l.visible);
+                let opacity = l.opacity_at(local).to_bits();
+                if l.visible && !l.is_group() {
+                    (fingerprint(self.get(l.id).unwrap_or(&l.pixels)), opacity, bits(world(l)), place)
+                } else {
+                    (Vec::new(), opacity, [0; 6], place)
+                }
             })
             .collect();
         let key = Key { sources, effects, cap };
@@ -134,9 +130,10 @@ impl EffectCache {
         }
         let (w, h) = d.layers.first().map_or((1, 1), |l| (l.pixels.width(), l.pixels.height()));
         let mut together = Raster::new(w, h);
-        let laid = arrange(
-            shown.into_iter().map(|(k, mode, s)| (k, mode, s.map(Layered::One).into_iter().collect())).collect(),
-        );
+        let laid = drawing_items(d, local, |l| {
+            let shown: Shown<'_> = (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l), l.blend.mode());
+            vec![Layered::One(shown)]
+        });
         composite(&laid, &mut together, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
             if is_identity(m) {
                 lay(dst, r, opacity, mode);

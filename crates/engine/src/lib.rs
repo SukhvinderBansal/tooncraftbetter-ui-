@@ -11,6 +11,7 @@ pub mod effects;
 pub mod export;
 pub mod fill;
 pub mod geom;
+pub mod groups;
 pub mod history;
 pub mod keyframes;
 pub mod layered;

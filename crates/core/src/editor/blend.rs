@@ -7,10 +7,10 @@ use super::Editor;
 
 impl Editor {
     /// The selected drawing layer's blend mode, and whether it can be Pass Through (a vector
-    /// layer); none on an empty frame.
+    /// layer or a group); none on an empty frame.
     pub fn drawing_layer_blend(&self) -> Option<(Blend, bool)> {
         let l = self.current_drawing()?.layers.get(self.selected_drawing_layer())?;
-        Some((l.blend, l.is_vector()))
+        Some((l.blend, l.is_vector() || l.is_group()))
     }
 
     /// The selected row's blend mode.
@@ -18,11 +18,12 @@ impl Editor {
         self.clip()?.layers.get(self.layer).map(|r| r.blend)
     }
 
-    /// Sets the selected drawing layer's blend mode (Pass Through only on a vector layer).
+    /// Sets the selected drawing layer's blend mode (Pass Through only on a vector layer or a group).
     pub fn set_drawing_layer_blend(&mut self, blend: Blend) -> bool {
         let i = self.selected_drawing_layer();
         self.edit_drawing_layer(i, |l| {
-            (l.is_vector() || !blend.is_pass_through()) && std::mem::replace(&mut l.blend, blend) != blend
+            (l.is_vector() || l.is_group() || !blend.is_pass_through())
+                && std::mem::replace(&mut l.blend, blend) != blend
         })
     }
 

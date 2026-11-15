@@ -8,6 +8,7 @@ use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::{Affine, Vec2};
+use crate::groups::{self, Group, Nested};
 use crate::keyframes::{Keyframes, OPACITY, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
 use crate::mask::Masking;
 use crate::projfile::FileIds;
@@ -47,17 +48,63 @@ pub struct DrawingLayer {
     pub effects: Vec<Effect>,
     /// Where its content shows (its plain values; keys in `keyframes` override them).
     pub transform: Transform,
-    /// The groups it is in within its drawing, outermost first (read from a file; kept as read).
+    /// The groups it is in within its drawing, outermost first: their transforms and keys (kept
+    /// from the list by `Drawing::settle_groups`).
     pub groups: Vec<Parent>,
     /// Masked by the layer under it, or used as a mask.
     pub masking: Masking,
-    /// How it meets what is under it (Normal; a vector layer can be Pass Through, drawn as Normal).
+    /// How it meets what is under it (Normal; a vector layer or a group can be Pass Through).
     pub blend: Blend,
+    /// A group of the layers right after it that are deeper (it has no picture of its own).
+    pub group: Option<Group>,
+    /// 0 at the drawing's top level, one more inside each group.
+    pub depth: usize,
+}
+
+impl Nested for DrawingLayer {
+    fn depth(&self) -> usize {
+        self.depth
+    }
+    fn set_depth(&mut self, depth: usize) {
+        self.depth = depth;
+    }
+    fn is_group(&self) -> bool {
+        self.group.is_some()
+    }
+    fn is_collapsed(&self) -> bool {
+        self.group.is_some_and(|g| g.collapsed)
+    }
+}
+
+impl Nested for AnimationLayer {
+    fn depth(&self) -> usize {
+        self.depth
+    }
+    fn set_depth(&mut self, depth: usize) {
+        self.depth = depth;
+    }
+    fn is_group(&self) -> bool {
+        self.group.is_some()
+    }
+    fn is_collapsed(&self) -> bool {
+        self.group.is_some_and(|g| g.collapsed)
+    }
+}
+
+/// Each entry's groups' transforms and keys, outermost first, from where it sits in `list`.
+fn parents_in<T: Nested>(list: &[T], place: impl Fn(&T) -> Parent) -> Vec<Vec<Parent>> {
+    (0..list.len())
+        .map(|i| groups::ancestors(list, i).into_iter().filter_map(|g| list.get(g)).map(&place).collect())
+        .collect()
 }
 
 impl DrawingLayer {
     pub fn is_vector(&self) -> bool {
         self.vector.is_some()
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.group.is_some()
     }
 
     /// Its opacity at `local` (frames from its drawing's first): its keys', where it has any.
@@ -115,12 +162,17 @@ impl DrawingLayer {
         }
     }
 
-    /// Whether nothing is drawn on it.
+    /// Whether nothing is drawn on it (a group: always).
     pub fn is_clear(&self) -> bool {
         match &self.vector {
             Some(art) => art.is_empty(),
             None => self.pixels.is_clear(),
         }
+    }
+
+    /// Its transform and keys, as a group passes them on.
+    pub fn as_parent(&self) -> Parent {
+        Parent { transform: self.transform, keyframes: self.keyframes.clone() }
     }
 }
 
@@ -154,6 +206,15 @@ impl Drawing {
     pub fn move_layer(&mut self, from: usize, to: usize) -> bool {
         move_item(&mut self.layers, from, to)
     }
+
+    /// Keeps each layer's groups' transforms (`DrawingLayer::groups`) as the list has them.
+    pub fn settle_groups(&mut self) {
+        groups::normalise(&mut self.layers);
+        let parents = parents_in(&self.layers, DrawingLayer::as_parent);
+        for (l, p) in self.layers.iter_mut().zip(parents) {
+            l.groups = p;
+        }
+    }
 }
 
 /// A row of the timeline: drawings placed along the frames, in order, never overlapping.
@@ -172,16 +233,39 @@ pub struct AnimationLayer {
     pub drawings: Vec<Drawing>,
     /// Its effects, run first to last over everything on it.
     pub effects: Vec<Effect>,
-    /// The groups it is in, outermost first (read from a file; kept as read).
+    /// The groups it is in, outermost first: their transforms and keys (kept from the list by
+    /// `Clip::settle_groups`).
     pub groups: Vec<Parent>,
     /// Masked by the row under it, or used as a mask.
     pub masking: Masking,
     /// How it meets what is under it: Pass Through (its layers each with their own, at full
     /// opacity), or laid together first with a mode of its own.
     pub blend: Blend,
+    /// A group of the rows right after it that are deeper (it has no drawings of its own).
+    pub group: Option<Group>,
+    /// 0 at the scene's top level, one more inside each group.
+    pub depth: usize,
+    /// A group's transform and keys, which it passes on to the rows in it (at frames from the
+    /// scene's first, counted from 0).
+    pub transform: Transform,
+    pub keyframes: Keyframes,
 }
 
 impl AnimationLayer {
+    pub fn is_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// Whether it shows at scene frame `frame` (from 1): a group only within its frames.
+    pub fn shows_on(&self, frame: u32) -> bool {
+        self.group.is_none_or(|g| g.start.is_none_or(|s| frame >= s) && g.end.is_none_or(|e| frame <= e))
+    }
+
+    /// Its opacity at scene frame `frame` (from 1): a group's keys', where it has any.
+    pub fn opacity_at(&self, frame: u32) -> f32 {
+        self.keyframes.float_at(OPACITY, i64::from(frame) - 1).unwrap_or(self.opacity).clamp(0.0, 1.0)
+    }
+
     /// The map from drawing layer `layer`'s content to the canvas at scene frame `frame` (from 1),
     /// `local` frames into its drawing: the layer's own, then its row's groups'.
     pub fn world_of(&self, layer: &DrawingLayer, frame: u32, local: i64, fps: u32, modifiers: bool) -> Affine {
@@ -215,6 +299,19 @@ impl Clip {
     /// drawings; whether it moved.
     pub fn move_row(&mut self, from: usize, to: usize) -> bool {
         move_item(&mut self.layers, from, to)
+    }
+
+    /// Keeps each row's groups' transforms, and each drawing layer's, as the lists have them.
+    pub fn settle_groups(&mut self) {
+        groups::normalise(&mut self.layers);
+        let place = |r: &AnimationLayer| Parent { transform: r.transform, keyframes: r.keyframes.clone() };
+        let parents = parents_in(&self.layers, place);
+        for (r, p) in self.layers.iter_mut().zip(parents) {
+            r.groups = p;
+            for d in &mut r.drawings {
+                d.settle_groups();
+            }
+        }
     }
 }
 
@@ -300,7 +397,19 @@ impl Project {
             groups: Vec::new(),
             masking: Masking::default(),
             blend: Blend::PassThrough,
+            group: None,
+            depth: 0,
+            transform: Transform::default(),
+            keyframes: Keyframes::default(),
         }
+    }
+
+    /// A new empty group of rows (Pass Through, open).
+    pub fn new_row_group(&mut self, name: &str) -> AnimationLayer {
+        let mut g = self.new_animation_layer(name);
+        g.drawings.clear();
+        g.group = Some(Group::default());
+        g
     }
 
     /// A new empty drawing with one pixel layer.
@@ -326,7 +435,14 @@ impl Project {
             groups: Vec::new(),
             masking: Masking::default(),
             blend: blending::NORMAL,
+            group: None,
+            depth: 0,
         }
+    }
+
+    /// A new empty group of layers (Pass Through, open).
+    pub fn new_layer_group(&mut self, name: &str) -> DrawingLayer {
+        DrawingLayer { group: Some(Group::default()), blend: Blend::PassThrough, ..self.new_drawing_layer(name) }
     }
 
     /// A new empty vector layer.

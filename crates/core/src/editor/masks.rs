@@ -64,23 +64,17 @@ impl Editor {
 
     /// What the menu of layer `index` of the current drawing (from the top) offers about masks.
     pub fn layer_mask_menu(&self, index: usize) -> MaskMenu {
-        let list: Vec<Masking> =
-            self.current_drawing().map(|d| d.layers.iter().rev().map(|l| l.masking).collect()).unwrap_or_default();
-        match list.len().checked_sub(index + 1) {
-            Some(i) => mask_menu(&list, i, false),
-            None => MaskMenu::default(),
-        }
+        let Some(d) = self.current_drawing() else { return MaskMenu::default() };
+        let masks: Vec<Masking> = d.layers.iter().map(|l| l.masking).collect();
+        menu_among(&d.layers, &masks, index, false)
     }
 
     /// What the menu of row `index` (from the top) offers about masks: the paper's row lies under
-    /// the bottom one.
+    /// the bottom one of the scene's top level.
     pub fn row_mask_menu(&self, index: usize) -> MaskMenu {
-        let list: Vec<Masking> =
-            self.clip().map(|c| c.layers.iter().rev().map(|r| r.masking).collect()).unwrap_or_default();
-        match list.len().checked_sub(index + 1) {
-            Some(i) => mask_menu(&list, i, true),
-            None => MaskMenu::default(),
-        }
+        let Some(c) = self.clip() else { return MaskMenu::default() };
+        let masks: Vec<Masking> = c.layers.iter().map(|r| r.masking).collect();
+        menu_among(&c.layers, &masks, index, true)
     }
 
     /// Create Mask: a new pixel layer right under the selected one (in its groups, not moved
@@ -163,6 +157,22 @@ pub struct MaskMenu {
 /// The mask items for entry `i` of a list whose switches are `list` (bottom first), with or without
 /// something under the list's bottom (`floor`): Toggle Mask once it is masked or has a layer under it;
 /// Hide or Show Mask when the one over it is masked (Invert Mask too while it hides itself).
+/// The mask items for entry `index` of `list` (each with its switches in `masks`) among those beside
+/// it in its group: a group's members mask only each other; `floor` (the paper's row) lies under the
+/// top level only.
+fn menu_among<T: tooncraft_engine::groups::Nested>(
+    list: &[T],
+    masks: &[Masking],
+    index: usize,
+    floor: bool,
+) -> MaskMenu {
+    let beside = tooncraft_engine::groups::siblings(list, index);
+    let Some(pos) = beside.iter().position(|&k| k == index) else { return MaskMenu::default() };
+    let bottom_first: Vec<Masking> = beside.iter().rev().filter_map(|&k| masks.get(k).copied()).collect();
+    let top_level = list.get(index).is_some_and(|e| e.depth() == 0);
+    mask_menu(&bottom_first, beside.len() - 1 - pos, floor && top_level)
+}
+
 pub fn mask_menu(list: &[Masking], i: usize, floor: bool) -> MaskMenu {
     let Some(me) = list.get(i) else { return MaskMenu::default() };
     let under_clipped = list.get(i + 1).is_some_and(|m| m.clipped);

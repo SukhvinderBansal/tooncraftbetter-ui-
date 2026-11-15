@@ -3,21 +3,25 @@
 //!
 //! A press held still for [`HOLD_SECONDS`] lifts the row: it grows to [`LIFT_SCALE`] in its place.
 //! Moving more than [`START_DISTANCE`] from where the pointer was then starts the drag: a picture of
-//! the row follows the pointer, its middle under it, the row's place closes and the other rows make
-//! room where it would land, sliding over [`SLIDE_SECONDS`]. Over a row's upper half it lands above
-//! that row, over its lower half below it; above the list it goes first, below the list last (never
-//! under the timeline's paper); beside the list nowhere. Letting go lands it as one undo step, the
-//! picture sliding into its place; with nowhere to land, the picture fades away drifting and nothing
-//! moves. A lifted row let go without moving shrinks back, and a press let go before the lift is a
-//! tap. A drawing layer moves within its own drawing only. Masks and the selection go by what each
-//! layer is: a masked layer is masked by whatever is under it now, and the selected layer stays
-//! selected wherever it goes.
+//! the row follows the pointer, its middle under it, the row's place closes (a group's members' rows
+//! too: they ride along) and the other rows make room where it would land, sliding over
+//! [`SLIDE_SECONDS`]. Over a row's upper half it lands above that row, over its lower half below it,
+//! beside it in its group; over a group's row, its top [`GROUP_EDGE`] above it, its bottom one below
+//! it (below an open group: at its top), between them into the group (at its top, no room made).
+//! Above the list it goes first, below the list last (never under the timeline's paper), beside
+//! the list nowhere. Letting go lands it as one undo step, the picture sliding into its place (or
+//! shrinking into the group's row); with nowhere to land, or leaving or joining a locked group (which
+//! asks to unlock it), the picture fades away drifting and nothing moves. A lifted row let go without
+//! moving shrinks back, and a press let go before the lift is a tap. A drawing layer moves within its
+//! own drawing only. Masks and the selection go by what each layer is: a masked layer is masked by
+//! whatever is under it now, and the selected layer stays selected wherever it goes.
 //!
 //! Places are in interface units from the list's top left (the first row's top).
 
 use std::collections::HashMap;
 
 use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::groups::{self, Drop};
 use tooncraft_engine::project::Id;
 
 use super::Editor;
@@ -38,6 +42,9 @@ pub const SLIDE_SECONDS: f64 = 0.4;
 pub const LIST_SECONDS: f64 = 0.2;
 /// The most a called-off picture drifts across and down as it fades.
 pub const CANCEL_DRIFT: f32 = 40.0;
+/// The share of a group's row at its top (and at its bottom) where a row lands beside the group
+/// rather than in it.
+pub const GROUP_EDGE: f32 = 0.15;
 
 /// The id the timeline's paper row goes by.
 const PAPER: Id = Id::MAX;
@@ -65,11 +72,13 @@ pub struct DragPreview {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ListDragView {
     pub list: LayerList,
-    /// The held row's place in the list as it is now.
+    /// The held row's place in the list as it shows now.
     pub index: u32,
     /// Where each row shows, its top from the list's top (the timeline's paper row last); the held
     /// row's is its own place.
     pub tops: Vec<f32>,
+    /// The rows not drawn: those riding along inside a dragged group.
+    pub riding: Vec<u32>,
     /// The held row shows in its place, `scale` times its size about its middle; else the preview
     /// stands for it and its place is empty.
     pub in_place: bool,
@@ -103,6 +112,22 @@ impl Slide {
     }
 }
 
+/// How a dragged row lands by the row under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    Above,
+    Below,
+    Into,
+}
+
+/// Where a dragged row would land: by a row of the list without it (its id), or last of all; and
+/// where the room for it opens among the rows without it (none when it goes into a group).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Target {
+    on: Option<(Id, How)>,
+    gap: Option<usize>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     /// Pressed, waiting for the lift.
@@ -111,12 +136,13 @@ enum Phase {
     Failed,
     /// Lifted (at the press's time plus the hold), the pointer then at `from`.
     Lifted { from: Vec2 },
-    /// Following the pointer; where it would land in the list without it.
-    Dragging { target: Option<usize> },
+    /// Following the pointer; where it would land.
+    Dragging { target: Option<Target> },
     /// Let go after the lift without moving: shrinking back.
     Settling { since: f64 },
-    /// Landed (`index` in the list as it is now): the picture going from `from` into its place.
-    Dropping { since: f64, from: Vec2, index: usize },
+    /// Landed: the picture going from `from` into its place (or, into a group, shrinking into the
+    /// group's row, `into` its id).
+    Dropping { since: f64, from: Vec2, into: Option<Id> },
     /// Called off: the picture fading from `from`, drifting by `drift`.
     Cancelling { since: f64, from: Vec2, drift: Vec2 },
 }
@@ -125,8 +151,9 @@ enum Phase {
 #[derive(Clone, Debug)]
 pub(crate) struct ListDrag {
     list: LayerList,
-    /// The held row.
+    /// The held row, and the rows inside it that ride along with it.
     id: Id,
+    riding: Vec<Id>,
     /// The list's width and the height of its part on the screen.
     width: f32,
     visible: f32,
@@ -138,22 +165,29 @@ pub(crate) struct ListDrag {
     slides: HashMap<Id, Slide>,
 }
 
-/// Rows by id with their heights, in the list's order.
-type Items = Vec<(Id, f32)>;
+/// A row of a list as it shows: its id, its height and whether it is a group's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Item {
+    id: Id,
+    height: f32,
+    group: bool,
+}
+
+type Items = Vec<Item>;
 
 /// The tops of `items` laid one under another, with a gap `gap` tall before the item at `gap_at`
 /// (or after the last).
-fn lay(items: &[(Id, f32)], gap: Option<(usize, f32)>) -> Vec<(Id, f32)> {
+fn lay(items: &[Item], gap: Option<(usize, f32)>) -> Vec<(Id, f32)> {
     let mut y = 0.0;
     let mut out = Vec::with_capacity(items.len());
-    for (k, (id, h)) in items.iter().enumerate() {
+    for (k, item) in items.iter().enumerate() {
         if let Some((at, g)) = gap
             && at == k
         {
             y += g;
         }
-        out.push((*id, y));
-        y += h;
+        out.push((item.id, y));
+        y += item.height;
     }
     out
 }
@@ -223,70 +257,76 @@ impl ListDrag {
         }
     }
 
-    /// Where the held row would land among `others` (the list without it) with the pointer at
-    /// `at`, while it would land at `was`; `last` is the furthest place it may go.
-    fn target(&self, others: &[(Id, f32)], was: Option<usize>, held: f32, last: usize) -> Option<usize> {
+    /// Where the held row would land among `others` (the list without it and what rides along)
+    /// with the pointer at `at`, while it would land at `was`.
+    fn target(&self, others: &[Item], was: Option<Target>, held: f32) -> Option<Target> {
         let at = self.at;
+        // the last place the held row may take among the others (never under the paper's row)
+        let last = others.iter().filter(|i| i.id != PAPER).count();
+        let end = Target { on: None, gap: Some(last) };
         if !(0.0..=self.width).contains(&at.x) {
             return None;
         }
+        let first = others.first().filter(|i| i.id != PAPER);
         if at.y < 0.0 {
-            return Some(0);
+            return Some(first.map_or(end, |i| Target { on: Some((i.id, How::Above)), gap: Some(0) }));
         }
         if at.y > self.visible {
-            return Some(last);
+            return Some(end);
         }
-        let tops = lay(others, was.map(|w| (w, held)));
-        for (k, ((id, top), (_, h))) in tops.iter().zip(others).enumerate() {
+        let tops = lay(others, was.and_then(|t| t.gap).map(|g| (g, held)));
+        for (k, ((_, top), item)) in tops.iter().zip(others).enumerate() {
             if at.y < *top {
-                // in the gap before this row: where it was
-                return Some(was.unwrap_or(k).min(last));
+                // in the room made before this row: where it was
+                return Some(was.unwrap_or(Target { on: Some((item.id, How::Above)), gap: Some(k) }));
             }
+            let h = item.height;
             if at.y < top + h {
-                if *id == PAPER {
-                    return Some(last);
+                if item.id == PAPER {
+                    return Some(end);
                 }
-                let below = at.y - top >= h / 2.0;
-                return Some((k + usize::from(below)).min(last));
+                let f = (at.y - top) / h.max(1.0);
+                let how = match item.group {
+                    true if f < GROUP_EDGE => How::Above,
+                    true if f > 1.0 - GROUP_EDGE => How::Below,
+                    true => How::Into,
+                    false if f < 0.5 => How::Above,
+                    false => How::Below,
+                };
+                let gap = match how {
+                    How::Above => Some(k),
+                    How::Below => Some(k + 1),
+                    How::Into => None,
+                };
+                return Some(Target { on: Some((item.id, how)), gap: gap.map(|g| g.min(last)) });
             }
         }
-        Some(last)
+        Some(end)
     }
 }
 
 impl Editor {
-    /// The rows of `list` by id with their heights, in order; the timeline's paper row last.
+    /// The rows of `list` as they show (not those inside a collapsed group), in order; the
+    /// timeline's paper row last.
     fn list_items(&self, list: LayerList) -> Items {
-        match list {
-            LayerList::DrawingLayers => self
-                .current_drawing()
-                .map(|d| d.layers.iter().map(|l| (l.id, chrome::PANEL_ROW)).collect())
-                .unwrap_or_default(),
-            LayerList::Rows => {
-                let Some(clip) = self.clip() else { return Vec::new() };
-                let keys = if self.keyframe_mode { self.key_rows().len() } else { 0 };
-                let mut out: Items = clip
-                    .layers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| {
-                        let below = if i == self.layer { keys as f32 * chrome::KEY_ROW } else { 0.0 };
-                        (r.id, chrome::TIMELINE_ROW + below)
-                    })
-                    .collect();
-                out.push((PAPER, chrome::TIMELINE_ROW));
-                out
-            }
+        let nest = self.nest_of(list);
+        let shown = groups::shown(&nest);
+        let mut out: Items = Vec::with_capacity(shown.len() + 1);
+        for i in shown {
+            let Some(e) = nest.get(i) else { continue };
+            let height = match list {
+                LayerList::DrawingLayers => chrome::PANEL_ROW,
+                LayerList::Rows => {
+                    let keys = if self.keyframe_mode && i == self.layer { self.key_rows().len() } else { 0 };
+                    chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW
+                }
+            };
+            out.push(Item { id: e.id, height, group: e.group.is_some() });
         }
-    }
-
-    /// The rows that can be moved in `list` (the paper's can't), and where the held one could land
-    /// at the most among the others.
-    fn movable(list: LayerList, items: &[(Id, f32)]) -> usize {
-        match list {
-            LayerList::DrawingLayers => items.len(),
-            LayerList::Rows => items.len().saturating_sub(1),
+        if list == LayerList::Rows && self.clip().is_some() {
+            out.push(Item { id: PAPER, height: chrome::TIMELINE_ROW, group: false });
         }
+        out
     }
 
     /// The drag under way, with its row's place now; none (and the drag dropped) when its row is
@@ -294,7 +334,12 @@ impl Editor {
     fn live_drag(&mut self) -> Option<(Items, usize)> {
         let drag = self.drag.as_ref()?;
         let items = self.list_items(drag.list);
-        match items.iter().position(|(id, _)| *id == drag.id) {
+        // dropped into a collapsed group, it shows as the group's row while its picture shrinks
+        let into = match drag.phase {
+            Phase::Dropping { into: Some(g), .. } => items.iter().position(|i| i.id == g),
+            _ => None,
+        };
+        match items.iter().position(|i| i.id == drag.id).or(into) {
             Some(i) => Some((items, i)),
             None => {
                 self.drag = None;
@@ -303,17 +348,31 @@ impl Editor {
         }
     }
 
-    /// A press on row `index` of `list` at `at` (the list `width` wide, `visible` tall on the
-    /// screen), at time `now` (seconds). False when there is no such row (or it is the paper's).
+    /// A press on row `index` of `list` (as it shows) at `at` (the list `width` wide, `visible`
+    /// tall on the screen), at time `now` (seconds). False when there is no such row (or it is the
+    /// paper's).
     pub fn list_press(&mut self, list: LayerList, index: usize, at: Vec2, width: f32, visible: f32, now: f64) -> bool {
         let items = self.list_items(list);
-        if index >= Self::movable(list, &items) {
-            return false;
-        }
-        let Some((id, _)) = items.get(index).copied() else { return false };
+        let Some(id) = items.get(index).map(|i| i.id).filter(|id| *id != PAPER) else { return false };
+        // what is inside it rides along once it is dragged
+        let nest = self.nest_of(list);
+        let riding = match nest.iter().position(|e| e.id == id) {
+            Some(k) => nest.get(k + 1..groups::block_end(&nest, k)).unwrap_or_default().iter().map(|e| e.id).collect(),
+            None => Vec::new(),
+        };
         let slides = lay(&items, None).into_iter().map(|(id, top)| (id, Slide::still(top))).collect();
-        self.drag =
-            Some(ListDrag { list, id, width, visible, pressed: now, start: at, at, phase: Phase::Holding, slides });
+        self.drag = Some(ListDrag {
+            list,
+            id,
+            riding,
+            width,
+            visible,
+            pressed: now,
+            start: at,
+            at,
+            phase: Phase::Holding,
+            slides,
+        });
         self.changed();
         true
     }
@@ -327,18 +386,22 @@ impl Editor {
         match drag.phase {
             Phase::Holding if (at - drag.start).length() > HOLD_SLOP => drag.phase = Phase::Failed,
             Phase::Lifted { from } if (at - from).length() > START_DISTANCE => {
-                // the row leaves its place; the others close up round where it was
-                drag.phase = Phase::Dragging { target: Some(index) };
+                // the row leaves its place (with what rides along); the others close up round where
+                // it was
+                let gap = items.iter().take(index).filter(|i| !drag.riding.contains(&i.id)).count();
+                let next = items.iter().skip(index + 1).find(|i| !drag.riding.contains(&i.id) && i.id != PAPER);
+                let on = next.map(|i| (i.id, How::Above));
+                drag.phase = Phase::Dragging { target: Some(Target { on, gap: Some(gap) }) };
             }
             _ => {}
         }
         if let Phase::Dragging { target } = drag.phase {
-            let held = items.get(index).map_or(0.0, |(_, h)| *h);
-            let mut others = items.clone();
-            others.remove(index);
-            let now_target = drag.target(&others, target, held, Self::movable(drag.list, &items).saturating_sub(1));
+            let held = items.get(index).map_or(0.0, |i| i.height);
+            let others: Items =
+                items.iter().copied().filter(|i| i.id != drag.id && !drag.riding.contains(&i.id)).collect();
+            let now_target = drag.target(&others, target, held);
             drag.phase = Phase::Dragging { target: now_target };
-            let tops = lay(&others, now_target.map(|t| (t, held)));
+            let tops = lay(&others, now_target.and_then(|t| t.gap).map(|g| (g, held)));
             drag.retarget(&tops, now, SLIDE_SECONDS);
         }
         self.changed();
@@ -347,10 +410,10 @@ impl Editor {
     /// The press is let go at time `now`: lands a dragged row, or calls the drag off. True when it
     /// was a tap (let go before the lift, without moving away).
     pub fn list_release(&mut self, now: f64) -> bool {
-        let Some((items, index)) = self.live_drag() else { return false };
+        let Some((items, _)) = self.live_drag() else { return false };
         let Some(drag) = self.drag.as_mut() else { return false };
         drag.advance(now);
-        let (list, at, phase) = (drag.list, drag.at, drag.phase);
+        let (list, id, at, phase) = (drag.list, drag.id, drag.at, drag.phase);
         match phase {
             Phase::Holding => {
                 self.drag = None;
@@ -362,11 +425,34 @@ impl Editor {
                 self.changed();
                 false
             }
-            Phase::Dragging { target: Some(to) } => {
-                self.move_in_list(list, index, to);
-                // the rows are already going where the move puts them
-                if let Some(drag) = self.drag.as_mut() {
-                    drag.phase = Phase::Dropping { since: now, from: at, index: to };
+            Phase::Dragging { target: Some(t) } => {
+                let to = match t.on {
+                    None => Some(Drop::End),
+                    Some((on, how)) => self.nest_of(list).iter().position(|e| e.id == on).map(|k| match how {
+                        How::Above => Drop::Above(k),
+                        How::Below => Drop::Below(k),
+                        How::Into => Drop::Into(k),
+                    }),
+                };
+                let into = t.on.filter(|(_, how)| *how == How::Into).map(|(on, _)| on);
+                match to.map(|to| self.move_nested(list, id, to)) {
+                    Some(Err(group)) => {
+                        // a locked group: nothing moves, the alert asks to unlock it
+                        self.locked_prompt = Some(group);
+                        self.call_off(&items, now);
+                    }
+                    _ => {
+                        // what rode along shows in its new place at once; the others are already
+                        // going where the move puts them
+                        let natural = lay(&self.list_items(list), None);
+                        if let Some(drag) = self.drag.as_mut() {
+                            for (rid, top) in natural.iter().filter(|(rid, _)| drag.riding.contains(rid)) {
+                                drag.slides.insert(*rid, Slide::still(*top));
+                            }
+                            drag.retarget(&natural, now, SLIDE_SECONDS);
+                            drag.phase = Phase::Dropping { since: now, from: at, into };
+                        }
+                    }
                 }
                 self.changed();
                 false
@@ -398,44 +484,12 @@ impl Editor {
     }
 
     /// The picture fades away drifting, and the rows go back to their places.
-    fn call_off(&mut self, items: &[(Id, f32)], now: f64) {
+    fn call_off(&mut self, items: &[Item], now: f64) {
         let Some(drag) = self.drag.as_mut() else { return };
         let (dx, dy) = jitter(drag.pressed + now);
         drag.phase = Phase::Cancelling { since: now, from: drag.at, drift: Vec2::new(dx, dy) * CANCEL_DRIFT };
         drag.retarget(&lay(items, None), now, LIST_SECONDS);
         self.changed();
-    }
-
-    /// Moves row `from` of `list` to `to` (its place once moved) as one undo step, the selection
-    /// staying with the layer it was on.
-    fn move_in_list(&mut self, list: LayerList, from: usize, to: usize) -> bool {
-        match list {
-            LayerList::DrawingLayers => {
-                let selected = self.selected_drawing_layer();
-                let Some(id) = self.current_drawing().and_then(|d| d.layers.get(selected)).map(|l| l.id) else {
-                    return false;
-                };
-                self.step(|e| {
-                    let Some(d) = e.current_drawing_mut() else { return false };
-                    if !d.move_layer(from, to) {
-                        return false;
-                    }
-                    e.drawing_layer = d.layers.iter().position(|l| l.id == id).unwrap_or(selected);
-                    true
-                })
-            }
-            LayerList::Rows => {
-                let Some(id) = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id) else { return false };
-                self.step(|e| {
-                    let Some(clip) = e.clip_mut() else { return false };
-                    if !clip.move_row(from, to) {
-                        return false;
-                    }
-                    e.layer = clip.layers.iter().position(|r| r.id == id).unwrap_or(e.layer);
-                    true
-                })
-            }
-        }
     }
 
     /// What the list being dragged in shows at time `now`; none once the drag is over.
@@ -446,9 +500,17 @@ impl Editor {
         let natural = lay(&items, None);
         let tops: Vec<f32> = natural.iter().map(|(id, top)| drag.slides.get(id).map_or(*top, |s| s.at(now))).collect();
         let sliding = drag.slides.values().any(|s| !s.done(now));
-        let held = items.get(index).map_or(0.0, |(_, h)| *h);
+        let held = items.get(index).map_or(0.0, |i| i.height);
+        let folded = items.get(index).is_some_and(|i| i.id != drag.id);
         let (width, list, phase, pointer, lift) = (drag.width, drag.list, drag.phase, drag.at, drag.lift_time());
         let preview = move |x: f32, y: f32, alpha: f32| DragPreview { x, y, width, height: held, alpha };
+        // a group's members ride along hidden while it is dragged
+        let riding: Vec<u32> = match phase {
+            Phase::Dragging { .. } => {
+                items.iter().enumerate().filter(|(_, i)| drag.riding.contains(&i.id)).map(|(k, _)| k as u32).collect()
+            }
+            _ => Vec::new(),
+        };
         let (in_place, scale, preview, busy) = match phase {
             Phase::Holding => (true, 1.0, None, true),
             Phase::Failed => (true, 1.0, None, false),
@@ -465,16 +527,30 @@ impl Editor {
                 }
                 (true, LIFT_SCALE - (LIFT_SCALE - 1.0) * ease_in_out(t), None, true)
             }
-            Phase::Dropping { since, from, index: landed } => {
+            Phase::Dropping { since, from, into } => {
                 let t = progress(now, since, ANIMATION_SECONDS);
                 if t >= 1.0 && !sliding {
                     self.drag = None;
                     return None;
                 }
-                let place = natural.get(landed).map_or(0.0, |(_, top)| *top);
-                let to = Vec2::new(width / 2.0, place + held / 2.0);
-                let at = from + (to - from) * ease_in(t);
-                (false, 1.0, Some(preview(at.x, at.y, 1.0)), true)
+                let e = ease_in(t);
+                let group = into.and_then(|g| natural.iter().zip(&items).find(|((id, _), _)| *id == g));
+                let p = match group {
+                    // into a group: shrinking to nothing at the middle of the group's row
+                    Some(((_, top), item)) => {
+                        let to = Vec2::new(width / 2.0, top + item.height / 2.0);
+                        let at = from + (to - from) * e;
+                        let k = 1.0 - e;
+                        DragPreview { x: at.x, y: at.y, width: width * k, height: held * k, alpha: 1.0 }
+                    }
+                    None => {
+                        let place = natural.get(index).map_or(0.0, |(_, top)| *top);
+                        let to = Vec2::new(width / 2.0, place + held / 2.0);
+                        let at = from + (to - from) * e;
+                        preview(at.x, at.y, 1.0)
+                    }
+                };
+                (folded, 1.0, Some(p), true)
             }
             Phase::Cancelling { since, from, drift } => {
                 let t = progress(now, since, ANIMATION_SECONDS);
@@ -487,7 +563,16 @@ impl Editor {
                 (true, 1.0, Some(preview(at.x, at.y, 1.0 - e)), true)
             }
         };
-        Some(ListDragView { list, index: index as u32, tops, in_place, scale, preview, animating: busy || sliding })
+        Some(ListDragView {
+            list,
+            index: index as u32,
+            tops,
+            riding,
+            in_place,
+            scale,
+            preview,
+            animating: busy || sliding,
+        })
     }
 }
 

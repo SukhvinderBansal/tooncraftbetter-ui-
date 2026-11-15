@@ -28,7 +28,7 @@ pub fn version(drawing: &Drawing) -> u64 {
 /// Changes whenever the layer's picture, visibility, opacity, masking or blend mode changes.
 pub fn layer_version(layer: &DrawingLayer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (layer.id, layer.visible, layer.opacity.to_bits()).hash(&mut h);
+    (layer.id, layer.visible, layer.opacity.to_bits(), layer.depth, layer.is_group()).hash(&mut h);
     let m = layer.masking;
     (m.clipped, m.hidden, m.inverted, layer.blend.raw()).hash(&mut h);
     let m = first_frame_map(layer);
@@ -45,7 +45,7 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
 /// The drawing's picture, `width` × `height` pixels (at least one each way), its masks and blend
 /// modes laid as they show.
 pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
-    let items = drawing_items(drawing, |l| {
+    let items = drawing_items(drawing, 0, |l| {
         if l.opacity > 0.0 { vec![Layered::One((l, back_map(first_frame_map(l))))] } else { Vec::new() }
     });
     let canvas = drawing.layers.first().map(|l| (l.pixels.width(), l.pixels.height()));

@@ -46,7 +46,7 @@ struct Part<'a> {
 /// The pictures frame `frame` of `clip` shows, bottom first, with their masks and groups laid out
 /// (`fx` holding its effects' pictures).
 fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Part<'a>>> {
-    clip_items(clip, |row| {
+    clip_items(clip, frame, |row| {
         let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { return Vec::new() };
         if let Some(pixels) = fx.get(row.id) {
             let opacity = row.opacity.clamp(0.0, 1.0);
@@ -54,7 +54,7 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Par
             return vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: Affine::IDENTITY })];
         }
         let local = i64::from(frame) - i64::from(d.start);
-        let content = drawing_items(d, |layer| {
+        let content = drawing_items(d, local, |layer| {
             let opacity = layer.opacity_at(local);
             let matrix = row.world_of(layer, frame, local, clip.fps, true);
             let blend = layer.blend.mode();

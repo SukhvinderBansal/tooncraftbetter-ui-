@@ -583,6 +583,10 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         groups: Vec::new(),
         masking: Default::default(),
         blend: tooncraft_engine::blending::Blend::PassThrough,
+        group: None,
+        depth: 0,
+        transform: Default::default(),
+        keyframes: Default::default(),
     });
     render::frame(&clip, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
 }

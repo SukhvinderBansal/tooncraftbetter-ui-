@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use super::sqlite::{self, Value as Cell};
 use super::zip::{ZipReader, ZipWriter};
 use super::*;
+use crate::blending::Blend;
 use crate::colour::Rgba;
+use crate::groups::Nested;
 use crate::onion::{OnionMode, OnionOrder};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{Clip, Project};
@@ -542,18 +544,20 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!((c.name.as_str(), c.fps), ("Opening", 12));
     assert_eq!(c.background, Rgba::new(0.49019608, 0.5, 1.0, 1.0));
     assert!(c.background_visible);
-    // top first: the group's row (faded by it), then the bottom row; the sound row left out
-    let names: Vec<&str> = c.layers.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["Inside", "Body"]);
-    assert!((c.layers[0].opacity - 0.4).abs() < 1e-6);
-    assert!(c.layers[1].onion_skin && !c.layers[0].onion_skin);
+    // top first: the group, the row in it, then the bottom row; the sound row left out
+    let names: Vec<(&str, usize, bool)> = c.layers.iter().map(|r| (r.name.as_str(), r.depth, r.is_group())).collect();
+    assert_eq!(names, [("Group", 0, true), ("Inside", 1, false), ("Body", 0, false)]);
+    assert!((c.layers[0].opacity - 0.5).abs() < 1e-6 && (c.layers[1].opacity - 0.8).abs() < 1e-6);
+    assert_eq!(c.layers[0].blend, crate::blending::Blend::PassThrough);
+    assert!(c.layers[0].drawings.is_empty() && !c.layers[0].is_collapsed());
+    assert!(c.layers[2].onion_skin && !c.layers[1].onion_skin);
     // drawings in order, whatever order the row lists them in
-    let spans: Vec<(u32, u32)> = c.layers[0].drawings.iter().map(|d| (d.start, d.length)).collect();
+    let spans: Vec<(u32, u32)> = c.layers[1].drawings.iter().map(|d| (d.start, d.length)).collect();
     assert_eq!(spans, [(2, 1), (5, 5)]);
     // a drawing left with no layer it can hold gets an empty one
-    assert_eq!(c.layers[0].drawings[1].layers.len(), 1);
-    assert!(c.layers[0].drawings[1].is_clear());
-    let body = &c.layers[1].drawings[0];
+    assert_eq!(c.layers[1].drawings[1].layers.len(), 1);
+    assert!(c.layers[1].drawings[1].is_clear());
+    let body = &c.layers[2].drawings[0];
     assert_eq!((body.start, body.length, body.layers.len()), (1, 4, 1));
     let paint = &body.layers[0];
     assert_eq!((paint.name.as_str(), paint.opacity), ("Paint", 0.75));
@@ -569,7 +573,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!(paint.matrix_at(0, 12, false).apply(tooncraft_point(10.0, 20.0)), tooncraft_point(15.0, 18.0));
     // the editor's state
     let st = &o.state;
-    assert_eq!((st.scene, st.frame, st.layer, st.drawing_layer), (0, 3, 0, 0));
+    assert_eq!((st.scene, st.frame, st.layer, st.drawing_layer), (0, 3, 1, 0));
     assert_eq!((st.onion.before, st.onion.after), (2, 4));
     assert_eq!(st.onion.before_colour, Rgba::new(1.0, 0.0, 0.0, 1.0));
     assert!(st.onion_enabled && st.magnetic && !st.keyframe_mode);
@@ -580,7 +584,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!(skipped.get("sound row"), Some(&1));
     assert_eq!(skipped.get("missing picture"), Some(&1));
     assert_eq!(skipped.get("blend mode (drawn as normal)"), None);
-    assert_eq!(skipped.get("group (its rows kept)"), Some(&1));
+    assert_eq!(skipped.get("group (its rows kept)"), None);
     assert_eq!(skipped.get("symbol (a scene of its own inside scenes)"), Some(&1));
     // written and read again, it keeps what it had and its UUIDs (but the empty layer made up
     // for the drawing without one, which isn't written: it is made up again)
@@ -588,7 +592,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     let again = read(&bytes).unwrap();
     assert_eq!(shape(&again.project), shape(p));
     assert_eq!(pictures(&again.project), pictures(p));
-    let made = |p: &Project| p.file.uuid(Kind::Object, p.scenes[0].layers[0].drawings[1].layers[0].id);
+    let made = |p: &Project| p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[1].layers[0].id);
     let strip = |p: &Project| uuids(p).into_iter().filter(|u| *u != made(p)).collect::<Vec<_>>();
     assert_eq!(strip(&again.project), strip(p));
     assert_eq!(uuids(&again.project).len(), uuids(p).len());
@@ -716,7 +720,7 @@ fn masks_are_kept_in_the_file_only_where_a_switch_is_on() {
 
 #[test]
 fn blend_modes_are_kept_in_the_file_only_where_not_the_kinds_own() {
-    use crate::blending::{Blend, NORMAL};
+    use crate::blending::NORMAL;
     use crate::brush::BlendMode;
     let (mut p, state) = sample();
     let multiply = Blend::Mode(BlendMode::Multiply);
@@ -764,8 +768,8 @@ fn moved_rows_and_layers_are_written_in_their_new_order() {
     let opened = read(&pack(&files)).unwrap();
     let mut p = opened.project.clone();
     let names = |p: &Project| p.scenes[0].layers.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&p), ["Top", "Body"]);
-    assert!(p.scenes[0].move_row(0, 1));
+    assert_eq!(names(&p), ["Top", "Group", "Body"]);
+    assert!(crate::groups::move_block(&mut p.scenes[0].layers, 0, crate::groups::Drop::End).is_some());
     let bytes = write(&p, &opened.state, NOW).unwrap();
     let order = records(&unpack(&bytes).1["Animations/SCN-1.tsanim"]).clip["lO"].clone();
     let order: Vec<&str> = order.as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -774,7 +778,7 @@ fn moved_rows_and_layers_are_written_in_their_new_order() {
     let mut sorted = order.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, ["BG1", "CAM-1", "G1", "ROW-B", "SND-1", "SYM-L", "TRF-1"]);
-    assert_eq!(names(&read(&bytes).unwrap().project), ["Body", "Top"]);
+    assert_eq!(names(&read(&bytes).unwrap().project), ["Group", "Body", "Top"]);
 }
 
 fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
@@ -792,7 +796,7 @@ fn a_turned_layer_keeps_its_pixels_and_its_transform() {
     tf["r"]["k"][0]["vl"] = json!(std::f64::consts::PI);
     files.insert("Animations/SCENE-1.tsanim".into(), serde_json::to_vec(&clip).unwrap());
     let o = read::project(&MapSource(files)).unwrap();
-    let paint = &o.project.scenes[0].layers[1].drawings[0].layers[0];
+    let paint = &o.project.scenes[0].layers[2].drawings[0].layers[0];
     assert_eq!(paint.pixels.painted_bounds(), crate::geom::IRect::new(10, 20, 14, 22));
     assert!((paint.transform.rotation - std::f32::consts::PI).abs() < 1e-6);
     // the area (10..14, 20..22) turned round (20, 15) shows at (26..30, 8..10)
@@ -1325,16 +1329,17 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     let files = rich_project();
     let opened = read(&pack(&files)).unwrap();
     let p = &opened.project;
-    // what it shows: two scenes; the rows of the first, one inside a group and faded by it
+    // what it shows: two scenes; the rows of the first, one inside a group
     assert_eq!(p.scenes.len(), 2);
-    let rows: Vec<(&str, f32)> = p.scenes[0].layers.iter().map(|r| (r.name.as_str(), r.opacity)).collect();
-    assert_eq!(rows, [("Top", 1.0), ("Body", 0.4)]);
+    let rows: Vec<(&str, f32, usize)> =
+        p.scenes[0].layers.iter().map(|r| (r.name.as_str(), r.opacity, r.depth)).collect();
+    assert_eq!(rows, [("Top", 1.0, 0), ("Group", 0.5, 0), ("Body", 0.8, 1)]);
     let skipped: HashMap<&str, usize> = opened.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
     for what in ["symbol layer", "camera", "transform layer", "sound row", "drawing from a newer version"] {
         assert_eq!(skipped.get(what), Some(&1), "{what}");
     }
     assert_eq!(skipped.get("text layer"), Some(&2));
-    assert_eq!(skipped.get("group (its layers kept)"), Some(&1));
+    assert!(!skipped.keys().any(|k| k.contains("group")));
     assert_eq!(skipped.get("scene from a newer version"), Some(&1));
     // written as it is, every part of the file is back
     let bytes = write(p, &opened.state, NOW).unwrap();
@@ -1417,7 +1422,8 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
         assert_eq!(scene.layers[0].name, "Top");
         scene.layers.remove(0);
         // the row in the group renamed; its second drawing deleted, its first painted on
-        let body = &mut scene.layers[0];
+        assert!(scene.layers[0].is_group());
+        let body = &mut scene.layers[1];
         body.name = "Torso".into();
         assert_eq!(body.drawings.len(), 2);
         body.drawings.remove(1);
@@ -1509,8 +1515,8 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     // read back: the edits show, and what isn't shown is still there
     let back = read(&bytes).unwrap();
     let rows: Vec<&str> = back.project.scenes[0].layers.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(rows, ["New", "Torso"]);
-    let painted = |p: &Project| p.scenes[0].layers[1].drawings[0].layers[0].pixels.clone();
+    assert_eq!(rows, ["New", "Group", "Torso"]);
+    let painted = |p: &Project| p.scenes[0].layers[2].drawings[0].layers[0].pixels.clone();
     assert_eq!(painted(&back.project), painted(&p));
     assert_eq!(back.project.scenes[1].background, Rgba::new(0.5, 0.5, 0.5, 1.0));
     assert!(!back.state.onion_enabled);
@@ -1518,12 +1524,16 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
 }
 
 #[test]
-fn a_group_keeps_its_place_and_its_other_layers_and_passes_its_opacity_down_once() {
+fn groups_are_read_as_groups_and_written_with_their_members() {
     let files = rich_project();
     let opened = read(&pack(&files)).unwrap();
     let group_was = &records(&files["Animations/SCN-2.tsanim"]).layers["GRP-C"];
-    let inked = |p: &Project| p.scenes[1].layers[0].drawings[0].layers[0].clone();
-    assert_eq!(inked(&opened.project).opacity, 0.5);
+    let layers = |p: &Project| p.scenes[1].layers[0].drawings[0].layers.clone();
+    // the group over its layer, each with its own opacity
+    let read_in = layers(&opened.project);
+    let shape: Vec<(&str, usize, bool, f32)> =
+        read_in.iter().map(|l| (l.name.as_str(), l.depth, l.is_group(), l.opacity)).collect();
+    assert_eq!(shape, [("Inked", 0, true, 0.5), ("Paint", 1, false, 1.0)]);
     // a layer added on top of the drawing: above the group, which stays as it was
     let mut p = opened.project.clone();
     let mut top = p.new_drawing_layer("Ink");
@@ -1533,29 +1543,114 @@ fn a_group_keeps_its_place_and_its_other_layers_and_passes_its_opacity_down_once
     let scene = records(&unpack(&write(&p, &opened.state, NOW).unwrap()).1["Animations/SCN-2.tsanim"]);
     assert_eq!(scene.drawings["DRW-4"]["ly"], json!(["GRP-C", top_uuid]));
     assert_eq!(&scene.layers["GRP-C"], group_was);
-    // the group's layer replaced by a new one: the group keeps its text, the new one goes on top
+    // the group's layer replaced by a new one inside it: the group keeps its text
     let mut p = opened.project.clone();
-    let fresh = p.new_drawing_layer("Fresh");
+    let mut fresh = p.new_drawing_layer("Fresh");
+    fresh.depth = 1;
     let fresh_uuid = p.file.uuid(Kind::Object, fresh.id);
-    p.scenes[1].layers[0].drawings[0].layers = vec![fresh];
+    p.scenes[1].layers[0].drawings[0].layers[1] = fresh;
     let scene = records(&unpack(&write(&p, &opened.state, NOW).unwrap()).1["Animations/SCN-2.tsanim"]);
-    assert_eq!(scene.drawings["DRW-4"]["ly"], json!(["GRP-C", fresh_uuid]));
-    assert_eq!(scene.layers["GRP-C"].1["ch"], json!(["TXT-C"]));
+    assert_eq!(scene.drawings["DRW-4"]["ly"], json!(["GRP-C"]));
+    assert_eq!(scene.layers["GRP-C"].1["ch"], json!(["TXT-C", fresh_uuid]));
+    assert_eq!(scene.layers[fresh_uuid.as_str()].1["PI"], json!("GRP-C"));
     assert!(!scene.layers.contains_key("PIX-4"));
-    // opacities changed within groups: each layer's own, the group's not counted twice
+    // its layer moved out on top: the group keeps its text, the layer no longer names it
     let mut p = opened.project.clone();
-    p.scenes[1].layers[0].drawings[0].layers[0].opacity = 0.25;
-    p.scenes[0].layers[1].opacity = 0.2;
+    let d = &mut p.scenes[1].layers[0].drawings[0];
+    assert_eq!(crate::groups::move_block(&mut d.layers, 1, crate::groups::Drop::Above(0)), Some(0));
+    let scene = records(&unpack(&write(&p, &opened.state, NOW).unwrap()).1["Animations/SCN-2.tsanim"]);
+    assert_eq!(scene.drawings["DRW-4"]["ly"], json!(["GRP-C", "PIX-4"]));
+    assert_eq!(scene.layers["GRP-C"].1["ch"], json!(["TXT-C"]));
+    assert!(scene.layers["PIX-4"].1.get("PI").is_none());
+    // opacities: each its own; the group's own values written over its record
+    let mut p = opened.project.clone();
+    {
+        let d = &mut p.scenes[1].layers[0].drawings[0];
+        d.layers[1].opacity = 0.25;
+        d.layers[0].opacity = 0.75;
+        d.layers[0].name = "Inks".into();
+        d.layers[0].group = Some(crate::groups::Group { collapsed: true, ..Default::default() });
+        d.layers[0].blend = Blend::Mode(crate::brush::BlendMode::Multiply);
+    }
+    p.scenes[0].layers[2].opacity = 0.2;
     let bytes = write(&p, &opened.state, NOW).unwrap();
     let written = unpack(&bytes).1;
     let second = records(&written["Animations/SCN-2.tsanim"]);
-    assert_eq!(second.layers["PIX-4"].1["op"]["k"][0]["vl"], json!(0.5));
-    assert_eq!(&second.layers["GRP-C"], group_was);
+    assert_eq!(second.layers["PIX-4"].1["op"]["k"][0]["vl"], json!(0.25));
+    let g = &second.layers["GRP-C"].1;
+    let multiply = Blend::Mode(crate::brush::BlendMode::Multiply).raw();
+    assert_eq!(
+        (&g["op"]["k"][0]["vl"], &g["Na"], &g["co"], &g["bM"]),
+        (&json!(0.75), &json!("Inks"), &json!(true), &json!(multiply))
+    );
+    assert_eq!(g["ch"], group_was.1["ch"]);
     let body = &records(&written["Animations/SCN-1.tsanim"]).layers["ROW-A"].1;
-    assert!((body["op"].as_f64().unwrap() - 0.4).abs() < 1e-6, "{}", body["op"]);
+    assert!((body["op"].as_f64().unwrap() - 0.2).abs() < 1e-6, "{}", body["op"]);
     let back = read(&bytes).unwrap();
-    assert_eq!(inked(&back.project).opacity, 0.25);
-    assert!((back.project.scenes[0].layers[1].opacity - 0.2).abs() < 1e-6);
+    let again = layers(&back.project);
+    assert_eq!((again[1].opacity, again[0].opacity, again[0].is_collapsed()), (0.25, 0.75, true));
+    assert_eq!(again[0].blend, Blend::Mode(crate::brush::BlendMode::Multiply));
+    assert!((back.project.scenes[0].layers[2].opacity - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn groups_made_here_are_written_with_their_members_and_read_back() {
+    let mut p = Project::new("Groups", 16, 16, 24);
+    let mut g = p.new_layer_group("Group 1");
+    g.opacity = 0.5;
+    let mut inner = p.new_drawing_layer("Inner");
+    inner.depth = 1;
+    inner.pixels.paste(1, 1, 2, 2, &[255; 16]);
+    let outer = p.new_drawing_layer("Outer");
+    let mut rows = p.new_row_group("Rows");
+    rows.group = Some(crate::groups::Group { collapsed: true, ..Default::default() });
+    let clip = &mut p.scenes[0];
+    clip.layers[0].drawings[0].layers = vec![g, inner, outer];
+    clip.layers[0].depth = 1;
+    clip.layers.insert(0, rows);
+    clip.settle_groups();
+    let state = crate::projfile::EditState::default();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    let clip = &back.scenes[0];
+    let rows: Vec<(&str, usize, bool, bool)> =
+        clip.layers.iter().map(|r| (r.name.as_str(), r.depth, r.is_group(), r.is_collapsed())).collect();
+    assert_eq!(rows, [("Rows", 0, true, true), ("Layer 1", 1, false, false)]);
+    let layers: Vec<(&str, usize, bool, f32)> =
+        clip.layers[1].drawings[0].layers.iter().map(|l| (l.name.as_str(), l.depth, l.is_group(), l.opacity)).collect();
+    assert_eq!(layers, [("Group 1", 0, true, 0.5), ("Inner", 1, false, 1.0), ("Outer", 0, false, 1.0)]);
+    assert_eq!(clip.layers[1].drawings[0].layers[0].blend, Blend::PassThrough);
+    assert_eq!(pictures(&back), pictures(&p));
+    // the records as the app writes them: a plain opacity only when not 1, `co` only when true,
+    // the members naming their group, only the top level in the drawing's list
+    let scene = unpack(&bytes).1.into_iter().find(|(k, _)| k.starts_with("Animations/")).unwrap().1;
+    let r = records(&scene);
+    let id = |name: &str| r.layers.iter().find(|(_, (_, j))| j["Na"] == json!(name)).map(|(k, _)| k.clone()).unwrap();
+    let (group, rows_group, inner, outer) = (id("Group 1"), id("Rows"), id("Inner"), id("Outer"));
+    let g = &r.layers[&group].1;
+    assert_eq!((&g["v"], &g["op"], g.get("co"), g.get("bM")), (&json!(2), &json!(0.5), None, None));
+    assert_eq!(g["ch"], json!([inner]));
+    assert!(g.get("tf").is_some() && g.get("lm").is_none() && g.get("sF").is_none());
+    assert_eq!(r.layers[&rows_group].1["co"], json!(true));
+    assert!(r.layers[&rows_group].1.get("op").is_none());
+    assert_eq!(r.layers[&inner].1["PI"], json!(group));
+    assert!(r.layers[&outer].1.get("PI").is_none());
+    let drawing = r.drawings.values().next().unwrap();
+    assert_eq!(drawing["ly"], json!([outer, group]));
+}
+
+#[test]
+fn a_group_of_rows_shows_only_on_its_frames() {
+    let mut p = Project::new("Span", 8, 8, 24);
+    let mut g = p.new_row_group("Group");
+    g.group = Some(crate::groups::Group { start: Some(2), end: Some(3), ..Default::default() });
+    p.scenes[0].layers.insert(0, g);
+    p.scenes[0].layers[1].depth = 1;
+    let bytes = write(&p, &crate::projfile::EditState::default(), NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    let g = &back.scenes[0].layers[0];
+    assert_eq!(g.group.map(|g| (g.start, g.end)), Some((Some(2), Some(3))));
+    assert!(!g.shows_on(1) && g.shows_on(2) && g.shows_on(3) && !g.shows_on(4));
 }
 
 #[test]

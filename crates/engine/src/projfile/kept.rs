@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::EditState;
 use super::ids::Kind;
-use super::json::{bool_at, first_number, get};
+use super::json::first_number;
 use super::sqlite::Value as Cell;
 use crate::colour::Rgba;
 use crate::onion::OnionSkin;
@@ -80,15 +80,6 @@ pub struct Inherit {
 
 impl Inherit {
     pub const NONE: Inherit = Inherit { visible: true, locked: false, opacity: 1.0 };
-
-    /// Within group `g`, itself within this.
-    pub fn within(self, g: &Value) -> Inherit {
-        Inherit {
-            visible: self.visible && bool_at(g, "Vi").unwrap_or(true),
-            locked: self.locked || bool_at(g, "Lo").unwrap_or(false),
-            opacity: self.opacity * opacity(get(g, "op")),
-        }
-    }
 
     /// A layer's own opacity, for it to show at `shown` within the groups.
     pub fn own_opacity(self, shown: f32) -> f32 {
@@ -160,6 +151,25 @@ pub enum Snap {
         transform: crate::transform::Transform,
         masking: crate::mask::Masking,
         blend: crate::blending::Blend,
+    },
+    /// A group of layers in drawing `parent`, or of rows in scene `parent`.
+    Group {
+        parent: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        opacity: f32,
+        fill_reference: bool,
+        /// Its keyframes and transform as read.
+        keyframes: crate::keyframes::Keyframes,
+        transform: crate::transform::Transform,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+        masking: crate::mask::Masking,
+        blend: crate::blending::Blend,
+        collapsed: bool,
+        start: Option<u32>,
+        end: Option<u32>,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {

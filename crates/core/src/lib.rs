@@ -252,9 +252,27 @@ pub enum RowAction {
 }
 
 /// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not,
-/// and the scene's fill reference or not, with `masks` its mask items.
-fn row_actions(locked: bool, onion_skin: bool, fill_reference: bool, masks: MaskMenu) -> Vec<Vec<RowAction>> {
+/// and the scene's fill reference or not, with `masks` its mask items; a group of rows has no
+/// onion skin, focus, transparency lock or clearing.
+fn row_actions(
+    locked: bool,
+    onion_skin: bool,
+    fill_reference: bool,
+    masks: MaskMenu,
+    group: bool,
+) -> Vec<Vec<RowAction>> {
     use RowAction as A;
+    if group {
+        let mut groups = vec![
+            vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
+            vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
+            vec![A::CreateSymbol, A::Rasterize],
+            mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
+            vec![A::Delete],
+        ];
+        groups.retain(|g| !g.is_empty());
+        return groups;
+    }
     let mut groups = vec![
         vec![
             A::Rename,
@@ -374,15 +392,20 @@ pub enum LayerAction {
 }
 
 /// The layer menu's groups for a layer that is `locked` or not, and its drawing's fill reference
-/// or not, with `masks` its mask items.
-fn layer_actions(locked: bool, fill_reference: bool, masks: MaskMenu) -> Vec<Vec<LayerAction>> {
+/// or not, with `masks` its mask items; Merge Down only for a picture with one beside it under it.
+fn layer_actions(locked: bool, fill_reference: bool, masks: MaskMenu, merges: bool) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
+    let mut last = vec![A::Rasterize];
+    if merges {
+        last.push(A::MergeDown);
+    }
+    last.push(A::MergeAllVisible);
     let mut groups = vec![
         vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
         vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
         vec![A::Clear, A::Delete],
         mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
-        vec![A::Rasterize, A::MergeDown, A::MergeAllVisible],
+        last,
     ];
     groups.retain(|g| !g.is_empty());
     groups
@@ -909,6 +932,38 @@ impl Session {
         self.edit(Editor::add_drawing_layer);
     }
 
+    /// The Layers panel's "+" › Group: a group inside the selected layer when it is an open group
+    /// (at its top), else right above it; selected.
+    pub fn add_layer_group(&self) {
+        self.edit(Editor::add_layer_group);
+    }
+
+    /// The timeline's Add Layer › Group: a group of rows placed as Layer is.
+    pub fn add_row_group(&self) {
+        self.edit(Editor::add_row_group);
+    }
+
+    /// Folds group `index` of `list` away (or opens it): its triangle. Not an undo step.
+    pub fn set_group_collapsed(&self, list: LayerList, index: u32, collapsed: bool) {
+        self.edit(|e| e.set_group_collapsed(list, index as usize, collapsed));
+    }
+
+    /// A drag refused for leaving or joining a locked group: the alert asking to unlock it.
+    pub fn locked_group_prompt(&self) -> Option<crate::brush_api::Confirm> {
+        self.edit(|e| {
+            e.locked_prompt().map(|(name, kind)| crate::brush_api::Confirm {
+                title: format!("{kind} Locked"),
+                message: format!("\u{201c}{name}\u{201d} is locked, so nothing can be moved in or out of it."),
+                confirm: "Unlock".to_owned(),
+            })
+        })
+    }
+
+    /// The alert's answer: unlock the group (the move isn't made again), or leave it.
+    pub fn answer_locked_group_prompt(&self, unlock: bool) -> bool {
+        self.edit(|e| e.answer_locked_prompt(unlock))
+    }
+
     pub fn set_drawing_layer_visible(&self, index: u32, visible: bool) {
         self.edit(|e| e.set_drawing_layer_visible(index as usize, visible));
     }
@@ -941,9 +996,9 @@ impl Session {
     pub fn layer_menu(&self, index: u32) -> Vec<Vec<LayerAction>> {
         self.edit(|e| {
             let i = index as usize;
-            let layer = e.drawing_layers().into_iter().nth(i);
+            let layer = e.drawing_layers().into_iter().find(|l| l.index == index);
             let (locked, fill_reference) = layer.map_or((false, false), |l| (l.locked, l.fill_reference));
-            layer_actions(locked, fill_reference, e.layer_mask_menu(i))
+            layer_actions(locked, fill_reference, e.layer_mask_menu(i), e.can_merge_down(i))
         })
     }
 
@@ -951,10 +1006,10 @@ impl Session {
     pub fn row_menu(&self, index: u32) -> Vec<Vec<RowAction>> {
         self.edit(|e| {
             let i = index as usize;
-            let row = e.timeline().rows.into_iter().nth(i);
-            let (locked, onion, fill) =
-                row.map_or((false, false, false), |r| (r.locked, r.onion_skin, r.fill_reference));
-            row_actions(locked, onion, fill, e.row_mask_menu(i))
+            let row = e.timeline().rows.into_iter().find(|r| r.index == index);
+            let (locked, onion, fill, group) =
+                row.map_or((false, false, false, false), |r| (r.locked, r.onion_skin, r.fill_reference, r.group));
+            row_actions(locked, onion, fill, e.row_mask_menu(i), group)
         })
     }
 

@@ -6,6 +6,10 @@
 //! turns to every eighth of a turn. A tap on the box opens its menu. The Properties panel's
 //! Transform card shows and sets the same values.
 //!
+//! A group (of a drawing's layers, or of rows) moves the same way, its box round everything it
+//! holds; its menu's Enter Group picks the bottom one inside it. A group's pivot follows the
+//! middle of what it holds as that is painted, moved in or out, or transformed.
+//!
 //! With a selection on a pixel layer the tool works on the selected pixels instead (see
 //! `selection`): the box frames them, a handle scales them about the opposite handle and the
 //! rotation handle turns them about the box's middle (both about their temporary pivot while
@@ -23,11 +27,12 @@ use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
 use tooncraft_engine::distort::{Distortion, square_to_quad};
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
+use tooncraft_engine::groups;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::{DrawingLayer, Id};
-use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds};
+use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds, parents_at};
 
-use super::keys::{key, value_at};
+use super::keys::{key, value_of};
 use super::{Editor, Snapshot};
 
 // ---- the gizmo's looks (interface units, colours as 0xRRGGBB) ----
@@ -182,6 +187,10 @@ pub enum TransformAction {
     ToggleTemporaryPivot,
     ResetTransform,
     Duplicate,
+    /// The layer merged onto the one under it.
+    MergeDown,
+    /// With a group chosen: the bottom layer (or row) right inside it is chosen instead.
+    EnterGroup,
 }
 
 /// The transform menu: where it points (interface units) and its groups of actions with labels.
@@ -253,9 +262,10 @@ struct Drag {
     time: Option<f64>,
     moved: bool,
     before: Snapshot,
-    layer: Id,
     /// It holds lifted pixels, not the layer.
     lift: bool,
+    /// What it moves when not lifted pixels.
+    target: Option<Target>,
     /// The layer's transform at the frame (keys over plain values) as the press began, and the
     /// same about the pivot the gizmo shows (its box's middle when it had none).
     was: Transform,
@@ -373,8 +383,45 @@ struct Framed {
     parent: Affine,
     full: Affine,
     was: Transform,
-    layer: Id,
     lift: bool,
+    /// What it frames when not lifted pixels.
+    target: Option<Target>,
+}
+
+/// What the transform tool moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    /// Layer `index` of the current drawing (a group of layers among them).
+    Layer(usize),
+    /// Row `index` of the scene: a group of rows.
+    Row(usize),
+}
+
+/// Whether a pivot follows its content: on, and no transform keys kept.
+fn follows(t: &Transform, keys: &Keyframes) -> bool {
+    t.auto_pivot && !tooncraft_engine::transform::has_keys(keys)
+}
+
+/// The middle of a box `[x0, y0, x1, y1]`.
+fn middle(b: [f32; 4]) -> Vec2 {
+    Vec2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+}
+
+/// `t` (in a parent shown on the screen through `parent`) mirrored across the screen's upright line
+/// through its pivot (`across`), or its level one: the scale that way turned round and the turn
+/// mirrored, the pivot staying where it is.
+fn flipped(t: Transform, parent: Affine, across: bool) -> Transform {
+    let linear = |m: Affine| Affine { e: 0.0, f: 0.0, ..m };
+    let one_way = if across { Affine { a: -1.0, ..Affine::IDENTITY } } else { Affine { d: -1.0, ..Affine::IDENTITY } };
+    let Some(back) = parent.inverse() else { return t };
+    // the screen's mirror as the parent sees it
+    let mirror = linear(parent).then(one_way).then(linear(back));
+    let turned = one_way.then(Affine::rotate(t.rotation)).then(mirror).rotation();
+    // of the turns that give the same, the one the mirror of the old makes
+    let mirrored = -t.rotation - 2.0 * parent.rotation();
+    let rotation = turned + TAU * ((mirrored - turned) / TAU).round();
+    let scale = if across { Vec2::new(-t.scale.x, t.scale.y) } else { Vec2::new(t.scale.x, -t.scale.y) };
+    Transform { rotation, scale, ..t }
 }
 
 /// The screen-space box of points.
@@ -531,8 +578,8 @@ impl Editor {
         if !mode.bends() {
             return true;
         }
-        let Some(i) = self.transform_target() else { return false };
-        self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.is_vector())
+        let Some(Target::Layer(i)) = self.transform_target() else { return false };
+        self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.is_vector() && !l.is_group())
     }
 
     /// The mode waiting for the answer to whether to edit the layer's whole content.
@@ -578,52 +625,206 @@ impl Editor {
 
     // ---- what the tool works on ----
 
-    /// The layer the tool moves: the selected layer of the current drawing, if it shows and isn't
-    /// locked (and its row neither); its index.
-    pub(super) fn transform_target(&self) -> Option<usize> {
+    /// What the tool moves: the selected row when it is a group of rows, else the selected layer
+    /// of the current drawing (a group of layers too); none when the row, or the layer, is hidden
+    /// or locked (the groups they are in, and what a group holds, aren't looked at).
+    pub(super) fn transform_target(&self) -> Option<Target> {
         let row = self.clip()?.layers.get(self.layer)?;
         if !row.visible || row.locked {
             return None;
         }
+        if row.is_group() {
+            return Some(Target::Row(self.layer));
+        }
         let i = self.selected_drawing_layer();
         let l = self.current_drawing()?.layers.get(i)?;
-        (l.visible && !l.locked).then_some(i)
+        (l.visible && !l.locked).then_some(Target::Layer(i))
+    }
+
+    /// The target's id, its plain transform and keys, and the current frame as its keys count
+    /// frames (from its drawing's first; a group of rows': from the scene's, at 0).
+    fn target_parts(&self, t: Target) -> Option<(Id, &Transform, &Keyframes, i64)> {
+        match t {
+            Target::Layer(i) => {
+                let l = self.current_drawing()?.layers.get(i)?;
+                Some((l.id, &l.transform, &l.keyframes, self.local_frame()?))
+            }
+            Target::Row(i) => {
+                let r = self.clip()?.layers.get(i)?;
+                Some((r.id, &r.transform, &r.keyframes, i64::from(self.frame) - 1))
+            }
+        }
+    }
+
+    /// The target's id and its transform at the frame (keys over plain values).
+    fn target_now(&self, t: Target) -> Option<(Id, Transform)> {
+        let (id, plain, keys, local) = self.target_parts(t)?;
+        Some((id, plain.tweened(keys, local)))
+    }
+
+    /// Whether the target is a group (of layers or of rows).
+    fn target_is_group(&self, t: Target) -> bool {
+        match t {
+            Target::Layer(i) => {
+                self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(DrawingLayer::is_group)
+            }
+            Target::Row(_) => true,
+        }
     }
 
     /// The maps from the target's parent and from its content to the screen.
-    fn target_maps(&self, index: usize) -> Option<(Affine, Affine)> {
-        let world = self.drawing_layer_world(index)?;
-        let l = self.current_drawing()?.layers.get(index)?;
-        let local = self.local_frame()?;
-        let own = l.transform_at(local, self.fps(), self.effects_enabled).matrix();
+    fn target_maps(&self, t: Target) -> Option<(Affine, Affine)> {
         let screen = self.view.to_screen();
-        // the parent's map: the world with the layer's own transform taken off
-        let parent = own.inverse().map_or(Affine::IDENTITY, |inv| inv.then(world));
-        Some((parent.then(screen), world.then(screen)))
+        match t {
+            Target::Layer(index) => {
+                let l = self.current_drawing()?.layers.get(index)?;
+                let local = self.local_frame()?;
+                // a group's own transform is drawn without its effects' changes
+                let world = if l.is_group() {
+                    let row = self.clip()?.layers.get(self.layer)?;
+                    let m = l.matrix_at(local, self.fps(), false);
+                    if row.groups.is_empty() { m } else { m.then(parents_at(&row.groups, i64::from(self.frame) - 1)) }
+                } else {
+                    self.drawing_layer_world(index)?
+                };
+                let modifiers = self.effects_enabled && !l.is_group();
+                let own = l.transform_at(local, self.fps(), modifiers).matrix();
+                // the parent's map: the world with the layer's own transform taken off
+                let parent = own.inverse().map_or(Affine::IDENTITY, |inv| inv.then(world));
+                Some((parent.then(screen), world.then(screen)))
+            }
+            Target::Row(i) => {
+                let r = self.clip()?.layers.get(i)?;
+                let parent = parents_at(&r.groups, i64::from(self.frame) - 1);
+                Some((parent.then(screen), r.group_matrix_at(self.frame).then(screen)))
+            }
+        }
     }
 
     /// The target's content box and pivot (its own coordinates), its pivot set to its box's
-    /// middle when it has none.
-    fn target_box(&mut self, index: usize) -> Option<([f32; 4], Vec2)> {
-        let row = self.project.scenes.get(self.scene)?.layers.get(self.layer)?;
-        let l = row.drawings.get(row.drawing_at(self.frame)?)?.layers.get(index)?;
-        let r = content_bounds(&mut self.xf.bounds, l);
-        if r.is_empty() {
-            return None;
-        }
-        let b = [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32];
-        let pivot = l.transform.pivot.unwrap_or(Vec2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0));
+    /// middle when it has none: a group's box takes in what is in it.
+    fn target_box(&mut self, t: Target) -> Option<([f32; 4], Vec2)> {
+        let (frame, fx) = (self.frame, self.effects_enabled);
+        let clip = self.project.scenes.get(self.scene)?;
+        let cache = &mut self.xf.bounds;
+        let (b, transform) = match t {
+            Target::Layer(index) => {
+                let row = clip.layers.get(self.layer)?;
+                let d = row.drawings.get(row.drawing_at(frame)?)?;
+                let l = d.layers.get(index)?;
+                let b = if l.is_group() {
+                    let local = i64::from(frame) - i64::from(d.start);
+                    d.group_bounds(index, local, clip.fps, fx, |l| content_bounds(cache, l))?
+                } else {
+                    let r = content_bounds(cache, l);
+                    if r.is_empty() {
+                        return None;
+                    }
+                    [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
+                };
+                (b, l.transform)
+            }
+            Target::Row(i) => {
+                let b = clip.row_group_bounds(i, frame, fx, |_, l| content_bounds(cache, l))?;
+                (b, clip.layers.get(i)?.transform)
+            }
+        };
+        let pivot = transform.pivot.unwrap_or(Vec2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0));
         Some((b, pivot))
     }
 
+    // ---- groups' pivots ----
+
+    /// Keeps the pivots of groups `gs` of the current drawing on the middle of what each holds
+    /// (those following their content and keeping no transform keys), each one's position moved
+    /// so nothing shows moved. Whether any moved.
+    pub(super) fn recentre_layer_groups(&mut self, gs: &[usize]) -> bool {
+        // what each group passes on as the list has it now
+        self.settle_groups();
+        let (frame, fps) = (self.frame, self.fps());
+        let cache = &mut self.xf.bounds;
+        let Some(row) = self.project.scenes.get(self.scene).and_then(|c| c.layers.get(self.layer)) else {
+            return false;
+        };
+        let Some(k) = row.drawing_at(frame) else { return false };
+        let Some(d) = row.drawings.get(k) else { return false };
+        let local = i64::from(frame) - i64::from(d.start);
+        let centres: Vec<(usize, Vec2)> = gs
+            .iter()
+            .filter(|&&g| d.layers.get(g).is_some_and(|l| l.is_group() && follows(&l.transform, &l.keyframes)))
+            .filter_map(|&g| d.group_bounds(g, local, fps, false, |l| content_bounds(cache, l)).map(|b| (g, middle(b))))
+            .collect();
+        let (scene, layer) = (self.scene, self.layer);
+        let Some(d) = self
+            .project
+            .scenes
+            .get_mut(scene)
+            .and_then(|c| c.layers.get_mut(layer))
+            .and_then(|r| r.drawings.get_mut(k))
+        else {
+            return false;
+        };
+        let mut moved = false;
+        for (g, c) in centres {
+            if let Some(l) = d.layers.get_mut(g)
+                && l.transform.pivot != Some(c)
+            {
+                l.transform = l.transform.with_pivot(c);
+                moved = true;
+            }
+        }
+        if moved {
+            self.settle_groups();
+        }
+        moved
+    }
+
+    /// The same for groups of rows `gs`.
+    pub(super) fn recentre_row_groups(&mut self, gs: &[usize]) -> bool {
+        self.settle_groups();
+        let frame = self.frame;
+        let cache = &mut self.xf.bounds;
+        let Some(clip) = self.project.scenes.get(self.scene) else { return false };
+        let centres: Vec<(usize, Vec2)> = gs
+            .iter()
+            .filter(|&&g| clip.layers.get(g).is_some_and(|r| r.is_group() && follows(&r.transform, &r.keyframes)))
+            .filter_map(|&g| {
+                clip.row_group_bounds(g, frame, false, |_, l| content_bounds(cache, l)).map(|b| (g, middle(b)))
+            })
+            .collect();
+        let Some(clip) = self.project.scenes.get_mut(self.scene) else { return false };
+        let mut moved = false;
+        for (g, c) in centres {
+            if let Some(r) = clip.layers.get_mut(g)
+                && r.transform.pivot != Some(c)
+            {
+                r.transform = r.transform.with_pivot(c);
+                moved = true;
+            }
+        }
+        if moved {
+            self.settle_groups();
+        }
+        moved
+    }
+
+    /// Recentres the groups holding layer `layer` of the current drawing (after its content or
+    /// transform changed).
+    pub(super) fn recentre_holders(&mut self, layer: Id) -> bool {
+        let Some(d) = self.current_drawing() else { return false };
+        let Some(i) = d.layers.iter().position(|l| l.id == layer) else { return false };
+        let gs = groups::ancestors(&d.layers, i);
+        self.recentre_layer_groups(&gs)
+    }
+
     /// What the gizmo frames: the selected pixels lifted out of the selected layer while there is
-    /// a selection, else the layer.
+    /// a selection, else the target.
     fn framed(&mut self) -> Option<Framed> {
         let screen = self.view.to_screen();
         if self.lift_target().is_some() {
             let lift = self.ensure_lift()?;
-            let (bounds, middle, transform, matrix, layer) =
-                (lift.frame_bounds(), lift.middle(), lift.transform, lift.matrix(), lift.layer);
+            let (bounds, middle, transform, matrix) =
+                (lift.frame_bounds(), lift.middle(), lift.transform, lift.matrix());
             let parent = self.lift_world()?.then(screen);
             let pivot = if self.sel.temporary_pivot { self.sel.pivot.unwrap_or(middle) } else { middle };
             return Some(Framed {
@@ -632,17 +833,15 @@ impl Editor {
                 parent,
                 full: matrix.then(parent),
                 was: transform,
-                layer,
                 lift: true,
+                target: None,
             });
         }
-        let index = self.transform_target()?;
-        let (bounds, pivot) = self.target_box(index)?;
-        let (parent, full) = self.target_maps(index)?;
-        let local = self.local_frame()?;
-        let l = self.current_drawing()?.layers.get(index)?;
-        let (layer, was) = (l.id, l.transform.tweened(&l.keyframes, local));
-        Some(Framed { bounds, pivot, parent, full, was, layer, lift: false })
+        let target = self.transform_target()?;
+        let (bounds, pivot) = self.target_box(target)?;
+        let (parent, full) = self.target_maps(target)?;
+        let (_, was) = self.target_now(target)?;
+        Some(Framed { bounds, pivot, parent, full, was, lift: false, target: Some(target) })
     }
 
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
@@ -656,7 +855,6 @@ impl Editor {
             return self.bent_gizmo(&f);
         }
         let (b, pivot, full) = (f.bounds, f.pivot, f.full);
-        let index = self.selected_drawing_layer();
         let density = self.viewport.density.max(1e-3);
         let pl = places(full, b, pivot, density);
         let pt = |p: Vec2| GizmoPoint { x: p.x / density, y: p.y / density };
@@ -665,8 +863,10 @@ impl Editor {
             handles.extend(pl.handles.iter().skip(4).map(|p| pt(*p)));
         }
         let dragging_pivot = self.xf.drag.as_ref().is_some_and(|d| d.grab == Grab::Pivot && d.moved);
-        let (path, path_keys) =
-            if self.xf.motion_path && !f.lift { self.motion_path(index, density) } else { (Vec::new(), Vec::new()) };
+        let (path, path_keys) = match f.target {
+            Some(t) if self.xf.motion_path => self.motion_path(t, density),
+            _ => (Vec::new(), Vec::new()),
+        };
         // lifted pixels have no pivot of their own unless the temporary one is on
         let pivot_shown = pl.pivot_shown && (!f.lift || self.sel.temporary_pivot);
         Some(TransformGizmo {
@@ -785,33 +985,41 @@ impl Editor {
         if warp { lift.distortion.perspective.back(fr) } else { Some(fr) }
     }
 
-    /// The motion path of the target (when its position is keyed): where its pivot shows on each
-    /// frame of its drawing, and on the frames with position keys.
-    fn motion_path(&self, index: usize, density: f32) -> (Vec<GizmoPoint>, Vec<GizmoPoint>) {
+    /// The motion path of the target (when its position has two keys or more): where its pivot
+    /// shows on each frame from its first position key to its last, and on each key.
+    fn motion_path(&self, t: Target, density: f32) -> (Vec<GizmoPoint>, Vec<GizmoPoint>) {
         let none = (Vec::new(), Vec::new());
-        let (Some(clip), Some(d)) = (self.clip(), self.current_drawing()) else { return none };
-        let Some(row) = clip.layers.get(self.layer) else { return none };
-        let Some(l) = d.layers.get(index) else { return none };
-        let keyed = [keyframes::POSITION, keyframes::POSITION_X, keyframes::POSITION_Y]
-            .iter()
-            .filter_map(|c| l.keyframes.channel(c))
-            .flat_map(|c| c.keys.iter().map(|k| k.frame))
-            .collect::<Vec<i64>>();
-        if keyed.is_empty() {
-            return none;
-        }
+        let Some(clip) = self.clip() else { return none };
+        let Some((_, plain, keys, _)) = self.target_parts(t) else { return none };
+        let Some(c) = keys.channel(keyframes::POSITION).filter(|c| c.keys.len() >= 2) else { return none };
+        let mut frames: Vec<i64> = c.keys.iter().map(|k| k.frame).collect();
+        frames.sort_unstable();
+        frames.dedup();
+        let (Some(&first), Some(&last)) = (frames.first(), frames.last()) else { return none };
         let screen = self.view.to_screen();
-        let pivot = l.transform.pivot_point();
-        let at = |local: i64| {
-            let frame = u32::try_from(i64::from(d.start) + local).unwrap_or(d.start);
-            let p = screen.apply(row.world_of(l, frame, local, clip.fps, self.effects_enabled).apply(pivot));
+        let pivot = plain.pivot_point();
+        let pt = move |p: Vec2| {
+            let p = screen.apply(p);
             GizmoPoint { x: p.x / density, y: p.y / density }
         };
-        let dots = (0..i64::from(d.length.max(1))).map(at).collect();
-        let mut keys: Vec<i64> = keyed;
-        keys.sort_unstable();
-        keys.dedup();
-        (dots, keys.into_iter().map(at).collect())
+        // where the pivot shows at a frame counted as its keys are
+        let at: Box<dyn Fn(i64) -> Option<GizmoPoint> + '_> = match t {
+            Target::Layer(index) => {
+                let (Some(row), Some(d)) = (clip.layers.get(self.layer), self.current_drawing()) else { return none };
+                let Some(l) = d.layers.get(index) else { return none };
+                let fx = self.effects_enabled && !l.is_group();
+                Box::new(move |local: i64| {
+                    let frame = u32::try_from(i64::from(d.start) + local).ok()?;
+                    Some(pt(row.world_of(l, frame, local, clip.fps, fx).apply(pivot)))
+                })
+            }
+            Target::Row(i) => {
+                let Some(r) = clip.layers.get(i) else { return none };
+                Box::new(move |local: i64| Some(pt(r.group_matrix_at(u32::try_from(local + 1).ok()?).apply(pivot))))
+            }
+        };
+        let dots = (first..=last).filter_map(&at).collect();
+        (dots, frames.into_iter().filter_map(&at).collect())
     }
 
     // ---- presses ----
@@ -860,7 +1068,7 @@ impl Editor {
         } else {
             Grab::Move { on_box }
         };
-        let (layer, was) = (f.layer, f.was);
+        let was = f.was;
         // lifted pixels scale about the opposite handle and turn about their box's middle (both
         // about the temporary pivot while it is on)
         let anchor = match grab {
@@ -885,8 +1093,8 @@ impl Editor {
             time: self.pen_time,
             moved: false,
             before: self.snapshot(),
-            layer,
             lift: f.lift,
+            target: f.target,
             was,
             start,
             parent,
@@ -942,6 +1150,11 @@ impl Editor {
             self.bend(&drag, k, at);
             return;
         }
+        // each move starts again from the project as the press found it (what snapping pulls to
+        // stays where it was then)
+        if !drag.lift {
+            self.project = drag.before.project.clone();
+        }
         let new = self.dragged(&drag, at, density);
         if drag.lift {
             if drag.grab == Grab::Pivot {
@@ -953,9 +1166,9 @@ impl Editor {
             self.changed();
             return;
         }
-        // each move starts again from the project as the press found it
-        self.project = drag.before.project.clone();
-        self.set_target_transform(drag.layer, &drag.was, &new);
+        if let Some(t) = drag.target {
+            self.set_target_transform(t, &drag.was, &new);
+        }
         self.changed();
     }
 
@@ -1006,10 +1219,27 @@ impl Editor {
             return;
         }
         if self.project != drag.before.project {
+            self.recentre_after(drag.target);
             self.history.record(drag.before);
             self.merging = None;
         }
         self.changed();
+    }
+
+    /// After target `t` was moved, turned or scaled: the groups holding it follow their content.
+    fn recentre_after(&mut self, t: Option<Target>) {
+        match t {
+            Some(Target::Layer(i)) => {
+                if let Some(id) = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.id) {
+                    self.recentre_holders(id);
+                }
+            }
+            Some(Target::Row(i)) => {
+                let gs = self.clip().map(|c| groups::ancestors(&c.layers, i)).unwrap_or_default();
+                self.recentre_row_groups(&gs);
+            }
+            None => {}
+        }
     }
 
     /// The press is called off: the layer goes back.
@@ -1041,7 +1271,11 @@ impl Editor {
         let start = drag.start;
         let from_parent = drag.parent.inverse().unwrap_or(Affine::IDENTITY);
         let reach = SNAP_DISTANCE * density;
-        let targets = if self.xf.snapping { self.snap_targets(drag.layer) } else { Targets::default() };
+        let targets = match drag.target {
+            Some(t) if self.xf.snapping => self.snap_targets(Some(t)),
+            _ if self.xf.snapping => self.snap_targets(None),
+            _ => Targets::default(),
+        };
         let pivot = start.pivot_point();
         let pivot_screen = drag.full.apply(pivot);
         match drag.grab {
@@ -1168,9 +1402,10 @@ impl Editor {
         }
     }
 
-    /// The boxes snapping pulls to (screen units): the canvas's and every other visible layer's
-    /// on the frame.
-    fn snap_targets(&mut self, except: Id) -> Targets {
+    /// The boxes snapping pulls to (screen units): the canvas's, and those of every layer and group
+    /// of layers showing on the frame but the target itself (what a group target holds stays; for
+    /// lifted pixels, their layer is left out).
+    fn snap_targets(&mut self, except: Option<Target>) -> Targets {
         let mut t = Targets::default();
         let screen = self.view.to_screen();
         let (w, h) = self.canvas_size();
@@ -1179,66 +1414,93 @@ impl Editor {
             .map(|&(x, y)| screen.apply(Vec2::new(x, y)))
             .collect();
         t.add_box(aabb(&page));
-        let frame = self.frame;
-        let fx = self.effects_enabled;
+        let (frame, fx, selected_row) = (self.frame, self.effects_enabled, self.layer);
+        // the current drawing's layer left out
+        let left_out = match except {
+            Some(Target::Layer(i)) => Some(i),
+            Some(Target::Row(_)) => None,
+            None => Some(self.selected_drawing_layer()),
+        };
+        let cache = &mut self.xf.bounds;
         let Some(clip) = self.project.scenes.get(self.scene) else { return t };
-        let mut boxes = Vec::new();
-        for row in clip.layers.iter().filter(|r| r.visible) {
+        let shows = |k: usize| {
+            !groups::hidden_by(&clip.layers, k, |r| !r.visible)
+                && groups::ancestors(&clip.layers, k)
+                    .into_iter()
+                    .all(|g| clip.layers.get(g).is_some_and(|g| g.shows_on(frame)))
+        };
+        for (k, row) in clip.layers.iter().enumerate() {
+            if row.is_group() || !shows(k) {
+                continue;
+            }
             let Some(d) = row.drawing_at(frame).and_then(|i| row.drawings.get(i)) else { continue };
             let local = i64::from(frame) - i64::from(d.start);
-            for l in d.layers.iter().filter(|l| l.visible && l.id != except) {
-                let r = content_bounds(&mut self.xf.bounds, l);
-                if r.is_empty() {
+            for (j, l) in d.layers.iter().enumerate() {
+                if groups::hidden_by(&d.layers, j, |l| !l.visible) || (k == selected_row && left_out == Some(j)) {
                     continue;
                 }
-                let m = row.world_of(l, frame, local, clip.fps, fx).then(screen);
-                let b = mapped_bounds(m, r);
-                boxes.push([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
+                let corners: Vec<Vec2> = if l.is_group() {
+                    let Some([x0, y0, x1, y1]) = d.group_bounds(j, local, clip.fps, fx, |l| content_bounds(cache, l))
+                    else {
+                        continue;
+                    };
+                    let m = row.world_of(l, frame, local, clip.fps, false).then(screen);
+                    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].iter().map(|&(x, y)| m.apply(Vec2::new(x, y))).collect()
+                } else {
+                    let r = content_bounds(cache, l);
+                    if r.is_empty() {
+                        continue;
+                    }
+                    let b = mapped_bounds(row.world_of(l, frame, local, clip.fps, fx).then(screen), r);
+                    vec![Vec2::new(b.x0 as f32, b.y0 as f32), Vec2::new(b.x1 as f32, b.y1 as f32)]
+                };
+                t.add_box(aabb(&corners));
             }
-        }
-        for b in boxes {
-            t.add_box(b);
         }
         t
     }
 
     // ---- changing the transform ----
 
-    /// Writes `new` over the layer `layer` of the current drawing (whose transform at the frame
-    /// was `was`) through the keyframe rules, part by part: only the parts that changed.
-    fn set_target_transform(&mut self, layer: Id, was: &Transform, new: &Transform) {
-        let Some(local) = self.local_frame() else { return };
+    /// Writes `new` over the target `t` (whose transform at the frame was `was`) through the
+    /// keyframe rules, part by part: only the parts that changed. What a group holds follows it.
+    fn set_target_transform(&mut self, t: Target, was: &Transform, new: &Transform) {
+        let Some((id, _, _, local)) = self.target_parts(t) else { return };
         let (auto, first, easing) =
             (self.auto_keys && self.keyframe_mode, self.first_frame_key, self.default_easing.clone());
-        let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.iter_mut().find(|l| l.id == layer)) else {
-            return;
-        };
-        if new.pivot != was.pivot || new.auto_pivot != was.auto_pivot {
-            // the pivot is never keyed
-            l.transform.pivot = new.pivot;
-            l.transform.auto_pivot = new.auto_pivot;
-        }
         let rule = Rule { local, auto, first, easing: &easing };
-        if new.position != was.position {
-            rule.position(l, new.position);
+        match t {
+            Target::Layer(_) => {
+                if let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.iter_mut().find(|l| l.id == id)) {
+                    rule.apply(&mut l.transform, &mut l.keyframes, was, new);
+                }
+            }
+            Target::Row(_) => {
+                if let Some(r) = self.clip_mut().and_then(|c| c.layers.iter_mut().find(|r| r.id == id)) {
+                    rule.apply(&mut r.transform, &mut r.keyframes, was, new);
+                }
+            }
         }
-        if new.rotation != was.rotation {
-            rule.float(l, keyframes::ROTATION, new.rotation, |t, v| t.rotation = v);
-        }
-        if new.scale.x != was.scale.x {
-            rule.float(l, keyframes::SCALE_X, new.scale.x, |t, v| t.scale.x = v);
-        }
-        if new.scale.y != was.scale.y {
-            rule.float(l, keyframes::SCALE_Y, new.scale.y, |t, v| t.scale.y = v);
+        if self.target_is_group(t) {
+            self.settle_groups();
         }
     }
 
-    /// The Transform card's values for the selected layer at the current frame (none on an empty
-    /// frame).
+    /// What the Properties panel's Transform card shows: the selected row when it is a group of
+    /// rows, else the selected layer of the current drawing (none on an empty frame).
+    fn card_target(&self) -> Option<Target> {
+        let row = self.clip()?.layers.get(self.layer)?;
+        if row.is_group() {
+            return Some(Target::Row(self.layer));
+        }
+        self.current_drawing()?;
+        Some(Target::Layer(self.selected_drawing_layer()))
+    }
+
+    /// The Transform card's values for the selected layer (or group of rows) at the current frame
+    /// (none on an empty frame).
     pub fn transform_values(&self) -> Option<TransformValues> {
-        let d = self.current_drawing()?;
-        let l = d.layers.get(self.selected_drawing_layer())?;
-        let t = l.transform.tweened(&l.keyframes, self.local_frame()?);
+        let (_, t) = self.target_now(self.card_target()?)?;
         let deg = t.rotation.to_degrees();
         let texts = vec![
             number_text(t.position.x, 1),
@@ -1262,10 +1524,8 @@ impl Editor {
         if !value.is_finite() {
             return false;
         }
-        let Some(local) = self.local_frame() else { return false };
-        let i = self.selected_drawing_layer();
-        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
-        let (id, was) = (l.id, l.transform.tweened(&l.keyframes, local));
+        let Some(target) = self.card_target() else { return false };
+        let Some((_, was)) = self.target_now(target) else { return false };
         let mut new = was;
         match field {
             TransformField::X => new.position.x = value,
@@ -1279,13 +1539,15 @@ impl Editor {
         }
         self.step(|e| {
             let before = e.project.clone();
-            e.set_target_transform(id, &was, &new);
+            e.set_target_transform(target, &was, &new);
+            e.recentre_after(Some(target));
             e.project != before
         })
     }
 
-    /// Flips the selected layer across (or up and down) about its pivot: its scale that way turned
-    /// round. One undo step.
+    /// Flips the target across (or up and down) on the screen, about its pivot: mirrored across the
+    /// screen's upright (or level) line through the pivot, which stays put: one of its scales turned
+    /// round and its turn mirrored with it. One undo step.
     pub fn flip_layer(&mut self, horizontally: bool) -> bool {
         if self.lift_target().is_some() {
             // lifted pixels flip about their box's middle (their temporary pivot while it is on)
@@ -1304,26 +1566,33 @@ impl Editor {
             self.changed();
             return true;
         }
-        let Some(index) = self.transform_target() else { return false };
-        let Some(local) = self.local_frame() else { return false };
-        let Some((_, pivot)) = self.target_box(index) else { return false };
-        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(index)) else { return false };
-        let id = l.id;
-        let was = Transform { pivot: Some(pivot), ..l.transform.tweened(&l.keyframes, local) };
-        let had_pivot = l.transform.pivot.is_some();
-        let mut new = was;
-        if horizontally {
-            new.scale.x = -new.scale.x;
-        } else {
-            new.scale.y = -new.scale.y;
-        }
+        let Some(target) = self.transform_target() else { return false };
+        let Some((_, pivot)) = self.target_box(target) else { return false };
+        let Some((parent, _)) = self.target_maps(target) else { return false };
+        let Some((id, plain, _, _)) = self.target_parts(target) else { return false };
+        let had_pivot = plain.pivot.is_some();
+        let Some((_, now)) = self.target_now(target) else { return false };
+        let was = Transform { pivot: Some(pivot), ..now };
+        let new = flipped(was, parent, horizontally);
         self.step(|e| {
-            if !had_pivot
-                && let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.iter_mut().find(|l| l.id == id))
-            {
-                l.transform = l.transform.with_pivot(pivot);
+            if !had_pivot {
+                // the pivot the flip turns about stays
+                match target {
+                    Target::Layer(_) => {
+                        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.iter_mut().find(|l| l.id == id))
+                        {
+                            l.transform = l.transform.with_pivot(pivot);
+                        }
+                    }
+                    Target::Row(_) => {
+                        if let Some(r) = e.clip_mut().and_then(|c| c.layers.iter_mut().find(|r| r.id == id)) {
+                            r.transform = r.transform.with_pivot(pivot);
+                        }
+                    }
+                }
             }
-            e.set_target_transform(id, &was, &new);
+            e.set_target_transform(target, &was, &new);
+            e.recentre_after(Some(target));
             true
         })
     }
@@ -1337,7 +1606,6 @@ impl Editor {
             return None;
         }
         let gizmo = self.transform_gizmo()?;
-        let index = self.transform_target()?;
         let density = self.viewport.density.max(1e-3);
         let f = self.framed()?;
         let vp = self.viewport;
@@ -1350,7 +1618,6 @@ impl Editor {
             let p = f.full.apply(f.pivot);
             GizmoPoint { x: p.x / density, y: p.y / density }
         };
-        let l = self.current_drawing()?.layers.get(index)?;
         let on_screen = pivot_point.x >= left / density
             && pivot_point.x <= (vp.width - right) / density
             && pivot_point.y >= top / density
@@ -1364,19 +1631,23 @@ impl Editor {
             let duplicate = TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() };
             return Some(TransformMenu { x: anchor.x, y: anchor.y, groups: vec![vec![pivot], vec![duplicate]] });
         }
-        let mut first = vec![TransformMenuItem {
-            action: TransformAction::TogglePivotEditing,
-            label: if self.xf.pivot_editing { "Disable Pivot Editing" } else { "Enable Pivot Editing" }.to_owned(),
-        }];
-        let keyed = CHANNELS.iter().any(|c| l.keyframes.channel(c).is_some());
-        if !l.is_vector() && (keyed || !l.transform.is_identity()) {
-            first.push(TransformMenuItem {
-                action: TransformAction::ResetTransform,
-                label: "Reset Transform".to_owned(),
-            });
+        let target = f.target?;
+        let item = |action, label: &str| TransformMenuItem { action, label: label.to_owned() };
+        let mut first = vec![item(
+            TransformAction::TogglePivotEditing,
+            if self.xf.pivot_editing { "Disable Pivot Editing" } else { "Enable Pivot Editing" },
+        )];
+        if self.resettable(target) {
+            first.push(item(TransformAction::ResetTransform, "Reset Transform"));
         }
-        let groups =
-            vec![first, vec![TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() }]];
+        let mut second = vec![item(TransformAction::Duplicate, "Duplicate")];
+        if self.merge_offered(target) {
+            second.push(item(TransformAction::MergeDown, "Merge Down"));
+        }
+        let mut groups = vec![first, second];
+        if self.group_entry(target).is_some() {
+            groups.push(vec![item(TransformAction::EnterGroup, "Enter Group")]);
+        }
         Some(TransformMenu { x: anchor.x, y: anchor.y, groups })
     }
 
@@ -1399,11 +1670,65 @@ impl Editor {
                 true
             }
             TransformAction::ResetTransform => self.reset_transform(),
-            TransformAction::Duplicate => {
+            TransformAction::Duplicate => match self.transform_target() {
+                Some(Target::Row(i)) => self.duplicate_layer(i),
+                _ => {
+                    let i = self.selected_drawing_layer();
+                    self.duplicate_drawing_layer(i)
+                }
+            },
+            TransformAction::MergeDown => {
                 let i = self.selected_drawing_layer();
-                self.duplicate_drawing_layer(i)
+                self.merge_down(i)
+            }
+            TransformAction::EnterGroup => self.enter_group(),
+        }
+    }
+
+    /// Whether the menu offers Merge Down for `t`: a layer of the current drawing other than its
+    /// bottom one at the top level, that merges with the one under it.
+    fn merge_offered(&self, t: Target) -> bool {
+        let Target::Layer(i) = t else { return false };
+        let Some(d) = self.current_drawing() else { return false };
+        let bottom = d.layers.iter().rposition(|l| l.depth == 0);
+        bottom != Some(i) && super::merges_down(&d.layers, i)
+    }
+
+    /// Whether Reset Transform is offered for `t`: a pixel layer moved, turned, scaled or keyed.
+    fn resettable(&self, t: Target) -> bool {
+        let Target::Layer(i) = t else { return false };
+        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
+        let keyed = CHANNELS.iter().any(|c| l.keyframes.channel(c).is_some());
+        !l.is_vector() && !l.is_group() && (keyed || !l.transform.is_identity())
+    }
+
+    /// The entry Enter Group picks in group `t`: the bottom one right inside it (none for an empty
+    /// group or a layer).
+    fn group_entry(&self, t: Target) -> Option<Target> {
+        match t {
+            Target::Layer(g) => {
+                let d = self.current_drawing()?;
+                d.layers.get(g).filter(|l| l.is_group())?;
+                groups::children(&d.layers, g).last().map(|&i| Target::Layer(i))
+            }
+            Target::Row(g) => {
+                let c = self.clip()?;
+                c.layers.get(g).filter(|r| r.is_group())?;
+                groups::children(&c.layers, g).last().map(|&i| Target::Row(i))
             }
         }
+    }
+
+    /// Enter Group (the transform menu, with a group chosen): the bottom layer or row right inside
+    /// it becomes the chosen one (a folded group stays folded). No undo step.
+    pub fn enter_group(&mut self) -> bool {
+        let Some(target) = self.transform_target() else { return false };
+        match self.group_entry(target) {
+            Some(Target::Layer(i)) => self.select_drawing_layer(i),
+            Some(Target::Row(i)) => self.select_layer(i),
+            None => return false,
+        }
+        true
     }
 
     /// Reset Transform: the selected layer back where its content was drawn, its transform's keys
@@ -1434,36 +1759,65 @@ impl Rule<'_> {
         k.channel(channel).is_some() || self.auto
     }
 
-    fn float(&self, l: &mut DrawingLayer, channel: &str, v: f32, set: impl FnOnce(&mut Transform, f32)) {
-        if self.keyed(&l.keyframes, channel) {
-            let base = self.first.then(|| value_at(l, channel, 0)).flatten();
-            key(&mut l.keyframes, channel, self.local, KeyValue::Float(v), self.easing, base);
+    /// Sets `channel` of the transform `t` with keys `k` (an entry's) to `v`.
+    fn float(
+        &self,
+        t: &mut Transform,
+        k: &mut Keyframes,
+        channel: &str,
+        v: f32,
+        set: impl FnOnce(&mut Transform, f32),
+    ) {
+        if self.keyed(k, channel) {
+            let base = self.first.then(|| value_of(t, 1.0, k, channel, 0)).flatten();
+            key(k, channel, self.local, KeyValue::Float(v), self.easing, base);
         } else {
-            set(&mut l.transform, v);
+            set(t, v);
         }
     }
 
     /// A move: the position channel (keeping a key's motion path handles), or across and down
     /// where only those are keyed, or the plain position.
-    fn position(&self, l: &mut DrawingLayer, p: Vec2) {
-        let k = &l.keyframes;
+    fn position(&self, t: &mut Transform, k: &mut Keyframes, p: Vec2) {
         let split = k.channel(keyframes::POSITION).is_none()
             && (k.channel(keyframes::POSITION_X).is_some() || k.channel(keyframes::POSITION_Y).is_some());
         if split {
-            self.float(l, keyframes::POSITION_X, p.x, |t, v| t.position.x = v);
-            self.float(l, keyframes::POSITION_Y, p.y, |t, v| t.position.y = v);
+            self.float(t, k, keyframes::POSITION_X, p.x, |t, v| t.position.x = v);
+            self.float(t, k, keyframes::POSITION_Y, p.y, |t, v| t.position.y = v);
             return;
         }
         if self.keyed(k, keyframes::POSITION) {
-            let (inward, outward) = match value_at(l, keyframes::POSITION, self.local) {
+            let (inward, outward) = match value_of(t, 1.0, k, keyframes::POSITION, self.local) {
                 Some(KeyValue::Point { inward, outward, .. }) => (inward, outward),
                 _ => (Vec2::ZERO, Vec2::ZERO),
             };
-            let base = self.first.then(|| value_at(l, keyframes::POSITION, 0)).flatten();
+            let base = self.first.then(|| value_of(t, 1.0, k, keyframes::POSITION, 0)).flatten();
             let value = KeyValue::Point { at: p, inward, outward };
-            key(&mut l.keyframes, keyframes::POSITION, self.local, value, self.easing, base);
+            key(k, keyframes::POSITION, self.local, value, self.easing, base);
         } else {
-            l.transform.position = p;
+            t.position = p;
+        }
+    }
+
+    /// Writes `new` over the transform `t` with keys `k` (which showed `was` at the frame), part
+    /// by part: only the parts that changed.
+    fn apply(&self, t: &mut Transform, k: &mut Keyframes, was: &Transform, new: &Transform) {
+        if new.pivot != was.pivot || new.auto_pivot != was.auto_pivot {
+            // the pivot is never keyed
+            t.pivot = new.pivot;
+            t.auto_pivot = new.auto_pivot;
+        }
+        if new.position != was.position {
+            self.position(t, k, new.position);
+        }
+        if new.rotation != was.rotation {
+            self.float(t, k, keyframes::ROTATION, new.rotation, |t, v| t.rotation = v);
+        }
+        if new.scale.x != was.scale.x {
+            self.float(t, k, keyframes::SCALE_X, new.scale.x, |t, v| t.scale.x = v);
+        }
+        if new.scale.y != was.scale.y {
+            self.float(t, k, keyframes::SCALE_Y, new.scale.y, |t, v| t.scale.y = v);
         }
     }
 }
@@ -1654,5 +2008,224 @@ mod tests {
         assert_eq!(number_text(1.0, 2), "1");
         assert_eq!(number_text(-0.0001, 1), "0");
         assert_eq!(number_text(0.126, 2), "0.13");
+    }
+
+    // ---- groups ----
+
+    use crate::editor::reorder::LayerList;
+    use tooncraft_engine::groups::Drop;
+
+    /// [`editor`] with the square's layer moved into a new group of layers, the group chosen.
+    fn grouped() -> Editor {
+        let mut e = editor();
+        assert!(e.add_layer_group());
+        let id = e.current_drawing().unwrap().layers[1].id;
+        assert_eq!(e.move_nested(LayerList::DrawingLayers, id, Drop::Into(0)), Ok(true));
+        e.select_drawing_layer(0);
+        e
+    }
+
+    fn group(e: &Editor) -> &DrawingLayer {
+        &e.current_drawing().unwrap().layers[0]
+    }
+
+    /// The menu a tap at `at` opens: its sections' labels.
+    fn labels(e: &mut Editor, at: Vec2) -> Vec<Vec<String>> {
+        assert!(e.stroke_begin(at, 1.0));
+        e.stroke_end();
+        let m = e.transform_menu().unwrap();
+        m.groups.iter().map(|g| g.iter().map(|i| i.label.clone()).collect()).collect()
+    }
+
+    #[test]
+    fn a_group_of_layers_moves_as_one_round_what_it_holds() {
+        let mut e = grouped();
+        // a new group's pivot sits on the canvas's corner until what it holds sets it
+        let fresh = e.project.new_layer_group("Group");
+        assert_eq!(fresh.transform.pivot, Some(Vec2::ZERO));
+        // moving the square in brought the pivot to its middle, nothing moved
+        let t = group(&e).transform;
+        assert_eq!((t.pivot, t.position), (Some(Vec2::new(50.0, 50.0)), Vec2::new(50.0, 50.0)));
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.corners[0], g.corners[2]), (GizmoPoint { x: 40.0, y: 40.0 }, GizmoPoint { x: 60.0, y: 60.0 }));
+        // dragged: the group moves, what it holds keeps its own transform and follows
+        e.set_transform_snapping(false);
+        let steps = e.history.len();
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(80.0, 45.0));
+        assert_eq!(e.history.len(), steps + 1);
+        assert_eq!(group(&e).transform.position, Vec2::new(80.0, 45.0));
+        assert!(e.current_drawing().unwrap().layers[1].transform.is_identity());
+        assert_eq!(e.drawing_layer_world(1).unwrap().apply(Vec2::new(40.0, 40.0)), Vec2::new(70.0, 35.0));
+        // turned by the card: about its pivot, the box turning with it
+        assert!(e.set_transform_field(TransformField::Rotation, 90.0));
+        let g = e.transform_gizmo().unwrap();
+        assert!((g.corners[0].x - 90.0).abs() < 1e-3 && (g.corners[0].y - 35.0).abs() < 1e-3, "{:?}", g.corners[0]);
+        assert!(e.undo() && e.undo());
+        assert_eq!(group(&e).transform.position, Vec2::new(50.0, 50.0));
+    }
+
+    #[test]
+    fn a_group_s_menu_enters_it_at_its_bottom_layer_and_offers_no_reset() {
+        let mut e = grouped();
+        // a second layer in the group, above the square
+        assert!(e.add_drawing_layer());
+        assert_eq!(e.selected_drawing_layer(), 1);
+        e.select_drawing_layer(0);
+        e.set_transform_snapping(false);
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(60.0, 50.0));
+        // moved, but no Reset Transform for a group; Enter Group in a section of its own
+        let menu = labels(&mut e, Vec2::new(60.0, 50.0));
+        assert_eq!(menu, [vec!["Enable Pivot Editing"], vec!["Duplicate"], vec!["Enter Group"]]);
+        // folded, it stays folded; the bottom layer inside is chosen; no undo step
+        assert!(e.set_group_collapsed(LayerList::DrawingLayers, 0, true));
+        let steps = e.history.len();
+        assert!(e.transform_action(TransformAction::EnterGroup));
+        assert_eq!(e.selected_drawing_layer(), 2);
+        assert!(group(&e).group.unwrap().collapsed);
+        assert_eq!(e.history.len(), steps);
+        let menu = labels(&mut e, Vec2::new(60.0, 50.0)).concat();
+        assert!(!menu.contains(&"Enter Group".to_owned()));
+    }
+
+    #[test]
+    fn merge_down_is_offered_above_a_layer_beside_it() {
+        let mut e = editor();
+        assert!(e.add_drawing_layer());
+        e.tap_tool(Tool::Brush);
+        assert!(e.stroke_begin(Vec2::new(120.0, 50.0), 1.0));
+        e.stroke_to(Vec2::new(130.0, 50.0), 1.0);
+        e.stroke_end();
+        e.tap_tool(Tool::Pointer);
+        assert_eq!(labels(&mut e, Vec2::new(125.0, 50.0))[1], ["Duplicate", "Merge Down"]);
+        assert!(e.transform_action(TransformAction::MergeDown));
+        assert_eq!(e.current_drawing().unwrap().layers.len(), 1);
+        // the bottom layer: none
+        assert_eq!(labels(&mut e, Vec2::new(50.0, 50.0))[1], ["Duplicate"]);
+    }
+
+    #[test]
+    fn an_empty_group_has_no_box_and_hidden_members_still_count() {
+        let mut e = editor();
+        assert!(e.add_layer_group());
+        assert!(e.transform_gizmo().is_none());
+        let mut e = grouped();
+        assert!(e.set_drawing_layer_visible(1, false));
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!(g.corners[2], GizmoPoint { x: 60.0, y: 60.0 });
+        // a locked member doesn't stop the group; a locked group has no box
+        assert!(e.set_drawing_layer_locked(1, true));
+        assert!(e.transform_gizmo().is_some());
+        assert!(e.set_drawing_layer_locked(0, true));
+        assert!(e.transform_gizmo().is_none());
+    }
+
+    #[test]
+    fn snapping_pulls_a_group_back_to_where_its_layers_were() {
+        let mut e = grouped();
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(53.0, 51.0));
+        assert_eq!(group(&e).transform.position, Vec2::new(50.0, 50.0));
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(70.0, 50.0));
+        assert_eq!(group(&e).transform.position, Vec2::new(70.0, 50.0));
+    }
+
+    #[test]
+    fn painting_in_a_group_brings_its_pivot_to_the_middle_of_what_it_holds() {
+        let mut e = grouped();
+        e.select_drawing_layer(1);
+        e.tap_tool(Tool::Brush);
+        assert!(e.stroke_begin(Vec2::new(150.0, 80.0), 1.0));
+        e.stroke_to(Vec2::new(160.0, 85.0), 1.0);
+        e.stroke_end();
+        let d = e.current_drawing().unwrap();
+        let b = d.group_bounds(0, 0, 24, false, |l| l.pixels.painted_bounds()).unwrap();
+        let t = group(&e).transform;
+        assert_eq!(t.pivot, Some(Vec2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)));
+        assert_eq!(t.position, t.pivot.unwrap());
+        // keyed, it stays where it is
+        e.tap_tool(Tool::Pointer);
+        e.select_drawing_layer(0);
+        e.set_keyframe_mode(true);
+        e.set_transform_snapping(false);
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(70.0, 50.0));
+        e.set_keyframe_mode(false);
+        let pivot = group(&e).transform.pivot;
+        e.select_drawing_layer(1);
+        e.tap_tool(Tool::Brush);
+        assert!(e.stroke_begin(Vec2::new(10.0, 10.0), 1.0));
+        e.stroke_end();
+        assert_eq!(group(&e).transform.pivot, pivot);
+    }
+
+    #[test]
+    fn a_group_of_rows_moves_its_rows_and_keys_on_scene_frames() {
+        let mut e = editor();
+        assert!(e.add_row_group());
+        assert!(e.property_tabs().is_empty());
+        // a new group of rows turns about the canvas's middle
+        let row = |e: &Editor, i: usize| e.clip().unwrap().layers[i].clone();
+        assert_eq!(row(&e, 0).transform.pivot, Some(Vec2::new(100.0, 50.0)));
+        let id = row(&e, 1).id;
+        assert_eq!(e.move_nested(LayerList::Rows, id, Drop::Into(0)), Ok(true));
+        assert_eq!(row(&e, 0).transform.pivot, Some(Vec2::new(50.0, 50.0)));
+        e.select_layer(0);
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.corners[0], g.corners[2]), (GizmoPoint { x: 40.0, y: 40.0 }, GizmoPoint { x: 60.0, y: 60.0 }));
+        // keyed at frame 5: the key on scene frame 5 (4 from 0), and on the first
+        e.set_keyframe_mode(true);
+        e.set_transform_snapping(false);
+        e.go_to_frame(5);
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(70.0, 50.0));
+        let keys = row(&e, 0).keyframes.channel(POSITION).map(|c| c.keys.iter().map(|k| k.frame).collect::<Vec<_>>());
+        assert_eq!(keys, Some(vec![0, 4]));
+        assert_eq!(e.transform_values().unwrap().x, 70.0);
+        e.select_layer(1);
+        assert_eq!(e.drawing_layer_world(0).unwrap().apply(Vec2::new(40.0, 40.0)), Vec2::new(60.0, 40.0));
+        // its menu: no Merge Down; Enter Group picks the row inside
+        e.select_layer(0);
+        let menu = labels(&mut e, Vec2::new(70.0, 50.0));
+        assert_eq!(menu, [vec!["Enable Pivot Editing"], vec!["Duplicate"], vec!["Enter Group"]]);
+        assert!(e.transform_action(TransformAction::EnterGroup));
+        assert_eq!(e.selected_layer(), 1);
+        assert_eq!(e.property_tabs(), ["Pixel Layer", "Animation Layer"]);
+    }
+
+    #[test]
+    fn the_motion_path_runs_from_the_first_position_key_to_the_last() {
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        e.set_transform_snapping(false);
+        e.go_to_frame(3);
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(60.0, 50.0));
+        // keys on frames 1 and 3
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.path.len(), g.path_keys.len()), (3, 2));
+        e.go_to_frame(6);
+        drag(&mut e, Vec2::new(60.0, 50.0), Vec2::new(60.0, 70.0));
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.path.len(), g.path_keys.len()), (6, 3));
+        assert_eq!(g.path[5], GizmoPoint { x: 60.0, y: 70.0 });
+        // one key alone draws none
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        e.set_keyframe_settings(true, false);
+        e.set_transform_snapping(false);
+        e.go_to_frame(3);
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(60.0, 50.0));
+        assert!(e.transform_gizmo().unwrap().path.is_empty());
+    }
+
+    #[test]
+    fn a_flip_mirrors_a_turned_layer_on_the_screen_about_its_pivot() {
+        let mut e = editor();
+        assert!(e.set_transform_field(TransformField::Rotation, 30.0));
+        let old = layer(&e).transform.matrix();
+        assert!(e.flip_layer(true));
+        let t = layer(&e).transform;
+        assert!((t.rotation + 30f32.to_radians()).abs() < 1e-5);
+        assert_eq!(t.scale, Vec2::new(-1.0, 1.0));
+        for q in [Vec2::new(40.0, 40.0), Vec2::new(60.0, 45.0)] {
+            let (a, b) = (old.apply(q), t.matrix().apply(q));
+            assert!((b.x - (100.0 - a.x)).abs() < 1e-3 && (b.y - a.y).abs() < 1e-3, "{a:?} {b:?}");
+        }
     }
 }

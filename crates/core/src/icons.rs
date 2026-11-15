@@ -126,6 +126,10 @@ pub enum Icon {
     FlipDown,
     Pivot,
     ResetTransform,
+    /// The transform menu's Enter Group: an arrow down into an open folder; Merge Down: an arrow
+    /// down onto a bar.
+    EnterGroup,
+    MergeDown,
     /// The right bar's button letting the selection go: a dashed square crossed out.
     ClearSelection,
     /// The resizing filters: a stair of pixels, a smooth slope.
@@ -785,6 +789,16 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&arc(25.0, 25.0, 11.0, 11.0, PI * 1.25, PI * 2.95, 28), 2.0),
             fill(&[(12.0, 12.5), (21.5, 14.0), (13.5, 21.5)]),
         ],
+        Icon::EnterGroup => vec![
+            line(&[(18.0, 20.0), (13.0, 20.0), (13.0, 37.0), (37.0, 37.0), (37.0, 20.0), (32.0, 20.0)], 1.8),
+            line(&[(25.0, 11.0), (25.0, 30.0)], 1.8),
+            line(&[(19.5, 24.5), (25.0, 30.0), (30.5, 24.5)], 1.8),
+        ],
+        Icon::MergeDown => vec![
+            line(&[(25.0, 11.0), (25.0, 29.0)], 1.8),
+            line(&[(19.0, 23.0), (25.0, 29.0), (31.0, 23.0)], 1.8),
+            line(&[(13.0, 36.0), (37.0, 36.0)], 2.4),
+        ],
         Icon::ClearSelection => {
             let mut out = icon_shapes(Icon::Selection);
             out.push(line(&[(20.0, 20.0), (30.0, 30.0)], 2.0));
@@ -976,6 +990,8 @@ mod tests {
             Icon::FlipDown,
             Icon::Pivot,
             Icon::ResetTransform,
+            Icon::EnterGroup,
+            Icon::MergeDown,
             Icon::ClearSelection,
             Icon::FilterNearest,
             Icon::FilterBilinear,

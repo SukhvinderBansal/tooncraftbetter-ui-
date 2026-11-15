@@ -7,7 +7,7 @@
 use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
-use crate::geom::{Affine, Vec2};
+use crate::geom::{Affine, IRect, Vec2};
 use crate::groups::{self, Group, Nested};
 use crate::keyframes::{Keyframes, OPACITY, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
 use crate::mask::Masking;
@@ -207,6 +207,30 @@ impl Drawing {
         move_item(&mut self.layers, from, to)
     }
 
+    /// The box round what group `g` holds at `local` (frames from its first), in the group's own
+    /// space (`[x0, y0, x1, y1]`): the box `content` gives each layer in it (empty to leave one
+    /// out), carried there through the layer's transform and those of the groups between. None
+    /// when nothing in it is drawn.
+    pub fn group_bounds(
+        &self,
+        g: usize,
+        local: i64,
+        fps: u32,
+        modifiers: bool,
+        mut content: impl FnMut(&DrawingLayer) -> IRect,
+    ) -> Option<[f32; 4]> {
+        let group = self.layers.get(g).filter(|l| l.is_group())?;
+        let back = group.matrix_at(local, fps, false).inverse()?;
+        let mut b = None;
+        for l in self.layers.get(g + 1..groups::block_end(&self.layers, g)).unwrap_or_default() {
+            if l.is_group() {
+                continue;
+            }
+            take_in(&mut b, l.matrix_at(local, fps, modifiers).then(back), content(l));
+        }
+        b
+    }
+
     /// Keeps each layer's groups' transforms (`DrawingLayer::groups`) as the list has them.
     pub fn settle_groups(&mut self) {
         groups::normalise(&mut self.layers);
@@ -266,6 +290,13 @@ impl AnimationLayer {
         self.keyframes.float_at(OPACITY, i64::from(frame) - 1).unwrap_or(self.opacity).clamp(0.0, 1.0)
     }
 
+    /// The map from a group of rows' own space to the canvas at scene frame `frame` (from 1): its
+    /// transform there, then its groups'.
+    pub fn group_matrix_at(&self, frame: u32) -> Affine {
+        let local = i64::from(frame) - 1;
+        self.transform.tweened(&self.keyframes, local).matrix().then(parents_at(&self.groups, local))
+    }
+
     /// The map from drawing layer `layer`'s content to the canvas at scene frame `frame` (from 1),
     /// `local` frames into its drawing: the layer's own, then its row's groups'.
     pub fn world_of(&self, layer: &DrawingLayer, frame: u32, local: i64, fps: u32, modifiers: bool) -> Affine {
@@ -301,6 +332,30 @@ impl Clip {
         move_item(&mut self.layers, from, to)
     }
 
+    /// The box round what group of rows `g` shows on scene frame `frame` (from 1), in the group's
+    /// own space (`[x0, y0, x1, y1]`): the box `content` gives each layer of each row's drawing
+    /// there (empty to leave one out), carried there through the layer's and the rows' groups'
+    /// transforms. None when nothing in it is drawn there.
+    pub fn row_group_bounds(
+        &self,
+        g: usize,
+        frame: u32,
+        modifiers: bool,
+        mut content: impl FnMut(&AnimationLayer, &DrawingLayer) -> IRect,
+    ) -> Option<[f32; 4]> {
+        let group = self.layers.get(g).filter(|r| r.is_group())?;
+        let back = group.group_matrix_at(frame).inverse()?;
+        let mut b = None;
+        for row in self.layers.get(g + 1..groups::block_end(&self.layers, g)).unwrap_or_default() {
+            let Some(d) = row.drawing_at(frame).and_then(|i| row.drawings.get(i)) else { continue };
+            let local = i64::from(frame) - i64::from(d.start);
+            for l in d.layers.iter().filter(|l| !l.is_group()) {
+                take_in(&mut b, row.world_of(l, frame, local, self.fps, modifiers).then(back), content(row, l));
+            }
+        }
+        b
+    }
+
     /// Keeps each row's groups' transforms, and each drawing layer's, as the lists have them.
     pub fn settle_groups(&mut self) {
         groups::normalise(&mut self.layers);
@@ -312,6 +367,24 @@ impl Clip {
                 d.settle_groups();
             }
         }
+    }
+}
+
+/// Grows the box `b` (`[x0, y0, x1, y1]`) to take in the corners of `r` carried by `m`.
+fn take_in(b: &mut Option<[f32; 4]>, m: Affine, r: IRect) {
+    if r.is_empty() {
+        return;
+    }
+    let corners =
+        [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)].map(|(x, y)| m.apply(Vec2::new(x as f32, y as f32)));
+    if !corners.iter().all(|c| c.is_finite()) {
+        return;
+    }
+    for c in corners {
+        *b = Some(match *b {
+            None => [c.x, c.y, c.x, c.y],
+            Some([x0, y0, x1, y1]) => [x0.min(c.x), y0.min(c.y), x1.max(c.x), y1.max(c.y)],
+        });
     }
 }
 
@@ -440,9 +513,15 @@ impl Project {
         }
     }
 
-    /// A new empty group of layers (Pass Through, open).
+    /// A new empty group of layers (Pass Through, open), its pivot on the canvas's corner until it
+    /// follows what it holds.
     pub fn new_layer_group(&mut self, name: &str) -> DrawingLayer {
-        DrawingLayer { group: Some(Group::default()), blend: Blend::PassThrough, ..self.new_drawing_layer(name) }
+        DrawingLayer {
+            group: Some(Group::default()),
+            blend: Blend::PassThrough,
+            transform: Transform { pivot: Some(Vec2::ZERO), ..Transform::default() },
+            ..self.new_drawing_layer(name)
+        }
     }
 
     /// A new empty vector layer.
@@ -533,6 +612,50 @@ mod tests {
         assert!(clip.move_row(0, 1));
         assert_eq!((clip.layers[0].name.as_str(), clip.layers[1].name.as_str()), ("Layer 1", "Layer 2"));
         assert_eq!((clip.layers[0].drawings[0].id, clip.layers[1].drawings[0].id), (ids[1], ids[0]));
+    }
+
+    #[test]
+    fn a_group_s_box_takes_in_each_layer_it_holds_in_its_own_space() {
+        let mut p = Project::new("x", 200, 100, 24);
+        let mut d = p.new_drawing(1, 1);
+        let mut g = p.new_layer_group("Group");
+        g.transform = Transform { position: Vec2::new(10.0, 0.0), pivot: Some(Vec2::ZERO), ..Transform::default() };
+        let mut a = p.new_drawing_layer("A");
+        a.depth = 1;
+        a.pixels.paste(0, 0, 10, 10, &[0, 0, 0, 255].repeat(100));
+        // B hidden and turned a quarter about its corner: its box counts, turned
+        let mut b = DrawingLayer { visible: false, depth: 1, ..a.clone() };
+        b.transform = Transform {
+            position: Vec2::new(50.0, 50.0),
+            rotation: std::f32::consts::FRAC_PI_2,
+            pivot: Some(Vec2::ZERO),
+            ..Transform::default()
+        };
+        let c = p.new_drawing_layer("C");
+        d.layers = vec![g, a, b, c];
+        d.settle_groups();
+        let content = |l: &DrawingLayer| l.pixels.painted_bounds();
+        let r = d.group_bounds(0, 0, 24, false, content).unwrap();
+        let close = |x: [f32; 4], y: [f32; 4]| x.iter().zip(y).all(|(a, b)| (a - b).abs() < 1e-4);
+        assert!(close(r, [0.0, 0.0, 50.0, 60.0]), "{r:?}");
+        // nothing drawn in it: none; not a group: none
+        assert!(d.group_bounds(3, 0, 24, false, content).is_none());
+        d.layers.truncate(1);
+        assert!(d.group_bounds(0, 0, 24, false, content).is_none());
+        // a group of rows: its rows' drawings on the frame
+        let mut rows = p.new_row_group("Group");
+        rows.transform = Transform::still_at(Vec2::new(100.0, 50.0));
+        let mut row = p.new_animation_layer("Layer 2");
+        row.depth = 1;
+        row.drawings[0].layers[0].pixels.paste(20, 30, 10, 10, &[0, 0, 0, 255].repeat(100));
+        let clip = &mut p.scenes[0];
+        clip.layers.splice(0..0, [rows, row]);
+        clip.settle_groups();
+        assert_eq!(
+            clip.row_group_bounds(0, 1, false, |_, l| l.pixels.painted_bounds()),
+            Some([20.0, 30.0, 30.0, 40.0])
+        );
+        assert_eq!(clip.row_group_bounds(0, 2, false, |_, l| l.pixels.painted_bounds()), None);
     }
 
     #[test]

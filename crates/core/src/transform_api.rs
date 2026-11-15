@@ -103,6 +103,8 @@ pub fn transform_action_icon(action: TransformAction) -> Icon {
         TransformAction::TogglePivotEditing | TransformAction::ToggleTemporaryPivot => Icon::Pivot,
         TransformAction::ResetTransform => Icon::ResetTransform,
         TransformAction::Duplicate => Icon::ActionDuplicate,
+        TransformAction::MergeDown => Icon::MergeDown,
+        TransformAction::EnterGroup => Icon::EnterGroup,
     }
 }
 

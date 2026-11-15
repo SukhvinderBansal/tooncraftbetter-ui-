@@ -1503,6 +1503,8 @@ impl Editor {
             let i = self.selected_drawing_layer();
             if let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
                 l.settle_pivot();
+                let id = l.id;
+                self.recentre_holders(id);
             }
             self.history.record(before);
             self.changed();
@@ -1551,6 +1553,8 @@ impl Editor {
         {
             l.settle_pivot();
         }
+        // and so do the groups holding it
+        self.recentre_holders(layer);
         self.history.record(before);
         self.changed();
     }
@@ -2110,6 +2114,20 @@ impl Editor {
                 })
                 .collect()
         })
+    }
+
+    /// The Properties panel's segments: the selected drawing layer's kind and "Animation Layer";
+    /// none for a group of rows (the panel shows the group alone, its Transform card included).
+    pub fn property_tabs(&self) -> Vec<String> {
+        if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(AnimationLayer::is_group) {
+            return Vec::new();
+        }
+        let kind = self
+            .drawing_layers()
+            .into_iter()
+            .find(|l| l.selected)
+            .map_or_else(|| "Pixel Layer".to_owned(), |l| l.kind_label);
+        vec![kind, "Animation Layer".to_owned()]
     }
 
     /// Changes whenever layer `i`'s thumbnail would: a group's whenever any layer in it changes.

@@ -109,17 +109,26 @@ impl Editor {
         if let Some(g) = [old, new].into_iter().flatten().find_map(|g| nest.get(g).filter(|e| e.locked)) {
             return Err(LockedGroup { list, id: g.id });
         }
+        // the groups it leaves and joins follow their content
+        let left = old.and_then(|g| nest.get(g)).map(|g| g.id);
+        let homes =
+            |list: &[Entry], at: usize| [left, groups::parent(list, at).and_then(|g| list.get(g)).map(|g| g.id)];
         Ok(match list {
             LayerList::DrawingLayers => {
                 let chosen = nest.get(self.selected_drawing_layer()).map(|e| e.id);
                 self.step(|e| {
                     let Some(d) = e.current_drawing_mut() else { return false };
-                    if groups::move_block(&mut d.layers, from, to).is_none() {
-                        return false;
-                    }
+                    let Some(at) = groups::move_block(&mut d.layers, from, to) else { return false };
                     if let Some(k) = d.layers.iter().position(|l| Some(l.id) == chosen) {
                         e.drawing_layer = k;
                     }
+                    let nest = e.nest_of(list);
+                    let gs: Vec<usize> = homes(&nest, at)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| nest.iter().position(|n| n.id == id))
+                        .collect();
+                    e.recentre_layer_groups(&gs);
                     true
                 })
             }
@@ -127,12 +136,17 @@ impl Editor {
                 let chosen = nest.get(self.layer).map(|e| e.id);
                 self.step(|e| {
                     let Some(clip) = e.clip_mut() else { return false };
-                    if groups::move_block(&mut clip.layers, from, to).is_none() {
-                        return false;
-                    }
+                    let Some(at) = groups::move_block(&mut clip.layers, from, to) else { return false };
                     if let Some(k) = clip.layers.iter().position(|r| Some(r.id) == chosen) {
                         e.layer = k;
                     }
+                    let nest = e.nest_of(list);
+                    let gs: Vec<usize> = homes(&nest, at)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| nest.iter().position(|n| n.id == id))
+                        .collect();
+                    e.recentre_row_groups(&gs);
                     true
                 })
             }

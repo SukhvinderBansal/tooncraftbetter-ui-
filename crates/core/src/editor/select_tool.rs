@@ -411,6 +411,8 @@ impl Editor {
             if cut && let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
                 l.pixels = rest;
                 l.settle_pivot();
+                let id = l.id;
+                e.recentre_holders(id);
             }
             e.set_selection(None);
             true

@@ -110,9 +110,11 @@ impl Editor {
             let Some(d) = e.current_drawing_mut() else { return false };
             let Some(layer) = d.layers.get_mut(i) else { return false };
             layer.masking.clipped = true;
+            let id = mask.id;
             d.layers.insert(i + 1, mask);
             e.drawing_layer = i + 1;
             e.set_selection(None);
+            e.recentre_holders(id);
             true
         })
     }

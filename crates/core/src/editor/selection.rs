@@ -254,7 +254,9 @@ impl Editor {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             l.pixels = cut.rest;
             l.settle_pivot();
+            let id = l.id;
             e.set_selection(None);
+            e.recentre_holders(id);
             true
         })
     }
@@ -262,9 +264,9 @@ impl Editor {
     /// The selected pixel layer's index when the transform tool works on its selected pixels.
     pub(super) fn lift_target(&self) -> Option<usize> {
         self.sel.area.as_ref()?;
-        let i = self.transform_target()?;
+        let super::transform::Target::Layer(i) = self.transform_target()? else { return None };
         let l = self.current_drawing()?.layers.get(i)?;
-        (!l.is_vector()).then_some(i)
+        (!l.is_vector() && !l.is_group()).then_some(i)
     }
 
     /// The selected pixels of the selected layer, lifted now if they weren't (none when the
@@ -319,6 +321,7 @@ impl Editor {
         }
         if found {
             self.set_selection(None);
+            self.recentre_holders(lift.layer);
             self.history.record(before);
             self.merging = None;
         }

@@ -6,6 +6,7 @@ use tooncraft_engine::easing::Easing;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::DrawingLayer;
+use tooncraft_engine::transform::Transform;
 
 use super::Editor;
 
@@ -37,9 +38,9 @@ pub(super) struct KeyPick {
     pub key: Option<i64>,
 }
 
-/// The value a property holds where it has no keys: the layer's plain value.
-fn plain(layer: &DrawingLayer, channel: &str) -> Option<KeyValue> {
-    let t = &layer.transform;
+/// The value a property holds where it has no keys: the plain value (`t` the transform, with
+/// `opacity`).
+fn plain(t: &Transform, opacity: f32, channel: &str) -> Option<KeyValue> {
     match channel {
         keyframes::POSITION => Some(KeyValue::Point { at: t.position, inward: Vec2::ZERO, outward: Vec2::ZERO }),
         keyframes::POSITION_X => Some(KeyValue::Float(t.position.x)),
@@ -47,7 +48,7 @@ fn plain(layer: &DrawingLayer, channel: &str) -> Option<KeyValue> {
         keyframes::ROTATION => Some(KeyValue::Float(t.rotation)),
         keyframes::SCALE_X => Some(KeyValue::Float(t.scale.x)),
         keyframes::SCALE_Y => Some(KeyValue::Float(t.scale.y)),
-        keyframes::OPACITY => Some(KeyValue::Float(layer.opacity)),
+        keyframes::OPACITY => Some(KeyValue::Float(opacity)),
         _ => None,
     }
 }
@@ -55,7 +56,13 @@ fn plain(layer: &DrawingLayer, channel: &str) -> Option<KeyValue> {
 /// The value of `channel` at `local`: its keys' there, else the plain value. A position keeps
 /// its motion path's handles where a key sits.
 pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
-    let Some(c) = layer.keyframes.channel(channel) else { return plain(layer, channel) };
+    value_of(&layer.transform, layer.opacity, &layer.keyframes, channel, local)
+}
+
+/// The value of `channel` at `local` in `keys` over the plain transform `t` and `opacity`.
+pub(super) fn value_of(t: &Transform, opacity: f32, keys: &Keyframes, channel: &str, local: i64) -> Option<KeyValue> {
+    let plain = || plain(t, opacity, channel);
+    let Some(c) = keys.channel(channel) else { return plain() };
     if c.kind == keyframes::POINT {
         if let Some(k) = c.keys.iter().find(|k| k.frame == local) {
             return Some(k.value.clone());
@@ -63,9 +70,9 @@ pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Optio
         return c
             .point_at(local)
             .map(|at| KeyValue::Point { at, inward: Vec2::ZERO, outward: Vec2::ZERO })
-            .or_else(|| plain(layer, channel));
+            .or_else(plain);
     }
-    c.float_at(local).map(KeyValue::Float).or_else(|| plain(layer, channel))
+    c.float_at(local).map(KeyValue::Float).or_else(plain)
 }
 
 /// The kind of value `channel` keeps.

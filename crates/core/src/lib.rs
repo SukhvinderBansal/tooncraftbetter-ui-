@@ -908,6 +908,12 @@ impl Session {
         self.edit(|e| e.drawing_layers())
     }
 
+    /// The Properties panel's segments (the drawing layer's kind, "Animation Layer"); none when a
+    /// group of rows is selected: the panel then shows the group's cards and its Transform card.
+    pub fn property_tabs(&self) -> Vec<String> {
+        self.edit(|e| e.property_tabs())
+    }
+
     /// A notice to show over the canvas for [`chrome::NOTICE_SECONDS`] (each given once), such as
     /// a fill that found no closed area.
     pub fn take_notice(&self) -> Option<String> {

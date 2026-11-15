@@ -20,6 +20,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -43,6 +46,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.DrawingLayerInfo
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerAction
+import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.layerActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowMarkers
@@ -86,73 +90,55 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             layerMenu = null
         }
     }
-    layers.forEachIndexed { i, layer ->
-        val y = top + z.panelHeader + i * z.panelRow
-        if (y + z.panelRow > bottom) return@forEachIndexed
-        val source = remember { MutableInteractionSource() }
-        Box(
-            Modifier.offset(left.dp, y.dp).size(z.panelWidth.dp, z.panelRow.dp).background(rgb(if (layer.selected) t.rowSelected else t.row))
-                .clickable(interactionSource = source, indication = null) {
-                    if (layer.selected) {
-                        layerMenu = i to (y + z.panelRow / 2f)
-                        addMenu = null
-                    } else {
-                        s.selectDrawingLayer(i.toUInt())
-                        vm.changed()
-                    }
-                },
-        )
-        // a masked layer: the mask's arrow first, the rest moved along
-        val shift = if (layer.clipped) z.clipShift else 0f
-        if (layer.clipped) ClipArrow(left, y, z.panelRow)
-        // the thumbnail over the checker
-        At(left + z.layerThumbX + shift, y + z.layerThumbY, z.layerThumb, z.layerThumb) {
-            Canvas(Modifier.fillMaxSize()) {
-                checkerIn(0f, 0f, size.width, size.height)
-                thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
-            }
-        }
-        // the type badge: a pixel layer's dot grid, a vector layer's curve
-        At(left + z.layerBadgeX + shift, y + (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
-            Canvas(Modifier.fillMaxSize()) {
-                drawCircle(rgb(t.badge))
-                if (layer.vector) {
-                    drawIcon(Icon.BADGE_VECTOR, rgb(t.foreground), rgb(t.badge))
+    // the rows, where a drag puts them; a press held on one lifts it to drag it elsewhere (the eyes
+    // and a name being typed take their own presses, over the list's)
+    val listTop = top + z.panelHeader
+    val drag = rememberListDrag(s, LayerList.DRAWING_LAYERS)
+    val view = drag.view()
+    val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
+    val latestTops by rememberUpdatedState(List(layers.size) { rowTop(it) })
+    val latestLayers by rememberUpdatedState(layers)
+    val latestRenaming by rememberUpdatedState(renaming?.first)
+    val latestBottom by rememberUpdatedState(bottom)
+    val latestListTop by rememberUpdatedState(listTop)
+    Box(
+        Modifier.offset(left.dp, listTop.dp).size(z.panelWidth.dp, (bottom - listTop).coerceAtLeast(0f).dp).pointerInput(Unit) {
+            listGestures(
+                s,
+                drag,
+                z.panelWidth,
+                visible = { latestBottom - latestListTop },
+                pick = { _, y -> latestTops.indexOfFirst { y >= it && y < it + z.panelRow }.takeIf { it >= 0 && it != latestRenaming } },
+                onChange = { vm.changed() },
+            ) { i ->
+                // a tap: the selected layer's menu, or another layer selected
+                val layer = latestLayers.getOrNull(i) ?: return@listGestures
+                if (layer.selected) {
+                    layerMenu = i to (latestListTop + (latestTops.getOrNull(i) ?: 0f) + z.panelRow / 2f)
+                    addMenu = null
                 } else {
-                    for (dy in -1..1) for (dx in -1..1) drawCircle(rgb(t.foreground), radius = 0.9f * density, center = center + Offset(dx * 3f * density, dy * 3f * density))
+                    s.selectDrawingLayer(i.toUInt())
                 }
-            }
-        }
-        val edit = renaming
-        At(left + z.layerNameX + shift, y, 146f - shift, z.panelRow) {
-            if (edit != null && edit.first == i) {
-                val focus = remember { FocusRequester() }
-                var text by remember { mutableStateOf(edit.second) }
-                BasicTextField(
-                    text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
-                    cursorBrush = SolidColor(rgb(t.accent1)),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        s.renameDrawingLayer(i.toUInt(), text)
-                        renaming = null
-                        vm.changed()
-                    }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                )
-                LaunchedEffect(Unit) { focus.requestFocus() }
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, rgb(t.foreground)) }
-            }
-        }
-        RowMarkers(left, y, z.panelRow, layer.locked, layer.fillReference, z.layerEyeX, layer.visible, rgb(if (layer.selected) t.rowSelected else t.row))
-        At(left + z.layerEyeX, y + (z.panelRow - 38f) / 2f, 38f, 38f) {
-            IconButton(if (layer.visible) Icon.EYE else Icon.EYE_CLOSED, modifier = Modifier.fillMaxSize()) {
-                s.setDrawingLayerVisible(i.toUInt(), !layer.visible)
                 vm.changed()
             }
+        },
+    )
+    layers.forEachIndexed { i, layer ->
+        val y = listTop + rowTop(i)
+        if (y + z.panelRow > bottom + 0.5f) return@forEachIndexed
+        val held = view?.takeIf { it.index.toInt() == i }
+        // its place stays empty while its picture is dragged
+        if (held != null && !held.inPlace) return@forEachIndexed
+        key(layer.id) {
+            MovedRow(left, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
+                LayerRow(s, vm, i, layer, thumbs, live = held == null || held.scale == 1f, renaming = renaming, onRenamed = { renaming = null })
+            }
+        }
+    }
+    view?.preview?.let { p ->
+        val layer = layers.getOrNull(view.index.toInt()) ?: return@let
+        MovedRow(left + p.x - p.width / 2f, listTop + p.y - p.height / 2f, p.width, p.height, 1f, p.alpha) {
+            LayerRow(s, vm, view.index.toInt(), layer, thumbs, live = false, renaming = null, onRenamed = {})
         }
     }
 
@@ -180,6 +166,84 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                 s.layerAction(index.toUInt(), action)
                 vm.changed()
             }
+        }
+    }
+}
+
+/**
+ * Layer [i]'s row, inside a box the row's size: its thumbnail, badge, name (a field while
+ * [renaming] it), markers and eye; [live], its eye and field work (else it is the lifted row or its
+ * picture).
+ */
+@Composable
+private fun LayerRow(
+    s: Session,
+    vm: CanvasViewModel,
+    i: Int,
+    layer: DrawingLayerInfo,
+    thumbs: LayerThumbs,
+    live: Boolean,
+    renaming: Pair<Int, String>?,
+    onRenamed: () -> Unit,
+) {
+    val t = Look.theme
+    val z = Look.sizes
+    val under = rgb(if (layer.selected) t.rowSelected else t.row)
+    Box(Modifier.fillMaxSize().background(under))
+    // a masked layer: the mask's arrow first, the rest moved along
+    val shift = if (layer.clipped) z.clipShift else 0f
+    if (layer.clipped) ClipArrow(0f, 0f, z.panelRow)
+    // the thumbnail over the checker
+    At(z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
+        Canvas(Modifier.fillMaxSize()) {
+            checkerIn(0f, 0f, size.width, size.height)
+            thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
+        }
+    }
+    // the type badge: a pixel layer's dot grid, a vector layer's curve
+    At(z.layerBadgeX + shift, (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(rgb(t.badge))
+            if (layer.vector) {
+                drawIcon(Icon.BADGE_VECTOR, rgb(t.foreground), rgb(t.badge))
+            } else {
+                for (dy in -1..1) for (dx in -1..1) drawCircle(rgb(t.foreground), radius = 0.9f * density, center = center + Offset(dx * 3f * density, dy * 3f * density))
+            }
+        }
+    }
+    At(z.layerNameX + shift, 0f, 146f - shift, z.panelRow) {
+        if (live && renaming != null && renaming.first == i) {
+            val focus = remember { FocusRequester() }
+            var text by remember { mutableStateOf(renaming.second) }
+            BasicTextField(
+                text,
+                onValueChange = { text = it },
+                singleLine = true,
+                textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
+                cursorBrush = SolidColor(rgb(t.accent1)),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    s.renameDrawingLayer(i.toUInt(), text)
+                    onRenamed()
+                    vm.changed()
+                }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, rgb(t.foreground)) }
+        }
+    }
+    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.fillReference, z.layerEyeX, layer.visible, under)
+    val eye = if (layer.visible) Icon.EYE else Icon.EYE_CLOSED
+    At(z.layerEyeX, (z.panelRow - 38f) / 2f, 38f, 38f) {
+        if (live) {
+            IconButton(eye, modifier = Modifier.fillMaxSize()) {
+                s.setDrawingLayerVisible(i.toUInt(), !layer.visible)
+                vm.changed()
+            }
+        } else {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(eye, rgb(t.icon), under) }
         }
     }
 }

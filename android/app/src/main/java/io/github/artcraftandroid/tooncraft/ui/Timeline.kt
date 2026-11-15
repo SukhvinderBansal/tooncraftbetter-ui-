@@ -45,6 +45,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.CellInfo
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.KeyRowInfo
+import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
@@ -108,78 +109,51 @@ fun Timeline(
     val below = keys.size * z.keyRow
     val rowTop = { i: Int -> i * z.timelineRow + if (selRow in 0 until i) below else 0f }
 
-    // the layer column
-    for (i in 0 until rowCount) {
-        val y = rowsTop + rowTop(i)
-        if (y >= bottomTop) break
-        val row = tl.rows.getOrNull(i)
-        val selected = row?.selected == true
-        Box(
-            Modifier.offset(0.dp, y.dp).size(z.layerColumn.dp, z.timelineRow.dp).background(rgb(if (selected) t.rowSelected else t.row))
-                .clickable(enabled = row != null) {
-                    // a tap on the selected row opens its menu
-                    if (selected) onRowMenu(i, 110f, y) else {
-                        s.selectLayer(i.toUInt())
-                        vm.changed()
-                    }
+    // the layer column: the rows' headers where a drag puts them; a press held on one lifts it to
+    // drag it elsewhere (the eyes, a name being typed and the property labels take their own presses,
+    // over the column's)
+    val drag = rememberListDrag(s, LayerList.ROWS)
+    val view = drag.view()
+    val headerTop = { i: Int -> drag.top(view, i, rowTop(i)) }
+    val cellBelow = { i: Int -> if (i == selRow) below else 0f }
+    val latestHeaders by rememberUpdatedState(List(tl.rows.size) { headerTop(it) })
+    val latestRenamingRow by rememberUpdatedState(renamingRow?.first)
+    val latestVisible by rememberUpdatedState(bottomTop - rowsTop)
+    val latestRowsTop by rememberUpdatedState(rowsTop)
+    Box(
+        Modifier.offset(0.dp, rowsTop.dp).size(z.layerColumn.dp, (bottomTop - rowsTop).coerceAtLeast(0f).dp).pointerInput(Unit) {
+            listGestures(
+                s,
+                drag,
+                z.layerColumn,
+                visible = { latestVisible },
+                pick = { _, y -> latestHeaders.indexOfFirst { y >= it && y < it + z.timelineRow }.takeIf { it >= 0 && it != latestRenamingRow } },
+                onChange = { vm.changed() },
+            ) { i ->
+                // a tap on the selected row opens its menu
+                val row = latest.rows.getOrNull(i) ?: return@listGestures
+                if (row.selected) {
+                    onRowMenu(i, 110f, latestRowsTop + (latestHeaders.getOrNull(i) ?: 0f))
+                } else {
+                    s.selectLayer(i.toUInt())
+                    vm.changed()
                 }
-                .padding(start = (14f + if (row?.clipped == true) z.clipShift else 0f).dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            val edit = renamingRow
-            if (edit != null && edit.first == i) {
-                val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-                var text by remember { mutableStateOf(edit.second) }
-                androidx.compose.foundation.text.BasicTextField(
-                    text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
-                        s.renameLayer(i.toUInt(), text)
-                        onRenamed()
-                        vm.changed()
-                    }),
-                    modifier = Modifier.focusRequester(focus),
-                )
-                androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
-            } else {
-                Label(row?.name ?: "Background", 15f, rgb(t.foreground))
             }
-        }
-        val visible = row?.visible ?: tl.backgroundVisible
-        // a row masked by the one under it: the mask's arrow before its name
-        if (row?.clipped == true) ClipArrow(0f, y, z.timelineRow)
-        if (row != null) RowMarkers(0f, y, z.timelineRow, row.locked, row.fillReference, z.rowEyeX, row.visible, rgb(if (selected) t.rowSelected else t.row))
-        At(z.rowEyeX, y + (z.timelineRow - 38f) / 2f, 38f, 38f) {
-            IconButton(if (visible) Icon.EYE else Icon.EYE_CLOSED, on = false, modifier = Modifier.fillMaxSize().background(rgb(if (selected) t.rowSelected else t.row))) {
-                if (row != null) s.setLayerVisible(i.toUInt(), !visible) else s.setBackgroundVisible(!visible)
-                vm.changed()
-            }
+        },
+    )
+    for (i in 0 until rowCount) {
+        val y = rowsTop + headerTop(i)
+        if (y >= bottomTop) continue
+        val held = view?.takeIf { it.index.toInt() == i }
+        // its place stays empty while its picture is dragged
+        if (held != null && !held.inPlace) continue
+        MovedRow(0f, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
+            RowCell(s, vm, i, tl, keys, live = held == null || held.scale == 1f, renamingRow = renamingRow, onRenamed = onRenamed)
         }
     }
-
-    // the property rows' labels: a tap picks the row
-    if (selRow >= 0) {
-        keys.forEachIndexed { k, row ->
-            val y = rowsTop + rowTop(selRow) + z.timelineRow + k * z.keyRow
-            Box(Modifier.offset(0.dp, y.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
-            Box(
-                Modifier.offset(z.keyInset.dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
-                    .background(rgb(if (row.selected) t.rowSelected else t.row), RoundedCornerShape(4.dp))
-                    .clickable {
-                        s.pickKeyRow(k.toUInt())
-                        vm.changed()
-                    },
-            )
-            At(z.keyLabelX, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(row.label, 12f, rgb(t.keyLabel)) }
-            }
-            At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
-                Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.CROSS, rgb(t.keyLabel), rgb(t.row)) }
-            }
+    view?.preview?.let { p ->
+        MovedRow(p.x - p.width / 2f, rowsTop + p.y - p.height / 2f, p.width, p.height, 1f, p.alpha) {
+            RowCell(s, vm, view.index.toInt(), tl, keys, live = false, renamingRow = null, onRenamed = {})
         }
     }
 
@@ -268,6 +242,97 @@ fun Timeline(
     }
 
     BottomBar(s, vm, w, bottomTop, tl, onCurves = { onSettings(Popover.EASING, z.curvesX + 22f, bottomTop) })
+}
+
+/**
+ * Row [i]'s header (the paper's after the last), inside a box its cell's size, and in keyframe mode
+ * under the selected row its property rows' labels ([keys]); [live], its eye, name field and labels
+ * work (else it is the lifted row or its picture).
+ */
+@Composable
+private fun RowCell(
+    s: Session,
+    vm: CanvasViewModel,
+    i: Int,
+    tl: TimelineInfo,
+    keys: List<KeyRowInfo>,
+    live: Boolean,
+    renamingRow: Pair<Int, String>?,
+    onRenamed: () -> Unit,
+) {
+    val t = Look.theme
+    val z = Look.sizes
+    val row = tl.rows.getOrNull(i)
+    val selected = row?.selected == true
+    val under = rgb(if (selected) t.rowSelected else t.row)
+    Box(
+        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).background(under)
+            .padding(start = (14f + if (row?.clipped == true) z.clipShift else 0f).dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (live && renamingRow != null && renamingRow.first == i) {
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            var text by remember { mutableStateOf(renamingRow.second) }
+            androidx.compose.foundation.text.BasicTextField(
+                text,
+                onValueChange = { text = it },
+                singleLine = true,
+                textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
+                    s.renameLayer(i.toUInt(), text)
+                    onRenamed()
+                    vm.changed()
+                }),
+                modifier = Modifier.focusRequester(focus),
+            )
+            androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+        } else {
+            Label(row?.name ?: "Background", 15f, rgb(t.foreground))
+        }
+    }
+    val visible = row?.visible ?: tl.backgroundVisible
+    // a row masked by the one under it: the mask's arrow before its name
+    if (row?.clipped == true) ClipArrow(0f, 0f, z.timelineRow)
+    if (row != null) RowMarkers(0f, 0f, z.timelineRow, row.locked, row.fillReference, z.rowEyeX, row.visible, under)
+    val eye = if (visible) Icon.EYE else Icon.EYE_CLOSED
+    At(z.rowEyeX, (z.timelineRow - 38f) / 2f, 38f, 38f) {
+        if (live) {
+            IconButton(eye, on = false, modifier = Modifier.fillMaxSize().background(under)) {
+                if (row != null) s.setLayerVisible(i.toUInt(), !visible) else s.setBackgroundVisible(!visible)
+                vm.changed()
+            }
+        } else {
+            Canvas(Modifier.fillMaxSize().background(under)) { drawIcon(eye, rgb(t.icon), under) }
+        }
+    }
+    if (!selected) return
+    // the property rows' labels: a tap picks the row
+    keys.forEachIndexed { k, key ->
+        val y = z.timelineRow + k * z.keyRow
+        Box(Modifier.offset(0.dp, y.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
+        Box(
+            Modifier.offset(z.keyInset.dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
+                .background(rgb(if (key.selected) t.rowSelected else t.row), RoundedCornerShape(4.dp))
+                .then(
+                    if (live) {
+                        Modifier.clickable {
+                            s.pickKeyRow(k.toUInt())
+                            vm.changed()
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
+        At(z.keyLabelX, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(key.label, 12f, rgb(t.keyLabel)) }
+        }
+        At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.CROSS, rgb(t.keyLabel), rgb(t.row)) }
+        }
+    }
 }
 
 private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, fw: Float, keys: List<KeyRowInfo>) {

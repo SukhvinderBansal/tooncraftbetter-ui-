@@ -1,0 +1,115 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.tooncraft.core.LayerList
+import io.github.artcraftandroid.tooncraft.core.ListDragView
+import io.github.artcraftandroid.tooncraft.core.Session
+
+/** The clock the core is given for presses and frames: the system's monotonic time, in seconds (the display's frames run on it too). */
+fun nowSeconds(): Double = System.nanoTime() / 1e9
+
+/**
+ * A press, hold and drag on a list of rows that can be moved ([list]): the core's view of it, and
+ * [clock], kept running on the display's frames while one shows. Where rows show and what a drop
+ * does are the core's.
+ */
+class ListDragState(private val s: Session, val list: LayerList) {
+    var clock by mutableDoubleStateOf(nowSeconds())
+
+    /** What the list shows now, while one of its rows is pressed or dragged. */
+    fun view(): ListDragView? = s.listDrag(clock)?.takeIf { it.list == list }
+
+    /** Row [index]'s top from the list's top: where the drag puts it, else [natural]. */
+    fun top(view: ListDragView?, index: Int, natural: Float): Float = view?.tops?.getOrNull(index) ?: natural
+}
+
+@Composable
+fun rememberListDrag(s: Session, list: LayerList): ListDragState {
+    val state = remember(s, list) { ListDragState(s, list) }
+    val showing = state.view() != null
+    LaunchedEffect(showing) {
+        while (showing) {
+            withFrameNanos { state.clock = it / 1e9 }
+            if (s.listDrag(state.clock) == null) break
+        }
+    }
+    return state
+}
+
+/**
+ * Hands a list's presses to the core: a press on the row [pick] finds (at a point from the list's
+ * top left, in units; none for no row) starts a hold, then the moves and the let-go follow; [onTap]
+ * gets the row a tap landed on. The list is [width] wide and [visible] tall on the screen.
+ */
+suspend fun PointerInputScope.listGestures(
+    s: Session,
+    drag: ListDragState,
+    width: Float,
+    visible: () -> Float,
+    pick: (Float, Float) -> Int?,
+    onChange: () -> Unit,
+    onTap: (Int) -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val u = density
+        val x = down.position.x / u
+        val y = down.position.y / u
+        val index = pick(x, y) ?: return@awaitEachGesture
+        if (!s.listPress(drag.list, index.toUInt(), x, y, width, visible(), nowSeconds())) return@awaitEachGesture
+        down.consume()
+        drag.clock = nowSeconds()
+        var ended = false
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                change.consume()
+                s.listMove(change.position.x / u, change.position.y / u, nowSeconds())
+                drag.clock = nowSeconds()
+                if (!change.pressed) {
+                    ended = true
+                    val tap = s.listRelease(nowSeconds())
+                    drag.clock = nowSeconds()
+                    onChange()
+                    if (tap) onTap(index)
+                    break
+                }
+            }
+        } finally {
+            // the system took the press away
+            if (!ended) {
+                s.listCancel(nowSeconds())
+                drag.clock = nowSeconds()
+                onChange()
+            }
+        }
+    }
+}
+
+/** A row drawn at [x], [y] ([w] × [h]), grown by [scale] about its middle and shown at [alpha]: the lifted row and the dragged picture. */
+@Composable
+fun MovedRow(x: Float, y: Float, w: Float, h: Float, scale: Float, alpha: Float, content: @Composable () -> Unit) {
+    Box(
+        Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            this.alpha = alpha
+        },
+    ) { content() }
+}

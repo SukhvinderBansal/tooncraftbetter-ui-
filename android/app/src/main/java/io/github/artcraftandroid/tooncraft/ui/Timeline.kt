@@ -5,15 +5,18 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.focusRequester
@@ -32,17 +35,23 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.CellInfo
+import io.github.artcraftandroid.tooncraft.core.GridCell
+import io.github.artcraftandroid.tooncraft.core.GridView
+import io.github.artcraftandroid.tooncraft.core.GridWindow
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.KeyRowInfo
 import io.github.artcraftandroid.tooncraft.core.LayerList
@@ -51,8 +60,10 @@ import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
+import io.github.artcraftandroid.tooncraft.core.gridLooks
 import io.github.artcraftandroid.tooncraft.core.headerLayoutFx
 import io.github.artcraftandroid.tooncraft.core.listIndent
+import io.github.artcraftandroid.tooncraft.core.listLooks
 import java.nio.ByteBuffer
 
 /** The drawings' thumbnails as bitmaps, made again only when a drawing (or the size) changes. */
@@ -105,7 +116,6 @@ fun Timeline(
     val rowCount = tl.rows.size + 1
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     val keys = remember(vm.version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows() else emptyList() }
-    val latestKeys by rememberUpdatedState(keys)
     val selRow = tl.rows.indexOfFirst { it.selected }
     val below = keys.size * z.keyRow
     val rowTop = { i: Int -> i * z.timelineRow + if (selRow in 0 until i) below else 0f }
@@ -169,70 +179,118 @@ fun Timeline(
         CountBadge(p.x + p.width / 2f, rowsTop + p.y - p.height / 2f, view.count)
     }
 
-    // the ruler and the cells
+    // the ruler and the cells: the grid's presses go to the core, which says what they do (a tap on
+    // the ruler picks its frame, a drag on it scrolls)
     val cellsWidth = w - z.layerColumn
+    var gridClock by remember { mutableDoubleStateOf(nowSeconds()) }
+    var gridPointer by remember { mutableStateOf<Offset?>(null) }
+    val gridView: GridView? = remember(gridClock, vm.version) { s.gridView(gridClock) }
+    val latestWindow by rememberUpdatedState(GridWindow(scroll, cellsWidth, bottomTop - rowsTop))
+    val unit = LocalDensity.current.density
+    LaunchedEffect(gridView != null) {
+        var last = nowSeconds()
+        while (gridView != null) {
+            withFrameNanos { gridClock = it / 1e9 }
+            val v = s.gridView(gridClock) ?: break
+            val dt = (gridClock - last).coerceIn(0.0, 0.1).toFloat()
+            last = gridClock
+            // near the sides the grid scrolls by itself, the pointer staying put
+            if (v.autoScroll != 0f) {
+                scroll = (scroll + v.autoScroll * dt).coerceAtLeast(0f)
+                gridPointer?.let { p -> s.gridMove(p.x / unit + scroll, p.y / unit - z.timelineRuler, gridClock) }
+            }
+        }
+    }
     Canvas(
         Modifier.offset(z.layerColumn.dp, rulerTop.dp).size(cellsWidth.dp, (bottomTop - rulerTop).dp)
             .pointerInput(Unit) {
-                detectTapGestures { at ->
-                    val unit = density
-                    val f = frameAt(at.x / unit, frameWidth, scroll)
-                    val ty = at.y / unit - z.timelineRuler
-                    // a property row: a tap on a key picks it, elsewhere the row and the frame
-                    val sel = latest.rows.indexOfFirst { it.selected }
-                    val keyTop = if (sel >= 0) (sel + 1) * z.timelineRow else 0f
-                    val k = if (sel >= 0 && ty >= keyTop) ((ty - keyTop) / z.keyRow).toInt() else -1
-                    val keyRow = latestKeys.getOrNull(k)
-                    if (keyRow != null) {
-                        if (!(keyRow.keys.contains(f) && s.pickKey(k.toUInt(), f))) {
-                            s.pickKeyRow(k.toUInt())
-                            s.goToFrame(f)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val u = density
+                    if (down.position.y / u < z.timelineRuler) {
+                        // the ruler
+                        var moved = 0f
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val dx = change.position.x - change.previousPosition.x
+                            change.consume()
+                            if (!change.pressed) {
+                                if (moved < 10f * u) {
+                                    s.goToFrame(frameAt(down.position.x / u, frameWidth, scroll))
+                                    vm.changed()
+                                }
+                                break
+                            }
+                            moved += kotlin.math.abs(dx)
+                            scroll = (scroll - dx / u).coerceAtLeast(0f)
                         }
-                        vm.changed()
-                        return@detectTapGestures
+                        return@awaitEachGesture
                     }
-                    val shifted = if (sel >= 0 && ty >= keyTop) ty - latestKeys.size * z.keyRow else ty
-                    val i = (shifted / z.timelineRow).toInt()
-                    val row = if (at.y / unit >= z.timelineRuler) latest.rows.getOrNull(i) else null
-                    // a tap on the selected drawing opens its menu
-                    val onDrawing = row != null && row.selected && row.cells.any { it.selected && it.start <= f && f < it.start + it.length }
-                    if (onDrawing) {
-                        val cx = z.layerColumn + frameX(latest.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
-                        onSettings(Popover.DRAWING_MENU, cx, rulerTop + z.timelineRuler + i * z.timelineRow)
-                    } else {
-                        if (row != null) s.selectLayer(row.index)
-                        s.goToFrame(f)
-                        vm.changed()
+                    val grid = { p: Offset -> Pair(p.x / u + scroll, p.y / u - z.timelineRuler) }
+                    val (x, y) = grid(down.position)
+                    s.gridPress(x, y, frameWidth, latestWindow, nowSeconds())
+                    down.consume()
+                    gridPointer = down.position
+                    gridClock = nowSeconds()
+                    var ended = false
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            gridPointer = change.position
+                            val (mx, my) = grid(change.position)
+                            s.gridMove(mx, my, nowSeconds())
+                            if (s.gridView(nowSeconds())?.scrolling == true) {
+                                scroll = (scroll - (change.position.x - change.previousPosition.x) / u).coerceAtLeast(0f)
+                            }
+                            gridClock = nowSeconds()
+                            if (!change.pressed) {
+                                ended = true
+                                val menu = s.gridRelease(nowSeconds())
+                                gridPointer = null
+                                gridClock = nowSeconds()
+                                vm.changed()
+                                if (menu != null) {
+                                    val cx = z.layerColumn + frameX(menu.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
+                                    onSettings(Popover.DRAWING_MENU, cx, rowsTop + menu.top)
+                                }
+                                break
+                            }
+                        }
+                    } finally {
+                        // the system took the press away
+                        if (!ended) {
+                            s.gridCancel(nowSeconds())
+                            gridPointer = null
+                            gridClock = nowSeconds()
+                            vm.changed()
+                        }
                     }
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, dx ->
-                    change.consume()
-                    scroll = (scroll - dx / density).coerceAtLeast(0f)
                 }
             },
     ) {
-        drawCells(s, tl, thumbs, measurer, scroll, frameWidth, keys)
+        drawCells(s, tl, thumbs, measurer, scroll, frameWidth, keys, gridView)
     }
 
-    // the chosen drawing's grips: dragging one retimes it, one undo step a drag
-    val sel = tl.rows.indexOfFirst { it.selected }
-    val chosen = tl.rows.getOrNull(sel)?.cells?.firstOrNull { it.selected }
-    if (chosen != null) {
+    // the grips of the chosen drawing and those selected beside it: dragging one retimes them all,
+    // one undo step a drag
+    val gripCells = tl.rows.flatMapIndexed { i, r -> r.cells.filter { it.selected || it.secondary }.map { i to it } }
+    for ((i, chosen) in gripCells) {
+        if (gridView?.hidden?.contains(chosen.id) == true) continue
         val dx = z.layerColumn + frameX(chosen.start, frameWidth, scroll)
         val dw = cellWidth(chosen.length, frameWidth)
-        val gy = rowsTop + rowTop(sel)
+        val gy = rowsTop + rowTop(i)
+        if (gy >= bottomTop) continue
         for (end in listOf(false, true)) {
             val gx = if (end) dx + dw - 12f else dx
             if (gx + 12f < z.layerColumn || gx > w) continue
             Box(
-                Modifier.offset(gx.dp, gy.dp).size(12.dp, z.timelineRow.dp).pointerInput(end, chosen.start, chosen.length) {
+                Modifier.offset(gx.dp, gy.dp).size(12.dp, z.timelineRow.dp).pointerInput(end, chosen.id, chosen.start, chosen.length) {
                     var moved = 0f
                     detectHorizontalDragGestures(
                         onDragStart = {
                             moved = 0f
-                            s.retimeBegin(end)
+                            s.retimeDrawingBegin(chosen.id, end)
                         },
                         onDragEnd = {
                             s.retimeEnd()
@@ -365,7 +423,7 @@ private fun RowCell(
     }
 }
 
-private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, fw: Float, keys: List<KeyRowInfo>) {
+private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, fw: Float, keys: List<KeyRowInfo>, grid: GridView?) {
     val t = Look.theme
     val z = Look.sizes
     val u = density
@@ -402,11 +460,12 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         val text = measurer.measure(f.toString(), style)
         drawText(text, topLeft = Offset(fx + fw * u / 2 - text.size.width / 2, 15 * u - text.size.height / 2))
     }
+    val hidden = grid?.hidden.orEmpty()
     clipRect(0f, rulerH, size.width, size.height) {
-        // the rows' cells
+        // the rows' cells (not those a drag shows elsewhere)
         tl.rows.forEachIndexed { i, row ->
             val y = rowY(i)
-            if (row.group) {
+            if (row.group && row.id !in hidden) {
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 val end = if (row.spanEnd == 0u) tl.length else row.spanEnd
                 val gx = x(row.spanStart)
@@ -414,18 +473,11 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 drawRoundRect(rgb(t.foreground).copy(alpha = z.groupCellAlpha), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
             }
             for (cell in row.cells) {
-                if (cell.clear) continue // an empty drawing shows as an empty frame
-                val cx = x(cell.start)
-                if (cx > size.width || cx + cellWidth(cell.length, fw) * u < 0f) continue
-                val slot = IntSize(((fw - 1) * u).toInt().coerceAtLeast(1), rowH.toInt())
-                val image = thumbs.get(s, row.index.toInt(), cell, slot)
-                for (k in 0 until cell.length.toInt()) {
-                    val sx = cx + k * fw * u
-                    if (k == 0) checker(sx, y, (fw - 1) * u, rowH) else drawRect(rgb(t.cellHold), Offset(sx, y), Size((fw - 1) * u, rowH))
-                    if (image != null) drawImage(image, dstOffset = IntOffset(sx.toInt(), y.toInt()), dstSize = slot)
-                }
+                if (cell.id !in hidden) drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, fw, 1f)
             }
         }
+        // a drag's cells: the dragged ones where they would land, those they push where they would go
+        grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + it.top * u, fw) }
         // the paper's row, to the clip's end
         // the property rows: the picked one's band over the drawing, and the keys' diamonds
         if (selRow >= 0) {
@@ -474,33 +526,101 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             tint(rulerH, by)
             tint(by + rowH, size.height)
             drawRoundRect(rgb(t.accent1), Offset(fx + u, by + u), Size(colW - 2 * u, rowH - 2 * u), CornerRadius(4 * u), style = Stroke(2 * u))
-            // a drawing chosen: a dark ring round it, and grips on its ends to retime it
-            val chosen = tl.rows[sel].cells.firstOrNull { it.selected }
-            if (chosen != null) {
-                val dx = x(chosen.start)
-                val dw = cellWidth(chosen.length, fw) * u
+        } else {
+            tint(rulerH, size.height)
+        }
+        // the chosen drawing and those selected beside it: a dark ring round each, and grips on its
+        // ends to retime them
+        tl.rows.forEachIndexed { i, row ->
+            for (cell in row.cells.filter { (it.selected || it.secondary) && it.id !in hidden }) {
+                val dx = x(cell.start)
+                val dw = cellWidth(cell.length, fw) * u
+                val by = rowY(i)
                 drawRoundRect(rgb(t.retime), Offset(dx + 3 * u, by + 3 * u), Size(dw - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
                 for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
                     drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
                 }
             }
-        } else {
-            tint(rulerH, size.height)
+        }
+        // the held cell grown in its place
+        grid?.lifted?.let { c ->
+            val cx = x(c.start)
+            val cy = rulerH + c.top * u
+            scale(c.scale, pivot = Offset(cx + cellWidth(c.length, fw) * u / 2, cy + rowH / 2)) {
+                drawGridCell(s, tl, thumbs, c, cx, cy, fw)
+            }
+        }
+        // the rectangle selecting drawings, in front of the cells
+        grid?.selecting?.let { r ->
+            val looks = gridLooks()
+            drawRoundRect(
+                rgb(looks.boxFill).copy(alpha = looks.boxAlpha),
+                Offset((r.x - scroll) * u, rulerH + r.y * u),
+                Size(r.width * u, r.height * u),
+                CornerRadius(looks.boxRadius * u),
+            )
+        }
+    }
+    // the picture following the pointer, past the cells too, with how many are dragged
+    grid?.picture?.let { p ->
+        val cw = cellWidth(p.cell.length, fw) * u
+        val left = (p.x - scroll) * u - cw / 2
+        val top = rulerH + p.y * u - rowH / 2
+        drawGridCell(s, tl, thumbs, p.cell, left, top, fw)
+        if (grid.count > 1u && p.cell.alpha > 0f) {
+            val l = listLooks()
+            drawCircle(rgb(l.countFill).copy(alpha = p.cell.alpha), l.countBadge * u / 2, Offset(left + cw, top))
+            val style = TextStyle(color = Color.White.copy(alpha = p.cell.alpha), fontSize = (l.countText / fontScale).sp, fontFamily = Look.family)
+            val text = measurer.measure(grid.count.toString(), style)
+            drawText(text, topLeft = Offset(left + cw - text.size.width / 2, top - text.size.height / 2))
         }
     }
 }
 
-/** A 5-unit checker of the thumbnails' light and dark squares. */
-private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float) {
+/** Drawing [cell] of row [row] with its top left at [x], [y] (pixels), at [alpha]: its picture over the checker on its first frame, over the held frames' grey after. */
+private fun DrawScope.drawingCell(s: Session, thumbs: Thumbs, row: Int, cell: CellInfo, x: Float, y: Float, fw: Float, alpha: Float) {
+    val t = Look.theme
+    val u = density
+    val rowH = Look.sizes.timelineRow * u
+    if (cell.clear) return // an empty drawing shows as an empty frame
+    if (x > size.width || x + cellWidth(cell.length, fw) * u < 0f) return
+    val slot = IntSize(((fw - 1) * u).toInt().coerceAtLeast(1), rowH.toInt())
+    val image = thumbs.get(s, row, cell, slot)
+    for (k in 0 until cell.length.toInt()) {
+        val sx = x + k * fw * u
+        if (k == 0) checker(sx, y, (fw - 1) * u, rowH, alpha) else drawRect(rgb(t.cellHold), Offset(sx, y), Size((fw - 1) * u, rowH), alpha = alpha)
+        if (image != null) drawImage(image, dstOffset = IntOffset(sx.toInt(), y.toInt()), dstSize = slot, alpha = alpha)
+    }
+}
+
+/** A cell the grid draws away from its place (moved, lifted or following the pointer), its top left at [x], [y] (pixels). */
+private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs, cell: GridCell, x: Float, y: Float, fw: Float) {
+    val u = density
+    if (cell.group) {
+        val z = Look.sizes
+        drawRoundRect(
+            rgb(Look.theme.foreground).copy(alpha = z.groupCellAlpha * cell.alpha),
+            Offset(x, y),
+            Size(cellWidth(cell.length, fw) * u, (z.timelineRow - 1) * u),
+            CornerRadius(z.cellRadius * u),
+        )
+        return
+    }
+    val info = tl.rows.firstOrNull { it.index == cell.row }?.cells?.firstOrNull { it.id == cell.id } ?: return
+    drawingCell(s, thumbs, cell.row.toInt(), info.copy(length = cell.length), x, y, fw, cell.alpha)
+}
+
+/** A 5-unit checker of the thumbnails' light and dark squares, at [alpha]. */
+private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float, alpha: Float = 1f) {
     val t = Look.theme
     val sq = 5 * density
-    drawRect(rgb(t.checkerLight), Offset(x, y), Size(w, h))
+    drawRect(rgb(t.checkerLight), Offset(x, y), Size(w, h), alpha = alpha)
     clipRect(x, y, x + w, y + h) {
         var j = 0
         while (j * sq < h) {
             var i = j % 2
             while (i * sq < w) {
-                drawRect(rgb(t.checkerDark), Offset(x + i * sq, y + j * sq), Size(sq, sq))
+                drawRect(rgb(t.checkerDark), Offset(x + i * sq, y + j * sq), Size(sq, sq), alpha = alpha)
                 i += 2
             }
             j++

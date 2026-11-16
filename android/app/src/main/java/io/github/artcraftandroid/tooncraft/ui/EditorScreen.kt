@@ -47,7 +47,6 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
-import io.github.artcraftandroid.tooncraft.core.drawingActions
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
@@ -256,7 +255,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
             Popover.DRAWING_MENU -> {
-                val groups = drawingActions().map { g -> g.map { it to drawingActionLabel(it) } }
+                val groups = s.drawingMenu().map { g -> g.map { it to drawingActionLabel(it) } }
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
                     s.drawingAction(action)

@@ -353,14 +353,6 @@ pub enum DrawingAction {
     Delete,
 }
 
-/// The drawing menu for one drawing on its first frame (the interfaces ask the session's
-/// `drawing_menu` for the menu as the selection has it).
-#[uniffi::export]
-pub fn drawing_actions() -> Vec<Vec<DrawingAction>> {
-    use DrawingAction as A;
-    vec![vec![A::Copy, A::SelectMultiple], vec![A::CreateSymbol], vec![A::Clear, A::Delete]]
-}
-
 #[uniffi::export]
 pub fn drawing_action_label(action: DrawingAction) -> String {
     match action {

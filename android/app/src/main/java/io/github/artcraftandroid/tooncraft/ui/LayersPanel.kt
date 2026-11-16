@@ -254,7 +254,7 @@ private fun LayerRow(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, rgb(t.foreground)) }
         }
     }
-    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.fillReference, z.layerEyeX, layer.visible, under)
+    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, z.layerEyeX, layer.visible, under)
     val eye = if (layer.visible) Icon.EYE else Icon.EYE_CLOSED
     At(z.layerEyeX, (z.panelRow - 38f) / 2f, 38f, 38f) {
         if (live) {
@@ -357,12 +357,25 @@ private fun <T> Menu(panelLeft: Float, y: Float, width: Float, groups: List<List
     }
 }
 
-/** A row's markers (a locked row's padlock, a fill reference's bucket) before its eye at [eyeX]; faded while it is hidden. */
+/**
+ * A row's markers (a locked row's padlock, a locked transparency's, a fill reference's bucket) before its eye at
+ * [eyeX]; faded while it is hidden.
+ */
 @Composable
-fun RowMarkers(left: Float, top: Float, rowH: Float, locked: Boolean, fillReference: Boolean, eyeX: Float, visible: Boolean, under: Color) {
+fun RowMarkers(
+    left: Float,
+    top: Float,
+    rowH: Float,
+    locked: Boolean,
+    alphaLock: Boolean,
+    fillReference: Boolean,
+    eyeX: Float,
+    visible: Boolean,
+    under: Color,
+) {
     val colour = rgb(Look.theme.foreground).copy(alpha = if (visible) 1f else 0.4f)
     val side = Look.sizes.marker
-    for (m in rowMarkers(locked, fillReference, eyeX)) {
+    for (m in rowMarkers(locked, alphaLock, fillReference, eyeX)) {
         At(left + m.x, top + (rowH - side) / 2f, side, side) {
             Canvas(Modifier.fillMaxSize()) { drawIcon(m.icon, colour, under) }
         }

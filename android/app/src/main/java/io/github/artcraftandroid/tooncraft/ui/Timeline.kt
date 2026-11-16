@@ -383,7 +383,9 @@ private fun RowCell(
         }
     }
     val visible = row?.visible ?: tl.backgroundVisible
-    if (row != null) RowMarkers(0f, 0f, z.timelineRow, row.locked, row.fillReference, z.rowEyeX, row.visible, under)
+    if (row != null) {
+        RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, z.rowEyeX, row.visible, under)
+    }
     val eye = if (visible) Icon.EYE else Icon.EYE_CLOSED
     At(z.rowEyeX, (z.timelineRow - 38f) / 2f, 38f, 38f) {
         if (live) {

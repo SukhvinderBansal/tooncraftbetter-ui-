@@ -82,6 +82,8 @@ pub struct UiState {
     pub transform_menu: Option<Rect>,
     /// The row of the Layers panel or the timeline a press is held on.
     pub list_press: Option<(tooncraft_core::LayerList, usize)>,
+    /// A press is held on the timeline's frames grid.
+    pub grid_press: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,7 +669,8 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::DrawingMenu => {
-            let groups: Vec<Vec<_>> = tooncraft_core::drawing_actions()
+            let groups: Vec<Vec<_>> = session
+                .drawing_menu()
                 .into_iter()
                 .map(|g| g.into_iter().map(|a| (a, tooncraft_core::drawing_action_label(a))).collect())
                 .collect();

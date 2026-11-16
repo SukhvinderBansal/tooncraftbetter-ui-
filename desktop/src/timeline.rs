@@ -2,7 +2,7 @@
 //! column and the drawings' cells) and the bottom bar. What it shows and what each control does
 //! come from the core.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, DARK};
 use tooncraft_core::{LayerList, Session, TimelineInfo};
 
@@ -148,60 +148,47 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             v.count,
         );
     }
+    // the grid's presses go to the core, but for the selected drawings' grips
+    let selected_cells: Vec<(usize, &tooncraft_core::CellInfo)> = tl
+        .rows
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| r.cells.iter().filter(|c| c.selected || c.secondary).map(move |c| (i, c)))
+        .collect();
+    let cell_rect = |i: usize, start: u32, length: u32| {
+        Rect::from_min_size(pos2(x_of(start), y_of(i)), vec2(chrome::cell_width(length, fw), chrome::TIMELINE_ROW))
+    };
+    let grips = |d: Rect| {
+        [
+            (false, Rect::from_min_size(d.min, vec2(12.0, d.height()))),
+            (true, Rect::from_min_size(pos2(d.right() - 12.0, d.top()), vec2(12.0, d.height()))),
+        ]
+    };
+    let blocked: Vec<Rect> =
+        selected_cells.iter().flat_map(|(i, c)| grips(cell_rect(*i, c.start, c.length)).map(|(_, r)| r)).collect();
+    let grid = Rect::from_min_max(pos2(cells.left(), rows.top()), cells.max);
+    let window = tooncraft_core::GridWindow { left: scroll, width: grid.width(), height: grid.height() };
+    let view = grid_input(ui, session, state, grid, &blocked, fw, window);
+    let hidden = |id: u64| view.as_ref().is_some_and(|v| v.hidden.contains(&id));
+    let ppp = ui.ctx().pixels_per_point();
+    let slot = [((fw - 1.0) * ppp).round().max(1.0) as u32, (chrome::TIMELINE_ROW * ppp).round() as u32];
     for i in 0..=n {
         let y = y_of(i);
         if y >= rows.bottom() {
             break;
         }
-        let cells_row = Rect::from_min_max(pos2(cells.left(), y), pos2(cells.right(), y + chrome::TIMELINE_ROW));
-        let row = tl.rows.get(i);
         // the cells
-        match row {
+        match tl.rows.get(i) {
             Some(r) if r.group => {
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 let end = if r.span_end == 0 { tl.length } else { r.span_end };
-                let span = Rect::from_min_max(
-                    pos2(x_of(r.span_start), y),
-                    pos2(x_of(end.max(r.span_start) + 1) - 1.0, y + chrome::TIMELINE_ROW - 1.0),
-                );
-                clip.rect_filled(
-                    span,
-                    chrome::CELL_RADIUS,
-                    c(DARK.foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA),
-                );
+                if !hidden(r.id) {
+                    group_cell(&clip, x_of(r.span_start), x_of(end.max(r.span_start) + 1) - 1.0, y);
+                }
             }
             Some(r) => {
-                for cell in &r.cells {
-                    let x = x_of(cell.start);
-                    let cr = Rect::from_min_size(
-                        pos2(x, y),
-                        vec2(chrome::cell_width(cell.length, fw), chrome::TIMELINE_ROW),
-                    );
-                    if cr.right() < cells.left() || cr.left() > cells.right() {
-                        continue;
-                    }
-                    // an empty drawing shows as an empty frame
-                    if cell.clear {
-                        continue;
-                    }
-                    let ppp = ui.ctx().pixels_per_point();
-                    let size =
-                        [((fw - 1.0) * ppp).round().max(1.0) as u32, (chrome::TIMELINE_ROW * ppp).round() as u32];
-                    let texture = thumbnail(ui, session, state, r.index, cell, size);
-                    for k in 0..cell.length {
-                        let slot =
-                            Rect::from_min_size(pos2(x + k as f32 * fw, y), vec2(fw - 1.0, chrome::TIMELINE_ROW));
-                        if k == 0 {
-                            checker(&clip, slot);
-                        } else {
-                            // the frames the drawing is held for
-                            clip.rect_filled(slot, 0, c(DARK.cell_hold));
-                        }
-                        if let Some(t) = texture.as_ref() {
-                            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                            clip.image(t.id(), slot, whole, Color32::WHITE);
-                        }
-                    }
+                for cell in r.cells.iter().filter(|c| !hidden(c.id)) {
+                    drawing_cell(ui, session, state, &clip, r.index, cell, pos2(x_of(cell.start), y), cells, slot);
                 }
             }
             None => {
@@ -215,26 +202,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 }
             }
         }
-        // a tap on the cells picks the row and the frame
-        let response = ui.interact(cells_row, ui.scope_id().with(("cells", i)), Sense::click());
-        if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            let frame = chrome::frame_at(at.x - cells.left(), fw, scroll);
-            // a tap on the selected drawing opens its menu
-            let on_drawing = row.is_some_and(|r| {
-                r.selected && r.cells.iter().any(|c| c.selected && c.start <= frame && frame < c.start + c.length)
-            });
-            if on_drawing {
-                state.popover = Some(Popover::DrawingMenu);
-                state.popover_anchor = pos2(x_of(tl.frame) + (fw - 1.0) / 2.0, y);
-            } else {
-                if let Some(r) = row {
-                    session.select_layer(r.index);
-                }
-                session.go_to_frame(frame);
-            }
-        }
+    }
+
+    // a drag's cells: the dragged ones where they would land, those they push where they would go
+    for m in view.iter().flat_map(|v| &v.moved) {
+        let mut p = clip.clone();
+        p.set_opacity(m.alpha);
+        let at = pos2(x_of(m.start), rows.top() + m.top);
+        paint_grid_cell(ui, session, state, &p, tl, m, at, cells, slot);
     }
 
     // the current frame's column: tinted above and below the selected row, whose cell stays clear
@@ -243,7 +218,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let column = Rect::from_min_max(pos2(x, rows.top()), pos2(x + fw - 1.0, rows.bottom()));
     let selected = tl.rows.iter().position(|r| r.selected);
     if let Some(sel) = sel_row {
-        key_rows(ui, session, &clip, cells, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, scroll);
+        key_rows(&clip, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of);
     }
     let framed = selected.map(|sel| {
         let y = y_of(sel);
@@ -262,33 +237,66 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
         None => tint(column),
     }
-    if let (Some(b), Some(sel)) = (framed, selected) {
+    if let Some(b) = framed {
         clip.rect_stroke(b, 4, Stroke::new(2.0, c(DARK.accent1)), StrokeKind::Inside);
-        // a drawing chosen: a dark ring round it, and grips on its ends to retime it
-        let chosen = tl.rows.get(sel).and_then(|r| r.cells.iter().find(|c| c.selected));
-        if let Some(cell) = chosen {
-            let d = Rect::from_min_size(
-                pos2(x_of(cell.start), b.top()),
-                vec2(chrome::cell_width(cell.length, fw), b.height()),
-            );
-            clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
-            for (end, gx) in [(false, d.left()), (true, d.right() - 12.0)] {
-                let handle = Rect::from_min_size(pos2(gx, d.top()), vec2(12.0, d.height()));
-                clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(DARK.retime));
-                let response = ui.interact(handle, ui.scope_id().with(("grip", end)), Sense::drag());
-                if response.drag_started() && session.retime_begin(end) {
-                    state.retime_from = response.interact_pointer_pos().map(|p| p.x);
-                }
-                if let (true, Some(from), Some(at)) =
-                    (response.dragged(), state.retime_from, response.interact_pointer_pos())
-                {
-                    session.retime_to(((at.x - from) / fw).round() as i32);
-                }
-                if response.drag_stopped() {
-                    session.retime_end();
-                    state.retime_from = None;
-                }
+    }
+    // the chosen drawing and those selected beside it: a dark ring round each, and grips on their
+    // ends to retime them (all together)
+    for (i, cell) in selected_cells.iter().filter(|(_, c)| !hidden(c.id)) {
+        let d = cell_rect(*i, cell.start, cell.length);
+        if d.top() >= rows.bottom() {
+            continue;
+        }
+        clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
+        for (end, handle) in grips(d) {
+            clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(DARK.retime));
+            let response = ui.interact(handle, ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
+            if response.drag_started() && session.retime_drawing_begin(cell.id, end) {
+                state.retime_from = response.interact_pointer_pos().map(|p| p.x);
             }
+            if let (true, Some(from), Some(at)) =
+                (response.dragged(), state.retime_from, response.interact_pointer_pos())
+            {
+                session.retime_to(((at.x - from) / fw).round() as i32);
+            }
+            if response.drag_stopped() {
+                session.retime_end();
+                state.retime_from = None;
+            }
+        }
+    }
+
+    if let Some(v) = &view {
+        let at = |top: f32, start: u32| pos2(x_of(start), rows.top() + top);
+        // the held cell grown in its place
+        if let Some(l) = &v.lifted {
+            let place = at(l.top, l.start);
+            let size = vec2(chrome::cell_width(l.length, fw), chrome::TIMELINE_ROW);
+            let centre = (place + size / 2.0).to_vec2();
+            let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("lifted cell"));
+            ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(centre * (1.0 - l.scale), l.scale));
+            let p = ui.ctx().layer_painter(layer);
+            paint_grid_cell(ui, session, state, &p, tl, l, place, ui.ctx().content_rect(), slot);
+        }
+        // the rectangle selecting drawings, in front of the cells
+        if let Some(r) = v.selecting {
+            let looks = tooncraft_core::grid_looks();
+            clip.rect_filled(
+                Rect::from_min_size(pos2(cells.left() + r.x - scroll, rows.top() + r.y), vec2(r.width, r.height)),
+                looks.box_radius,
+                c(looks.box_fill).gamma_multiply(looks.box_alpha),
+            );
+        }
+        // the picture following the pointer, over everything
+        if let Some(pic) = &v.picture {
+            let size = vec2(chrome::cell_width(pic.cell.length, fw), chrome::TIMELINE_ROW);
+            let centre = pos2(cells.left() + pic.x - scroll, rows.top() + pic.y);
+            let rect = Rect::from_center_size(centre, size);
+            let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("grid picture"));
+            let mut p = ui.ctx().layer_painter(layer);
+            p.set_opacity(pic.cell.alpha);
+            paint_grid_cell(ui, session, state, &p, tl, &pic.cell, rect.min, ui.ctx().content_rect(), slot);
+            crate::reorder::count_badge(&p, rect, v.count);
         }
     }
 
@@ -421,18 +429,13 @@ fn eye_rect(row: Rect) -> Rect {
 }
 
 /// Keyframe mode's property rows from `top` down in the cells: the picked row's band over the
-/// drawing and each key's diamond (a tap picks the key).
-#[allow(clippy::too_many_arguments)]
+/// drawing and each key's diamond.
 fn key_rows(
-    ui: &mut Ui,
-    session: &Session,
     clip: &egui::Painter,
-    cells: Rect,
     top: f32,
     keys: &[tooncraft_core::KeyRowInfo],
     tl: &TimelineInfo,
     x_of: &dyn Fn(u32) -> f32,
-    scroll: f32,
 ) {
     let fw = chrome::FRAME_WIDTH;
     let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
@@ -448,8 +451,6 @@ fn key_rows(
             );
             clip.rect_filled(band, 4, c(DARK.accent3));
         }
-        let cells_row = Rect::from_min_max(pos2(cells.left(), y), pos2(cells.right(), y + chrome::KEY_ROW));
-        let response = ui.interact(cells_row, ui.scope_id().with(("key cells", k)), Sense::click());
         for &f in &row.keys {
             let centre = pos2(x_of(f) + (fw - 1.0) / 2.0, y + chrome::KEY_ROW / 2.0);
             let r = chrome::KEY_DIAMOND / 2.0;
@@ -461,16 +462,141 @@ fn key_rows(
                 clip.add(egui::Shape::convex_polygon(diamond, c(DARK.key), Stroke::new(1.0, c(DARK.background2))));
             }
         }
-        if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            let frame = chrome::frame_at(at.x - cells.left(), fw, scroll);
-            if !(row.keys.contains(&frame) && session.pick_key(k as u32, frame)) {
-                session.pick_key_row(Some(k as u32));
-                session.go_to_frame(frame);
+    }
+}
+
+/// A group of rows' one cell, from `x0` to `x1` at the row whose top is `y`.
+fn group_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
+    let span = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
+    p.rect_filled(span, chrome::CELL_RADIUS, c(DARK.foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA));
+}
+
+/// Drawing `cell` of row `row` with its top left at `at`: its picture over the checker on its first
+/// frame, then over the held frames' grey; nothing when it is empty or outside `cull`. `slot` is a
+/// frame's picture size in pixels.
+#[allow(clippy::too_many_arguments)]
+fn drawing_cell(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    p: &egui::Painter,
+    row: u32,
+    cell: &tooncraft_core::CellInfo,
+    at: Pos2,
+    cull: Rect,
+    slot: [u32; 2],
+) {
+    let fw = chrome::FRAME_WIDTH;
+    let whole = Rect::from_min_size(at, vec2(chrome::cell_width(cell.length, fw), chrome::TIMELINE_ROW));
+    // an empty drawing shows as an empty frame
+    if whole.right() < cull.left() || whole.left() > cull.right() || cell.clear {
+        return;
+    }
+    let texture = thumbnail(ui, session, state, row, cell, slot);
+    for k in 0..cell.length {
+        let frame = Rect::from_min_size(pos2(at.x + k as f32 * fw, at.y), vec2(fw - 1.0, chrome::TIMELINE_ROW));
+        if k == 0 {
+            checker(p, frame);
+        } else {
+            // the frames the drawing is held for
+            p.rect_filled(frame, 0, c(DARK.cell_hold));
+        }
+        if let Some(t) = texture.as_ref() {
+            p.image(t.id(), frame, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+    }
+}
+
+/// A cell the grid draws away from its place (moved, lifted or following the pointer) with its top
+/// left at `at`.
+#[allow(clippy::too_many_arguments)]
+fn paint_grid_cell(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    p: &egui::Painter,
+    tl: &TimelineInfo,
+    cell: &tooncraft_core::GridCell,
+    at: Pos2,
+    cull: Rect,
+    slot: [u32; 2],
+) {
+    if cell.group {
+        group_cell(p, at.x, at.x + chrome::cell_width(cell.length, chrome::FRAME_WIDTH), at.y);
+        return;
+    }
+    let info = tl.rows.iter().find(|r| r.index == cell.row).and_then(|r| r.cells.iter().find(|c| c.id == cell.id));
+    if let Some(info) = info {
+        let info = tooncraft_core::CellInfo { length: cell.length, ..info.clone() };
+        drawing_cell(ui, session, state, p, cell.row, &info, at, cull, slot);
+    }
+}
+
+/// Hands the frames grid's presses to the core: a press inside `grid` (the rows' part of it on the
+/// screen) and outside `blocked` starts one; its moves and let-go follow, and the grid scrolls when
+/// the core says so. A tap may open the drawing menu. Returns what the grid shows now.
+fn grid_input(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    grid: Rect,
+    blocked: &[Rect],
+    fw: f32,
+    window: tooncraft_core::GridWindow,
+) -> Option<tooncraft_core::GridView> {
+    let (pressed, down, released, at, delta, now, dt) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            i.pointer.interact_pos(),
+            i.pointer.delta(),
+            i.time,
+            i.stable_dt.min(0.1),
+        )
+    });
+    let scroll = state.timeline_scroll;
+    let local = |p: Pos2| (p.x - grid.left() + scroll, p.y - grid.top());
+    if pressed
+        && !state.grid_press
+        && state.list_press.is_none()
+        && state.retime_from.is_none()
+        && let Some(p) = at
+        && grid.contains(p)
+        && ui.rect_contains_pointer(grid)
+        && !blocked.iter().any(|b| b.contains(p))
+    {
+        let (x, y) = local(p);
+        session.grid_press(x, y, fw, window, now);
+        state.grid_press = true;
+    }
+    if state.grid_press {
+        if let Some(p) = at {
+            let (x, y) = local(p);
+            session.grid_move(x, y, now);
+        }
+        if released || !down {
+            state.grid_press = false;
+            if let Some(menu) = session.grid_release(now) {
+                state.popover = Some(Popover::DrawingMenu);
+                state.popover_anchor = pos2(
+                    grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0,
+                    grid.top() + menu.top,
+                );
             }
         }
     }
+    let view = session.grid_view(now)?;
+    if view.scrolling && state.grid_press {
+        state.timeline_scroll = (state.timeline_scroll - delta.x).max(0.0);
+    }
+    if view.auto_scroll != 0.0 {
+        state.timeline_scroll = (state.timeline_scroll + view.auto_scroll * dt).max(0.0);
+    }
+    if view.animating || state.grid_press {
+        ui.ctx().request_repaint();
+    }
+    Some(view)
 }
 
 /// A 5-unit checker of the thumbnails' light and dark squares over `rect`.

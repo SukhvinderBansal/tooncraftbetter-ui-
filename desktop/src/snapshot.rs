@@ -417,6 +417,43 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
             session.list_move(150.0, 2.0 * PANEL_ROW + 33.0, 1.7);
             return;
         }
+        "timeline-select" | "timeline-drawings" | "timeline-move" | "timeline-move-refused" => {
+            use tooncraft_core::chrome::{FRAME_WIDTH, frame_x};
+            // a second row over the first, drawn on frames 1 to 3
+            session.add_layer();
+            session.go_to_frame(1);
+            for k in 0..3 {
+                stroke(0.3 + 0.05 * k as f32, 0.42, 0.5 + 0.05 * k as f32, 0.38);
+                if k < 2 {
+                    session.add_drawing();
+                }
+            }
+            let window =
+                tooncraft_core::GridWindow { left: 0.0, width: pw / 2.0 - LAYER_COLUMN, height: 3.0 * TIMELINE_ROW };
+            let at = |row: f32, frame: u32, across: f32| {
+                (frame_x(frame, FRAME_WIDTH, 0.0) + across, row * TIMELINE_ROW + 10.0)
+            };
+            if scene == "timeline-move" || scene == "timeline-move-refused" {
+                // the lower row's last drawing held, then dragged onto its second frame (or below
+                // the rows)
+                let (x, y) = at(1.0, 4, 10.0);
+                session.grid_press(x, y, FRAME_WIDTH, window, 0.0);
+                session.grid_move(x + 1.0, y, 0.6);
+                let (tx, ty) = if scene == "timeline-move" { at(1.0, 2, 20.0) } else { (x - 120.0, 170.0) };
+                session.grid_move(tx, ty, 1.0);
+                return;
+            }
+            // Select Multiple, then a drag from the top row's second frame to the lower row's fourth
+            session.drawing_action(tooncraft_core::DrawingAction::SelectMultiple);
+            let (x, y) = at(0.0, 2, 10.0);
+            session.grid_press(x, y, FRAME_WIDTH, window, 0.0);
+            let (tx, ty) = at(1.0, 4, 30.0);
+            session.grid_move(tx, ty + 25.0, 0.1);
+            if scene == "timeline-drawings" {
+                session.grid_release(0.2);
+            }
+            return;
+        }
         "timeline-several" => {
             session.add_layer();
             stroke(0.25, 0.42, 0.5, 0.38);
@@ -906,6 +943,10 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "timeline-drag",
         "timeline-group",
         "timeline-several",
+        "timeline-select",
+        "timeline-drawings",
+        "timeline-move",
+        "timeline-move-refused",
     ]
     .contains(&scene)
         && !scene.starts_with("layers")

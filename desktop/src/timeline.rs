@@ -579,10 +579,8 @@ fn grid_input(
             state.grid_press = false;
             if let Some(menu) = session.grid_release(now) {
                 state.popover = Some(Popover::DrawingMenu);
-                state.popover_anchor = pos2(
-                    grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0,
-                    grid.top() + menu.top,
-                );
+                state.popover_anchor =
+                    pos2(grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0, grid.top() + menu.y);
             }
         }
     }

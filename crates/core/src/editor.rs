@@ -29,6 +29,7 @@ use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
 mod blend;
+mod clipboard;
 mod effects;
 pub mod grid;
 mod groups;
@@ -403,6 +404,8 @@ pub struct Editor {
     xf: transform::TransformState,
     /// The selection and the pixels it lifted.
     sel: selection::SelectionState,
+    /// What Copy put by for Paste (kept while other projects are opened).
+    clipboard: Option<clipboard::Copied>,
     /// A press on a row of the Layers panel or the timeline, and the drag it may become.
     drag: Option<reorder::ListDrag>,
     /// A locked group a move would have left or joined: the alert asking to unlock it.
@@ -476,6 +479,7 @@ impl Editor {
             colour_target: None,
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
+            clipboard: None,
             drag: None,
             locked_prompt: None,
             grid: grid::GridState::default(),
@@ -2066,8 +2070,12 @@ impl Editor {
 
     /// Copies the drawing on the current frame (or, on an empty frame, the one before it) of each
     /// selected row as Add Drawing places a new one; the current frame moves to the selected row's
-    /// copy. One undo step.
+    /// copy. One undo step. With two drawings or more selected, each row's selected drawings are
+    /// pasted again after themselves instead (see `clipboard`).
     pub fn duplicate_drawing(&mut self) -> bool {
+        if self.chosen_drawings().len() >= 2 {
+            return self.duplicate_chosen_drawings();
+        }
         self.step(|e| {
             let mut done = false;
             for k in e.drawing_rows() {
@@ -2077,6 +2085,27 @@ impl Editor {
                 let copy = e.project.copy_drawing(&d);
                 done |= e.add_on_row(k, copy);
             }
+            done && e.clear_secondary_in_step()
+        })
+    }
+
+    /// The drawing menu's Add Drawing, and the empty frame's Add Drawing and Duplicate Drawing: a
+    /// new drawing (blank, or with `copy` a copy of the one on the current frame or before it) on
+    /// the selected row alone, placed as Add Drawing places one; the current frame stays. One undo
+    /// step.
+    pub fn add_drawing_here(&mut self, copy: bool) -> bool {
+        self.step(|e| {
+            let (k, frame) = (e.layer, e.frame);
+            let drawing = if copy {
+                let row = e.clip().and_then(|c| c.layers.get(k));
+                let source = row.and_then(|r| r.drawing_at(frame).or_else(|| r.drawing_before(frame)));
+                let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
+                e.project.copy_drawing(&d)
+            } else {
+                e.project.new_drawing(frame, e.drawing_length.max(1))
+            };
+            let done = e.add_on_row(k, drawing);
+            e.frame = frame;
             done && e.clear_secondary_in_step()
         })
     }

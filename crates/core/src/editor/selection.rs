@@ -34,8 +34,6 @@ pub(super) struct SelectionState {
     pub subtract: bool,
     pub mode: SelectionMode,
     pub manual_close: bool,
-    /// What Copy and Cut put by, for Paste.
-    pub clipboard: Option<tooncraft_engine::project::DrawingLayer>,
     /// The selected pixels lifted out of a layer, and where they go.
     pub lift: Option<Lift>,
     /// Where the lifted pixels' own pivot is (their coordinates) while temporary pivots are on.
@@ -62,7 +60,6 @@ impl Default for SelectionState {
             subtract: false,
             mode: SelectionMode::Freehand,
             manual_close: true,
-            clipboard: None,
             lift: None,
             pivot: None,
             filter: ResizingFilter::Bilinear,

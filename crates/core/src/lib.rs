@@ -339,13 +339,17 @@ pub fn row_action_label(action: RowAction) -> String {
     .to_owned()
 }
 
-/// What the drawing menu offers (tap the current drawing or one selected beside it).
+/// What the drawing menu offers (tap the current drawing or one selected beside it, or the selected
+/// row's empty current frame).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum DrawingAction {
     Copy,
+    Paste,
     SelectAllLayers,
     SelectMultiple,
     AddDrawing,
+    /// The empty frame's: a copy of the drawing before it.
+    Duplicate,
     SplitDrawing,
     ReverseDrawings,
     CreateSymbol,
@@ -357,9 +361,11 @@ pub enum DrawingAction {
 pub fn drawing_action_label(action: DrawingAction) -> String {
     match action {
         DrawingAction::Copy => "Copy",
+        DrawingAction::Paste => "Paste",
         DrawingAction::SelectAllLayers => "Select All Layers",
         DrawingAction::SelectMultiple => "Select Multiple",
         DrawingAction::AddDrawing => "Add Drawing",
+        DrawingAction::Duplicate => "Duplicate Drawing",
         DrawingAction::SplitDrawing => "Split Drawing",
         DrawingAction::ReverseDrawings => "Reverse Drawings",
         DrawingAction::CreateSymbol => "Create Symbol",
@@ -1067,7 +1073,8 @@ impl Session {
     }
 
     /// What the drawing menu offers, in its groups, for the drawing it was opened on (the one a
-    /// tap on the grid last opened it for) and those selected with it.
+    /// tap on the grid last opened it for) and those selected with it; on the selected row's empty
+    /// current frame, the empty frame's menu.
     pub fn drawing_menu(&self) -> Vec<Vec<DrawingAction>> {
         self.edit(|e| e.drawing_menu())
     }

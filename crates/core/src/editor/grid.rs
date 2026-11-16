@@ -2,8 +2,9 @@
 //! drawings dragged along and across the rows, and the drawing menu.
 //!
 //! A tap on a cell selects its row and frame, dropping everything selected beside them; a tap on the
-//! current drawing or on one selected beside it opens the drawing menu, keeping them. A tap on a
-//! keyframe-mode property row picks the key there (or the row and the frame).
+//! current drawing or on one selected beside it opens the drawing menu, keeping them; a tap on the
+//! selected row's empty current frame opens the empty frame's menu. A tap on a keyframe-mode
+//! property row picks the key there (or the row and the frame).
 //!
 //! Tapping once and then pressing again within [`DOUBLE_TAP_DISTANCE`] of the tap and dragging draws
 //! a rectangle (Settings › Gestures, on by default); the drawing menu's Select Multiple arms one drag
@@ -117,12 +118,12 @@ pub struct GridView {
     pub animating: bool,
 }
 
-/// Where to open the drawing menu after a tap: over frame `frame`'s column, at the top `top` of the
-/// tapped row (grid units).
+/// Where to open the drawing menu after a tap: over frame `frame`'s column, at height `y` (grid
+/// units): the tapped drawing's row's top, or the middle of a tapped empty frame.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct DrawingMenuAt {
     pub frame: u32,
-    pub top: f32,
+    pub y: f32,
 }
 
 /// What lies under a point of the grid.
@@ -289,6 +290,17 @@ impl Editor {
         r.drawings.get(r.drawing_at(frame)?).map(|d| d.id)
     }
 
+    /// Whether a cell shows on `frame` of row `row`: a drawing, or a group of rows' cell.
+    fn cell_on(&self, row: usize, frame: u32) -> bool {
+        let Some(clip) = self.clip() else { return false };
+        let Some(r) = clip.layers.get(row) else { return false };
+        if r.is_group() {
+            let (start, end) = group_span(clip, r);
+            return (start..=end).contains(&frame);
+        }
+        r.drawing_at(frame).is_some()
+    }
+
     /// The current drawing (the selected row's on the current frame).
     pub(crate) fn current_drawing_id(&self) -> Option<Id> {
         self.drawing_on(self.layer, self.frame)
@@ -320,17 +332,23 @@ impl Editor {
                 let tapped = self.drawing_on(row, frame);
                 let current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
                 let beside = tapped.is_some_and(|d| self.secondary_drawings.contains(&d));
+                let (rows, _, _) = self.grid_rows();
+                let top = rows.iter().find(|r| r.index == row).map_or(0.0, |r| r.top);
                 if let Some(id) = tapped.filter(|_| current || beside) {
-                    let (rows, _, _) = self.grid_rows();
-                    let top = rows.iter().find(|r| r.index == row).map_or(0.0, |r| r.top);
                     self.grid.menu = Some((row, id));
                     // over the tapped drawing: the current frame's column on the current one, else
                     // the tapped frame's
                     let frame = if current { self.frame } else { frame };
-                    return Some(DrawingMenuAt { frame, top });
+                    return Some(DrawingMenuAt { frame, y: top });
                 }
+                // a tap that changes nothing on an empty frame: its menu, at the cell's middle
+                let unchanged = row == self.layer && frame == self.frame;
                 self.select_layer(row);
                 self.go_to_frame(frame);
+                if unchanged && !self.cell_on(row, frame) {
+                    self.grid.menu = None;
+                    return Some(DrawingMenuAt { frame, y: top + chrome::TIMELINE_ROW / 2.0 });
+                }
                 None
             }
             Spot::Paper => None,
@@ -908,11 +926,28 @@ impl Editor {
     }
 
     /// What the drawing menu offers, in its groups, for the drawing it was opened on and what is
-    /// selected with it.
+    /// selected with it; on an empty frame, the empty frame's menu.
     pub fn drawing_menu(&self) -> Vec<Vec<DrawingAction>> {
         use DrawingAction as A;
-        let Some((row, id)) = self.menu_drawing() else { return vec![vec![A::SelectMultiple]] };
         let Some(clip) = self.clip() else { return Vec::new() };
+        let Some((row, id)) = self.menu_drawing() else {
+            let mut first = Vec::new();
+            if self.can_paste() {
+                first.push(A::Paste);
+            }
+            first.push(A::SelectMultiple);
+            let selected = clip.layers.get(self.layer);
+            let mut second = Vec::new();
+            if selected.is_some() {
+                second.push(A::AddDrawing);
+            }
+            if selected.is_some_and(|r| !r.is_group() && !r.drawings.is_empty()) {
+                second.push(A::Duplicate);
+            }
+            let mut groups = vec![first, second];
+            groups.retain(|g| !g.is_empty());
+            return groups;
+        };
         let chosen = self.chosen_drawings();
         let rows_selected =
             clip.layers.get(self.layer).into_iter().map(|r| r.id).chain(self.secondary_rows.iter().copied());
@@ -920,6 +955,9 @@ impl Editor {
         let mut first = Vec::new();
         if !group_selected {
             first.push(A::Copy);
+        }
+        if self.can_paste() {
+            first.push(A::Paste);
         }
         if self.plain_layers(id).len() > 1 {
             first.push(A::SelectAllLayers);
@@ -950,12 +988,15 @@ impl Editor {
                 true
             }
             DrawingAction::SelectAllLayers => target.is_some_and(|(row, id)| self.select_all_layers_in(row, id)),
-            DrawingAction::AddDrawing => self.add_drawing(),
+            DrawingAction::Copy => self.copy_drawings(),
+            DrawingAction::Paste => self.paste(),
+            DrawingAction::AddDrawing => self.add_drawing_here(false),
+            DrawingAction::Duplicate => self.add_drawing_here(true),
             DrawingAction::SplitDrawing => self.split_drawing(),
             DrawingAction::ReverseDrawings => self.reverse_drawings(),
             DrawingAction::Clear => self.clear_chosen_drawings(),
             DrawingAction::Delete => self.delete_chosen_drawings(),
-            DrawingAction::Copy | DrawingAction::CreateSymbol => false,
+            DrawingAction::CreateSymbol => false,
         }
     }
 
@@ -1123,7 +1164,7 @@ mod tests {
     #[test]
     fn a_double_tap_and_drag_selects_every_cell_the_rectangle_meets_beside_the_current_one() {
         let mut e = editor();
-        assert_eq!(tap(&mut e, at(0, 1), 0.0), Some(DrawingMenuAt { frame: 1, top: 0.0 }));
+        assert_eq!(tap(&mut e, at(0, 1), 0.0), Some(DrawingMenuAt { frame: 1, y: 0.0 }));
         e.grid_press(at(0, 1) + Vec2::new(4.0, 4.0), FW, WIN, 0.2);
         e.grid_move(at(1, 4), 0.25);
         let view = e.grid_view(0.0).unwrap();
@@ -1198,7 +1239,7 @@ mod tests {
         e.grid_move(at(1, 4), 0.1);
         e.grid_release(0.2);
         assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
-        assert_eq!(tap(&mut e, at(1, 3), 1.0), Some(DrawingMenuAt { frame: 3, top: chrome::TIMELINE_ROW }));
+        assert_eq!(tap(&mut e, at(1, 3), 1.0), Some(DrawingMenuAt { frame: 3, y: chrome::TIMELINE_ROW }));
         assert_eq!(e.frame(), 1);
         assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
         assert_eq!(tap(&mut e, at(2, 2), 2.0), None);

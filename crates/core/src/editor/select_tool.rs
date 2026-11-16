@@ -11,9 +11,9 @@
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::lift::Lift;
 use tooncraft_engine::project::{DrawingLayer, Project};
-use tooncraft_engine::raster::Raster;
 use tooncraft_engine::selection::{Area, Shape};
 
+use super::clipboard::Copied;
 use super::transform::GizmoPoint;
 use super::{Editor, Tool};
 
@@ -350,7 +350,7 @@ impl Editor {
         if self.current_drawing().is_some_and(|d| d.layers.get(self.selected_drawing_layer()).is_some()) {
             out.push(SelectionAction::Cut);
         }
-        if self.sel.clipboard.is_some() {
+        if self.can_paste_layer() {
             out.push(SelectionAction::Paste);
         }
         if self.sel.area.as_ref().is_some_and(|a| !a.areas.is_empty()) {
@@ -364,15 +364,11 @@ impl Editor {
         match action {
             SelectionAction::Copy => self.copy_selection(false),
             SelectionAction::Cut => self.copy_selection(true),
-            SelectionAction::Paste => self.paste(),
+            SelectionAction::Paste => self.paste_layer(),
             SelectionAction::Invert => self.invert_selection(),
             SelectionAction::SoftEdge => false,
             SelectionAction::CreateMask => self.create_mask(),
         }
-    }
-
-    pub fn can_paste(&self) -> bool {
-        self.sel.clipboard.is_some()
     }
 
     /// Copies what is selected on the selected layer (all of it without a selection) for Paste;
@@ -384,7 +380,7 @@ impl Editor {
         let i = self.selected_drawing_layer();
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)).cloned() else { return false };
         if self.sel.area.is_none() {
-            self.sel.clipboard = Some(l);
+            self.clipboard = Some(Copied::Layer(l));
             if !cut {
                 self.changed();
                 return true;
@@ -405,7 +401,7 @@ impl Editor {
         let mut copy = self.project.new_drawing_layer("Layer");
         copy.pixels = part.pixels;
         copy.transform = l.transform;
-        self.sel.clipboard = Some(copy);
+        self.clipboard = Some(Copied::Layer(copy));
         let rest = part.rest;
         self.step(|e| {
             if cut && let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
@@ -419,10 +415,13 @@ impl Editor {
         })
     }
 
-    /// Adds what was copied as a new layer above the selected one (on a new drawing on an empty
-    /// frame), selects it and picks the transform tool. One undo step.
-    pub fn paste(&mut self) -> bool {
-        let Some(copied) = self.sel.clipboard.clone() else { return false };
+    /// Adds the copied layer above the selected one (on a new drawing on an empty frame), selects it
+    /// and picks the transform tool. One undo step.
+    pub fn paste_layer(&mut self) -> bool {
+        if !self.can_paste_layer() {
+            return false;
+        }
+        let Some(copied) = self.copied_layer().cloned() else { return false };
         let (w, h) = self.canvas_size();
         let done = self.step(|e| {
             let Some(row) = e.clip().and_then(|c| c.layers.get(e.layer)) else { return false };
@@ -442,13 +441,7 @@ impl Editor {
             let mut layer = DrawingLayer { id: e.project.new_id(), name, ..copied };
             e.project.renew_effects(&mut layer.effects);
             // copied from a canvas of another size: where it was, on this one
-            if (layer.pixels.width(), layer.pixels.height()) != (w, h) {
-                let mut px = Raster::new(w, h);
-                if let Some((r, bytes)) = layer.pixels.cropped() {
-                    px.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
-                }
-                layer.pixels = px;
-            }
+            layer.fit_canvas(w, h);
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.insert(at, layer);
             e.drawing_layer = at;

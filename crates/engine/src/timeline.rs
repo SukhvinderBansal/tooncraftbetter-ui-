@@ -138,6 +138,22 @@ impl AnimationLayer {
         Some(gone)
     }
 
+    /// Pastes `drawings` (each already starting where it goes, all within the `span` frames from
+    /// `at`): the first drawing ending on or after `at` and every one after it move later together,
+    /// just far enough to clear the span, the gaps between them kept. Nothing is split or closed up,
+    /// whatever the magnet; a drawing `at` falls inside moves whole.
+    pub fn paste_drawings(&mut self, at: u32, span: u32, drawings: Vec<Drawing>) {
+        let clear = at.max(1).saturating_add(span);
+        if let Some(first) = self.drawings.iter().position(|d| d.end() >= at) {
+            let push = self.drawings.get(first).map_or(0, |d| clear.saturating_sub(d.start));
+            for d in self.drawings.iter_mut().skip(first) {
+                d.start = d.start.saturating_add(push);
+            }
+        }
+        self.drawings.extend(drawings);
+        self.drawings.sort_by_key(|d| d.start);
+    }
+
     /// Whether the row is in order with no overlaps (a check for tests and files read in).
     pub fn is_well_formed(&self) -> bool {
         self.drawings.iter().all(|d| d.start >= 1 && d.length >= 1)
@@ -240,6 +256,34 @@ mod tests {
         off.delete_drawing(1, false);
         assert_eq!(spans(&off), vec![(1, 1), (4, 1), (7, 1)]);
         assert!(l.delete_drawing(9, true).is_none());
+    }
+
+    /// Pastes copies (`(start, length)` each) into a row of `spans_before`, the paste `span`
+    /// frames long from `at`; the spans after.
+    fn paste(spans_before: &[(u32, u32)], at: u32, span: u32, copies: &[(u32, u32)]) -> Vec<(u32, u32)> {
+        let (mut p, mut l) = row(spans_before);
+        let copies = copies.iter().map(|&(s, n)| p.new_drawing(s, n)).collect();
+        l.paste_drawings(at, span, copies);
+        assert!(l.is_well_formed());
+        spans(&l)
+    }
+
+    #[test]
+    fn pasting_pushes_what_follows_together_and_keeps_its_gaps() {
+        // A[1-2] B[3] C[4], X[1-2] pasted after A: B and C two along
+        assert_eq!(paste(&[(1, 2), (3, 1), (4, 1)], 3, 2, &[(3, 2)]), vec![(1, 2), (3, 2), (5, 1), (6, 1)]);
+        // A[1] gap B[5]: the gap takes it
+        assert_eq!(paste(&[(1, 1), (5, 1)], 2, 2, &[(2, 2)]), vec![(1, 1), (2, 2), (5, 1)]);
+        // A[1] B[2] gap C[6]: B and C both two along, the gap kept
+        assert_eq!(paste(&[(1, 1), (2, 1), (6, 1)], 2, 2, &[(2, 2)]), vec![(1, 1), (2, 2), (4, 1), (8, 1)]);
+        // on an empty frame right before the next drawing
+        assert_eq!(paste(&[(1, 1), (5, 1)], 3, 3, &[(3, 3)]), vec![(1, 1), (3, 3), (6, 1)]);
+        // landing inside a drawing (a row below the selected one): it moves whole, its frames
+        // before the paste left empty
+        assert_eq!(paste(&[(2, 4)], 4, 2, &[(4, 2)]), vec![(4, 2), (6, 4)]);
+        // two copies with a gap of their own, the span longer than the row's own copy
+        assert_eq!(paste(&[(1, 1), (2, 1)], 2, 4, &[(2, 1), (5, 1)]), vec![(1, 1), (2, 1), (5, 1), (6, 1)]);
+        assert_eq!(paste(&[], 3, 2, &[(3, 2)]), vec![(3, 2)]);
     }
 
     #[test]

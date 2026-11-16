@@ -162,6 +162,22 @@ impl DrawingLayer {
         }
     }
 
+    /// Its picture made `width` × `height` (copied from a canvas of another size): what is painted
+    /// stays where it was from the top left, not scaled, and a vector layer is drawn again.
+    pub fn fit_canvas(&mut self, width: u32, height: u32) {
+        if (self.pixels.width(), self.pixels.height()) == (width, height) {
+            return;
+        }
+        let mut px = Raster::new(width, height);
+        if self.vector.is_none()
+            && let Some((r, bytes)) = self.pixels.cropped()
+        {
+            px.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+        }
+        self.pixels = px;
+        self.redraw();
+    }
+
     /// Whether nothing is drawn on it (a group: always).
     pub fn is_clear(&self) -> bool {
         match &self.vector {
@@ -586,6 +602,22 @@ mod tests {
         assert_ne!(copy.id, d.id);
         assert_ne!(copy.layers[0].id, d.layers[0].id);
         assert_eq!(copy.layers[0].pixels, d.layers[0].pixels);
+    }
+
+    #[test]
+    fn a_layer_from_a_canvas_of_another_size_keeps_its_paint_where_it_was() {
+        let mut p = Project::new("x", 8, 8, 24);
+        let mut l = p.new_drawing_layer("A");
+        l.pixels.paste(6, 1, 1, 1, &[255, 0, 0, 255]);
+        l.fit_canvas(16, 4);
+        assert_eq!((l.pixels.width(), l.pixels.height()), (16, 4));
+        assert_eq!(l.pixels.pixel(6, 1), [255, 0, 0, 255]);
+        // the same size: nothing to do; smaller: what falls off is left out
+        let before = l.pixels.clone();
+        l.fit_canvas(16, 4);
+        assert_eq!(l.pixels, before);
+        l.fit_canvas(4, 4);
+        assert!(l.pixels.is_clear());
     }
 
     #[test]

@@ -252,7 +252,7 @@ fun Timeline(
                                 vm.changed()
                                 if (menu != null) {
                                     val cx = z.layerColumn + frameX(menu.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
-                                    onSettings(Popover.DRAWING_MENU, cx, rowsTop + menu.top)
+                                    onSettings(Popover.DRAWING_MENU, cx, rowsTop + menu.y)
                                 }
                                 break
                             }

@@ -265,6 +265,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
+    clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -329,6 +330,81 @@ fn group_transform_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32,
         let (x, y) = ((a.x + b.x) / 2.0 * k, (a.y + b.y) / 2.0 * k);
         pen(Phase::Down, x, y);
         pen(Phase::Up, x, y);
+    }
+}
+
+/// The drawing clipboard, over two rows each with drawings on frames 1 and 2: `timeline-paste` (the
+/// top row's two drawings selected and copied by the drawing menu, then pasted on the lower row after
+/// its first drawing, pushing its second one along) and `timeline-empty-menu` (the same two copied,
+/// then the top row's empty fifth frame tapped twice: the empty frame's menu with Paste). `h`: the
+/// screen's height in interface units, `size`: the picture's pixels.
+fn clipboard_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, ph): (f32, f32)) {
+    use tooncraft_core::chrome::{
+        FRAME_WIDTH, LAYER_COLUMN, TIMELINE_HEADER, TIMELINE_ROW, TIMELINE_RULER, frame_x, timeline_height,
+    };
+    use tooncraft_core::{DrawingAction, GridWindow};
+    if scene != "timeline-paste" && scene != "timeline-empty-menu" {
+        return;
+    }
+    let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 2.0;
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw * (x0 + (x1 - x0) * t),
+                y: ph * (y0 + (y1 - y0) * t),
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+    };
+    // the first row's strokes low on the page, the second's high
+    for row in 0..2 {
+        if row == 1 {
+            session.add_layer();
+            session.go_to_frame(1);
+        }
+        let y = if row == 0 { 0.5 } else { 0.3 };
+        stroke(0.3, y, 0.5, y - 0.04);
+        session.add_drawing();
+        stroke(0.45, y, 0.65, y + 0.04);
+    }
+    let window = GridWindow { left: 0.0, width: pw / 2.0 - LAYER_COLUMN, height: 3.0 * TIMELINE_ROW };
+    let at = |row: f32, frame: u32| (frame_x(frame, FRAME_WIDTH, 0.0) + 10.0, row * TIMELINE_ROW + 10.0);
+    let tap = |(x, y): (f32, f32), t: f64| {
+        session.grid_press(x, y, FRAME_WIDTH, window, t);
+        session.grid_release(t + 0.05)
+    };
+    // both of the top row's drawings selected by Select Multiple, copied from the drawing menu
+    session.go_to_frame(1);
+    session.drawing_action(DrawingAction::SelectMultiple);
+    let (x, y) = at(0.0, 1);
+    session.grid_press(x, y, FRAME_WIDTH, window, 0.0);
+    let (x, y) = at(0.0, 2);
+    session.grid_move(x, y, 0.1);
+    session.grid_release(0.2);
+    if tap(at(0.0, 1), 1.0).is_some() {
+        session.drawing_action(DrawingAction::Copy);
+    }
+    if scene == "timeline-paste" {
+        session.select_layer(1);
+        session.go_to_frame(1);
+        session.drawing_action(DrawingAction::Paste);
+        return;
+    }
+    tap(at(0.0, 5), 2.0);
+    if let Some(menu) = tap(at(0.0, 5), 3.0) {
+        let rows_top = h - timeline_height(3, true) + TIMELINE_HEADER + TIMELINE_RULER;
+        state.popover = Some(crate::ui::Popover::DrawingMenu);
+        state.popover_anchor = egui::pos2(
+            LAYER_COLUMN + frame_x(menu.frame, FRAME_WIDTH, 0.0) + (FRAME_WIDTH - 1.0) / 2.0,
+            rows_top + menu.y,
+        );
     }
 }
 

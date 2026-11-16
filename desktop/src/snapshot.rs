@@ -92,6 +92,42 @@ pub fn run(args: &[String]) -> Result<(), String> {
         session.layer_action(0, tooncraft_core::LayerAction::Lock);
         session.layer_action(1, tooncraft_core::LayerAction::SetAsFillReference);
     }
+    // `layers-alpha` / `layers-alpha-menu`: a thick red stroke on the top layer, its transparency
+    // locked, then a thicker blue stroke across it that colours only the red (the layer's menu
+    // open: Unlock Transparency); `rowmenu-alpha`: the row's transparency locked, its menu open
+    if scene == "layers-alpha" || scene == "layers-alpha-menu" {
+        let thick = |colour: u32, size: f32, y0: f32, y1: f32| {
+            session.set_colour(colour);
+            session.set_brush_size(size);
+            for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+                let t = i as f32 / 3.0;
+                session.pointer(PointerEvent {
+                    id: 1,
+                    phase,
+                    kind: PointerKind::Pen,
+                    x: pw as f32 * (0.3 + 0.4 * t),
+                    y: ph as f32 * (y0 + (y1 - y0) * t),
+                    pressure: 1.0,
+                    radius: 0.0,
+                    tilt: 0.0,
+                    orientation: 0.0,
+                    time: 0.0,
+                });
+            }
+        };
+        thick(0xE5_43_2B, 0.6, 0.42, 0.42);
+        session.layer_action(0, tooncraft_core::LayerAction::LockTransparency);
+        thick(0x2B_6C_E5, 0.3, 0.34, 0.5);
+        if scene == "layers-alpha-menu" {
+            state.layer_menu = Some((0, 175.0));
+        }
+    }
+    if scene == "rowmenu-alpha" {
+        session.row_action(0, tooncraft_core::RowAction::LockTransparency);
+        state.popover = Some(crate::ui::Popover::RowMenu);
+        state.menu_row = 0;
+        state.popover_anchor = egui::pos2(110.0, h - tooncraft_core::chrome::timeline_height(2, true) + 80.0);
+    }
     // `layers-vector`: a line of the vector pen, on a vector layer of its own over the drawing
     if scene == "layers-vector" {
         session.show_brush_collection(3);
@@ -1014,6 +1050,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "onion",
         "loop",
         "rowmenu",
+        "rowmenu-alpha",
         "drawingmenu",
         "scenes",
         "timeline-drag",

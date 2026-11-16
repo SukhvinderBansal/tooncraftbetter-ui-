@@ -334,6 +334,40 @@ fn rows_and_layers_selected_beside_the_selected_ones_are_kept() {
 }
 
 #[test]
+fn drawings_selected_beside_the_current_one_are_kept() {
+    let (p, mut state) = sample();
+    let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert!(first.state.secondary_drawings.is_empty());
+    let q = &first.project;
+    let drawings: Vec<crate::project::Id> = q.scenes[0].layers.iter().flat_map(|r| &r.drawings).map(|d| d.id).collect();
+    state.secondary_drawings = vec![drawings[drawings.len() - 1]];
+    let bytes = write(q, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["ssAD"].as_array().map(Vec::len), Some(1));
+    let back = read(&bytes).unwrap();
+    let starts = |st: &EditState, p: &Project| -> Vec<(String, u32)> {
+        let rows = &p.scenes[0].layers;
+        st.secondary_drawings
+            .iter()
+            .filter_map(|id| {
+                rows.iter().find_map(|r| r.drawings.iter().find(|d| d.id == *id).map(|d| (r.name.clone(), d.start)))
+            })
+            .collect()
+    };
+    assert_eq!(starts(&back.state, &back.project), starts(&state, q));
+    assert_eq!(starts(&back.state, &back.project).len(), 1);
+    // written again over what was read
+    let again = read(&write(&back.project, &back.state, NOW).unwrap()).unwrap();
+    assert_eq!(starts(&again.state, &again.project), starts(&state, q));
+    // emptied, the file's list empties too
+    let mut none = again.state.clone();
+    none.secondary_drawings.clear();
+    let bytes = write(&again.project, &none, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["ssAD"], json!([]));
+}
+
+#[test]
 fn uuids_stay_the_same_across_reading_and_writing() {
     let (p, state) = sample();
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();

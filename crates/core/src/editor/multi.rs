@@ -83,11 +83,10 @@ impl Editor {
         self.secondary_of(list).contains(&id)
     }
 
-    /// Drops every row and layer selected beside the selection.
+    /// Drops every row, layer and drawing selected beside the selection.
     pub(crate) fn clear_secondary(&mut self) {
-        if !self.secondary_rows.is_empty() || !self.secondary_layers.is_empty() {
-            self.secondary_rows.clear();
-            self.secondary_layers.clear();
+        if !self.secondary_rows.is_empty() || !self.secondary_layers.is_empty() || !self.secondary_drawings.is_empty() {
+            self.clear_secondary_in_step();
             self.changed();
         }
     }
@@ -96,19 +95,24 @@ impl Editor {
     pub(crate) fn clear_secondary_in_step(&mut self) -> bool {
         self.secondary_rows.clear();
         self.secondary_layers.clear();
+        self.secondary_drawings.clear();
         true
     }
 
-    /// Keeps the sets to what is there: rows of the scene and layers of the current drawing, once
-    /// each, never the selected one.
+    /// Keeps the sets to what is there: rows of the scene, layers and drawings of its rows, once
+    /// each, never the selected one (the current drawing's chosen layer, the current drawing).
     pub(crate) fn tidy_secondary(&mut self) {
         let rows: Vec<Id> = self.clip().map(|c| c.layers.iter().map(|r| r.id).collect()).unwrap_or_default();
         let row = rows.get(self.layer).copied();
-        let layers: Vec<Id> =
-            self.current_drawing().map(|d| d.layers.iter().map(|l| l.id).collect()).unwrap_or_default();
-        let layer = layers.get(self.selected_drawing_layer()).copied();
+        let drawings = || self.clip().into_iter().flat_map(|c| &c.layers).flat_map(|r| &r.drawings);
+        let layers: Vec<Id> = drawings().flat_map(|d| &d.layers).map(|l| l.id).collect();
+        let all: Vec<Id> = drawings().map(|d| d.id).collect();
+        let current = self.current_drawing();
+        let layer = current.and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
+        let drawing = current.map(|d| d.id);
         keep(&mut self.secondary_rows, &rows, row);
         keep(&mut self.secondary_layers, &layers, layer);
+        keep(&mut self.secondary_drawings, &all, drawing);
     }
 
     /// The selected entries of `list` (the selected one and those beside it), their places in it
@@ -385,7 +389,7 @@ impl Editor {
             let Some(from) = nest.iter().position(|e| e.id == *id) else { continue };
             let old = groups::parent(&nest, from);
             if let Some(g) = [old, new].into_iter().flatten().find_map(|g| nest.get(g).filter(|e| e.locked)) {
-                return Err(LockedGroup { list, id: g.id });
+                return Err(LockedGroup { list, id: g.id, why: super::groups::Refused::GroupLocked });
             }
             homes.extend(old.and_then(|g| nest.get(g)).map(|g| g.id));
         }

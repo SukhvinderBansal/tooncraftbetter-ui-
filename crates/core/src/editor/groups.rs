@@ -47,11 +47,23 @@ pub(crate) fn copy_rows(p: &mut Project, rows: &[AnimationLayer]) -> Vec<Animati
         .collect()
 }
 
-/// A locked group a move would have left or joined: the alert asks to unlock it.
+/// A locked group a move would have left or joined, or a locked or hidden row drawings were dragged
+/// from: the alert asks to unlock it (or show it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LockedGroup {
     pub list: LayerList,
     pub id: Id,
+    pub why: Refused,
+}
+
+/// Why a move was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A locked group would have been left or joined.
+    GroupLocked,
+    /// Drawings were dragged from a locked row, or a hidden one.
+    RowLocked,
+    RowHidden,
 }
 
 /// One entry of a list as it nests.
@@ -204,20 +216,20 @@ impl Editor {
         }
     }
 
-    /// The locked group a move was refused for: its name and what kind of layer it is, for the
-    /// alert.
-    pub fn locked_prompt(&self) -> Option<(String, &'static str)> {
+    /// The locked group (or locked or hidden row) a move was refused for: its name, what kind of
+    /// layer it is, and why, for the alert.
+    pub fn locked_prompt(&self) -> Option<(String, &'static str, Refused)> {
         let locked = self.locked_prompt?;
         let name = self.nest_of(locked.list).into_iter().find(|e| e.id == locked.id)?.name;
         let kind = match locked.list {
             LayerList::DrawingLayers => "Group Layer",
             LayerList::Rows => "Animation Layer",
         };
-        Some((name, kind))
+        Some((name, kind, locked.why))
     }
 
-    /// The alert's answer: unlock the group (one undo step; the move isn't made again), or leave
-    /// it locked.
+    /// The alert's answer: unlock the group or row (or show the row; one undo step; the move isn't
+    /// made again), or leave it.
     pub fn answer_locked_prompt(&mut self, unlock: bool) -> bool {
         let Some(locked) = self.locked_prompt.take() else { return false };
         self.changed();
@@ -225,9 +237,10 @@ impl Editor {
             return false;
         }
         let Some(index) = self.nest_of(locked.list).iter().position(|e| e.id == locked.id) else { return false };
-        match locked.list {
-            LayerList::DrawingLayers => self.set_drawing_layer_locked(index, false),
-            LayerList::Rows => self.set_layer_locked(index, false),
+        match (locked.list, locked.why) {
+            (LayerList::Rows, Refused::RowHidden) => self.set_layer_visible(index, true),
+            (LayerList::DrawingLayers, _) => self.set_drawing_layer_locked(index, false),
+            (LayerList::Rows, _) => self.set_layer_locked(index, false),
         }
     }
 }
@@ -320,7 +333,7 @@ mod tests {
         drag(&mut e, 2, 3.0 * r + 40.0, 20.0);
         e.list_release(20.7);
         assert_eq!(shown(&e), rows(&[("B", 0), ("Group", 0), ("C", 1), ("A", 0)]));
-        assert_eq!(e.locked_prompt(), Some(("Group".to_owned(), "Group Layer")));
+        assert_eq!(e.locked_prompt(), Some(("Group".to_owned(), "Group Layer", Refused::GroupLocked)));
         assert!(e.answer_locked_prompt(true));
         assert!(e.locked_prompt().is_none() && !e.drawing_layers()[1].locked);
     }

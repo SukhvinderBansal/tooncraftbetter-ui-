@@ -246,7 +246,7 @@ fn lay(items: &[Item], gap: Option<(usize, f32)>) -> Vec<(Id, f32)> {
     out
 }
 
-fn progress(now: f64, since: f64, seconds: f64) -> f32 {
+pub(super) fn progress(now: f64, since: f64, seconds: f64) -> f32 {
     if seconds <= 0.0 { 1.0 } else { ((now - since) / seconds).clamp(0.0, 1.0) as f32 }
 }
 
@@ -269,16 +269,16 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
 }
 
 /// The system's ease-in-out and ease-in curves.
-fn ease_in_out(t: f32) -> f32 {
+pub(super) fn ease_in_out(t: f32) -> f32 {
     bezier(0.42, 0.0, 0.58, 1.0, t)
 }
 
-fn ease_in(t: f32) -> f32 {
+pub(super) fn ease_in(t: f32) -> f32 {
     bezier(0.42, 0.0, 1.0, 1.0, t)
 }
 
 /// Two numbers in -1..1 from `seed`, the same each time.
-fn jitter(seed: f64) -> (f32, f32) {
+pub(super) fn jitter(seed: f64) -> (f32, f32) {
     let mut x = seed.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
     let mut next = || {
         x ^= x << 13;

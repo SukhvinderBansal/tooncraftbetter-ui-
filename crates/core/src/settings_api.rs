@@ -428,6 +428,7 @@ impl State {
     fn apply_prefs(&mut self) {
         let p = &self.prefs;
         self.editor.set_split_drawings(p.on(Pref::SplitDrawings));
+        self.editor.set_double_tap_select(p.on(Pref::DoubleTapSelect));
         self.editor.set_drawing_length(p.number(Pref::DrawingLength) as u32);
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));

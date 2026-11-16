@@ -1,0 +1,1458 @@
+//! The timeline's frames grid: taps on its cells, drawings selected several at once by a rectangle,
+//! drawings dragged along and across the rows, and the drawing menu.
+//!
+//! A tap on a cell selects its row and frame, dropping everything selected beside them; a tap on the
+//! current drawing or on one selected beside it opens the drawing menu, keeping them. A tap on a
+//! keyframe-mode property row picks the key there (or the row and the frame).
+//!
+//! Tapping once and then pressing again within [`DOUBLE_TAP_DISTANCE`] of the tap and dragging draws
+//! a rectangle (Settings › Gestures, on by default); the drawing menu's Select Multiple arms one drag
+//! that draws it without the tap. Every cell the rectangle meets is selected beside the current
+//! drawing, those it leaves are let go; the current drawing is never touched. A drawing selected so
+//! brings its row (unless it is the selected one) and its top-level layers along; let go, its layers
+//! leave but its row stays. While the rectangle covers cells, the current frame stays inside its
+//! frames (jumping to the nearer edge), and the selected row stays inside its rows (the row under
+//! the pointer is selected when it leaves).
+//!
+//! A cell held still for [`HOLD_SECONDS`] lifts (growing to [`LIFT_SCALE`]); moved more than
+//! [`START_DISTANCE`] it is dragged: a selected cell takes every selected one along, any other goes
+//! alone. Over a spot where they can land the dragged cells show there half seen and the cells they
+//! push show where they would go; over a spot they can't, they leave the grid and their picture
+//! follows the pointer. Let go, they land there as one undo step (`tooncraft_engine::moves` says
+//! where) and the current frame goes to the frame under the pointer; let go elsewhere, nothing moves.
+//! Keyframe mode is off while a cell is lifted. Near the grid's sides the grid scrolls by itself.
+//!
+//! Places in the grid are in interface units: x from the cells' left with no scroll (frame `f`'s
+//! cell starts at [`chrome::frame_x`] of `f` with no scroll), y from the first row's top.
+
+use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::moves::{Dragged, MovePlan, group_span};
+use tooncraft_engine::project::Id;
+
+use super::Editor;
+use super::groups::{LockedGroup, Refused};
+use super::reorder::{
+    ANIMATION_SECONDS, CANCEL_DRIFT, HOLD_SECONDS, HOLD_SLOP, LIFT_SCALE, LayerList, START_DISTANCE, ease_in,
+    ease_in_out, jitter, progress,
+};
+use crate::{DrawingAction, chrome};
+
+/// How near the tap the second press of a double tap and drag must land, and how soon after it.
+pub const DOUBLE_TAP_DISTANCE: f32 = 30.0;
+pub const DOUBLE_TAP_SECONDS: f64 = 0.35;
+/// The rectangle: the accent at half strength, its corners rounded this much, no border.
+pub const BOX_ALPHA: f32 = 0.5;
+pub const BOX_RADIUS: f32 = 4.0;
+/// Dragged cells shown where they would land.
+pub const LANDING_ALPHA: f32 = 0.5;
+/// Within this far of the grid's left or right side a drag (or the rectangle) scrolls it, the
+/// deeper the faster: this many units a second for each unit of depth.
+pub const AUTO_SCROLL_BAND: f32 = 80.0;
+pub const AUTO_SCROLL_SPEED: f32 = 6.25;
+
+/// A rectangle in the grid (x, y its top left).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct GridRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The grid's part on the screen, in grid units: from `left` (how far it is scrolled), `width` wide
+/// and `height` tall.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct GridWindow {
+    pub left: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A cell drawn somewhere other than its own place: a drawing of row `row` (its place among the
+/// scene's rows, for its thumbnail) or a group of rows' cell (`group`, `id` the group row's), at the
+/// row whose top is `top`, over `length` frames from `start`, at `alpha`; lifted, grown `scale` times
+/// about its middle.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct GridCell {
+    pub row: u32,
+    pub id: u64,
+    pub group: bool,
+    pub top: f32,
+    pub start: u32,
+    pub length: u32,
+    pub alpha: f32,
+    pub scale: f32,
+}
+
+/// The picture of the dragged cells following the pointer: the held cell's, its middle at `x`, `y`,
+/// at `alpha`.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct GridPicture {
+    pub cell: GridCell,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// What the grid shows while it is pressed.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct GridView {
+    /// The rectangle drawing a selection (in front of the cells).
+    pub selecting: Option<GridRect>,
+    /// The press is the interface's to scroll the grid with.
+    pub scrolling: bool,
+    /// The held cell grown in its place (drawn over it).
+    pub lifted: Option<GridCell>,
+    /// Cells (drawings, or group rows' cells, by id) not drawn in their own places.
+    pub hidden: Vec<u64>,
+    /// Cells drawn elsewhere: the dragged ones where they would land, those they push where they
+    /// would go.
+    pub moved: Vec<GridCell>,
+    /// The picture following the pointer, and how many cells are dragged (the count shows on it when
+    /// more than one).
+    pub picture: Option<GridPicture>,
+    pub count: u32,
+    /// How fast the grid should scroll by itself (units a second, negative to the left).
+    pub auto_scroll: f32,
+    /// Something is still changing (or waiting for the lift): draw again next frame.
+    pub animating: bool,
+}
+
+/// Where to open the drawing menu after a tap: over frame `frame`'s column, at the top `top` of the
+/// tapped row (grid units).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct DrawingMenuAt {
+    pub frame: u32,
+    pub top: f32,
+}
+
+/// What lies under a point of the grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Spot {
+    /// Row `row` (its place among the scene's rows) at frame `frame`.
+    Cell { row: usize, frame: u32 },
+    /// Keyframe mode's property row `key` at frame `frame`.
+    Key { key: usize, frame: u32 },
+    /// The paper's row, or below the rows.
+    Paper,
+}
+
+/// A row as the grid lays it: its place among the scene's rows and its top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridRow {
+    pub index: usize,
+    pub top: f32,
+}
+
+/// A cell the rectangle can take: a drawing on a row, or a group of rows' cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    Drawing { row: Id, drawing: Id },
+    Group(Id),
+}
+
+/// The cell a press landed on, which a hold may lift: its row (place among the scene's rows), what
+/// it is, its frames, and how far across it the press is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Held {
+    row: usize,
+    item: Dragged,
+    start: u32,
+    length: u32,
+    grab: f32,
+}
+
+/// Where a drag is: the row place and frame under the pointer, and what landing there would do
+/// (none: it can't).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Hover {
+    over: Option<(usize, i64)>,
+    plan: Option<MovePlan>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Phase {
+    /// Down, not yet moved past [`HOLD_SLOP`]; `boxing` when moving will draw the rectangle.
+    Pressed { boxing: bool },
+    /// Drawing the rectangle.
+    Selecting,
+    /// A pan the interface scrolls with.
+    Scrolling,
+    /// Held long enough: the cell lifted, the pointer then at `from`.
+    Lifted { from: Vec2 },
+    /// Let go after the lift without moving: shrinking back.
+    Settling { since: f64 },
+    /// Dragging the cells.
+    Dragging(Hover),
+    /// Let go where nothing lands: the picture fading from `from`, drifting by `drift`.
+    Cancelling { since: f64, from: Vec2, drift: Vec2 },
+}
+
+/// A press on the grid and what it has become.
+#[derive(Clone, Debug)]
+pub(crate) struct GridPress {
+    start: Vec2,
+    at: Vec2,
+    frame_width: f32,
+    window: GridWindow,
+    pressed: f64,
+    phase: Phase,
+    held: Option<Held>,
+    /// What a drag takes: the held cell first, then the others selected with it.
+    items: Vec<Dragged>,
+    /// The rows dragged from have been checked for being locked or hidden; one was.
+    checked: bool,
+    refused: bool,
+    /// Keyframe mode as it was before the lift turned it off.
+    keyframes: Option<bool>,
+}
+
+/// The grid's own state beside the press: the last tap (for a double tap), whether Select Multiple
+/// armed the next drag, and the drawing the menu was opened on (its row and id).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GridState {
+    pub press: Option<GridPress>,
+    last_tap: Option<(Vec2, f64)>,
+    pub armed: bool,
+    /// Settings › Gestures › double tap and drag selects drawings.
+    pub double_tap: bool,
+    pub menu: Option<(usize, Id)>,
+}
+
+/// The frames `[first, last]` the grid's x range `x0..=x1` covers.
+fn frames_of(x0: f32, x1: f32, fw: f32) -> (u32, u32) {
+    (chrome::frame_at(x0, fw, 0.0), chrome::frame_at(x1, fw, 0.0))
+}
+
+/// The rectangle between two corners, kept inside the grid (x and y at least 0).
+fn box_of(a: Vec2, b: Vec2) -> (Vec2, Vec2) {
+    let lo = Vec2::new(a.x.min(b.x).max(0.0), a.y.min(b.y).max(0.0));
+    let hi = Vec2::new(a.x.max(b.x).max(0.0), a.y.max(b.y).max(0.0));
+    (lo, hi)
+}
+
+/// How fast the grid scrolls with the pointer at `x` in `window` (units a second).
+fn auto_scroll(x: f32, window: GridWindow) -> f32 {
+    let from_left = x - window.left;
+    let from_right = window.left + window.width - x;
+    if from_left < AUTO_SCROLL_BAND {
+        -(AUTO_SCROLL_BAND - from_left) * AUTO_SCROLL_SPEED
+    } else if from_right < AUTO_SCROLL_BAND {
+        (AUTO_SCROLL_BAND - from_right) * AUTO_SCROLL_SPEED
+    } else {
+        0.0
+    }
+}
+
+impl Editor {
+    /// Settings › Gestures: whether a double tap and drag draws the selecting rectangle.
+    pub fn set_double_tap_select(&mut self, on: bool) {
+        self.grid.double_tap = on;
+    }
+
+    /// The grid's rows laid out: each shown row's place and top (keyframe mode's property rows under
+    /// the selected one), where the paper's row starts, and how many property rows there are.
+    pub(crate) fn grid_rows(&self) -> (Vec<GridRow>, f32, usize) {
+        let keys = if self.keyframe_mode { self.key_rows().len() } else { 0 };
+        let shown = self.clip().map(|c| tooncraft_engine::groups::shown(&c.layers)).unwrap_or_default();
+        let mut y = 0.0;
+        let mut rows = Vec::with_capacity(shown.len());
+        for index in shown {
+            rows.push(GridRow { index, top: y });
+            y += chrome::TIMELINE_ROW;
+            if index == self.layer {
+                y += keys as f32 * chrome::KEY_ROW;
+            }
+        }
+        (rows, y, keys)
+    }
+
+    /// What is under `at` in the grid, frames `fw` wide.
+    pub(crate) fn grid_spot(&self, at: Vec2, fw: f32) -> Spot {
+        let frame = chrome::frame_at(at.x, fw, 0.0);
+        let (rows, _, keys) = self.grid_rows();
+        for r in &rows {
+            if at.y >= r.top && at.y < r.top + chrome::TIMELINE_ROW {
+                return Spot::Cell { row: r.index, frame };
+            }
+            let band = r.top + chrome::TIMELINE_ROW;
+            if r.index == self.layer && keys > 0 && at.y >= band && at.y < band + keys as f32 * chrome::KEY_ROW {
+                let key = ((at.y - band) / chrome::KEY_ROW) as usize;
+                return Spot::Key { key: key.min(keys - 1), frame };
+            }
+        }
+        Spot::Paper
+    }
+
+    /// The drawing at `frame` on row `row`, if any.
+    fn drawing_on(&self, row: usize, frame: u32) -> Option<Id> {
+        let r = self.clip()?.layers.get(row)?;
+        r.drawings.get(r.drawing_at(frame)?).map(|d| d.id)
+    }
+
+    /// The current drawing (the selected row's on the current frame).
+    pub(crate) fn current_drawing_id(&self) -> Option<Id> {
+        self.drawing_on(self.layer, self.frame)
+    }
+
+    /// The selected drawings: the current one and those selected beside it.
+    pub(crate) fn chosen_drawings(&self) -> Vec<Id> {
+        self.current_drawing_id().into_iter().chain(self.secondary_drawings.iter().copied()).collect()
+    }
+
+    /// The row (place among the scene's rows) drawing `id` is on.
+    fn row_of_drawing(&self, id: Id) -> Option<usize> {
+        self.clip()?.layers.iter().position(|r| r.drawing_index(id).is_some())
+    }
+
+    /// A tap on the grid at `at`: picks the key or the cell there; on the current drawing or one
+    /// selected beside it, says where its menu opens (the selection kept).
+    pub(crate) fn grid_tap(&mut self, at: Vec2, fw: f32) -> Option<DrawingMenuAt> {
+        match self.grid_spot(at, fw) {
+            Spot::Key { key, frame } => {
+                let keyed = self.key_rows().get(key).is_some_and(|k| k.keys.contains(&frame));
+                if !(keyed && self.pick_key(key, frame)) {
+                    self.pick_key_row(Some(key));
+                    self.go_to_frame(frame);
+                }
+                None
+            }
+            Spot::Cell { row, frame } => {
+                let tapped = self.drawing_on(row, frame);
+                let current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
+                let beside = tapped.is_some_and(|d| self.secondary_drawings.contains(&d));
+                if let Some(id) = tapped.filter(|_| current || beside) {
+                    let (rows, _, _) = self.grid_rows();
+                    let top = rows.iter().find(|r| r.index == row).map_or(0.0, |r| r.top);
+                    self.grid.menu = Some((row, id));
+                    // over the tapped drawing: the current frame's column on the current one, else
+                    // the tapped frame's
+                    let frame = if current { self.frame } else { frame };
+                    return Some(DrawingMenuAt { frame, top });
+                }
+                self.select_layer(row);
+                self.go_to_frame(frame);
+                None
+            }
+            Spot::Paper => None,
+        }
+    }
+
+    // ---- the press ----
+
+    /// A press on the grid at `at`, frames `fw` wide, the grid's part on the screen `window`, at
+    /// time `now` (seconds).
+    pub fn grid_press(&mut self, at: Vec2, fw: f32, window: GridWindow, now: f64) {
+        // a press before the last one's ending finished takes over from it
+        if self.grid.press.is_some() {
+            self.restore_keyframes();
+            self.grid.press = None;
+            self.changed();
+        }
+        let fw = if fw.is_finite() && fw > 0.0 { fw } else { chrome::FRAME_WIDTH };
+        let near_tap = self.grid.last_tap.is_some_and(|(p, t)| {
+            now >= t && now - t <= DOUBLE_TAP_SECONDS && (p - at).length() <= DOUBLE_TAP_DISTANCE
+        });
+        let boxing = self.grid.armed || (self.grid.double_tap && near_tap);
+        let held = if boxing { None } else { self.held_at(at, fw) };
+        self.grid.press = Some(GridPress {
+            start: at,
+            at,
+            frame_width: fw,
+            window,
+            pressed: now,
+            phase: Phase::Pressed { boxing },
+            held,
+            items: Vec::new(),
+            checked: false,
+            refused: false,
+            keyframes: None,
+        });
+    }
+
+    /// The cell under `at` a hold could lift: a drawing on a row, or a group of rows' cell; none
+    /// while a grip retimes, or for a drawing whose row is inside a selected group (its group's cell
+    /// carries it).
+    fn held_at(&self, at: Vec2, fw: f32) -> Option<Held> {
+        if self.retime.is_some() {
+            return None;
+        }
+        let Spot::Cell { row, frame } = self.grid_spot(at, fw) else { return None };
+        let clip = self.clip()?;
+        let r = clip.layers.get(row)?;
+        let (item, start, length) = if r.is_group() {
+            let (s, e) = group_span(clip, r);
+            if !(s..=e).contains(&frame) {
+                return None;
+            }
+            (Dragged::Group(r.id), s, e - s + 1)
+        } else {
+            let d = r.drawings.get(r.drawing_at(frame)?)?;
+            (Dragged::Drawing(d.id), d.start, d.length)
+        };
+        if !self.draggable(item) {
+            return None;
+        }
+        Some(Held { row, item, start, length, grab: at.x - chrome::frame_x(start, fw, 0.0) })
+    }
+
+    /// Whether `item` can be dragged: on a row the grid shows, and a drawing not inside a selected
+    /// group of rows.
+    fn draggable(&self, item: Dragged) -> bool {
+        let Some(clip) = self.clip() else { return false };
+        let row = match item {
+            Dragged::Group(id) => clip.layers.iter().position(|r| r.id == id && r.is_group()),
+            Dragged::Drawing(id) => self.row_of_drawing(id),
+        };
+        let Some(row) = row else { return false };
+        if !tooncraft_engine::groups::shown(&clip.layers).contains(&row) {
+            return false;
+        }
+        if let Dragged::Drawing(_) = item {
+            let selected =
+                |k: usize| clip.layers.get(k).is_some_and(|g| k == self.layer || self.secondary_rows.contains(&g.id));
+            if tooncraft_engine::groups::ancestors(&clip.layers, row).into_iter().any(selected) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether `item` is selected: the current drawing or one beside it, or the selected row's or a
+    /// row beside it's group cell.
+    fn cell_selected(&self, item: Dragged) -> bool {
+        match item {
+            Dragged::Drawing(id) => self.chosen_drawings().contains(&id),
+            Dragged::Group(id) => {
+                self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| r.id == id)
+                    || self.secondary_rows.contains(&id)
+            }
+        }
+    }
+
+    /// What dragging `held` takes: it alone, or, when it is selected, every selected cell.
+    fn drag_items(&self, held: Dragged) -> Vec<Dragged> {
+        let mut items = vec![held];
+        if !self.cell_selected(held) {
+            return items;
+        }
+        let Some(clip) = self.clip() else { return items };
+        let primary_group = clip.layers.get(self.layer).filter(|r| r.is_group()).map(|r| Dragged::Group(r.id));
+        let groups = self.secondary_rows.iter().filter(|id| clip.layers.iter().any(|r| r.id == **id && r.is_group()));
+        let others = self
+            .chosen_drawings()
+            .into_iter()
+            .map(Dragged::Drawing)
+            .chain(primary_group)
+            .chain(groups.map(|id| Dragged::Group(*id)));
+        for item in others {
+            if !items.contains(&item) && self.draggable(item) {
+                items.push(item);
+            }
+        }
+        items
+    }
+
+    /// Lifts the held cell once the press has been held long enough.
+    fn grid_advance(&mut self, now: f64) {
+        let lift = self.grid.press.as_ref().and_then(|p| match (&p.phase, p.held) {
+            (Phase::Pressed { boxing: false }, Some(h)) if now >= p.pressed + HOLD_SECONDS => Some(h),
+            _ => None,
+        });
+        let Some(held) = lift else { return };
+        let items = self.drag_items(held.item);
+        let keyframes = self.keyframe_mode;
+        self.keyframe_mode = false;
+        if let Some(p) = self.grid.press.as_mut() {
+            p.items = items;
+            p.keyframes = Some(keyframes);
+            p.phase = Phase::Lifted { from: p.at };
+        }
+        self.changed();
+    }
+
+    /// Keyframe mode back as it was before the lift.
+    fn restore_keyframes(&mut self) {
+        if let Some(on) = self.grid.press.as_mut().and_then(|p| p.keyframes.take()) {
+            self.keyframe_mode = on;
+            self.changed();
+        }
+    }
+
+    /// The press has moved to `at`.
+    pub fn grid_move(&mut self, at: Vec2, now: f64) {
+        self.grid_advance(now);
+        let Some(p) = self.grid.press.as_mut() else { return };
+        p.at = at;
+        match p.phase {
+            Phase::Pressed { boxing } if (at - p.start).length() > HOLD_SLOP => {
+                p.phase = if boxing { Phase::Selecting } else { Phase::Scrolling };
+                if boxing {
+                    self.select_in_box();
+                }
+            }
+            Phase::Selecting => self.select_in_box(),
+            Phase::Lifted { from } if (at - from).length() > START_DISTANCE => {
+                p.phase = Phase::Dragging(Hover::default());
+                self.hover();
+            }
+            Phase::Dragging(_) => self.hover(),
+            _ => {}
+        }
+    }
+
+    /// The row place and frame under the dragging pointer: none above or below the grid; the row
+    /// past the last keeps what was planned (`Err`).
+    fn hover_spot(&self) -> Result<Option<(usize, i64)>, ()> {
+        let Some(p) = self.grid.press.as_ref() else { return Ok(None) };
+        let Some(held) = p.held else { return Ok(None) };
+        let w = p.window;
+        if p.at.y < 0.0 || p.at.y >= w.height {
+            return Ok(None);
+        }
+        let x = p.at.x.clamp(w.left, w.left + w.width.max(0.0));
+        let frame = (((x - held.grab) / p.frame_width).trunc() as i64 + 1).max(1);
+        let (rows, _, _) = self.grid_rows();
+        let place = (p.at.y / chrome::TIMELINE_ROW).floor() as usize;
+        match place.cmp(&rows.len()) {
+            std::cmp::Ordering::Less => Ok(Some((place, frame))),
+            std::cmp::Ordering::Equal => Err(()),
+            std::cmp::Ordering::Greater => Ok(None),
+        }
+    }
+
+    /// Works out where the dragged cells would land with the pointer where it is now.
+    fn hover(&mut self) {
+        let Ok(over) = self.hover_spot() else { return };
+        let Some(p) = self.grid.press.as_ref() else { return };
+        if let Phase::Dragging(h) = &p.phase
+            && h.over == over
+            && p.checked
+        {
+            return;
+        }
+        // the first time: dragged from a locked or hidden row, the alert, and nothing lands
+        if !p.checked {
+            let refusal = self.drag_refusal(&p.items);
+            if let Some(p) = self.grid.press.as_mut() {
+                p.checked = true;
+                p.refused = refusal.is_some();
+            }
+            if refusal.is_some() {
+                self.locked_prompt = refusal;
+            }
+        }
+        let Some(p) = self.grid.press.as_ref() else { return };
+        let plan = match (over, p.refused) {
+            (Some((place, frame)), false) => {
+                let (rows, _, _) = self.grid_rows();
+                let rows: Vec<usize> = rows.iter().map(|r| r.index).collect();
+                self.clip().and_then(|c| c.plan_move(&rows, &p.items, 0, place, frame, self.magnetic))
+            }
+            _ => None,
+        };
+        if let Some(p) = self.grid.press.as_mut() {
+            p.phase = Phase::Dragging(Hover { over, plan });
+        }
+        self.changed();
+    }
+
+    /// The alert for a drag from a locked or hidden row, if it is one.
+    fn drag_refusal(&self, items: &[Dragged]) -> Option<LockedGroup> {
+        let clip = self.clip()?;
+        items.iter().find_map(|item| {
+            let row = match *item {
+                Dragged::Group(id) => clip.layers.iter().find(|r| r.id == id),
+                Dragged::Drawing(id) => clip.layers.iter().find(|r| r.drawing_index(id).is_some()),
+            }?;
+            let why = if row.locked {
+                Refused::RowLocked
+            } else if !row.visible {
+                Refused::RowHidden
+            } else {
+                return None;
+            };
+            Some(LockedGroup { list: LayerList::Rows, id: row.id, why })
+        })
+    }
+
+    /// The press is let go: a tap picks what it landed on (and may open the drawing menu); a
+    /// rectangle keeps what it selected; dragged cells land (one undo step, the current frame going
+    /// to the frame under the pointer) or go back.
+    pub fn grid_release(&mut self, now: f64) -> Option<DrawingMenuAt> {
+        self.grid_advance(now);
+        let p = self.grid.press.as_ref()?;
+        let (start, at, fw, pressed) = (p.start, p.at, p.frame_width, p.pressed);
+        match p.phase.clone() {
+            Phase::Pressed { .. } => {
+                self.grid.press = None;
+                self.grid.last_tap = Some((start, now));
+                self.grid_tap(start, fw)
+            }
+            Phase::Selecting => {
+                self.grid.press = None;
+                self.grid.armed = false;
+                self.grid.last_tap = None;
+                self.changed();
+                None
+            }
+            Phase::Scrolling => {
+                self.grid.press = None;
+                self.grid.last_tap = None;
+                None
+            }
+            Phase::Lifted { .. } => {
+                self.restore_keyframes();
+                if let Some(p) = self.grid.press.as_mut() {
+                    p.phase = Phase::Settling { since: now };
+                }
+                self.changed();
+                None
+            }
+            Phase::Dragging(h) => {
+                self.restore_keyframes();
+                self.grid.last_tap = None;
+                match (h.over, h.plan) {
+                    (Some((_, frame)), Some(plan)) => {
+                        self.grid.press = None;
+                        if !plan.identity {
+                            self.step(|e| e.clip_mut().is_some_and(|c| c.apply_move(&plan)));
+                        }
+                        self.go_to_frame(u32::try_from(frame).unwrap_or(1));
+                    }
+                    _ => {
+                        let (dx, dy) = jitter(pressed + now);
+                        if let Some(p) = self.grid.press.as_mut() {
+                            p.phase =
+                                Phase::Cancelling { since: now, from: at, drift: Vec2::new(dx, dy) * CANCEL_DRIFT };
+                        }
+                    }
+                }
+                self.changed();
+                None
+            }
+            Phase::Settling { .. } | Phase::Cancelling { .. } => None,
+        }
+    }
+
+    /// The system took the press away: a lifted cell settles back, dragged ones go back.
+    pub fn grid_cancel(&mut self, now: f64) {
+        self.restore_keyframes();
+        self.grid.last_tap = None;
+        let Some(p) = self.grid.press.as_mut() else { return };
+        match p.phase {
+            Phase::Selecting => {
+                self.grid.armed = false;
+                self.grid.press = None;
+            }
+            Phase::Lifted { .. } => p.phase = Phase::Settling { since: now },
+            Phase::Dragging(_) => {
+                let (dx, dy) = jitter(p.pressed + now);
+                p.phase = Phase::Cancelling { since: now, from: p.at, drift: Vec2::new(dx, dy) * CANCEL_DRIFT };
+            }
+            Phase::Settling { .. } | Phase::Cancelling { .. } => {}
+            _ => self.grid.press = None,
+        }
+        self.changed();
+    }
+
+    /// A cell as the grid would draw it in its own place (none when it isn't there).
+    fn grid_cell(&self, item: Dragged) -> Option<GridCell> {
+        let clip = self.clip()?;
+        let (rows, _, _) = self.grid_rows();
+        let (row, id, group, start, length) = match item {
+            Dragged::Group(id) => {
+                let k = clip.layers.iter().position(|r| r.id == id)?;
+                let (s, e) = group_span(clip, clip.layers.get(k)?);
+                (k, id, true, s, e - s + 1)
+            }
+            Dragged::Drawing(id) => {
+                let k = self.row_of_drawing(id)?;
+                let r = clip.layers.get(k)?;
+                let d = r.drawings.get(r.drawing_index(id)?)?;
+                (k, id, false, d.start, d.length)
+            }
+        };
+        let top = rows.iter().find(|r| r.index == row)?.top;
+        Some(GridCell { row: row as u32, id, group, top, start, length, alpha: 1.0, scale: 1.0 })
+    }
+
+    /// What the grid shows while pressed at `now` (none once the press and its ending are over).
+    pub fn grid_view(&mut self, now: f64) -> Option<GridView> {
+        self.grid_advance(now);
+        // endings that have finished
+        let over = self.grid.press.as_ref().is_some_and(|p| match p.phase {
+            Phase::Settling { since } | Phase::Cancelling { since, .. } => now >= since + ANIMATION_SECONDS,
+            _ => false,
+        });
+        if over {
+            self.grid.press = None;
+            self.changed();
+        }
+        let p = self.grid.press.as_ref()?;
+        let mut view = GridView {
+            selecting: None,
+            scrolling: false,
+            lifted: None,
+            hidden: Vec::new(),
+            moved: Vec::new(),
+            picture: None,
+            count: p.items.len() as u32,
+            auto_scroll: 0.0,
+            animating: false,
+        };
+        let held = p.held.and_then(|h| self.grid_cell(h.item));
+        match &p.phase {
+            Phase::Pressed { boxing } => view.animating = !boxing && p.held.is_some(),
+            Phase::Selecting => {
+                let (lo, hi) = box_of(p.start, p.at);
+                view.selecting = Some(GridRect { x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y });
+                view.auto_scroll = auto_scroll(p.at.x, p.window);
+            }
+            Phase::Scrolling => view.scrolling = true,
+            Phase::Lifted { .. } => {
+                let t = progress(now, p.pressed + HOLD_SECONDS, ANIMATION_SECONDS);
+                view.lifted = held.map(|c| GridCell { scale: 1.0 + (LIFT_SCALE - 1.0) * ease_in_out(t), ..c });
+                view.animating = t < 1.0;
+            }
+            Phase::Settling { since } => {
+                let t = progress(now, *since, ANIMATION_SECONDS);
+                view.lifted = held.map(|c| GridCell { scale: LIFT_SCALE - (LIFT_SCALE - 1.0) * ease_in_out(t), ..c });
+                view.animating = true;
+            }
+            Phase::Dragging(h) => {
+                view.auto_scroll = auto_scroll(p.at.x, p.window);
+                view.hidden = p
+                    .items
+                    .iter()
+                    .map(|i| match i {
+                        Dragged::Drawing(id) | Dragged::Group(id) => *id,
+                    })
+                    .collect();
+                match &h.plan {
+                    Some(plan) => self.landing_cells(plan, &p.items, &mut view),
+                    None => {
+                        view.picture = held.map(|cell| GridPicture { cell, x: p.at.x, y: p.at.y });
+                    }
+                }
+            }
+            Phase::Cancelling { since, from, drift } => {
+                let t = progress(now, *since, ANIMATION_SECONDS);
+                let e = ease_in(t);
+                let at = *from + *drift * e;
+                view.picture = held.map(|c| GridPicture { cell: GridCell { alpha: 1.0 - e, ..c }, x: at.x, y: at.y });
+                view.animating = true;
+            }
+        }
+        view.animating |= view.auto_scroll != 0.0;
+        Some(view)
+    }
+
+    /// The cells of a drag over a spot where they land: the dragged ones there, half seen; those
+    /// they push where they would go.
+    fn landing_cells(&self, plan: &MovePlan, items: &[Dragged], view: &mut GridView) {
+        let Some(clip) = self.clip() else { return };
+        let (rows, _, _) = self.grid_rows();
+        let top_of = |row: Id| {
+            let k = clip.layers.iter().position(|r| r.id == row)?;
+            rows.iter().find(|r| r.index == k).map(|r| r.top)
+        };
+        for item in items {
+            let Some(cell) = self.grid_cell(*item) else { continue };
+            let alpha = LANDING_ALPHA;
+            let moved = match item {
+                Dragged::Drawing(id) => match plan.drawings.iter().find(|m| m.drawing == *id) {
+                    Some(m) => top_of(m.row).map(|top| GridCell { top, start: m.start, alpha, ..cell }),
+                    None => Some(GridCell { alpha, ..cell }),
+                },
+                Dragged::Group(id) => {
+                    let d = plan.groups.iter().find(|(g, _)| g == id).map_or(0, |(_, d)| *d);
+                    let start = u32::try_from((i64::from(cell.start) + d).max(1)).unwrap_or(1);
+                    Some(GridCell { start, alpha, ..cell })
+                }
+            };
+            view.moved.extend(moved);
+        }
+        // the drawings a move pushes along
+        for m in plan.drawings.iter().filter(|m| !items.contains(&Dragged::Drawing(m.drawing))) {
+            let Some(cell) = self.grid_cell(Dragged::Drawing(m.drawing)) else { continue };
+            let Some(top) = top_of(m.row) else { continue };
+            view.hidden.push(m.drawing);
+            view.moved.push(GridCell { top, start: m.start, ..cell });
+        }
+    }
+
+    // ---- the rectangle ----
+
+    /// The cells meeting the grid's rectangle `lo`..`hi` (frames `fw` wide).
+    fn cells_in(&self, lo: Vec2, hi: Vec2, fw: f32) -> Vec<Taken> {
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let (rows, _, _) = self.grid_rows();
+        let mut out = Vec::new();
+        for r in rows {
+            if hi.y < r.top || lo.y > r.top + chrome::TIMELINE_ROW {
+                continue;
+            }
+            let Some(row) = clip.layers.get(r.index) else { continue };
+            let meets = |start: u32, length: u32| {
+                let x0 = chrome::frame_x(start, fw, 0.0);
+                let x1 = x0 + chrome::cell_width(length, fw);
+                lo.x <= x1 && hi.x >= x0
+            };
+            if row.is_group() {
+                let (start, end) = group_span(clip, row);
+                if meets(start, end - start + 1) {
+                    out.push(Taken::Group(row.id));
+                }
+                continue;
+            }
+            for d in row.drawings.iter().filter(|d| meets(d.start, d.length)) {
+                out.push(Taken::Drawing { row: row.id, drawing: d.id });
+            }
+        }
+        out
+    }
+
+    /// Selects what the rectangle meets beside the current drawing, lets go of what it left, and
+    /// keeps the current frame and the selected row inside it.
+    fn select_in_box(&mut self) {
+        let Some(p) = self.grid.press.clone() else { return };
+        let fw = p.frame_width;
+        let (lo, hi) = box_of(p.start, p.at);
+        // the selected row stays inside the rectangle's rows: the row under the pointer otherwise
+        let (rows, _, _) = self.grid_rows();
+        let covers = |r: &GridRow| hi.y >= r.top && lo.y <= r.top + chrome::TIMELINE_ROW;
+        if rows.iter().find(|r| r.index == self.layer).is_some_and(|r| !covers(r))
+            && let Some(under) = rows.iter().rfind(|r| r.top <= p.at.y.max(0.0))
+        {
+            self.select_layer(under.index);
+        }
+        let hits = self.cells_in(lo, hi, fw);
+        // the current frame stays inside the rectangle's frames while it takes anything
+        let current = self.current_drawing_id();
+        let takes_any = hits.iter().any(|t| !matches!(t, Taken::Drawing { drawing, .. } if Some(*drawing) == current));
+        let (first, last) = frames_of(lo.x, hi.x, fw);
+        if takes_any && !(first..=last).contains(&self.frame) {
+            let to = if self.frame < first { first } else { last };
+            self.go_to_frame(to);
+        }
+        let current = self.current_drawing_id();
+        let primary_row = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id);
+        let drawings: Vec<(Id, Id)> = hits
+            .iter()
+            .filter_map(|t| match t {
+                Taken::Drawing { row, drawing } if Some(*drawing) != current => Some((*row, *drawing)),
+                _ => None,
+            })
+            .collect();
+        // those let go take their layers with them (their rows stay)
+        let gone: Vec<Id> =
+            self.secondary_drawings.iter().copied().filter(|d| !drawings.iter().any(|(_, k)| k == d)).collect();
+        let layers_of = |e: &Editor, id: Id| -> Vec<Id> {
+            e.clip()
+                .into_iter()
+                .flat_map(|c| &c.layers)
+                .flat_map(|r| &r.drawings)
+                .filter(|d| d.id == id)
+                .flat_map(|d| d.layers.iter().filter(|l| l.depth == 0).map(|l| l.id))
+                .collect()
+        };
+        for d in gone {
+            let layers = layers_of(self, d);
+            self.secondary_layers.retain(|l| !layers.contains(l));
+        }
+        self.secondary_drawings = drawings.iter().map(|(_, d)| *d).collect();
+        let add_row = |rows: &mut Vec<Id>, id: Id| {
+            if Some(id) != primary_row && !rows.contains(&id) {
+                rows.push(id);
+            }
+        };
+        for t in &hits {
+            match t {
+                Taken::Drawing { row, drawing } if Some(*drawing) != current => {
+                    add_row(&mut self.secondary_rows, *row);
+                    for l in layers_of(self, *drawing) {
+                        if !self.secondary_layers.contains(&l) {
+                            self.secondary_layers.push(l);
+                        }
+                    }
+                }
+                Taken::Group(row) => add_row(&mut self.secondary_rows, *row),
+                Taken::Drawing { .. } => {}
+            }
+        }
+        self.tidy_secondary();
+        self.changed();
+    }
+
+    /// The drawing menu's Select Multiple: the next drag in the grid draws the rectangle.
+    pub fn arm_select_multiple(&mut self) {
+        self.grid.armed = true;
+    }
+
+    // ---- the drawing menu ----
+
+    /// The drawing the menu was opened on: its row and id (the current drawing when the menu came
+    /// from elsewhere).
+    fn menu_drawing(&self) -> Option<(usize, Id)> {
+        self.grid
+            .menu
+            .filter(|(row, id)| self.row_of_drawing(*id) == Some(*row))
+            .or_else(|| Some((self.layer, self.current_drawing_id()?)))
+    }
+
+    /// The layers of drawing `id` that aren't groups, the bottom one first.
+    fn plain_layers(&self, id: Id) -> Vec<Id> {
+        let clip = self.clip();
+        let d = clip.into_iter().flat_map(|c| &c.layers).flat_map(|r| &r.drawings).find(|d| d.id == id);
+        d.map(|d| d.layers.iter().rev().filter(|l| !l.is_group()).map(|l| l.id).collect()).unwrap_or_default()
+    }
+
+    /// What the drawing menu offers, in its groups, for the drawing it was opened on and what is
+    /// selected with it.
+    pub fn drawing_menu(&self) -> Vec<Vec<DrawingAction>> {
+        use DrawingAction as A;
+        let Some((row, id)) = self.menu_drawing() else { return vec![vec![A::SelectMultiple]] };
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let chosen = self.chosen_drawings();
+        let rows_selected =
+            clip.layers.get(self.layer).into_iter().map(|r| r.id).chain(self.secondary_rows.iter().copied());
+        let group_selected = rows_selected.into_iter().any(|r| clip.layers.iter().any(|l| l.id == r && l.is_group()));
+        let mut first = Vec::new();
+        if !group_selected {
+            first.push(A::Copy);
+        }
+        if self.plain_layers(id).len() > 1 {
+            first.push(A::SelectAllLayers);
+        }
+        first.push(A::SelectMultiple);
+        let mut second = Vec::new();
+        let start = clip.layers.get(row).and_then(|r| r.drawings.get(r.drawing_index(id)?)).map(|d| d.start);
+        let standard = clip.layers.get(self.layer).is_some_and(|r| !r.is_group());
+        if standard && start != Some(self.frame) {
+            second.extend([A::AddDrawing, A::SplitDrawing]);
+        }
+        if chosen.len() >= 2 && chosen.iter().all(|d| self.row_of_drawing(*d) == Some(row)) {
+            second.push(A::ReverseDrawings);
+        }
+        let third = if chosen.len() == 1 { vec![A::CreateSymbol] } else { Vec::new() };
+        let mut groups = vec![first, second, third, vec![A::Clear, A::Delete]];
+        groups.retain(|g| !g.is_empty());
+        groups
+    }
+
+    /// Runs a drawing menu's action on the drawing it was opened on and those selected with it.
+    pub fn drawing_action(&mut self, action: DrawingAction) -> bool {
+        let target = self.menu_drawing();
+        self.grid.menu = None;
+        match action {
+            DrawingAction::SelectMultiple => {
+                self.arm_select_multiple();
+                true
+            }
+            DrawingAction::SelectAllLayers => target.is_some_and(|(row, id)| self.select_all_layers_in(row, id)),
+            DrawingAction::AddDrawing => self.add_drawing(),
+            DrawingAction::SplitDrawing => self.split_drawing(),
+            DrawingAction::ReverseDrawings => self.reverse_drawings(),
+            DrawingAction::Clear => self.clear_chosen_drawings(),
+            DrawingAction::Delete => self.delete_chosen_drawings(),
+            DrawingAction::Copy | DrawingAction::CreateSymbol => false,
+        }
+    }
+
+    /// The keyboard's Select All Layers, on the current drawing.
+    pub fn select_all_layers(&mut self) -> bool {
+        match self.current_drawing_id() {
+            Some(id) => self.select_all_layers_in(self.layer, id),
+            None => false,
+        }
+    }
+
+    /// Select All Layers on drawing `id` of row `row`: the current frame moves into it when outside,
+    /// its row is selected alone, its bottom layer (groups left out) becomes the selected one and all
+    /// its other layers are selected beside it.
+    pub fn select_all_layers_in(&mut self, row: usize, id: Id) -> bool {
+        let layers = self.plain_layers(id);
+        if layers.len() < 2 {
+            return false;
+        }
+        let Some(d) = self.clip().and_then(|c| c.layers.get(row)).and_then(|r| r.drawings.get(r.drawing_index(id)?))
+        else {
+            return false;
+        };
+        let start = (!d.covers(self.frame)).then_some(d.start);
+        if let Some(f) = start {
+            self.go_to_frame(f);
+        }
+        self.select_layer(row);
+        self.clear_secondary();
+        self.drop_lift();
+        let Some(index) =
+            self.current_drawing().and_then(|d| d.layers.iter().position(|l| Some(&l.id) == layers.first()))
+        else {
+            return false;
+        };
+        self.drawing_layer = index;
+        self.secondary_layers = layers.into_iter().skip(1).collect();
+        self.changed();
+        true
+    }
+
+    /// Reverses the selected drawings in the frames they span (all of one row, two or more): one
+    /// undo step; the drawing now on the current frame becomes the current one, the others stay
+    /// selected.
+    pub fn reverse_drawings(&mut self) -> bool {
+        let chosen = self.chosen_drawings();
+        self.step(|e| {
+            let done = e.clip_mut().is_some_and(|c| c.reverse_drawings(&chosen));
+            if done {
+                e.secondary_drawings = chosen.clone();
+            }
+            done
+        })
+    }
+
+    /// Clears every selected drawing's layers. One undo step.
+    pub fn clear_chosen_drawings(&mut self) -> bool {
+        let chosen = self.chosen_drawings();
+        self.step(|e| {
+            let mut had = false;
+            let Some(clip) = e.clip_mut() else { return false };
+            for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()).filter(|d| chosen.contains(&d.id)) {
+                for l in &mut d.layers {
+                    had |= !l.pixels.is_clear();
+                    l.pixels.clear();
+                }
+            }
+            had
+        })
+    }
+
+    /// Deletes every selected drawing (with the magnet, each pulling the later drawings of its row
+    /// back by its length) and every selected group of rows with all in it. One undo step; the
+    /// selection beside drops.
+    pub fn delete_chosen_drawings(&mut self) -> bool {
+        let chosen = self.chosen_drawings();
+        let done = self.step(|e| {
+            let magnet = e.magnetic;
+            let primary = e.clip().and_then(|c| c.layers.get(e.layer)).map(|r| r.id);
+            let groups: Vec<Id> = primary.into_iter().chain(e.secondary_rows.iter().copied()).collect();
+            let Some(clip) = e.clip_mut() else { return false };
+            let mut done = false;
+            for id in &chosen {
+                for row in &mut clip.layers {
+                    if let Some(i) = row.drawing_index(*id) {
+                        done |= row.delete_drawing(i, magnet).is_some();
+                        break;
+                    }
+                }
+            }
+            for g in groups {
+                let Some(k) = clip.layers.iter().position(|r| r.id == g && r.is_group()) else { continue };
+                let end = tooncraft_engine::groups::block_end(&clip.layers, k);
+                if end - k < clip.layers.len() {
+                    clip.layers.drain(k..end);
+                    done = true;
+                }
+            }
+            done && e.clear_secondary_in_step()
+        });
+        if done {
+            self.clamp_place();
+        }
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tooncraft_engine::project::Project;
+
+    const FW: f32 = 80.0;
+    const WIN: GridWindow = GridWindow { left: 0.0, width: 800.0, height: 300.0 };
+
+    /// Rows R1 (top) to R3, each with drawings on frame 1, frames 2-3 and frame 4, each drawing
+    /// with two layers; R1 selected on frame 1.
+    fn editor() -> Editor {
+        let mut p = Project::new("t", 64, 64, 24);
+        let mut rows = Vec::new();
+        for name in ["R1", "R2", "R3"] {
+            let mut row = p.new_animation_layer(name);
+            row.drawings = [(1, 1), (2, 2), (4, 1)]
+                .iter()
+                .map(|&(s, n)| {
+                    let mut d = p.new_drawing(s, n);
+                    d.layers = ["A", "B"].iter().map(|l| p.new_drawing_layer(l)).collect();
+                    d
+                })
+                .collect();
+            rows.push(row);
+        }
+        if let Some(c) = p.scenes.first_mut() {
+            c.layers = rows;
+        }
+        let mut e = Editor::new(p);
+        e.set_double_tap_select(true);
+        e
+    }
+
+    /// Where frame `f` of row `r` (from 0) is in the grid, a little inside its cell.
+    fn at(r: usize, f: u32) -> Vec2 {
+        Vec2::new(chrome::frame_x(f, FW, 0.0) + 10.0, r as f32 * chrome::TIMELINE_ROW + 10.0)
+    }
+
+    /// Each row's cells that are selected beside the current one, by start.
+    fn beside(e: &Editor) -> Vec<Vec<u32>> {
+        e.timeline().rows.iter().map(|r| r.cells.iter().filter(|c| c.secondary).map(|c| c.start).collect()).collect()
+    }
+
+    fn none() -> Vec<Vec<u32>> {
+        vec![Vec::new(); 3]
+    }
+
+    fn row_names(e: &Editor, ids: &[Id]) -> Vec<String> {
+        let rows = &e.clip().unwrap().layers;
+        ids.iter().filter_map(|id| rows.iter().find(|r| r.id == *id)).map(|r| r.name.clone()).collect()
+    }
+
+    fn tap(e: &mut Editor, p: Vec2, now: f64) -> Option<DrawingMenuAt> {
+        e.grid_press(p, FW, WIN, now);
+        e.grid_release(now + 0.05)
+    }
+
+    #[test]
+    fn a_double_tap_and_drag_selects_every_cell_the_rectangle_meets_beside_the_current_one() {
+        let mut e = editor();
+        assert_eq!(tap(&mut e, at(0, 1), 0.0), Some(DrawingMenuAt { frame: 1, top: 0.0 }));
+        e.grid_press(at(0, 1) + Vec2::new(4.0, 4.0), FW, WIN, 0.2);
+        e.grid_move(at(1, 4), 0.25);
+        let view = e.grid_view(0.0).unwrap();
+        let r = view.selecting.unwrap();
+        assert!(!view.scrolling && r.x > 0.0 && r.width > 0.0 && r.height > 0.0);
+        // R1 and R2, frames 1 to 4: all but the current drawing
+        assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
+        assert_eq!(row_names(&e, &e.secondary_rows), vec!["R2"]);
+        assert_eq!(e.secondary_layers.len(), 2 * 5);
+        // drawn back over R1 alone: R2's drawings and their layers go, R2 itself stays
+        e.grid_move(at(0, 4), 0.3);
+        assert_eq!(beside(&e), vec![vec![2, 4], vec![], vec![]]);
+        assert_eq!(row_names(&e, &e.secondary_rows), vec!["R2"]);
+        assert_eq!(e.secondary_layers.len(), 2 * 2);
+        assert_eq!(e.grid_release(0.4), None);
+        assert!(e.grid_view(0.0).is_none());
+        // a step into the history keeps them; the frame set drops them
+        assert_eq!(beside(&e), vec![vec![2, 4], vec![], vec![]]);
+        e.go_to_frame(1);
+        assert_eq!(beside(&e), none());
+    }
+
+    #[test]
+    fn a_second_press_far_from_the_tap_late_or_with_the_setting_off_scrolls() {
+        let mut e = editor();
+        tap(&mut e, at(0, 1), 0.0);
+        e.grid_press(at(0, 1) + Vec2::new(40.0, 0.0), FW, WIN, 0.1);
+        e.grid_move(at(1, 4), 0.15);
+        assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling && v.selecting.is_none()));
+        e.grid_release(0.2);
+        tap(&mut e, at(0, 1), 1.0);
+        e.grid_press(at(0, 1), FW, WIN, 1.0 + DOUBLE_TAP_SECONDS + 0.1);
+        e.grid_move(at(1, 4), 1.6);
+        assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling));
+        e.grid_release(1.7);
+        e.set_double_tap_select(false);
+        tap(&mut e, at(0, 1), 2.0);
+        e.grid_press(at(0, 1), FW, WIN, 2.1);
+        e.grid_move(at(1, 4), 2.15);
+        assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling));
+        e.grid_release(2.2);
+        assert_eq!(beside(&e), none());
+    }
+
+    #[test]
+    fn select_multiple_arms_one_drag_and_the_frame_and_row_stay_inside_the_rectangle() {
+        let mut e = editor();
+        e.set_double_tap_select(false);
+        e.arm_select_multiple();
+        // from frame 2 of R2 to frame 4 of R3: the frame (1) jumps to 2, the row (R1) to R3's
+        e.grid_press(at(1, 2), FW, WIN, 0.0);
+        e.grid_move(at(2, 4), 0.1);
+        assert_eq!(e.frame(), 2);
+        assert_eq!(e.selected_layer(), 2);
+        // the current drawing is R3's on frame 2; the rest are beside it
+        assert_eq!(beside(&e), vec![vec![], vec![2, 4], vec![4]]);
+        assert_eq!(row_names(&e, &e.secondary_rows), vec!["R2"]);
+        e.grid_release(0.2);
+        // disarmed: the next drag scrolls
+        e.grid_press(at(0, 1), FW, WIN, 1.0);
+        e.grid_move(at(1, 3), 1.1);
+        assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling));
+        e.grid_release(1.2);
+        assert_eq!(beside(&e), vec![vec![], vec![2, 4], vec![4]]);
+    }
+
+    #[test]
+    fn a_tap_on_a_drawing_selected_beside_opens_the_menu_and_elsewhere_drops_them_all() {
+        let mut e = editor();
+        e.arm_select_multiple();
+        e.grid_press(at(0, 1), FW, WIN, 0.0);
+        e.grid_move(at(1, 4), 0.1);
+        e.grid_release(0.2);
+        assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
+        assert_eq!(tap(&mut e, at(1, 3), 1.0), Some(DrawingMenuAt { frame: 3, top: chrome::TIMELINE_ROW }));
+        assert_eq!(e.frame(), 1);
+        assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
+        assert_eq!(tap(&mut e, at(2, 2), 2.0), None);
+        assert_eq!((e.selected_layer(), e.frame()), (2, 2));
+        assert_eq!(beside(&e), none());
+        assert!(e.secondary_rows.is_empty() && e.secondary_layers.is_empty());
+    }
+
+    #[test]
+    fn undo_brings_back_the_drawings_selected_with_the_step() {
+        let mut e = editor();
+        e.arm_select_multiple();
+        e.grid_press(at(0, 1), FW, WIN, 0.0);
+        e.grid_move(at(0, 4), 0.1);
+        e.grid_release(0.2);
+        assert!(e.set_layer_locked(2, true));
+        e.go_to_frame(1);
+        assert_eq!(beside(&e), none());
+        assert!(e.undo());
+        assert_eq!(beside(&e), vec![vec![2, 4], vec![], vec![]]);
+    }
+
+    /// Each row's drawings as (start, length).
+    fn spans(e: &Editor) -> Vec<Vec<(u32, u32)>> {
+        e.clip().unwrap().layers.iter().map(|r| r.drawings.iter().map(|d| (d.start, d.length)).collect()).collect()
+    }
+
+    fn id_at(e: &Editor, row: usize, frame: u32) -> Id {
+        let r = &e.clip().unwrap().layers[row];
+        r.drawings[r.drawing_at(frame).unwrap()].id
+    }
+
+    /// Holds the cell at `from` from `t`, lifts it and drags it to `to`; what the grid shows there.
+    fn drag_to(e: &mut Editor, from: Vec2, to: Vec2, t: f64) -> GridView {
+        e.grid_press(from, FW, WIN, t);
+        e.grid_move(from + Vec2::new(1.0, 0.0), t + HOLD_SECONDS + 0.1);
+        assert!(e.grid_view(t + HOLD_SECONDS + 0.2).is_some_and(|v| v.lifted.is_some_and(|c| c.scale > 1.0)));
+        e.grid_move(to, t + 1.0);
+        e.grid_view(t + 1.0).unwrap()
+    }
+
+    #[test]
+    fn a_held_drawing_is_dragged_to_another_frame_as_one_step_and_the_frame_follows() {
+        let mut e = editor();
+        let before = spans(&e);
+        let d = id_at(&e, 0, 4);
+        // two frames on: it shows there half seen, its own place empty
+        let view = drag_to(&mut e, at(0, 4), at(0, 4) + Vec2::new(2.0 * FW, 0.0), 0.0);
+        assert_eq!(view.hidden, vec![d]);
+        assert_eq!(view.moved.len(), 1);
+        assert_eq!((view.moved[0].start, view.moved[0].alpha, view.moved[0].top), (6, LANDING_ALPHA, 0.0));
+        assert!(view.picture.is_none());
+        assert_eq!(e.grid_release(1.1), None);
+        assert_eq!(spans(&e)[0], vec![(1, 1), (2, 2), (6, 1)]);
+        assert_eq!(e.frame(), 6);
+        assert!(e.grid_view(1.2).is_none());
+        assert!(e.undo());
+        assert_eq!(spans(&e), before);
+        // onto the first frame: the others make room, the magnet closing its old place
+        let view = drag_to(&mut e, at(0, 2), at(0, 2) - Vec2::new(6.0, 0.0), 2.0);
+        assert_eq!(view.moved.iter().find(|c| c.alpha < 1.0).map(|c| c.start), Some(1));
+        e.grid_release(3.1);
+        assert_eq!(spans(&e)[0], vec![(1, 2), (3, 1), (4, 1)]);
+    }
+
+    #[test]
+    fn a_selected_drawing_takes_the_others_selected_along_across_rows() {
+        let mut e = editor();
+        e.arm_select_multiple();
+        e.grid_press(at(0, 2), FW, WIN, 0.0);
+        e.grid_move(at(1, 3), 0.1);
+        e.grid_release(0.2);
+        assert_eq!((e.frame(), beside(&e)), (2, vec![vec![], vec![2], vec![]]));
+        // R1's drawing on frames 2-3 a row down: R2's goes down to R3 with it
+        let view = drag_to(&mut e, at(0, 2), at(1, 2), 1.0);
+        assert_eq!(view.count, 2);
+        assert_eq!(view.moved.iter().filter(|c| c.alpha < 1.0).count(), 2);
+        e.grid_release(2.1);
+        assert_eq!(
+            spans(&e),
+            vec![vec![(1, 1), (4, 1)], vec![(1, 1), (2, 2), (4, 1)], vec![(1, 1), (2, 2), (4, 2), (6, 1)],]
+        );
+        // the frame set: nothing beside any more
+        assert_eq!(beside(&e), none());
+        assert!(e.undo());
+        assert_eq!(beside(&e), vec![vec![], vec![2], vec![]]);
+    }
+
+    #[test]
+    fn a_drag_over_no_place_shows_its_picture_and_let_go_changes_nothing() {
+        let mut e = editor();
+        let before = spans(&e);
+        let view = drag_to(&mut e, at(0, 4), Vec2::new(300.0, WIN.height + 20.0), 0.0);
+        assert!(view.moved.is_empty() && view.hidden.len() == 1);
+        let picture = view.picture.unwrap();
+        assert_eq!((picture.cell.alpha, picture.y), (1.0, WIN.height + 20.0));
+        e.grid_release(1.1);
+        let fading = e.grid_view(1.15).unwrap();
+        assert!(fading.picture.is_some_and(|p| p.cell.alpha < 1.0) && fading.animating);
+        assert!(e.grid_view(1.5).is_none());
+        assert_eq!(spans(&e), before);
+        assert_eq!(e.frame(), 1);
+    }
+
+    #[test]
+    fn drawings_on_a_locked_or_hidden_row_ask_first_and_stay() {
+        let mut e = editor();
+        let before = spans(&e);
+        assert!(e.set_layer_locked(0, true));
+        drag_to(&mut e, at(0, 4), at(0, 4) + Vec2::new(2.0 * FW, 0.0), 0.0);
+        assert_eq!(e.locked_prompt().map(|(n, _, why)| (n, why)), Some(("R1".to_owned(), Refused::RowLocked)));
+        e.grid_release(1.1);
+        assert_eq!(spans(&e), before);
+        assert!(e.answer_locked_prompt(true));
+        assert!(!e.clip().unwrap().layers[0].locked);
+        assert!(e.set_layer_visible(1, false));
+        drag_to(&mut e, at(1, 4), at(1, 4) + Vec2::new(2.0 * FW, 0.0), 2.0);
+        assert_eq!(e.locked_prompt().map(|(_, _, why)| why), Some(Refused::RowHidden));
+        e.grid_release(3.1);
+        assert!(e.answer_locked_prompt(true));
+        assert!(e.clip().unwrap().layers[1].visible);
+        assert_eq!(spans(&e), before);
+    }
+
+    #[test]
+    fn keyframe_mode_closes_while_a_cell_is_lifted_and_a_lift_let_go_settles_back() {
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        e.grid_press(at(0, 4), FW, WIN, 0.0);
+        assert!(e.grid_view(0.6).is_some_and(|v| v.lifted.is_some()));
+        assert!(!e.timeline().keyframe_mode);
+        assert_eq!(e.grid_release(0.7), None);
+        assert!(e.timeline().keyframe_mode);
+        assert!(e.grid_view(0.75).is_some_and(|v| v.lifted.is_some_and(|c| c.scale > 1.0)));
+        assert!(e.grid_view(1.0).is_none());
+        // moved before the hold, a press scrolls and never lifts
+        e.grid_press(at(0, 4), FW, WIN, 2.0);
+        e.grid_move(at(0, 4) + Vec2::new(30.0, 0.0), 2.1);
+        assert!(e.grid_view(3.0).is_some_and(|v| v.scrolling && v.lifted.is_none()));
+        e.grid_release(3.1);
+    }
+
+    #[test]
+    fn near_the_grids_sides_a_drag_scrolls_it() {
+        let mut e = editor();
+        let view = drag_to(&mut e, at(0, 4), Vec2::new(WIN.width - 10.0, 10.0), 0.0);
+        assert!((view.auto_scroll - 70.0 * AUTO_SCROLL_SPEED).abs() < 1e-3);
+        e.grid_move(Vec2::new(400.0, 10.0), 1.2);
+        assert_eq!(e.grid_view(1.2).map(|v| v.auto_scroll), Some(0.0));
+        e.grid_release(1.3);
+    }
+
+    #[test]
+    fn the_grips_of_one_selected_drawing_retime_them_all() {
+        let mut e = editor();
+        e.arm_select_multiple();
+        e.grid_press(at(0, 2), FW, WIN, 0.0);
+        e.grid_move(at(1, 3), 0.1);
+        e.grid_release(0.2);
+        let other = id_at(&e, 1, 2);
+        assert!(e.retime_drawing_begin(other, true));
+        e.retime_to(1);
+        e.retime_end();
+        assert_eq!(spans(&e)[0], vec![(1, 1), (2, 3), (5, 1)]);
+        assert_eq!(spans(&e)[1], vec![(1, 1), (2, 3), (5, 1)]);
+        assert!(e.undo());
+        assert_eq!(spans(&e)[1], vec![(1, 1), (2, 2), (4, 1)]);
+        // a drawing not selected has no grips to hold
+        assert!(!e.retime_drawing_begin(id_at(&e, 2, 4), true));
+    }
+
+    #[test]
+    fn the_drawing_menu_offers_what_the_selection_allows() {
+        use DrawingAction as A;
+        let mut e = editor();
+        // one drawing, on its first frame
+        assert!(tap(&mut e, at(0, 1), 0.0).is_some());
+        assert_eq!(
+            e.drawing_menu(),
+            vec![
+                vec![A::Copy, A::SelectAllLayers, A::SelectMultiple],
+                vec![A::CreateSymbol],
+                vec![A::Clear, A::Delete],
+            ]
+        );
+        // inside a long one: Add and Split
+        e.go_to_frame(3);
+        assert!(tap(&mut e, at(0, 3), 1.0).is_some());
+        assert_eq!(e.drawing_menu()[1], vec![A::AddDrawing, A::SplitDrawing]);
+        // several of one row: Reverse, no Create Symbol; across rows: neither
+        e.arm_select_multiple();
+        e.grid_press(at(0, 3), FW, WIN, 2.0);
+        e.grid_move(at(0, 4), 2.1);
+        e.grid_release(2.2);
+        assert!(tap(&mut e, at(0, 4), 3.0).is_some());
+        let menu = e.drawing_menu();
+        assert!(menu.iter().flatten().any(|a| *a == A::ReverseDrawings));
+        assert!(!menu.iter().flatten().any(|a| *a == A::CreateSymbol));
+        e.arm_select_multiple();
+        e.grid_press(at(0, 3), FW, WIN, 4.0);
+        e.grid_move(at(1, 4), 4.1);
+        e.grid_release(4.2);
+        assert!(tap(&mut e, at(1, 4), 5.0).is_some());
+        assert!(!e.drawing_menu().iter().flatten().any(|a| matches!(a, A::ReverseDrawings | A::CreateSymbol)));
+    }
+
+    #[test]
+    fn reverse_and_delete_act_on_every_selected_drawing() {
+        let mut e = editor();
+        e.arm_select_multiple();
+        e.grid_press(at(0, 1), FW, WIN, 0.0);
+        e.grid_move(at(0, 4), 0.1);
+        e.grid_release(0.2);
+        let first = id_at(&e, 0, 1);
+        assert!(tap(&mut e, at(0, 4), 1.0).is_some());
+        assert!(e.drawing_action(DrawingAction::ReverseDrawings));
+        // 1 | 2-3 | 4 mirrored in 1..4: the last first, the long one in the middle
+        assert_eq!(spans(&e)[0], vec![(1, 1), (2, 2), (4, 1)]);
+        assert_eq!(id_at(&e, 0, 4), first);
+        assert_eq!(e.chosen_drawings().len(), 3);
+        assert!(tap(&mut e, at(0, 2), 2.0).is_some());
+        assert!(e.drawing_action(DrawingAction::Delete));
+        assert!(spans(&e)[0].is_empty());
+        assert_eq!(spans(&e)[1].len(), 3);
+        assert!(e.undo());
+        assert_eq!(spans(&e)[0].len(), 3);
+    }
+
+    #[test]
+    fn select_all_layers_picks_the_bottom_one_and_the_rest_beside_it() {
+        let mut e = editor();
+        assert!(tap(&mut e, at(1, 2), 0.0).is_none());
+        assert!(tap(&mut e, at(1, 2), 1.0).is_some());
+        assert!(e.drawing_action(DrawingAction::SelectAllLayers));
+        let layers = e.drawing_layers();
+        assert_eq!(
+            layers.iter().map(|l| (l.name.as_str(), l.selected, l.secondary)).collect::<Vec<_>>(),
+            vec![("A", false, true), ("B", true, false)]
+        );
+    }
+
+    #[test]
+    fn add_drawing_and_extend_act_on_every_selected_row() {
+        let mut e = editor();
+        e.arm_select_multiple();
+        e.grid_press(at(0, 4), FW, WIN, 0.0);
+        e.grid_move(at(1, 4), 0.1);
+        e.grid_release(0.2);
+        assert_eq!(e.frame(), 4);
+        assert!(e.extend_drawing());
+        assert_eq!((spans(&e)[0][2], spans(&e)[1][2], spans(&e)[2][2]), ((4, 2), (4, 2), (4, 1)));
+        assert!(e.add_drawing());
+        assert_eq!((spans(&e)[0].len(), spans(&e)[1].len(), spans(&e)[2].len()), (4, 4, 3));
+        // the selection beside dropped with the step
+        assert_eq!(beside(&e), none());
+    }
+}

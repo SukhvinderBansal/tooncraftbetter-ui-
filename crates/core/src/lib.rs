@@ -21,6 +21,7 @@ pub mod editor;
 mod effects_api;
 pub mod export;
 mod export_api;
+mod grid_api;
 pub mod icons;
 mod keyframe_api;
 pub mod keys;
@@ -66,9 +67,10 @@ pub use brush_editor::{
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{
-    CellInfo, DragPreview, DrawingLayerInfo, Editor, GizmoLine, GizmoPoint, GizmoPolyline, KeyRowInfo, LayerList,
-    ListDragView, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, TimelineInfo,
-    Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    CellInfo, DragPreview, DrawingLayerInfo, DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell,
+    GridPicture, GridRect, GridView, GridWindow, KeyRowInfo, LayerList, ListDragView, RowInfo, ScalingMode,
+    SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, TimelineInfo, Tool, TransformAction,
+    TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -76,6 +78,7 @@ pub use export_api::{
     ExportPreviewFrame, ExportRowKind, ExportSizes, ExportTabInfo, export_layout, export_overlay, export_sizes,
     export_tabs, zip_folder,
 };
+pub use grid_api::{GridLooks, grid_looks};
 pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{
@@ -336,16 +339,22 @@ pub fn row_action_label(action: RowAction) -> String {
     .to_owned()
 }
 
-/// What the drawing menu offers (tap the selected drawing), in its groups.
+/// What the drawing menu offers (tap the current drawing or one selected beside it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum DrawingAction {
     Copy,
+    SelectAllLayers,
     SelectMultiple,
+    AddDrawing,
+    SplitDrawing,
+    ReverseDrawings,
     CreateSymbol,
     Clear,
     Delete,
 }
 
+/// The drawing menu for one drawing on its first frame (the interfaces ask the session's
+/// `drawing_menu` for the menu as the selection has it).
 #[uniffi::export]
 pub fn drawing_actions() -> Vec<Vec<DrawingAction>> {
     use DrawingAction as A;
@@ -356,7 +365,11 @@ pub fn drawing_actions() -> Vec<Vec<DrawingAction>> {
 pub fn drawing_action_label(action: DrawingAction) -> String {
     match action {
         DrawingAction::Copy => "Copy",
+        DrawingAction::SelectAllLayers => "Select All Layers",
         DrawingAction::SelectMultiple => "Select Multiple",
+        DrawingAction::AddDrawing => "Add Drawing",
+        DrawingAction::SplitDrawing => "Split Drawing",
+        DrawingAction::ReverseDrawings => "Reverse Drawings",
         DrawingAction::CreateSymbol => "Create Symbol",
         DrawingAction::Clear => "Clear",
         DrawingAction::Delete => "Delete",
@@ -955,18 +968,28 @@ impl Session {
         self.edit(|e| e.set_group_collapsed(list, index as usize, collapsed));
     }
 
-    /// A drag refused for leaving or joining a locked group: the alert asking to unlock it.
+    /// A drag refused for leaving or joining a locked group, or for dragging drawings from a locked
+    /// or hidden row: the alert asking to unlock it (or show it).
     pub fn locked_group_prompt(&self) -> Option<crate::brush_api::Confirm> {
+        use crate::editor::Refused;
         self.edit(|e| {
-            e.locked_prompt().map(|(name, kind)| crate::brush_api::Confirm {
-                title: format!("{kind} Locked"),
-                message: format!("\u{201c}{name}\u{201d} is locked, so nothing can be moved in or out of it."),
-                confirm: "Unlock".to_owned(),
+            e.locked_prompt().map(|(name, kind, why)| {
+                let (state, message, confirm) = match why {
+                    Refused::GroupLocked => ("Locked", "is locked, so nothing can be moved in or out of it.", "Unlock"),
+                    Refused::RowLocked => ("Locked", "is locked, so its drawings can't be moved.", "Unlock"),
+                    Refused::RowHidden => ("Hidden", "is hidden, so its drawings can't be moved.", "Show"),
+                };
+                crate::brush_api::Confirm {
+                    title: format!("{kind} {state}"),
+                    message: format!("\u{201c}{name}\u{201d} {message}"),
+                    confirm: confirm.to_owned(),
+                }
             })
         })
     }
 
-    /// The alert's answer: unlock the group (the move isn't made again), or leave it.
+    /// The alert's answer: unlock (or show) the group or row (the move isn't made again), or leave
+    /// it.
     pub fn answer_locked_group_prompt(&self, unlock: bool) -> bool {
         self.edit(|e| e.answer_locked_prompt(unlock))
     }
@@ -1051,13 +1074,15 @@ impl Session {
         self.edit(|e| e.rename_layer(index as usize, &name));
     }
 
-    /// Runs a drawing menu's action on the current drawing of the selected row.
+    /// What the drawing menu offers, in its groups, for the drawing it was opened on (the one a
+    /// tap on the grid last opened it for) and those selected with it.
+    pub fn drawing_menu(&self) -> Vec<Vec<DrawingAction>> {
+        self.edit(|e| e.drawing_menu())
+    }
+
+    /// Runs a drawing menu's action on the drawing it was opened on and those selected with it.
     pub fn drawing_action(&self, action: DrawingAction) -> bool {
-        self.edit(|e| match action {
-            DrawingAction::Clear => e.clear_drawing(),
-            DrawingAction::Delete => e.delete_drawing(),
-            _ => false,
-        })
+        self.edit(|e| e.drawing_action(action))
     }
 
     pub fn scenes(&self) -> Scenes {
@@ -1075,9 +1100,16 @@ impl Session {
         self.edit(|e| e.select_scene(index as usize));
     }
 
-    /// Starts dragging the end grip (`end`) or the start grip of the selected drawing.
+    /// Starts dragging the end grip (`end`) or the start grip of the selected drawing (the others
+    /// selected with it following).
     pub fn retime_begin(&self, end: bool) -> bool {
         self.edit(|e| e.retime_begin(end))
+    }
+
+    /// Starts dragging the end grip (`end`) or the start grip of drawing `drawing`, the current one
+    /// or one selected beside it (all of them following).
+    pub fn retime_drawing_begin(&self, drawing: u64, end: bool) -> bool {
+        self.edit(|e| e.retime_drawing_begin(drawing, end))
     }
 
     /// The grip has moved `frames` frames from where it started.

@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod blend;
 mod effects;
+pub mod grid;
 mod groups;
 mod keys;
 mod masks;
@@ -41,6 +42,8 @@ pub(crate) mod transform;
 mod vector;
 
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
+pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
+pub use groups::Refused;
 pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use masks::MaskMenu;
 pub use reorder::{DragPreview, LayerList, ListDragView};
@@ -123,8 +126,8 @@ struct Snapshot {
     layer: usize,
     /// What was selected.
     selection: Option<tooncraft_engine::selection::Selection>,
-    /// The rows and layers selected beside the selected ones.
-    secondary: (Vec<Id>, Vec<Id>),
+    /// The rows, layers and drawings selected beside the selected ones.
+    secondary: (Vec<Id>, Vec<Id>, Vec<Id>),
 }
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
@@ -182,11 +185,10 @@ struct FillPress {
 #[derive(Clone, Debug)]
 struct Retime {
     before: Snapshot,
-    drawing: Id,
+    /// The drawings retimed: the one whose grip is held first, then the others selected with it.
+    drawings: Vec<Id>,
     /// The end grip (else the start's).
     end: bool,
-    start: u32,
-    length: u32,
     frames: i32,
 }
 
@@ -217,15 +219,18 @@ pub struct CellInfo {
     pub length: u32,
     /// Whether nothing is drawn on it.
     pub clear: bool,
-    /// Whether it is the drawing on the current frame of the selected row.
+    /// Whether it is the drawing on the current frame of the selected row, or selected beside it
+    /// (it shows the same way).
     pub selected: bool,
+    pub secondary: bool,
 }
 
 /// One row of the timeline.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct RowInfo {
-    /// Its place among the scene's rows (rows inside a folded group aren't shown).
+    /// Its place among the scene's rows (rows inside a folded group aren't shown), and its id.
     pub index: u32,
+    pub id: u64,
     /// Selected beside the selected row (swiped in).
     pub secondary: bool,
     /// How deep it is in groups (0 at the top level).
@@ -311,10 +316,11 @@ pub struct Editor {
     layer: usize,
     /// The drawing layer painted on, counted from the top of the drawing's stack.
     drawing_layer: usize,
-    /// The rows, and the current drawing's layers, selected beside the selected one (never it), in
-    /// the order they were added.
+    /// The rows and drawing layers selected beside the selected one (never it), and the drawings
+    /// selected beside the current one, in the order they were added.
     secondary_rows: Vec<Id>,
     secondary_layers: Vec<Id>,
+    secondary_drawings: Vec<Id>,
     tool: Tool,
     /// The brushes, and the one each brush tool holds.
     library: BrushLibrary,
@@ -401,6 +407,8 @@ pub struct Editor {
     drag: Option<reorder::ListDrag>,
     /// A locked group a move would have left or joined: the alert asking to unlock it.
     locked_prompt: Option<groups::LockedGroup>,
+    /// The frames grid's press, its last tap and Select Multiple.
+    grid: grid::GridState,
     revision: u64,
 }
 
@@ -415,6 +423,7 @@ impl Editor {
             drawing_layer: 0,
             secondary_rows: Vec::new(),
             secondary_layers: Vec::new(),
+            secondary_drawings: Vec::new(),
             tool: Tool::Brush,
             library: BrushLibrary::defaults(),
             tool_brushes: DEFAULT_HELD.map(|id| ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0 }),
@@ -469,6 +478,7 @@ impl Editor {
             sel: selection::SelectionState::default(),
             drag: None,
             locked_prompt: None,
+            grid: grid::GridState::default(),
             revision: 1,
         };
         e.fit();
@@ -516,7 +526,7 @@ impl Editor {
             frame: self.frame,
             layer: self.layer,
             selection: self.sel.area.clone(),
-            secondary: (self.secondary_rows.clone(), self.secondary_layers.clone()),
+            secondary: (self.secondary_rows.clone(), self.secondary_layers.clone(), self.secondary_drawings.clone()),
         }
     }
 
@@ -539,7 +549,7 @@ impl Editor {
         self.set_selection(s.selection);
         self.clamp_place();
         // the rows and layers selected beside them come back as they were
-        (self.secondary_rows, self.secondary_layers) = s.secondary;
+        (self.secondary_rows, self.secondary_layers, self.secondary_drawings) = s.secondary;
         self.tidy_secondary();
         self.changed();
     }
@@ -1895,19 +1905,34 @@ impl Editor {
     }
 
     /// Starts retiming the selected row's drawing on the current frame by its end grip (`end`)
-    /// or its start grip. False when there is no drawing there.
+    /// or its start grip, with the drawings selected beside it. False when there is no drawing there.
     pub fn retime_begin(&mut self, end: bool) -> bool {
+        let Some(id) = self.current_drawing_id() else { return false };
+        self.retime_drawing_begin(id, end)
+    }
+
+    /// Starts retiming drawing `id` (the current one or one selected beside it) by its end grip
+    /// (`end`) or its start grip: every selected drawing moves its end (or start) as far.
+    pub fn retime_drawing_begin(&mut self, id: Id, end: bool) -> bool {
         self.end_stroke();
-        let Some(d) = self.current_drawing() else { return false };
-        let (drawing, start, length) = (d.id, d.start, d.length);
-        self.retime = Some(Retime { before: self.snapshot(), drawing, end, start, length, frames: 0 });
+        let current = self.current_drawing_id();
+        let selected = |d: Id| Some(d) == current || self.secondary_drawings.contains(&d);
+        let exists = |d: Id| self.clip().is_some_and(|c| c.layers.iter().any(|r| r.drawing_index(d).is_some()));
+        if !selected(id) || !exists(id) {
+            return false;
+        }
+        let mut drawings = vec![id];
+        drawings.extend(
+            current.into_iter().chain(self.secondary_drawings.iter().copied()).filter(|d| *d != id && exists(*d)),
+        );
+        self.retime = Some(Retime { before: self.snapshot(), drawings, end, frames: 0 });
         true
     }
 
     /// The grip has been dragged `frames` frames from where it was (negative to the left): the
-    /// end grip lengthens or shortens the drawing (pushing the next ones along when it reaches
-    /// them, leaving a gap when it shrinks); the start grip moves its start, the end staying put,
-    /// never past the previous drawing.
+    /// end grip lengthens or shortens each drawing (pushing the next ones along when it reaches
+    /// them, leaving a gap when it shrinks); the start grip moves each start, the end staying put,
+    /// never past the drawing before it.
     pub fn retime_to(&mut self, frames: i32) {
         let Some(r) = self.retime.as_mut() else { return };
         if r.frames == frames {
@@ -1916,24 +1941,45 @@ impl Editor {
         r.frames = frames;
         let r = r.clone();
         self.project = r.before.project.clone();
-        let (scene, layer) = (self.scene, self.layer);
-        let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return };
-        let Some(i) = row.drawing_index(r.drawing) else { return };
-        if r.end {
-            let length = (i64::from(r.length) + i64::from(frames)).max(1) as u32;
-            if length > r.length {
-                row.extend(i, length - r.length);
-            } else if let Some(d) = row.drawings.get_mut(i) {
-                d.length = length;
+        let scene = self.scene;
+        let Some(clip) = self.project.scenes.get_mut(scene) else { return };
+        let mut held_start = None;
+        for row in &mut clip.layers {
+            // this row's retimed drawings, in order
+            let mut mine: Vec<usize> = (0..row.drawings.len())
+                .filter(|&i| row.drawings.get(i).is_some_and(|d| r.drawings.contains(&d.id)))
+                .collect();
+            if mine.is_empty() {
+                continue;
             }
-        } else {
-            let end = r.start + r.length - 1;
-            let floor = i.checked_sub(1).and_then(|p| row.drawings.get(p)).map_or(1, |p| p.end() + 1);
-            let start = (i64::from(r.start) + i64::from(frames)).clamp(i64::from(floor), i64::from(end)) as u32;
-            if let Some(d) = row.drawings.get_mut(i) {
-                d.start = start;
-                d.length = end - start + 1;
+            if r.end {
+                // the last first, so each push carries those after it whole
+                mine.reverse();
+                for i in mine {
+                    let Some(length) = row.drawings.get(i).map(|d| d.length) else { continue };
+                    let new = (i64::from(length) + i64::from(frames)).max(1) as u32;
+                    if new > length {
+                        row.extend(i, new - length);
+                    } else if let Some(d) = row.drawings.get_mut(i) {
+                        d.length = new;
+                    }
+                }
+            } else {
+                for i in mine {
+                    let floor = i.checked_sub(1).and_then(|p| row.drawings.get(p)).map_or(1, |p| p.end() + 1);
+                    let Some(d) = row.drawings.get_mut(i) else { continue };
+                    let end = d.end();
+                    let start = (i64::from(d.start) + i64::from(frames)).clamp(i64::from(floor), i64::from(end)) as u32;
+                    d.start = start;
+                    d.length = end - start + 1;
+                    if r.drawings.first() == Some(&d.id) {
+                        held_start = Some(start);
+                    }
+                }
             }
+        }
+        // one drawing alone keeps the current frame on its start
+        if let (Some(start), 1) = (held_start, r.drawings.len()) {
             self.frame = start;
         }
         self.changed();
@@ -1993,26 +2039,63 @@ impl Editor {
         }
     }
 
-    /// Adds a blank drawing on the selected row for the current frame (splitting the drawing
+    /// The selected rows a drawing can go on: the selected one, then those selected beside it (not
+    /// groups), by place among the scene's rows.
+    fn drawing_rows(&self) -> Vec<usize> {
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let beside = self.secondary_rows.iter().filter_map(|id| clip.layers.iter().position(|r| r.id == *id));
+        let mut rows: Vec<usize> = std::iter::once(self.layer).chain(beside).collect();
+        rows.dedup();
+        rows.retain(|&k| clip.layers.get(k).is_some_and(|r| !r.is_group()));
+        rows
+    }
+
+    /// Adds a blank drawing on each selected row for the current frame (splitting the drawing
     /// there or following it, as Settings' split option says; on an empty frame, there); the
-    /// current frame moves to it.
+    /// current frame moves to the selected row's. One undo step.
     pub fn add_drawing(&mut self) -> bool {
         self.step(|e| {
-            let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
-            e.add_on_row(drawing) && e.clear_secondary_in_step()
+            let mut done = false;
+            for row in e.drawing_rows() {
+                let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
+                done |= e.add_on_row(row, drawing);
+            }
+            done && e.clear_secondary_in_step()
         })
     }
 
-    /// Copies the drawing on the current frame (or, on an empty frame, the one before it) as Add
-    /// Drawing places a new one; the current frame moves to the copy.
+    /// Copies the drawing on the current frame (or, on an empty frame, the one before it) of each
+    /// selected row as Add Drawing places a new one; the current frame moves to the selected row's
+    /// copy. One undo step.
     pub fn duplicate_drawing(&mut self) -> bool {
         self.step(|e| {
-            let row = e.clip().and_then(|c| c.layers.get(e.layer));
+            let mut done = false;
+            for k in e.drawing_rows() {
+                let row = e.clip().and_then(|c| c.layers.get(k));
+                let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
+                let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { continue };
+                let copy = e.project.copy_drawing(&d);
+                done |= e.add_on_row(k, copy);
+            }
+            done && e.clear_secondary_in_step()
+        })
+    }
+
+    /// The drawing menu's Split Drawing: the drawing on the current frame is cut there, a copy of it
+    /// taking the rest (whatever Settings' split option says).
+    pub fn split_drawing(&mut self) -> bool {
+        let split = self.split_drawings;
+        self.split_drawings = true;
+        let done = self.step(|e| {
+            let k = e.layer;
+            let row = e.clip().and_then(|c| c.layers.get(k));
             let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
             let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
             let copy = e.project.copy_drawing(&d);
-            e.add_on_row(copy) && e.clear_secondary_in_step()
-        })
+            e.add_on_row(k, copy) && e.clear_secondary_in_step()
+        });
+        self.split_drawings = split;
+        done
     }
 
     /// Whether the chosen row, or the chosen layer of its drawing, is a group.
@@ -2025,14 +2108,18 @@ impl Editor {
                 .is_some_and(|l| l.is_group())
     }
 
-    fn add_on_row(&mut self, drawing: Drawing) -> bool {
-        let (scene, layer, frame, split, magnet) =
-            (self.scene, self.layer, self.frame, self.split_drawings, self.magnetic);
+    /// Puts `drawing` on row `layer` for the current frame as Add Drawing does; on the selected
+    /// row, the current frame goes to it.
+    fn add_on_row(&mut self, layer: usize, drawing: Drawing) -> bool {
+        let (scene, frame, split, magnet) = (self.scene, self.frame, self.split_drawings, self.magnetic);
         let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return false };
         if row.is_group() {
             return false;
         }
-        self.frame = row.add_drawing(frame, drawing, split, magnet);
+        let at = row.add_drawing(frame, drawing, split, magnet);
+        if layer == self.layer {
+            self.frame = at;
+        }
         true
     }
 
@@ -2048,14 +2135,19 @@ impl Editor {
         self.split_drawings
     }
 
-    /// Lengthens the drawing on the current frame by a frame.
+    /// Lengthens the drawing on the current frame of each selected row by a frame. One undo step.
     pub fn extend_drawing(&mut self) -> bool {
         self.step(|e| {
-            let Some(i) = e.current_drawing_index() else { return false };
-            let layer = e.layer;
-            let Some(row) = e.clip_mut().and_then(|c| c.layers.get_mut(layer)) else { return false };
-            row.extend(i, 1);
-            true
+            let (rows, frame) = (e.drawing_rows(), e.frame);
+            let Some(clip) = e.clip_mut() else { return false };
+            let mut done = false;
+            for k in rows {
+                let Some(row) = clip.layers.get_mut(k) else { continue };
+                let Some(i) = row.drawing_at(frame) else { continue };
+                row.extend(i, 1);
+                done = true;
+            }
+            done
         })
     }
 
@@ -2512,6 +2604,7 @@ impl Editor {
         self.frame = state.frame.clamp(1, self.reach());
         self.secondary_rows = state.secondary_rows.clone();
         self.secondary_layers = state.secondary_layers.clone();
+        self.secondary_drawings = state.secondary_drawings.clone();
         self.tidy_secondary();
         self.onion = state.onion;
         self.onion_enabled = state.onion_enabled;
@@ -2541,6 +2634,7 @@ impl Editor {
             export: self.export,
             secondary_rows: self.secondary_rows.clone(),
             secondary_layers: self.secondary_layers.clone(),
+            secondary_drawings: self.secondary_drawings.clone(),
         }
     }
 
@@ -2693,6 +2787,7 @@ impl Editor {
                 .filter_map(|i| c.layers.get(i).map(|row| (i, row)))
                 .map(|(i, row)| RowInfo {
                     index: i as u32,
+                    id: row.id,
                     secondary: self.secondary_rows.contains(&row.id),
                     depth: row.depth as u32,
                     group: row.is_group(),
@@ -2717,6 +2812,7 @@ impl Editor {
                             length: d.length,
                             clear: d.is_clear(),
                             selected: i == self.layer && Some(j) == selected_drawing,
+                            secondary: self.secondary_drawings.contains(&d.id),
                         })
                         .collect(),
                 })

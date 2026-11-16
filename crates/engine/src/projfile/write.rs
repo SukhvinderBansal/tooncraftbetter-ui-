@@ -1618,7 +1618,7 @@ impl<'a> Writer<'a> {
             "cCG": [],
             "ssAL": self.selections(&view.secondary_rows),
             "ssCL": self.selections(&view.secondary_layers),
-            "ssAD": [],
+            "ssAD": self.selections(&view.secondary_drawings),
             "hP": [],
             "eP": [],
         })
@@ -1651,6 +1651,9 @@ impl<'a> Writer<'a> {
         }
         if view.secondary_layers != then.secondary_layers {
             m.insert("ssCL".into(), self.selections(&view.secondary_layers));
+        }
+        if view.secondary_drawings != then.secondary_drawings {
+            m.insert("ssAD".into(), self.selections(&view.secondary_drawings));
         }
         if view.magnetic != then.magnetic {
             m.insert("mT".into(), json!(view.magnetic));

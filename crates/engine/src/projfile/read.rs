@@ -1355,6 +1355,8 @@ impl Reader {
             let in_scene =
                 |id: Id| clip.layers.iter().flat_map(|r| &r.drawings).any(|d| d.layers.iter().any(|l| l.id == id));
             st.secondary_layers = found("ssCL").into_iter().filter(|id| in_scene(*id)).collect();
+            let a_drawing = |id: Id| clip.layers.iter().flat_map(|r| &r.drawings).any(|d| d.id == id);
+            st.secondary_drawings = found("ssAD").into_iter().filter(|id| a_drawing(*id)).collect();
         }
         if let Some(o) = get(e, "oS") {
             st.onion = onion(o);

@@ -518,6 +518,7 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
             e.flip_canvas(shortcut == Shortcut::FlipCanvasX);
             true
         }
+        Shortcut::SelectAllLayers => e.select_all_layers(),
         _ => false,
     }
 }

@@ -38,6 +38,9 @@ pub struct DrawingLayer {
     pub opacity: f32,
     /// The fill tool finds its areas on this layer (one at most in a drawing).
     pub fill_reference: bool,
+    /// Its transparency is locked: painting on it changes only the colour of what is there (a
+    /// pixel layer's; its row's lock does the same to every pixel layer on it).
+    pub alpha_lock: bool,
     /// The picture: what is painted, or a vector layer's shapes as drawn.
     pub pixels: Raster,
     /// A vector layer's shapes; none for a pixel layer.
@@ -270,6 +273,8 @@ pub struct AnimationLayer {
     pub opacity: f32,
     /// The fill tool finds its areas on this row (one at most in a scene).
     pub fill_reference: bool,
+    /// The transparency of every pixel layer on it is locked (see [`DrawingLayer::alpha_lock`]).
+    pub alpha_lock: bool,
     pub drawings: Vec<Drawing>,
     /// Its effects, run first to last over everything on it.
     pub effects: Vec<Effect>,
@@ -481,6 +486,7 @@ impl Project {
             onion_skin: false,
             opacity: 1.0,
             fill_reference: false,
+            alpha_lock: false,
             drawings: vec![drawing],
             effects: Vec::new(),
             groups: Vec::new(),
@@ -516,6 +522,7 @@ impl Project {
             locked: false,
             opacity: 1.0,
             fill_reference: false,
+            alpha_lock: false,
             pixels: Raster::new(self.width, self.height),
             vector: None,
             keyframes: Keyframes::default(),
@@ -545,12 +552,14 @@ impl Project {
         DrawingLayer { vector: Some(VectorArt::default()), ..self.new_drawing_layer(name) }
     }
 
-    /// A copy of `drawing` with new ids (its pictures shared until either changes).
+    /// A copy of `drawing` with new ids (its pictures shared until either changes), its layers'
+    /// transparency unlocked.
     pub fn copy_drawing(&mut self, drawing: &Drawing) -> Drawing {
         let mut copy = drawing.clone();
         copy.id = self.new_id();
         for layer in &mut copy.layers {
             layer.id = self.new_id();
+            layer.alpha_lock = false;
             self.renew_effects(&mut layer.effects);
         }
         copy

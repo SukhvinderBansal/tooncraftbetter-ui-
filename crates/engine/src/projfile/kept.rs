@@ -118,6 +118,7 @@ pub enum Snap {
         onion: bool,
         opacity: f32,
         fill_reference: bool,
+        alpha_lock: bool,
         drawings: Vec<Id>,
         /// Its effects from the file, in order.
         effects: Vec<Id>,
@@ -138,6 +139,7 @@ pub enum Snap {
         locked: bool,
         opacity: f32,
         fill_reference: bool,
+        alpha_lock: bool,
         pixels: Raster,
         /// Its picture's row in `res_shared_textures`, as read.
         shared: Option<Vec<Cell>>,

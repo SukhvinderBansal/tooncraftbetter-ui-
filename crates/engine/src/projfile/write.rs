@@ -669,9 +669,10 @@ impl<'a> Writer<'a> {
         let same_layer = |l: &DrawingLayer, d: Id| {
             l.pixels.is_clear()
                 && l.effects.is_empty()
-                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, transform, masking, blend, .. })
+                && matches!(made.get(&l.id), Some(Snap::Pixel { drawing, name, visible, locked, opacity, fill_reference, alpha_lock, transform, masking, blend, .. })
                     if *drawing == d && *name == l.name && *visible == l.visible && *locked == l.locked
-                        && *opacity == l.opacity && *fill_reference == l.fill_reference && *transform == l.transform
+                        && *opacity == l.opacity && *fill_reference == l.fill_reference
+                        && *alpha_lock == l.alpha_lock && *transform == l.transform
                         && *masking == l.masking && *blend == l.blend)
         };
         let same_drawing = |d: &Drawing, row: Id| {
@@ -684,10 +685,11 @@ impl<'a> Writer<'a> {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
                     && row.effects.is_empty()
-                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, drawings, masking, blend, .. })
+                    && matches!(made.get(&row.id), Some(Snap::Row { scene, name, visible, locked, onion, opacity, fill_reference, alpha_lock, drawings, masking, blend, .. })
                         if *scene == clip.id && *name == row.name && *visible == row.visible
                             && *locked == row.locked && *onion == row.onion_skin && *opacity == row.opacity
-                            && *fill_reference == row.fill_reference && *masking == row.masking
+                            && *fill_reference == row.fill_reference && *alpha_lock == row.alpha_lock
+                            && *masking == row.masking
                             && *blend == row.blend
                             && drawings.iter().eq(row.drawings.iter().map(|d| &d.id)));
                 if same_row {
@@ -1018,6 +1020,7 @@ impl<'a> Writer<'a> {
                     locked,
                     opacity,
                     fill_reference,
+                    alpha_lock,
                     shared,
                     keyframes,
                     effects,
@@ -1044,7 +1047,7 @@ impl<'a> Writer<'a> {
                     "v": 4,
                     "op": num(l.opacity),
                     "tf": transform.json(),
-                    "aL": false,
+                    "aL": l.alpha_lock,
                     "lMD": self.now,
                 }),
             );
@@ -1077,6 +1080,9 @@ impl<'a> Writer<'a> {
         }
         if *fill_reference != l.fill_reference {
             patch.set("Fr", json!(l.fill_reference));
+        }
+        if *alpha_lock != l.alpha_lock {
+            patch.set("aL", json!(l.alpha_lock));
         }
         set_masking(&mut patch, *masking, l.masking);
         set_blend(&mut patch, *blend, l.blend, blending::NORMAL);
@@ -1303,6 +1309,7 @@ impl<'a> Writer<'a> {
                         onion,
                         opacity,
                         fill_reference,
+                        alpha_lock,
                         drawings,
                         effects,
                         masking,
@@ -1326,6 +1333,9 @@ impl<'a> Writer<'a> {
                 }
                 if *onion != row.onion_skin {
                     patch.set("oS", json!(row.onion_skin));
+                }
+                if *alpha_lock != row.alpha_lock {
+                    patch.set("aL", json!(row.alpha_lock));
                 }
                 set_masking(&mut patch, *masking, row.masking);
                 set_blend(&mut patch, *blend, row.blend, Blend::PassThrough);
@@ -1352,7 +1362,7 @@ impl<'a> Writer<'a> {
                         "mu": false,
                         "op": num(row.opacity),
                         "oS": row.onion_skin,
-                        "aL": false,
+                        "aL": row.alpha_lock,
                         "dr": dr,
                     }),
                 );

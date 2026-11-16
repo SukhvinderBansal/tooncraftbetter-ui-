@@ -517,8 +517,9 @@ pub fn chrome_sizes() -> ChromeSizes {
     }
 }
 
-/// A row's quick-look marker (a locked row's padlock, a fill reference's bucket): its icon and
-/// its left, from the row's left; [`MARKER`] square, centred on the row.
+/// A row's quick-look marker (a locked row's padlock, a locked transparency's checkered padlock, a
+/// fill reference's bucket): its icon and its left, from the row's left; [`MARKER`] square,
+/// centred on the row.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct RowMarker {
     pub icon: crate::icons::Icon,
@@ -530,15 +531,15 @@ pub const MARKER: f32 = 22.0;
 pub const MARKER_GAP: f32 = 14.0;
 
 /// The markers of a row (a timeline row, or a Layers panel row) whose eye is at `eye_x`: the
-/// padlock when it is locked, then the bucket when it is the fill reference, side by side
-/// before the eye.
+/// padlock when it is locked, then the checkered padlock when its transparency is locked, then the
+/// bucket when it is the fill reference, side by side before the eye.
 #[uniffi::export]
-pub fn row_markers(locked: bool, fill_reference: bool, eye_x: f32) -> Vec<RowMarker> {
-    let icons: Vec<crate::icons::Icon> =
-        [(locked, crate::icons::Icon::LockClosed), (fill_reference, crate::icons::Icon::Fill)]
-            .into_iter()
-            .filter_map(|(on, icon)| on.then_some(icon))
-            .collect();
+pub fn row_markers(locked: bool, alpha_lock: bool, fill_reference: bool, eye_x: f32) -> Vec<RowMarker> {
+    use crate::icons::Icon;
+    let icons: Vec<Icon> = [(locked, Icon::LockClosed), (alpha_lock, Icon::AlphaLock), (fill_reference, Icon::Fill)]
+        .into_iter()
+        .filter_map(|(on, icon)| on.then_some(icon))
+        .collect();
     let n = icons.len() as f32;
     icons
         .into_iter()
@@ -595,18 +596,23 @@ mod tests {
     #[test]
     fn markers_sit_before_the_eye_padlock_first() {
         use crate::icons::Icon;
-        assert!(row_markers(false, false, ROW_EYE_X).is_empty());
-        let one = row_markers(true, false, ROW_EYE_X);
+        assert!(row_markers(false, false, false, ROW_EYE_X).is_empty());
+        let one = row_markers(true, false, false, ROW_EYE_X);
         assert_eq!(one, vec![RowMarker { icon: Icon::LockClosed, x: 132.0 }]);
         // rows in groups: 12 a level while it fits, less when the tree is deep
         assert_eq!(list_indent(2, 2, PANEL_WIDTH), 24.0);
         assert_eq!(list_indent(1, 20, PANEL_WIDTH), 5.5);
         assert_eq!(list_indent(3, 3, LAYER_COLUMN), (LAYER_COLUMN - 190.0).min(36.0));
-        let both = row_markers(true, true, LAYER_EYE_X);
+        let both = row_markers(true, false, true, LAYER_EYE_X);
         assert_eq!(
             both,
             vec![RowMarker { icon: Icon::LockClosed, x: 176.0 }, RowMarker { icon: Icon::Fill, x: 212.0 }]
         );
-        assert_eq!(row_markers(false, true, ROW_EYE_X)[0].x, 132.0);
+        assert_eq!(row_markers(false, false, true, ROW_EYE_X)[0].x, 132.0);
+        // the transparency's lock between the padlock and the bucket
+        let all = row_markers(true, true, true, LAYER_EYE_X);
+        assert_eq!(all.iter().map(|m| m.icon).collect::<Vec<_>>(), [Icon::LockClosed, Icon::AlphaLock, Icon::Fill]);
+        assert_eq!(all.iter().map(|m| m.x).collect::<Vec<_>>(), [140.0, 176.0, 212.0]);
+        assert_eq!(row_markers(false, true, false, ROW_EYE_X), vec![RowMarker { icon: Icon::AlphaLock, x: 132.0 }]);
     }
 }

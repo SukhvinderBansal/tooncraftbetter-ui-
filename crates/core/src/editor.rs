@@ -28,6 +28,7 @@ use tooncraft_gpu::{Frame, FrameItem, FrameLayer, FrameSelection, UNMOVED};
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
+mod alpha_lock;
 mod blend;
 mod clipboard;
 mod effects;
@@ -249,6 +250,8 @@ pub struct RowInfo {
     pub onion_skin: bool,
     /// The scene's fill reference.
     pub fill_reference: bool,
+    /// Its transparency is locked (Lock Transparency).
+    pub alpha_lock: bool,
     /// Masked by the row under it (its row shows the mask's arrow).
     pub clipped: bool,
     pub selected: bool,
@@ -268,6 +271,8 @@ pub struct DrawingLayerInfo {
     pub locked: bool,
     /// The drawing's fill reference.
     pub fill_reference: bool,
+    /// Its transparency is locked (Lock Transparency).
+    pub alpha_lock: bool,
     /// Masked by the layer under it (its row shows the mask's arrow).
     pub clipped: bool,
     pub selected: bool,
@@ -1371,15 +1376,21 @@ impl Editor {
         };
         // with a selection, a pixel layer's stroke stays inside it
         let clip = if target.vector.is_none() { self.layer_mask(k) } else { None };
+        // a locked transparency keeps the layer's alpha as it is
+        let alpha_locked = self.alpha_locked(k);
         let mut brush = self.brush().clone();
         brush.smoothing = brush.smoothing.max(self.min_smoothing);
         let size = brush.size_px(self.brush_size()) / world.scale_factor().max(1e-6);
         let mut held = None;
         let paint = if self.tool == Tool::Smudge {
             held = clip.map(|m| (m, target.pixels.clone()));
-            Painter::Smudge(Smudge::new(&brush, self.brush_strength()))
+            let smudge = Smudge::new(&brush, self.brush_strength());
+            Painter::Smudge(if alpha_locked { smudge.keeping_alpha() } else { smudge })
         } else {
-            let p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+            let mut p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+            if alpha_locked {
+                p = p.keeping_alpha();
+            }
             Painter::Paint(match clip {
                 Some(m) => p.held_in(m),
                 None => p,
@@ -1819,8 +1830,10 @@ impl Editor {
         if vector {
             return self.vector_fill(target, p);
         }
-        // erasing a layer with nothing on it does nothing
-        if erasing && empty {
+        // erasing a layer with nothing on it does nothing, nor erasing one whose transparency is
+        // locked
+        let alpha_locked = self.alpha_locked(self.selected_drawing_layer());
+        if erasing && (empty || alpha_locked) {
             return false;
         }
         let (settings, colour) = (self.fill, self.colour);
@@ -1830,7 +1843,11 @@ impl Editor {
         drop(sources);
         drop(layers);
         let Some(area) = area.filter(|a| !a.coverage.is_empty()) else { return false };
-        let how = Pour::for_fill(&settings, area.tapped, alone);
+        let how = match settings.blend {
+            // with the transparency locked, Automatic pours in front, without recolouring
+            FillBlend::Automatic if alpha_locked => Pour::InFront,
+            _ => Pour::for_fill(&settings, area.tapped, alone),
+        };
         // with a selection, the fill stays inside it
         let held = self.layer_mask(self.selected_drawing_layer());
         let Some(raster) = self
@@ -1841,7 +1858,11 @@ impl Editor {
             return false;
         };
         let before = held.as_ref().map(|_| raster.clone());
-        let touched = fill::pour(raster, &area.coverage, colour, how);
+        let touched = if alpha_locked {
+            fill::pour_keeping_alpha(raster, &area.coverage, colour, how)
+        } else {
+            fill::pour(raster, &area.coverage, colour, how)
+        };
         if let (Some(mask), Some(before)) = (&held, &before) {
             tooncraft_engine::selection::hold_in(raster, before, mask, touched);
         }
@@ -2244,6 +2265,7 @@ impl Editor {
                     visible: l.visible,
                     locked: l.locked,
                     fill_reference: l.fill_reference,
+                    alpha_lock: l.alpha_lock,
                     clipped: l.masking.clipped,
                     selected: i == sel,
                     version: self.layer_thumbnail_version(d, i),
@@ -2478,6 +2500,8 @@ impl Editor {
                 (true, None) => {}
             });
             lower.pixels = merged;
+            // the merged picture is a layer of its own: its transparency unlocked
+            lower.alpha_lock = false;
             if masked {
                 lower.masking = Masking::default();
             }
@@ -2828,6 +2852,7 @@ impl Editor {
                     locked: row.locked,
                     onion_skin: row.onion_skin,
                     fill_reference: row.fill_reference,
+                    alpha_lock: row.alpha_lock,
                     clipped: row.masking.clipped,
                     selected: i == self.layer,
                     cells: row

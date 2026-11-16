@@ -748,6 +748,37 @@ fn fill_references_are_kept_and_changed_in_the_file() {
     assert!(scene.layers.values().all(|(_, j)| j.get("Fr").is_none()));
 }
 
+#[test]
+fn transparency_locks_are_kept_and_changed_in_the_file() {
+    let (mut p, state) = sample();
+    p.scenes[0].layers[1].alpha_lock = true;
+    p.scenes[0].layers[1].drawings[0].layers[0].alpha_lock = true;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    assert!(back.scenes[0].layers[1].alpha_lock && !back.scenes[0].layers[0].alpha_lock);
+    assert!(back.scenes[0].layers[1].drawings[0].layers[0].alpha_lock);
+    assert!(!back.scenes[0].layers[1].drawings[0].layers[1].alpha_lock);
+    // every row and pixel layer record carries the switch, on or off
+    let (_, files) = unpack(&bytes);
+    let scene = files.iter().find(|(k, _)| k.ends_with(".tsanim")).map(|(_, v)| records(v)).unwrap();
+    let locks: Vec<&Value> =
+        scene.layers.values().filter(|(kind, _)| matches!(kind, 0 | 10)).map(|(_, j)| &j["aL"]).collect();
+    assert!(locks.iter().all(|v| v.is_boolean()), "{locks:?}");
+    assert_eq!(locks.iter().filter(|v| ***v == json!(true)).count(), 2);
+    // read and changed: written changed, the rest of the record as it was
+    let mut edited = back.clone();
+    edited.scenes[0].layers[1].alpha_lock = false;
+    edited.scenes[0].layers[0].alpha_lock = true;
+    edited.scenes[0].layers[1].drawings[0].layers[0].alpha_lock = false;
+    let again = read(&write(&edited, &state, NOW).unwrap()).unwrap().project;
+    assert!(!again.scenes[0].layers[1].alpha_lock && again.scenes[0].layers[0].alpha_lock);
+    assert!(!again.scenes[0].layers[1].drawings[0].layers[0].alpha_lock);
+    assert_eq!(
+        again.scenes[0].layers[1].drawings[0].layers[0].pixels,
+        back.scenes[0].layers[1].drawings[0].layers[0].pixels
+    );
+}
+
 /// Every layer record's masking record, across the scenes.
 fn masking_records(files: &HashMap<String, Vec<u8>>) -> Vec<Value> {
     files

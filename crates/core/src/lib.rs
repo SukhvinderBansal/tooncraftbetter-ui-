@@ -243,6 +243,7 @@ pub enum RowAction {
     Duplicate,
     Focus,
     LockTransparency,
+    UnlockTransparency,
     SetAsFillReference,
     RemoveFillReference,
     CreateSymbol,
@@ -256,11 +257,12 @@ pub enum RowAction {
 }
 
 /// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not,
-/// and the scene's fill reference or not, with `masks` its mask items; a group of rows has no
-/// onion skin, focus, transparency lock or clearing.
+/// its transparency locked or not, and the scene's fill reference or not, with `masks` its mask
+/// items; a group of rows has no onion skin, focus, transparency lock or clearing.
 fn row_actions(
     locked: bool,
     onion_skin: bool,
+    alpha_lock: bool,
     fill_reference: bool,
     masks: MaskMenu,
     group: bool,
@@ -286,7 +288,10 @@ fn row_actions(
             A::Duplicate,
             A::Focus,
         ],
-        vec![A::LockTransparency, if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
+        vec![
+            if alpha_lock { A::UnlockTransparency } else { A::LockTransparency },
+            if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference },
+        ],
         vec![A::CreateSymbol, A::Rasterize],
         mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         vec![A::Clear, A::Delete],
@@ -325,6 +330,7 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::Duplicate => "Duplicate",
         RowAction::Focus => "Focus",
         RowAction::LockTransparency => "Lock Transparency",
+        RowAction::UnlockTransparency => "Unlock Transparency",
         RowAction::SetAsFillReference => "Set as Fill Reference",
         RowAction::RemoveFillReference => "Remove Fill Reference",
         RowAction::CreateSymbol => "Create Symbol",
@@ -390,6 +396,8 @@ pub enum LayerAction {
     Unlock,
     Copy,
     Duplicate,
+    LockTransparency,
+    UnlockTransparency,
     SetAsFillReference,
     RemoveFillReference,
     Clear,
@@ -403,9 +411,16 @@ pub enum LayerAction {
     MergeAllVisible,
 }
 
-/// The layer menu's groups for a layer that is `locked` or not, and its drawing's fill reference
-/// or not, with `masks` its mask items; Merge Down only for a picture with one beside it under it.
-fn layer_actions(locked: bool, fill_reference: bool, masks: MaskMenu, merges: bool) -> Vec<Vec<LayerAction>> {
+/// The layer menu's groups for a layer that is `locked` or not, its transparency locked or not
+/// (`alpha_lock`; none for a layer that isn't a pixel layer), and its drawing's fill reference or
+/// not, with `masks` its mask items; Merge Down only for a picture with one beside it under it.
+fn layer_actions(
+    locked: bool,
+    alpha_lock: Option<bool>,
+    fill_reference: bool,
+    masks: MaskMenu,
+    merges: bool,
+) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
     let mut last = vec![A::Rasterize];
     if merges {
@@ -414,7 +429,11 @@ fn layer_actions(locked: bool, fill_reference: bool, masks: MaskMenu, merges: bo
     last.push(A::MergeAllVisible);
     let mut groups = vec![
         vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
-        vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
+        alpha_lock
+            .map(|on| if on { A::UnlockTransparency } else { A::LockTransparency })
+            .into_iter()
+            .chain([if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }])
+            .collect(),
         vec![A::Clear, A::Delete],
         mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         last,
@@ -432,6 +451,8 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::Unlock => "Unlock",
         LayerAction::Copy => "Copy",
         LayerAction::Duplicate => "Duplicate",
+        LayerAction::LockTransparency => "Lock Transparency",
+        LayerAction::UnlockTransparency => "Unlock Transparency",
         LayerAction::SetAsFillReference => "Set as Fill Reference",
         LayerAction::RemoveFillReference => "Remove Fill Reference",
         LayerAction::Clear => "Clear",
@@ -1014,6 +1035,7 @@ impl Session {
             LayerAction::Delete => e.delete_chosen(list, i),
             LayerAction::MergeDown => e.merge_down(i),
             LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
+            LayerAction::LockTransparency | LayerAction::UnlockTransparency => e.toggle_layer_alpha_lock(i),
             LayerAction::ToggleMask => e.toggle_layer_mask(i),
             LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
             LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
@@ -1028,8 +1050,10 @@ impl Session {
         self.edit(|e| {
             let i = index as usize;
             let layer = e.drawing_layers().into_iter().find(|l| l.index == index);
-            let (locked, fill_reference) = layer.map_or((false, false), |l| (l.locked, l.fill_reference));
-            layer_actions(locked, fill_reference, e.layer_mask_menu(i), e.can_merge_down(i))
+            let (locked, fill_reference) = layer.as_ref().map_or((false, false), |l| (l.locked, l.fill_reference));
+            // only a pixel layer's transparency can be locked
+            let alpha_lock = layer.filter(|l| !l.vector && !l.group).map(|l| l.alpha_lock);
+            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), e.can_merge_down(i))
         })
     }
 
@@ -1038,9 +1062,10 @@ impl Session {
         self.edit(|e| {
             let i = index as usize;
             let row = e.timeline().rows.into_iter().find(|r| r.index == index);
-            let (locked, onion, fill, group) =
-                row.map_or((false, false, false, false), |r| (r.locked, r.onion_skin, r.fill_reference, r.group));
-            row_actions(locked, onion, fill, e.row_mask_menu(i), group)
+            let (locked, onion, alpha, fill, group) = row.map_or((false, false, false, false, false), |r| {
+                (r.locked, r.onion_skin, r.alpha_lock, r.fill_reference, r.group)
+            });
+            row_actions(locked, onion, alpha, fill, e.row_mask_menu(i), group)
         })
     }
 
@@ -1059,6 +1084,7 @@ impl Session {
             RowAction::Clear => e.clear_chosen_rows(i),
             RowAction::Delete => e.delete_chosen(list, i),
             RowAction::SetAsFillReference | RowAction::RemoveFillReference => e.toggle_row_fill_reference(i),
+            RowAction::LockTransparency | RowAction::UnlockTransparency => e.toggle_row_alpha_lock(i),
             RowAction::ToggleMask => e.toggle_row_mask(i),
             RowAction::HideMask => e.set_row_mask_hidden(i, true),
             RowAction::ShowMask => e.set_row_mask_hidden(i, false),

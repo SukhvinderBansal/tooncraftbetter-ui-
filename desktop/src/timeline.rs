@@ -376,7 +376,8 @@ fn row_cell(
     let row_rect = full;
     let visible = row.map_or(tl.background_visible, |r| r.visible);
     if let Some(r) = row {
-        crate::layers::markers(p, row_rect, r.locked, r.fill_reference, chrome::ROW_EYE_X, r.visible, selected);
+        let flags = (r.locked, r.alpha_lock, r.fill_reference);
+        crate::layers::markers(p, row_rect, flags, chrome::ROW_EYE_X, r.visible, selected);
     }
     let eye = eye_rect(row_rect);
     let icon = if visible { Icon::Eye } else { Icon::EyeClosed };

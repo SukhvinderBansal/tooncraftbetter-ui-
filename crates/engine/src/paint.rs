@@ -146,6 +146,8 @@ pub struct StrokePaint {
     /// A selection's mask the stroke stays inside (the layer's size, coverage in its alpha): no
     /// pixel takes more of the stroke than the mask covers it.
     clip: Option<Raster>,
+    /// The layer's transparency is locked: the stroke changes only the colour of what is there.
+    keep_alpha: bool,
 }
 
 impl StrokePaint {
@@ -173,7 +175,17 @@ impl StrokePaint {
             gamma: brush.gamma_correct,
             touched: IRect::EMPTY,
             clip: None,
+            keep_alpha: false,
         }
+    }
+
+    /// The stroke on a layer whose transparency is locked: each pixel keeps its alpha and takes
+    /// the stroke's colour over its own as far as the stroke covers it (none where it is clear).
+    /// Erasing erases as it would unlocked (the opaque picture erased, then its alpha laid back
+    /// on, comes to the same).
+    pub fn keeping_alpha(mut self) -> StrokePaint {
+        self.keep_alpha = self.mode != PaintMode::Erase;
+        self
     }
 
     /// The stroke kept inside a selection's `mask` (a picture of the layer's size whose alpha is
@@ -332,6 +344,11 @@ impl StrokePaint {
             let second = self.second.as_ref().map(|(m, _, mode)| (m.get(index).and_then(Option::as_ref), *mode));
             let colours = self.colours.as_ref().and_then(|c| c.get(index)).and_then(Option::as_ref);
             let before = self.before.tile(tx, ty).cloned();
+            // a locked transparency keeps a clear tile clear
+            if self.keep_alpha && before.is_none() {
+                target.set_tile(tx, ty, None);
+                continue;
+            }
             let Some(tile) = target.tile_mut(tx, ty) else { continue };
             let px = tile.px.as_chunks_mut::<4>().0.iter_mut();
             let was = before.as_ref().map(|t| t.px.as_chunks::<4>().0.iter());
@@ -369,6 +386,9 @@ impl StrokePaint {
         if sa <= 0.0 {
             return b;
         }
+        if self.keep_alpha {
+            return self.atop(b, colour, sa);
+        }
         if self.mode == PaintMode::Erase {
             return b.map(|v| v * (1.0 - sa));
         }
@@ -396,6 +416,26 @@ impl StrokePaint {
             return [rgb[0], rgb[1], rgb[2], a];
         }
         [src[0] * sa + br * (1.0 - sa), src[1] * sa + bg * (1.0 - sa), src[2] * sa + bb * (1.0 - sa), a]
+    }
+
+    /// The stroke's `colour` at alpha `sa` on the premultiplied `b` whose transparency is locked:
+    /// the picture is worked as if opaque and its alpha laid back on, so its alpha stays and its
+    /// colour goes toward the stroke's (by the brush's blend mode, in linear light when the brush
+    /// mixes so) as far as `sa`; behind an opaque picture nothing shows, so drawing behind leaves
+    /// it as it was.
+    fn atop(&self, b: [f32; 4], colour: [f32; 3], sa: f32) -> [f32; 4] {
+        let [br, bg, bb, ba] = b;
+        if ba <= 0.0 || self.behind {
+            return b;
+        }
+        let under = [br / ba, bg / ba, bb / ba].map(|v| v.min(1.0));
+        let src = if self.blend != BlendMode::Normal { blend::colour(self.blend, under, colour) } else { colour };
+        let mut out = [0.0; 3];
+        for ((o, s), u) in out.iter_mut().zip(src).zip(under) {
+            let v = if self.gamma { gamma(linear(s) * sa + linear(u) * (1.0 - sa)) } else { u + (s - u) * sa };
+            *o = v.clamp(0.0, 1.0) * ba;
+        }
+        [out[0], out[1], out[2], ba]
     }
 }
 
@@ -446,6 +486,53 @@ mod tests {
         assert_eq!(layer.pixel(60, 50), [0, 0, 0, 255]);
         // the picture before the stroke is kept whole, for undo
         assert_eq!(erase.before().pixel(40, 50), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_locked_transparency_takes_the_colour_and_keeps_every_alpha() {
+        // opaque on the left, half see-through in the middle, clear on the right
+        let mut layer = Raster::new(90, 20);
+        let mut px = Vec::new();
+        for _ in 0..20 {
+            for x in 0..90 {
+                px.extend_from_slice(match x {
+                    0..30 => &[255, 0, 0, 255],
+                    30..60 => &[0, 0, 128, 128],
+                    _ => &[0, 0, 0, 0],
+                });
+            }
+        }
+        layer.paste(0, 0, 90, 20, &px);
+        let before = layer.clone();
+        let dabs: Vec<Dab> = (0..=18).map(|i| dab(i as f32 * 5.0, 10.0, 6.0)).collect();
+        // green at half strength over each, the alpha kept: (1 − a)·colour + a·green, times alpha
+        let mut s =
+            StrokePaint::round(&layer, Rgba::from_rgb_hex(0x00FF00), 0.5, 0.0, PaintMode::Paint).keeping_alpha();
+        let r = s.add_dabs(&dabs);
+        s.apply(&mut layer, r);
+        assert_eq!(layer.pixel(15, 10), [128, 128, 0, 255]);
+        assert_eq!(layer.pixel(45, 10), [0, 64, 64, 128]);
+        assert_eq!(layer.pixel(75, 10), [0; 4]);
+        // drawing behind an opaque picture shows nothing: the layer is as it was
+        let mut behind = before.clone();
+        let mut b = BrushSettings::new_brush();
+        b.draw_behind = true;
+        let mut s = StrokePaint::new(&behind, Rgba::from_rgb_hex(0x00FF00), 1.0, &b, PaintMode::Paint).keeping_alpha();
+        let r = s.add_dabs(&dabs);
+        s.apply(&mut behind, r);
+        assert_eq!(behind, before);
+        // the eraser erases as it would unlocked
+        let (mut locked, mut free) = (before.clone(), before.clone());
+        for (target, lock) in [(&mut locked, true), (&mut free, false)] {
+            let mut e = StrokePaint::round(target, Rgba::BLACK, 0.5, 0.0, PaintMode::Erase);
+            if lock {
+                e = e.keeping_alpha();
+            }
+            let r = e.add_dabs(&dabs);
+            e.apply(target, r);
+        }
+        assert_eq!(locked, free);
+        assert_eq!(locked.pixel(15, 10), [128, 0, 0, 128]);
     }
 
     #[test]

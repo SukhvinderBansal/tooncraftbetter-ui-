@@ -578,6 +578,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         onion_skin: false,
         opacity: 1.0,
         fill_reference: false,
+        alpha_lock: false,
         drawings: vec![drawing],
         effects: Vec::new(),
         groups: Vec::new(),

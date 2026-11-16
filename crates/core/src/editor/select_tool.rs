@@ -438,7 +438,7 @@ impl Editor {
             let Some(d) = e.current_drawing() else { return false };
             let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
             let at = e.selected_drawing_layer().min(d.layers.len());
-            let mut layer = DrawingLayer { id: e.project.new_id(), name, ..copied };
+            let mut layer = DrawingLayer { id: e.project.new_id(), name, alpha_lock: false, ..copied };
             e.project.renew_effects(&mut layer.effects);
             // copied from a canvas of another size: where it was, on this one
             layer.fit_canvas(w, h);

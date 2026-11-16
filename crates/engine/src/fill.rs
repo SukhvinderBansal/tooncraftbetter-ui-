@@ -725,6 +725,20 @@ impl Pour {
 
 /// Pours `colour` (opaque) into `target` as far as `coverage` says; returns the pixels it changed.
 pub fn pour(target: &mut Raster, coverage: &Coverage, colour: Rgba, how: Pour) -> IRect {
+    pour_into(target, coverage, colour, how, false)
+}
+
+/// As [`pour`] into a layer whose transparency is locked: worked as if opaque and its alpha laid
+/// back on, so only pixels with some alpha take the colour, by the coverage over their own colour
+/// (in front) or under it (behind), alphas kept; erasing leaves the layer as it was.
+pub fn pour_keeping_alpha(target: &mut Raster, coverage: &Coverage, colour: Rgba, how: Pour) -> IRect {
+    if how == Pour::Erase {
+        return IRect::EMPTY;
+    }
+    pour_into(target, coverage, colour, how, true)
+}
+
+fn pour_into(target: &mut Raster, coverage: &Coverage, colour: Rgba, how: Pour, keep_alpha: bool) -> IRect {
     let c = colour.clamped();
     let fill = [c.r, c.g, c.b];
     let fill_bytes = c.with_alpha(1.0).premultiplied_bytes();
@@ -741,8 +755,9 @@ pub fn pour(target: &mut Raster, coverage: &Coverage, colour: Rgba, how: Pour) -
         let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
         let part = rect.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
         let any = (part.y0..part.y1).any(|y| (part.x0..part.x1).any(|x| coverage.at(x, y) > 0));
-        // erasing and recolouring leave a tile never painted alone
-        if !any || (matches!(how, Pour::Erase | Pour::Recolour { .. }) && target.tile(tx, ty).is_none()) {
+        // erasing and recolouring (and any pour keeping the alpha) leave a tile never painted alone
+        let alone = keep_alpha || matches!(how, Pour::Erase | Pour::Recolour { .. });
+        if !any || (alone && target.tile(tx, ty).is_none()) {
             continue;
         }
         let Some(tile) = target.tile_mut(tx, ty) else { continue };
@@ -757,13 +772,14 @@ pub fn pour(target: &mut Raster, coverage: &Coverage, colour: Rgba, how: Pour) -
                 let at = (((y - oy) as u32 * TILE + (x - ox) as u32) * 4) as usize;
                 let Some(px) = tile.px.get_mut(at..at + 4) else { continue };
                 // a whole pixel in front is the colour itself
-                if m == 255 && how == Pour::InFront {
+                if m == 255 && how == Pour::InFront && !keep_alpha {
                     px.copy_from_slice(&fill_bytes);
                     continue;
                 }
                 let p: [u8; 4] = [0, 1, 2, 3].map(|k| px.get(k).copied().unwrap_or(0));
                 let out = match recolour {
                     Some((from, threshold)) => recoloured(p, fill, from, threshold, f32::from(m) / 255.0, fill_bytes),
+                    None if keep_alpha => mix_atop(p.map(|v| f32::from(v) / 255.0), fill, f32::from(m) / 255.0, how),
                     None => mix(p.map(|v| f32::from(v) / 255.0), fill, f32::from(m) / 255.0, how),
                 };
                 for (o, v) in px.iter_mut().zip(out) {
@@ -788,6 +804,28 @@ fn mix(p: [f32; 4], fill: [f32; 3], m: f32, how: Pour) -> [f32; 4] {
             [r + fill[0] * k, g + fill[1] * k, b + fill[2] * k, a + k]
         }
         Pour::Erase => p.map(|v| v * (1.0 - m)),
+    }
+}
+
+/// A premultiplied pixel `p` (0..1) whose alpha is locked with the colour `fill` poured in at `m`:
+/// in front, its colour toward the fill's by `m`; behind, the colour the fill under it would show
+/// through its own see-through part; its alpha kept either way.
+fn mix_atop(p: [f32; 4], fill: [f32; 3], m: f32, how: Pour) -> [f32; 4] {
+    let [r, g, b, a] = p;
+    if a <= 0.0 {
+        return p;
+    }
+    match how {
+        Pour::InFront | Pour::Recolour { .. } => {
+            [r * (1.0 - m) + fill[0] * m * a, g * (1.0 - m) + fill[1] * m * a, b * (1.0 - m) + fill[2] * m * a, a]
+        }
+        Pour::Behind => {
+            let k = m * (1.0 - a);
+            let shown = a + k;
+            let s = [(r + fill[0] * k) / shown, (g + fill[1] * k) / shown, (b + fill[2] * k) / shown];
+            [s[0] * a, s[1] * a, s[2] * a, a]
+        }
+        Pour::Erase => p,
     }
 }
 
@@ -981,6 +1019,44 @@ mod tests {
         assert_eq!(Pour::for_fill(&off, [0, 0, 255, 255], true), Pour::InFront);
         let erase = FillSettings { blend: FillBlend::Erase, ..s };
         assert_eq!(Pour::for_fill(&erase, [0, 0, 255, 255], true), Pour::Erase);
+    }
+
+    #[test]
+    fn a_locked_transparency_takes_the_fill_only_where_there_is_alpha() {
+        // opaque blue, half see-through black, clear
+        let base = picture(12, 4, |x, _| match x {
+            0..4 => Some([0, 0, 255, 255]),
+            4..8 => Some([0, 0, 0, 128]),
+            _ => None,
+        });
+        let all = Coverage { rect: IRect::new(0, 0, 12, 4), data: vec![255; 48] };
+        let half = Coverage { rect: IRect::new(0, 0, 12, 4), data: vec![128; 48] };
+        let mut front = base.clone();
+        pour_keeping_alpha(&mut front, &all, RED, Pour::InFront);
+        assert_eq!(
+            (front.pixel(1, 1), front.pixel(5, 1), front.pixel(10, 1)),
+            ([255, 0, 0, 255], [128, 0, 0, 128], [0; 4])
+        );
+        let mut soft = base.clone();
+        pour_keeping_alpha(&mut soft, &half, RED, Pour::InFront);
+        assert_eq!(soft.pixel(1, 1), [128, 0, 127, 255]);
+        // behind: the opaque pixel as it was, the see-through one tinted by what shows through it
+        let mut behind = base.clone();
+        pour_keeping_alpha(&mut behind, &all, RED, Pour::Behind);
+        assert_eq!(behind.pixel(1, 1), [0, 0, 255, 255]);
+        assert_eq!(behind.pixel(5, 1), [64, 0, 0, 128]);
+        // erasing leaves it as it was; no tile is made where there was none
+        let mut erased = base.clone();
+        assert!(pour_keeping_alpha(&mut erased, &all, RED, Pour::Erase).is_empty());
+        assert_eq!(erased, base);
+        let mut clear = Raster::new(100, 100);
+        pour_keeping_alpha(
+            &mut clear,
+            &Coverage { rect: IRect::new(0, 0, 100, 100), data: vec![255; 10_000] },
+            RED,
+            Pour::InFront,
+        );
+        assert!(clear.tile(1, 1).is_none());
     }
 
     #[test]

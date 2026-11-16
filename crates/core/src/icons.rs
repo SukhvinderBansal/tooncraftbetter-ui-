@@ -104,6 +104,8 @@ pub enum Icon {
     ClearKeys,
     /// A locked row's marker: a closed padlock.
     LockClosed,
+    /// A row or layer whose transparency is locked: a padlock whose body is a checkerboard.
+    AlphaLock,
     /// A vector layer's badge: a curve between two square points.
     BadgeVector,
     /// The easing popover's button: an S-curve over a grid; and a thin cross (a property row's
@@ -674,6 +676,12 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
         Icon::LockClosed => {
             vec![line(&arc(25.0, 23.0, 6.5, 6.5, PI, PI * 2.0, 12), 3.0), fill(&rounded(15.0, 23.0, 35.0, 39.0, 2.5))]
         }
+        Icon::AlphaLock => vec![
+            line(&arc(25.0, 22.0, 6.5, 6.5, PI, PI * 2.0, 12), 2.6),
+            line(&rounded_ring(15.0, 22.0, 35.0, 39.0, 2.5), 2.0),
+            fill(&[(15.0, 22.0), (25.0, 22.0), (25.0, 30.5), (15.0, 30.5)]),
+            fill(&[(25.0, 30.5), (35.0, 30.5), (35.0, 39.0), (25.0, 39.0)]),
+        ],
         Icon::ClearKeys => vec![
             disc(25.0, 25.0, 16.0),
             cut_line(&[(19.0, 19.0), (31.0, 31.0)], 2.6),
@@ -1030,6 +1038,7 @@ mod tests {
             Icon::Crop,
             Icon::ClearKeys,
             Icon::LockClosed,
+            Icon::AlphaLock,
             Icon::BadgeVector,
             Icon::Curves,
             Icon::Cross,

@@ -5,7 +5,9 @@
 //! as the stamp is wet (0.8 of the strength, with the brush's wetness controls), in linear light;
 //! then the stamp mixes the patch into the layer as far as its shape, its opacity and the strength
 //! say. All in premultiplied values, so transparency is dragged as well as colour (a smudge can
-//! thin paint out as well as spread it) and never makes colour out of nothing.
+//! thin paint out as well as spread it) and never makes colour out of nothing. On a layer whose
+//! transparency is locked the alpha stays: each pixel's colour goes toward the carried colour as
+//! far as the stamp mixes and the carried paint covers, in linear light.
 
 use crate::brush::{BrushSettings, Dab};
 use crate::geom::IRect;
@@ -57,6 +59,8 @@ pub struct Smudge {
     strength: f32,
     carried: Option<Patch>,
     touched: IRect,
+    /// The layer's transparency is locked.
+    keep_alpha: bool,
 }
 
 impl Smudge {
@@ -68,7 +72,14 @@ impl Smudge {
             strength: if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 1.0 },
             carried: None,
             touched: IRect::EMPTY,
+            keep_alpha: false,
         }
+    }
+
+    /// The smudge on a layer whose transparency is locked: colours move, alpha stays.
+    pub fn keeping_alpha(mut self) -> Smudge {
+        self.keep_alpha = true;
+        self
     }
 
     /// Everything the stroke has changed so far.
@@ -126,7 +137,8 @@ impl Smudge {
             let part = area.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
             // nothing to drag into an empty tile from a clear patch
             let carries = (part.y0..part.y1).any(|y| (part.x0..part.x1).any(|x| patch.at(x - cx, y - cy)[3] > 0.0));
-            if target.tile(tx, ty).is_none() && !carries {
+            // a locked transparency keeps a clear tile clear
+            if target.tile(tx, ty).is_none() && (!carries || self.keep_alpha) {
                 continue;
             }
             let Some(tile) = target.tile_mut(tx, ty) else { continue };
@@ -149,6 +161,10 @@ impl Smudge {
                     let Some(out) = tile.px.get_mut(at..at + 4) else { continue };
                     let carried = patch.at(x - cx, y - cy);
                     let carried = [srgb(carried[0]), srgb(carried[1]), srgb(carried[2]), carried[3]];
+                    if self.keep_alpha {
+                        tint(out, carried, k);
+                        continue;
+                    }
                     for (o, p) in out.iter_mut().zip(carried) {
                         let was = f32::from(*o) / 255.0;
                         *o = ((was + (p - was) * k) * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -163,6 +179,22 @@ impl Smudge {
 
 fn patch_side(half: i32) -> i32 {
     2 * half + 1
+}
+
+/// The pixel `out` (premultiplied bytes) with its alpha kept and its colour taken toward the
+/// carried paint `carried` (premultiplied, 0..1) by `k` times the paint's cover, in linear light.
+fn tint(out: &mut [u8], carried: [f32; 4], k: f32) {
+    let a = out.get(3).map_or(0.0, |v| f32::from(*v) / 255.0);
+    let pa = carried[3];
+    let w = (k * pa).clamp(0.0, 1.0);
+    if a <= 0.0 || w <= 0.0 {
+        return;
+    }
+    for (o, p) in out.iter_mut().take(3).zip(carried) {
+        let was = linear((f32::from(*o) / 255.0 / a).min(1.0));
+        let to = linear((p / pa).min(1.0));
+        *o = ((srgb(was + (to - was) * w) * a) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
 }
 
 /// The picture of `target` round pixel (`cx`, `cy`), `half` each way, as a patch.
@@ -246,6 +278,33 @@ mod tests {
         let mut layer = base.clone();
         smudge(&mut layer, 25.0, 100.0, 10.0, 12.0, 0.0);
         assert_eq!(layer, base);
+    }
+
+    #[test]
+    fn a_locked_transparency_smears_colours_and_keeps_every_alpha() {
+        // red, then blue, then clear along the row
+        let base = picture(120, 20, |x, _| match x {
+            0..40 => [255, 0, 0, 255],
+            40..80 => [0, 0, 255, 255],
+            _ => [0; 4],
+        });
+        let mut layer = base.clone();
+        let mut b = BrushSettings::new_brush();
+        b.smoothing = 0.0;
+        let colours = Colours { primary: Rgba::BLACK, secondary: Rgba::WHITE };
+        let mut builder = StrokeBuilder::new(&b, 10.0, colours, 3).smudging(1.0);
+        let mut s = Smudge::new(&b, 1.0).keeping_alpha();
+        let mut dabs = builder.add(Sample::new(30.0, 10.0, 1.0));
+        dabs.extend(builder.add(Sample::new(110.0, 10.0, 1.0)));
+        dabs.extend(builder.finish());
+        assert!(!s.add_dabs(&mut layer, &dabs).is_empty());
+        // red is carried into the blue, which stays opaque; the clear stays clear
+        let p = layer.pixel(45, 10);
+        assert!(p[0] > 40 && p[3] == 255, "{p:?}");
+        assert_eq!(layer.pixel(95, 10), [0; 4]);
+        for x in 0..120 {
+            assert_eq!(layer.pixel(x, 10)[3], base.pixel(x, 10)[3], "{x}");
+        }
     }
 
     #[test]

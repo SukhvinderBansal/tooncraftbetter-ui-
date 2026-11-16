@@ -23,12 +23,12 @@ pub(crate) fn place_new<T: Nested>(list: &[T], selected: usize) -> (usize, usize
     }
 }
 
-/// Copies of drawing layers (a group and what is in it), with new ids.
+/// Copies of drawing layers (a group and what is in it), with new ids, their transparency unlocked.
 pub(crate) fn copy_layers(p: &mut Project, layers: &[DrawingLayer]) -> Vec<DrawingLayer> {
     layers
         .iter()
         .map(|l| {
-            let mut copy = DrawingLayer { id: p.new_id(), ..l.clone() };
+            let mut copy = DrawingLayer { id: p.new_id(), alpha_lock: false, ..l.clone() };
             p.renew_effects(&mut copy.effects);
             copy
         })

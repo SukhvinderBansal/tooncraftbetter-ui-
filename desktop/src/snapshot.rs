@@ -129,7 +129,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         state.popover_anchor = egui::pos2(110.0, h - tooncraft_core::chrome::timeline_height(2, true) + 80.0);
     }
     // `layers-vector`: a line of the vector pen, on a vector layer of its own over the drawing
-    if scene == "layers-vector" {
+    if scene == "layers-vector" || scene.starts_with("layers-rasterize") {
         session.show_brush_collection(3);
         session.pick_brush(0);
         for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
@@ -303,6 +303,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     rows_and_layers_clipboard_scene(&session, &mut state, scene, h);
+    flatten_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -477,6 +478,29 @@ fn rows_and_layers_clipboard_scene(session: &Session, state: &mut UiState, scene
         "timeline-paste-rows" => {
             session.row_action(0, RowAction::Copy);
             session.row_action(0, RowAction::PasteAbove);
+        }
+        _ => {}
+    }
+}
+
+/// Layers and rows turned into pixels and merged: `layers-rasterize` (the vector pen's line, as
+/// `layers-vector`, made a pixel layer by its menu's Rasterize: its badge a pixel grid),
+/// `layers-rasterize-menu` (that line's menu: Rasterize, Merge Down, Merge All Visible),
+/// `layers-merge-all` (the top layer's Merge All Visible: a third layer under it, of both strokes,
+/// selected) and `timeline-rasterize` (the row's four drawings drawn onto a new row above it, one
+/// a frame, the row hidden).
+fn flatten_scene(session: &Session, state: &mut UiState, scene: &str) {
+    use tooncraft_core::{LayerAction, RowAction};
+    match scene {
+        "layers-rasterize" => {
+            session.layer_action(0, LayerAction::Rasterize);
+        }
+        "layers-rasterize-menu" => state.layer_menu = Some((0, 175.0)),
+        "layers-merge-all" => {
+            session.layer_action(0, LayerAction::MergeAllVisible);
+        }
+        "timeline-rasterize" => {
+            session.row_action(0, RowAction::Rasterize);
         }
         _ => {}
     }
@@ -1091,6 +1115,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "rowmenu-alpha",
         "rowmenu-paste",
         "timeline-paste-rows",
+        "timeline-rasterize",
         "drawingmenu",
         "scenes",
         "timeline-drag",

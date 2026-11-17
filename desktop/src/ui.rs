@@ -88,6 +88,9 @@ pub struct UiState {
     pub list_press: Option<(tooncraft_core::LayerList, usize)>,
     /// A press is held on the timeline's frames grid.
     pub grid_press: bool,
+    /// The Symbol card's Loop Mode list, or its Clip list, is pushed over the Properties panel.
+    pub symbol_loop_page: bool,
+    pub clip_page: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +215,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         covered.push(panel);
     }
     covered.extend(state.transform_menu);
+    // the breadcrumb while a symbol is open
+    let crumb = if state.fullscreen { None } else { session.symbol_path().map(|path| crumb_rect(ui, screen, path)) };
+    covered.extend(crumb.as_ref().map(|c| c.0));
     // both open, they share the column: the layers part as tall as its rows, at most half
     let (layers_part, properties_part) = if state.layers_open && state.properties_open {
         let rows = session.drawing_layers().len() as f32;
@@ -273,6 +279,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             state.fullscreen = false;
         }
     }
+    if let Some(crumb) = crumb {
+        crumb_show(ui, session, crumb);
+    }
     notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
     state.transform_menu = crate::transform::menu(ui, session);
@@ -296,6 +305,47 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         state.colour.closed();
     }
     state.colour_was_open = colour_open;
+}
+
+/// The breadcrumb's place on the screen, its parts' layout and its names.
+type Crumb = (Rect, tooncraft_core::chrome::CrumbLayout, tooncraft_core::SymbolPath);
+
+fn crumb_rect(ui: &Ui, screen: Rect, path: tooncraft_core::SymbolPath) -> Crumb {
+    let font = FontId::proportional(chrome::CRUMB_LABEL);
+    let wide = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x;
+    let layout = chrome::crumb_layout(wide(&path.parent), wide(&path.current));
+    let r = Rect::from_min_size(
+        pos2(screen.left() + chrome::CRUMB_X, screen.top() + chrome::CRUMB_Y),
+        vec2(layout.width, chrome::CRUMB_HEIGHT),
+    );
+    (r, layout, path)
+}
+
+/// The breadcrumb: the clip the open symbol was entered from, an arrow, the symbol's name; a
+/// press on its left half goes back (dimming the name while held).
+fn crumb_show(ui: &mut Ui, session: &Session, (r, layout, path): Crumb) {
+    let p = ui.painter().clone();
+    p.rect_filled(r, chrome::CRUMB_RADIUS, c(DARK.background4).gamma_multiply(0.92));
+    let back = Rect::from_min_max(r.min, pos2(r.left() + layout.arrow_x + chrome::CRUMB_ARROW / 2.0, r.bottom()));
+    let response = ui.interact(back, ui.scope_id().with("symbol crumb"), Sense::click());
+    let label = c(DARK.foreground).gamma_multiply(0.7);
+    let held = if response.is_pointer_button_down_on() { 0.5 } else { 1.0 };
+    let font = FontId::proportional(chrome::CRUMB_LABEL);
+    let name = |text: &str, x: f32, w: f32, colour: Color32| {
+        let clip = Rect::from_min_size(pos2(r.left() + x, r.top()), vec2(w, r.height()));
+        p.with_clip_rect(clip).text(pos2(clip.left(), r.center().y), Align2::LEFT_CENTER, text, font.clone(), colour);
+    };
+    name(&path.parent, chrome::CRUMB_SPACING, layout.parent_width, label.gamma_multiply(held));
+    // the triangle fills about a third of its icon's box
+    let arrow = Rect::from_center_size(
+        pos2(r.left() + layout.arrow_x + chrome::CRUMB_ARROW / 2.0, r.center().y),
+        vec2(3.0 * chrome::CRUMB_ARROW, 3.0 * chrome::CRUMB_ARROW),
+    );
+    icons::draw_on(&p, arrow, Icon::DisclosureClosed, label, c(DARK.background4));
+    name(&path.current, layout.current_x, layout.current_width, label);
+    if response.clicked() {
+        session.leave_symbol();
+    }
 }
 
 /// The notice over the top of the canvas, fading out over its time.

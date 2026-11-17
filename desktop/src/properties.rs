@@ -72,6 +72,72 @@ fn toggle(ui: &mut Ui, r: Rect, on: bool, id: &str) -> bool {
     ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
 }
 
+/// A row with its label on the left and the app's switch on the right. Returns whether the switch
+/// was tapped.
+fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
+    ui.painter().text(
+        pos2(r.left() + 15.0, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(15.0),
+        c(DARK.foreground),
+    );
+    let switch = Rect::from_min_size(pos2(r.right() - 15.0 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
+    toggle(ui, switch, on, id)
+}
+
+/// A slider of whole numbers from `min` to `max` with its label and value above it, as the
+/// opacity row. Returns a new value.
+fn number_row(ui: &mut Ui, r: Rect, label: &str, (value, min, max): (u32, u32, u32), id: &str) -> Option<u32> {
+    let p = ui.painter().clone();
+    p.text(pos2(r.left() + 15.0, r.top() + 14.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), c(0xB5B5B5));
+    p.text(
+        pos2(r.right() - 15.0, r.top() + 14.0),
+        Align2::RIGHT_CENTER,
+        value.to_string(),
+        FontId::proportional(15.0),
+        c(DARK.foreground),
+    );
+    let track = Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
+    let response = ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with(id), Sense::click_and_drag());
+    let span = max.saturating_sub(min).max(1) as f32;
+    let mut out = None;
+    if (response.dragged() || response.clicked())
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        let t = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        out = Some(min + (t * span).round() as u32);
+    }
+    let v = out.unwrap_or(value).clamp(min, max);
+    let x = track.left() + track.width() * (v - min) as f32 / span;
+    p.rect_filled(track, 2, c(0x606060));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(DARK.slider_fill));
+    p.circle_filled(pos2(x, track.center().y), 6.0, c(DARK.foreground));
+    out.filter(|n| *n != value)
+}
+
+/// The Symbol card's Loop Mode list pushed over the panel (see `picker_page`).
+fn symbol_loop_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    let Some(picker) = session.symbol_loop_picker() else {
+        state.symbol_loop_page = false;
+        return;
+    };
+    if let Some(index) = picker_page(ui, state, panel, &picker, ("symbol loop", false)) {
+        session.choose_symbol_loop(index);
+    }
+}
+
+/// The Symbol card's Clip list pushed over the panel: the clips the symbol can show.
+fn clip_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    let Some(picker) = session.symbol_clip_picker() else {
+        state.clip_page = false;
+        return;
+    };
+    if let Some(index) = picker_page(ui, state, panel, &picker, ("symbol clip", false)) {
+        session.choose_symbol_clip(index);
+    }
+}
+
 /// The Blend Mode picker pushed over the panel (see `picker_page`).
 fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, row: bool) {
     let Some(picker) = session.blend_picker(row) else {
@@ -128,6 +194,8 @@ fn picker_page(
     if ui.interact(back, ui.scope_id().with("blend back"), Sense::click()).clicked() {
         state.blend_page = false;
         state.loop_page = false;
+        state.symbol_loop_page = false;
+        state.clip_page = false;
         state.blend_scroll = None;
         return None;
     }
@@ -231,6 +299,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         loop_page(ui, session, state, panel);
         return;
     }
+    if state.symbol_loop_page {
+        symbol_loop_page(ui, session, state, panel);
+        return;
+    }
+    if state.clip_page {
+        clip_page(ui, session, state, panel);
+        return;
+    }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };
     let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
@@ -268,6 +344,41 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 if ui.interact(mode, ui.scope_id().with("loop mode"), Sense::click()).clicked() {
                     state.loop_page = true;
                     state.blend_scroll = None;
+                }
+            }
+        }
+        // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
+        if let Some(symbol) = session.symbol_card().filter(|_| !alone) {
+            let card_rect = Rect::from_min_size(pos2(panel.left() + 7.0, bottom + 12.0), vec2(w, 40.0 + 47.0 * 4.0));
+            if card_rect.top() < panel.bottom() {
+                card(&p, card_rect, "Symbol");
+                let row = |k: usize| {
+                    Rect::from_min_size(pos2(card_rect.left(), card_rect.top() + 40.0 + k as f32 * 47.0), vec2(w, 47.0))
+                };
+                choice_row(&p, row(0), "Clip", &symbol.clip_name);
+                if ui.interact(row(0), ui.scope_id().with("symbol clip"), Sense::click()).clicked() {
+                    state.clip_page = true;
+                    state.blend_scroll = None;
+                }
+                choice_row(&p, row(1), "Loop Mode", &symbol.loop_label);
+                if ui.interact(row(1), ui.scope_id().with("symbol loop"), Sense::click()).clicked() {
+                    state.symbol_loop_page = true;
+                    state.blend_scroll = None;
+                }
+                if toggle_row(ui, row(2), "Use own Frame Rate", symbol.own_rate, "symbol own rate") {
+                    session.set_symbol_own_rate(!symbol.own_rate);
+                }
+                if toggle_row(ui, row(3), "Muted", symbol.muted, "symbol muted") {
+                    session.set_symbol_muted(!symbol.muted);
+                }
+            }
+            let time = Rect::from_min_size(pos2(panel.left() + 7.0, card_rect.bottom() + 12.0), vec2(w, 40.0 + 63.0));
+            if time.top() < panel.bottom() {
+                card(&p, time, "Time");
+                let slider = Rect::from_min_size(pos2(time.left(), time.top() + 40.0), vec2(w, 63.0));
+                let range = (symbol.time, symbol.time_min, symbol.time_max);
+                if let Some(v) = number_row(ui, slider, "Time", range, "symbol time") {
+                    session.set_symbol_time(v);
                 }
             }
         }

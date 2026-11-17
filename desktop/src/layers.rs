@@ -204,12 +204,17 @@ fn layer_row(
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
         p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
-    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder
+    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder, a
+    // symbol's chain
     let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
     p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
-    if layer.vector || layer.group {
+    if layer.vector || layer.group || layer.symbol {
         let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
-        let icon = if layer.group { Icon::ActionGroup } else { Icon::BadgeVector };
+        let icon = match () {
+            _ if layer.group => Icon::ActionGroup,
+            _ if layer.symbol => Icon::BadgeSymbol,
+            _ => Icon::BadgeVector,
+        };
         crate::icons::draw_on(p, r, icon, c(DARK.foreground), c(DARK.badge));
     } else {
         for dy in [-3.0, 0.0, 3.0] {

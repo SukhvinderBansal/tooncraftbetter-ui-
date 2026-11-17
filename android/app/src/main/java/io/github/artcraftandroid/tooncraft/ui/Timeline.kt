@@ -67,6 +67,20 @@ import io.github.artcraftandroid.tooncraft.core.listLooks
 import java.nio.ByteBuffer
 
 /** The drawings' thumbnails as bitmaps, made again only when a drawing (or the size) changes. */
+/** A selected cell with grips: a drawing's (or a group of rows' cell's, [group]: grips alone, no ring) [id], first frame and length. */
+private class Grip(val id: ULong, val start: UInt, val length: UInt, val group: Boolean = false)
+
+/** The selected cells with grips, each with its row's place in [tl]'s rows: the chosen drawing, those selected beside it, and a selected group of rows' cell. */
+private fun gripCells(tl: TimelineInfo): List<Pair<Int, Grip>> = tl.rows.flatMapIndexed { i, r ->
+    val cells = r.cells.filter { it.selected || it.secondary }.map { i to Grip(it.id, it.start, it.length) }
+    if (r.groupSelected) {
+        val end = maxOf(if (r.spanEnd == 0u) tl.length else r.spanEnd, r.spanStart)
+        cells + (i to Grip(r.id, r.spanStart, end - r.spanStart + 1u, group = true))
+    } else {
+        cells
+    }
+}
+
 private class Thumbs {
     private val kept = HashMap<ULong, Triple<ULong, IntSize, ImageBitmap>>()
 
@@ -272,10 +286,9 @@ fun Timeline(
         drawCells(s, tl, thumbs, measurer, scroll, frameWidth, keys, gridView)
     }
 
-    // the grips of the chosen drawing and those selected beside it: dragging one retimes them all,
-    // one undo step a drag
-    val gripCells = tl.rows.flatMapIndexed { i, r -> r.cells.filter { it.selected || it.secondary }.map { i to it } }
-    for ((i, chosen) in gripCells) {
+    // the grips of the chosen drawing and those selected beside it (or of a selected group of rows'
+    // cell): dragging one retimes them all, one undo step a drag
+    for ((i, chosen) in gripCells(tl)) {
         if (gridView?.hidden?.contains(chosen.id) == true) continue
         val dx = z.layerColumn + frameX(chosen.start, frameWidth, scroll)
         val dw = cellWidth(chosen.length, frameWidth)
@@ -531,17 +544,15 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         } else {
             tint(rulerH, size.height)
         }
-        // the chosen drawing and those selected beside it: a dark ring round each, and grips on its
-        // ends to retime them
-        tl.rows.forEachIndexed { i, row ->
-            for (cell in row.cells.filter { (it.selected || it.secondary) && it.id !in hidden }) {
-                val dx = x(cell.start)
-                val dw = cellWidth(cell.length, fw) * u
-                val by = rowY(i)
-                drawRoundRect(rgb(t.retime), Offset(dx + 3 * u, by + 3 * u), Size(dw - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
-                for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
-                    drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
-                }
+        // the chosen drawing and those selected beside it (or a selected group of rows' cell): a dark
+        // ring round each, and grips on its ends to retime them
+        for ((i, cell) in gripCells(tl).filter { it.second.id !in hidden }) {
+            val dx = x(cell.start)
+            val dw = cellWidth(cell.length, fw) * u
+            val by = rowY(i)
+            if (!cell.group) drawRoundRect(rgb(t.retime), Offset(dx + 3 * u, by + 3 * u), Size(dw - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
+            for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
+                drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
             }
         }
         // the held cell grown in its place

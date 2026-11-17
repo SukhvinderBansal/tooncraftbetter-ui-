@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.BlendPicker
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.Session
@@ -130,6 +131,7 @@ fun PropertiesPanel(
     val z = Look.sizes
     var adding by remember { mutableStateOf(false) }
     var blending by remember { mutableStateOf(false) }
+    var looping by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -158,7 +160,11 @@ fun PropertiesPanel(
         return
     }
     if (blending) {
-        BlendPage(s, vm, left, top, z.panelWidth, bottom - top, row) { blending = false }
+        PickerPage(vm, left, top, z.panelWidth, bottom - top, row, load = { s.blendPicker(row) }, pick = { s.chooseBlend(row, it) }) { blending = false }
+        return
+    }
+    if (looping) {
+        PickerPage(vm, left, top, z.panelWidth, bottom - top, "loop", load = { s.loopPicker() }, pick = { s.chooseLoop(it) }) { looping = false }
         return
     }
     val cardsTop = if (alone) top + 50f else top + 94f
@@ -184,6 +190,12 @@ fun PropertiesPanel(
     if (blend != null) ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", blend.label) { blending = true }
     y += 162f
     if ((!row || alone) && y + 131f <= bottom) TransformCard(s, vm, left + 7f, y, cw)
+    // a group of rows: the Group card, its Loop Mode
+    val loop = remember(version) { if (alone) s.loopPicker() else null }
+    if (loop != null && y + 143f + 87f <= bottom) {
+        Card(left + 7f, y + 143f, cw, 87f, "Group")
+        ChoiceRow(left + 7f, y + 183f, cw, "Loop Mode", loop.label) { looping = true }
+    }
     if (!row || alone || y + 134f > bottom) return
     Card(left + 7f, y, cw, 134f, "Playback")
     val tl = remember(version) { s.timeline() }
@@ -202,15 +214,26 @@ fun PropertiesPanel(
 }
 
 /**
- * The Blend Mode picker pushed over the panel ([left], [top], [width] by [height]): back to
- * Properties, then the modes in their groups (headings in capitals), the current one lit and
- * scrolled to; a pick takes at once and the page stays. [row]: the animation layer's.
+ * A list pushed over the panel ([left], [top], [width] by [height]), the Blend Mode's or the Group
+ * card's Loop Mode's ([load], for [key]): back to Properties, then the items in their groups
+ * (headings in capitals), the current one lit and scrolled to; a pick ([pick], its place counted
+ * through the groups) takes at once and the page stays.
  */
 @Composable
-private fun BlendPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, width: Float, height: Float, row: Boolean, onBack: () -> Unit) {
+private fun PickerPage(
+    vm: CanvasViewModel,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    key: Any,
+    load: () -> BlendPicker?,
+    pick: (UInt) -> Unit,
+    onBack: () -> Unit,
+) {
     val t = Look.theme
     val z = remember { brushSizes() }
-    val picker = remember(vm.version, row) { s.blendPicker(row) }
+    val picker = remember(vm.version, key) { load() }
     if (picker == null) {
         androidx.compose.runtime.SideEffect { onBack() }
         return
@@ -233,7 +256,7 @@ private fun BlendPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
     val room = height - z.editorHeader
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current.density
-    androidx.compose.runtime.LaunchedEffect(row) {
+    androidx.compose.runtime.LaunchedEffect(key) {
         scroll.scrollTo(((chosenEnd - room).coerceIn(0f, (length - room).coerceAtLeast(0f)) * density).toInt())
     }
     Column(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches()) {
@@ -260,7 +283,7 @@ private fun BlendPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
                     Box(
                         Modifier.fillMaxWidth().height(z.pickerRow.dp).background(if (on) rgb(BLEND_PICKED) else rgb(t.background3))
                             .clickable(interactionSource = quiet, indication = null) {
-                                s.chooseBlend(row, i)
+                                pick(i)
                                 vm.changed()
                             }.padding(start = 16.dp),
                         contentAlignment = Alignment.CenterStart,

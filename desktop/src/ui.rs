@@ -36,9 +36,11 @@ pub struct UiState {
     pub popover_anchor: Pos2,
     pub timeline_scroll: f32,
     /// The Layers panel's add menu (at the button's middle height), a layer's menu (the layer
-    /// and its row's middle height), the layer being renamed and its name so far.
+    /// and its row's middle height), the empty list's Paste (at the tap's height), the layer
+    /// being renamed and its name so far.
     pub add_menu: Option<f32>,
     pub layer_menu: Option<(usize, f32)>,
+    pub paste_menu: Option<f32>,
     pub renaming: Option<(usize, String)>,
     /// The layers' thumbnails: by layer, the version made, and the texture.
     pub layer_thumbs: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,

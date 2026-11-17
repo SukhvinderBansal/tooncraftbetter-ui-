@@ -21,8 +21,17 @@ pub fn panel_rect(screen: Rect, timeline_h: f32, tab: f32) -> Rect {
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let p = ui.painter().clone();
     p.rect_filled(panel, 0, c(DARK.background1));
-    // swallow clicks on the panel's empty parts
-    ui.interact(panel, ui.scope_id().with("layers panel"), Sense::click());
+    // swallow clicks on the panel's empty parts; on an empty list (an empty frame) with layers
+    // copied, a tap offers Paste
+    let empty = ui.interact(panel, ui.scope_id().with("layers panel"), Sense::click());
+    if empty.clicked()
+        && let Some(at) = empty.interact_pointer_pos()
+        && at.y > panel.top() + chrome::PANEL_HEADER
+        && session.layers_paste_offered()
+    {
+        state.paste_menu = Some(at.y);
+        state.add_menu = None;
+    }
     p.text(
         pos2(panel.left() + 15.5, panel.top() + chrome::PANEL_HEADER / 2.0),
         Align2::LEFT_CENTER,
@@ -110,6 +119,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     if let Some(y) = state.add_menu {
         add_menu(ui, session, state, panel, y);
+    }
+    if let Some(y) = state.paste_menu {
+        paste_menu(ui, session, state, panel, y);
     }
     if let Some((index, y)) = state.layer_menu {
         match layers.iter().any(|l| l.index as usize == index) {
@@ -363,6 +375,24 @@ fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y:
             state.add_menu = None;
         }
         None if clicked_outside(ui, card) => state.add_menu = None,
+        None => {}
+    }
+}
+
+/// The empty list's one-item menu: Paste, the copied layers into a new drawing on the empty frame.
+fn paste_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y: f32) {
+    if !session.layers_paste_offered() {
+        state.paste_menu = None;
+        return;
+    }
+    let groups = vec![vec![((), "Paste".to_owned())]];
+    let (p, card) = menu_card(ui, panel, chrome::MENU_WIDTH, menu_height(1, 1), y);
+    match menu_rows(ui, &p, card, &groups, "paste layers") {
+        Some(()) => {
+            session.paste_layers();
+            state.paste_menu = None;
+        }
+        None if clicked_outside(ui, card) => state.paste_menu = None,
         None => {}
     }
 }

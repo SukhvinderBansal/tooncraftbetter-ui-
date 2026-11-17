@@ -11,8 +11,8 @@ use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::history::History;
-use tooncraft_engine::layered::{Layered, clip_items, composite, drawing_items, lay, row_items};
-use tooncraft_engine::mask::{Masking, arrange};
+use tooncraft_engine::layered::{Layered, clip_items, drawing_items, row_items};
+use tooncraft_engine::mask::Masking;
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::playback::{Loop, Player};
@@ -32,6 +32,7 @@ mod alpha_lock;
 mod blend;
 mod clipboard;
 mod effects;
+mod flatten;
 pub mod grid;
 mod groups;
 mod keys;
@@ -2478,49 +2479,6 @@ impl Editor {
             e.drawing_layer = index;
             e.clear_secondary_in_step()
         })
-    }
-
-    /// Paints layer `index` onto the one below it and removes it, as the two show over nothing: the
-    /// upper with its opacity and mode; masked by the lower, kept where the lower covers (the lower's
-    /// own pixels left out when it hides itself), the result no longer a mask. The lower keeps its
-    /// opacity and mode.
-    pub fn merge_down(&mut self, index: usize) -> bool {
-        let (frame, fps) = (self.frame, self.fps());
-        let done = self.step(|e| {
-            let Some(d) = e.current_drawing_mut() else { return false };
-            if !merges_down(&d.layers, index) {
-                return false;
-            }
-            let local = i64::from(frame) - i64::from(d.start);
-            let upper = d.layers.remove(index);
-            let Some(lower) = d.layers.get_mut(index) else { return false };
-            let (w, h) = (lower.pixels.width(), lower.pixels.height());
-            // the upper layer's pixels as they lie on the lower one's
-            let m = lower.matrix_at(local, fps, false).inverse().map(|b| upper.matrix_at(local, fps, false).then(b));
-            let placed = m.filter(|_| upper.visible).map(|m| place(&upper.pixels, m, w, h, false));
-            let items = arrange(vec![
-                (lower.masking, lower.blend.mode(), vec![Layered::One(false)]),
-                (upper.masking, upper.blend.mode(), vec![Layered::One(true)]),
-            ]);
-            let masked = matches!(items.as_slice(), [Layered::Masked { .. }]);
-            let mut merged = Raster::new(w, h);
-            composite(&items, &mut merged, &|&top: &bool, dst: &mut Raster| match (top, &placed) {
-                (false, _) => lay(dst, &lower.pixels, 1.0, BlendMode::Normal),
-                (true, Some(p)) => lay(dst, p, upper.opacity, upper.blend.mode()),
-                (true, None) => {}
-            });
-            lower.pixels = merged;
-            // the merged picture is a layer of its own: its transparency unlocked
-            lower.alpha_lock = false;
-            if masked {
-                lower.masking = Masking::default();
-            }
-            true
-        });
-        if done && self.drawing_layer > index {
-            self.drawing_layer -= 1;
-        }
-        done
     }
 
     // ---- a timeline row's menu, the drawing menu, scenes ----

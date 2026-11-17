@@ -267,7 +267,8 @@ mod tests {
         assert_eq!(d.layers.len(), 1);
         assert_eq!(d.layers[0].pixels.pixel(50, 50), [255, 0, 0, 255]);
         assert_eq!(d.layers[0].pixels.pixel(150, 50), [0; 4]);
-        assert_eq!(d.layers[0].masking, Masking::default());
+        // the merged layer stands for the lower one: its switches kept
+        assert_eq!(d.layers[0].masking, Masking { hidden: true, ..Masking::default() });
     }
 
     #[test]

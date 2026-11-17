@@ -10,6 +10,7 @@ pub mod easing;
 pub mod effects;
 pub mod export;
 pub mod fill;
+pub mod flatten;
 pub mod geom;
 pub mod groups;
 pub mod history;

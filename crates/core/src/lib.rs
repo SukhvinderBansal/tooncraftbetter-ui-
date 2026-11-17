@@ -280,7 +280,8 @@ fn row_actions(
         let mut groups = vec![
             first,
             vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
-            vec![A::CreateSymbol, A::Rasterize],
+            vec![A::CreateSymbol],
+            vec![A::Rasterize],
             mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
             vec![A::Delete],
         ];
@@ -300,7 +301,8 @@ fn row_actions(
             if alpha_lock { A::UnlockTransparency } else { A::LockTransparency },
             if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference },
         ],
-        vec![A::CreateSymbol, A::Rasterize],
+        vec![A::CreateSymbol],
+        vec![A::Rasterize],
         mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         vec![A::Clear, A::Delete],
     ];
@@ -422,24 +424,33 @@ pub enum LayerAction {
     MergeAllVisible,
 }
 
+/// What the layer menu's last group offers: Rasterize (every layer but a pixel layer), Merge Down
+/// (a layer with one beside it under it), Merge All Visible (two rows listed or more, and other than
+/// one layer at the drawing's top level, or a group).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Merges {
+    rasterize: bool,
+    down: bool,
+    all: bool,
+}
+
 /// The layer menu's groups for a layer that is `locked` or not, its transparency locked or not
 /// (`alpha_lock`; none for a layer that isn't a pixel layer), and its drawing's fill reference or
-/// not, with `masks` its mask items; Merge Down only for a picture with one beside it under it;
-/// Paste Above when layers are copied (`paste`).
+/// not, with `masks` its mask items and `merges` its last group; Paste Above when layers are copied
+/// (`paste`).
 fn layer_actions(
     locked: bool,
     alpha_lock: Option<bool>,
     fill_reference: bool,
     masks: MaskMenu,
-    merges: bool,
+    merges: Merges,
     paste: bool,
 ) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
-    let mut last = vec![A::Rasterize];
-    if merges {
-        last.push(A::MergeDown);
-    }
-    last.push(A::MergeAllVisible);
+    let last = [(merges.rasterize, A::Rasterize), (merges.down, A::MergeDown), (merges.all, A::MergeAllVisible)]
+        .into_iter()
+        .filter_map(|(on, a)| on.then_some(a))
+        .collect();
     let mut first = vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy];
     if paste {
         first.push(A::PasteAbove);
@@ -1007,7 +1018,8 @@ impl Session {
     }
 
     /// A drag refused for leaving or joining a locked group, or for dragging drawings from a locked
-    /// or hidden row: the alert asking to unlock it (or show it).
+    /// or hidden row, or an edit refused for a locked or hidden layer or row: the alert asking to
+    /// unlock it (or show it).
     pub fn locked_group_prompt(&self) -> Option<crate::brush_api::Confirm> {
         use crate::editor::Refused;
         self.edit(|e| {
@@ -1016,6 +1028,8 @@ impl Session {
                     Refused::GroupLocked => ("Locked", "is locked, so nothing can be moved in or out of it.", "Unlock"),
                     Refused::RowLocked => ("Locked", "is locked, so its drawings can't be moved.", "Unlock"),
                     Refused::RowHidden => ("Hidden", "is hidden, so its drawings can't be moved.", "Show"),
+                    Refused::Locked => ("Locked", "is locked, so it can't be changed.", "Unlock"),
+                    Refused::Hidden => ("Hidden", "is hidden, so it can't be changed.", "Show"),
                 };
                 crate::brush_api::Confirm {
                     title: format!("{kind} {state}"),
@@ -1055,14 +1069,16 @@ impl Session {
             LayerAction::Clear => e.clear_drawing_layer(i),
             LayerAction::Delete => e.delete_chosen(list, i),
             LayerAction::MergeDown => e.merge_down(i),
+            LayerAction::Rasterize => e.rasterize_layer(i),
+            LayerAction::MergeAllVisible => e.merge_all_visible(i),
             LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
             LayerAction::LockTransparency | LayerAction::UnlockTransparency => e.toggle_layer_alpha_lock(i),
             LayerAction::ToggleMask => e.toggle_layer_mask(i),
             LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
             LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
             LayerAction::InvertMask => e.invert_layer_mask(i),
-            // renaming asks the interface for the name (rename_drawing_layer); the rest come later
-            LayerAction::Rename | LayerAction::Rasterize | LayerAction::MergeAllVisible => false,
+            // renaming asks the interface for the name (rename_drawing_layer)
+            LayerAction::Rename => false,
         })
     }
 
@@ -1075,7 +1091,12 @@ impl Session {
             // only a pixel layer's transparency can be locked
             let alpha_lock = layer.filter(|l| !l.vector && !l.group).map(|l| l.alpha_lock);
             let paste = e.can_paste_layers();
-            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), e.can_merge_down(i), paste)
+            let merges = Merges {
+                rasterize: e.can_rasterize_layer(i),
+                down: e.can_merge_down(i),
+                all: e.can_merge_all_visible(),
+            };
+            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste)
         })
     }
 
@@ -1113,6 +1134,7 @@ impl Session {
             RowAction::HideMask => e.set_row_mask_hidden(i, true),
             RowAction::ShowMask => e.set_row_mask_hidden(i, false),
             RowAction::InvertMask => e.invert_row_mask(i),
+            RowAction::Rasterize => e.rasterize_rows(i),
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,
         })

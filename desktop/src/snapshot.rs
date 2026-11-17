@@ -305,6 +305,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     rows_and_layers_clipboard_scene(&session, &mut state, scene, h);
     flatten_scene(&session, &mut state, scene);
     loop_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
+    symbol_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -529,6 +530,57 @@ fn loop_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, 
     }
     if scene == "properties-loop-list" {
         state.loop_page = true;
+    }
+}
+
+/// Symbols, over the staged drawings and a second row above them with a red stroke:
+/// `layers-symbol` (Create Symbol on the drawing on frame 4: the Layers panel's one layer "Layer 1"
+/// with its chain badge, the canvas as it was), `layers-symbol-menu` (its menu: Edit Clip, Delete
+/// without Clear), `layers-symbol-properties` (the Properties panel: Symbol Layer, the Symbol and
+/// Time cards), `layers-symbol-edit` (Edit Clip: the symbol's own clip, the breadcrumb "Scene 1 ▸
+/// Symbol 1", the scene's red stroke faintly behind) and `layers-symbol-rows` (the row menu's Create
+/// Symbol on the drawings' row: one row of its name holding one drawing over frames 1 to 4).
+fn symbol_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (f32, f32)) {
+    use tooncraft_core::{DrawingAction, LayerAction, RowAction};
+    if !scene.starts_with("layers-symbol") {
+        return;
+    }
+    // a second row above the drawings', a red stroke on it
+    session.add_layer();
+    session.set_colour(0xE5_43_2B);
+    for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+        let t = i as f32 / 2.0;
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * (0.3 + 0.1 * t),
+            y: ph * (0.3 + 0.12 * t),
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    }
+    session.select_layer(1);
+    session.go_to_frame(4);
+    if scene == "layers-symbol-rows" {
+        session.row_action(1, RowAction::CreateSymbol);
+        return;
+    }
+    session.drawing_action(DrawingAction::CreateSymbol);
+    match scene {
+        "layers-symbol-menu" => state.layer_menu = Some((0, 175.0)),
+        "layers-symbol-properties" => {
+            state.properties_open = true;
+            state.layers_open = false;
+        }
+        "layers-symbol-edit" => {
+            session.layer_action(0, LayerAction::EditClip);
+            state.layers_open = false;
+        }
+        _ => {}
     }
 }
 

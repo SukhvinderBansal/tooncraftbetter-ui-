@@ -68,9 +68,9 @@ pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{
     CellInfo, DragPreview, DrawingLayerInfo, DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell,
-    GridPicture, GridRect, GridView, GridWindow, KeyRowInfo, LayerList, ListDragView, RowInfo, ScalingMode,
-    SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, TimelineInfo, Tool, TransformAction,
-    TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    GridPicture, GridRect, GridView, GridWindow, KeyRowInfo, LOOP_MODES, LayerList, ListDragView, RowInfo, ScalingMode,
+    SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, SymbolCard, SymbolPath, TimelineInfo, Tool,
+    TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -428,6 +428,8 @@ pub enum LayerAction {
     Rasterize,
     MergeDown,
     MergeAllVisible,
+    /// A symbol layer's clip opened to edit.
+    EditClip,
 }
 
 /// What the layer menu's last group offers: Rasterize (every layer but a pixel layer), Merge Down
@@ -443,7 +445,7 @@ struct Merges {
 /// The layer menu's groups for a layer that is `locked` or not, its transparency locked or not
 /// (`alpha_lock`; none for a layer that isn't a pixel layer), and its drawing's fill reference or
 /// not, with `masks` its mask items and `merges` its last group; Paste Above when layers are copied
-/// (`paste`).
+/// (`paste`). A symbol layer (`symbol`) offers Edit Clip, and Delete without Clear.
 fn layer_actions(
     locked: bool,
     alpha_lock: Option<bool>,
@@ -451,6 +453,7 @@ fn layer_actions(
     masks: MaskMenu,
     merges: Merges,
     paste: bool,
+    symbol: bool,
 ) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
     let last = [(merges.rasterize, A::Rasterize), (merges.down, A::MergeDown), (merges.all, A::MergeAllVisible)]
@@ -462,6 +465,9 @@ fn layer_actions(
         first.push(A::PasteAbove);
     }
     first.push(A::Duplicate);
+    if symbol {
+        first.push(A::EditClip);
+    }
     let mut groups = vec![
         first,
         alpha_lock
@@ -469,7 +475,7 @@ fn layer_actions(
             .into_iter()
             .chain([if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }])
             .collect(),
-        vec![A::Clear, A::Delete],
+        if symbol { vec![A::Delete] } else { vec![A::Clear, A::Delete] },
         mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         last,
     ];
@@ -500,6 +506,7 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::Rasterize => "Rasterize",
         LayerAction::MergeDown => "Merge Down",
         LayerAction::MergeAllVisible => "Merge All Visible",
+        LayerAction::EditClip => "Edit Clip",
     }
     .to_owned()
 }
@@ -1083,6 +1090,7 @@ impl Session {
             LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
             LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
             LayerAction::InvertMask => e.invert_layer_mask(i),
+            LayerAction::EditClip => e.edit_clip(i),
             // renaming asks the interface for the name (rename_drawing_layer)
             LayerAction::Rename => false,
         })
@@ -1095,14 +1103,15 @@ impl Session {
             let layer = e.drawing_layers().into_iter().find(|l| l.index == index);
             let (locked, fill_reference) = layer.as_ref().map_or((false, false), |l| (l.locked, l.fill_reference));
             // only a pixel layer's transparency can be locked
-            let alpha_lock = layer.filter(|l| !l.vector && !l.group).map(|l| l.alpha_lock);
+            let symbol = layer.as_ref().is_some_and(|l| l.symbol);
+            let alpha_lock = layer.filter(|l| !l.vector && !l.group && !l.symbol).map(|l| l.alpha_lock);
             let paste = e.can_paste_layers();
             let merges = Merges {
                 rasterize: e.can_rasterize_layer(i),
                 down: e.can_merge_down(i),
                 all: e.can_merge_all_visible(),
             };
-            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste)
+            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol)
         })
     }
 
@@ -1141,9 +1150,85 @@ impl Session {
             RowAction::ShowMask => e.set_row_mask_hidden(i, false),
             RowAction::InvertMask => e.invert_row_mask(i),
             RowAction::Rasterize => e.rasterize_rows(i),
+            RowAction::CreateSymbol => e.create_symbol_from_rows(i),
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,
         })
+    }
+
+    /// The Symbol and Time cards of the selected drawing layer, when it is a symbol layer.
+    pub fn symbol_card(&self) -> Option<SymbolCard> {
+        self.edit(|e| e.symbol_card())
+    }
+
+    /// The Symbol card's Use own Frame Rate switch; one undo step.
+    pub fn set_symbol_own_rate(&self, on: bool) -> bool {
+        self.edit(|e| e.set_symbol_own_rate(on))
+    }
+
+    /// The Symbol card's Muted switch; one undo step.
+    pub fn set_symbol_muted(&self, on: bool) -> bool {
+        self.edit(|e| e.set_symbol_muted(on))
+    }
+
+    /// The Time card's slider (whole frames from 1); one undo step while it is dragged.
+    pub fn set_symbol_time(&self, time: u32) -> bool {
+        self.edit(|e| e.set_symbol_time(time))
+    }
+
+    /// The Symbol card's Loop Mode row and its list (one group, "LOOP MODES"), for the selected
+    /// symbol layer.
+    pub fn symbol_loop_picker(&self) -> Option<BlendPicker> {
+        let card = self.edit(|e| e.symbol_card())?;
+        Some(BlendPicker {
+            label: card.loop_label,
+            groups: vec![ChoiceGroup {
+                title: Some("LOOP MODES".to_owned()),
+                items: LOOP_MODES.iter().map(|m| (*m).to_owned()).collect(),
+            }],
+            chosen: Some(card.loop_mode),
+        })
+    }
+
+    /// The Loop Mode list's item `index` picked for the selected symbol layer; one undo step.
+    pub fn choose_symbol_loop(&self, index: u32) -> bool {
+        self.edit(|e| e.set_symbol_loop(index as usize))
+    }
+
+    /// The Clip row's list (the project's symbol clips the selected symbol layer can show, one
+    /// group), the current one lit.
+    pub fn symbol_clip_picker(&self) -> Option<BlendPicker> {
+        let (list, now) = self.edit(|e| e.symbol_clips())?;
+        let chosen = list.iter().position(|(id, _)| *id == now).map(|i| i as u32);
+        let label = self.edit(|e| e.symbol_card()).map(|c| c.clip_name).unwrap_or_default();
+        Some(BlendPicker {
+            label,
+            groups: vec![ChoiceGroup {
+                title: Some("ANIMATION CLIPS".to_owned()),
+                items: list.into_iter().map(|(_, name)| name).collect(),
+            }],
+            chosen,
+        })
+    }
+
+    /// The Clip row's list's item `index` picked: the selected symbol layer shows that clip. One
+    /// undo step.
+    pub fn choose_symbol_clip(&self, index: u32) -> bool {
+        self.edit(|e| {
+            let Some((list, _)) = e.symbol_clips() else { return false };
+            let Some(&(id, _)) = list.get(index as usize) else { return false };
+            e.replace_symbol_clip(id)
+        })
+    }
+
+    /// The breadcrumb while a symbol is open: the clip it was entered from, and its own.
+    pub fn symbol_path(&self) -> Option<SymbolPath> {
+        self.edit(|e| e.symbol_path())
+    }
+
+    /// The breadcrumb's left half: back to the clip the open symbol was entered from.
+    pub fn leave_symbol(&self) -> bool {
+        self.edit(|e| e.leave_symbol())
     }
 
     /// Whether a tap on the Layers panel's empty list (an empty frame) offers Paste: layers are

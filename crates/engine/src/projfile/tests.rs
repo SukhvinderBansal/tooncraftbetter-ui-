@@ -657,7 +657,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!(skipped.get("missing picture"), Some(&1));
     assert_eq!(skipped.get("blend mode (drawn as normal)"), None);
     assert_eq!(skipped.get("group (its rows kept)"), None);
-    assert_eq!(skipped.get("symbol (a scene of its own inside scenes)"), Some(&1));
+    assert_eq!(skipped.get("missing symbol"), Some(&1));
     // written and read again, it keeps what it had and its UUIDs (but the empty layer made up
     // for the drawing without one, which isn't written: it is made up again)
     let bytes = write(p, st, NOW).unwrap();
@@ -1458,7 +1458,13 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     assert!(names.contains(&format!("{RICH}/Empty/")), "{names:?}");
     // the files we don't read, byte for byte (the unchanged scenes' thumbnails among them); the
     // journals of databases written anew gone
-    let rebuilt = ["data", "Animations/SCN-1.tsanim", "Animations/SCN-2.tsanim", "Animations/CLP-OLD.tsanim"];
+    let rebuilt = [
+        "data",
+        "Animations/SCN-1.tsanim",
+        "Animations/SCN-2.tsanim",
+        "Animations/CLP-SYM.tsanim",
+        "Animations/CLP-OLD.tsanim",
+    ];
     for (path, data) in &files {
         if rebuilt.contains(&path.as_str()) || path.ends_with('/') || path.ends_with("-journal") {
             continue;
@@ -1466,8 +1472,10 @@ fn everything_a_file_holds_comes_back_as_it_was() {
         assert_eq!(written.get(path), Some(data), "{path}");
     }
     assert!(!written.contains_key("data-journal") && !written.contains_key("Animations/SCN-1.tsanim-journal"));
-    // the scenes: every record, row and table as it was, the rows that aren't JSON too
-    for scene in ["Animations/SCN-1.tsanim", "Animations/SCN-2.tsanim"] {
+    // the scenes and the symbol's clip: every record, row and table as it was, the rows that
+    // aren't JSON too
+    assert_eq!((p.symbols.len(), p.symbols[0].clip.name.as_str(), p.symbols[0].width), (2, "Rock", 16));
+    for scene in ["Animations/SCN-1.tsanim", "Animations/SCN-2.tsanim", "Animations/CLP-SYM.tsanim"] {
         let (before, after) = (records(&files[scene]), records(&written[scene]));
         assert_eq!(after.clip, before.clip, "{scene}");
         assert_eq!(after.layers, before.layers, "{scene}");
@@ -1604,15 +1612,12 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     for path in ["Textures/TEX-K", "Textures/TEX-4", "Textures/TEX-S", "Textures/TEX-C", "Textures/TEX-ORPHAN"] {
         assert_eq!(written[path], files[path], "{path}");
     }
-    for path in [
-        "Audio/AUD-1.wav",
-        "Videos/VID-1.mov",
-        "Animations/CLP-SYM.tsanim",
-        "Animations/SCN-NEW.tsanim",
-        "Extra/notes.txt",
-    ] {
+    for path in ["Audio/AUD-1.wav", "Videos/VID-1.mov", "Animations/SCN-NEW.tsanim", "Extra/notes.txt"] {
         assert_eq!(written[path], files[path], "{path}");
     }
+    let symbol = "Animations/CLP-SYM.tsanim";
+    let (before, after) = (records(&files[symbol]), records(&written[symbol]));
+    assert_eq!((after.clip, after.layers, after.drawings), (before.clip, before.layers, before.drawings));
     assert_ne!(written["Textures/TEX-1"], files["Textures/TEX-1"]);
     assert_ne!(written["Thumbnails/SCN-1.png"], files["Thumbnails/SCN-1.png"]);
     // the editor's state: the deleted row out of its lists, the onion skin in the scene's own part
@@ -1806,9 +1811,11 @@ fn a_deleted_scene_takes_its_own_parts_and_leaves_the_rest() {
     for path in ["Animations/SCN-2.tsanim", "Thumbnails/SCN-2.png", "Textures/TEX-4"] {
         assert!(!written.contains_key(path), "{path}");
     }
-    for path in ["Animations/SCN-NEW.tsanim", "Animations/CLP-SYM.tsanim", "Textures/TEX-S", "Thumbnails/SCN-1.png"] {
+    for path in ["Animations/SCN-NEW.tsanim", "Textures/TEX-S", "Thumbnails/SCN-1.png", "Thumbnails/CLP-SYM.png"] {
         assert_eq!(written[path], files[path], "{path}");
     }
+    let symbol = "Animations/CLP-SYM.tsanim";
+    assert_eq!(records(&written[symbol]).layers, records(&files[symbol]).layers);
     let data = tables(&written["data"]);
     let scenes: Vec<&str> = data["scenes"].iter().map(|r| r[0].as_text().unwrap()).collect();
     assert_eq!(scenes, ["SCN-1", "SCN-NEW"]);
@@ -2225,4 +2232,69 @@ fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
     let after = all_layer_records(&write(&p2, &state, NOW).unwrap());
     assert_eq!(after[&host].1["Ef"], json!(["WARP-1", "MISSING"]));
     assert!(!after.contains_key(&blur_uuid));
+}
+
+#[test]
+fn a_symbol_made_here_is_written_as_its_own_clip_and_read_back() {
+    use crate::symbol::TIME;
+    let (mut p, state) = sample();
+    let mut clip = p.scenes[0].clone();
+    let layer = p.symbol_from_drawing(&mut clip, (p.width, p.height), 0, 0).unwrap();
+    p.scenes[0] = clip;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let (_, files) = unpack(&bytes);
+    let sym = p.file.uuid(Kind::Object, p.symbols[0].clip.id);
+    let scene = p.file.uuid(Kind::Object, p.scenes[0].id);
+    // listed with the clips, not the scenes; its own clip and thumbnail
+    let data = tables(&files["data"]);
+    let clips: Vec<&str> = data["res_anim_clips"].iter().map(|r| r[0].as_text().unwrap()).collect();
+    assert_eq!(clips.first(), Some(&scene.as_str()));
+    assert_eq!(clips.last(), Some(&sym.as_str()));
+    let scenes: Vec<&str> = data["scenes"].iter().map(|r| r[0].as_text().unwrap()).collect();
+    assert_eq!(scenes.len(), p.scenes.len());
+    assert!(!scenes.contains(&sym.as_str()));
+    assert!(files.contains_key(&format!("Thumbnails/{sym}.png")));
+    let own = records(&files[&format!("Animations/{sym}.tsanim")]);
+    assert_eq!(
+        (&own.clip["na"], &own.clip["re"], &own.clip["fr"]),
+        (&json!("Symbol 1"), &json!({"w": 160, "h": 90}), &json!(12))
+    );
+    // the symbol layer as the file keeps a new one: nothing but its clip and placement
+    let written = records(&files[&format!("Animations/{scene}.tsanim")]);
+    let id = p.file.uuid(Kind::Object, layer);
+    let (kind, json) = &written.layers[&id];
+    assert_eq!(*kind, 4);
+    assert_eq!((&json["v"], &json["cl"], &json["Na"]), (&json!(2), &json!({"v": 1, "id": sym}), &json!("Layer 1")));
+    for key in ["op", "bM", "t", "oFR", "mu", "lo"] {
+        assert!(json.get(key).is_none(), "{key}");
+    }
+    // read back: the clip with its drawing, the layer showing it
+    let back = read(&bytes).unwrap();
+    let q = &back.project;
+    assert_eq!(q.symbols.len(), 1);
+    assert_eq!((q.symbols[0].width, q.symbols[0].height, q.symbols[0].clip.name.as_str()), (160, 90, "Symbol 1"));
+    let l = &q.scenes[0].layers[0].drawings[0].layers[0];
+    assert_eq!(l.symbol.as_ref().map(|u| u.clip), Some(q.symbols[0].clip.id));
+    let shown = &p.scenes[0].layers[0].drawings[0].layers[0];
+    assert_eq!(l.pixels, shown.pixels);
+    assert!(!back.skipped.iter().any(|(k, _)| k.contains("symbol")), "{:?}", back.skipped);
+    // its settings changed: patched over the record read
+    let mut q = q.clone();
+    let l = &mut q.scenes[0].layers[0].drawings[0].layers[0];
+    let u = l.symbol.as_mut().unwrap();
+    u.time = 3;
+    u.looping = false;
+    u.mode = LoopMode::Boomerang;
+    u.own_rate = false;
+    let c = l.keyframes.channel_mut(TIME, crate::keyframes::INT).unwrap();
+    c.set(2, crate::keyframes::KeyValue::Int(5), &crate::easing::Easing::default());
+    let bytes = write(&q, &back.state, NOW).unwrap();
+    let (_, files) = unpack(&bytes);
+    let json = &records(&files[&format!("Animations/{scene}.tsanim")]).layers[&id].1;
+    assert_eq!((&json["t"], &json["oFR"]), (&json!(3), &json!(false)));
+    assert_eq!(json["lo"], json!({"v": 1, "s": null, "e": null, "en": false, "md": 1}));
+    assert_eq!(json["K"][0], json!(TIME));
+    let again = read(&bytes).unwrap();
+    let u = again.project.scenes[0].layers[0].drawings[0].layers[0].symbol.clone().unwrap();
+    assert_eq!((u.time, u.looping, u.mode, u.own_rate), (3, false, LoopMode::Boomerang, false));
 }

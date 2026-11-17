@@ -144,7 +144,7 @@ impl Editor {
         if rows.is_empty() {
             return false;
         }
-        self.clipboard = Some(super::clipboard::Copied::Rows(rows));
+        self.put_on_clipboard(super::clipboard::Copied::Rows(rows));
         self.changed();
         true
     }

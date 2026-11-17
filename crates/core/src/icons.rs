@@ -2,7 +2,7 @@
 //! the same ones: each scales the box to its button and fills or strokes the shapes in the icon's
 //! colour.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Every icon the editor shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -108,6 +108,8 @@ pub enum Icon {
     AlphaLock,
     /// A vector layer's badge: a curve between two square points.
     BadgeVector,
+    /// A symbol layer's badge: two links of a chain.
+    BadgeSymbol,
     /// The easing popover's button: an S-curve over a grid; and a thin cross (a property row's
     /// remove button).
     Curves,
@@ -220,6 +222,25 @@ fn rounded(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32)> {
 }
 
 /// The same, closed, to stroke.
+/// The closed outline of a bar with round ends, `len` between its ends' middles and `r` round,
+/// about `(cx, cy)`, turned `angle` radians.
+fn stadium(cx: f32, cy: f32, len: f32, r: f32, angle: f32) -> Vec<(f32, f32)> {
+    let (s, c) = angle.sin_cos();
+    let half = len / 2.0;
+    let mut out = Vec::new();
+    for (end, from) in [(half, -FRAC_PI_2), (-half, FRAC_PI_2)] {
+        for i in 0..=8 {
+            let a = from + PI * i as f32 / 8.0;
+            let (x, y) = (end + r * a.cos(), r * a.sin());
+            out.push((cx + x * c - y * s, cy + x * s + y * c));
+        }
+    }
+    if let Some(&first) = out.first() {
+        out.push(first);
+    }
+    out
+}
+
 fn rounded_ring(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Vec<(f32, f32)> {
     let mut out = rounded(x0, y0, x1, y1, r);
     if let Some(&first) = out.first() {
@@ -709,6 +730,10 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             out
         }
         Icon::Cross => vec![line(&[(17.0, 17.0), (33.0, 33.0)], 1.6), line(&[(33.0, 17.0), (17.0, 33.0)], 1.6)],
+        Icon::BadgeSymbol => vec![
+            line(&stadium(21.0, 29.0, 7.0, 5.0, -FRAC_PI_4), 2.4),
+            line(&stadium(29.0, 21.0, 7.0, 5.0, -FRAC_PI_4), 2.4),
+        ],
         Icon::BadgeVector => vec![
             line(&[(16.5, 32.5), (18.5, 26.0), (22.5, 21.5), (28.0, 18.5), (33.5, 17.5)], 2.4),
             bar(13.5, 29.5, 19.5, 35.5),
@@ -1040,6 +1065,7 @@ mod tests {
             Icon::LockClosed,
             Icon::AlphaLock,
             Icon::BadgeVector,
+            Icon::BadgeSymbol,
             Icon::Curves,
             Icon::Cross,
             Icon::ExportVideo,

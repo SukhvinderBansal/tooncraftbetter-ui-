@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::VECTOR_VERSION;
+use super::read::{SYMBOL_VERSION, VECTOR_VERSION};
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
@@ -30,6 +30,7 @@ use crate::mask::Masking;
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
+use crate::symbol::SymbolUse;
 use crate::texture::{self, Texture};
 use crate::transform::Transform;
 use crate::vector::VectorArt;
@@ -262,6 +263,49 @@ fn set_keyframes(patch: &mut Patch, was: &Keyframes, now: &Keyframes) {
         patch.remove("K");
     } else {
         patch.set("K", now.json());
+    }
+}
+
+/// A symbol layer's loop as the file keeps it.
+fn loop_json(u: &SymbolUse) -> Value {
+    let mode = match u.mode {
+        LoopMode::Normal => 0,
+        LoopMode::Boomerang => 1,
+    };
+    json!({"v": 1, "s": u.loop_bounds.0, "e": u.loop_bounds.1, "en": u.looping, "md": mode})
+}
+
+/// Whether a symbol layer's loop is as new ones have it (the file leaves it out then).
+fn default_loop(u: &SymbolUse) -> bool {
+    u.looping && u.mode == LoopMode::Normal && u.loop_bounds == (None, None)
+}
+
+/// A symbol layer's own keys (the current form), each only where the file writes it: off its
+/// default.
+fn symbol_fields(m: &mut Map<String, Value>, l: &DrawingLayer, u: &SymbolUse, clip: &str) {
+    m.insert("v".into(), json!(SYMBOL_VERSION));
+    m.insert("cl".into(), json!({"v": 1, "id": clip}));
+    m.insert("tf".into(), l.transform.json());
+    if l.opacity != 1.0 {
+        m.insert("op".into(), num(l.opacity));
+    }
+    if l.blend != Blend::PassThrough {
+        m.insert("bM".into(), json!(l.blend.raw()));
+    }
+    if u.time != 1 {
+        m.insert("t".into(), json!(u.time));
+    }
+    if !u.own_rate {
+        m.insert("oFR".into(), json!(false));
+    }
+    if u.muted {
+        m.insert("mu".into(), json!(true));
+    }
+    if !default_loop(u) {
+        m.insert("lo".into(), loop_json(u));
+    }
+    if !l.keyframes.channels.is_empty() {
+        m.insert("K".into(), l.keyframes.json());
     }
 }
 
@@ -613,7 +657,7 @@ impl<'a> Writer<'a> {
         };
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
-        for clip in &p.scenes {
+        for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
             w.alive.scenes.insert(clip.id);
             for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
                 w.alive.rows.insert(row.id);
@@ -644,7 +688,12 @@ impl<'a> Writer<'a> {
             };
             if matches!(
                 r.snap,
-                Snap::Row { .. } | Snap::Drawing { .. } | Snap::Pixel { .. } | Snap::Effect { .. } | Snap::Group { .. }
+                Snap::Row { .. }
+                    | Snap::Drawing { .. }
+                    | Snap::Pixel { .. }
+                    | Snap::Effect { .. }
+                    | Snap::Group { .. }
+                    | Snap::Symbol { .. }
             ) {
                 w.ours.insert(uuid.clone());
             }
@@ -692,7 +741,7 @@ impl<'a> Writer<'a> {
                     if *r == row && *start == d.start && *length == d.length
                         && layers.iter().eq(d.layers.iter().map(|l| &l.id)))
         };
-        for clip in &self.p.scenes {
+        for clip in self.p.scenes.iter().chain(self.p.symbols.iter().map(|s| &s.clip)) {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
                     && row.effects.is_empty()
@@ -1227,6 +1276,101 @@ impl<'a> Writer<'a> {
         (uuid, json, changed)
     }
 
+    /// A symbol layer's record: as read with what changed written over it (an older one written
+    /// anew in the current form once anything changed), or new.
+    fn symbol_layer(&self, l: &DrawingLayer, u: &SymbolUse, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, l.id);
+        let clip = ids.uuid(Kind::Object, u.clip);
+        let Some(Record {
+            json: original,
+            inherit,
+            snap:
+                Snap::Symbol {
+                    drawing,
+                    name,
+                    visible,
+                    locked,
+                    opacity,
+                    fill_reference,
+                    keyframes,
+                    transform,
+                    effects,
+                    masking,
+                    blend,
+                    symbol,
+                },
+            ..
+        }) = kept.records.get(&(Kind::Object, l.id))
+        else {
+            let mut json = Value::Object(base(
+                &uuid,
+                Some(d_uuid),
+                &l.name,
+                (l.visible, l.locked, l.fill_reference),
+                l.masking,
+                &self.now,
+            ));
+            if let Some(m) = json.as_object_mut() {
+                symbol_fields(m, l, u, &clip);
+            }
+            self.list_effects(&mut json, &l.effects);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
+        if *name != l.name {
+            patch.set("Na", json!(l.name));
+        }
+        if *visible != l.visible {
+            patch.set("Vi", json!(l.visible));
+        }
+        if *locked != l.locked {
+            patch.set("Lo", json!(l.locked));
+        }
+        if *fill_reference != l.fill_reference {
+            patch.set("Fr", json!(l.fill_reference));
+        }
+        set_masking(&mut patch, *masking, l.masking);
+        if *drawing != d.id {
+            patch.set("DI", json!(d_uuid));
+        }
+        let same =
+            (transform, keyframes, *opacity, *blend, symbol) == (&l.transform, &l.keyframes, l.opacity, l.blend, u);
+        if i64_at(original, "v").unwrap_or(0) >= SYMBOL_VERSION {
+            set_transform(&mut patch, (transform, keyframes), (&l.transform, &l.keyframes), true);
+            set_blend(&mut patch, *blend, l.blend, Blend::PassThrough);
+            if *opacity != l.opacity {
+                patch.set("op", num(inherit.own_opacity(l.opacity)));
+            }
+            if symbol.clip != u.clip {
+                patch.set("cl", json!({"v": 1, "id": clip}));
+            }
+            if symbol.time != u.time {
+                patch.set("t", json!(u.time));
+            }
+            if symbol.own_rate != u.own_rate {
+                patch.set("oFR", json!(u.own_rate));
+            }
+            if symbol.muted != u.muted {
+                patch.set("mu", json!(u.muted));
+            }
+            if (symbol.looping, symbol.mode, symbol.loop_bounds) != (u.looping, u.mode, u.loop_bounds) {
+                patch.set("lo", loop_json(u));
+            }
+        } else if !same {
+            // the older form, its values in channels, changes to the current one
+            for key in ["op", "bM", "tf", "t", "oFR", "mu", "lo", "cl", "K"] {
+                patch.remove(key);
+            }
+            let shown = DrawingLayer { opacity: inherit.own_opacity(l.opacity), ..l.clone() };
+            symbol_fields(&mut patch.m, &shown, u, &clip);
+            patch.changed = true;
+        }
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        (uuid, json, changed)
+    }
+
     fn drawing(
         &mut self,
         row: &AnimationLayer,
@@ -1256,6 +1400,11 @@ impl<'a> Writer<'a> {
                     let (u, j, c) =
                         self.group_record(&GroupOf::layer(l), Some(&uuid), path, (&placed_then, &placed_now));
                     (u, j, c, 5)
+                }
+                _ if l.symbol.is_some() => {
+                    let symbol = l.symbol.clone().unwrap_or_else(|| SymbolUse::new(0));
+                    let (u, j, c) = self.symbol_layer(l, &symbol, d, &uuid);
+                    (u, j, c, 4)
                 }
                 Some(art) => {
                     let (u, j, c) = self.vector_layer(l, art, d, &uuid);
@@ -1418,8 +1567,10 @@ impl<'a> Writer<'a> {
     }
 
     /// A scene's database, and whether anything in it changed since it was read.
-    fn scene(&mut self, clip: &Clip) -> Result<(Vec<u8>, bool), Error> {
-        let (p, ids, kept) = (self.p, self.ids, self.kept);
+    /// A clip's database: a scene's on the project's canvas, a symbol's (`symbol`) on its own
+    /// (`size`).
+    fn scene(&mut self, clip: &Clip, size: (u32, u32), symbol: bool) -> Result<(Vec<u8>, bool), Error> {
+        let (ids, kept) = (self.ids, self.kept);
         let uuid = ids.uuid(Kind::Object, clip.id);
         let record = kept.records.get(&(Kind::Object, clip.id)).filter(|r| matches!(r.snap, Snap::Clip { .. }));
         let mut changed = record.is_none();
@@ -1449,7 +1600,7 @@ impl<'a> Writer<'a> {
                             Masking::default(),
                             &self.now,
                         ),
-                        json!({"v": 2, "co": rgb(clip.background), "if": false, "iS": false}),
+                        json!({"v": 2, "co": rgb(clip.background), "if": symbol, "iS": false}),
                     );
                     layer_rows.push(layer_row(&paper, 11, &json));
                 }
@@ -1543,7 +1694,7 @@ impl<'a> Writer<'a> {
         let record_json = match record {
             Some(r) => {
                 let mut patch = Patch::of(&r.json);
-                if let Snap::Clip { name, fps, size, thumbnail_frame, .. } = &r.snap {
+                if let Snap::Clip { name, fps, size: was_size, thumbnail_frame, .. } = &r.snap {
                     // the database form's record
                     if i64_at(&r.json, "v").is_none_or(|v| v < CLIP_RECORD_VERSION) {
                         patch.settle("v", json!(CLIP_RECORD_VERSION));
@@ -1563,8 +1714,8 @@ impl<'a> Writer<'a> {
                     if *thumbnail_frame != clip.thumbnail_frame {
                         patch.set("tF", json!(clip.thumbnail_frame.max(1)));
                     }
-                    if *size != (p.width, p.height) {
-                        patch.set("re", resolution(p.width, p.height));
+                    if *was_size != size {
+                        patch.set("re", resolution(size.0, size.1));
                     }
                 }
                 let mut order = self.order(r.json.get("lO"), &[], &placed_then, &placed_now);
@@ -1595,7 +1746,7 @@ impl<'a> Writer<'a> {
                     "id": uuid,
                     "na": clip.name,
                     "cD": self.created,
-                    "re": resolution(p.width, p.height),
+                    "re": resolution(size.0, size.1),
                     "fr": clip.fps,
                     "tH": {"v": 1, "r": [], "c": []},
                     "cL": null,
@@ -1773,7 +1924,7 @@ impl<'a> Writer<'a> {
         Value::Object(patch.m)
     }
 
-    fn fresh_data(&self, view: &EditView, scenes: &[String], shared: Vec<Vec<Cell>>) -> Vec<u8> {
+    fn fresh_data(&self, view: &EditView, scenes: &[String], symbols: &[String], shared: Vec<Vec<Cell>>) -> Vec<u8> {
         let p = self.p;
         let fps = p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps);
         let record = json!({
@@ -1809,7 +1960,12 @@ impl<'a> Writer<'a> {
                 &[0],
                 scenes.iter().enumerate().map(|(i, s)| vec![text(s), Cell::Int(i as i64)]).collect(),
             ),
-            NewTable::new("res_anim_clips", &kept::CLIPS, &[0], scenes.iter().map(|s| vec![text(s)]).collect()),
+            NewTable::new(
+                "res_anim_clips",
+                &kept::CLIPS,
+                &[0],
+                scenes.iter().chain(symbols).map(|s| vec![text(s)]).collect(),
+            ),
             NewTable::new("res_video_clips", &kept::CLIPS, &[0], Vec::new()),
             NewTable::new("res_audio_clips", &kept::AUDIO, &[0], Vec::new()),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
@@ -1818,7 +1974,7 @@ impl<'a> Writer<'a> {
     }
 
     /// The project database.
-    fn data(&mut self, state: &EditState, scenes: &[String]) -> Vec<u8> {
+    fn data(&mut self, state: &EditState, scenes: &[String], symbols: &[String]) -> Vec<u8> {
         let (p, kept) = (self.p, self.kept);
         let view = kept::edit_view(p, state, scenes);
         // the pictures: ours, then those of the parts kept that are still here
@@ -1834,7 +1990,7 @@ impl<'a> Writer<'a> {
             }
         }
         let Some(pk) = kept.project.as_ref() else {
-            return self.fresh_data(&view, scenes, shared);
+            return self.fresh_data(&view, scenes, symbols, shared);
         };
         // every clip: our scenes, and those listed we don't read (symbols' own, scenes not read)
         let mut clips: Vec<Vec<Cell>> = pk
@@ -1843,7 +1999,7 @@ impl<'a> Writer<'a> {
             .filter(|r| !r.first().and_then(Cell::as_text).is_some_and(|id| self.gone.contains(id)))
             .cloned()
             .collect();
-        for s in scenes {
+        for s in scenes.iter().chain(symbols) {
             if !clips.iter().any(|r| r.first().and_then(Cell::as_text) == Some(s.as_str())) {
                 clips.push(vec![text(s)]);
             }
@@ -1931,20 +2087,28 @@ impl<'a> Writer<'a> {
         let pk = kept.project.as_ref();
         // every file but `data` by its path in the project folder (folders without contents)
         let mut files: BTreeMap<String, Option<Cow<'a, [u8]>>> = BTreeMap::new();
-        for (clip, uuid) in p.scenes.iter().zip(&scenes) {
-            let (db, changed) = self.scene(clip)?;
+        let symbols: Vec<String> = p.symbols.iter().map(|s| ids.uuid(Kind::Object, s.clip.id)).collect();
+        let clips = p
+            .scenes
+            .iter()
+            .map(|c| (c, (p.width, p.height), false))
+            .chain(p.symbols.iter().map(|s| (&s.clip, (s.width, s.height), true)));
+        for ((clip, size, symbol), uuid) in clips.zip(scenes.iter().chain(&symbols)) {
+            let (db, changed) = self.scene(clip, size, symbol)?;
             files.insert(format!("Animations/{uuid}.tsanim"), Some(Cow::Owned(db)));
-            // a scene saved unchanged keeps its thumbnail
+            // a clip saved unchanged keeps its thumbnail
             let png = match pk.and_then(|pk| pk.thumbnails.get(uuid)).filter(|_| !changed) {
                 Some(png) => Cow::Borrowed(png.as_slice()),
-                None => Cow::Owned(
-                    png::encode(tw, th, &render_frame(p, clip, clip.thumbnail_frame.max(1), tw, th))
-                        .unwrap_or_default(),
-                ),
+                None => {
+                    let (tw, th) = if symbol { thumbnail_size(size.0, size.1) } else { (tw, th) };
+                    let frame = clip.thumbnail_frame.max(1);
+                    let shown = p.with_symbols_at(clip, frame, size);
+                    Cow::Owned(png::encode(tw, th, &render_frame_on(&shown, size, frame, tw, th)).unwrap_or_default())
+                }
             };
             files.insert(format!("Thumbnails/{uuid}.png"), Some(png));
         }
-        let data = self.data(state, &scenes);
+        let data = self.data(state, &scenes, &symbols);
         for (uuid, bytes) in std::mem::take(&mut self.textures) {
             files.insert(format!("Textures/{uuid}"), Some(bytes));
         }
@@ -2002,7 +2166,13 @@ pub fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
 /// under each showing row's drawing (masks laid as they show), each output pixel the average of
 /// samples of the canvas under it.
 pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
-    let (cw, ch) = (p.width.max(1) as f32, p.height.max(1) as f32);
+    let shown = p.with_symbols_at(clip, frame, (p.width, p.height));
+    render_frame_on(&shown, (p.width, p.height), frame, out_w, out_h)
+}
+
+/// As [`render_frame`], for a clip on a canvas of `canvas` pixels.
+fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
+    let (cw, ch) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
     let (sx, sy) = (cw / out_w.max(1) as f32, ch / out_h.max(1) as f32);
     let n = sx.max(sy).ceil().clamp(1.0, 4.0) as u32;
     // bottom first: each showing drawing's showing layers (or what their effects make), at their

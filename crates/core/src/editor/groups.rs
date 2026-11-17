@@ -192,7 +192,7 @@ impl Editor {
     /// Each group's folding in the open project, by its id.
     pub(crate) fn foldings(&self) -> Vec<(Id, bool)> {
         let mut out = Vec::new();
-        for clip in &self.project.scenes {
+        for clip in self.project.scenes.iter().chain(self.project.symbols.iter().map(|s| &s.clip)) {
             for r in &clip.layers {
                 out.extend(r.group.map(|g| (r.id, g.collapsed)));
                 for l in r.drawings.iter().flat_map(|d| &d.layers) {
@@ -210,7 +210,7 @@ impl Editor {
                 g.collapsed = *c;
             }
         };
-        for clip in &mut self.project.scenes {
+        for clip in self.project.scenes.iter_mut().chain(self.project.symbols.iter_mut().map(|s| &mut s.clip)) {
             for r in &mut clip.layers {
                 fold(r.id, &mut r.group);
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
@@ -230,6 +230,7 @@ impl Editor {
                 let layer = self.current_drawing().and_then(|d| d.layers.iter().find(|l| l.id == locked.id));
                 match layer {
                     Some(l) if l.is_vector() => "Vector Layer",
+                    Some(l) if l.is_symbol() => "Symbol Layer",
                     Some(l) if !l.is_group() => "Pixel Layer",
                     _ => "Group Layer",
                 }

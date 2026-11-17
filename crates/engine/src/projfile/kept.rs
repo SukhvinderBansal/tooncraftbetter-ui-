@@ -98,7 +98,7 @@ pub enum Snap {
     Clip {
         name: String,
         fps: u32,
-        /// The project's canvas.
+        /// Its canvas (the project's, for a scene).
         size: (u32, u32),
         /// Its rows from the file, the top one first.
         rows: Vec<Id>,
@@ -173,6 +173,23 @@ pub enum Snap {
         start: Option<u32>,
         end: Option<u32>,
         looping: Option<crate::playback::LoopMode>,
+    },
+    /// A symbol layer in drawing `drawing`.
+    Symbol {
+        drawing: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        opacity: f32,
+        fill_reference: bool,
+        /// Its keyframes and transform as read.
+        keyframes: crate::keyframes::Keyframes,
+        transform: crate::transform::Transform,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+        masking: crate::mask::Masking,
+        blend: crate::blending::Blend,
+        symbol: crate::symbol::SymbolUse,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {

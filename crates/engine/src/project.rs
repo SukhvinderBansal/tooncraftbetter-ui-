@@ -14,6 +14,7 @@ use crate::keyframes::{Keyframes, OPACITY, POSITION_X, POSITION_Y, ROTATION, SCA
 use crate::mask::Masking;
 use crate::projfile::FileIds;
 use crate::raster::Raster;
+use crate::symbol::{Symbol, SymbolUse};
 use crate::transform::{Parent, Transform, parents_at};
 use crate::vector::VectorArt;
 
@@ -63,6 +64,9 @@ pub struct DrawingLayer {
     pub group: Option<Group>,
     /// 0 at the drawing's top level, one more inside each group.
     pub depth: usize,
+    /// A symbol layer's clip and how it runs (its picture is the clip's frame drawn for the frame
+    /// shown: see `symbol`); none for any other layer.
+    pub symbol: Option<SymbolUse>,
 }
 
 impl Nested for DrawingLayer {
@@ -109,6 +113,10 @@ impl DrawingLayer {
 
     pub fn is_group(&self) -> bool {
         self.group.is_some()
+    }
+
+    pub fn is_symbol(&self) -> bool {
+        self.symbol.is_some()
     }
 
     /// Its opacity at `local` (frames from its drawing's first): its keys', where it has any.
@@ -424,7 +432,7 @@ impl Clip {
 }
 
 /// Grows the box `b` (`[x0, y0, x1, y1]`) to take in the corners of `r` carried by `m`.
-fn take_in(b: &mut Option<[f32; 4]>, m: Affine, r: IRect) {
+pub(crate) fn take_in(b: &mut Option<[f32; 4]>, m: Affine, r: IRect) {
     if r.is_empty() {
         return;
     }
@@ -459,6 +467,8 @@ pub struct Project {
     pub width: u32,
     pub height: u32,
     pub scenes: Vec<Clip>,
+    /// Its symbol clips (each with its own canvas), shown by symbol layers.
+    pub symbols: Vec<Symbol>,
     /// Its own UUID and those its objects have in its file.
     pub file: FileIds,
     next_id: Id,
@@ -481,6 +491,7 @@ impl Project {
             width: width.clamp(MIN_SIDE, MAX_SIDE),
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             scenes: Vec::new(),
+            symbols: Vec::new(),
             file: FileIds::new(),
             next_id: 1,
         }
@@ -565,6 +576,7 @@ impl Project {
             blend: blending::NORMAL,
             group: None,
             depth: 0,
+            symbol: None,
         }
     }
 

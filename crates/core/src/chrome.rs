@@ -413,6 +413,13 @@ pub struct ChromeSizes {
     pub layer_thumb_y: f32,
     pub layer_badge: f32,
     pub layer_badge_x: f32,
+    /// The breadcrumb's place, height, rounding, label size and arrow (see [`CRUMB_X`]).
+    pub crumb_x: f32,
+    pub crumb_y: f32,
+    pub crumb_height: f32,
+    pub crumb_radius: f32,
+    pub crumb_label: f32,
+    pub crumb_arrow: f32,
     /// Keyframe mode's property rows (see [`KEY_ROW`] and the rest), the curves button's left
     /// and the keyframe buttons' widths.
     pub key_row: f32,
@@ -447,6 +454,48 @@ pub struct ChromeSizes {
     pub menu_gap: f32,
     pub menu_pad: f32,
     pub menu_label_x: f32,
+}
+
+/// The breadcrumb shown while a symbol is open: its top left in the editor, its height,
+/// rounding and widest, its labels' size and the room round them, and its arrow's width.
+pub const CRUMB_X: f32 = 60.0;
+pub const CRUMB_Y: f32 = 60.0;
+pub const CRUMB_HEIGHT: f32 = 38.0;
+pub const CRUMB_RADIUS: f32 = 8.0;
+pub const CRUMB_MAX_WIDTH: f32 = 200.0;
+pub const CRUMB_LABEL: f32 = 17.0;
+pub const CRUMB_SPACING: f32 = 12.0;
+pub const CRUMB_ARROW: f32 = 10.0;
+
+/// Where the breadcrumb's parts go for labels `parent` and `current` wide (as they would be
+/// laid out unbounded): each label's width (cut to fit), the arrow's left, the current label's
+/// left and the whole width, from its left edge. A press left of the arrow's middle goes back.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct CrumbLayout {
+    pub parent_width: f32,
+    pub current_width: f32,
+    pub arrow_x: f32,
+    pub current_x: f32,
+    pub width: f32,
+}
+
+#[uniffi::export]
+pub fn crumb_layout(parent: f32, current: f32) -> CrumbLayout {
+    let (parent, current) = (parent.max(0.0), current.max(0.0));
+    let room = CRUMB_MAX_WIDTH - 4.0 * CRUMB_SPACING - CRUMB_ARROW;
+    let half = room / 2.0;
+    let (p, c) = if parent + current <= room {
+        (parent, current)
+    } else if parent <= half {
+        (parent, room - parent)
+    } else if current <= half {
+        (room - current, current)
+    } else {
+        (half, half)
+    };
+    let arrow_x = CRUMB_SPACING + p + CRUMB_SPACING;
+    let current_x = arrow_x + CRUMB_ARROW + CRUMB_SPACING;
+    CrumbLayout { parent_width: p, current_width: c, arrow_x, current_x, width: current_x + c + CRUMB_SPACING }
 }
 
 #[uniffi::export]
@@ -484,6 +533,12 @@ pub fn chrome_sizes() -> ChromeSizes {
         layer_thumb_y: LAYER_THUMB_Y,
         layer_badge: LAYER_BADGE,
         layer_badge_x: LAYER_BADGE_X,
+        crumb_x: CRUMB_X,
+        crumb_y: CRUMB_Y,
+        crumb_height: CRUMB_HEIGHT,
+        crumb_radius: CRUMB_RADIUS,
+        crumb_label: CRUMB_LABEL,
+        crumb_arrow: CRUMB_ARROW,
         key_row: KEY_ROW,
         key_inset: KEY_INSET,
         key_label_x: KEY_LABEL_X,
@@ -550,6 +605,22 @@ pub fn row_markers(locked: bool, alpha_lock: bool, fill_reference: bool, eye_x: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_crumb_shares_its_room_between_its_names() {
+        use super::crumb_layout;
+        // both fit: as wide as they are, 12 round each and the arrow between
+        let l = crumb_layout(60.0, 50.0);
+        assert_eq!(
+            (l.parent_width, l.current_width, l.arrow_x, l.current_x, l.width),
+            (60.0, 50.0, 84.0, 106.0, 168.0)
+        );
+        // too wide: the shorter keeps its width, or each gets half of the 142
+        let l = crumb_layout(40.0, 300.0);
+        assert_eq!((l.parent_width, l.current_width, l.width), (40.0, 102.0, 200.0));
+        let l = crumb_layout(100.0, 100.0);
+        assert_eq!((l.parent_width, l.current_width), (71.0, 71.0));
+    }
+
     use super::*;
 
     #[test]

@@ -29,6 +29,7 @@ pub mod projfile;
 pub mod raster;
 pub mod selection;
 pub mod smudge;
+pub mod symbol;
 pub mod texture;
 pub mod thumbnail;
 pub mod timeline;

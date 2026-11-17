@@ -42,6 +42,7 @@ mod multi;
 pub mod reorder;
 mod select_tool;
 mod selection;
+mod symbols;
 pub(crate) mod transform;
 mod vector;
 
@@ -52,6 +53,7 @@ pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use masks::MaskMenu;
 pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
+pub use symbols::{LOOP_MODES, SymbolCard, SymbolPath};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
     TransformMenuItem, TransformValues,
@@ -126,6 +128,8 @@ pub const FIT_MARGIN: f32 = 50.0;
 struct Snapshot {
     project: Project,
     scene: usize,
+    /// The symbol clip open (none: the scene).
+    open: Option<Id>,
     frame: u32,
     layer: usize,
     /// What was selected.
@@ -144,8 +148,10 @@ enum Painter {
 struct Stroke {
     builder: StrokeBuilder,
     paint: Painter,
-    /// Where it paints: the scene, the animation layer (by index), the drawing and its layer.
+    /// Where it paints: the scene (or the symbol clip entered), the animation layer (by index),
+    /// the drawing and its layer.
     scene: usize,
+    symbol: Option<Id>,
     layer: usize,
     drawing: Id,
     drawing_layer: Id,
@@ -291,6 +297,8 @@ pub struct DrawingLayerInfo {
     /// A group (its badge shows a folder; its triangle folds it), whether it is folded, and how deep
     /// the layer is in groups (0 at the top level).
     pub group: bool,
+    /// A symbol layer (its badge shows a chain link).
+    pub symbol: bool,
     pub collapsed: bool,
     pub depth: u32,
     pub kind_label: String,
@@ -420,15 +428,41 @@ pub struct Editor {
     xf: transform::TransformState,
     /// The selection and the pixels it lifted.
     sel: selection::SelectionState,
-    /// What Copy put by for Paste (kept while other projects are opened).
+    /// What Copy put by for Paste (kept while other projects are opened), and the project it came
+    /// from (by its UUID).
     clipboard: Option<clipboard::Copied>,
+    clipboard_from: String,
     /// A press on a row of the Layers panel or the timeline, and the drag it may become.
     drag: Option<reorder::ListDrag>,
     /// A locked group a move would have left or joined: the alert asking to unlock it.
     locked_prompt: Option<groups::LockedGroup>,
     /// The frames grid's press, its last tap and Select Multiple.
     grid: grid::GridState,
+    /// The symbol clips entered to edit, the innermost last (none: the scene is open).
+    entered: Vec<symbols::Entered>,
+    /// The pictures of symbol clips' frames made for the symbol layers shown.
+    symbol_pictures: tooncraft_engine::symbol::SymbolPictures,
+    /// Settings' symbol context (the clips a symbol was entered from, drawn behind it): shown,
+    /// and how strongly; and its picture, made when it is first drawn.
+    symbol_context: (bool, f32),
+    context_picture: Option<Raster>,
     revision: u64,
+}
+
+/// The clip open in an editor: scene `scene`, or the symbol clip `symbol` entered.
+pub(crate) fn open_clip(project: &mut Project, scene: usize, symbol: Option<Id>) -> Option<&mut Clip> {
+    match symbol {
+        Some(id) => project.symbol_mut(id).map(|s| &mut s.clip),
+        None => project.scenes.get_mut(scene),
+    }
+}
+
+/// See [`open_clip`].
+pub(crate) fn open_clip_of(project: &Project, scene: usize, symbol: Option<Id>) -> Option<&Clip> {
+    match symbol {
+        Some(id) => project.symbol(id).map(|s| &s.clip),
+        None => project.scenes.get(scene),
+    }
 }
 
 impl Editor {
@@ -498,9 +532,14 @@ impl Editor {
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
             clipboard: None,
+            clipboard_from: String::new(),
             drag: None,
             locked_prompt: None,
             grid: grid::GridState::default(),
+            entered: Vec::new(),
+            symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default(),
+            symbol_context: (true, 0.5),
+            context_picture: None,
             revision: 1,
         };
         e.fit();
@@ -521,16 +560,21 @@ impl Editor {
         self.revision
     }
 
+    /// The clip open: the scene, or the symbol clip entered.
     pub fn clip(&self) -> Option<&Clip> {
-        self.project.scenes.get(self.scene)
+        open_clip_of(&self.project, self.scene, self.open_symbol())
     }
 
     fn clip_mut(&mut self) -> Option<&mut Clip> {
-        self.project.scenes.get_mut(self.scene)
+        open_clip(&mut self.project, self.scene, self.entered.last().map(|e| e.clip))
     }
 
+    /// The open clip's canvas: the project's, or a symbol clip's own.
     pub fn canvas_size(&self) -> (u32, u32) {
-        (self.project.width, self.project.height)
+        match self.open_symbol().and_then(|id| self.project.symbol(id)) {
+            Some(s) => (s.width, s.height),
+            None => (self.project.width, self.project.height),
+        }
     }
 
     pub fn frame(&self) -> u32 {
@@ -545,6 +589,7 @@ impl Editor {
         Snapshot {
             project: self.project.clone(),
             scene: self.scene,
+            open: self.open_symbol(),
             frame: self.frame,
             layer: self.layer,
             selection: self.sel.area.clone(),
@@ -560,6 +605,9 @@ impl Editor {
         self.project = s.project;
         self.refold(&foldings);
         self.scene = s.scene;
+        // a step taken in another clip opens that clip alone
+        self.reopen_after_undo(s.open);
+        self.forget_symbol_pictures();
         self.frame = s.frame;
         self.layer = s.layer;
         if let Some(k) = chosen.and_then(|id| self.current_drawing()?.layers.iter().position(|l| l.id == id)) {
@@ -594,6 +642,7 @@ impl Editor {
             self.settle_groups();
             self.tidy_secondary();
             self.history.record(before);
+            self.forget_symbol_pictures();
             self.merging = None;
             self.changed();
             true
@@ -623,6 +672,7 @@ impl Editor {
         let changed = f(self);
         if changed {
             self.settle_groups();
+            self.forget_symbol_pictures();
             self.changed();
         }
         changed
@@ -1213,7 +1263,7 @@ impl Editor {
             return false;
         }
         self.step(|e| {
-            let Some(c) = e.project.scenes.get_mut(scene) else { return false };
+            let Some(c) = open_clip(&mut e.project, scene, e.entered.last().map(|x| x.clip)) else { return false };
             c.thumbnail_frame = frame;
             true
         })
@@ -1312,7 +1362,7 @@ impl Editor {
                 }
                 return true;
             }
-            Tool::Fill if self.group_chosen() => return false,
+            Tool::Fill if self.group_chosen() || self.is_symbol_layer(self.selected_drawing_layer()) => return false,
             Tool::Fill => return self.fill_begin(at),
             Tool::Pointer => return self.transform_begin(at),
             Tool::Selection => return self.selection_begin(at),
@@ -1348,7 +1398,9 @@ impl Editor {
                 drawing.layers = vec![self.project.new_vector_layer(&name)];
             }
             let (scene, layer) = (self.scene, self.layer);
-            if let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) {
+            if let Some(row) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))
+                .and_then(|c| c.layers.get_mut(layer))
+            {
                 row.insert(drawing);
             }
         }
@@ -1363,14 +1415,15 @@ impl Editor {
             return false;
         }
         let on_vector = target.is_vector();
-        // the smudge has nothing to smear on a vector layer
-        if self.tool == Tool::Smudge && on_vector {
+        let on_symbol = target.is_symbol();
+        // the smudge has nothing to smear on a vector layer; nothing erases or smears a symbol's
+        if (self.tool == Tool::Smudge && on_vector) || (on_symbol && self.tool != Tool::Brush) {
             self.project = before.project;
             return false;
         }
         // a vector brush on a pixel layer draws on a new vector layer above it, a pixel brush on
-        // a vector layer on a new pixel layer above it
-        if self.tool == Tool::Brush && vector_brush != on_vector {
+        // a vector layer on a new pixel layer above it; any brush on a symbol on a new layer
+        if self.tool == Tool::Brush && (on_symbol || vector_brush != on_vector) {
             let name = Project::free_name("Layer", drawing.layers.iter().map(|l| l.name.as_str()));
             let layer =
                 if vector_brush { self.project.new_vector_layer(&name) } else { self.project.new_drawing_layer(&name) };
@@ -1429,6 +1482,7 @@ impl Editor {
             },
             paint,
             scene: self.scene,
+            symbol: self.open_symbol(),
             layer: self.layer,
             drawing,
             drawing_layer,
@@ -1484,15 +1538,13 @@ impl Editor {
         let Some(stroke) = self.stroke.as_mut() else { return };
         if let Some(v) = stroke.vector.as_mut() {
             let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
+            let symbol = stroke.symbol;
             let shows_as_line = v.kind == VectorKind::Line;
             let rect = match &mut stroke.paint {
                 Painter::Paint(p) if !shows_as_line => p.add_dabs(dabs),
                 _ => tooncraft_engine::geom::IRect::EMPTY,
             };
-            let raster = self
-                .project
-                .scenes
-                .get_mut(scene)
+            let raster = open_clip(&mut self.project, scene, symbol)
                 .and_then(|c| c.layers.get_mut(layer))
                 .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
                 .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
@@ -1517,10 +1569,7 @@ impl Editor {
             return;
         }
         let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
-        let raster = self
-            .project
-            .scenes
-            .get_mut(scene)
+        let raster = open_clip(&mut self.project, scene, stroke.symbol)
             .and_then(|c| c.layers.get_mut(layer))
             .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
             .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
@@ -1567,22 +1616,21 @@ impl Editor {
                 self.recentre_holders(id);
             }
             self.history.record(before);
+            self.forget_symbol_pictures();
             self.changed();
         }
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
         let before = stroke.before.clone();
         let target = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
+        let symbol = stroke.symbol;
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
         if let Some(stroke) = self.stroke.take()
             && let Some(v) = &stroke.vector
         {
             let merge = self.merge_vector_strokes;
-            let layer = self
-                .project
-                .scenes
-                .get_mut(stroke.scene)
+            let layer = open_clip(&mut self.project, stroke.scene, stroke.symbol)
                 .and_then(|c| c.layers.get_mut(stroke.layer))
                 .and_then(|r| r.drawings.iter_mut().find(|d| d.id == stroke.drawing))
                 .and_then(|d| d.layers.iter_mut().find(|l| l.id == stroke.drawing_layer));
@@ -1603,10 +1651,7 @@ impl Editor {
         self.stroke = None;
         // the pivot follows what the stroke made
         let (scene, row, drawing, layer) = target;
-        if let Some(l) = self
-            .project
-            .scenes
-            .get_mut(scene)
+        if let Some(l) = open_clip(&mut self.project, scene, symbol)
             .and_then(|c| c.layers.get_mut(row))
             .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
             .and_then(|d| d.layers.iter_mut().find(|l| l.id == layer))
@@ -1616,6 +1661,7 @@ impl Editor {
         // and so do the groups holding it
         self.recentre_holders(layer);
         self.history.record(before);
+        self.forget_symbol_pictures();
         self.changed();
     }
 
@@ -1827,7 +1873,9 @@ impl Editor {
             }
             let drawing = self.project.new_drawing(self.frame, 1);
             let (scene, layer) = (self.scene, self.layer);
-            if let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) {
+            if let Some(row) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))
+                .and_then(|c| c.layers.get_mut(layer))
+            {
                 row.insert(drawing);
             }
         }
@@ -1992,7 +2040,7 @@ impl Editor {
             return;
         }
         let scene = self.scene;
-        let Some(clip) = self.project.scenes.get_mut(scene) else { return };
+        let Some(clip) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip)) else { return };
         let mut held_start = None;
         for row in &mut clip.layers {
             // this row's retimed drawings, in order
@@ -2041,6 +2089,7 @@ impl Editor {
             && r.frames != 0
         {
             self.history.record(r.before);
+            self.forget_symbol_pictures();
             self.changed();
         }
     }
@@ -2187,7 +2236,11 @@ impl Editor {
     /// row, the current frame goes to it.
     fn add_on_row(&mut self, layer: usize, drawing: Drawing) -> bool {
         let (scene, frame, split, magnet) = (self.scene, self.frame, self.split_drawings, self.magnetic);
-        let Some(row) = self.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(layer)) else { return false };
+        let Some(row) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))
+            .and_then(|c| c.layers.get_mut(layer))
+        else {
+            return false;
+        };
         if row.is_group() {
             return false;
         }
@@ -2266,7 +2319,11 @@ impl Editor {
     fn current_drawing_mut(&mut self) -> Option<&mut Drawing> {
         let i = self.current_drawing_index()?;
         let (scene, layer) = (self.scene, self.layer);
-        self.project.scenes.get_mut(scene)?.layers.get_mut(layer)?.drawings.get_mut(i)
+        open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))?
+            .layers
+            .get_mut(layer)?
+            .drawings
+            .get_mut(i)
     }
 
     /// The drawing layer painted on, counted from the top of the current drawing's stack.
@@ -2296,11 +2353,13 @@ impl Editor {
                     version: self.layer_thumbnail_version(d, i),
                     vector: l.is_vector(),
                     group: l.is_group(),
+                    symbol: l.is_symbol(),
                     collapsed: l.group.is_some_and(|g| g.collapsed),
                     depth: l.depth as u32,
                     kind_label: match () {
                         _ if l.is_group() => "Group Layer",
                         _ if l.is_vector() => "Vector Layer",
+                        _ if l.is_symbol() => "Symbol Layer",
                         _ => "Pixel Layer",
                     }
                     .to_owned(),
@@ -2443,6 +2502,10 @@ impl Editor {
     pub fn clear_drawing_layer(&mut self, index: usize) -> bool {
         let done = self.step(|e| {
             let Some(d) = e.current_drawing_mut() else { return false };
+            // a symbol's picture is its clip's
+            if d.layers.get(index).is_some_and(|l| l.is_symbol()) {
+                return false;
+            }
             if d.layers.get(index).is_some_and(|l| l.is_group()) {
                 let end = tooncraft_engine::groups::block_end(&d.layers, index);
                 return d.layers.drain(index + 1..end).count() > 0;
@@ -2593,6 +2656,7 @@ impl Editor {
             let scene = e.project.new_scene(&name, fps);
             e.project.scenes.push(scene);
             e.scene = e.project.scenes.len() - 1;
+            e.entered.clear();
             e.frame = 1;
             e.layer = 0;
             e.drawing_layer = 0;
@@ -2603,9 +2667,14 @@ impl Editor {
 
     /// Opens scene `index`, at its first frame.
     pub fn select_scene(&mut self, index: usize) {
-        if index < self.project.scenes.len() && index != self.scene {
+        if index < self.project.scenes.len() && (index != self.scene || !self.entered.is_empty()) {
             self.end_stroke();
             self.player.pause();
+            if !self.entered.is_empty() {
+                self.entered.clear();
+                self.forget_symbol_pictures();
+                self.fit();
+            }
             self.scene = index;
             self.frame = 1;
             self.layer = 0;
@@ -2627,6 +2696,8 @@ impl Editor {
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         self.project = project;
+        self.entered.clear();
+        self.forget_symbol_pictures();
         // a project opens with nothing selected (what was copied stays, for Paste)
         self.sel.lift = None;
         self.sel.open = None;
@@ -2656,11 +2727,12 @@ impl Editor {
 
     /// Where the editor is in its project, as the project file keeps it.
     pub fn edit_state(&self) -> EditState {
+        let (frame, layer, drawing_layer) = self.scene_place();
         EditState {
             scene: self.scene,
-            frame: self.frame,
-            layer: self.layer,
-            drawing_layer: self.selected_drawing_layer(),
+            frame,
+            layer,
+            drawing_layer,
             onion: self.onion,
             onion_enabled: self.onion_enabled,
             looping: self.looping,
@@ -2894,8 +2966,9 @@ impl Editor {
     /// effects make of them (while effects are shown).
     pub fn render_frame(&mut self) -> Frame<'_> {
         self.update_lift_preview();
+        self.show_symbols();
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
-        match self.project.scenes.get(self.scene) {
+        match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
             Some(clip) if self.effects_enabled => self.effects.update(clip, self.frame, cap),
             _ => self.effects = tooncraft_engine::effects::EffectCache::default(),
         }
@@ -2916,7 +2989,23 @@ impl Editor {
         let length = clip.length();
         let (fps, fx) = (clip.fps, self.effects_enabled);
         let lifted = self.sel.lift.as_ref().filter(|lift| lift.moved());
-        let layers = clip_items(clip, self.frame, |row, time| {
+        // the clips a symbol open was entered from, faintly behind it
+        let mut layers: Vec<FrameItem<'_>> = self
+            .symbol_context_picture()
+            .map(|(pixels, opacity)| {
+                Layered::One(FrameLayer {
+                    id: symbols::CONTEXT_ID,
+                    pixels,
+                    opacity,
+                    tint: None,
+                    transform: UNMOVED,
+                    nearest: false,
+                    blend: BlendMode::Normal,
+                })
+            })
+            .into_iter()
+            .collect();
+        let rows = clip_items(clip, self.frame, |row, time| {
             let i = clip.layers.iter().position(|r| r.id == row.id).unwrap_or(usize::MAX);
             let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
                 self.onion.ghosts(row, time.frame, length)
@@ -2971,6 +3060,7 @@ impl Editor {
             }
             items
         });
+        layers.extend(rows);
         let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
         let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {
             id: selection::MASK_ID,

@@ -184,7 +184,11 @@ fn over_raster(dst: &mut [u8], width: u32, src: &Raster, opacity: f32, mode: Ble
                     break;
                 }
                 let x0 = tx * TILE;
-                let n = TILE.min(src.width().saturating_sub(x0)) as usize;
+                // a picture larger than the output is cut at its edges
+                let n = TILE.min(src.width().saturating_sub(x0)).min(width.saturating_sub(x0)) as usize;
+                if n == 0 {
+                    continue;
+                }
                 let at = (y as usize * width as usize + x0 as usize) * 4;
                 let Some(d) = dst.get_mut(at..at + n * 4) else { continue };
                 let Some(s) = line.get(..n * 4) else { continue };

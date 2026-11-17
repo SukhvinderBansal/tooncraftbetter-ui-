@@ -385,7 +385,7 @@ impl Editor {
             for l in &mut layers {
                 l.alpha_lock = false;
             }
-            self.clipboard = Some(Copied::Layers(layers));
+            self.put_on_clipboard(Copied::Layers(layers));
             if !cut {
                 self.changed();
                 return true;
@@ -393,8 +393,8 @@ impl Editor {
             // a drawing keeps one layer: the last one is cleared instead
             return self.delete_drawing_layer(i) || self.clear_drawing_layer(i);
         }
-        // the selected part of a vector layer isn't cut out yet
-        if l.is_vector() {
+        // the selected part of a vector layer isn't cut out yet; a symbol's picture is its clip's
+        if l.is_vector() || l.is_symbol() {
             return false;
         }
         let Some(mask) = self.layer_mask(i) else { return false };
@@ -411,7 +411,7 @@ impl Editor {
         let mut copy = self.project.new_drawing_layer(&name);
         copy.pixels = part.pixels;
         copy.transform = l.transform;
-        self.clipboard = Some(Copied::Layers(vec![copy]));
+        self.put_on_clipboard(Copied::Layers(vec![copy]));
         let rest = part.rest;
         self.step(|e| {
             if cut && let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {

@@ -551,7 +551,9 @@ pub fn export_size(project: &Project, export: &ProjectExport) -> (u32, u32) {
 pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
     match project.scenes.get(at.scene) {
         Some(clip) => {
-            render::frame(clip, at.frame, (project.width, project.height), width, height, resampling, EFFECT_CAP)
+            let canvas = (project.width, project.height);
+            let shown = project.with_symbols_at(clip, at.frame, canvas);
+            render::frame(&shown, at.frame, canvas, width, height, resampling, EFFECT_CAP)
         }
         None => vec![0; width as usize * height as usize * 4],
     }
@@ -589,6 +591,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         transform: Default::default(),
         keyframes: Default::default(),
     });
+    let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
     render::frame(&clip, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
 }
 

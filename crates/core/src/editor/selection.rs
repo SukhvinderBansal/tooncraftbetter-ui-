@@ -242,7 +242,10 @@ impl Editor {
         self.sel.pivot = None;
         let i = self.selected_drawing_layer();
         let Some(mask) = self.layer_mask(i) else { return false };
-        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)).filter(|l| !l.is_vector() && !l.locked)
+        let Some(l) = self
+            .current_drawing()
+            .and_then(|d| d.layers.get(i))
+            .filter(|l| !l.is_vector() && !l.is_symbol() && !l.locked)
         else {
             return false;
         };
@@ -263,7 +266,7 @@ impl Editor {
         self.sel.area.as_ref()?;
         let super::transform::Target::Layer(i) = self.transform_target()? else { return None };
         let l = self.current_drawing()?.layers.get(i)?;
-        (!l.is_vector() && !l.is_group()).then_some(i)
+        (!l.is_vector() && !l.is_group() && !l.is_symbol()).then_some(i)
     }
 
     /// The selected pixels of the selected layer, lifted now if they weren't (none when the
@@ -305,7 +308,7 @@ impl Editor {
         let pixels = lift.dropped(self.sel.filter);
         let before = self.snapshot();
         let mut found = false;
-        if let Some(scene) = self.project.scenes.get_mut(self.scene) {
+        if let Some(scene) = super::open_clip(&mut self.project, self.scene, self.entered.last().map(|x| x.clip)) {
             for row in &mut scene.layers {
                 for d in &mut row.drawings {
                     for l in d.layers.iter_mut().filter(|l| l.id == lift.layer) {

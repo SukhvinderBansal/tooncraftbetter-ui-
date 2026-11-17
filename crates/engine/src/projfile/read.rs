@@ -24,6 +24,7 @@ use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use crate::raster::Raster;
+use crate::symbol::{Symbol, SymbolUse, TIME};
 use crate::texture;
 use crate::transform::Transform;
 use crate::vector::path::{PathPoint, Subpath};
@@ -39,6 +40,7 @@ pub(super) const CLIP_VERSION: i64 = 5;
 const DRAWING_VERSION: i64 = 3;
 const LAYER_VERSION: i64 = 3;
 pub(super) const VECTOR_VERSION: i64 = 3;
+pub(super) const SYMBOL_VERSION: i64 = 2;
 const EDIT_VERSION: i64 = 6;
 
 /// The most JSON read from one file or row.
@@ -568,6 +570,12 @@ struct Reader {
     kept: Kept,
     /// The owner of each part kept, by UUID, across the scenes (for their pictures' rows).
     owner_of: HashMap<String, Owner>,
+    /// The canvas of the clip being read (the project's, or a symbol's own).
+    canvas: (u32, u32),
+    /// Each clip's id, given before any is read (symbol layers name clips read later), by UUID,
+    /// and which of them are symbols (listed, not scenes).
+    clip_ids: HashMap<String, Id>,
+    symbol_uuids: HashSet<String>,
 }
 
 impl Reader {
@@ -592,8 +600,13 @@ impl Reader {
     }
 
     fn clip(&mut self, uuid: &str, raw: &RawClip, fps: u32, number: usize) -> Clip {
-        let id = self.project.new_id();
-        let named = self.name(Kind::Object, id, Some(uuid));
+        let (id, named) = match self.clip_ids.get(uuid) {
+            Some(&id) => (id, self.uuids.get(&(Kind::Object, id)).is_some_and(|u| u == uuid)),
+            None => {
+                let id = self.project.new_id();
+                (id, self.name(Kind::Object, id, Some(uuid)))
+            }
+        };
         let mut cx = Cx { raw, clip: id, layers: HashSet::new(), drawings: HashSet::new(), owners: HashMap::new() };
         let mut rows = Vec::new();
         let mut background = None;
@@ -627,7 +640,7 @@ impl Reader {
         self.kept.scenes.insert(id, raw.kept.clone());
         self.owner_of.extend(cx.owners);
         if named {
-            let size = (self.project.width, self.project.height);
+            let size = self.canvas;
             let snap = Snap::Clip {
                 name: name.clone(),
                 fps,
@@ -999,6 +1012,29 @@ impl Reader {
                 self.layer_effects(cx, layer, owner, &mut l);
                 out.push(l);
             }
+            4 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > SYMBOL_VERSION) => {
+                self.skip("symbol layer past the most read or from a newer version");
+                self.keep_layer(cx, uuid, owner, path, 0);
+            }
+            4 => {
+                let clip = get(layer, "cl")
+                    .and_then(handle_id)
+                    .filter(|c| self.symbol_uuids.contains(*c))
+                    .and_then(|c| self.clip_ids.get(c))
+                    .copied();
+                match clip {
+                    Some(clip) => {
+                        self.layers_read += 1;
+                        let mut l = self.symbol_layer(uuid, layer, inherit, path, drawing, clip);
+                        self.layer_effects(cx, layer, owner, &mut l);
+                        out.push(l);
+                    }
+                    None => {
+                        self.skip("symbol layer of a clip not read");
+                        self.keep_layer(cx, uuid, owner, path, 0);
+                    }
+                }
+            }
             5 => {
                 let inner = [path, &[uuid.to_owned()]].concat();
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
@@ -1014,7 +1050,7 @@ impl Reader {
                     opacity: g.opacity,
                     fill_reference: g.fill_reference,
                     alpha_lock: false,
-                    pixels: Raster::new(self.project.width, self.project.height),
+                    pixels: Raster::new(self.canvas.0, self.canvas.1),
                     vector: None,
                     keyframes: g.keyframes,
                     effects: g.effects,
@@ -1024,6 +1060,7 @@ impl Reader {
                     blend: g.blend,
                     group: Some(Group { collapsed: g.collapsed, ..Group::default() }),
                     depth: path.len(),
+                    symbol: None,
                 });
             }
             k => {
@@ -1043,7 +1080,7 @@ impl Reader {
     ) -> DrawingLayer {
         let id = self.project.new_id();
         let named = self.name(Kind::Object, id, Some(uuid));
-        let mut pixels = Raster::new(self.project.width, self.project.height);
+        let mut pixels = Raster::new(self.canvas.0, self.canvas.1);
         let mut row = None;
         let (transform, keyframes) = placed(layer, 4);
         if let Some((shared, at)) = self.shared.get(uuid).cloned() {
@@ -1073,6 +1110,7 @@ impl Reader {
             blend: blend_of(layer, blending::NORMAL),
             group: None,
             depth: path.len(),
+            symbol: None,
         };
         if named {
             let snap = Snap::Pixel {
@@ -1123,7 +1161,7 @@ impl Reader {
             opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
             fill_reference: bool_at(layer, "Fr").unwrap_or(false),
             alpha_lock: false,
-            pixels: Raster::new(self.project.width, self.project.height),
+            pixels: Raster::new(self.canvas.0, self.canvas.1),
             vector: Some(art),
             keyframes,
             effects: Vec::new(),
@@ -1133,6 +1171,7 @@ impl Reader {
             blend: blend_of(layer, blending::NORMAL),
             group: None,
             depth: path.len(),
+            symbol: None,
         };
         l.redraw();
         if named {
@@ -1154,6 +1193,86 @@ impl Reader {
                 blend: l.blend,
             };
             self.record((Kind::Object, id), layer, 1, path, inherit, snap);
+        }
+        l
+    }
+
+    /// A symbol layer showing clip `clip` (its picture is drawn once the clips are read).
+    fn symbol_layer(
+        &mut self,
+        uuid: &str,
+        layer: &Value,
+        inherit: Inherit,
+        path: &[String],
+        drawing: Id,
+        clip: Id,
+    ) -> DrawingLayer {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let (transform, mut keyframes) = placed(layer, SYMBOL_VERSION);
+        // the older form keeps its Time as a channel: one key is only the plain value
+        let time = if i64_at(layer, "v").unwrap_or(SYMBOL_VERSION) < SYMBOL_VERSION {
+            let t = get(layer, "t");
+            if let Some(mut c) = Keyframes::from_inline(TIME, t).filter(|_| keyframes.channel(TIME).is_none()) {
+                c.kind = crate::keyframes::INT;
+                for k in &mut c.keys {
+                    if let crate::keyframes::KeyValue::Float(v) = k.value {
+                        k.value = crate::keyframes::KeyValue::Int(v.trunc() as i64);
+                    }
+                }
+                keyframes.channels.retain(|k| k.id != TIME);
+                keyframes.channels.push(c);
+            }
+            t.and_then(super::json::first_number).unwrap_or(1.0)
+        } else {
+            f64_at(layer, "t").unwrap_or(1.0)
+        };
+        let lo = get(layer, "lo");
+        let symbol = SymbolUse {
+            clip,
+            time: time.clamp(1.0, MOST_FRAMES as f64) as u32,
+            own_rate: bool_at(layer, "oFR").unwrap_or(true),
+            muted: bool_at(layer, "mu").unwrap_or(false),
+            looping: lo.and_then(|l| bool_at(l, "en")).unwrap_or(true),
+            mode: if lo.and_then(|l| i64_at(l, "md")) == Some(1) { LoopMode::Boomerang } else { LoopMode::Normal },
+            loop_bounds: (lo.and_then(|l| i64_at(l, "s")), lo.and_then(|l| i64_at(l, "e"))),
+        };
+        let l = DrawingLayer {
+            id,
+            name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
+            visible: inherit.visible && bool_at(layer, "Vi").unwrap_or(true),
+            locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
+            opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
+            fill_reference: bool_at(layer, "Fr").unwrap_or(false),
+            alpha_lock: false,
+            pixels: Raster::new(self.canvas.0, self.canvas.1),
+            vector: None,
+            keyframes,
+            effects: Vec::new(),
+            transform,
+            groups: Vec::new(),
+            masking: Masking::read(get(layer, "MD")),
+            blend: blend_of(layer, Blend::PassThrough),
+            group: None,
+            depth: path.len(),
+            symbol: Some(symbol),
+        };
+        if named {
+            let snap = Snap::Symbol {
+                drawing,
+                name: l.name.clone(),
+                visible: l.visible,
+                locked: l.locked,
+                opacity: l.opacity,
+                fill_reference: l.fill_reference,
+                keyframes: l.keyframes.clone(),
+                transform: l.transform,
+                effects: Vec::new(),
+                masking: l.masking,
+                blend: l.blend,
+                symbol: l.symbol.clone().unwrap_or_else(|| SymbolUse::new(clip)),
+            };
+            self.record((Kind::Object, id), layer, 4, path, inherit, snap);
         }
         l
     }
@@ -1304,7 +1423,8 @@ impl Reader {
     /// Reads drawing layer `l`'s effects from its record `layer`.
     fn layer_effects(&mut self, cx: &mut Cx, layer: &Value, owner: Owner, l: &mut DrawingLayer) {
         l.effects = self.effects(cx, layer, owner, l.id);
-        if let Some(Record { snap: Snap::Pixel { effects, .. }, .. }) = self.kept.records.get_mut(&(Kind::Object, l.id))
+        if let Some(Record { snap: Snap::Pixel { effects, .. } | Snap::Symbol { effects, .. }, .. }) =
+            self.kept.records.get_mut(&(Kind::Object, l.id))
         {
             *effects = l.effects.iter().map(|e| e.id).collect();
         }
@@ -1664,7 +1784,22 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         layers_read: 0,
         kept: Kept::default(),
         owner_of: HashMap::new(),
+        canvas: (head.size.0.clamp(MIN_SIDE, MAX_SIDE), head.size.1.clamp(MIN_SIDE, MAX_SIDE)),
+        clip_ids: HashMap::new(),
+        symbol_uuids: HashSet::new(),
     };
+    // every clip's id first: symbol layers name clips read after them
+    for uuid in head.scenes.iter().chain(&head.clips) {
+        if is_plain(uuid) && !r.clip_ids.contains_key(uuid) {
+            let id = r.project.new_id();
+            if r.name(Kind::Object, id, Some(uuid)) {
+                r.clip_ids.insert(uuid.clone(), id);
+            }
+        }
+    }
+    let symbol_list: Vec<String> =
+        head.clips.iter().filter(|c| !head.scenes.contains(c) && r.clip_ids.contains_key(*c)).cloned().collect();
+    r.symbol_uuids = symbol_list.iter().cloned().collect();
     let mut scenes: Vec<String> = Vec::new();
     let mut newer = false;
     for (i, uuid) in head.scenes.iter().enumerate() {
@@ -1699,8 +1834,31 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             Error::Damaged("no scene could be read".into())
         });
     }
-    for _ in head.scenes.len()..head.clips.len() {
-        r.skip("symbol (a scene of its own inside scenes)");
+    // the symbols' own clips, each on its own canvas
+    let mut symbols_read: Vec<String> = Vec::new();
+    for (i, uuid) in symbol_list.iter().enumerate() {
+        if symbols_read.contains(uuid) {
+            continue;
+        }
+        let Some(bytes) = src.file(&format!("Animations/{uuid}.tsanim")) else {
+            r.skip("missing symbol");
+            continue;
+        };
+        match raw_clip(&bytes) {
+            Ok(raw) => {
+                let size = get(&raw.clip, "re").map_or(head.size, |re| (side(i64_at(re, "w")), side(i64_at(re, "h"))));
+                r.canvas = size;
+                let mut clip = r.clip(uuid, &raw, head.fps, i + 1);
+                if str_at(&raw.clip, "na").is_none() {
+                    clip.name = format!("Symbol {}", i + 1);
+                }
+                r.canvas = head.size;
+                r.project.symbols.push(Symbol { clip, width: size.0, height: size.1 });
+                symbols_read.push(uuid.clone());
+            }
+            Err(ClipError::Newer) => r.skip("symbol from a newer version"),
+            Err(ClipError::Damaged) => r.skip("damaged symbol"),
+        }
     }
     // picture rows no layer of ours holds: with the kept layer they belong to, else the project's
     for (at, row) in head.shared.iter().enumerate() {
@@ -1720,10 +1878,12 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     pk.edit = head.edit;
     pk.scenes = head.scenes;
     pk.textures = r.textures;
-    other_files(src, &scenes, &mut pk);
+    let clips_read: Vec<String> = scenes.iter().chain(&symbols_read).cloned().collect();
+    other_files(src, &clips_read, &mut pk);
     pk.scenes_read = scenes;
     let mut kept = r.kept;
     kept.project = Some(pk);
     project.file = project.file.with_kept(kept);
+    project.show_every_symbol();
     Ok(Opened { project, state, skipped: r.skipped.into_iter().collect() })
 }

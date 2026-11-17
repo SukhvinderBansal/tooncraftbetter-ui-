@@ -442,6 +442,7 @@ impl State {
         self.editor.set_temporary_pivot(p.on(Pref::TemporaryPivots));
         self.editor.set_selection_visibility(p.number(Pref::SelectionMask));
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
+        self.editor.set_symbol_context(p.on(Pref::SymbolContext), p.number(Pref::SymbolContextOpacity));
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),
             rotate_with_two_fingers: p.on(Pref::RotateWithFingers),

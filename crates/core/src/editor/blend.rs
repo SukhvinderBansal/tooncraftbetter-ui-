@@ -10,7 +10,7 @@ impl Editor {
     /// layer or a group); none on an empty frame.
     pub fn drawing_layer_blend(&self) -> Option<(Blend, bool)> {
         let l = self.current_drawing()?.layers.get(self.selected_drawing_layer())?;
-        Some((l.blend, l.is_vector() || l.is_group()))
+        Some((l.blend, l.is_vector() || l.is_group() || l.is_symbol()))
     }
 
     /// The selected row's blend mode.
@@ -22,7 +22,7 @@ impl Editor {
     pub fn set_drawing_layer_blend(&mut self, blend: Blend) -> bool {
         let i = self.selected_drawing_layer();
         self.edit_drawing_layer(i, |l| {
-            (l.is_vector() || l.is_group() || !blend.is_pass_through())
+            (l.is_vector() || l.is_group() || l.is_symbol() || !blend.is_pass_through())
                 && std::mem::replace(&mut l.blend, blend) != blend
         })
     }

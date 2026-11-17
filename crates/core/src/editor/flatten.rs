@@ -107,7 +107,9 @@ impl Editor {
 
     /// Whether layer `index`'s menu offers Rasterize: every layer but a pixel layer.
     pub fn can_rasterize_layer(&self, index: usize) -> bool {
-        self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(|l| l.is_vector() || l.is_group())
+        self.current_drawing()
+            .and_then(|d| d.layers.get(index))
+            .is_some_and(|l| l.is_vector() || l.is_group() || l.is_symbol())
     }
 
     /// Rasterize: layer `index` (a vector layer, or a group with what is in it) made one pixel layer
@@ -239,9 +241,18 @@ impl Editor {
             let (depth, parents) = (above.depth, above.groups.clone());
             let blocks: Vec<&[AnimationLayer]> =
                 tops.iter().filter_map(|&k| clip.layers.get(k..block_end(&clip.layers, k))).collect();
+            // symbols show the frames of their clips each frame shows
+            let symbols = clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).any(|l| l.is_symbol());
             let pictures: Vec<(u32, Raster)> = (first..=last)
                 .map(|f| {
-                    let shown = rows_picture(&blocks, f, fps, size, cap);
+                    let shown = if symbols {
+                        let c = e.project.with_symbols_at(clip, f, size);
+                        let blocks: Vec<&[AnimationLayer]> =
+                            tops.iter().filter_map(|&k| c.layers.get(k..block_end(&c.layers, k))).collect();
+                        rows_picture(&blocks, f, fps, size, cap)
+                    } else {
+                        rows_picture(&blocks, f, fps, size, cap)
+                    };
                     (f, into_space(shown, parents_at(&parents, i64::from(f) - 1)))
                 })
                 .collect();

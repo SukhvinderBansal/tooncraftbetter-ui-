@@ -1,0 +1,650 @@
+//! Symbols: clips of their own, shown inside drawings by symbol layers.
+//!
+//! A symbol clip is a clip like a scene (rows, drawings, a paper, a rate) with its own canvas size,
+//! kept in the project's list of symbols, never among its scenes. A symbol layer is a layer of a
+//! drawing that shows one frame of a symbol clip: counted from its drawing's first frame, starting
+//! at its Time (the clip's frame shown there, from 1), at the clip's own rate or one clip frame a
+//! frame, round and round or back and forth while it loops, or as its Time keys say. Its picture
+//! is that frame drawn over nothing (the clip's paper left out) in the clip's own pixels from its
+//! top left, cut to its own canvas's size; its transform places it like any layer's.
+//!
+//! A symbol layer's picture is made for the frame being drawn (see [`show_symbols`]); a clip that
+//! is already being drawn further out (a symbol inside itself) shows nothing.
+
+use std::collections::HashMap;
+
+use crate::colour::Rgba;
+use crate::easing::EaseKind;
+use crate::export::render::{self, Resampling};
+use crate::geom::{IRect, Vec2};
+use crate::keyframes::{KeyValue, Keyframes};
+use crate::playback::LoopMode;
+use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project, take_in};
+use crate::raster::Raster;
+use crate::transform::Transform;
+
+/// The Time channel of a symbol layer's keys (whole frames of its clip).
+pub const TIME: &str = "ti";
+
+/// The most a symbol's Time can be set to by its slider.
+pub const MAX_TIME_SLIDER: u32 = 100;
+
+/// A symbol clip and its canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symbol {
+    pub clip: Clip,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a symbol layer shows: which clip, and how its frames run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SymbolUse {
+    pub clip: Id,
+    /// The clip's frame shown at the drawing's first frame (from 1).
+    pub time: u32,
+    /// Its clip runs at its own rate (else one clip frame each frame).
+    pub own_rate: bool,
+    /// The sound inside it is silent.
+    pub muted: bool,
+    /// It starts over past its clip's end, round and round or back and forth (`mode`, kept while
+    /// it doesn't loop).
+    pub looping: bool,
+    pub mode: LoopMode,
+    /// The loop's start and end as a file keeps them (never used).
+    pub loop_bounds: (Option<i64>, Option<i64>),
+}
+
+impl SymbolUse {
+    /// A symbol layer's settings as new ones have them: from the clip's first frame, at its own
+    /// rate, round and round.
+    pub fn new(clip: Id) -> SymbolUse {
+        SymbolUse {
+            clip,
+            time: 1,
+            own_rate: true,
+            muted: false,
+            looping: true,
+            mode: LoopMode::Normal,
+            loop_bounds: (None, None),
+        }
+    }
+
+    /// The frame of its clip (from 1) shown `local` frames into its drawing, with `keys` its
+    /// layer's keys, the drawing's clip at `parent_fps`, its own at `clip_fps` and reaching
+    /// `last`. Past its clip's end without a loop it is a frame with nothing on it.
+    pub fn frame_at(&self, keys: &Keyframes, local: i64, parent_fps: u32, clip_fps: u32, last: u32) -> u32 {
+        let rate = if self.own_rate { f64::from(clip_fps.max(1)) / f64::from(parent_fps.max(1)) } else { 1.0 };
+        // from `value` at `from` on: played at the rate, looped
+        let played = |value: f64, from: i64| -> f64 {
+            if local < from {
+                return value;
+            }
+            let f = value + (local - from) as f64 * rate;
+            if self.looping { looped(f, last, self.mode) } else { f }
+        };
+        let value = |k: &crate::keyframes::Key| match k.value {
+            KeyValue::Int(v) => v as f64,
+            KeyValue::Float(v) => f64::from(v),
+            _ => f64::from(self.time),
+        };
+        let f = match keys.channel(TIME) {
+            Some(c) => match (c.keys.first(), c.keys.last()) {
+                (Some(first), _) if local < first.frame => value(first),
+                (_, Some(end)) if local > end.frame => {
+                    // past the last key the clip plays on from there, unless it holds
+                    if end.easing.kind == EaseKind::Hold { value(end) } else { played(value(end), end.frame) }
+                }
+                (_, Some(end)) if local == end.frame => value(end),
+                _ => c.float_at(local).map_or(f64::from(self.time), |v| f64::from(v).trunc()),
+            },
+            None => played(f64::from(self.time.max(1)), 0),
+        };
+        if f.is_finite() { f.floor().clamp(1.0, f64::from(u32::MAX)) as u32 } else { 1 }
+    }
+}
+
+/// Frame `f` (from 1, not whole) brought back into a clip of `last` frames: round and round, or
+/// back and forth.
+fn looped(f: f64, last: u32, mode: LoopMode) -> f64 {
+    let n = f64::from(last.max(1));
+    match mode {
+        LoopMode::Normal => 1.0 + (f - 1.0).rem_euclid(n),
+        LoopMode::Boomerang if n <= 1.0 => 1.0,
+        LoopMode::Boomerang => {
+            let x = f - 1.0;
+            let turns = (x / (n - 1.0)).trunc();
+            let at = x % (n - 1.0);
+            if (turns as i64) % 2 == 0 { 1.0 + at } else { n - at }
+        }
+    }
+}
+
+/// The most frames of symbol clips kept drawn at once.
+const MOST_FRAMES_KEPT: usize = 64;
+
+/// The pictures of symbol clips' frames made so far, and what each symbol layer was last given.
+#[derive(Clone, Debug, Default)]
+pub struct SymbolPictures {
+    /// Each clip's frames drawn, in its own pixels, by the clip's id and frame.
+    frames: HashMap<(Id, u32), Raster>,
+    /// The clip, frame and canvas each symbol layer's picture shows, by the layer's id.
+    shown: HashMap<Id, (Id, u32, (u32, u32))>,
+}
+
+impl SymbolPictures {
+    /// Forgets every picture (what symbols hold has changed, or the layers' pictures were put
+    /// back as they were).
+    pub fn forget(&mut self) {
+        self.frames.clear();
+        self.shown.clear();
+    }
+}
+
+impl Project {
+    /// The symbol clip `id`.
+    pub fn symbol(&self, id: Id) -> Option<&Symbol> {
+        self.symbols.iter().find(|s| s.clip.id == id)
+    }
+
+    pub fn symbol_mut(&mut self, id: Id) -> Option<&mut Symbol> {
+        self.symbols.iter_mut().find(|s| s.clip.id == id)
+    }
+
+    /// A new symbol layer `name` showing clip `clip`, left where the clip's pixels lie on the canvas
+    /// (turning and scaling about `pivot`).
+    pub fn new_symbol_layer(&mut self, name: &str, clip: Id, pivot: Vec2) -> DrawingLayer {
+        DrawingLayer {
+            symbol: Some(SymbolUse::new(clip)),
+            blend: crate::blending::Blend::PassThrough,
+            transform: Transform::still_at(pivot),
+            ..self.new_drawing_layer(name)
+        }
+    }
+
+    /// The name the next symbol made gets: "Symbol N", N one more than the symbols there are.
+    pub fn next_symbol_name(&self) -> String {
+        format!("Symbol {}", self.symbols.len() + 1)
+    }
+
+    /// A new symbol clip `name` of `size` at `fps` holding `layers`, over a white paper.
+    fn new_symbol(&mut self, name: &str, size: (u32, u32), fps: u32, layers: Vec<AnimationLayer>) -> Id {
+        let id = self.new_id();
+        let clip = Clip {
+            id,
+            name: name.to_owned(),
+            fps,
+            layers,
+            background: Rgba::WHITE,
+            background_visible: true,
+            thumbnail_frame: 1,
+        };
+        let (width, height) = size;
+        self.symbols.push(Symbol { clip, width, height });
+        id
+    }
+
+    /// Create Symbol on drawing `index` of row `row` of `clip` (whose canvas is `size`): the drawing
+    /// moves, layers and all, into a new symbol clip ("Symbol N", the clip's size and rate) on its
+    /// row "Layer 1" from frame 1, and a new drawing over the same frames takes its place holding
+    /// one symbol layer "Layer 1" showing it, which leaves everything where it was. The new
+    /// layer's id; none when there is no such drawing on a row of drawings.
+    pub fn symbol_from_drawing(&mut self, clip: &mut Clip, size: (u32, u32), row: usize, index: usize) -> Option<Id> {
+        let r = clip.layers.get(row).filter(|r| !r.is_group())?;
+        let d = r.drawings.get(index)?.clone();
+        let frame = d.start;
+        let centre = drawing_centre(&d, frame, clip.fps);
+        let mut moved = d.clone();
+        moved.start = 1;
+        let mut inner = self.new_animation_layer("Layer 1");
+        inner.drawings = vec![moved];
+        let name = self.next_symbol_name();
+        let symbol = self.new_symbol(&name, size, clip.fps, vec![inner]);
+        let layer = self.new_symbol_layer("Layer 1", symbol, centre);
+        let id = layer.id;
+        let replacement = Drawing { id: self.new_id(), start: d.start, length: d.length, layers: vec![layer] };
+        let (fps, outer) = (clip.fps, clip.id);
+        let slot = clip.layers.get_mut(row)?.drawings.get_mut(index)?;
+        *slot = replacement;
+        let mut pictures = SymbolPictures::default();
+        show_drawing(&self.symbols, fps, size, slot, 0, &mut pictures, &mut vec![outer]);
+        Some(id)
+    }
+
+    /// Create Symbol on the rows of `clip` (whose canvas is `size`) at `tops`, each with what is in
+    /// it: they move, keeping their frames and order, into a new symbol clip (named `name`, else
+    /// "Symbol N"; the clip's size and rate), and a new row of that name takes the top one's place,
+    /// holding one drawing from frame 1 to the latest frame they reached with one symbol layer
+    /// "Layer 1" showing it, which leaves everything where it was at `frame`. The new row's
+    /// place; none when there is nothing to move.
+    pub fn symbol_from_rows(
+        &mut self,
+        clip: &mut Clip,
+        size: (u32, u32),
+        tops: &[usize],
+        name: Option<String>,
+        frame: u32,
+    ) -> Option<usize> {
+        let mut tops: Vec<usize> = tops.iter().copied().filter(|&i| i < clip.layers.len()).collect();
+        tops.sort_unstable();
+        tops.dedup();
+        // what is inside another top is moved with it
+        let blocks: Vec<(usize, usize)> =
+            tops.iter().map(|&i| (i, crate::groups::block_end(&clip.layers, i))).collect();
+        let blocks: Vec<(usize, usize)> =
+            blocks.iter().copied().filter(|&(i, _)| !blocks.iter().any(|&(o, e)| o < i && i < e)).collect();
+        let &(first, _) = blocks.first()?;
+        let depth = clip.layers.get(first)?.depth;
+        let last = blocks.iter().map(|&(i, _)| clip.last_frame(i)).max().unwrap_or(1).max(1);
+        let centre = rows_centre(clip, &blocks, frame).unwrap_or(Vec2::ZERO);
+        let mut moved = Vec::new();
+        for &(i, end) in blocks.iter().rev() {
+            let block: Vec<AnimationLayer> = clip.layers.drain(i..end.min(clip.layers.len())).collect();
+            let base = block.first().map_or(0, |r| r.depth);
+            moved.splice(
+                0..0,
+                block.into_iter().map(|mut r| {
+                    r.depth -= base.min(r.depth);
+                    r
+                }),
+            );
+        }
+        let name = name.unwrap_or_else(|| self.next_symbol_name());
+        let symbol = self.new_symbol(&name, size, clip.fps, moved);
+        if let Some(s) = self.symbol_mut(symbol) {
+            s.clip.settle_groups();
+        }
+        let layer = self.new_symbol_layer("Layer 1", symbol, centre);
+        let mut row = self.new_animation_layer(&name);
+        row.depth = depth;
+        row.drawings = vec![Drawing { id: self.new_id(), start: 1, length: last, layers: vec![layer] }];
+        let at = first.min(clip.layers.len());
+        clip.layers.insert(at, row);
+        clip.settle_groups();
+        let mut pictures = SymbolPictures::default();
+        let (fps, outer) = (clip.fps, clip.id);
+        if let Some(d) = clip.layers.get_mut(at).and_then(|r| r.drawings.first_mut()) {
+            let local = i64::from(frame) - 1;
+            show_drawing(&self.symbols, fps, size, d, local, &mut pictures, &mut vec![outer]);
+        }
+        Some(at)
+    }
+}
+
+/// The middle of what drawing `d` shows at scene frame `frame`, in its row's space: the box round
+/// its layers as they lie; the origin when nothing is drawn.
+fn drawing_centre(d: &Drawing, frame: u32, fps: u32) -> Vec2 {
+    let local = i64::from(frame) - i64::from(d.start);
+    let mut b = None;
+    for l in d.layers.iter().filter(|l| !l.is_group()) {
+        take_in(&mut b, l.matrix_at(local, fps, false), bounds(l));
+    }
+    b.map_or(Vec2::ZERO, |[x0, y0, x1, y1]| Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+}
+
+/// The middle of what the rows of `blocks` show at scene frame `frame` on the canvas.
+fn rows_centre(clip: &Clip, blocks: &[(usize, usize)], frame: u32) -> Option<Vec2> {
+    let times = clip.row_times(frame);
+    let mut b = None;
+    for &(i, end) in blocks {
+        for k in i..end {
+            let (Some(row), Some(Some(time))) = (clip.layers.get(k), times.get(k)) else { continue };
+            let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) else { continue };
+            let local = i64::from(time.frame) - i64::from(d.start);
+            for l in d.layers.iter().filter(|l| !l.is_group()) {
+                take_in(&mut b, row.world_at(l, time, local, clip.fps, false), bounds(l));
+            }
+        }
+    }
+    b.map(|[x0, y0, x1, y1]| Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+}
+
+/// The box round what layer `l` shows, in its own pixels.
+fn bounds(l: &DrawingLayer) -> IRect {
+    match &l.vector {
+        Some(art) => art.bounds(),
+        None => l.pixels.painted_bounds(),
+    }
+}
+
+/// Gives every symbol layer of the drawings `clip` shows at frame `frame` (from 1) the picture of
+/// its clip's frame there, cut to `canvas` (the clip's canvas), with `symbols` the project's
+/// symbol clips (`clip` not among them while it is being changed: see [`Project::show_symbols`]).
+pub fn show_symbols(
+    symbols: &[Symbol],
+    clip: &mut Clip,
+    frame: u32,
+    canvas: (u32, u32),
+    pictures: &mut SymbolPictures,
+) {
+    show_in(symbols, clip, frame, canvas, pictures, &mut vec![clip.id]);
+}
+
+fn show_in(
+    symbols: &[Symbol],
+    clip: &mut Clip,
+    frame: u32,
+    canvas: (u32, u32),
+    pictures: &mut SymbolPictures,
+    chain: &mut Vec<Id>,
+) {
+    if !clip.layers.iter().any(|r| r.drawings.iter().any(|d| d.layers.iter().any(|l| l.symbol.is_some()))) {
+        return;
+    }
+    let times = clip.row_times(frame);
+    let fps = clip.fps;
+    for (row, time) in clip.layers.iter_mut().zip(times) {
+        let Some(time) = time else { continue };
+        let Some(d) = row.drawings.iter_mut().find(|d| d.covers(time.frame)) else { continue };
+        let local = i64::from(time.frame) - i64::from(d.start);
+        show_drawing(symbols, fps, canvas, d, local, pictures, chain);
+    }
+}
+
+/// Gives the symbol layers of drawing `d`, `local` frames into it in a clip at `fps` on `canvas`,
+/// their pictures.
+fn show_drawing(
+    symbols: &[Symbol],
+    fps: u32,
+    canvas: (u32, u32),
+    d: &mut Drawing,
+    local: i64,
+    pictures: &mut SymbolPictures,
+    chain: &mut Vec<Id>,
+) {
+    for l in d.layers.iter_mut() {
+        let Some(u) = l.symbol.as_ref() else { continue };
+        let found = symbols.iter().find(|s| s.clip.id == u.clip);
+        let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
+        let want = (u.clip, at, canvas);
+        if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
+            continue;
+        }
+        let picture = match found {
+            Some(s) if !chain.contains(&u.clip) => clip_frame(symbols, s, at, pictures, chain),
+            _ => Raster::new(canvas.0, canvas.1),
+        };
+        l.pixels = fitted(picture, canvas);
+        pictures.shown.insert(l.id, want);
+    }
+}
+
+/// Gives the symbol layers of every drawing of `clip` the picture of their drawing's first frame.
+fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pictures: &mut SymbolPictures) {
+    let (fps, id) = (clip.fps, clip.id);
+    for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()) {
+        if d.layers.iter().any(|l| l.symbol.is_some()) {
+            show_drawing(symbols, fps, canvas, d, 0, pictures, &mut vec![id]);
+        }
+    }
+}
+
+/// Symbol `s`'s frame `frame` drawn over nothing in its own pixels (its symbol layers showing their
+/// frames there; a clip already in `chain` shows nothing).
+fn clip_frame(
+    symbols: &[Symbol],
+    s: &Symbol,
+    frame: u32,
+    pictures: &mut SymbolPictures,
+    chain: &mut Vec<Id>,
+) -> Raster {
+    let key = (s.clip.id, frame);
+    if let Some(r) = pictures.frames.get(&key) {
+        return r.clone();
+    }
+    let (w, h) = (s.width.max(1), s.height.max(1));
+    let mut clip = s.clip.clone();
+    clip.background_visible = false;
+    chain.push(s.clip.id);
+    show_in(symbols, &mut clip, frame, (w, h), pictures, chain);
+    chain.pop();
+    let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+    let bytes = render::frame(&clip, frame, (w, h), w, h, Resampling::Standard, cap);
+    let mut r = Raster::new(w, h);
+    r.paste(0, 0, w, h, &bytes);
+    r.drop_clear_tiles();
+    // a long symbol played through keeps its latest frames only
+    if pictures.frames.len() >= MOST_FRAMES_KEPT {
+        pictures.frames.clear();
+    }
+    pictures.frames.insert(key, r.clone());
+    r
+}
+
+/// `picture` made `canvas`'s size: what lies inside it from the top left, unscaled.
+fn fitted(picture: Raster, canvas: (u32, u32)) -> Raster {
+    if (picture.width(), picture.height()) == canvas {
+        return picture;
+    }
+    let mut out = Raster::new(canvas.0, canvas.1);
+    if let Some((r, bytes)) = picture.cropped() {
+        out.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+    }
+    out
+}
+
+impl Project {
+    /// Gives every symbol layer showing at frame `frame` of scene `scene` (or, with `symbol`, of
+    /// that symbol clip) the picture of its clip's frame there.
+    pub fn show_symbols(&mut self, scene: usize, symbol: Option<Id>, frame: u32, pictures: &mut SymbolPictures) {
+        match symbol {
+            None => {
+                let canvas = (self.width, self.height);
+                let Project { scenes, symbols, .. } = self;
+                if let Some(clip) = scenes.get_mut(scene) {
+                    show_symbols(symbols, clip, frame, canvas, pictures);
+                }
+            }
+            Some(id) => {
+                let Some(i) = self.symbols.iter().position(|s| s.clip.id == id) else { return };
+                // taken out while it changes: inside itself it shows nothing
+                let Some(s) = self.symbols.get_mut(i) else { return };
+                let canvas = (s.width, s.height);
+                let mut clip = std::mem::replace(&mut s.clip, empty_clip(id));
+                show_symbols(&self.symbols, &mut clip, frame, canvas, pictures);
+                if let Some(s) = self.symbols.get_mut(i) {
+                    s.clip = clip;
+                }
+            }
+        }
+    }
+
+    /// Gives every symbol layer of every drawing in the project the picture of its drawing's first
+    /// frame (as a project is read).
+    pub fn show_every_symbol(&mut self) {
+        let mut pictures = SymbolPictures::default();
+        let canvas = (self.width, self.height);
+        let Project { scenes, symbols, .. } = self;
+        for clip in scenes.iter_mut() {
+            show_first_frames(symbols, clip, canvas, &mut pictures);
+        }
+        for i in 0..self.symbols.len() {
+            let Some(s) = self.symbols.get_mut(i) else { continue };
+            let canvas = (s.width, s.height);
+            let id = s.clip.id;
+            let mut clip = std::mem::replace(&mut s.clip, empty_clip(id));
+            show_first_frames(&self.symbols, &mut clip, canvas, &mut pictures);
+            if let Some(s) = self.symbols.get_mut(i) {
+                s.clip = clip;
+            }
+        }
+    }
+
+    /// A copy of `clip` (on `canvas`) with its symbol layers showing frame `frame`, to draw.
+    pub fn with_symbols_at(&self, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Clip {
+        let mut c = clip.clone();
+        show_symbols(&self.symbols, &mut c, frame, canvas, &mut SymbolPictures::default());
+        c
+    }
+
+    /// Symbol clip `id`'s frame `frame` drawn over nothing in its own pixels.
+    pub fn symbol_picture(&self, id: Id, frame: u32) -> Option<Raster> {
+        let s = self.symbol(id)?;
+        Some(clip_frame(&self.symbols, s, frame, &mut SymbolPictures::default(), &mut Vec::new()))
+    }
+
+    /// Every symbol clip `clip` holds symbol layers of, and those they hold, in turn (each once).
+    pub fn symbols_in(&self, clip: &Clip) -> Vec<Id> {
+        let mut out = Vec::new();
+        let mut pending: Vec<Id> = uses(clip);
+        while let Some(id) = pending.pop() {
+            if out.contains(&id) {
+                continue;
+            }
+            out.push(id);
+            if let Some(s) = self.symbol(id) {
+                pending.extend(uses(&s.clip));
+            }
+        }
+        out
+    }
+}
+
+/// The clips the symbol layers of `clip` show.
+fn uses(clip: &Clip) -> Vec<Id> {
+    clip.layers
+        .iter()
+        .flat_map(|r| &r.drawings)
+        .flat_map(|d| &d.layers)
+        .filter_map(|l| l.symbol.as_ref().map(|u| u.clip))
+        .collect()
+}
+
+/// A clip holding nothing, standing in for one taken out.
+fn empty_clip(id: Id) -> Clip {
+    Clip {
+        id,
+        name: String::new(),
+        fps: crate::project::DEFAULT_FPS,
+        layers: Vec::new(),
+        background: Rgba::WHITE,
+        background_visible: false,
+        thumbnail_frame: 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::easing::Easing;
+    use crate::keyframes::{Channel, INT, Key};
+
+    fn keyed(keys: &[(i64, i64, EaseKind)]) -> Keyframes {
+        let mut c = Channel::new(TIME, INT);
+        c.keys = keys
+            .iter()
+            .map(|&(frame, v, kind)| Key {
+                frame,
+                value: KeyValue::Int(v),
+                easing: Easing { kind, ..Easing::default() },
+            })
+            .collect();
+        Keyframes { channels: vec![c] }
+    }
+
+    #[test]
+    fn a_symbol_runs_from_its_time_and_loops_round_or_back_and_forth() {
+        let none = Keyframes::default();
+        let mut u = SymbolUse::new(1);
+        let frames =
+            |u: &SymbolUse, n: i64, last: u32| (0..n).map(|k| u.frame_at(&none, k, 24, 24, last)).collect::<Vec<_>>();
+        assert_eq!(frames(&u, 9, 8), [1, 2, 3, 4, 5, 6, 7, 8, 1]);
+        u.time = 5;
+        assert_eq!(frames(&u, 5, 8), [5, 6, 7, 8, 1]);
+        u.time = 1;
+        u.mode = LoopMode::Boomerang;
+        assert_eq!(frames(&u, 8, 4), [1, 2, 3, 4, 3, 2, 1, 2]);
+        u.time = 3;
+        u.mode = LoopMode::Normal;
+        assert_eq!(frames(&u, 8, 4), [3, 4, 1, 2, 3, 4, 1, 2]);
+        // without the loop it runs on past the clip's end (frames with nothing on them)
+        u.looping = false;
+        assert_eq!(frames(&u, 4, 4), [3, 4, 5, 6]);
+        // a clip at 12 frames a second in a scene at 24: each of its frames shown twice
+        let u = SymbolUse::new(1);
+        assert_eq!((0..5).map(|k| u.frame_at(&none, k, 24, 12, 8)).collect::<Vec<_>>(), [1, 1, 2, 2, 3]);
+        let slow = SymbolUse { own_rate: false, ..u };
+        assert_eq!((0..3).map(|k| slow.frame_at(&none, k, 24, 12, 8)).collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn time_keys_tween_whole_frames_then_play_on_unless_held() {
+        let u = SymbolUse::new(1);
+        let keys = keyed(&[(0, 1, EaseKind::Linear), (3, 4, EaseKind::Linear)]);
+        let at = |k: &Keyframes, f: i64| u.frame_at(k, f, 24, 24, 20);
+        assert_eq!((0..7).map(|f| at(&keys, f)).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
+        let held = keyed(&[(0, 1, EaseKind::Linear), (3, 4, EaseKind::Hold)]);
+        assert_eq!((3..6).map(|f| at(&held, f)).collect::<Vec<_>>(), [4, 4, 4]);
+        // before the first key: its value; keyed below 1: the first frame
+        let late = keyed(&[(1, 0, EaseKind::Linear), (4, 3, EaseKind::Linear)]);
+        assert_eq!((0..5).map(|f| at(&late, f)).collect::<Vec<_>>(), [1, 1, 1, 2, 3]);
+    }
+
+    #[test]
+    fn create_symbol_moves_the_drawing_into_a_clip_and_shows_it_unchanged() {
+        let mut p = Project::new("s", 8, 8, 24);
+        let row = &mut p.scenes[0].layers[0];
+        row.drawings[0].length = 3;
+        row.drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &[255, 0, 0, 255].repeat(4));
+        let old = row.drawings[0].clone();
+        let mut clip = p.scenes[0].clone();
+        let id = p.symbol_from_drawing(&mut clip, (8, 8), 0, 0).unwrap();
+        let d = &clip.layers[0].drawings[0];
+        assert_ne!(d.id, old.id);
+        assert_eq!((d.start, d.length, d.layers.len()), (1, 3, 1));
+        let l = &d.layers[0];
+        assert_eq!((l.id, l.name.as_str()), (id, "Layer 1"));
+        let s = &p.symbols[0];
+        assert_eq!((s.clip.name.as_str(), s.width, s.height, s.clip.fps), ("Symbol 1", 8, 8, 24));
+        assert_eq!(l.symbol.as_ref().map(|u| u.clip), Some(s.clip.id));
+        // the old drawing, ids and all, on the clip's "Layer 1" from frame 1
+        let inner = &s.clip.layers[0];
+        assert_eq!(inner.name, "Layer 1");
+        assert_eq!((inner.drawings[0].id, inner.drawings[0].start, inner.drawings[0].length), (old.id, 1, 3));
+        // shown where it was: the layer's picture is the clip's frame, placed as it lay
+        assert_eq!(l.pixels.pixel(3, 3), [255, 0, 0, 255]);
+        assert!(l.transform.is_identity());
+        assert_eq!(l.transform.pivot, Some(Vec2::new(3.0, 3.0)));
+        assert_eq!(p.next_symbol_name(), "Symbol 2");
+    }
+
+    #[test]
+    fn create_symbol_on_rows_puts_one_row_of_their_name_where_they_were() {
+        let mut p = Project::new("s", 8, 8, 24);
+        let mut top = p.new_animation_layer("Ink");
+        top.drawings[0].length = 4;
+        top.drawings[0].layers[0].pixels.paste(0, 0, 1, 1, &[0, 0, 255, 255]);
+        p.scenes[0].layers.insert(0, top);
+        let mut clip = p.scenes[0].clone();
+        let at = p.symbol_from_rows(&mut clip, (8, 8), &[0], Some("Ink".into()), 1).unwrap();
+        assert_eq!(at, 0);
+        let names: Vec<&str> = clip.layers.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Ink", "Layer 1"]);
+        let d = &clip.layers[0].drawings[0];
+        assert_eq!((d.start, d.length), (1, 4));
+        assert_eq!(d.layers[0].pixels.pixel(0, 0), [0, 0, 255, 255]);
+        let s = &p.symbols[0];
+        assert_eq!(s.clip.name, "Ink");
+        assert_eq!(s.clip.layers.len(), 1);
+        // its frames go on with the symbol: frame 3 shows the clip's frame 3
+        let mut pictures = SymbolPictures::default();
+        show_symbols(&p.symbols, &mut clip, 3, (8, 8), &mut pictures);
+        assert_eq!(clip.layers[0].drawings[0].layers[0].pixels.pixel(0, 0), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_symbol_inside_itself_shows_nothing_there() {
+        let mut p = Project::new("s", 4, 4, 24);
+        let mut clip = p.scenes[0].clone();
+        clip.layers[0].drawings[0].layers[0].pixels.paste(0, 0, 1, 1, &[0, 255, 0, 255]);
+        p.symbol_from_drawing(&mut clip, (4, 4), 0, 0).unwrap();
+        // the clip's own drawing gets a symbol layer of the clip itself
+        let id = p.symbols[0].clip.id;
+        let own = p.new_symbol_layer("Me", id, Vec2::ZERO);
+        p.symbols[0].clip.layers[0].drawings[0].layers.insert(0, own);
+        let mut pictures = SymbolPictures::default();
+        show_symbols(&p.symbols, &mut clip, 1, (4, 4), &mut pictures);
+        assert_eq!(clip.layers[0].drawings[0].layers[0].pixels.pixel(0, 0), [0, 255, 0, 255]);
+        assert_eq!(p.symbols_in(&clip), [id]);
+    }
+}

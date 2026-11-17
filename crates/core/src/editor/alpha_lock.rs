@@ -11,7 +11,7 @@ impl Editor {
         let row = self.clip().and_then(|c| c.layers.get(self.layer));
         let layer = self.current_drawing().and_then(|d| d.layers.get(k));
         match (row, layer) {
-            (Some(r), Some(l)) => !l.is_vector() && !l.is_group() && (l.alpha_lock || r.alpha_lock),
+            (Some(r), Some(l)) => !l.is_vector() && !l.is_group() && !l.is_symbol() && (l.alpha_lock || r.alpha_lock),
             _ => false,
         }
     }
@@ -31,7 +31,7 @@ impl Editor {
     /// a vector layer's or a group's.
     pub fn toggle_layer_alpha_lock(&mut self, index: usize) -> bool {
         self.edit_drawing_layer(index, |l| {
-            if l.is_vector() || l.is_group() {
+            if l.is_vector() || l.is_group() || l.is_symbol() {
                 return false;
             }
             l.alpha_lock = !l.alpha_lock;

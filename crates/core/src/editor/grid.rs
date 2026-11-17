@@ -1026,7 +1026,8 @@ impl Editor {
             DrawingAction::ReverseDrawings => self.reverse_drawings(),
             DrawingAction::Clear => self.clear_chosen_drawings(),
             DrawingAction::Delete => self.delete_chosen_drawings(),
-            DrawingAction::CreateSymbol | DrawingAction::ExtendToEnd => false,
+            DrawingAction::CreateSymbol => target.is_some_and(|(row, id)| self.create_symbol_from_drawing(row, id)),
+            DrawingAction::ExtendToEnd => false,
         }
     }
 

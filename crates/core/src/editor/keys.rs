@@ -77,7 +77,11 @@ pub(super) fn value_of(t: &Transform, opacity: f32, keys: &Keyframes, channel: &
 
 /// The kind of value `channel` keeps.
 fn kind_of(channel: &str) -> u8 {
-    if channel == keyframes::POSITION { keyframes::POINT } else { keyframes::FLOAT }
+    match channel {
+        keyframes::POSITION => keyframes::POINT,
+        tooncraft_engine::symbol::TIME => keyframes::INT,
+        _ => keyframes::FLOAT,
+    }
 }
 
 /// Keys `channel` at `local` with `value` (the first key also on frame 0 when `first` asks and
@@ -303,6 +307,21 @@ pub(super) struct OpacityKeying {
 }
 
 impl OpacityKeying {
+    /// Whether keyframe mode adds keys.
+    pub(super) fn adds(&self) -> bool {
+        self.add
+    }
+
+    /// Whether a channel's first key also goes on the drawing's first frame.
+    pub(super) fn first_key(&self) -> bool {
+        self.first
+    }
+
+    /// Keys `channel` at the current frame with `value` (and `first` on frame 0 for a new one).
+    pub(super) fn key_at(&self, k: &mut Keyframes, channel: &str, value: KeyValue, first: Option<KeyValue>) {
+        key(k, channel, self.local, value, &self.easing, first);
+    }
+
     /// Sets `l`'s opacity to `opacity`: a key, or its plain value. Whether anything changed.
     pub fn apply(&self, l: &mut DrawingLayer, opacity: f32) -> bool {
         let keyed = l.keyframes.channel(keyframes::OPACITY).is_some();

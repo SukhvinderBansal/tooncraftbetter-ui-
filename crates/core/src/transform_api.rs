@@ -105,6 +105,7 @@ pub fn transform_action_icon(action: TransformAction) -> Icon {
         TransformAction::Duplicate => Icon::ActionDuplicate,
         TransformAction::MergeDown => Icon::MergeDown,
         TransformAction::EnterGroup => Icon::EnterGroup,
+        TransformAction::EditClip => Icon::ActionRename,
     }
 }
 

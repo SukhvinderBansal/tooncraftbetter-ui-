@@ -196,6 +196,8 @@ pub enum TransformAction {
     MergeDown,
     /// With a group chosen: the bottom layer (or row) right inside it is chosen instead.
     EnterGroup,
+    /// With a symbol layer chosen: its clip opened to edit.
+    EditClip,
 }
 
 /// The transform menu: where it points (interface units) and its groups of actions with labels.
@@ -590,7 +592,9 @@ impl Editor {
             return true;
         }
         let Some(Target::Layer(i)) = self.transform_target() else { return false };
-        self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.is_vector() && !l.is_group())
+        self.current_drawing()
+            .and_then(|d| d.layers.get(i))
+            .is_some_and(|l| !l.is_vector() && !l.is_group() && !l.is_symbol())
     }
 
     /// The mode waiting for the answer to whether to edit the layer's whole content.
@@ -716,7 +720,7 @@ impl Editor {
     /// middle when it has none: a group's box takes in what is in it.
     fn target_box(&mut self, t: Target) -> Option<([f32; 4], Vec2)> {
         let (frame, fx) = (self.frame, self.effects_enabled);
-        let clip = self.project.scenes.get(self.scene)?;
+        let clip = crate::editor::open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip))?;
         let cache = &mut self.xf.bounds;
         let (b, transform) = match t {
             Target::Layer(index) => {
@@ -754,7 +758,9 @@ impl Editor {
         self.settle_groups();
         let (frame, fps) = (self.frame, self.fps());
         let cache = &mut self.xf.bounds;
-        let Some(row) = self.project.scenes.get(self.scene).and_then(|c| c.layers.get(self.layer)) else {
+        let Some(row) = crate::editor::open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip))
+            .and_then(|c| c.layers.get(self.layer))
+        else {
             return false;
         };
         let Some(k) = row.drawing_at(frame) else { return false };
@@ -766,10 +772,7 @@ impl Editor {
             .filter_map(|&g| d.group_bounds(g, local, fps, false, |l| content_bounds(cache, l)).map(|b| (g, middle(b))))
             .collect();
         let (scene, layer) = (self.scene, self.layer);
-        let Some(d) = self
-            .project
-            .scenes
-            .get_mut(scene)
+        let Some(d) = super::open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))
             .and_then(|c| c.layers.get_mut(layer))
             .and_then(|r| r.drawings.get_mut(k))
         else {
@@ -795,7 +798,10 @@ impl Editor {
         self.settle_groups();
         let frame = self.frame;
         let cache = &mut self.xf.bounds;
-        let Some(clip) = self.project.scenes.get(self.scene) else { return false };
+        let Some(clip) = crate::editor::open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip))
+        else {
+            return false;
+        };
         let centres: Vec<(usize, Vec2)> = gs
             .iter()
             .filter(|&&g| clip.layers.get(g).is_some_and(|r| r.is_group() && follows(&r.transform, &r.keyframes)))
@@ -803,7 +809,9 @@ impl Editor {
                 clip.row_group_bounds(g, frame, false, |_, l| content_bounds(cache, l)).map(|b| (g, middle(b)))
             })
             .collect();
-        let Some(clip) = self.project.scenes.get_mut(self.scene) else { return false };
+        let Some(clip) = super::open_clip(&mut self.project, self.scene, self.entered.last().map(|x| x.clip)) else {
+            return false;
+        };
         let mut moved = false;
         for (g, c) in centres {
             if let Some(r) = clip.layers.get_mut(g)
@@ -1457,7 +1465,10 @@ impl Editor {
             None => Some(self.selected_drawing_layer()),
         };
         let cache = &mut self.xf.bounds;
-        let Some(clip) = self.project.scenes.get(self.scene) else { return t };
+        let Some(clip) = crate::editor::open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip))
+        else {
+            return t;
+        };
         let shows = |k: usize| {
             !groups::hidden_by(&clip.layers, k, |r| !r.visible)
                 && groups::ancestors(&clip.layers, k)
@@ -1702,6 +1713,9 @@ impl Editor {
         if self.group_entry(target).is_some() {
             groups.push(vec![item(TransformAction::EnterGroup, "Enter Group")]);
         }
+        if matches!(target, Target::Layer(i) if self.is_symbol_layer(i)) {
+            groups.push(vec![item(TransformAction::EditClip, "Edit Clip")]);
+        }
         Some(TransformMenu { x: anchor.x, y: anchor.y, groups })
     }
 
@@ -1741,6 +1755,10 @@ impl Editor {
                 self.merge_down(i)
             }
             TransformAction::EnterGroup => self.enter_group(),
+            TransformAction::EditClip => {
+                let i = self.selected_drawing_layer();
+                self.edit_clip(i)
+            }
         }
     }
 
@@ -1758,7 +1776,7 @@ impl Editor {
         let Target::Layer(i) = t else { return false };
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
         let keyed = CHANNELS.iter().any(|c| l.keyframes.channel(c).is_some());
-        !l.is_vector() && !l.is_group() && (keyed || !l.transform.is_identity())
+        !l.is_vector() && !l.is_group() && !l.is_symbol() && (keyed || !l.transform.is_identity())
     }
 
     /// The entry Enter Group picks in group `t`: the bottom one right inside it (none for an empty

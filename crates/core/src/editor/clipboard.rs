@@ -71,7 +71,26 @@ pub(super) fn blocks_of<T: Nested + Clone>(list: &[T], tops: &[usize]) -> Vec<T>
     out
 }
 
+/// A copied symbol layer pasted into another project, which hasn't its clip: a pixel layer of the
+/// picture it showed.
+fn unlink_symbol(l: &mut DrawingLayer) {
+    if l.symbol.take().is_some() && l.blend.is_pass_through() {
+        l.blend = tooncraft_engine::blending::NORMAL;
+    }
+}
+
 impl Editor {
+    /// Puts `copied` on the clipboard (what was there goes), noting the project it came from.
+    pub(super) fn put_on_clipboard(&mut self, copied: Copied) {
+        self.clipboard = Some(copied);
+        self.clipboard_from = self.project.file.project.clone();
+    }
+
+    /// Whether what is on the clipboard came from another project.
+    fn copied_elsewhere(&self) -> bool {
+        self.clipboard_from != self.project.file.project
+    }
+
     /// The copied layers, if layers are what was copied.
     fn copied_layers(&self) -> Option<&[DrawingLayer]> {
         match &self.clipboard {
@@ -90,7 +109,7 @@ impl Editor {
         if rows.is_empty() {
             return false;
         }
-        self.clipboard = Some(Copied::Rows(rows));
+        self.put_on_clipboard(Copied::Rows(rows));
         self.changed();
         true
     }
@@ -114,7 +133,7 @@ impl Editor {
         for l in &mut layers {
             l.alpha_lock = false;
         }
-        self.clipboard = Some(Copied::Layers(layers));
+        self.put_on_clipboard(Copied::Layers(layers));
         self.changed();
         true
     }
@@ -162,7 +181,7 @@ impl Editor {
         let mut drawings: Vec<(usize, Drawing)> =
             found.into_iter().map(|(k, d)| (places.iter().position(|p| *p == k).unwrap_or(0), d.clone())).collect();
         drawings.sort_by_key(|(_, d)| d.start);
-        self.clipboard = Some(Copied::Drawings { rows: places.len(), drawings });
+        self.put_on_clipboard(Copied::Drawings { rows: places.len(), drawings });
         self.changed();
         true
     }
@@ -225,6 +244,7 @@ impl Editor {
             return false;
         };
         let (w, h) = self.canvas_size();
+        let elsewhere = self.copied_elsewhere();
         let mut pasted = None;
         let done = self.step(|e| {
             if e.current_drawing_index().is_none() {
@@ -245,6 +265,9 @@ impl Editor {
                 l.fill_reference = false;
                 // copied from a canvas of another size: where it was, on this one
                 l.fit_canvas(w, h);
+            }
+            if elsewhere {
+                copies.iter_mut().for_each(unlink_symbol);
             }
             pasted = copies.first().map(|l| l.id);
             let Some(d) = e.current_drawing_mut() else { return false };
@@ -283,6 +306,7 @@ impl Editor {
     pub fn paste_rows(&mut self, retime: bool) -> bool {
         let Some(Copied::Rows(rows)) = self.clipboard.clone().filter(|_| self.can_paste_rows()) else { return false };
         let (w, h) = self.canvas_size();
+        let elsewhere = self.copied_elsewhere();
         self.step(|e| {
             let (at, frame) = (e.layer, e.frame);
             let Some(clip) = e.clip() else { return false };
@@ -294,6 +318,9 @@ impl Editor {
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
                     l.fill_reference = false;
                     l.fit_canvas(w, h);
+                    if elsewhere {
+                        unlink_symbol(l);
+                    }
                 }
             }
             let tops: Vec<usize> = (0..copies.len()).filter(|&k| copies.get(k).is_some_and(|r| r.depth == 0)).collect();
@@ -320,6 +347,7 @@ impl Editor {
     /// Copies of `drawings` with new ids, each `shift` frames later, their pictures the canvas's size.
     fn pasted_copies(&mut self, drawings: &[&Drawing], shift: i64) -> Vec<Drawing> {
         let (w, h) = self.canvas_size();
+        let elsewhere = self.copied_elsewhere();
         drawings
             .iter()
             .map(|d| {
@@ -327,6 +355,9 @@ impl Editor {
                 copy.start = (i64::from(d.start) + shift).clamp(1, i64::from(u32::MAX)) as u32;
                 for l in &mut copy.layers {
                     l.fit_canvas(w, h);
+                    if elsewhere {
+                        unlink_symbol(l);
+                    }
                 }
                 copy
             })
@@ -364,7 +395,9 @@ impl Editor {
                 }
                 let copies = e.pasted_copies(&mine, shift);
                 let scene = e.scene;
-                if let Some(r) = e.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(row)) {
+                if let Some(r) = super::open_clip(&mut e.project, scene, e.entered.last().map(|x| x.clip))
+                    .and_then(|c| c.layers.get_mut(row))
+                {
                     r.paste_drawings(at, span, copies);
                     done = true;
                 }
@@ -408,7 +441,9 @@ impl Editor {
                 let refs: Vec<&Drawing> = mine.iter().collect();
                 let copies = e.pasted_copies(&refs, i64::from(span));
                 let scene = e.scene;
-                if let Some(r) = e.project.scenes.get_mut(scene).and_then(|c| c.layers.get_mut(k)) {
+                if let Some(r) = super::open_clip(&mut e.project, scene, e.entered.last().map(|x| x.clip))
+                    .and_then(|c| c.layers.get_mut(k))
+                {
                     r.paste_drawings(at, span, copies);
                     done = true;
                 }

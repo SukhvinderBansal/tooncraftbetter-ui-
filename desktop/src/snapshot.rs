@@ -304,6 +304,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     rows_and_layers_clipboard_scene(&session, &mut state, scene, h);
     flatten_scene(&session, &mut state, scene);
+    loop_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -443,6 +444,91 @@ fn clipboard_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, 
             LAYER_COLUMN + frame_x(menu.frame, FRAME_WIDTH, 0.0) + (FRAME_WIDTH - 1.0) / 2.0,
             rows_top + menu.y,
         );
+    }
+}
+
+/// Groups of rows that loop, over two rows each with drawings on frames 1 and 2:
+/// `timeline-loop-menu` (the top row's two drawings selected by Select Multiple, their menu open
+/// with Loop Drawings), `timeline-loop` (Loop Drawings done: a new group of rows over frames 1 to
+/// 4 holding the top row, the current frame on 3, where it shows its first drawing again, the
+/// group's cell selected with its grips), `timeline-group-menu` (then the group's cell tapped
+/// again: its menu) and `properties-loop` / `properties-loop-list` (the group's Properties: the
+/// Group card's Loop Mode, Normal; its list pushed over the panel). `h`: the screen's height in
+/// interface units, `size`: the picture's pixels.
+fn loop_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, ph): (f32, f32)) {
+    use tooncraft_core::chrome::{
+        FRAME_WIDTH, LAYER_COLUMN, TIMELINE_HEADER, TIMELINE_ROW, TIMELINE_RULER, frame_x, timeline_height,
+    };
+    use tooncraft_core::{DrawingAction, GridWindow};
+    let scenes =
+        ["timeline-loop", "timeline-loop-menu", "timeline-group-menu", "properties-loop", "properties-loop-list"];
+    if !scenes.contains(&scene) {
+        return;
+    }
+    let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 2.0;
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw * (x0 + (x1 - x0) * t),
+                y: ph * (y0 + (y1 - y0) * t),
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+    };
+    // the first row's strokes low on the page, the second's (the top row) high
+    for row in 0..2 {
+        if row == 1 {
+            session.add_layer();
+            session.go_to_frame(1);
+        }
+        let y = if row == 0 { 0.5 } else { 0.42 };
+        stroke(0.3, y, 0.5, y - 0.04);
+        session.add_drawing();
+        stroke(0.45, y, 0.65, y + 0.04);
+    }
+    let window = GridWindow { left: 0.0, width: pw / 2.0 - LAYER_COLUMN, height: 3.0 * TIMELINE_ROW };
+    let at = |row: f32, frame: u32| (frame_x(frame, FRAME_WIDTH, 0.0) + 10.0, row * TIMELINE_ROW + 10.0);
+    // both of the top row's drawings selected by Select Multiple
+    session.go_to_frame(1);
+    session.drawing_action(DrawingAction::SelectMultiple);
+    let (x, y) = at(0.0, 1);
+    session.grid_press(x, y, FRAME_WIDTH, window, 0.0);
+    let (x, y) = at(0.0, 2);
+    session.grid_move(x, y, 0.1);
+    session.grid_release(0.2);
+    let (x, y) = at(0.0, 1);
+    session.grid_press(x, y, FRAME_WIDTH, window, 1.0);
+    let Some(menu) = session.grid_release(1.05) else { return };
+    let mut open_menu = |menu: tooncraft_core::DrawingMenuAt| {
+        let rows_top = h - timeline_height(3, true) + TIMELINE_HEADER + TIMELINE_RULER;
+        state.popover = Some(crate::ui::Popover::DrawingMenu);
+        state.popover_anchor = egui::pos2(
+            LAYER_COLUMN + frame_x(menu.frame, FRAME_WIDTH, 0.0) + (FRAME_WIDTH - 1.0) / 2.0,
+            rows_top + menu.y,
+        );
+    };
+    if scene == "timeline-loop-menu" {
+        open_menu(menu);
+        return;
+    }
+    session.drawing_action(DrawingAction::LoopDrawings);
+    session.go_to_frame(3);
+    if scene == "timeline-group-menu" {
+        let (x, y) = at(0.0, 3);
+        session.grid_press(x, y, FRAME_WIDTH, window, 2.0);
+        if let Some(menu) = session.grid_release(2.05) {
+            open_menu(menu);
+        }
+    }
+    if scene == "properties-loop-list" {
+        state.loop_page = true;
     }
 }
 

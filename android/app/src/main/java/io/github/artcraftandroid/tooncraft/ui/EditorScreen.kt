@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -40,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasSurfaceView
@@ -49,6 +53,8 @@ import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.SymbolPath
+import io.github.artcraftandroid.tooncraft.core.crumbLayout
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.moreWidth
@@ -215,6 +221,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             popover = Popover.ROW_MENU
             anchor = Offset(x, y)
         })
+
+        // the breadcrumb while a symbol is open
+        val crumb = remember(vm.version) { s.symbolPath() }
+        if (crumb != null && !fullscreen) Crumb(s, vm, crumb)
 
         notice?.let { (text, count) -> Notice(text, count) { notice = null } }
 
@@ -596,6 +606,49 @@ private fun FpsPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, tl: 
             drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - 2 * u), size = Size(x, 4 * u), cornerRadius = CornerRadius(2 * u))
             drawCircle(rgb(t.foreground), radius = 6 * u, center = Offset(x, y))
         }
+    }
+}
+
+/** The breadcrumb while a symbol is open: the clip it was entered from, an arrow, the symbol's
+ *  name; a press on its left half goes back (dimming the name while held). */
+@Composable
+private fun Crumb(s: Session, vm: CanvasViewModel, path: SymbolPath) {
+    val t = Look.theme
+    val z = Look.sizes
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current.density
+    val style = TextStyle(fontSize = units(z.crumbLabel), fontFamily = Look.family)
+    val wide = { text: String -> measurer.measure(text, style).size.width / density }
+    val l = crumbLayout(wide(path.parent), wide(path.current))
+    var held by remember { mutableStateOf(false) }
+    val label = rgb(t.foreground).copy(alpha = 0.7f)
+    Box(
+        Modifier.offset(z.crumbX.dp, z.crumbY.dp).size(l.width.dp, z.crumbHeight.dp)
+            .background(rgb(t.background4).copy(alpha = 0.92f), RoundedCornerShape(z.crumbRadius.dp)).blockTouches(),
+    )
+    val name: @Composable (String, Float, Float, Color) -> Unit = { text, x, w, colour ->
+        At(z.crumbX + x, z.crumbY, w, z.crumbHeight) {
+            Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.CenterStart) { Label(text, z.crumbLabel, colour) }
+        }
+    }
+    name(path.parent, l.arrowX - l.parentWidth - 12f, l.parentWidth, label.copy(alpha = if (held) 0.35f else 0.7f))
+    At(z.crumbX + l.arrowX + z.crumbArrow / 2f - 1.5f * z.crumbArrow, z.crumbY + z.crumbHeight / 2f - 1.5f * z.crumbArrow, 3f * z.crumbArrow, 3f * z.crumbArrow) {
+        Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.DISCLOSURE_CLOSED, label, rgb(t.background4)) }
+    }
+    name(path.current, l.currentX, l.currentWidth, label)
+    At(z.crumbX, z.crumbY, l.arrowX + z.crumbArrow / 2f, z.crumbHeight) {
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        held = true
+                        tryAwaitRelease()
+                        held = false
+                    },
+                    onTap = { if (s.leaveSymbol()) vm.changed() },
+                )
+            },
+        )
     }
 }
 

@@ -84,6 +84,42 @@ private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Flo
     }
 }
 
+/** A slider of whole numbers from [min] to [max], its caption and value above it, as the opacity row. */
+@Composable
+private fun NumberRow(x: Float, y: Float, w: Float, label: String, value: UInt, min: UInt, max: UInt, onValue: (UInt) -> Unit) {
+    val t = Look.theme
+    val change by rememberUpdatedState(onValue)
+    val span = (max - min).toFloat().coerceAtLeast(1f)
+    At(x + 15f, y + 4f, w - 30f, 20f) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(0xB5B5B5u)) }
+            Label("$value", 15f, rgb(t.foreground))
+        }
+    }
+    At(x + 15f, y + 28f, w - 30f, 24f) {
+        Canvas(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                fun at(px: Float) = min + kotlin.math.round((px / size.width).coerceIn(0f, 1f) * span).toUInt()
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    change(at(down.position.x))
+                    drag(down.id) {
+                        change(at(it.position.x))
+                        it.consume()
+                    }
+                }
+            },
+        ) {
+            val u = density
+            val cy = size.height / 2
+            val px = size.width * ((value.coerceIn(min, max) - min).toFloat() / span)
+            drawRoundRect(Color(0xFF606060), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
+            drawRoundRect(rgb(t.sliderFill), Offset(0f, cy - 2 * u), Size(px, 4 * u), CornerRadius(2 * u))
+            drawCircle(rgb(t.foreground), 6 * u, Offset(px, cy))
+        }
+    }
+}
+
 /** A caption and a value with a chevron (a list it would open). */
 @Composable
 private fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String, onTap: (() -> Unit)? = null) {
@@ -132,6 +168,8 @@ fun PropertiesPanel(
     var adding by remember { mutableStateOf(false) }
     var blending by remember { mutableStateOf(false) }
     var looping by remember { mutableStateOf(false) }
+    var symbolLooping by remember { mutableStateOf(false) }
+    var clips by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -167,6 +205,14 @@ fun PropertiesPanel(
         PickerPage(vm, left, top, z.panelWidth, bottom - top, "loop", load = { s.loopPicker() }, pick = { s.chooseLoop(it) }) { looping = false }
         return
     }
+    if (symbolLooping) {
+        PickerPage(vm, left, top, z.panelWidth, bottom - top, "symbol loop", load = { s.symbolLoopPicker() }, pick = { s.chooseSymbolLoop(it) }) { symbolLooping = false }
+        return
+    }
+    if (clips) {
+        PickerPage(vm, left, top, z.panelWidth, bottom - top, "symbol clip", load = { s.symbolClipPicker() }, pick = { s.chooseSymbolClip(it) }) { clips = false }
+        return
+    }
     val cardsTop = if (alone) top + 50f else top + 94f
     var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
     if (y + 150f > bottom) return
@@ -195,6 +241,28 @@ fun PropertiesPanel(
     if (loop != null && y + 143f + 87f <= bottom) {
         Card(left + 7f, y + 143f, cw, 87f, "Group")
         ChoiceRow(left + 7f, y + 183f, cw, "Loop Mode", loop.label) { looping = true }
+    }
+    // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
+    val symbol = remember(version) { if (!row) s.symbolCard() else null }
+    if (symbol != null && y + 143f + 228f <= bottom) {
+        val sy = y + 143f
+        Card(left + 7f, sy, cw, 228f, "Symbol")
+        ChoiceRow(left + 7f, sy + 40f, cw, "Clip", symbol.clipName) { clips = true }
+        ChoiceRow(left + 7f, sy + 87f, cw, "Loop Mode", symbol.loopLabel) { symbolLooping = true }
+        listOf("Use own Frame Rate" to symbol.ownRate, "Muted" to symbol.muted).forEachIndexed { k, (label, on) ->
+            val ry = sy + 134f + k * 47f
+            At(left + 7f + 15f, ry, 200f, 47f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, 15f, rgb(t.foreground)) } }
+            Switch(left + 7f + cw - 15f - 51f, ry + 8f, on) {
+                if (k == 0) s.setSymbolOwnRate(!on) else s.setSymbolMuted(!on)
+                vm.changed()
+            }
+        }
+        if (sy + 240f + 103f <= bottom) {
+            Card(left + 7f, sy + 240f, cw, 103f, "Time")
+            NumberRow(left + 7f, sy + 280f, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
+                if (s.setSymbolTime(it)) vm.changed()
+            }
+        }
     }
     if (!row || alone || y + 134f > bottom) return
     Card(left + 7f, y, cw, 134f, "Playback")

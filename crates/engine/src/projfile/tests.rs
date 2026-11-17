@@ -1763,6 +1763,39 @@ fn a_group_of_rows_shows_only_on_its_frames() {
 }
 
 #[test]
+fn a_groups_loop_is_kept_and_changed_in_place() {
+    use crate::playback::LoopMode;
+    let mut p = Project::new("Loop", 8, 8, 24);
+    let mut g = p.new_row_group("Group");
+    g.group = Some(crate::groups::Group { end: Some(6), looping: Some(LoopMode::Boomerang), ..Default::default() });
+    p.scenes[0].layers.insert(0, g);
+    p.scenes[0].layers[1].depth = 1;
+    let state = crate::projfile::EditState::default();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let group_record = |bytes: &[u8]| {
+        let scene = unpack(bytes).1.into_iter().find(|(k, _)| k.starts_with("Animations/")).unwrap().1;
+        let r = records(&scene);
+        r.layers.values().find(|(_, j)| j["Na"] == json!("Group")).map(|(_, j)| j.clone()).unwrap()
+    };
+    // back and forth kept as 1, the first frame left out while it has none
+    let j = group_record(&bytes);
+    assert_eq!((&j["lm"], j.get("sF"), &j["eF"]), (&json!(1), None, &json!(6)));
+    let opened = read(&bytes).unwrap();
+    assert_eq!(opened.project.scenes[0].layers[0].group.and_then(|g| g.looping), Some(LoopMode::Boomerang));
+    // round and round, then no loop: patched over the record read
+    let mut q = opened.project.clone();
+    q.scenes[0].layers[0].group.as_mut().unwrap().looping = Some(LoopMode::Normal);
+    let bytes = write(&q, &opened.state, NOW).unwrap();
+    assert_eq!(group_record(&bytes)["lm"], json!(0));
+    let opened = read(&bytes).unwrap();
+    let mut q = opened.project.clone();
+    q.scenes[0].layers[0].group.as_mut().unwrap().looping = None;
+    let bytes = write(&q, &opened.state, NOW).unwrap();
+    assert!(group_record(&bytes).get("lm").is_none());
+    assert_eq!(read(&bytes).unwrap().project.scenes[0].layers[0].group.and_then(|g| g.looping), None);
+}
+
+#[test]
 fn a_deleted_scene_takes_its_own_parts_and_leaves_the_rest() {
     let files = rich_project();
     let opened = read(&pack(&files)).unwrap();

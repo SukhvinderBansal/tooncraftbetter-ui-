@@ -8,6 +8,7 @@ use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::{Affine, IRect, Vec2};
+use crate::group_loop::RowTime;
 use crate::groups::{self, Group, Nested};
 use crate::keyframes::{Keyframes, OPACITY, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
 use crate::mask::Masking;
@@ -319,10 +320,35 @@ impl AnimationLayer {
     }
 
     /// The map from drawing layer `layer`'s content to the canvas at scene frame `frame` (from 1),
-    /// `local` frames into its drawing: the layer's own, then its row's groups'.
+    /// `local` frames into its drawing: the layer's own, then its row's groups' (each read at
+    /// `frame`: right for a row with no looping group round it; see [`AnimationLayer::world_at`]).
     pub fn world_of(&self, layer: &DrawingLayer, frame: u32, local: i64, fps: u32, modifiers: bool) -> Affine {
         let m = layer.matrix_at(local, fps, modifiers);
         if self.groups.is_empty() { m } else { m.then(parents_at(&self.groups, i64::from(frame) - 1)) }
+    }
+
+    /// The map from drawing layer `layer`'s content to the canvas with the row at `time`, `local`
+    /// frames into its drawing: the layer's own, then each of its row's groups' at the frame that
+    /// group sees.
+    pub fn world_at(&self, layer: &DrawingLayer, time: &RowTime, local: i64, fps: u32, modifiers: bool) -> Affine {
+        layer.matrix_at(local, fps, modifiers).then(self.parents_matrix(time))
+    }
+
+    /// The map from a group of rows' own space to the canvas with it at `time` (its own frame the
+    /// one it sees): its transform there, then its groups' at theirs.
+    pub fn group_matrix_in(&self, time: &RowTime) -> Affine {
+        let own = self.transform.tweened(&self.keyframes, i64::from(time.frame) - 1).matrix();
+        own.then(self.parents_matrix(time))
+    }
+
+    /// Its groups' maps, the innermost first, each at the frame it sees in `time`.
+    fn parents_matrix(&self, time: &RowTime) -> Affine {
+        let n = self.groups.len();
+        self.groups
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(Affine::IDENTITY, |m, (k, p)| m.then(p.matrix_at(i64::from(time.group_frame(k, n)) - 1)))
     }
 }
 
@@ -342,9 +368,12 @@ pub struct Clip {
 }
 
 impl Clip {
-    /// The number of frames: up to the last frame any drawing shows on, at least one.
+    /// The number of frames: up to the latest frame a top-level row reaches (its last drawing's
+    /// end; a group of rows' own last frame when it has one, as a looping group repeats what is in
+    /// it up to there, else what is in it), at least one.
     pub fn length(&self) -> u32 {
-        self.layers.iter().flat_map(|l| l.drawings.iter().map(Drawing::end)).max().unwrap_or(1).max(1)
+        let top = (0..self.layers.len()).filter(|&i| self.layers.get(i).is_some_and(|r| r.depth == 0));
+        top.map(|i| self.last_frame(i)).max().unwrap_or(1).max(1)
     }
 
     /// Moves row `from` (counted from the top) to place `to` (counted once it has moved), with its
@@ -365,13 +394,16 @@ impl Clip {
         mut content: impl FnMut(&AnimationLayer, &DrawingLayer) -> IRect,
     ) -> Option<[f32; 4]> {
         let group = self.layers.get(g).filter(|r| r.is_group())?;
-        let back = group.group_matrix_at(frame).inverse()?;
+        let times = self.row_times(frame);
+        let back = group.group_matrix_in(times.get(g)?.as_ref()?).inverse()?;
         let mut b = None;
-        for row in self.layers.get(g + 1..groups::block_end(&self.layers, g)).unwrap_or_default() {
-            let Some(d) = row.drawing_at(frame).and_then(|i| row.drawings.get(i)) else { continue };
-            let local = i64::from(frame) - i64::from(d.start);
+        let end = groups::block_end(&self.layers, g);
+        for (row, time) in self.layers.iter().zip(&times).take(end).skip(g + 1) {
+            let Some(time) = time else { continue };
+            let Some(d) = row.drawing_at(time.frame).and_then(|i| row.drawings.get(i)) else { continue };
+            let local = i64::from(time.frame) - i64::from(d.start);
             for l in d.layers.iter().filter(|l| !l.is_group()) {
-                take_in(&mut b, row.world_of(l, frame, local, self.fps, modifiers).then(back), content(row, l));
+                take_in(&mut b, row.world_at(l, time, local, self.fps, modifiers).then(back), content(row, l));
             }
         }
         b

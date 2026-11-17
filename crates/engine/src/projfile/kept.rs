@@ -172,6 +172,7 @@ pub enum Snap {
         collapsed: bool,
         start: Option<u32>,
         end: Option<u32>,
+        looping: Option<crate::playback::LoopMode>,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {

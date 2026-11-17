@@ -2,6 +2,7 @@
 //! picker's list (Pass Through first for rows and vector layers), and a pick.
 
 use tooncraft_engine::blending::Blend;
+use tooncraft_engine::playback::LoopMode;
 
 use crate::Session;
 use crate::brush_editor::ChoiceGroup;
@@ -32,8 +33,33 @@ fn picker(blend: Blend, pass_through: bool) -> BlendPicker {
     BlendPicker { label: blend.label().to_owned(), groups, chosen }
 }
 
+/// A group of rows' loops, in the Loop Mode list's order (none: Don't Loop).
+const LOOPS: [(Option<LoopMode>, &str); 3] =
+    [(None, "Don't Loop"), (Some(LoopMode::Normal), "Normal"), (Some(LoopMode::Boomerang), "Boomerang")];
+
 #[uniffi::export]
 impl Session {
+    /// The Group card's Loop Mode row and its list (one group, "LOOP MODES"), for the selected
+    /// group of rows; none when the selected row isn't one.
+    pub fn loop_picker(&self) -> Option<BlendPicker> {
+        let mode = self.edit(|e| e.group_loop_mode())?;
+        let chosen = LOOPS.iter().position(|(m, _)| *m == mode)?;
+        Some(BlendPicker {
+            label: LOOPS.get(chosen).map_or("", |l| l.1).to_owned(),
+            groups: vec![ChoiceGroup {
+                title: Some("LOOP MODES".to_owned()),
+                items: LOOPS.iter().map(|l| l.1.to_owned()).collect(),
+            }],
+            chosen: Some(chosen as u32),
+        })
+    }
+
+    /// The Loop Mode list's item `index` picked for the selected group of rows; one undo step.
+    pub fn choose_loop(&self, index: u32) -> bool {
+        let Some((mode, _)) = LOOPS.get(index as usize).copied() else { return false };
+        self.edit(|e| e.set_group_loop_mode(mode))
+    }
+
     /// The Blend Mode row of the selected drawing layer, or (`row`) of the selected row; none on an
     /// empty frame.
     pub fn blend_picker(&self, row: bool) -> Option<BlendPicker> {

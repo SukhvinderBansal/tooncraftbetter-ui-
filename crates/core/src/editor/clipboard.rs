@@ -713,7 +713,7 @@ mod tests {
     fn a_copied_group_of_rows_pastes_once_and_the_drawing_menu_moves_it_to_the_frame() {
         // G[5-10] (R1 made a group) holding R2 (a drawing at 5); R3 A[1]
         let mut e = editor(&[&[], &[(5, 1)], &[(1, 1)]]);
-        group_rows(&mut e, 0, 1, Group { collapsed: false, start: Some(5), end: Some(10) });
+        group_rows(&mut e, 0, 1, Group { start: Some(5), end: Some(10), ..Group::default() });
         // the group and its row both selected: the row is copied once, in the group
         e.select_layer(0);
         e.secondary_rows = vec![e.clip().unwrap().layers[1].id];

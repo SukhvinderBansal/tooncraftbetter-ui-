@@ -334,28 +334,52 @@ fn settle(row: &mut AnimationLayer) {
 
 /// Moves the group of rows `rows[0]` (the rest of `rows` what is in it) to start on frame `start`,
 /// keeping its length: its last frame (`scene_end` when it has none) moves as far as its first, and
-/// so do the drawings and the groups inside it. Whether it is a group and `start` a frame.
+/// so does everything in it (see [`retime_group_start`]). Whether it moved.
 pub fn retime_group(rows: &mut [AnimationLayer], start: u32, scene_end: u32) -> bool {
-    let Some(from) = rows.first().and_then(|r| r.group).map(|g| g.start.unwrap_or(1)) else { return false };
-    if start < 1 {
+    retime_group_start(rows, start, true, scene_end)
+}
+
+/// Moves the first frame of the group of rows `rows[0]` (the rest of `rows` what is in it) to
+/// `start` (from 1; a first frame it hadn't is set), and what is in it as far: the groups inside
+/// it (their first frames set, their last frames never before them), the drawings of each row
+/// inside (a row held so its first drawing stays on frame 1 or later) and every key of all of them
+/// and of their effects. With `move_end` its last frame (`scene_end` when it has none) moves as far
+/// too; else it stays, and `start` may not pass it. Whether it moved.
+pub fn retime_group_start(rows: &mut [AnimationLayer], start: u32, move_end: bool, scene_end: u32) -> bool {
+    let Some(g) = rows.first().and_then(|r| r.group) else { return false };
+    if start < 1 || g.start == Some(start) || (!move_end && g.end.is_some_and(|e| start > e)) {
         return false;
     }
-    let d = i64::from(start) - i64::from(from);
-    let shift = |f: u32| u32::try_from((i64::from(f) + d).max(1)).unwrap_or(1);
+    let d = i64::from(start) - i64::from(g.start.unwrap_or(1));
+    let at_least = |f: i64, floor: i64| u32::try_from(f.max(floor)).unwrap_or(u32::MAX);
     for (k, row) in rows.iter_mut().enumerate() {
-        if let Some(g) = row.group.as_mut() {
+        let mut by = d;
+        if let Some(group) = row.group.as_mut() {
             if k == 0 {
-                g.start = Some(start);
-                g.end = Some(shift(g.end.unwrap_or(scene_end)));
+                group.start = Some(start);
+                if move_end {
+                    group.end = Some(at_least(i64::from(group.end.unwrap_or(scene_end)) + d, 1));
+                }
             } else {
-                g.start = g.start.map(shift);
-                g.end = g.end.map(shift);
+                let s = at_least(i64::from(group.start.unwrap_or(1)) + d, 1);
+                group.start = Some(s);
+                group.end = group.end.map(|e| at_least(i64::from(e) + d, i64::from(s)));
+            }
+        } else {
+            if let Some(first) = row.drawings.iter().map(|x| x.start).min() {
+                by = d.max(1 - i64::from(first));
+            }
+            for x in &mut row.drawings {
+                x.start = at_least(i64::from(x.start) + by, 1);
+            }
+            settle(row);
+        }
+        if d != 0 {
+            row.keyframes.shift(by);
+            for e in &mut row.effects {
+                e.keyframes.shift(d);
             }
         }
-        for x in &mut row.drawings {
-            x.start = shift(x.start);
-        }
-        settle(row);
     }
     true
 }
@@ -485,7 +509,7 @@ mod tests {
     #[test]
     fn a_group_of_rows_moves_in_time_with_what_is_in_it() {
         let (mut c, ids) = scene(&[&[], &[(1, 1), (3, 2)], &[(2, 1)]]);
-        c.layers[0].group = Some(Group { collapsed: false, start: None, end: Some(6) });
+        c.layers[0].group = Some(Group { end: Some(6), ..Group::default() });
         c.layers[1].depth = 1;
         let g = c.layers[0].id;
         assert!(drag(&mut c, &[Dragged::Group(g)], 0, 3, true));
@@ -500,8 +524,8 @@ mod tests {
     fn a_group_of_rows_retimed_starts_on_the_frame_keeping_its_length() {
         // G[5-10] holding R1 with drawings at 5 and 7-8, and an inner group H[6-] holding R2 at 6
         let (mut c, _) = scene(&[&[], &[(5, 1), (7, 2)], &[], &[(6, 1)]]);
-        c.layers[0].group = Some(Group { collapsed: false, start: Some(5), end: Some(10) });
-        c.layers[2].group = Some(Group { collapsed: false, start: Some(6), end: None });
+        c.layers[0].group = Some(Group { start: Some(5), end: Some(10), ..Group::default() });
+        c.layers[2].group = Some(Group { start: Some(6), ..Group::default() });
         for (k, depth) in [(1, 1), (2, 1), (3, 2)] {
             c.layers[k].depth = depth;
         }
@@ -530,5 +554,32 @@ mod tests {
         // one alone, or of two rows: nothing
         assert!(!c.reverse_drawings(&ids[0][..1]));
         assert!(!c.reverse_drawings(&[ids[0][0], ids[1][0]]));
+    }
+
+    #[test]
+    fn the_start_of_a_group_moves_what_is_in_it_with_its_keys_and_keeps_its_end() {
+        use crate::easing::{EaseKind, Easing};
+        use crate::keyframes::{FLOAT, KeyValue, OPACITY};
+        // G[1-8] (an opacity key on its frame 2) holding R1 at 1 and 3-4, R2 at 2
+        let (mut c, _) = scene(&[&[], &[(1, 1), (3, 2)], &[(2, 1)]]);
+        c.layers[0].group = Some(Group { end: Some(8), ..Group::default() });
+        let e = Easing::new(EaseKind::Linear);
+        c.layers[0].keyframes.channel_mut(OPACITY, FLOAT).unwrap().set(1, KeyValue::Float(0.5), &e);
+        for k in [1, 2] {
+            c.layers[k].depth = 1;
+        }
+        assert!(retime_group_start(&mut c.layers, 3, false, 8));
+        assert_eq!(c.layers[0].group.map(|g| (g.start, g.end)), Some((Some(3), Some(8))));
+        assert_eq!(c.layers[0].keyframes.channel(OPACITY).unwrap().keys[0].frame, 3);
+        assert_eq!(spans(&c, 1), vec![(3, 1), (5, 2)]);
+        assert_eq!(spans(&c, 2), vec![(4, 1)]);
+        // the same start again: nothing; then back by 4: each row stops with its first drawing on frame 1
+        assert!(!retime_group_start(&mut c.layers[..2], 3, false, 8));
+        c.layers[0].group = Some(Group { start: Some(5), end: Some(8), ..Group::default() });
+        assert!(retime_group_start(&mut c.layers, 1, false, 8));
+        assert_eq!(spans(&c, 1), vec![(1, 1), (3, 2)]);
+        assert_eq!(spans(&c, 2), vec![(1, 1)]);
+        // never past its own last frame
+        assert!(!retime_group_start(&mut c.layers, 9, false, 8));
     }
 }

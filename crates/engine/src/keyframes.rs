@@ -276,6 +276,13 @@ impl Keyframes {
         self.channels.iter().find(|c| c.id == id && !c.keys.is_empty())
     }
 
+    /// Every key moved `by` frames.
+    pub fn shift(&mut self, by: i64) {
+        for k in self.channels.iter_mut().flat_map(|c| c.keys.iter_mut()) {
+            k.frame = k.frame.saturating_add(by);
+        }
+    }
+
     /// The channel `id` to change, made (of `kind`) if missing.
     pub fn channel_mut(&mut self, id: &str, kind: u8) -> Option<&mut Channel> {
         if !self.channels.iter().any(|c| c.id == id) {

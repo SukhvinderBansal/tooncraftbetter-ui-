@@ -368,6 +368,10 @@ pub enum DrawingAction {
     /// The empty frame's: a copy of the drawing before it.
     Duplicate,
     SplitDrawing,
+    /// A new group of rows repeating the selected drawings.
+    LoopDrawings,
+    /// A group of rows' cell's: its last frame let go (it runs to the scene's end).
+    ExtendToEnd,
     ReverseDrawings,
     CreateSymbol,
     Clear,
@@ -384,6 +388,8 @@ pub fn drawing_action_label(action: DrawingAction) -> String {
         DrawingAction::AddDrawing => "Add Drawing",
         DrawingAction::Duplicate => "Duplicate Drawing",
         DrawingAction::SplitDrawing => "Split Drawing",
+        DrawingAction::LoopDrawings => "Loop Drawings",
+        DrawingAction::ExtendToEnd => "Extend to End",
         DrawingAction::ReverseDrawings => "Reverse Drawings",
         DrawingAction::CreateSymbol => "Create Symbol",
         DrawingAction::Clear => "Clear",

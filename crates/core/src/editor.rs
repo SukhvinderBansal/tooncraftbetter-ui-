@@ -34,6 +34,7 @@ mod clipboard;
 mod effects;
 mod flatten;
 pub mod grid;
+mod group_loop;
 mod groups;
 mod keys;
 mod masks;
@@ -184,12 +185,14 @@ struct FillPress {
     stale: bool,
 }
 
-/// A drawing being retimed by one of its grips.
+/// A drawing (or a group of rows' cell) being retimed by one of its grips.
 #[derive(Clone, Debug)]
 struct Retime {
     before: Snapshot,
     /// The drawings retimed: the one whose grip is held first, then the others selected with it.
     drawings: Vec<Id>,
+    /// The group of rows whose cell is retimed instead.
+    group: Option<Id>,
     /// The end grip (else the start's).
     end: bool,
     frames: i32,
@@ -244,6 +247,9 @@ pub struct RowInfo {
     pub collapsed: bool,
     pub span_start: u32,
     pub span_end: u32,
+    /// A group of rows whose cell is the selected one (it is selected and the current frame is on
+    /// its cell): grips on its ends.
+    pub group_selected: bool,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -1951,6 +1957,9 @@ impl Editor {
     /// (`end`) or its start grip: every selected drawing moves its end (or start) as far.
     pub fn retime_drawing_begin(&mut self, id: Id, end: bool) -> bool {
         self.end_stroke();
+        if self.selected_group_cell() == Some(id) {
+            return self.retime_group_begin(end);
+        }
         let current = self.current_drawing_id();
         let selected = |d: Id| Some(d) == current || self.secondary_drawings.contains(&d);
         let exists = |d: Id| self.clip().is_some_and(|c| c.layers.iter().any(|r| r.drawing_index(d).is_some()));
@@ -1961,7 +1970,7 @@ impl Editor {
         drawings.extend(
             current.into_iter().chain(self.secondary_drawings.iter().copied()).filter(|d| *d != id && exists(*d)),
         );
-        self.retime = Some(Retime { before: self.snapshot(), drawings, end, frames: 0 });
+        self.retime = Some(Retime { before: self.snapshot(), drawings, group: None, end, frames: 0 });
         true
     }
 
@@ -1977,6 +1986,11 @@ impl Editor {
         r.frames = frames;
         let r = r.clone();
         self.project = r.before.project.clone();
+        if let Some(g) = r.group {
+            self.retime_group_to(g, r.end, frames);
+            self.changed();
+            return;
+        }
         let scene = self.scene;
         let Some(clip) = self.project.scenes.get_mut(scene) else { return };
         let mut held_start = None;
@@ -2803,6 +2817,7 @@ impl Editor {
     pub fn timeline(&self) -> TimelineInfo {
         let clip = self.clip();
         let selected_drawing = self.current_drawing_index();
+        let selected_group = self.selected_group_cell();
         let rows = clip.map_or_else(Vec::new, |c| {
             tooncraft_engine::groups::shown(&c.layers)
                 .into_iter()
@@ -2816,6 +2831,7 @@ impl Editor {
                     collapsed: row.group.is_some_and(|g| g.collapsed),
                     span_start: row.group.and_then(|g| g.start).unwrap_or(1),
                     span_end: row.group.and_then(|g| g.end).unwrap_or(0),
+                    group_selected: selected_group == Some(row.id),
                     name: row.name.clone(),
                     visible: row.visible,
                     locked: row.locked,
@@ -2900,17 +2916,17 @@ impl Editor {
         let length = clip.length();
         let (fps, fx) = (clip.fps, self.effects_enabled);
         let lifted = self.sel.lift.as_ref().filter(|lift| lift.moved());
-        let layers = clip_items(clip, self.frame, |row| {
+        let layers = clip_items(clip, self.frame, |row, time| {
             let i = clip.layers.iter().position(|r| r.id == row.id).unwrap_or(usize::MAX);
             let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
-                self.onion.ghosts(row, self.frame, length)
+                self.onion.ghosts(row, time.frame, length)
             } else {
                 Vec::new()
             };
             let order = self.onion.order;
             let mut items = Vec::new();
             if order == OnionOrder::Behind {
-                ghost_layers(row, &ghosts, (self.frame, fps), &mut items);
+                ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
             }
             if let Some(shown) = self.effects.get(row.id) {
                 items.push(Layered::One(FrameLayer {
@@ -2922,10 +2938,10 @@ impl Editor {
                     nearest: false,
                     blend: row.blend.mode(),
                 }));
-            } else if let Some(d) = row.drawing_at(self.frame).and_then(|j| row.drawings.get(j)) {
-                let local = i64::from(self.frame) - i64::from(d.start);
+            } else if let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) {
+                let local = i64::from(time.frame) - i64::from(d.start);
                 let content = drawing_items(d, local, |l| {
-                    let m = row.world_of(l, self.frame, local, fps, fx);
+                    let m = row.world_at(l, time, local, fps, fx);
                     let (opacity, blend) = (l.opacity_at(local), l.blend.mode());
                     let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
                     let layer = |id, pixels, transform, nearest| {
@@ -2951,7 +2967,7 @@ impl Editor {
                 items.extend(row_items(row, content));
             }
             if order == OnionOrder::InFront {
-                ghost_layers(row, &ghosts, (self.frame, fps), &mut items);
+                ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
             }
             items
         });

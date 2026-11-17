@@ -79,7 +79,7 @@ impl Editor {
 
     /// Refuses an edit adding a layer to the selected row's drawing when the row is locked or
     /// hidden: the alert asks to unlock (or show) it. Whether it was refused.
-    fn refuse_row_edit(&mut self) -> bool {
+    pub(super) fn refuse_row_edit(&mut self) -> bool {
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         let why = match (row.locked, row.visible) {
             (true, _) => Refused::Locked,

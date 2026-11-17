@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use super::{EffectKind, drawn_at, render};
 use crate::brush::BlendMode;
 use crate::geom::Affine;
+use crate::group_loop::RowTime;
 use crate::layered::{Layered, composite, drawing_items, lay};
 use crate::mask::Masking;
 use crate::project::{AnimationLayer, Clip, Drawing, Id};
@@ -64,13 +65,15 @@ impl EffectCache {
     }
 
     /// Brings the pictures up to date for frame `frame` of `clip`, effects working within `cap`
-    /// pixels a side: every visible drawing layer and row with effects drawing there gets its
-    /// picture (made again only when what it comes from changed); the others are let go.
+    /// pixels a side: every visible drawing layer and row with effects drawing there (at the frame
+    /// it shows, its looping groups' applied) gets its picture (made again only when what it comes
+    /// from changed); the others are let go.
     pub fn update(&mut self, clip: &Clip, frame: u32, cap: u32) {
         let mut live = HashSet::new();
-        for row in clip.layers.iter().filter(|r| r.visible) {
-            let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { continue };
-            self.update_row(row, d, (frame, clip.fps), cap, &mut live);
+        for (row, time) in clip.layers.iter().zip(clip.row_times(frame)) {
+            let Some(time) = time.filter(|_| row.visible) else { continue };
+            let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+            self.update_row(row, d, (&time, clip.fps), cap, &mut live);
         }
         self.entries.retain(|id, _| live.contains(id));
     }
@@ -79,12 +82,13 @@ impl EffectCache {
         &mut self,
         row: &AnimationLayer,
         d: &Drawing,
-        (frame, fps): (u32, u32),
+        (time, fps): (&RowTime, u32),
         cap: u32,
         live: &mut HashSet<Id>,
     ) {
+        let frame = time.frame;
         let local = i64::from(frame) - i64::from(d.start);
-        let world = |l: &crate::project::DrawingLayer| row.world_of(l, frame, local, fps, true);
+        let world = |l: &crate::project::DrawingLayer| row.world_at(l, time, local, fps, true);
         for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
             let effects = drawn_at(&l.effects, local);
             if effects.is_empty() {

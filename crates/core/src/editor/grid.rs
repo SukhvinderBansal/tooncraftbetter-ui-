@@ -301,6 +301,14 @@ impl Editor {
         r.drawing_at(frame).is_some()
     }
 
+    /// The group of rows' cell on `frame` of row `row`: the group's id and its frames.
+    fn group_cell_on(&self, row: usize, frame: u32) -> Option<(Id, std::ops::RangeInclusive<u32>)> {
+        let clip = self.clip()?;
+        let r = clip.layers.get(row).filter(|r| r.is_group())?;
+        let (start, end) = group_span(clip, r);
+        (start..=end).contains(&frame).then_some((r.id, start..=end))
+    }
+
     /// The current drawing (the selected row's on the current frame).
     pub(crate) fn current_drawing_id(&self) -> Option<Id> {
         self.drawing_on(self.layer, self.frame)
@@ -312,7 +320,7 @@ impl Editor {
     }
 
     /// The row (place among the scene's rows) drawing `id` is on.
-    fn row_of_drawing(&self, id: Id) -> Option<usize> {
+    pub(crate) fn row_of_drawing(&self, id: Id) -> Option<usize> {
         self.clip()?.layers.iter().position(|r| r.drawing_index(id).is_some())
     }
 
@@ -329,11 +337,20 @@ impl Editor {
                 None
             }
             Spot::Cell { row, frame } => {
+                let (rows, _, _) = self.grid_rows();
+                let top = rows.iter().find(|r| r.index == row).map_or(0.0, |r| r.top);
+                // a group of rows' cell selected beside, or the selected one tapped on the current
+                // frame: its menu, over the current frame's column
+                if let Some((id, span)) = self.group_cell_on(row, frame)
+                    && (self.secondary_rows.contains(&id) || (row == self.layer && frame == self.frame))
+                {
+                    self.grid.menu = Some((row, id));
+                    let frame = if span.contains(&self.frame) { self.frame } else { frame };
+                    return Some(DrawingMenuAt { frame, y: top });
+                }
                 let tapped = self.drawing_on(row, frame);
                 let current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
                 let beside = tapped.is_some_and(|d| self.secondary_drawings.contains(&d));
-                let (rows, _, _) = self.grid_rows();
-                let top = rows.iter().find(|r| r.index == row).map_or(0.0, |r| r.top);
                 if let Some(id) = tapped.filter(|_| current || beside) {
                     self.grid.menu = Some((row, id));
                     // over the tapped drawing: the current frame's column on the current one, else
@@ -929,6 +946,9 @@ impl Editor {
     /// selected with it; on an empty frame, the empty frame's menu.
     pub fn drawing_menu(&self) -> Vec<Vec<DrawingAction>> {
         use DrawingAction as A;
+        if let Some(g) = self.menu_group() {
+            return self.group_cell_menu(g);
+        }
         let Some(clip) = self.clip() else { return Vec::new() };
         let Some((row, id)) = self.menu_drawing() else {
             let mut first = Vec::new();
@@ -969,6 +989,9 @@ impl Editor {
         if standard && start != Some(self.frame) {
             second.extend([A::AddDrawing, A::SplitDrawing]);
         }
+        if self.can_loop_drawings() {
+            second.push(A::LoopDrawings);
+        }
         if chosen.len() >= 2 && chosen.iter().all(|d| self.row_of_drawing(*d) == Some(row)) {
             second.push(A::ReverseDrawings);
         }
@@ -981,7 +1004,13 @@ impl Editor {
     /// Runs a drawing menu's action on the drawing it was opened on and those selected with it.
     pub fn drawing_action(&mut self, action: DrawingAction) -> bool {
         let target = self.menu_drawing();
+        let group = self.menu_group();
         self.grid.menu = None;
+        match (action, group) {
+            (DrawingAction::Copy, Some(g)) => return self.copy_group_cell(g),
+            (DrawingAction::ExtendToEnd, Some(g)) => return self.extend_to_end(g),
+            _ => {}
+        }
         match action {
             DrawingAction::SelectMultiple => {
                 self.arm_select_multiple();
@@ -993,10 +1022,11 @@ impl Editor {
             DrawingAction::AddDrawing => self.add_drawing_here(false),
             DrawingAction::Duplicate => self.add_drawing_here(true),
             DrawingAction::SplitDrawing => self.split_drawing(),
+            DrawingAction::LoopDrawings => self.loop_drawings(),
             DrawingAction::ReverseDrawings => self.reverse_drawings(),
             DrawingAction::Clear => self.clear_chosen_drawings(),
             DrawingAction::Delete => self.delete_chosen_drawings(),
-            DrawingAction::CreateSymbol => false,
+            DrawingAction::CreateSymbol | DrawingAction::ExtendToEnd => false,
         }
     }
 
@@ -1052,9 +1082,11 @@ impl Editor {
         })
     }
 
-    /// Clears every selected drawing's layers. One undo step.
+    /// Clears every selected drawing's layers, and every drawing of the rows inside each selected
+    /// group of rows (at every frame). One undo step.
     pub fn clear_chosen_drawings(&mut self) -> bool {
-        let chosen = self.chosen_drawings();
+        let mut chosen = self.chosen_drawings();
+        chosen.extend(self.drawings_in_chosen_groups());
         self.step(|e| {
             let mut had = false;
             let Some(clip) = e.clip_mut() else { return false };

@@ -16,6 +16,7 @@ use crate::blending::{Blend, blend_pixel};
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::geom::Affine;
+use crate::group_loop::RowTime;
 use crate::groups::{Nested, block_end};
 use crate::mask::{Masking, arrange, keep_where};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer};
@@ -85,19 +86,19 @@ impl<T> Layered<T> {
 type Entry<T> = (Masking, BlendMode, Vec<Layered<T>>);
 
 /// The entries of `list` from `from` up to `to` (the top one first) laid out with their masks, each
-/// by `entry` (given, for a group, what is in it laid out).
+/// by `entry` (given its place and, for a group, what is in it laid out).
 fn nest<'a, E: Nested, T>(
     list: &'a [E],
     from: usize,
     to: usize,
-    entry: &mut dyn FnMut(&'a E, Option<Vec<Layered<T>>>) -> Entry<T>,
+    entry: &mut dyn FnMut(usize, &'a E, Option<Vec<Layered<T>>>) -> Entry<T>,
 ) -> Vec<Layered<T>> {
     let mut level = Vec::new();
     let mut i = from;
     while let Some(e) = list.get(i).filter(|_| i < to) {
         let end = block_end(list, i).min(to);
         let inner = e.is_group().then(|| nest(list, i + 1, end, entry));
-        level.push(entry(e, inner));
+        level.push(entry(i, e, inner));
         i = end.max(i + 1);
     }
     level.reverse();
@@ -122,7 +123,7 @@ pub fn drawing_items<'a, T>(
     local: i64,
     mut leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
 ) -> Vec<Layered<T>> {
-    nest(&d.layers, 0, d.layers.len(), &mut |l: &'a DrawingLayer, inner| {
+    nest(&d.layers, 0, d.layers.len(), &mut |_, l: &'a DrawingLayer, inner| {
         let items = match inner {
             _ if !l.visible => Vec::new(),
             Some(content) => grouped(l.blend, l.opacity_at(local), content),
@@ -139,19 +140,25 @@ pub fn row_items<T>(row: &AnimationLayer, content: Vec<Layered<T>>) -> Vec<Layer
 }
 
 /// A scene's rows laid out with their groups and masks at scene frame `frame` (from 1): `items`
-/// gives what each showing row lays (a hidden row, or one at no opacity, lays nothing but still
-/// takes part in its masks); a group of rows lays what is in it as `grouped` says.
+/// gives what each showing row lays where it is in time (the frame it shows, its looping groups'
+/// applied: see `Clip::row_times`; a hidden row, one at no opacity, or one a group round it hides
+/// then, lays nothing but still takes part in its masks); a group of rows lays what is in it as
+/// `grouped` says.
 pub fn clip_items<'a, T>(
     clip: &'a Clip,
     frame: u32,
-    mut items: impl FnMut(&'a AnimationLayer) -> Vec<Layered<T>>,
+    mut items: impl FnMut(&'a AnimationLayer, &RowTime) -> Vec<Layered<T>>,
 ) -> Vec<Layered<T>> {
-    nest(&clip.layers, 0, clip.layers.len(), &mut |r: &'a AnimationLayer, inner| {
-        let opacity = r.opacity_at(frame);
-        let items = match inner {
-            _ if !r.visible || opacity <= 0.0 || !r.shows_on(frame) => Vec::new(),
-            Some(content) => grouped(r.blend, opacity, content),
-            None => items(r),
+    let times = clip.row_times(frame);
+    nest(&clip.layers, 0, clip.layers.len(), &mut |i, r: &'a AnimationLayer, inner| {
+        let time = times.get(i).and_then(Option::as_ref);
+        let opacity = time.map_or(0.0, |t| r.opacity_at(t.frame));
+        let items = match (inner, time) {
+            (_, None) => Vec::new(),
+            _ if !r.visible || opacity <= 0.0 => Vec::new(),
+            (_, Some(t)) if !r.shows_on(t.frame) => Vec::new(),
+            (Some(content), _) => grouped(r.blend, opacity, content),
+            (None, Some(t)) => items(r, t),
         };
         (r.masking, r.blend.mode(), items)
     })
@@ -318,14 +325,14 @@ pub fn frame_stack<'a>(
     fx: Option<&'a EffectCache>,
     modifiers: bool,
 ) -> Vec<Layered<Placed<'a>>> {
-    clip_items(clip, frame, |row| {
-        let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { return Vec::new() };
+    clip_items(clip, frame, |row, time| {
+        let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { return Vec::new() };
         if let Some(shown) = fx.and_then(|fx| fx.get(row.id)) {
             return vec![Layered::One((shown, row.opacity, None, row.blend.mode()))];
         }
-        let local = i64::from(frame) - i64::from(d.start);
+        let local = i64::from(time.frame) - i64::from(d.start);
         let content = drawing_items(d, local, |l| {
-            let back = back_map(row.world_of(l, frame, local, clip.fps, modifiers));
+            let back = back_map(row.world_at(l, time, local, clip.fps, modifiers));
             let pixels = fx.and_then(|fx| fx.get(l.id)).unwrap_or(&l.pixels);
             vec![Layered::One((pixels, l.opacity_at(local), back, l.blend.mode()))]
         });
@@ -485,7 +492,7 @@ mod tests {
         // hidden rows lay nothing but still take part
         row.masking = Masking { hidden: true, ..Masking::default() };
         row.visible = false;
-        assert!(clip_items(&p.scenes[0], 1, |_| one(9)).is_empty());
+        assert!(clip_items(&p.scenes[0], 1, |_, _| one(9)).is_empty());
     }
 
     #[test]

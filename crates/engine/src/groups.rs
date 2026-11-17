@@ -5,6 +5,8 @@
 //! a group and everything in it are always one block of the list, the group first. The lists show
 //! every entry but those inside a collapsed group.
 
+use crate::playback::LoopMode;
+
 /// How deep groups may nest.
 pub const MOST_DEPTH: usize = 16;
 
@@ -28,6 +30,9 @@ pub struct Group {
     /// no bound).
     pub start: Option<u32>,
     pub end: Option<u32>,
+    /// A group of rows repeats what is in it past its content's end, up to its last frame: round
+    /// and round, or back and forth (none: no repeat).
+    pub looping: Option<LoopMode>,
 }
 
 /// One past the last entry inside entry `i` (`i + 1` for a layer or an empty group).

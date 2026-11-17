@@ -63,6 +63,7 @@ struct GroupOf<'g> {
     collapsed: bool,
     start: Option<u32>,
     end: Option<u32>,
+    looping: Option<LoopMode>,
 }
 
 impl<'g> GroupOf<'g> {
@@ -82,6 +83,7 @@ impl<'g> GroupOf<'g> {
             collapsed: l.is_collapsed(),
             start: l.group.and_then(|g| g.start),
             end: l.group.and_then(|g| g.end),
+            looping: l.group.and_then(|g| g.looping),
         }
     }
 
@@ -101,7 +103,16 @@ impl<'g> GroupOf<'g> {
             collapsed: r.is_collapsed(),
             start: r.group.and_then(|g| g.start),
             end: r.group.and_then(|g| g.end),
+            looping: r.group.and_then(|g| g.looping),
         }
+    }
+}
+
+/// How a group's loop is kept (`lm`).
+fn loop_mode_raw(mode: LoopMode) -> u8 {
+    match mode {
+        LoopMode::Normal => 0,
+        LoopMode::Boomerang => 1,
     }
 }
 
@@ -772,6 +783,7 @@ impl<'a> Writer<'a> {
                     collapsed,
                     start,
                     end,
+                    looping,
                     ..
                 },
             ..
@@ -794,6 +806,9 @@ impl<'a> Writer<'a> {
                     if let Some(f) = frame {
                         m.insert(key.into(), json!(f));
                     }
+                }
+                if let Some(mode) = g.looping {
+                    m.insert("lm".into(), json!(loop_mode_raw(mode)));
                 }
                 if g.blend != Blend::PassThrough {
                     m.insert("bM".into(), json!(g.blend.raw()));
@@ -832,6 +847,12 @@ impl<'a> Writer<'a> {
                     Some(f) => patch.set(key, json!(f)),
                     None => patch.remove(key),
                 }
+            }
+        }
+        if *looping != g.looping {
+            match g.looping {
+                Some(mode) => patch.set("lm", json!(loop_mode_raw(mode))),
+                None => patch.remove("lm"),
             }
         }
         set_masking(&mut patch, *masking, g.masking);

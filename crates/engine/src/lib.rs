@@ -12,6 +12,7 @@ pub mod export;
 pub mod fill;
 pub mod flatten;
 pub mod geom;
+pub mod group_loop;
 pub mod groups;
 pub mod history;
 pub mod keyframes;

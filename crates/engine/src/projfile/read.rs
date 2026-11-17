@@ -762,7 +762,7 @@ impl Reader {
                     groups: Vec::new(),
                     masking: g.masking,
                     blend: g.blend,
-                    group: Some(Group { collapsed: g.collapsed, start: g.start, end: g.end }),
+                    group: Some(Group { collapsed: g.collapsed, start: g.start, end: g.end, looping: g.looping }),
                     depth: path.len(),
                     transform: g.transform,
                     keyframes: g.keyframes,
@@ -1022,7 +1022,7 @@ impl Reader {
                     groups: Vec::new(),
                     masking: g.masking,
                     blend: g.blend,
-                    group: Some(Group { collapsed: g.collapsed, start: None, end: None }),
+                    group: Some(Group { collapsed: g.collapsed, ..Group::default() }),
                     depth: path.len(),
                 });
             }
@@ -1276,6 +1276,7 @@ impl Reader {
             collapsed: bool_at(layer, "co").unwrap_or(false),
             start: frame_at(layer, "sF"),
             end: frame_at(layer, "eF"),
+            looping: loop_mode_at(layer),
         };
         if named {
             let snap = Snap::Group {
@@ -1293,6 +1294,7 @@ impl Reader {
                 collapsed: g.collapsed,
                 start: g.start,
                 end: g.end,
+                looping: g.looping,
             };
             self.record((Kind::Object, id), layer, 5, path, Inherit::NONE, snap);
         }
@@ -1439,11 +1441,22 @@ struct GroupRead {
     collapsed: bool,
     start: Option<u32>,
     end: Option<u32>,
+    looping: Option<LoopMode>,
 }
 
 /// A frame number (from 1) kept under `key`, if any.
 fn frame_at(layer: &Value, key: &str) -> Option<u32> {
     i64_at(layer, key).map(|f| f.clamp(1, MOST_FRAMES) as u32)
+}
+
+/// How a group of rows repeats what is in it (`lm`: 0 round and round, 1 back and forth; none
+/// without the key or with another value).
+fn loop_mode_at(layer: &Value) -> Option<LoopMode> {
+    match i64_at(layer, "lm") {
+        Some(0) => Some(LoopMode::Normal),
+        Some(1) => Some(LoopMode::Boomerang),
+        _ => None,
+    }
 }
 
 fn layer_keyframes(layer: &Value, current: i64) -> Keyframes {

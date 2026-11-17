@@ -302,6 +302,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     reorder_scene(&session, scene, (pw as f32, ph as f32));
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
+    rows_and_layers_clipboard_scene(&session, &mut state, scene, h);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -441,6 +442,43 @@ fn clipboard_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, 
             LAYER_COLUMN + frame_x(menu.frame, FRAME_WIDTH, 0.0) + (FRAME_WIDTH - 1.0) / 2.0,
             rows_top + menu.y,
         );
+    }
+}
+
+/// Rows and layers copied and pasted: `layers-paste` (the top layer copied by its menu and pasted
+/// above the layer under it: three layers, the copy selected, the transform tool's box round it),
+/// `layers-paste-menu` (the top layer copied, its menu offering Paste Above), `layers-paste-empty`
+/// (the top layer copied, then an empty frame: the empty list's Paste), `rowmenu-paste` (the row
+/// copied, its menu offering Paste Above) and `timeline-paste-rows` (the row copied and pasted
+/// above itself: two rows alike, the copy selected). `h`: the screen's height in interface units.
+fn rows_and_layers_clipboard_scene(session: &Session, state: &mut UiState, scene: &str, h: f32) {
+    use tooncraft_core::{LayerAction, RowAction};
+    match scene {
+        "layers-paste" => {
+            session.layer_action(0, LayerAction::Copy);
+            session.select_drawing_layer(1);
+            session.layer_action(1, LayerAction::PasteAbove);
+        }
+        "layers-paste-menu" => {
+            session.layer_action(0, LayerAction::Copy);
+            state.layer_menu = Some((0, 175.0));
+        }
+        "layers-paste-empty" => {
+            session.layer_action(0, LayerAction::Copy);
+            session.go_to_frame(8);
+            state.paste_menu = Some(175.0);
+        }
+        "rowmenu-paste" => {
+            session.row_action(0, RowAction::Copy);
+            state.popover = Some(crate::ui::Popover::RowMenu);
+            state.menu_row = 0;
+            state.popover_anchor = egui::pos2(110.0, h - tooncraft_core::chrome::timeline_height(2, true) + 80.0);
+        }
+        "timeline-paste-rows" => {
+            session.row_action(0, RowAction::Copy);
+            session.row_action(0, RowAction::PasteAbove);
+        }
+        _ => {}
     }
 }
 
@@ -1051,6 +1089,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "loop",
         "rowmenu",
         "rowmenu-alpha",
+        "rowmenu-paste",
+        "timeline-paste-rows",
         "drawingmenu",
         "scenes",
         "timeline-drag",

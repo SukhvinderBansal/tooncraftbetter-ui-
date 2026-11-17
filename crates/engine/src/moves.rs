@@ -332,6 +332,34 @@ fn settle(row: &mut AnimationLayer) {
     }
 }
 
+/// Moves the group of rows `rows[0]` (the rest of `rows` what is in it) to start on frame `start`,
+/// keeping its length: its last frame (`scene_end` when it has none) moves as far as its first, and
+/// so do the drawings and the groups inside it. Whether it is a group and `start` a frame.
+pub fn retime_group(rows: &mut [AnimationLayer], start: u32, scene_end: u32) -> bool {
+    let Some(from) = rows.first().and_then(|r| r.group).map(|g| g.start.unwrap_or(1)) else { return false };
+    if start < 1 {
+        return false;
+    }
+    let d = i64::from(start) - i64::from(from);
+    let shift = |f: u32| u32::try_from((i64::from(f) + d).max(1)).unwrap_or(1);
+    for (k, row) in rows.iter_mut().enumerate() {
+        if let Some(g) = row.group.as_mut() {
+            if k == 0 {
+                g.start = Some(start);
+                g.end = Some(shift(g.end.unwrap_or(scene_end)));
+            } else {
+                g.start = g.start.map(shift);
+                g.end = g.end.map(shift);
+            }
+        }
+        for x in &mut row.drawings {
+            x.start = shift(x.start);
+        }
+        settle(row);
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +494,31 @@ mod tests {
         assert_eq!(spans(&c, 2), vec![(2, 1)]);
         assert!(!drag(&mut c, &[Dragged::Group(g)], 1, 3, true));
         assert!(!drag(&mut c, &[Dragged::Drawing(ids[2][0])], 0, 1, true));
+    }
+
+    #[test]
+    fn a_group_of_rows_retimed_starts_on_the_frame_keeping_its_length() {
+        // G[5-10] holding R1 with drawings at 5 and 7-8, and an inner group H[6-] holding R2 at 6
+        let (mut c, _) = scene(&[&[], &[(5, 1), (7, 2)], &[], &[(6, 1)]]);
+        c.layers[0].group = Some(Group { collapsed: false, start: Some(5), end: Some(10) });
+        c.layers[2].group = Some(Group { collapsed: false, start: Some(6), end: None });
+        for (k, depth) in [(1, 1), (2, 1), (3, 2)] {
+            c.layers[k].depth = depth;
+        }
+        assert!(retime_group(&mut c.layers, 20, 12));
+        assert_eq!(c.layers[0].group.map(|g| (g.start, g.end)), Some((Some(20), Some(25))));
+        assert_eq!(spans(&c, 1), vec![(20, 1), (22, 2)]);
+        assert_eq!(c.layers[2].group.map(|g| (g.start, g.end)), Some((Some(21), None)));
+        assert_eq!(spans(&c, 3), vec![(21, 1)]);
+        // back earlier; a group with no bounds counts from the first frame to the scene's end
+        assert!(retime_group(&mut c.layers, 2, 12));
+        assert_eq!(spans(&c, 1), vec![(2, 1), (4, 2)]);
+        c.layers[0].group = Some(Group::default());
+        assert!(retime_group(&mut c.layers, 3, 12));
+        assert_eq!(c.layers[0].group.map(|g| (g.start, g.end)), Some((Some(3), Some(14))));
+        // not a group, or no frame: nothing
+        assert!(!retime_group(&mut c.layers[1..], 3, 12));
+        assert!(!retime_group(&mut c.layers, 0, 12));
     }
 
     #[test]

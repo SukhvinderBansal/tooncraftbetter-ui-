@@ -240,6 +240,8 @@ pub enum RowAction {
     EnableOnionSkin,
     DisableOnionSkin,
     Copy,
+    /// The copied rows pasted right above it.
+    PasteAbove,
     Duplicate,
     Focus,
     LockTransparency,
@@ -258,7 +260,8 @@ pub enum RowAction {
 
 /// The row menu's groups for a row that is `locked` or not, with its own onion skin on or not,
 /// its transparency locked or not, and the scene's fill reference or not, with `masks` its mask
-/// items; a group of rows has no onion skin, focus, transparency lock or clearing.
+/// items, Paste Above when rows are copied (`paste`); a group of rows has no onion skin, focus,
+/// transparency lock or clearing.
 fn row_actions(
     locked: bool,
     onion_skin: bool,
@@ -266,11 +269,16 @@ fn row_actions(
     fill_reference: bool,
     masks: MaskMenu,
     group: bool,
+    paste: bool,
 ) -> Vec<Vec<RowAction>> {
     use RowAction as A;
+    let copy: &[RowAction] = if paste { &[A::Copy, A::PasteAbove] } else { &[A::Copy] };
     if group {
+        let mut first = vec![A::Rename, if locked { A::Unlock } else { A::Lock }];
+        first.extend_from_slice(copy);
+        first.push(A::Duplicate);
         let mut groups = vec![
-            vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
+            first,
             vec![if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference }],
             vec![A::CreateSymbol, A::Rasterize],
             mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
@@ -279,15 +287,15 @@ fn row_actions(
         groups.retain(|g| !g.is_empty());
         return groups;
     }
+    let mut first = vec![
+        A::Rename,
+        if locked { A::Unlock } else { A::Lock },
+        if onion_skin { A::DisableOnionSkin } else { A::EnableOnionSkin },
+    ];
+    first.extend_from_slice(copy);
+    first.extend([A::Duplicate, A::Focus]);
     let mut groups = vec![
-        vec![
-            A::Rename,
-            if locked { A::Unlock } else { A::Lock },
-            if onion_skin { A::DisableOnionSkin } else { A::EnableOnionSkin },
-            A::Copy,
-            A::Duplicate,
-            A::Focus,
-        ],
+        first,
         vec![
             if alpha_lock { A::UnlockTransparency } else { A::LockTransparency },
             if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference },
@@ -327,6 +335,7 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::EnableOnionSkin => "Enable Onion Skin",
         RowAction::DisableOnionSkin => "Disable Onion Skin",
         RowAction::Copy => "Copy",
+        RowAction::PasteAbove => "Paste Above",
         RowAction::Duplicate => "Duplicate",
         RowAction::Focus => "Focus",
         RowAction::LockTransparency => "Lock Transparency",
@@ -395,6 +404,8 @@ pub enum LayerAction {
     Lock,
     Unlock,
     Copy,
+    /// The copied layers pasted right above it.
+    PasteAbove,
     Duplicate,
     LockTransparency,
     UnlockTransparency,
@@ -413,13 +424,15 @@ pub enum LayerAction {
 
 /// The layer menu's groups for a layer that is `locked` or not, its transparency locked or not
 /// (`alpha_lock`; none for a layer that isn't a pixel layer), and its drawing's fill reference or
-/// not, with `masks` its mask items; Merge Down only for a picture with one beside it under it.
+/// not, with `masks` its mask items; Merge Down only for a picture with one beside it under it;
+/// Paste Above when layers are copied (`paste`).
 fn layer_actions(
     locked: bool,
     alpha_lock: Option<bool>,
     fill_reference: bool,
     masks: MaskMenu,
     merges: bool,
+    paste: bool,
 ) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
     let mut last = vec![A::Rasterize];
@@ -427,8 +440,13 @@ fn layer_actions(
         last.push(A::MergeDown);
     }
     last.push(A::MergeAllVisible);
+    let mut first = vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy];
+    if paste {
+        first.push(A::PasteAbove);
+    }
+    first.push(A::Duplicate);
     let mut groups = vec![
-        vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy, A::Duplicate],
+        first,
         alpha_lock
             .map(|on| if on { A::UnlockTransparency } else { A::LockTransparency })
             .into_iter()
@@ -450,6 +468,7 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::Lock => "Lock",
         LayerAction::Unlock => "Unlock",
         LayerAction::Copy => "Copy",
+        LayerAction::PasteAbove => "Paste Above",
         LayerAction::Duplicate => "Duplicate",
         LayerAction::LockTransparency => "Lock Transparency",
         LayerAction::UnlockTransparency => "Unlock Transparency",
@@ -1030,6 +1049,8 @@ impl Session {
         self.edit(|e| match action {
             LayerAction::Lock => e.lock_chosen(list, i, true),
             LayerAction::Unlock => e.lock_chosen(list, i, false),
+            LayerAction::Copy => e.copy_layers(i),
+            LayerAction::PasteAbove => e.paste_layers(),
             LayerAction::Duplicate => e.duplicate_chosen(list, i),
             LayerAction::Clear => e.clear_drawing_layer(i),
             LayerAction::Delete => e.delete_chosen(list, i),
@@ -1041,7 +1062,7 @@ impl Session {
             LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
             LayerAction::InvertMask => e.invert_layer_mask(i),
             // renaming asks the interface for the name (rename_drawing_layer); the rest come later
-            LayerAction::Rename | LayerAction::Copy | LayerAction::Rasterize | LayerAction::MergeAllVisible => false,
+            LayerAction::Rename | LayerAction::Rasterize | LayerAction::MergeAllVisible => false,
         })
     }
 
@@ -1053,7 +1074,8 @@ impl Session {
             let (locked, fill_reference) = layer.as_ref().map_or((false, false), |l| (l.locked, l.fill_reference));
             // only a pixel layer's transparency can be locked
             let alpha_lock = layer.filter(|l| !l.vector && !l.group).map(|l| l.alpha_lock);
-            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), e.can_merge_down(i))
+            let paste = e.can_paste_layers();
+            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), e.can_merge_down(i), paste)
         })
     }
 
@@ -1065,7 +1087,7 @@ impl Session {
             let (locked, onion, alpha, fill, group) = row.map_or((false, false, false, false, false), |r| {
                 (r.locked, r.onion_skin, r.alpha_lock, r.fill_reference, r.group)
             });
-            row_actions(locked, onion, alpha, fill, e.row_mask_menu(i), group)
+            row_actions(locked, onion, alpha, fill, e.row_mask_menu(i), group, e.can_paste_rows())
         })
     }
 
@@ -1080,6 +1102,8 @@ impl Session {
             RowAction::Unlock => e.lock_chosen(list, i, false),
             RowAction::EnableOnionSkin => e.set_layer_onion_skin(i, true),
             RowAction::DisableOnionSkin => e.set_layer_onion_skin(i, false),
+            RowAction::Copy => e.copy_rows(i),
+            RowAction::PasteAbove => e.paste_rows(false),
             RowAction::Duplicate => e.duplicate_chosen(list, i),
             RowAction::Clear => e.clear_chosen_rows(i),
             RowAction::Delete => e.delete_chosen(list, i),
@@ -1092,6 +1116,17 @@ impl Session {
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,
         })
+    }
+
+    /// Whether a tap on the Layers panel's empty list (an empty frame) offers Paste: layers are
+    /// copied and the selected row takes them.
+    pub fn layers_paste_offered(&self) -> bool {
+        self.edit(|e| e.layers_paste_offered())
+    }
+
+    /// Pastes the copied layers into the current drawing (a new one on an empty frame).
+    pub fn paste_layers(&self) -> bool {
+        self.edit(|e| e.paste_layers())
     }
 
     pub fn rename_layer(&self, index: u32, name: String) {

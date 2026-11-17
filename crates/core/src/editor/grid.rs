@@ -989,7 +989,7 @@ impl Editor {
             }
             DrawingAction::SelectAllLayers => target.is_some_and(|(row, id)| self.select_all_layers_in(row, id)),
             DrawingAction::Copy => self.copy_drawings(),
-            DrawingAction::Paste => self.paste(),
+            DrawingAction::Paste => self.paste_from_menu(),
             DrawingAction::AddDrawing => self.add_drawing_here(false),
             DrawingAction::Duplicate => self.add_drawing_here(true),
             DrawingAction::SplitDrawing => self.split_drawing(),

@@ -457,10 +457,12 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
     match shortcut {
         Shortcut::Undo => e.undo(),
         Shortcut::Redo => e.redo(),
-        Shortcut::Copy => e.copy_selection(false),
+        Shortcut::Copy => e.keyboard_copy(),
         Shortcut::Paste => e.paste(),
-        // copy, then paste: the selected layer (or what is selected on it) again as a new layer
-        Shortcut::Duplicate => e.copy_selection(false) && e.paste(),
+        Shortcut::CopyAnimationLayer => e.copy_chosen_rows(),
+        // copy, then paste: the selected layer (or what is selected on it, or the selected group of
+        // rows) again
+        Shortcut::Duplicate => e.keyboard_copy() && e.paste(),
         Shortcut::AddDrawing => e.add_drawing(),
         Shortcut::DuplicateDrawing => e.duplicate_drawing(),
         Shortcut::ExtendDrawing => e.extend_drawing(),
@@ -612,9 +614,11 @@ mod tests {
         run(&mut e, Shortcut::FlipCanvasX, 0.0);
         assert_eq!(e.flipped(), (true, false));
         assert!(!run(&mut e, Shortcut::Fullscreen, 0.0));
-        // copy takes the layer (nothing selected) for paste; duplicate copies and pastes it
+        // copy takes the layer (nothing selected) for paste, copy animation layer the row; duplicate
+        // copies and pastes the layer
         assert!(run(&mut e, Shortcut::Copy, 0.0));
-        assert!(!run(&mut e, Shortcut::CopyAnimationLayer, 0.0));
+        assert!(run(&mut e, Shortcut::CopyAnimationLayer, 0.0));
+        assert!(e.can_paste_rows() && !e.can_paste_layers());
         assert!(run(&mut e, Shortcut::Duplicate, 0.0));
         assert_eq!(e.drawing_layers().len(), 2);
     }

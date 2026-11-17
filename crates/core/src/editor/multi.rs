@@ -135,6 +135,12 @@ impl Editor {
         if index == self.primary_of(list) { self.chosen(list) } else { vec![index] }
     }
 
+    /// What a menu opened on entry `index` acts on, each once: those inside a group among them go
+    /// with it. Their places in order.
+    pub(crate) fn acting_tops(&self, list: LayerList, index: usize) -> Vec<usize> {
+        tops(&self.nest_of(list), &self.acting_on(list, index))
+    }
+
     /// The selected entries of `list` beside the selected one in its group (it among them), by id
     /// in order: what Add › Group gathers when there are two or more.
     pub(crate) fn chosen_siblings(&self, list: LayerList) -> Vec<Id> {

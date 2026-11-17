@@ -388,6 +388,10 @@ pub struct Editor {
     flip: (bool, bool),
     /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
     merge_vector_strokes: bool,
+    /// Settings' Merge Down Pixel and Vector Layers After Pasting, and the one pasted layer to
+    /// merge down when the transform tool is put away.
+    merge_after_paste: bool,
+    merge_pasted: Option<Id>,
     /// A notice for the interface to show once.
     notice: Option<&'static str>,
     /// Keyframe mode's picked property row and key; Settings' keyframe options and the easing new
@@ -472,6 +476,8 @@ impl Editor {
             merging: None,
             flip: (false, false),
             merge_vector_strokes: true,
+            merge_after_paste: false,
+            merge_pasted: None,
             notice: None,
             key_pick: keys::KeyPick::default(),
             auto_keys: true,
@@ -682,8 +688,12 @@ impl Editor {
             // a lasso waiting to be closed is closed
             self.commit_open_area();
             self.close_transform_menu();
+            let leaving = self.tool == Tool::Pointer;
             self.tool = tool;
             self.changed();
+            if leaving {
+                self.merge_pasted_down();
+            }
         }
         again
     }
@@ -2641,6 +2651,7 @@ impl Editor {
         self.picking = false;
         self.retime = None;
         self.merging = None;
+        self.merge_pasted = None;
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         self.project = project;

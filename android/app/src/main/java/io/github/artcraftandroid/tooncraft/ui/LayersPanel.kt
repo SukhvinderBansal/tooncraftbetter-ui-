@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,7 +69,8 @@ private class LayerThumbs {
 
 /**
  * The Layers panel: the current drawing's layers, docked beside the right bar from [top] to
- * [bottom] on a screen [w] wide, with its add menu, each layer's menu and renaming in place.
+ * [bottom] on a screen [w] wide, with its add menu, each layer's menu and renaming in place; on an
+ * empty frame, a tap on the empty list offers Paste when layers are copied.
  */
 @Composable
 fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: Float) {
@@ -80,6 +82,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val thumbs = remember { LayerThumbs() }
     var addMenu by remember { mutableStateOf<Float?>(null) }
     var layerMenu by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    var pasteMenu by remember { mutableStateOf<Float?>(null) }
     var renaming by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val left = w - z.sideBar - z.panelWidth
 
@@ -126,6 +129,19 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             }
         },
     )
+    // an empty list (an empty frame): a tap offers Paste for copied layers
+    if (layers.isEmpty()) {
+        Box(
+            Modifier.offset(left.dp, listTop.dp).size(z.panelWidth.dp, (bottom - listTop).coerceAtLeast(0f).dp).pointerInput(Unit) {
+                detectTapGestures { at ->
+                    if (s.layersPasteOffered()) {
+                        pasteMenu = latestListTop + at.y / density
+                        addMenu = null
+                    }
+                }
+            },
+        )
+    }
     layers.forEachIndexed { i, layer ->
         val y = listTop + rowTop(i)
         if (y + z.panelRow > bottom + 0.5f) return@forEachIndexed
@@ -157,6 +173,13 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
         Menu(left, y, 160f, listOf(listOf(0 to "Layer", 1 to "Group")), onClose = { addMenu = null }) { item ->
             addMenu = null
             if (item == 0) s.addDrawingLayer() else s.addLayerGroup()
+            vm.changed()
+        }
+    }
+    pasteMenu?.let { y ->
+        Menu(left, y, z.menuWidth, listOf(listOf(0 to "Paste")), onClose = { pasteMenu = null }) { _ ->
+            pasteMenu = null
+            s.pasteLayers()
             vm.changed()
         }
     }

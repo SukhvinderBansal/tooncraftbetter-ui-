@@ -72,13 +72,38 @@ fn toggle(ui: &mut Ui, r: Rect, on: bool, id: &str) -> bool {
     ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
 }
 
-/// The Blend Mode picker pushed over the panel: back to Properties, then the modes in their groups
-/// (headings in capitals), the current one lit; a pick takes at once and the page stays.
+/// The Blend Mode picker pushed over the panel (see `picker_page`).
 fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, row: bool) {
     let Some(picker) = session.blend_picker(row) else {
         state.blend_page = false;
         return;
     };
+    if let Some(index) = picker_page(ui, state, panel, &picker, ("blend", row)) {
+        session.choose_blend(row, index);
+    }
+}
+
+/// The Group card's Loop Mode list pushed over the panel (see `picker_page`).
+fn loop_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    let Some(picker) = session.loop_picker() else {
+        state.loop_page = false;
+        return;
+    };
+    if let Some(index) = picker_page(ui, state, panel, &picker, ("loop", true)) {
+        session.choose_loop(index);
+    }
+}
+
+/// A list pushed over the panel: back to Properties, then the items in their groups (headings in
+/// capitals), the current one lit; a pick (its place, counted through the groups) takes at once
+/// and the page stays. Back closes every pushed page.
+fn picker_page(
+    ui: &mut Ui,
+    state: &mut UiState,
+    panel: Rect,
+    picker: &tooncraft_core::BlendPicker,
+    key: (&str, bool),
+) -> Option<u32> {
     let s = tooncraft_core::brush_sizes();
     let p = ui.painter().clone();
     p.rect_filled(panel, 0, c(DARK.background2));
@@ -102,8 +127,9 @@ fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
     let back = Rect::from_min_size(head.min, vec2(150.0, head.height()));
     if ui.interact(back, ui.scope_id().with("blend back"), Sense::click()).clicked() {
         state.blend_page = false;
+        state.loop_page = false;
         state.blend_scroll = None;
-        return;
+        return None;
     }
     // the list's height, and where the current mode's row ends in it
     let heading = 40.5;
@@ -132,6 +158,7 @@ fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
     let (x0, x1) = (panel.left(), panel.right());
     let mut y = head.bottom() - scroll;
     let mut index = 0u32;
+    let mut picked = None;
     for group in &picker.groups {
         if let Some(title) = &group.title {
             p.text(pos2(x0 + 17.0, y + 23.0), Align2::LEFT_CENTER, title, FontId::proportional(13.5), c(HEADING));
@@ -152,14 +179,15 @@ fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
                     Color32::WHITE,
                 );
                 p.line_segment([pos2(x0, line.bottom() + 0.5), pos2(x1, line.bottom() + 0.5)], Stroke::new(1.0, sep));
-                if ui.interact(line, ui.scope_id().with(("blend pick", row, index)), Sense::click()).clicked() {
-                    session.choose_blend(row, index);
+                if ui.interact(line, ui.scope_id().with(("pick", key, index)), Sense::click()).clicked() {
+                    picked = Some(index);
                 }
             }
             y += s.picker_row + 1.0;
             index += 1;
         }
     }
+    picked
 }
 
 /// The picker's back button, its group headings and its current mode's row.
@@ -199,6 +227,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         blend_page(ui, session, state, panel, animation);
         return;
     }
+    if state.loop_page {
+        loop_page(ui, session, state, panel);
+        return;
+    }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };
     let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
@@ -225,7 +257,20 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         }
     }
     if !animation || alone {
-        crate::transform::card(ui, session, state, panel.left() + 7.0, blending.bottom() + 12.0, w);
+        let bottom = crate::transform::card(ui, session, state, panel.left() + 7.0, blending.bottom() + 12.0, w);
+        // a group of rows: the Group card, its Loop Mode
+        if let Some(picker) = session.loop_picker().filter(|_| alone) {
+            let group = Rect::from_min_size(pos2(panel.left() + 7.0, bottom + 12.0), vec2(w, 40.0 + 47.0));
+            if group.top() < panel.bottom() {
+                card(&p, group, "Group");
+                let mode = Rect::from_min_size(pos2(group.left(), group.top() + 40.0), vec2(w, 47.0));
+                choice_row(&p, mode, "Loop Mode", &picker.label);
+                if ui.interact(mode, ui.scope_id().with("loop mode"), Sense::click()).clicked() {
+                    state.loop_page = true;
+                    state.blend_scroll = None;
+                }
+            }
+        }
     }
     if animation && !alone {
         let playback =

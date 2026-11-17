@@ -73,6 +73,8 @@ pub struct UiState {
     pub effects_page: bool,
     /// The Blend Mode picker pushed in the Properties panel.
     pub blend_page: bool,
+    /// The Group card's Loop Mode list is pushed over the Properties panel.
+    pub loop_page: bool,
     /// How far its list is scrolled (none: not yet, so it opens on the current mode).
     pub blend_scroll: Option<f32>,
     pub effect_search: String,

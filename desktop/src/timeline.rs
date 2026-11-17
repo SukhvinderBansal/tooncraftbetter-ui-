@@ -148,12 +148,20 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             v.count,
         );
     }
-    // the grid's presses go to the core, but for the selected drawings' grips
-    let selected_cells: Vec<(usize, &tooncraft_core::CellInfo)> = tl
+    // the grid's presses go to the core, but for the grips of the selected drawings (and of a
+    // selected group of rows' cell): each its row, id, first frame and length
+    let selected_cells: Vec<(usize, Grip)> = tl
         .rows
         .iter()
         .enumerate()
-        .flat_map(|(i, r)| r.cells.iter().filter(|c| c.selected || c.secondary).map(move |c| (i, c)))
+        .flat_map(|(i, r)| {
+            let group = r.group_selected.then(|| {
+                let end = if r.span_end == 0 { tl.length } else { r.span_end }.max(r.span_start);
+                (i, Grip { id: r.id, start: r.span_start, length: end - r.span_start + 1, group: true })
+            });
+            let cells = r.cells.iter().filter(|c| c.selected || c.secondary);
+            cells.map(move |c| (i, Grip { id: c.id, start: c.start, length: c.length, group: false })).chain(group)
+        })
         .collect();
     let cell_rect = |i: usize, start: u32, length: u32| {
         Rect::from_min_size(pos2(x_of(start), y_of(i)), vec2(chrome::cell_width(length, fw), chrome::TIMELINE_ROW))
@@ -247,7 +255,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if d.top() >= rows.bottom() {
             continue;
         }
-        clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
+        if !cell.group {
+            clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
+        }
         for (end, handle) in grips(d) {
             clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(DARK.retime));
             let response = ui.interact(handle, ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
@@ -464,6 +474,15 @@ fn key_rows(
             }
         }
     }
+}
+
+/// A selected cell's grips: the drawing's (or group of rows') id, its first frame and its length;
+/// a group of rows' cell shows its grips alone (no ring).
+struct Grip {
+    id: u64,
+    start: u32,
+    length: u32,
+    group: bool,
 }
 
 /// A group of rows' one cell, from `x0` to `x1` at the row whose top is `y`.

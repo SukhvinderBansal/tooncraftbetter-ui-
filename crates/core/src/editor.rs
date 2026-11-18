@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
 mod blend;
+mod clip_library;
 mod clipboard;
 mod effects;
 mod flatten;
@@ -46,6 +47,7 @@ mod symbols;
 pub(crate) mod transform;
 mod vector;
 
+pub use clip_library::{ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, LIBRARY_SORTS, LibraryTab};
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
 pub use groups::Refused;
@@ -446,6 +448,8 @@ pub struct Editor {
     /// and how strongly; and its picture, made when it is first drawn.
     symbol_context: (bool, f32),
     context_picture: Option<Raster>,
+    /// The Library sheet's tab, select mode and search.
+    clip_library: clip_library::LibraryState,
     revision: u64,
 }
 
@@ -540,6 +544,7 @@ impl Editor {
             symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default(),
             symbol_context: (true, 0.5),
             context_picture: None,
+            clip_library: clip_library::LibraryState::default(),
             revision: 1,
         };
         e.fit();

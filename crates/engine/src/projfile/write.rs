@@ -2171,7 +2171,7 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
 }
 
 /// As [`render_frame`], for a clip on a canvas of `canvas` pixels.
-fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
+pub(super) fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
     let (cw, ch) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
     let (sx, sy) = (cw / out_w.max(1) as f32, ch / out_h.max(1) as f32);
     let n = sx.max(sy).ceil().clamp(1.0, 4.0) as u32;

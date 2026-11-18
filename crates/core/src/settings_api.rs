@@ -433,6 +433,7 @@ impl State {
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_merge_after_paste(p.on(Pref::MergeAfterPaste));
+        self.editor.set_library_insert(p.index(Pref::NewDrawingStart) == 0, p.on(Pref::ImagesIntoDrawing));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
         self.editor.set_pivot_editing(p.on(Pref::PivotEditing));

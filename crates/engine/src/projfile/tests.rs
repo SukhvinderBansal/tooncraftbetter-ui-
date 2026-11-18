@@ -2298,3 +2298,33 @@ fn a_symbol_made_here_is_written_as_its_own_clip_and_read_back() {
     let u = again.project.scenes[0].layers[0].drawings[0].layers[0].symbol.clone().unwrap();
     assert_eq!((u.time, u.looping, u.mode, u.own_rate), (3, false, LoopMode::Boomerang, false));
 }
+
+#[test]
+fn a_new_clip_and_a_symbol_row_put_in_from_the_library_round_trip() {
+    let mut p = Project::new("Library", 40, 20, 24);
+    let id = p.new_clip("Walk", (80, 40), 12);
+    let mut d = p.new_drawing(1, 2);
+    d.layers[0].pixels.paste(10, 10, 4, 4, &[255, 0, 0, 255].repeat(16));
+    p.symbol_mut(id).unwrap().clip.layers[0].drawings.push(d);
+    p.new_clip("Unnamed", (16, 16), 24);
+    let mut scene = p.scenes[0].clone();
+    let at = crate::clips::InsertAt { selected: Some(0), frame: 3, first_frame: false, drawing_length: 1 };
+    p.insert_symbol_row(&mut scene, (40, 20), id, at).unwrap();
+    p.scenes[0] = scene;
+    let bytes = write(&p, &crate::projfile::EditState::default(), NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    let names: Vec<&str> = back.symbols.iter().map(|s| s.clip.name.as_str()).collect();
+    assert_eq!(names, ["Walk", "Unnamed"]);
+    let fresh = back.symbols.iter().find(|s| s.clip.name == "Unnamed").unwrap();
+    assert_eq!((fresh.width, fresh.height, fresh.clip.layers.len()), (16, 16, 1));
+    assert!(fresh.clip.layers[0].drawings.is_empty());
+    let row = &back.scenes[0].layers[0];
+    assert_eq!(row.name, "Walk");
+    // two frames at 12 fps: four at 24, from frame 3
+    assert_eq!((row.drawings[0].start, row.drawings[0].length), (3, 4));
+    let l = &row.drawings[0].layers[0];
+    let walk = back.symbols.iter().find(|s| s.clip.name == "Walk").unwrap().clip.id;
+    assert_eq!(l.symbol.as_ref().map(|u| u.clip), Some(walk));
+    assert_eq!(l.transform.pivot, Some(crate::geom::Vec2::new(12.0, 12.0)));
+    assert_eq!(l.transform.position, crate::geom::Vec2::new(20.0, 10.0));
+}

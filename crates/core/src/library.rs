@@ -666,7 +666,7 @@ fn sort(items: &mut [LibraryItem], order: SortOrder) {
 
 /// `rgba` (`sw` × `sh`, straight alpha) cut to fill `w` × `h` (scaled to cover it, centred, the
 /// overflow cut off), each pixel the average of samples under it; premultiplied.
-fn cover(sw: u32, sh: u32, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+pub(crate) fn cover(sw: u32, sh: u32, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0u8; w as usize * h as usize * 4];
     if sw == 0 || sh == 0 || rgba.len() < sw as usize * sh as usize * 4 {
         return out;

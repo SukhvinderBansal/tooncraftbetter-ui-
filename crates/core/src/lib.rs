@@ -15,6 +15,7 @@ mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
 pub mod chrome;
+mod clips_api;
 mod colour_api;
 pub mod colours;
 pub mod editor;
@@ -64,13 +65,18 @@ pub use brush_api::{
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
 };
+pub use clips_api::{
+    ClipAddItem, LIBRARY_SIZES, LibrarySizes, clip_action_label, clip_add_label, clip_add_menu, library_sizes,
+    library_sorts, library_tab_label, library_tabs,
+};
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::{
-    CellInfo, DragPreview, DrawingLayerInfo, DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell,
-    GridPicture, GridRect, GridView, GridWindow, KeyRowInfo, LOOP_MODES, LayerList, ListDragView, RowInfo, ScalingMode,
-    SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, SymbolCard, SymbolPath, TimelineInfo, Tool,
-    TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
+    DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
+    KeyRowInfo, LOOP_MODES, LayerList, LibraryTab, ListDragView, RowInfo, ScalingMode, SelectionAction, SelectionDash,
+    SelectionMode, SelectionOverlay, SymbolCard, SymbolPath, TimelineInfo, Tool, TransformAction, TransformField,
+    TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{

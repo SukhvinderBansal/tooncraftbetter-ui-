@@ -184,6 +184,17 @@ pub fn thumbnail(project: &Project) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, write::render_frame(project, clip, clip.thumbnail_frame.max(1), w, h)))
 }
 
+/// The thumbnail of symbol clip `id` (its canvas fitted into the thumbnail's square), drawn at its
+/// thumbnail frame as straight RGBA, as a project file keeps it.
+pub fn symbol_thumbnail(project: &Project, id: crate::project::Id) -> Option<(u32, u32, Vec<u8>)> {
+    let s = project.symbol(id)?;
+    let size = (s.width, s.height);
+    let (w, h) = write::thumbnail_size(size.0, size.1);
+    let frame = s.clip.thumbnail_frame.max(1);
+    let shown = project.with_symbols_at(&s.clip, frame, size);
+    Some((w, h, write::render_frame_on(&shown, size, frame, w, h)))
+}
+
 /// Reads an unpacked project folder.
 pub fn read_folder(path: &Path) -> Result<Opened, Error> {
     if !path.join("data").is_file() {

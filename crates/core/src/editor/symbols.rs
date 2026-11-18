@@ -32,8 +32,10 @@ pub(crate) struct Entered {
     pub parent_layer: usize,
     pub parent_drawing_layer: usize,
     /// The symbol layer it was entered through and the map from its clip to the canvas of the
-    /// clip it was entered from (none: opened alone by an undo, nothing drawn behind).
+    /// clip it was entered from (none: opened from the Library or alone, nothing drawn behind).
     pub through: Option<(Id, Affine)>,
+    /// Opened alone (by an undo): back leads to the first scene, not to where the editor was.
+    pub alone: bool,
 }
 
 /// The Symbol and Time cards of the selected symbol layer.
@@ -171,7 +173,7 @@ impl Editor {
         let parent = match n.checked_sub(2).and_then(|i| self.entered.get(i)) {
             Some(outer) => self.project.symbol(outer.clip).map(|s| s.clip.name.clone()),
             // entered from the scene; opened alone, the first scene leads back
-            None if top.through.is_some() => self.project.scenes.get(self.scene).map(|c| c.name.clone()),
+            None if !top.alone => self.project.scenes.get(self.scene).map(|c| c.name.clone()),
             None => self.project.scenes.first().map(|c| c.name.clone()),
         }
         .unwrap_or_default();
@@ -223,6 +225,7 @@ impl Editor {
             parent_layer: self.layer,
             parent_drawing_layer: index,
             through: Some(through),
+            alone: false,
         });
         self.opened_clip(at);
         true
@@ -230,7 +233,7 @@ impl Editor {
 
     /// The open clip changed: at frame `frame`, its top row and that row's top layer chosen,
     /// nothing selected beside them, fitted to the screen.
-    fn opened_clip(&mut self, frame: u32) {
+    pub(super) fn opened_clip(&mut self, frame: u32) {
         self.set_selection(None);
         self.frame = frame.max(1);
         self.layer = 0;
@@ -251,7 +254,7 @@ impl Editor {
         self.end_stroke();
         self.drop_lift();
         self.player.pause();
-        if e.through.is_none() {
+        if e.alone {
             self.entered.clear();
             self.scene = 0;
             self.opened_clip(1);
@@ -288,6 +291,7 @@ impl Editor {
                     parent_layer: 0,
                     parent_drawing_layer: 0,
                     through: None,
+                    alone: true,
                 });
             }
             self.fit();
@@ -300,7 +304,7 @@ impl Editor {
     /// Where the editor is in the scene: the frame, row and layer it was left on when a symbol is
     /// open.
     pub(crate) fn scene_place(&self) -> (u32, usize, usize) {
-        match self.entered.first().filter(|e| e.through.is_some()) {
+        match self.entered.first().filter(|e| !e.alone) {
             Some(e) => (e.parent_frame, e.parent_layer, e.parent_drawing_layer),
             None if self.entered.is_empty() => (self.frame, self.layer, self.selected_drawing_layer()),
             None => (1, 0, 0),

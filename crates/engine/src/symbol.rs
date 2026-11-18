@@ -343,7 +343,7 @@ fn show_in(
 
 /// Gives the symbol layers of drawing `d`, `local` frames into it in a clip at `fps` on `canvas`,
 /// their pictures.
-fn show_drawing(
+pub(crate) fn show_drawing(
     symbols: &[Symbol],
     fps: u32,
     canvas: (u32, u32),

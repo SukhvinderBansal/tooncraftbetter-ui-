@@ -191,7 +191,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 let end = if r.span_end == 0 { tl.length } else { r.span_end };
                 if !hidden(r.id) {
-                    group_cell(&clip, x_of(r.span_start), x_of(end.max(r.span_start) + 1) - 1.0, y);
+                    let (x0, x1) = (x_of(r.span_start), x_of(end.max(r.span_start) + 1) - 1.0);
+                    group_cell(&clip, x0, x1, y);
+                    group_pictures(ui, session, state, &clip, r, x0, x1, y, fw);
                 }
             }
             Some(r) => {
@@ -489,6 +491,51 @@ struct Grip {
 fn group_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
     let span = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
     p.rect_filled(span, chrome::CELL_RADIUS, c(DARK.foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA));
+}
+
+/// The pictures along group of rows `row`'s cell, from `x0` to `x1` at the row whose top is `y`
+/// (frames `fw` wide): each fitted into its place, centred, cut at the cell's end.
+#[allow(clippy::too_many_arguments)]
+fn group_pictures(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    p: &egui::Painter,
+    row: &tooncraft_core::RowInfo,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    fw: f32,
+) {
+    let cell = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
+    let p = p.with_clip_rect(cell.intersect(p.clip_rect()));
+    for pic in session.group_strip(row.index, fw) {
+        let place = Rect::from_min_size(pos2(x0 + pic.x, y), vec2(pic.width, cell.height()));
+        if !place.intersects(p.clip_rect()) {
+            continue;
+        }
+        let key = (row.id, pic.frame);
+        let texture = match state.group_thumbs.get(&key) {
+            Some((version, t)) if *version == row.group_version => t.clone(),
+            _ => {
+                let t = session.group_picture(row.index, pic.frame).map(|t| {
+                    let image =
+                        egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+                    let name = format!("group {} {}", row.id, pic.frame);
+                    ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR)
+                });
+                state.group_thumbs.insert(key, (row.group_version, t.clone()));
+                t
+            }
+        };
+        let Some(t) = texture else { continue };
+        let [w, h] = t.size().map(|v| v as f32);
+        let fit = tooncraft_core::fit_picture(w, h, place.width(), place.height());
+        if let [px, py, pw, ph] = fit.as_slice() {
+            let at = Rect::from_min_size(place.min + vec2(*px, *py), vec2(*pw, *ph));
+            p.image(t.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+    }
 }
 
 /// Drawing `cell` of row `row` with its top left at `at`: its picture over the checker on its first

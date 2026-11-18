@@ -325,7 +325,22 @@ pub fn frame_stack<'a>(
     fx: Option<&'a EffectCache>,
     modifiers: bool,
 ) -> Vec<Layered<Placed<'a>>> {
+    frame_stack_of(clip, frame, fx, modifiers, |_| true)
+}
+
+/// As [`frame_stack`], with only the rows of drawings `keep` takes (the groups round them still
+/// laying them as they show).
+pub fn frame_stack_of<'a>(
+    clip: &'a Clip,
+    frame: u32,
+    fx: Option<&'a EffectCache>,
+    modifiers: bool,
+    keep: impl Fn(&AnimationLayer) -> bool,
+) -> Vec<Layered<Placed<'a>>> {
     clip_items(clip, frame, |row, time| {
+        if !keep(row) {
+            return Vec::new();
+        }
         let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { return Vec::new() };
         if let Some(shown) = fx.and_then(|fx| fx.get(row.id)) {
             return vec![Layered::One((shown, row.opacity, None, row.blend.mode()))];

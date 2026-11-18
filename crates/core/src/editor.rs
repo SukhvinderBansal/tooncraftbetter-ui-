@@ -36,6 +36,7 @@ mod effects;
 mod flatten;
 pub mod grid;
 mod group_loop;
+pub mod group_strip;
 mod groups;
 mod keys;
 mod masks;
@@ -258,6 +259,8 @@ pub struct RowInfo {
     /// A group of rows whose cell is the selected one (it is selected and the current frame is on
     /// its cell): grips on its ends.
     pub group_selected: bool,
+    /// A group of rows: changes whenever its cell's pictures would (0 for a row of drawings).
+    pub group_version: u64,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -2909,6 +2912,7 @@ impl Editor {
                     span_start: row.group.and_then(|g| g.start).unwrap_or(1),
                     span_end: row.group.and_then(|g| g.end).unwrap_or(0),
                     group_selected: selected_group == Some(row.id),
+                    group_version: if row.is_group() { tooncraft_engine::thumbnail::group_version(c, i) } else { 0 },
                     name: row.name.clone(),
                     visible: row.visible,
                     locked: row.locked,

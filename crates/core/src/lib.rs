@@ -71,6 +71,7 @@ pub use clips_api::{
 };
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
+pub use editor::group_strip::StripPicture;
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
@@ -84,7 +85,7 @@ pub use export_api::{
     ExportPreviewFrame, ExportRowKind, ExportSizes, ExportTabInfo, export_layout, export_overlay, export_sizes,
     export_tabs, zip_folder,
 };
-pub use grid_api::{GridLooks, grid_looks};
+pub use grid_api::{GridLooks, fit_picture, grid_looks};
 pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{

@@ -5,9 +5,10 @@
 
 use tooncraft_engine::geom::Vec2;
 
-use crate::Session;
 use crate::editor::grid::{BOX_ALPHA, BOX_RADIUS};
+use crate::editor::group_strip::StripPicture;
 use crate::editor::{DrawingMenuAt, GridView, GridWindow};
+use crate::{Session, Thumbnail};
 
 /// How the selecting rectangle looks: the accent at this strength, its corners rounded this much.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -22,8 +23,28 @@ pub fn grid_looks() -> GridLooks {
     GridLooks { box_fill: crate::chrome::DARK.accent1, box_alpha: BOX_ALPHA, box_radius: BOX_RADIUS }
 }
 
+/// Where a picture `width` × `height` goes in a place `box_width` × `box_height` (from its top
+/// left): as large as fits, its shape kept, centred (`[x, y, width, height]`).
+#[uniffi::export]
+pub fn fit_picture(width: f32, height: f32, box_width: f32, box_height: f32) -> Vec<f32> {
+    crate::editor::group_strip::fit_in(width, height, box_width, box_height).to_vec()
+}
+
 #[uniffi::export]
 impl Session {
+    /// The pictures along the cell of group of rows `row`, its frames `frame_width` wide: each one's
+    /// left from the cell's left, its width, and the frame it shows (see [`Session::group_picture`]).
+    pub fn group_strip(&self, row: u32, frame_width: f32) -> Vec<StripPicture> {
+        self.edit(|e| e.group_strip(row as usize, frame_width))
+    }
+
+    /// What group of rows `row` shows on frame `frame`, cropped to the box round it and fitted into
+    /// 180 × 100 pixels (premultiplied RGBA), to fit into its place in the cell; none when nothing of
+    /// it shows there.
+    pub fn group_picture(&self, row: u32, frame: u32) -> Option<Thumbnail> {
+        self.edit(|e| e.group_picture(row as usize, frame))
+    }
+
     /// A press on the frames grid at `x`, `y`, its frames `frame_width` wide, the part of it on the
     /// screen `window`, at time `now` (seconds, any clock that keeps going).
     pub fn grid_press(&self, x: f32, y: f32, frame_width: f32, window: GridWindow, now: f64) {

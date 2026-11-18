@@ -334,7 +334,7 @@ private fun Picture(lib: ProjectLibrary, thumbs: ProjectThumbs, item: LibraryIte
 
 /** Select mode's check circle centred at ([cx], [cy]). */
 @Composable
-private fun CheckCircle(cx: Float, cy: Float, checked: Boolean) {
+internal fun CheckCircle(cx: Float, cy: Float, checked: Boolean) {
     val k = Projects.colours
     val z = Projects.sizes
     val r = z.check / 2f

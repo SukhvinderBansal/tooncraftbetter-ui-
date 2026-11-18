@@ -232,6 +232,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.MENU -> MenuPopover(onPick = { item ->
                 when (item) {
                     "Projects" -> vm.toProjects()
+                    "Library" -> vm.openLibrary()
                     "Settings" -> vm.openSettings(toFill = false)
                     "Export" -> vm.openExport()
                     "Flip Canvas X" -> s.flipCanvas(true)
@@ -299,6 +300,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         val settingsTab = vm.settingsTab
         if (settingsTab != null) SettingsSheet(s, vm, w, h, settingsTab, vm.settingsToFill) { vm.settingsTab = null }
+        // the Library sheet over the editor while it is open
+        if (vm.clipLibrary) ClipLibrarySheet(s, vm, w, h) { vm.closeLibrary() }
         // the brush editor over everything while it is open
         val brushEditor = remember(version) { s.brushEditor() }
         if (brushEditor != null) BrushEditorScreen(s, vm, brushEditor, w, h)
@@ -337,6 +340,7 @@ private fun TopBar(
                     when (text) {
                         "Actions" -> onMenu()
                         "Projects" -> vm.toProjects()
+                        "Library" -> vm.openLibrary()
                     }
                 }, contentAlignment = Alignment.Center) {
                     Label(text, 16f, rgb(t.icon))

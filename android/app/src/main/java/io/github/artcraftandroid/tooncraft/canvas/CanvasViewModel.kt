@@ -59,6 +59,22 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** The Export page shows. */
     var exporting by mutableStateOf(false)
 
+    /** The Library sheet shows. */
+    var clipLibrary by mutableStateOf(false)
+        private set
+
+    /** Opens the Library sheet: on the tab it was left on, out of select mode, no search. */
+    fun openLibrary() {
+        session.openClipLibrary()
+        clipLibrary = true
+        changed()
+    }
+
+    fun closeLibrary() {
+        clipLibrary = false
+        changed()
+    }
+
     /** Opens the Export page on the project as it is. */
     fun openExport() {
         session.exportOpen()

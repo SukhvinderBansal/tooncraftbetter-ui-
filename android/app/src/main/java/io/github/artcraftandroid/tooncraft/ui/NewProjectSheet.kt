@@ -85,10 +85,27 @@ private fun SheetField(
  */
 @Composable
 fun NewProjectSheet(vm: CanvasViewModel, w: Float, h: Float, onClose: () -> Unit) {
+    val recent = remember { vm.library.recentConfigs() }
+    ConfigSheet(w, h, "New Project", defaultProjectConfig(), recent, onClose) { vm.create(it) }
+}
+
+/**
+ * The New Project sheet's form (the New Animation Clip sheet too), titled [title], starting at
+ * [start], with [recent] sizes beside the presets; Create hands [onCreate] the values checked.
+ */
+@Composable
+fun ConfigSheet(
+    w: Float,
+    h: Float,
+    title: String,
+    start: ProjectConfig,
+    recent: List<ProjectConfig>,
+    onClose: () -> Unit,
+    onCreate: (ProjectConfig) -> Unit,
+) {
     val k = Projects.colours
     val z = Projects.sizes
-    val d = remember { defaultProjectConfig() }
-    val recent = remember { vm.library.recentConfigs() }
+    val d = remember { start }
     var name by remember { mutableStateOf(TextFieldValue(d.name)) }
     var width by remember { mutableStateOf(TextFieldValue(d.width.toString())) }
     var height by remember { mutableStateOf(TextFieldValue(d.height.toString())) }
@@ -118,7 +135,7 @@ fun NewProjectSheet(vm: CanvasViewModel, w: Float, h: Float, onClose: () -> Unit
     val x0 = left + z.sheetPad
     val innerW = z.sheetWidth - 2 * z.sheetPad
     val half = (innerW - z.fieldGap) / 2f
-    TextAt(x0 + 1.5f, top + z.sheetTitleMid, "New Project", z.sheetTitleSize, rgb(k.title), FontWeight.SemiBold, width = innerW)
+    TextAt(x0 + 1.5f, top + z.sheetTitleMid, title, z.sheetTitleSize, rgb(k.title), FontWeight.SemiBold, width = innerW)
 
     SheetField(x0, top + z.nameTop, innerW, "Name", name, numbers = false, onFocus = { focused ->
         // the name is chosen whole when the field gets the keyboard
@@ -244,7 +261,7 @@ fun NewProjectSheet(vm: CanvasViewModel, w: Float, h: Float, onClose: () -> Unit
                     ),
                 )
                 onClose()
-                vm.create(config)
+                onCreate(config)
             },
             contentAlignment = Alignment.Center,
         ) { Text("Create", color = rgb(k.createText), fontSize = units(z.createTextSize), fontFamily = Look.family) }

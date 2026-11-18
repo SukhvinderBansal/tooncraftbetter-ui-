@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
             Shortcut.Fullscreen -> vm.fullscreen = !vm.fullscreen
             Shortcut.Settings -> vm.openSettings(toFill = false)
             Shortcut.Export -> vm.openExport()
+            Shortcut.Library -> vm.openLibrary()
             else -> {}
         }
         vm.changed()

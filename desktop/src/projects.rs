@@ -54,11 +54,17 @@ pub struct Sheet {
     dragging: bool,
     /// The name field selects all when it gets the keyboard.
     name_focused: bool,
+    /// It lies over a sheet that is itself over the editor (the Library), so its layers go higher.
+    pub raised: bool,
 }
 
 impl Sheet {
     pub fn new(recent: Vec<ProjectConfig>) -> Sheet {
-        let d = library::default_project_config();
+        Sheet::starting(library::default_project_config(), recent)
+    }
+
+    /// The form filled with `d` to start with, `recent` beside the presets.
+    pub fn starting(d: ProjectConfig, recent: Vec<ProjectConfig>) -> Sheet {
         Sheet {
             name: d.name,
             width: d.width.to_string(),
@@ -69,6 +75,7 @@ impl Sheet {
             recent,
             dragging: false,
             name_focused: false,
+            raised: false,
         }
     }
 
@@ -93,11 +100,11 @@ impl Sheet {
 }
 
 /// Places text by the middle of its capitals.
-fn text(p: &egui::Painter, at: Pos2, align: Align2, s: &str, font: FontId, colour: Color32) -> Rect {
+pub(crate) fn text(p: &egui::Painter, at: Pos2, align: Align2, s: &str, font: FontId, colour: Color32) -> Rect {
     p.text(at, align, s, font, colour)
 }
 
-fn regular(size: f32) -> FontId {
+pub(crate) fn regular(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
@@ -283,16 +290,15 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
         delete_alert(ui, library, st, screen);
     }
     if let Some(sheet) = st.sheet.as_mut() {
-        match new_project_sheet(ui, library, sheet, screen) {
-            SheetOutcome::Open(path) => {
+        match config_sheet(ui, sheet, screen, "New Project") {
+            SheetOutcome::Create(config) => {
                 st.sheet = None;
-                open = Some(path);
+                match library.create(config) {
+                    Ok(path) => open = Some(path),
+                    Err(e) => st.message = Some(format!("The project couldn't be made: {e}")),
+                }
             }
             SheetOutcome::Close => st.sheet = None,
-            SheetOutcome::Failed(why) => {
-                st.sheet = None;
-                st.message = Some(why);
-            }
             SheetOutcome::Stay => {}
         }
     }
@@ -384,7 +390,7 @@ fn picture(
 }
 
 /// Select mode's check circle centred at `at`.
-fn check_circle(p: &egui::Painter, at: Pos2, checked: bool) {
+pub(crate) fn check_circle(p: &egui::Painter, at: Pos2, checked: bool) {
     let r = pj::CHECK / 2.0;
     if checked {
         p.circle_filled(at, r, c(K.check_fill));
@@ -635,7 +641,7 @@ fn export(library: &ProjectLibrary, st: &mut ProjectsUi) {
 }
 
 /// A popover card with its arrow pointing up at `tip`.
-fn popover_with_arrow(p: &egui::Painter, card: Rect, tip: Pos2, fill: Color32, edge: Color32) {
+pub(crate) fn popover_with_arrow(p: &egui::Painter, card: Rect, tip: Pos2, fill: Color32, edge: Color32) {
     let half = pj::ARROW_BASE / 2.0;
     p.rect_filled(card, pj::POPOVER_RADIUS, fill);
     p.rect_stroke(card, pj::POPOVER_RADIUS, Stroke::new(1.0, edge), StrokeKind::Inside);
@@ -862,11 +868,12 @@ fn delete_alert(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, scre
     }
 }
 
-enum SheetOutcome {
+/// What the New Project sheet (or the New Animation Clip sheet, the same form) was left with.
+pub enum SheetOutcome {
     Stay,
     Close,
-    Open(String),
-    Failed(String),
+    /// Create was tapped with these values.
+    Create(ProjectConfig),
 }
 
 /// A field of the sheet: its outline, caption, and the value's text field.
@@ -877,6 +884,7 @@ fn field(
     caption: &str,
     value: &mut String,
     id: &str,
+    over: egui::Order,
 ) -> egui::Response {
     layer.rect_stroke(rect, pj::FIELD_RADIUS, Stroke::new(1.0, c(K.field_border)), StrokeKind::Inside);
     text(
@@ -891,8 +899,7 @@ fn field(
         pos2(rect.left() + pj::FIELD_TEXT_X, rect.top() + pj::VALUE_MID - 14.0),
         vec2(rect.width() - 2.0 * pj::FIELD_TEXT_X, 28.0),
     );
-    let area =
-        egui::Area::new(ui.scope_id().with(("sheet field", id))).order(egui::Order::Foreground).fixed_pos(at.min);
+    let area = egui::Area::new(ui.scope_id().with(("sheet field", id))).order(over).fixed_pos(at.min);
     area.show(ui.ctx(), |ui| {
         ui.put(
             Rect::from_min_size(at.min, at.size()),
@@ -907,9 +914,15 @@ fn field(
     .inner
 }
 
-fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, screen: Rect) -> SheetOutcome {
+/// The New Project sheet's form over `screen`, titled `title`.
+pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -> SheetOutcome {
     // the card in a layer under its fields (which sit in areas above it)
-    let layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("sheet"));
+    let (under, over) = if sheet.raised {
+        (egui::Order::Tooltip, egui::Order::Debug)
+    } else {
+        (egui::Order::Middle, egui::Order::Foreground)
+    };
+    let layer = egui::LayerId::new(under, ui.scope_id().with("sheet"));
     let p = ui.ctx().layer_painter(layer);
     // the screen dims; taps on it go nowhere
     p.rect_filled(screen, 0, Color32::from_black_alpha((K.dim * 255.0).round() as u8));
@@ -926,7 +939,7 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
         p.rect_filled(card.expand(spread), pj::SHEET_RADIUS + spread, Color32::from_black_alpha(10));
     }
     p.rect_filled(card, pj::SHEET_RADIUS, c(K.sheet));
-    let blocker = egui::Area::new(ui.scope_id().with("sheet blocker")).order(egui::Order::Middle).fixed_pos(screen.min);
+    let blocker = egui::Area::new(ui.scope_id().with("sheet blocker")).order(under).fixed_pos(screen.min);
     blocker.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
     let x0 = card.left() + pj::SHEET_PAD;
     let inner_w = pj::SHEET_WIDTH - 2.0 * pj::SHEET_PAD;
@@ -934,13 +947,13 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
         &p,
         pos2(x0 + 1.5, card.top() + pj::SHEET_TITLE_MID),
         Align2::LEFT_CENTER,
-        "New Project",
+        title,
         semibold(pj::SHEET_TITLE_SIZE),
         c(K.title),
     );
 
     let name_rect = Rect::from_min_size(pos2(x0, card.top() + pj::NAME_TOP), vec2(inner_w, pj::FIELD_HEIGHT));
-    let name = field(ui, &p, name_rect, "Name", &mut sheet.name, "name");
+    let name = field(ui, &p, name_rect, "Name", &mut sheet.name, "name", over);
     // the name is chosen whole when the field gets the keyboard
     if name.gained_focus() || (name.has_focus() && !sheet.name_focused) {
         if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), name.id) {
@@ -960,10 +973,10 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
     let wr = Rect::from_min_size(pos2(x0, card.top() + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
     let hr =
         Rect::from_min_size(pos2(x0 + half + pj::FIELD_GAP, card.top() + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
-    if field(ui, &p, wr, "Width", &mut sheet.width, "width").lost_focus() {
+    if field(ui, &p, wr, "Width", &mut sheet.width, "width", over).lost_focus() {
         sheet.width = library::number_from_text(sheet.width.clone(), 1, 4096, 1920).to_string();
     }
-    if field(ui, &p, hr, "Height", &mut sheet.height, "height").lost_focus() {
+    if field(ui, &p, hr, "Height", &mut sheet.height, "height", over).lost_focus() {
         sheet.height = library::number_from_text(sheet.height.clone(), 1, 4096, 1080).to_string();
     }
 
@@ -980,8 +993,7 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
         pos2(card.right() - pj::SHEET_PAD - 60.0, card.top() + pj::FPS_VALUE_MID - 9.0),
         vec2(60.0, 18.0),
     );
-    let fps_area =
-        egui::Area::new(ui.scope_id().with("sheet fps")).order(egui::Order::Foreground).fixed_pos(fps_at.min);
+    let fps_area = egui::Area::new(ui.scope_id().with("sheet fps")).order(over).fixed_pos(fps_at.min);
     let fps_edit = fps_area
         .show(ui.ctx(), |ui| {
             ui.put(
@@ -1003,9 +1015,8 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
         pos2(x0 + 0.5, card.top() + pj::FPS_TRACK_Y - 2.0),
         pos2(card.right() - pj::SHEET_PAD, card.top() + pj::FPS_TRACK_Y + 2.0),
     );
-    let slider_area = egui::Area::new(ui.scope_id().with("sheet slider"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(track.min - vec2(10.0, 14.0));
+    let slider_area =
+        egui::Area::new(ui.scope_id().with("sheet slider")).order(over).fixed_pos(track.min - vec2(10.0, 14.0));
     let drag = slider_area
         .show(ui.ctx(), |ui| ui.allocate_rect(track.expand2(vec2(10.0, 14.0)), Sense::click_and_drag()))
         .inner;
@@ -1047,8 +1058,7 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
             );
         }
         text(&p, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), Color32::WHITE);
-        let area =
-            egui::Area::new(ui.scope_id().with(("segment", i))).order(egui::Order::Foreground).fixed_pos(part.min);
+        let area = egui::Area::new(ui.scope_id().with(("segment", i))).order(over).fixed_pos(part.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(part, Sense::click()).clicked()).inner {
             sheet.keyframing = i == 1;
         }
@@ -1097,9 +1107,7 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
                 vec2(2.0, pj::CHIP_HEIGHT - 12.0),
             );
             p.rect_filled(divider, 1, c(K.chip_divider));
-            let area = egui::Area::new(ui.scope_id().with(("chip", title, i)))
-                .order(egui::Order::Foreground)
-                .fixed_pos(chip.min);
+            let area = egui::Area::new(ui.scope_id().with(("chip", title, i))).order(over).fixed_pos(chip.min);
             if area.show(ui.ctx(), |ui| ui.allocate_rect(chip, Sense::click()).clicked()).inner {
                 take = Some(config.clone());
             }
@@ -1121,8 +1129,7 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
     p.rect_filled(create, pj::CREATE_RADIUS, c(K.create));
     text(&p, create.center(), Align2::CENTER_CENTER, "Create", regular(pj::CREATE_TEXT_SIZE), c(K.create_text));
     let hit = |ui: &mut Ui, r: Rect, id: &str| {
-        let area =
-            egui::Area::new(ui.scope_id().with(("sheet button", id))).order(egui::Order::Foreground).fixed_pos(r.min);
+        let area = egui::Area::new(ui.scope_id().with(("sheet button", id))).order(over).fixed_pos(r.min);
         area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner
     };
     if hit(ui, cancel, "cancel") {
@@ -1130,10 +1137,7 @@ fn new_project_sheet(ui: &mut Ui, library: &ProjectLibrary, sheet: &mut Sheet, s
     }
     if hit(ui, create, "create") {
         sheet.fps = library::number_from_text(sheet.fps_text.clone(), 1, 60, sheet.fps);
-        return match library.create(sheet.config()) {
-            Ok(path) => SheetOutcome::Open(path),
-            Err(e) => SheetOutcome::Failed(format!("The project couldn't be made: {e}")),
-        };
+        return SheetOutcome::Create(sheet.config());
     }
     SheetOutcome::Stay
 }

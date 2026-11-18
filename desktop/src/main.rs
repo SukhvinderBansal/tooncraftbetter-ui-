@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod brushes;
+mod clip_library;
 mod colour;
 mod easing;
 mod effects;

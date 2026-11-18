@@ -64,6 +64,8 @@ pub struct UiState {
     pub colour: crate::colour::ColourUi,
     /// The settings sheet's own state.
     pub settings: crate::settings::SettingsUi,
+    /// The Library sheet's own state.
+    pub clip_library: crate::clip_library::ClipLibraryUi,
     /// The Export page's own state.
     pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
@@ -109,6 +111,8 @@ pub enum Popover {
     Brushes,
     /// The Settings sheet (the menu's Settings, or the fill tool's More).
     Settings,
+    /// The Library sheet (the menu's Library, the wide bar's, ⌥L).
+    Library,
     /// The picked key's easing curve.
     Easing,
     /// The transform tool's scaling modes.
@@ -385,6 +389,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             if response.clicked() && id == "projects" {
                 state.popover = None;
                 state.to_projects = true;
+            }
+            if response.clicked() && id == "library" {
+                state.clip_library.open(session);
+                state.popover = Some(Popover::Library);
             }
             x += w + 20.0;
         }
@@ -673,6 +681,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             state.menu_pick = picked;
             r
         }
+        Popover::Library => {
+            if !crate::clip_library::sheet(ui, session, &mut state.clip_library, screen) {
+                state.popover = None;
+                return;
+            }
+            screen
+        }
         Popover::Onion => crate::popovers::onion(ui, session, state.popover_anchor),
         Popover::Settings => match crate::settings::sheet(ui, session, &mut state.settings, screen) {
             Some(r) => r,
@@ -844,6 +859,11 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             "Flip Canvas X" => session.flip_canvas(true),
             "Flip Canvas Y" => session.flip_canvas(false),
             "Projects" => state.to_projects = true,
+            "Library" => {
+                state.clip_library.open(session);
+                state.popover = Some(Popover::Library);
+                return;
+            }
             "Export" => state.export.open(session),
             _ => {}
         }
@@ -876,6 +896,10 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if state.popover == Some(Popover::Settings) && session.settings_recording().is_none() {
         return;
     }
+    // over the Library, keys are its own (Escape closes it)
+    if state.popover == Some(Popover::Library) {
+        return;
+    }
     for (key, m) in presses {
         // Escape is the sheet's (it stops the waiting, or goes back)
         if key == egui::Key::Escape && state.popover == Some(Popover::Settings) {
@@ -896,6 +920,10 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
                 state.popover = Some(Popover::Settings);
             }
             Some(tooncraft_core::Shortcut::Export) => state.export.open(session),
+            Some(tooncraft_core::Shortcut::Library) => {
+                state.clip_library.open(session);
+                state.popover = Some(Popover::Library);
+            }
             _ => {}
         }
     }

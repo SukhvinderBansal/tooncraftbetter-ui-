@@ -55,9 +55,11 @@ import io.github.artcraftandroid.tooncraft.core.GridWindow
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.KeyRowInfo
 import io.github.artcraftandroid.tooncraft.core.LayerList
+import io.github.artcraftandroid.tooncraft.core.RowInfo
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
+import io.github.artcraftandroid.tooncraft.core.fitPicture
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.gridLooks
@@ -92,6 +94,21 @@ private class Thumbs {
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
         val image = bitmap.asImageBitmap()
         kept[cell.id] = Triple(cell.version, size, image)
+        return image
+    }
+
+    /** The pictures along groups of rows' cells: by group and frame, the version made and the picture (none: nothing shows there). */
+    private val groups = HashMap<Pair<ULong, UInt>, Pair<ULong, ImageBitmap?>>()
+
+    fun group(s: Session, row: RowInfo, frame: UInt): ImageBitmap? {
+        val key = row.id to frame
+        groups[key]?.let { (version, image) -> if (version == row.groupVersion) return image }
+        val image = s.groupPicture(row.index, frame)?.let { t ->
+            val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
+            bitmap.asImageBitmap()
+        }
+        groups[key] = row.groupVersion to image
         return image
     }
 }
@@ -486,6 +503,22 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 val gx = x(row.spanStart)
                 val gw = x(maxOf(end, row.spanStart) + 1u) - u - gx
                 drawRoundRect(rgb(t.foreground).copy(alpha = z.groupCellAlpha), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
+                // its pictures, each fitted into its place, cut at the cell's end
+                clipRect(gx, y, gx + gw, y + rowH - u) {
+                    for (pic in s.groupStrip(row.index, fw)) {
+                        val px = gx + pic.x * u
+                        val pw = pic.width * u
+                        if (px > size.width || px + pw < 0f) continue
+                        val image = thumbs.group(s, row, pic.frame) ?: continue
+                        val fit = fitPicture(image.width.toFloat(), image.height.toFloat(), pw, rowH - u)
+                        if (fit.size < 4 || fit[2] < 1f || fit[3] < 1f) continue
+                        drawImage(
+                            image,
+                            dstOffset = IntOffset((px + fit[0]).toInt(), (y + fit[1]).toInt()),
+                            dstSize = IntSize(fit[2].toInt(), fit[3].toInt()),
+                        )
+                    }
+                }
             }
             for (cell in row.cells) {
                 if (cell.id !in hidden) drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, fw, 1f)

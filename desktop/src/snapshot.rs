@@ -306,6 +306,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     flatten_scene(&session, &mut state, scene);
     loop_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     symbol_scene(&session, &mut state, scene, (pw as f32, ph as f32));
+    library_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -580,6 +581,46 @@ fn symbol_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (
             session.layer_action(0, LayerAction::EditClip);
             state.layers_open = false;
         }
+        _ => {}
+    }
+}
+
+/// The Library: `library` (empty: the project has no clips of its own), and with the drawn row
+/// made a symbol "Walk" by the row menu's Create Symbol: `library-clips` (its cell), `library-list`
+/// (as a list), `library-add` (the "+" menu), `library-view` (the view popover), `library-new-clip`
+/// (the New Animation Clip sheet), `library-select` (select mode, the clip checked, the bar),
+/// `library-insert` (the clip tapped on frame 2: a new row "Walk" above, its drawing from frame 2 to
+/// 5, the sheet closed) and `library-edit` (Create Animation Clip: the new clip open, the
+/// breadcrumb back).
+fn library_scene(session: &Session, state: &mut UiState, scene: &str) {
+    use tooncraft_core::{RowAction, ViewMode};
+    if !scene.starts_with("library") {
+        return;
+    }
+    if scene != "library" {
+        session.rename_layer(0, "Walk".to_owned());
+        session.row_action(0, RowAction::CreateSymbol);
+    }
+    state.clip_library.open(session);
+    state.popover = Some(crate::ui::Popover::Library);
+    let walk = session.clip_library().items.first().map(|i| i.id);
+    match scene {
+        "library-list" => session.set_library_view(ViewMode::List),
+        "library-add" => state.clip_library.show_add_menu(),
+        "library-view" => state.clip_library.show_view_popover(),
+        "library-new-clip" => state.clip_library.open_form(session),
+        "library-select" => {
+            if let Some(id) = walk {
+                session.library_long_press(id);
+            }
+        }
+        "library-insert" => {
+            session.go_to_frame(2);
+            if walk.is_some_and(|id| session.library_tap(id)) {
+                state.popover = None;
+            }
+        }
+        "library-edit" if session.create_animation_clip(session.animation_clip_config()) => state.popover = None,
         _ => {}
     }
 }
@@ -1268,6 +1309,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         && !scene.starts_with("layers")
         && !scene.starts_with("colour")
         && !scene.starts_with("export")
+        && !scene.starts_with("library")
     {
         return;
     }
@@ -1299,7 +1341,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if scene.starts_with("layers") || scene == "properties" {
         session.add_drawing_layer();
         stroke(w * 0.4, h * 0.42, w * 0.6, h * 0.4);
-    } else {
+    } else if !scene.starts_with("library") {
         session.set_onion_skin(true);
     }
 }

@@ -44,11 +44,21 @@ impl ClipLibraryUi {
         *self = ClipLibraryUi::default();
     }
 
+    /// The "+" menu shows (for the snapshot scenes).
+    pub fn show_add_menu(&mut self) {
+        self.popover = Some(Pop::Add);
+    }
+
     /// The New Animation Clip sheet shows, filled with the open clip's size and rate.
     pub fn open_form(&mut self, session: &Session) {
         let mut form = crate::projects::Sheet::starting(session.animation_clip_config(), Vec::new());
         form.raised = true;
         self.sheet = Some(form);
+    }
+
+    /// The view popover shows (for the snapshot scenes).
+    pub fn show_view_popover(&mut self) {
+        self.popover = Some(Pop::View);
     }
 }
 

@@ -3,8 +3,9 @@
 //! box opens, the top bar's options with the scaling mode list, and the Properties panel's
 //! Transform card. Everything it shows and does is the core's.
 
+use crate::ui::theme;
 use egui::{Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::chrome;
 use tooncraft_core::icons::Icon;
 use tooncraft_core::{Session, TransformField, transform_looks};
 
@@ -101,13 +102,13 @@ pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
             pos2(canvas.center().x, canvas.top() + l.angle_label_y + l.angle_label_height / 2.0),
             vec2(l.angle_label_width, l.angle_label_height),
         );
-        p.rect_filled(r, l.angle_label_radius, c(l.angle_label_fill));
+        p.rect_filled(r, l.angle_label_radius, c(theme().background2));
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
             text,
             medium(l.angle_label_text),
-            c(DARK.foreground).gamma_multiply(l.angle_label_alpha),
+            c(theme().foreground).gamma_multiply(l.angle_label_alpha),
         );
     }
 }
@@ -142,9 +143,9 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
     let icon = |ui: &mut Ui, r: Rect, which: Icon, on: bool, id: &str| {
         let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
         if on {
-            ui.painter().rect_filled(r, l.option_radius, c(l.option_on));
+            ui.painter().rect_filled(r, l.option_radius, c(theme().accent2));
         }
-        icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(50.0, 50.0)), which, c(DARK.foreground));
+        icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(50.0, 50.0)), which, c(theme().foreground));
         response.clicked()
     };
     if icon(ui, rect(0), Icon::Magnet, o.snapping, "snapping") {
@@ -189,11 +190,11 @@ pub(crate) fn option_list(
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with(("option list", title)));
     let p = ui.ctx().layer_painter(layer);
     popover_card(&p, r);
-    p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_CENTER, title, semibold(19.0), c(DARK.foreground));
+    p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_CENTER, title, semibold(19.0), c(theme().foreground));
     let mut picked = None;
     for (i, (which, label, usable, current)) in items.iter().enumerate() {
         let row = Rect::from_min_size(pos2(r.left(), r.top() + 50.0 + 44.0 * i as f32), vec2(r.width(), 44.0));
-        let colour = if *usable { c(DARK.menu_label) } else { c(DARK.menu_label).gamma_multiply(0.3) };
+        let colour = if *usable { c(theme().menu_label) } else { c(theme().menu_label).gamma_multiply(0.3) };
         icons::draw(
             &p,
             Rect::from_center_size(pos2(row.left() + 29.0, row.center().y), vec2(38.0, 38.0)),
@@ -205,7 +206,7 @@ pub(crate) fn option_list(
             let t = pos2(row.right() - 24.0, row.center().y);
             p.add(Shape::line(
                 vec![t + vec2(-6.0, 0.0), t + vec2(-2.0, 4.0), t + vec2(6.0, -5.0)],
-                Stroke::new(2.0, c(DARK.accent1)),
+                Stroke::new(2.0, c(theme().accent1)),
             ));
         }
         let area = egui::Area::new(ui.scope_id().with(("option row", title, i)))
@@ -261,8 +262,8 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
     let Some(v) = session.transform_values() else { return top - 12.0 };
     let r = Rect::from_min_size(pos2(left, top), vec2(width, 131.0));
     let p = ui.painter().clone();
-    p.rect_filled(r, 10, c(0x242424));
-    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, "Transform", semibold(16.3), c(0xB2B2B2));
+    p.rect_filled(r, 10, c(theme().card));
+    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, "Transform", semibold(16.3), c(theme().card_title));
     let inner = width - 23.0;
     let third = (inner - 22.0) / 3.0;
     let half = (inner - 11.0) / 2.0;
@@ -275,14 +276,14 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
     ];
     for (k, (field, caption, x, y, w)) in fields.into_iter().enumerate() {
         let f = Rect::from_min_size(pos2(r.left() + 11.5 + x, r.top() + y), vec2(w, 30.0));
-        p.rect_filled(f, 8, c(0x2E2E2E));
-        p.rect_stroke(f, 8, Stroke::new(1.0, c(0x434343)), StrokeKind::Inside);
+        p.rect_filled(f, 8, c(theme().field));
+        p.rect_stroke(f, 8, Stroke::new(1.0, c(theme().field_border)), StrokeKind::Inside);
         p.text(
             pos2(f.left() + 10.0, f.center().y),
             Align2::LEFT_CENTER,
             caption,
             FontId::proportional(14.0),
-            c(0xB5B5B5),
+            c(theme().label),
         );
         let text = v.texts.get(k).cloned().unwrap_or_default();
         let shown = if field == TransformField::Rotation { text.trim_end_matches('°').to_owned() } else { text };
@@ -313,7 +314,7 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
                 Align2::RIGHT_CENTER,
                 shown.clone(),
                 FontId::proportional(15.0),
-                c(DARK.foreground),
+                c(theme().foreground),
             );
             if ui.interact(f, key, Sense::click()).clicked() {
                 state.transform_edit = Some((field, shown));

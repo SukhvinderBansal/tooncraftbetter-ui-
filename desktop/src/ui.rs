@@ -3,7 +3,8 @@
 //! Sizes and colours come from the core's `chrome` module; what each control does is the core's.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::chrome::{self, Theme};
+use tooncraft_core::projects::ProjectsColours;
 use tooncraft_core::{Phase, PointerEvent, PointerKind, Session, Tool};
 
 use crate::icons::{self, Icon};
@@ -11,6 +12,52 @@ use crate::timeline;
 
 pub fn c(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Settings' Theme is Light, as the session last said.
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Takes Settings' Theme from the session: every colour drawn from now on is that theme's, so a
+/// change shows on the next frame.
+pub fn follow_theme(session: &Session) {
+    LIGHT.store(session.light_theme(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The colours of the theme Settings picks.
+pub fn theme() -> &'static Theme {
+    chrome::theme_of(LIGHT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The projects screen's and the Library's colours in that theme.
+pub fn looks() -> &'static ProjectsColours {
+    if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+        &tooncraft_core::projects::COLOURS_LIGHT
+    } else {
+        &tooncraft_core::projects::COLOURS
+    }
+}
+
+/// Text and marks on a row whose ground is `under`: the selected row's in the selected
+/// foreground (white on the light theme's accent), others in the foreground.
+pub fn ink_on(under: u32) -> u32 {
+    if under == theme().row_selected { theme().selected_foreground } else { theme().foreground }
+}
+
+/// An icon at rest on a row whose ground is `under` (white on the light theme's selected row).
+pub fn icon_on(under: u32) -> u32 {
+    if under == theme().row_selected { theme().selected_icon } else { theme().icon }
+}
+
+/// A row's icon button (its eye): the icon in `colour` over the row's ground `under`.
+pub fn row_icon_button(ui: &mut Ui, rect: Rect, icon: Icon, colour: u32, under: u32, id: &str) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    icons::draw_on(ui.painter(), rect, icon, c(colour), c(under));
+    response
+}
+
+/// Black at a theme's alpha (0 … 255).
+pub fn shade(alpha: u32) -> Color32 {
+    Color32::from_black_alpha(alpha.min(255) as u8)
 }
 
 /// What the interface itself keeps: which panels and popovers are open, the timeline's scroll,
@@ -138,25 +185,39 @@ impl UiState {
 
 /// A button's highlight: the chosen tool or open panel.
 pub fn highlight(p: &egui::Painter, rect: Rect) {
+    highlight_in(p, rect, theme().highlight);
+}
+
+/// A button's highlight in `colour`.
+fn highlight_in(p: &egui::Painter, rect: Rect, colour: u32) {
     let inset = (chrome::BUTTON - chrome::HIGHLIGHT) / 2.0;
-    p.rect_filled(rect.shrink(inset), chrome::HIGHLIGHT_RADIUS, c(DARK.accent3));
+    p.rect_filled(rect.shrink(inset), chrome::HIGHLIGHT_RADIUS, c(colour));
 }
 
 /// A square button with an icon: returns its response.
 pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, enabled: bool, id: &str) -> egui::Response {
+    icon_button_lit(ui, rect, icon, on, enabled, theme().highlight, id)
+}
+
+/// The loop button: lit in the loop's own highlight while the scene loops.
+pub fn loop_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
+    icon_button_lit(ui, rect, Icon::Loop, on, true, theme().loop_highlight, id)
+}
+
+fn icon_button_lit(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, enabled: bool, lit: u32, id: &str) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     if on {
-        highlight(p, rect);
+        highlight_in(p, rect, lit);
     }
     let colour = if !enabled {
-        c(DARK.disabled)
+        c(theme().disabled)
     } else if on {
-        c(DARK.foreground)
+        c(theme().selected_foreground)
     } else {
-        c(DARK.icon)
+        c(theme().icon)
     };
-    let under = c(if on { DARK.accent3 } else { DARK.background2 });
+    let under = c(if on { lit } else { theme().background2 });
     icons::draw_on(p, rect, icon, colour, under);
     response
 }
@@ -175,6 +236,7 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 
 /// The whole editor, over the canvas the renderer has drawn.
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
+    follow_theme(session);
     // the brush editor takes the whole screen while it is open
     if let Some(view) = session.brush_editor() {
         state.popover = None;
@@ -252,17 +314,17 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if !state.fullscreen {
         let p = ui.painter().clone();
         let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
-        p.rect_filled(top, 0, c(DARK.background2));
+        p.rect_filled(top, 0, c(theme().background2));
         let left = Rect::from_min_max(
             pos2(screen.left(), top.bottom()),
             pos2(screen.left() + side, screen.bottom() - timeline_h),
         );
-        p.rect_filled(left, 0, c(DARK.background2));
+        p.rect_filled(left, 0, c(theme().background2));
         let right = Rect::from_min_max(
             pos2(screen.right() - side, top.bottom()),
             pos2(screen.right(), screen.bottom() - timeline_h),
         );
-        p.rect_filled(right, 0, c(DARK.background2));
+        p.rect_filled(right, 0, c(theme().background2));
         top_bar(ui, session, state, top, &tools);
         tool_bar(ui, session, state, left, tools.tool);
         right_bar(ui, session, state, right, &tools);
@@ -283,8 +345,8 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
         );
         let response = ui.interact(r, ui.scope_id().with("fullscreen out"), Sense::click());
-        ui.painter().rect_filled(r, 8, c(DARK.background4).gamma_multiply(0.5));
-        icons::draw(ui.painter(), r, Icon::Fullscreen, c(DARK.foreground).gamma_multiply(0.5));
+        ui.painter().rect_filled(r, 8, c(theme().background4).gamma_multiply(0.5));
+        icons::draw(ui.painter(), r, Icon::Fullscreen, c(theme().foreground).gamma_multiply(0.5));
         if response.clicked() {
             state.fullscreen = false;
         }
@@ -335,10 +397,10 @@ fn crumb_rect(ui: &Ui, screen: Rect, path: tooncraft_core::SymbolPath) -> Crumb 
 /// press on its left half goes back (dimming the name while held).
 fn crumb_show(ui: &mut Ui, session: &Session, (r, layout, path): Crumb) {
     let p = ui.painter().clone();
-    p.rect_filled(r, chrome::CRUMB_RADIUS, c(DARK.background4).gamma_multiply(0.92));
+    p.rect_filled(r, chrome::CRUMB_RADIUS, c(theme().background4).gamma_multiply(0.92));
     let back = Rect::from_min_max(r.min, pos2(r.left() + layout.arrow_x + chrome::CRUMB_ARROW / 2.0, r.bottom()));
     let response = ui.interact(back, ui.scope_id().with("symbol crumb"), Sense::click());
-    let label = c(DARK.foreground).gamma_multiply(0.7);
+    let label = c(theme().foreground).gamma_multiply(0.7);
     let held = if response.is_pointer_button_down_on() { 0.5 } else { 1.0 };
     let font = FontId::proportional(chrome::CRUMB_LABEL);
     let name = |text: &str, x: f32, w: f32, colour: Color32| {
@@ -351,7 +413,7 @@ fn crumb_show(ui: &mut Ui, session: &Session, (r, layout, path): Crumb) {
         pos2(r.left() + layout.arrow_x + chrome::CRUMB_ARROW / 2.0, r.center().y),
         vec2(3.0 * chrome::CRUMB_ARROW, 3.0 * chrome::CRUMB_ARROW),
     );
-    icons::draw_on(&p, arrow, Icon::DisclosureClosed, label, c(DARK.background4));
+    icons::draw_on(&p, arrow, Icon::DisclosureClosed, label, c(theme().background4));
     name(&path.current, layout.current_x, layout.current_width, label);
     if response.clicked() {
         session.leave_symbol();
@@ -375,8 +437,8 @@ fn notice(ui: &Ui, state: &mut UiState, canvas: Rect, now: f64) {
         pos2(canvas.center().x, canvas.top() + chrome::NOTICE_Y),
         vec2(width, chrome::NOTICE_HEIGHT),
     );
-    p.rect_filled(r, chrome::NOTICE_HEIGHT / 2.0, c(DARK.background4).gamma_multiply(fade));
-    p.text(r.center(), Align2::CENTER_CENTER, text, font, c(DARK.foreground).gamma_multiply(fade));
+    p.rect_filled(r, chrome::NOTICE_HEIGHT / 2.0, c(theme().background4).gamma_multiply(fade));
+    p.text(r.center(), Align2::CENTER_CENTER, text, font, c(theme().foreground).gamma_multiply(fade));
 }
 
 fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {
@@ -384,11 +446,11 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     if wide {
         let mut x = bar.left() + 20.0;
         for (label, id) in [("Projects", "projects"), ("Library", "library"), ("Actions", "actions")] {
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(16.0), c(DARK.icon));
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(16.0), c(theme().icon));
             let w = galley.size().x + 12.0;
             let r = Rect::from_min_size(pos2(x, bar.top()), vec2(w, chrome::TOP_BAR));
             let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
-            ui.painter().galley(pos2(x + 6.0, r.center().y - galley.size().y / 2.0), galley, c(DARK.icon));
+            ui.painter().galley(pos2(x + 6.0, r.center().y - galley.size().y / 2.0), galley, c(theme().icon));
             if response.clicked() && id == "actions" {
                 state.popover = toggle(state.popover, Popover::Menu);
             }
@@ -414,7 +476,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
     );
     let response = ui.interact(full, ui.scope_id().with("fullscreen"), Sense::click());
-    icons::draw(ui.painter(), full, Icon::Fullscreen, c(DARK.foreground).gamma_multiply(0.2));
+    icons::draw(ui.painter(), full, Icon::Fullscreen, c(theme().foreground).gamma_multiply(0.2));
     if response.clicked() {
         state.fullscreen = true;
         state.popover = None;
@@ -436,12 +498,12 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     // with their labels, the options drop into a tab under the bar
     let (size, strength) = if state.labels {
         let tab = labels_tab(bar, tools.tool);
-        ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(DARK.background2));
-        fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(DARK.background2));
+        ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(theme().background2));
+        fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(theme().background2));
         let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
         for (r, text) in [(size, names[0]), (strength, names[1])] {
             let at = pos2(r.center().x, bar.top() + chrome::LABELS_TEXT_Y);
-            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(12.0), c(DARK.foreground));
+            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(12.0), c(theme().foreground));
         }
         (size.translate(drop), strength.translate(drop))
     } else {
@@ -457,7 +519,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             ui.painter(),
             Rect::from_center_size(strength.center(), vec2(50.0, 50.0)),
             Icon::More,
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         if response.clicked() {
             state.popover = toggle(state.popover, Popover::Settings);
@@ -479,11 +541,11 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         let m = arrow.center();
         p.add(egui::Shape::convex_polygon(
             vec![m + vec2(-5.5, -2.5), m + vec2(5.5, -2.5), m + vec2(0.0, 5.0)],
-            c(DARK.icon),
+            c(theme().icon),
             Stroke::NONE,
         ));
     } else {
-        icons::draw(p, Rect::from_center_size(arrow.center(), vec2(50.0, 50.0)), Icon::Disclosure, c(DARK.icon));
+        icons::draw(p, Rect::from_center_size(arrow.center(), vec2(50.0, 50.0)), Icon::Disclosure, c(theme().icon));
     }
     if response.clicked() {
         state.labels = !state.labels;
@@ -554,11 +616,11 @@ fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
     }
     let p = ui.painter();
     let track = Rect::from_min_max(pos2(rect.left(), y - 2.0), pos2(rect.right(), y + 2.0));
-    p.rect_filled(track, 2, c(DARK.slider_track));
+    p.rect_filled(track, 2, c(theme().slider_track));
     let tx = x0 + (x1 - x0) * v;
-    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
     p.circle_filled(pos2(tx, y + 1.0), half, Color32::from_black_alpha(40));
-    p.circle_filled(pos2(tx, y), half, c(DARK.foreground));
+    p.circle_filled(pos2(tx, y), half, c(theme().slider_fill));
     changed
 }
 
@@ -631,8 +693,8 @@ fn toggle(open: Option<Popover>, which: Popover) -> Option<Popover> {
 
 /// Draws a popover's card: fill, a thin edge, corners 14.
 pub fn popover_card(p: &egui::Painter, rect: Rect) {
-    p.rect_filled(rect.expand(0.0), CornerRadius::same(14), c(DARK.background3));
-    p.rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, c(DARK.popover_border)), StrokeKind::Inside);
+    p.rect_filled(rect.expand(0.0), CornerRadius::same(14), c(theme().background3));
+    p.rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, c(theme().popover_border)), StrokeKind::Inside);
 }
 
 fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, tl: &tooncraft_core::TimelineInfo) {
@@ -664,7 +726,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 if [2, 5, 7].contains(&i) {
                     p.line_segment(
                         [pos2(r.left(), y + 4.0), pos2(r.right(), y + 4.0)],
-                        Stroke::new(1.0, c(DARK.separator)),
+                        Stroke::new(1.0, c(theme().separator)),
                     );
                     y += 9.0;
                 }
@@ -673,7 +735,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                     Align2::LEFT_CENTER,
                     *label,
                     FontId::proportional(16.3),
-                    c(DARK.menu_label),
+                    c(theme().menu_label),
                 );
                 let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
                 let area = egui::Area::new(ui.scope_id().with(("menu row", i)))
@@ -829,13 +891,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 vec2(300.0, 80.0),
             );
             popover_card(&p, r);
-            p.text(r.min + vec2(14.0, 14.0), Align2::LEFT_TOP, "FPS", semibold(20.0), c(DARK.foreground));
+            p.text(r.min + vec2(14.0, 14.0), Align2::LEFT_TOP, "FPS", semibold(20.0), c(theme().foreground));
             p.text(
                 pos2(r.right() - 14.0, r.top() + 14.0),
                 Align2::RIGHT_TOP,
                 tl.fps.to_string(),
                 FontId::proportional(18.0),
-                c(DARK.foreground),
+                c(theme().foreground),
             );
             let track =
                 Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 52.0), pos2(r.right() - 14.0, r.top() + 56.0));
@@ -849,9 +911,9 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 session.set_fps((1.0 + v * 59.0).round() as u32);
             }
             let tx = track.left() + track.width() * t;
-            p.rect_filled(track, 2, Color32::from_rgb(0x60, 0x60, 0x60));
-            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
-            p.circle_filled(pos2(tx, track.center().y), 6.0, c(DARK.foreground));
+            p.rect_filled(track, 2, c(theme().card_track));
+            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
+            p.circle_filled(pos2(tx, track.center().y), 6.0, c(theme().slider_fill));
             r
         }
     };

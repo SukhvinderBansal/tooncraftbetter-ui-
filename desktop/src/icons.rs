@@ -27,7 +27,7 @@ pub fn draw_on(p: &Painter, rect: Rect, icon: Icon, colour: Color32, under: Colo
 
 /// Draws `icon` on the bars' colour.
 pub fn draw(p: &Painter, rect: Rect, icon: Icon, colour: Color32) {
-    draw_on(p, rect, icon, colour, crate::ui::c(tooncraft_core::chrome::DARK.background2));
+    draw_on(p, rect, icon, colour, crate::ui::c(crate::ui::theme().background2));
 }
 
 /// A disc of `colour` with a thin grey ring: the colour button.

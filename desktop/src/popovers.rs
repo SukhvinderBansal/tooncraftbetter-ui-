@@ -1,8 +1,8 @@
 //! The timeline's settings popovers in egui: the onion skin's and the loop's. Their layout is the
 //! measured one; their settings are the core's.
 
+use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use tooncraft_core::chrome::DARK;
 use tooncraft_core::{LoopSettings, OnionSettings, Session};
 
 use crate::icons::{self, Icon};
@@ -23,17 +23,17 @@ pub fn segmented_on(
     chosen: usize,
     id: &str,
 ) -> Option<usize> {
-    p.rect_filled(rect, 8, c(0x383838));
+    p.rect_filled(rect, 8, c(theme().segment_track));
     let n = labels.len().max(1) as f32;
     let w = rect.width() / n;
     let mut picked = None;
     for (i, text) in labels.iter().enumerate() {
         let seg = Rect::from_min_size(pos2(rect.left() + i as f32 * w, rect.top()), vec2(w, rect.height()));
         if i == chosen {
-            p.rect_filled(seg.shrink(2.0), 7, c(0x737373));
+            p.rect_filled(seg.shrink(2.0), 7, c(theme().segment_selected));
         }
         let font = if i == chosen { crate::ui::semibold(16.0) } else { FontId::proportional(16.0) };
-        p.text(seg.center(), Align2::CENTER_CENTER, *text, font, Color32::WHITE);
+        p.text(seg.center(), Align2::CENTER_CENTER, *text, font, c(theme().text));
         if ui.interact(seg, ui.scope_id().with((id, i)), Sense::click()).clicked() && i != chosen {
             picked = Some(i);
         }
@@ -62,15 +62,15 @@ fn hslider(ui: &mut Ui, rect: Rect, value: f32, lo: f32, hi: f32, mirrored: bool
     let p = ui.painter();
     let y = rect.center().y;
     let track = Rect::from_min_max(pos2(rect.left(), y - 2.0), pos2(rect.right(), y + 2.0));
-    p.rect_filled(track, 2, c(0x606060));
+    p.rect_filled(track, 2, c(theme().card_track));
     let tx = if mirrored { x1 - (x1 - x0) * t } else { x0 + (x1 - x0) * t };
     let fill = if mirrored {
         Rect::from_min_max(pos2(tx, track.top()), track.max)
     } else {
         Rect::from_min_max(track.min, pos2(tx, track.bottom()))
     };
-    p.rect_filled(fill, 2, c(DARK.slider_fill));
-    p.circle_filled(pos2(tx, y), 6.0, c(DARK.foreground));
+    p.rect_filled(fill, 2, c(theme().slider_fill));
+    p.circle_filled(pos2(tx, y), 6.0, c(theme().slider_fill));
     out
 }
 
@@ -89,10 +89,10 @@ fn vslider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
     let p = ui.painter();
     let x = rect.center().x;
     let track = Rect::from_min_max(pos2(x - 2.0, rect.top()), pos2(x + 2.0, rect.bottom()));
-    p.rect_filled(track, 2, c(0x606060));
+    p.rect_filled(track, 2, c(theme().card_track));
     let ty = y0 - (y0 - y1) * t;
-    p.rect_filled(Rect::from_min_max(pos2(track.left(), ty), track.max), 2, c(DARK.slider_fill));
-    p.circle_filled(pos2(x, ty), 6.0, c(DARK.foreground));
+    p.rect_filled(Rect::from_min_max(pos2(track.left(), ty), track.max), 2, c(theme().slider_fill));
+    p.circle_filled(pos2(x, ty), 6.0, c(theme().slider_fill));
     out
 }
 
@@ -112,7 +112,7 @@ fn card_above(ui: &Ui, id: &str, anchor: Pos2, size: egui::Vec2, body: impl FnOn
                 pos2(anchor.x + 13.0, card.bottom() - 1.0),
                 pos2(anchor.x, card.bottom() + 13.0),
             ],
-            c(DARK.background3),
+            c(theme().background3),
             Stroke::NONE,
         ));
         body(ui, card);
@@ -128,7 +128,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         let at = |x: f32, y: f32| r.min + vec2(x, y);
         let p = ui.painter().clone();
         let mid = r.width() / 2.0;
-        p.text(at(14.0, 14.0), Align2::LEFT_TOP, "Onion Skin", crate::ui::semibold(20.0), c(DARK.foreground));
+        p.text(at(14.0, 14.0), Align2::LEFT_TOP, "Onion Skin", crate::ui::semibold(20.0), c(theme().foreground));
         let mode = Rect::from_min_max(at(14.0, 51.0), at(mid - 7.0, 83.0));
         if let Some(i) = segmented(ui, mode, &["Drawings", "Frames"], usize::from(o.by_frames), "onion mode") {
             o.by_frames = i == 1;
@@ -139,7 +139,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         }
         // the counts: the previous one mirrored, the value at the outer end
         let what = if o.by_frames { "Frames" } else { "Drawings" };
-        let grey = c(DARK.foreground).gamma_multiply(0.7);
+        let grey = c(theme().foreground).gamma_multiply(0.7);
         let left = Rect::from_min_max(at(14.0, 99.0), at(mid - 32.0, 146.0));
         let right = Rect::from_min_max(at(mid + 32.0, 99.0), at(r.width() - 14.0, 146.0));
         p.text(
@@ -147,7 +147,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             Align2::LEFT_CENTER,
             o.before.to_string(),
             FontId::proportional(18.0),
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         p.text(
             pos2(left.right(), left.top() + 9.0),
@@ -161,7 +161,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             Align2::RIGHT_CENTER,
             o.after.to_string(),
             FontId::proportional(18.0),
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         p.text(
             pos2(right.left(), right.top() + 9.0),
@@ -181,19 +181,19 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         }
         let loop_button = Rect::from_center_size(at(mid, 130.5), vec2(50.0, 50.0));
         if o.looped {
-            p.rect_filled(loop_button.shrink(3.0), 4, c(DARK.accent3));
+            p.rect_filled(loop_button.shrink(3.0), 4, c(theme().highlight));
         }
         icons::draw_on(
             &p,
             loop_button,
             Icon::Loop,
-            c(if o.looped { DARK.foreground } else { DARK.icon }),
-            c(DARK.background3),
+            c(if o.looped { theme().selected_foreground } else { theme().icon }),
+            c(if o.looped { theme().highlight } else { theme().background3 }),
         );
         if ui.interact(loop_button, ui.scope_id().with("onion loop"), Sense::click()).clicked() {
             o.looped = !o.looped;
         }
-        p.rect_filled(Rect::from_min_max(at(14.0, 157.0), at(r.width() - 14.0, 159.0)), 1, c(DARK.popover_border));
+        p.rect_filled(Rect::from_min_max(at(14.0, 157.0), at(r.width() - 14.0, 159.0)), 1, c(theme().popover_border));
         let tint = Rect::from_min_max(at(14.0, 176.0), at(r.width() - 14.0, 208.0));
         if let Some(i) = segmented(ui, tint, &["Tinted", "Original Colors"], usize::from(!o.tinted), "onion tint") {
             o.tinted = i == 0;
@@ -235,7 +235,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             } else {
                 247.0 + (k - 6) as f32 * 42.0 + 20.0
             };
-            p.circle_filled(at(x, 444.0), 7.5, c(DARK.disabled));
+            p.circle_filled(at(x, 444.0), 7.5, c(theme().disabled));
         }
     });
     // the opacity sliders set the core directly; the rest is set together
@@ -278,7 +278,7 @@ fn colour_strip(p: &egui::Painter, r: Rect, before: u32, after: u32) {
 
 /// Two chain links, joined when `closed`.
 fn link_icon(p: &egui::Painter, centre: Pos2, closed: bool) {
-    let colour = c(DARK.foreground).gamma_multiply(0.9);
+    let colour = c(theme().foreground).gamma_multiply(0.9);
     let gap = if closed { 0.0 } else { 3.0 };
     for side in [-1.0f32, 1.0] {
         let r = Rect::from_center_size(centre + vec2(side * (7.0 + gap), 0.0), vec2(18.0, 11.0));
@@ -307,7 +307,7 @@ pub fn menu_above<T: Copy>(
         for (g, group) in groups.iter().enumerate() {
             if g > 0 {
                 y += 4.0;
-                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, c(DARK.separator)));
+                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, c(theme().separator)));
                 y += 5.0;
             }
             for (k, (item, text)) in group.iter().enumerate() {
@@ -317,7 +317,7 @@ pub fn menu_above<T: Copy>(
                     Align2::LEFT_CENTER,
                     text,
                     FontId::proportional(16.5),
-                    c(DARK.menu_label),
+                    c(theme().menu_label),
                 );
                 if ui.interact(row, ui.scope_id().with((id, g, k)), Sense::click()).clicked() {
                     picked = Some(*item);
@@ -338,9 +338,9 @@ pub fn scenes(ui: &mut Ui, session: &Session, anchor: Pos2) -> (bool, Rect) {
     let mut done = false;
     let card = card_above(ui, "scenes popover", anchor, vec2(320.0, height), |ui, r| {
         let p = ui.painter().clone();
-        p.text(r.min + vec2(20.0, 20.0), Align2::LEFT_TOP, "Scenes", crate::ui::semibold(20.0), c(DARK.foreground));
+        p.text(r.min + vec2(20.0, 20.0), Align2::LEFT_TOP, "Scenes", crate::ui::semibold(20.0), c(theme().foreground));
         let add = Rect::from_min_size(pos2(r.right() - 56.0, r.top() + 6.0), vec2(50.0, 50.0));
-        icons::draw_on(&p, add, Icon::Add, c(DARK.foreground).gamma_multiply(0.8), c(DARK.background3));
+        icons::draw_on(&p, add, Icon::Add, c(theme().foreground).gamma_multiply(0.8), c(theme().background3));
         if ui.interact(add, ui.scope_id().with("add scene"), Sense::click()).clicked() {
             session.add_scene();
             done = true;
@@ -349,14 +349,14 @@ pub fn scenes(ui: &mut Ui, session: &Session, anchor: Pos2) -> (bool, Rect) {
             let row = Rect::from_min_size(pos2(r.left(), r.top() + 62.0 + i as f32 * 50.0), vec2(r.width(), 50.0));
             let open = i as u32 == scenes.open;
             if open {
-                p.rect_filled(row, 0, c(DARK.accent2));
+                p.rect_filled(row, 0, c(theme().accent2));
             }
             p.text(
                 pos2(row.left() + 20.0, row.center().y),
                 Align2::LEFT_CENTER,
                 name,
                 FontId::proportional(15.0),
-                c(if open { DARK.foreground } else { DARK.icon }),
+                c(if open { theme().selected_foreground } else { theme().icon }),
             );
             if ui.interact(row, ui.scope_id().with(("scene", i)), Sense::click()).clicked() {
                 session.select_scene(i as u32);
@@ -376,25 +376,25 @@ pub fn looping(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         let at = |x: f32, y: f32| r.min + vec2(x, y);
         let p = ui.painter().clone();
         let mid = r.width() / 2.0;
-        p.text(at(16.0, 16.0), Align2::LEFT_TOP, "Loop", crate::ui::semibold(20.0), c(DARK.foreground));
+        p.text(at(16.0, 16.0), Align2::LEFT_TOP, "Loop", crate::ui::semibold(20.0), c(theme().foreground));
         for (k, (name, value)) in [("Start", l.start), ("End", l.end)].into_iter().enumerate() {
             let field = if k == 0 {
                 Rect::from_min_max(at(12.0, 60.0), at(mid - 6.0, 92.0))
             } else {
                 Rect::from_min_max(at(mid + 6.0, 60.0), at(r.width() - 12.0, 92.0))
             };
-            p.rect_filled(field, 7, c(DARK.row));
-            p.rect_stroke(field, 7, Stroke::new(1.0, c(0x424242)), egui::StrokeKind::Inside);
+            p.rect_filled(field, 7, c(theme().row));
+            p.rect_stroke(field, 7, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
             // unset, the loop runs from the first frame or to the clip's last
             let shown = value.unwrap_or(if k == 0 { 1 } else { length }).to_string();
-            let grey = c(DARK.foreground).gamma_multiply(0.7);
+            let grey = c(theme().foreground).gamma_multiply(0.7);
             p.text(field.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), grey);
             p.text(
                 field.right_center() - vec2(10.0, 0.0),
                 Align2::RIGHT_CENTER,
                 shown,
                 FontId::proportional(16.0),
-                c(DARK.foreground),
+                c(theme().foreground),
             );
             // a tap steps the value on (a stand-in for typing it)
             let response = ui.interact(field, ui.scope_id().with(("loop field", k)), Sense::click());

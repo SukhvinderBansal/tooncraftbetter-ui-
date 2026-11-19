@@ -222,9 +222,58 @@ pub const COLOURS: ProjectsColours = ProjectsColours {
     create_text: 0xDFE3E4,
 };
 
+/// The projects screen in the light theme: the same recipe over the light grounds.
+pub const COLOURS_LIGHT: ProjectsColours = ProjectsColours {
+    background: 0xD2D2D2,
+    title: 0x202020,
+    header_text: 0x555555,
+    search_fill: 0xC0C0C0,
+    search_glyph: 0x707070,
+    name: 0x202020,
+    detail: 0x797979,
+    separator: 0xC0C0C0,
+    folder_back: 0x1678F6,
+    folder_front: 0x0771F9,
+    check_ring: 0xD6D6D6,
+    check_fill: 0x016EFA,
+    bar: 0xC8C8C8,
+    bar_text: 0x525252,
+    bar_text_disabled: 0x9E9E9E,
+    popover_border: 0xC0C0C0,
+    popover_separator: 0xC0C0C2,
+    help_fill: 0xE7E7E7,
+    help_border: 0xD3D3D3,
+    help_title: 0x848484,
+    help_version: 0x979797,
+    help_row: 0x484848,
+    help_separator: 0xD3D3D5,
+    dim: 0.2,
+    sheet: 0xD2D2D2,
+    field_border: 0xAEAEAE,
+    caption: 0x555555,
+    value: 0x000000,
+    slider_fill: 0x4D4D4D,
+    slider_track: 0xAAAAAA,
+    segments: 0xCFCFCF,
+    segment_selected: 0xFFFFFF,
+    presets_title: 0x444444,
+    chip: 0xC9C9C9,
+    chip_text: 0x646464,
+    chip_divider: 0xC2C2C2,
+    cancel: 0xC0C0C0,
+    create: 0x1E7DF2,
+    create_text: 0xE9F2FE,
+};
+
 #[uniffi::export]
 pub fn projects_colours() -> ProjectsColours {
     COLOURS
+}
+
+/// The projects screen's colours in the theme Settings picks (`light`: Light).
+#[uniffi::export]
+pub fn projects_colours_for(light: bool) -> ProjectsColours {
+    if light { COLOURS_LIGHT } else { COLOURS }
 }
 
 /// Where the grid's cells go on a screen `width` wide.

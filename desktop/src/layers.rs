@@ -1,8 +1,9 @@
 //! The Layers panel in egui: the current drawing's layers, docked beside the right bar, with its
 //! add menu, each layer's menu, and renaming in place. What each does is the core's.
 
+use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
-use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::chrome;
 use tooncraft_core::{DrawingLayerInfo, LayerAction, LayerList, Session, layer_action_label};
 
 use crate::icons::Icon;
@@ -20,7 +21,7 @@ pub fn panel_rect(screen: Rect, timeline_h: f32, tab: f32) -> Rect {
 
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let p = ui.painter().clone();
-    p.rect_filled(panel, 0, c(DARK.background1));
+    p.rect_filled(panel, 0, c(theme().background1));
     // swallow clicks on the panel's empty parts; on an empty list (an empty frame) with layers
     // copied, a tap offers Paste
     let empty = ui.interact(panel, ui.scope_id().with("layers panel"), Sense::click());
@@ -37,7 +38,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         Align2::LEFT_CENTER,
         "Drawing Layers",
         crate::ui::semibold(20.5),
-        c(DARK.panel_title),
+        c(theme().panel_title),
     );
     let add = Rect::from_min_size(
         pos2(panel.left() + chrome::PANEL_ADD_X, panel.top()),
@@ -154,7 +155,7 @@ pub fn disclosure(p: &egui::Painter, rect: Rect, collapsed: bool, under: u32) {
     let icon = if collapsed { Icon::DisclosureClosed } else { Icon::DisclosureOpen };
     let side = rect.width();
     let at = Rect::from_center_size(rect.center(), vec2(side, side));
-    crate::icons::draw_on(p, at, icon, c(DARK.foreground), c(under));
+    crate::icons::draw_on(p, at, icon, c(crate::ui::ink_on(under)), c(under));
 }
 
 /// Layer `layer`'s row in `row`, its content moved `indent` right for its groups, drawn with `p`;
@@ -172,9 +173,9 @@ fn layer_row(
 ) {
     let i = layer.index as usize;
     let under = match () {
-        _ if layer.selected => DARK.row_selected,
-        _ if layer.secondary => DARK.row_secondary,
-        _ => DARK.row,
+        _ if layer.selected => theme().row_selected,
+        _ if layer.secondary => theme().row_secondary,
+        _ => theme().row,
     };
     // the row's box starts past its groups' indent
     p.rect_filled(row.with_min_x(row.left() + indent), 0, c(under));
@@ -207,7 +208,7 @@ fn layer_row(
     // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder (a vector
     // group's holding a curve), a symbol's chain, a path layer's nib
     let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
-    p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(DARK.badge));
+    p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(theme().badge));
     if layer.vector || layer.group || layer.symbol || layer.path {
         let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
         let icon = match () {
@@ -217,11 +218,11 @@ fn layer_row(
             _ if layer.path => Icon::Path,
             _ => Icon::BadgeVector,
         };
-        crate::icons::draw_on(p, r, icon, c(DARK.foreground), c(DARK.badge));
+        crate::icons::draw_on(p, r, icon, c(theme().foreground), c(theme().badge));
     } else {
         for dy in [-3.0, 0.0, 3.0] {
             for dx in [-3.0, 0.0, 3.0] {
-                p.circle_filled(badge + vec2(dx, dy), 0.9, c(DARK.foreground));
+                p.circle_filled(badge + vec2(dx, dy), 0.9, c(theme().foreground));
             }
         }
     }
@@ -240,7 +241,7 @@ fn layer_row(
             session.rename_drawing_layer(index as u32, text);
         }
     } else {
-        label(p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(DARK.foreground));
+        label(p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(crate::ui::ink_on(under)));
     }
     // the markers and the eye stay at the row's right
     let row = row.translate(vec2(-indent, 0.0));
@@ -249,8 +250,17 @@ fn layer_row(
     let eye = eye_rect(row);
     let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
     if !live {
-        crate::icons::draw_on(p, eye, icon, c(DARK.icon), c(under));
-    } else if icon_button(ui, eye, icon, false, true, &format!("drawing layer eye {i}")).clicked() {
+        crate::icons::draw_on(p, eye, icon, c(crate::ui::icon_on(under)), c(under));
+    } else if crate::ui::row_icon_button(
+        ui,
+        eye,
+        icon,
+        crate::ui::icon_on(under),
+        under,
+        &format!("drawing layer eye {i}"),
+    )
+    .clicked()
+    {
         session.set_drawing_layer_visible(i as u32, !layer.visible);
     }
 }
@@ -262,7 +272,7 @@ pub fn clip_arrow(p: &egui::Painter, row: Rect) {
         vec2(chrome::CLIP_ARROW_WIDTH, chrome::CLIP_ARROW_HEIGHT),
     );
     let icon = Rect::from_center_size(column.center(), vec2(chrome::CLIP_ARROW_HEIGHT, chrome::CLIP_ARROW_HEIGHT));
-    let colour = c(DARK.foreground).gamma_multiply(chrome::CLIP_ARROW_ALPHA);
+    let colour = c(theme().foreground).gamma_multiply(chrome::CLIP_ARROW_ALPHA);
     crate::icons::draw_on(&p.with_clip_rect(column), icon, Icon::ClippingMask, colour, colour);
 }
 
@@ -300,7 +310,7 @@ fn menu_card(ui: &Ui, panel: Rect, width: f32, height: f32, y: f32) -> (egui::Pa
     let tip = pos2(card.right() + 13.0, y.clamp(card.top() + 20.0, card.bottom() - 20.0));
     p.add(egui::Shape::convex_polygon(
         vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
-        c(DARK.background3),
+        c(theme().background3),
         Stroke::NONE,
     ));
     (p, card)
@@ -313,7 +323,7 @@ fn menu_rows<T: Copy>(ui: &mut Ui, p: &egui::Painter, card: Rect, groups: &[Vec<
     for (g, group) in groups.iter().enumerate() {
         if g > 0 {
             y += chrome::MENU_GAP;
-            p.line_segment([pos2(card.left(), y), pos2(card.right(), y)], Stroke::new(1.0, c(DARK.separator)));
+            p.line_segment([pos2(card.left(), y), pos2(card.right(), y)], Stroke::new(1.0, c(theme().separator)));
             y += chrome::MENU_GAP + 1.0;
         }
         for (k, (item, text)) in group.iter().enumerate() {
@@ -330,7 +340,7 @@ fn menu_rows<T: Copy>(ui: &mut Ui, p: &egui::Painter, card: Rect, groups: &[Vec<
                 Align2::LEFT_CENTER,
                 text,
                 FontId::proportional(16.5),
-                c(DARK.menu_label),
+                c(theme().menu_label),
             );
             if clicked {
                 picked = Some(*item);
@@ -411,13 +421,14 @@ fn clicked_outside(ui: &Ui, card: Rect) -> bool {
 /// A timeline row's markers (a locked row's padlock, a locked transparency's, a fill reference's
 /// bucket) before its eye; `flags`: locked, transparency locked, fill reference.
 pub fn markers(p: &egui::Painter, row: Rect, flags: (bool, bool, bool), eye_x: f32, visible: bool, selected: bool) {
-    let under = if selected { DARK.row_selected } else { DARK.row };
+    let under = if selected { theme().row_selected } else { theme().row };
     markers_on(p, row, flags, eye_x, visible, under);
 }
 
 /// The markers of a row whose eye is at `eye_x`, drawn on `under`; faded while it is hidden.
 fn markers_on(p: &egui::Painter, row: Rect, flags: (bool, bool, bool), eye_x: f32, visible: bool, under: u32) {
-    let colour = if visible { c(DARK.foreground) } else { c(DARK.foreground).gamma_multiply(0.4) };
+    let ink = c(crate::ui::ink_on(under));
+    let colour = if visible { ink } else { ink.gamma_multiply(0.4) };
     let (locked, alpha_lock, fill_reference) = flags;
     for m in tooncraft_core::chrome::row_markers(locked, alpha_lock, fill_reference, eye_x) {
         let at = Rect::from_min_size(

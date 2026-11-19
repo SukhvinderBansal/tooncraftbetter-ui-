@@ -11,7 +11,7 @@ use crate::ui::UiState;
 /// The strip a swiped row uncovers: from the row's left as far as it moved.
 pub fn swipe_strip(p: &Painter, row: Rect, swipe: f32) {
     let strip = Rect::from_min_size(row.min, vec2(swipe, row.height()));
-    p.rect_filled(strip, 0, crate::ui::c(list_looks().swipe_fill));
+    p.rect_filled(strip, 0, crate::ui::c(crate::ui::theme().background3));
 }
 
 /// The count of rows dragged together, on the top right corner of their picture `rect` (none for

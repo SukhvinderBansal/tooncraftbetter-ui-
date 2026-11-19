@@ -753,12 +753,12 @@ pub(crate) fn draw(
     time: f32,
 ) -> wgpu::CommandBuffer {
     let m = editor.view().to_screen();
+    let surround = Rgba::from_rgb_hex(editor.surround());
     let mut frame = editor.render_frame();
     // the selection's hatching moves with the clock
     if let Some(s) = frame.selection.as_mut() {
         s.time = time % 100_000.0;
     }
-    let surround = Rgba::from_rgb_hex(chrome::DARK.background0);
     renderer.render(
         device,
         queue,

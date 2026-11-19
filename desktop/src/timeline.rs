@@ -2,8 +2,9 @@
 //! column and the drawings' cells) and the bottom bar. What it shows and what each control does
 //! come from the core.
 
+use crate::ui::theme;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::chrome;
 use tooncraft_core::{LayerList, Session, TimelineInfo};
 
 use crate::icons::Icon;
@@ -12,7 +13,7 @@ use crate::ui::{Popover, UiState, c, icon_button, label};
 
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl: &TimelineInfo) {
     let p = ui.painter().clone();
-    p.rect_filled(rect, 0, c(DARK.background2));
+    p.rect_filled(rect, 0, c(theme().background2));
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), chrome::TIMELINE_HEADER));
     header_bar(ui, session, state, header, tl);
     if !tl.expanded {
@@ -22,7 +23,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - chrome::TIMELINE_BOTTOM), rect.max);
     let rows = Rect::from_min_max(pos2(rect.left(), ruler.bottom()), pos2(rect.right(), bottom.top()));
     let cells = Rect::from_min_max(pos2(rect.left() + chrome::LAYER_COLUMN, rows.top()), rows.max);
-    p.rect_filled(cells, 0, c(DARK.background0));
+    p.rect_filled(cells, 0, c(theme().background0));
 
     // the cells area scrolls sideways under the wheel
     let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
@@ -51,15 +52,15 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         clip.rect_filled(
             Rect::from_min_max(pos2(x - 1.0, ruler.bottom() - 10.0), pos2(x + 1.0, ruler.bottom())),
             1,
-            c(if strong { DARK.tick_strong } else { DARK.tick }),
+            c(if strong { theme().tick_strong } else { theme().tick }),
         );
         let centre = pos2(x + fw / 2.0, ruler.top() + 15.0);
         if f == tl.frame {
             let tab = Rect::from_min_max(pos2(x, ruler.top()), pos2(x + fw + 2.0, ruler.bottom() + 2.0));
-            clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(DARK.accent1));
-            clip.text(centre, Align2::CENTER_CENTER, f.to_string(), crate::ui::semibold(14.0), c(DARK.background2));
+            clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(theme().accent1));
+            clip.text(centre, Align2::CENTER_CENTER, f.to_string(), crate::ui::semibold(14.0), c(theme().background2));
         } else {
-            label(&clip, centre, Align2::CENTER_CENTER, &f.to_string(), 14.0, c(DARK.icon));
+            label(&clip, centre, Align2::CENTER_CENTER, &f.to_string(), 14.0, c(theme().icon));
         }
     }
 
@@ -234,8 +235,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     });
     let tint = |r: Rect| {
         if r.height() > 0.0 {
-            clip.rect_filled(r, 0, Color32::from_black_alpha(153));
-            clip.rect_filled(r, 0, c(DARK.accent1).gamma_multiply(0.4));
+            clip.rect_filled(r, 0, crate::ui::shade(theme().frame_shade));
+            clip.rect_filled(r, 0, c(theme().accent1).gamma_multiply(0.4));
         }
     };
     match framed {
@@ -246,7 +247,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         None => tint(column),
     }
     if let Some(b) = framed {
-        clip.rect_stroke(b, 4, Stroke::new(2.0, c(DARK.accent1)), StrokeKind::Inside);
+        clip.rect_stroke(b, 4, Stroke::new(2.0, c(theme().accent1)), StrokeKind::Inside);
     }
     // the chosen drawing and those selected beside it: a dark ring round each, and grips on their
     // ends to retime them (all together)
@@ -256,10 +257,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             continue;
         }
         if !cell.group {
-            clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(DARK.retime)), StrokeKind::Inside);
+            clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(theme().retime)), StrokeKind::Inside);
         }
         for (end, handle) in grips(d) {
-            clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(DARK.retime));
+            clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(theme().retime));
             let response = ui.interact(handle, ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
             if response.drag_started() && session.retime_drawing_begin(cell.id, end) {
                 state.retime_from = response.interact_pointer_pos().map(|p| p.x);
@@ -294,7 +295,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             clip.rect_filled(
                 Rect::from_min_size(pos2(cells.left() + r.x - scroll, rows.top() + r.y), vec2(r.width, r.height)),
                 looks.box_radius,
-                c(looks.box_fill).gamma_multiply(looks.box_alpha),
+                c(theme().accent1).gamma_multiply(looks.box_alpha),
             );
         }
         // the picture following the pointer, over everything
@@ -333,9 +334,9 @@ fn row_cell(
     let row = tl.rows.get(i);
     let selected = row.is_some_and(|r| r.selected);
     let under = match () {
-        _ if selected => DARK.row_selected,
-        _ if row.is_some_and(|r| r.secondary) => DARK.row_secondary,
-        _ => DARK.row,
+        _ if selected => theme().row_selected,
+        _ if row.is_some_and(|r| r.secondary) => theme().row_secondary,
+        _ => theme().row,
     };
     // the row's box starts past its groups' indent
     p.rect_filled(full.with_min_x(full.left() + indent), 0, c(under));
@@ -361,7 +362,7 @@ fn row_cell(
             pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - chrome::LAYER_THUMB / 2.0),
             vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
         );
-        crate::icons::draw_on(p, folder, Icon::ActionGroup, c(DARK.foreground), c(under));
+        crate::icons::draw_on(p, folder, Icon::ActionGroup, c(crate::ui::ink_on(under)), c(under));
         shift += chrome::LAYER_THUMB + 6.0;
     }
     if renaming {
@@ -380,7 +381,7 @@ fn row_cell(
         }
     } else {
         let at = pos2(row_rect.left() + 14.0 + shift, row_rect.center().y);
-        label(p, at, Align2::LEFT_CENTER, name, 15.0, c(DARK.foreground));
+        label(p, at, Align2::LEFT_CENTER, name, 15.0, c(crate::ui::ink_on(under)));
     }
     // the markers and the eye stay at the row's right
     let row_rect = full;
@@ -392,8 +393,9 @@ fn row_cell(
     let eye = eye_rect(row_rect);
     let icon = if visible { Icon::Eye } else { Icon::EyeClosed };
     if !live {
-        crate::icons::draw_on(p, eye, icon, c(DARK.icon), c(DARK.background2));
-    } else if icon_button(ui, eye, icon, false, true, &format!("eye {i}")).clicked() {
+        crate::icons::draw_on(p, eye, icon, c(crate::ui::icon_on(under)), c(under));
+    } else if crate::ui::row_icon_button(ui, eye, icon, crate::ui::icon_on(under), under, &format!("eye {i}")).clicked()
+    {
         match row {
             Some(r) => session.set_layer_visible(r.index, !visible),
             None => session.set_background_visible(!visible),
@@ -408,26 +410,26 @@ fn row_cell(
         p.rect_filled(
             Rect::from_min_size(pos2(cell.left(), y), vec2(chrome::KEY_INSET, chrome::KEY_ROW)),
             0,
-            c(DARK.key_strip),
+            c(theme().key_strip),
         );
         let label_cell = Rect::from_min_max(
             pos2(cell.left() + chrome::KEY_INSET, y),
             pos2(cell.left() + chrome::LAYER_COLUMN, y + chrome::KEY_ROW - 1.0),
         );
-        p.rect_filled(label_cell, 4, c(if key.selected { DARK.row_selected } else { DARK.row }));
+        p.rect_filled(label_cell, 4, c(if key.selected { theme().row_selected } else { theme().row }));
         label(
             p,
             pos2(cell.left() + chrome::KEY_LABEL_X, label_cell.center().y),
             Align2::LEFT_CENTER,
             &key.label,
             12.0,
-            c(DARK.key_label),
+            c(if key.selected { theme().selected_foreground } else { theme().key_label }),
         );
         let cross = Rect::from_min_size(
             pos2(cell.left() + chrome::KEY_CROSS_X, y),
             vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
         );
-        crate::icons::draw_on(p, cross, Icon::Cross, c(DARK.key_label), c(DARK.row));
+        crate::icons::draw_on(p, cross, Icon::Cross, c(theme().key_label), c(theme().row));
         if live && ui.interact(label_cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked() {
             session.pick_key_row(Some(k as u32));
         }
@@ -460,7 +462,7 @@ fn key_rows(
                 pos2(x_of(d.start), y),
                 vec2(chrome::cell_width(d.length, fw), chrome::KEY_ROW - 1.0),
             );
-            clip.rect_filled(band, 4, c(DARK.accent3));
+            clip.rect_filled(band, 4, c(theme().accent3));
         }
         for &f in &row.keys {
             let centre = pos2(x_of(f) + (fw - 1.0) / 2.0, y + chrome::KEY_ROW / 2.0);
@@ -468,9 +470,13 @@ fn key_rows(
             let diamond =
                 vec![centre + vec2(0.0, -r), centre + vec2(r, 0.0), centre + vec2(0.0, r), centre + vec2(-r, 0.0)];
             if row.picked == Some(f) {
-                clip.add(egui::Shape::convex_polygon(diamond, c(DARK.key_picked), Stroke::new(1.5, c(DARK.key))));
+                clip.add(egui::Shape::convex_polygon(diamond, c(theme().key_picked), Stroke::new(1.5, c(theme().key))));
             } else {
-                clip.add(egui::Shape::convex_polygon(diamond, c(DARK.key), Stroke::new(1.0, c(DARK.background2))));
+                clip.add(egui::Shape::convex_polygon(
+                    diamond,
+                    c(theme().key),
+                    Stroke::new(1.0, c(theme().background2)),
+                ));
             }
         }
     }
@@ -488,7 +494,7 @@ struct Grip {
 /// A group of rows' one cell, from `x0` to `x1` at the row whose top is `y`.
 fn group_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
     let span = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
-    p.rect_filled(span, chrome::CELL_RADIUS, c(DARK.foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA));
+    p.rect_filled(span, chrome::CELL_RADIUS, c(theme().foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA));
 }
 
 /// The pictures along group of rows `row`'s cell, from `x0` to `x1` at the row whose top is `y`
@@ -573,7 +579,7 @@ fn drawing_cell(
     if whole.right() < cull.left() || whole.left() > cull.right() || cell.clear {
         return;
     }
-    p.rect_filled(whole, chrome::CELL_RADIUS, c(DARK.cell_hold));
+    p.rect_filled(whole, chrome::CELL_RADIUS, c(theme().cell_hold));
     let strip = session.drawing_strip(row, cell.id, fw);
     let first = strip.first().map_or(fw - 1.0, |s| s.width).min(whole.width());
     cell_paper(ui, state, p, Rect::from_min_size(at, vec2(first, whole.height())));
@@ -595,7 +601,7 @@ fn drawing_cell(
 /// one first), its corners rounded as the cell's.
 fn cell_paper(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect) {
     let tile = state.checker_tile.get_or_insert_with(|| {
-        let [l, d] = [DARK.checker_light, DARK.checker_dark].map(c);
+        let [l, d] = [theme().checker_light, theme().checker_dark].map(c);
         let image = egui::ColorImage::new([2, 2], vec![l, d, d, l]);
         ui.ctx().load_texture("cell paper", image, egui::TextureOptions::NEAREST_REPEAT)
     });
@@ -702,13 +708,13 @@ fn grid_input(
 
 /// A 5-unit checker of the thumbnails' light and dark squares over `rect`.
 pub fn checker(p: &egui::Painter, rect: Rect) {
-    p.rect_filled(rect, 0, c(DARK.checker_light));
+    p.rect_filled(rect, 0, c(theme().checker_light));
     let size = 5.0;
     let (cols, rows) = ((rect.width() / size).ceil() as i32, (rect.height() / size).ceil() as i32);
     for j in 0..rows {
         for i in (j % 2..cols).step_by(2) {
             let at = pos2(rect.left() + i as f32 * size, rect.top() + j as f32 * size);
-            p.rect_filled(Rect::from_min_size(at, vec2(size, size)).intersect(rect), 0, c(DARK.checker_dark));
+            p.rect_filled(Rect::from_min_size(at, vec2(size, size)).intersect(rect), 0, c(theme().checker_dark));
         }
     }
 }
@@ -737,7 +743,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         session.set_onion_skin(!tl.onion_skin);
     }
     let lp = at(3, 51.0);
-    let response = icon_button(ui, lp, Icon::Loop, tl.looping, true, "loop");
+    let response = crate::ui::loop_button(ui, lp, tl.looping, "loop");
     if response.secondary_clicked() || response.long_touched() {
         state.popover = Some(Popover::Loop);
         state.popover_anchor = pos2(lp.center().x, lp.top());
@@ -755,13 +761,13 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     }
     let p = ui.painter().clone();
     let scene = at(7, 70.0);
-    label(&p, scene.center(), Align2::CENTER_CENTER, &tl.scene_name, 17.0, c(DARK.icon));
+    label(&p, scene.center(), Align2::CENTER_CENTER, &tl.scene_name, 17.0, c(theme().icon));
     if ui.interact(scene, ui.scope_id().with("scenes"), Sense::click()).clicked() {
         state.popover = if state.popover == Some(Popover::Scenes) { None } else { Some(Popover::Scenes) };
         state.popover_anchor = pos2(scene.center().x, scene.top());
     }
     let fps = at(8, 55.0);
-    label(&p, fps.center(), Align2::CENTER_CENTER, &format!("{} fps", tl.fps), 16.5, c(DARK.icon));
+    label(&p, fps.center(), Align2::CENTER_CENTER, &format!("{} fps", tl.fps), 16.5, c(theme().icon));
     if ui.interact(fps, ui.scope_id().with("fps"), Sense::click()).clicked() {
         state.popover = if state.popover == Some(Popover::Fps) { None } else { Some(Popover::Fps) };
     }
@@ -776,7 +782,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         if tl.effects_enabled {
             crate::ui::highlight(&p, fx);
         }
-        let colour = c(if tl.effects_enabled { DARK.foreground } else { DARK.icon });
+        let colour = c(if tl.effects_enabled { theme().selected_foreground } else { theme().icon });
         p.text(fx.center(), Align2::CENTER_CENTER, "FX", crate::ui::semibold(20.0), colour);
         if response.clicked() {
             session.set_effects_enabled(!tl.effects_enabled);
@@ -815,7 +821,7 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
             vec2(chrome::ADD_KEY_WIDTH, 44.0),
         );
         for (text, r) in [("Add Keyframe", add), ("Delete Keyframe", delete)] {
-            label(&p, r.center(), Align2::CENTER_CENTER, text, 16.5, c(DARK.icon));
+            label(&p, r.center(), Align2::CENTER_CENTER, text, 16.5, c(theme().icon));
             if ui.interact(r, ui.scope_id().with(text), Sense::click()).clicked() {
                 if text == "Add Keyframe" {
                     session.add_keyframe();
@@ -834,7 +840,7 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         ("Extend", right - 87.0, 63.0, 16.0),
     ] {
         let r = Rect::from_min_size(pos2(x, bar.top()), vec2(w, 44.0));
-        label(&p, r.center(), Align2::CENTER_CENTER, text, size, c(DARK.icon));
+        label(&p, r.center(), Align2::CENTER_CENTER, text, size, c(theme().icon));
         if ui.interact(r, ui.scope_id().with(text), Sense::click()).clicked() {
             match text {
                 "Add Drawing" => session.add_drawing(),

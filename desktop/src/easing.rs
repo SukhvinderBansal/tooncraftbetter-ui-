@@ -1,8 +1,8 @@
 //! The easing popover in egui: the picked key's curve kind, its graph with the custom curve's
 //! points, the mode segments and the settings card. What each control does is the core's.
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use tooncraft_core::chrome::DARK;
+use crate::ui::theme;
+use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::{EasingSetting, EasingView, Session};
 
 use crate::ui::{c, popover_card, semibold};
@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("easing popover"));
     let p = ui.ctx().layer_painter(layer);
     popover_card(&p, r);
-    p.text(r.min + vec2(26.0, 14.0), Align2::LEFT_TOP, "Easing Curve", semibold(20.0), c(DARK.foreground));
+    p.text(r.min + vec2(26.0, 14.0), Align2::LEFT_TOP, "Easing Curve", semibold(20.0), c(theme().foreground));
     // the kinds
     let kinds = tooncraft_core::easing_kinds();
     let list = Rect::from_min_size(r.min + vec2(14.0, 52.0), vec2(120.0, 256.0));
@@ -46,14 +46,14 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         }
         let chosen = i as u32 == view.kind;
         if chosen {
-            list_p.rect_filled(row.shrink2(vec2(1.0, 2.0)), 5.6, c(DARK.accent2));
+            list_p.rect_filled(row.shrink2(vec2(1.0, 2.0)), 5.6, c(theme().accent2));
         }
         list_p.text(
             pos2(row.left() + 14.0, row.center().y),
             Align2::LEFT_CENTER,
             name,
             FontId::proportional(18.0),
-            if chosen { c(DARK.foreground) } else { Color32::from_rgb(0x89, 0x89, 0x89) },
+            if chosen { c(theme().selected_foreground) } else { c(theme().tab_text) },
         );
         let hit = row.intersect(list);
         if hit.height() > 0.0 && ui.interact(hit, ui.scope_id().with(("easing kind", i)), Sense::click()).clicked() {
@@ -82,7 +82,7 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
 fn graph(ui: &mut Ui, session: &Session, p: &egui::Painter, sq: Rect, view: &EasingView) {
     for k in 1..4 {
         let t = k as f32 / 4.0;
-        let grid = Stroke::new(1.0, Color32::from_rgb(0x30, 0x30, 0x30));
+        let grid = Stroke::new(1.0, c(theme().graph_grid));
         p.line_segment(
             [pos2(sq.left() + sq.width() * t, sq.top()), pos2(sq.left() + sq.width() * t, sq.bottom())],
             grid,
@@ -92,16 +92,16 @@ fn graph(ui: &mut Ui, session: &Session, p: &egui::Painter, sq: Rect, view: &Eas
             grid,
         );
     }
-    p.rect_stroke(sq, 0, Stroke::new(1.0, Color32::from_rgb(0x4C, 0x4C, 0x4C)), egui::StrokeKind::Inside);
+    p.rect_stroke(sq, 0, Stroke::new(1.0, c(theme().outline)), egui::StrokeKind::Inside);
     let at = |t: f32, v: f32| pos2(sq.left() + sq.width() * t, sq.bottom() - sq.height() * v);
     let n = view.curve.len().max(2) - 1;
     let pts: Vec<Pos2> = view.curve.iter().enumerate().map(|(i, v)| at(i as f32 / n as f32, *v)).collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::WHITE)));
+    p.add(egui::Shape::line(pts, Stroke::new(1.0, c(theme().curve))));
     for end in [at(0.0, 0.0), at(1.0, 1.0)] {
         let d = 4.0;
         p.add(egui::Shape::convex_polygon(
             vec![end + vec2(0.0, -d), end + vec2(d, 0.0), end + vec2(0.0, d), end + vec2(-d, 0.0)],
-            Color32::WHITE,
+            c(theme().curve),
             Stroke::NONE,
         ));
     }
@@ -111,8 +111,8 @@ fn graph(ui: &mut Ui, session: &Session, p: &egui::Painter, sq: Rect, view: &Eas
     let [x1, y1, x2, y2] = [0, 1, 2, 3].map(|i| view.controls.get(i).copied().unwrap_or(0.0));
     let handles = [(at(0.0, 0.0), at(x1, y1)), (at(1.0, 1.0), at(x2, y2))];
     for (i, (from, knob)) in handles.iter().enumerate() {
-        p.line_segment([*from, *knob], Stroke::new(1.0, Color32::from_gray(0xA0)));
-        p.circle_stroke(*knob, 6.0, Stroke::new(2.0, Color32::WHITE));
+        p.line_segment([*from, *knob], Stroke::new(1.0, c(theme().secondary_label)));
+        p.circle_stroke(*knob, 6.0, Stroke::new(2.0, c(theme().curve)));
         let response = ui.interact(
             Rect::from_center_size(*knob, vec2(24.0, 24.0)),
             ui.scope_id().with(("easing knob", i)),
@@ -134,7 +134,7 @@ fn graph(ui: &mut Ui, session: &Session, p: &egui::Painter, sq: Rect, view: &Eas
 
 /// The settings card: the kind's sliders (and the custom curve's presets).
 fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &EasingView) {
-    p.rect_filled(r, 10.0, c(DARK.row));
+    p.rect_filled(r, 10.0, c(theme().row));
     let mut y = r.top() + 14.0;
     let mut row = |label: &str, shown: String, t: f32, setting: EasingSetting, most: f32, whole: bool| {
         p.text(
@@ -142,14 +142,14 @@ fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &Easin
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(16.0),
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         p.text(
             pos2(r.right() - 14.0, y + 8.0),
             Align2::RIGHT_CENTER,
             shown,
             FontId::proportional(16.0),
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         let track = Rect::from_min_max(pos2(r.left() + 14.0, y + 32.0), pos2(r.right() - 14.0, y + 36.0));
         let response = ui.interact(
@@ -165,9 +165,9 @@ fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &Easin
             session.set_easing_setting(setting, value);
         }
         let tx = track.left() + track.width() * t.clamp(0.0, 1.0);
-        p.rect_filled(track, 2, c(DARK.slider_track));
-        p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
-        p.circle_filled(pos2(tx, track.center().y), 9.0, c(DARK.foreground));
+        p.rect_filled(track, 2, c(theme().slider_track));
+        p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
+        p.circle_filled(pos2(tx, track.center().y), 9.0, c(theme().slider_fill));
         y += 56.0;
     };
     let percent = |v: f32| format!("{}%", (v * 100.0).round() as i32);
@@ -209,7 +209,7 @@ fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &Easin
                 Align2::LEFT_CENTER,
                 name,
                 FontId::proportional(16.0),
-                c(DARK.foreground),
+                c(theme().foreground),
             );
             if ui.interact(line, ui.scope_id().with(("easing preset", i)), Sense::click()).clicked() {
                 session.set_easing_preset(i as u32);

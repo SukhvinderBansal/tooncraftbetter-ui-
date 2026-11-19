@@ -432,6 +432,8 @@ pub struct Editor {
     /// (0 low … 3 ultra); the pictures they made for the frame last drawn.
     effects_enabled: bool,
     effect_quality: usize,
+    /// Settings' Theme is Light: the canvas's surround and what is drawn over it follow.
+    light: bool,
     effects: tooncraft_engine::effects::EffectCache,
     /// The effect whose settings card shows; the effect colour the picker edits in place of the
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
@@ -542,6 +544,7 @@ impl Editor {
             default_easing: tooncraft_engine::easing::Easing::default(),
             effects_enabled: true,
             effect_quality: tooncraft_engine::effects::render::DEFAULT_QUALITY,
+            light: false,
             effects: tooncraft_engine::effects::EffectCache::default(),
             effect_pick: None,
             colour_target: None,
@@ -1055,18 +1058,20 @@ impl Editor {
         self.changed();
     }
 
-    /// A stroke on the scratch pad, at (`x`, `y`) pad pixels, in white.
+    /// A stroke on the scratch pad, at (`x`, `y`) pad pixels, in the theme's ink (white on the
+    /// dark theme's pad, black on the light one's).
     pub fn scratch_stroke(&mut self, phase: crate::touch::Phase, x: f32, y: f32, pressure: f32) {
         use crate::touch::Phase;
         let size = self.brush_size_px();
         let strength = self.brush_strength();
+        let ink = Rgba::from_rgb_hex(crate::chrome::theme_of(self.light).ink);
         let Some(edit) = self.editing.as_mut() else { return };
         if !(x.is_finite() && y.is_finite()) {
             return;
         }
         let p = if pressure.is_finite() && pressure > 0.0 { pressure.min(1.0) } else { 1.0 };
         match phase {
-            Phase::Down => edit.scratch_begin(x, y, p, size, strength, Rgba::WHITE),
+            Phase::Down => edit.scratch_begin(x, y, p, size, strength, ink),
             Phase::Move => edit.scratch_to(x, y, p),
             Phase::Up => {
                 edit.scratch_to(x, y, p);
@@ -1311,6 +1316,24 @@ impl Editor {
             self.effect_quality = quality;
             self.changed();
         }
+    }
+
+    /// Settings › Appearance › Theme: Light (`true`) or Dark. The canvas is drawn again over the
+    /// theme's surround.
+    pub fn set_light_theme(&mut self, light: bool) {
+        if light != self.light {
+            self.light = light;
+            self.changed();
+        }
+    }
+
+    pub fn light_theme(&self) -> bool {
+        self.light
+    }
+
+    /// The colour round the page: the theme's farthest ground.
+    pub fn surround(&self) -> u32 {
+        crate::chrome::theme_of(self.light).background0
     }
 
     /// Whether effects are shown on the canvas (the timeline's FX switch).

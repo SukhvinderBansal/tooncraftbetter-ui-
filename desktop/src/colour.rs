@@ -5,8 +5,8 @@
 //! pages. Sizes are the core's `colours` module's; the colour, the palettes and what each touch
 //! does are the core's.
 
+use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::chrome::DARK;
 use tooncraft_core::colours::{self as k, ColourTab};
 use tooncraft_core::{ColourPickerView, ColourState, PaletteAction, PaletteView, Phase, Session, ValueSlider, hsv_rgb};
 
@@ -79,11 +79,11 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
                     pos2(card.right() + 12.0, anchor.y),
                     pos2(card.right() - 1.0, anchor.y + 13.0),
                 ],
-                c(DARK.background3),
+                c(theme().background3),
                 Stroke::NONE,
             ));
             // the grabber
-            p.rect_filled(Rect::from_center_size(card.min + vec2(200.0, 9.5), vec2(40.0, 6.0)), 3, c(0x4C4C4C));
+            p.rect_filled(Rect::from_center_size(card.min + vec2(200.0, 9.5), vec2(40.0, 6.0)), 3, c(theme().outline));
             let state = session.colour_state();
             let view = session.colour_picker();
             swatches(ui, session, &p, card, &state);
@@ -152,7 +152,7 @@ fn swatches(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state
     let primary = card.min + vec2(k::SWATCH_X, k::SWATCH_Y);
     let secondary = primary + vec2(k::SWATCH_GAP, 0.0);
     p.circle_filled(secondary, k::SWATCH_RADIUS, c(state.secondary));
-    p.circle_stroke(secondary, k::SWATCH_RADIUS, Stroke::new(1.0, c(0x555555)));
+    p.circle_stroke(secondary, k::SWATCH_RADIUS, Stroke::new(1.0, c(theme().swatch_ring)));
     p.circle_filled(primary, k::SWATCH_RADIUS, c(state.primary));
     p.circle_stroke(primary, k::SWATCH_RADIUS - 1.0, Stroke::new(2.0, Color32::WHITE));
     let swap = Rect::from_center_size(secondary + vec2(10.0, 0.0), vec2(20.0, 40.0));
@@ -256,7 +256,7 @@ fn cell_corners(i: usize, cols: usize, rows: usize) -> CornerRadius {
 
 /// The recent colours: the title, the strip, the first ten (newest first); a tap takes one.
 fn recent(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, colours: &[u32]) {
-    let grey = c(k::TITLE_COLOUR);
+    let grey = c(theme().secondary_label);
     p.text(
         card.min + vec2(k::LEFT, k::RECENT_MID),
         Align2::LEFT_CENTER,
@@ -340,7 +340,7 @@ fn current_palette(
         Align2::LEFT_CENTER,
         &view.palette.name,
         FontId::proportional(k::TITLE_SIZE),
-        c(k::TITLE_COLOUR),
+        c(theme().secondary_label),
     );
     let top_left = card.min + vec2(k::LEFT, k::PALETTE_TOP);
     palette_grid(ui, session, st, p, top_left, (view.current_palette, &view.palette.slots), "slot", card);
@@ -409,10 +409,10 @@ fn values(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, 
     }
     // the hexadecimal field: a tap types in it; Return sets the colour, leaving it doesn't
     let field = Rect::from_min_size(card.min + vec2(k::LEFT, k::HEX_TOP), vec2(k::WIDTH, k::HEX_HEIGHT));
-    p.rect_filled(field, k::HEX_RADIUS, c(k::HEX_FILL));
-    p.rect_stroke(field, k::HEX_RADIUS, Stroke::new(1.0, c(k::HEX_EDGE)), StrokeKind::Inside);
+    p.rect_filled(field, k::HEX_RADIUS, c(theme().row));
+    p.rect_stroke(field, k::HEX_RADIUS, Stroke::new(1.0, c(theme().field_border)), StrokeKind::Inside);
     let caption = pos2(field.left() + k::HEX_INSET, field.center().y);
-    p.text(caption, Align2::LEFT_CENTER, "Hexadecimal", font.clone(), c(k::HEX_CAPTION));
+    p.text(caption, Align2::LEFT_CENTER, "Hexadecimal", font.clone(), c(theme().menu_label));
     let value_right = field.right() - k::HEX_VALUE_INSET;
     match st.hex_edit.as_mut() {
         Some(text) => {
@@ -425,7 +425,7 @@ fn values(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, 
                     .align(Align2::RIGHT_CENTER)
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
-                    .text_color(c(k::VALUE_TEXT)),
+                    .text_color(c(theme().text)),
             );
             edit.request_focus();
             if edit.lost_focus() {
@@ -436,7 +436,7 @@ fn values(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, 
             }
         }
         None => {
-            p.text(pos2(value_right, field.center().y), Align2::RIGHT_CENTER, &view.hex, font, c(k::VALUE_TEXT));
+            p.text(pos2(value_right, field.center().y), Align2::RIGHT_CENTER, &view.hex, font, c(theme().text));
             if ui.interact(field, ui.scope_id().with("hex field"), Sense::click()).clicked() {
                 st.hex_edit = Some(view.hex.clone());
             }
@@ -454,9 +454,9 @@ fn value_slider(
     top: f32,
     font: &FontId,
 ) {
-    p.text(card.min + vec2(k::LEFT, mid), Align2::LEFT_CENTER, &slider.label, font.clone(), c(k::VALUE_LABEL));
+    p.text(card.min + vec2(k::LEFT, mid), Align2::LEFT_CENTER, &slider.label, font.clone(), c(theme().tab_text));
     let right = card.min + vec2(k::LEFT + k::WIDTH, mid);
-    p.text(right, Align2::RIGHT_CENTER, &slider.text, font.clone(), c(k::VALUE_TEXT));
+    p.text(right, Align2::RIGHT_CENTER, &slider.text, font.clone(), c(theme().text));
     let bar = Rect::from_min_size(card.min + vec2(k::LEFT, top), vec2(k::WIDTH, k::TRACK));
     track(p, bar, &slider.stops);
     let id = ui.scope_id().with(("value", slider.label.as_str()));
@@ -478,7 +478,7 @@ fn palettes(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter
         vec2(k::ADD_SIZE, k::ADD_SIZE),
     );
     let (mid, half) = (add.center(), k::ADD_CROSS / 2.0);
-    let ink = Stroke::new(1.6, c(k::TAB_ON));
+    let ink = Stroke::new(1.6, c(theme().panel_title));
     p.line_segment([mid - vec2(half, 0.0), mid + vec2(half, 0.0)], ink);
     p.line_segment([mid - vec2(0.0, half), mid + vec2(0.0, half)], ink);
     let list = session.palettes();
@@ -522,7 +522,7 @@ fn palette_cell(
     (i, palette): (u32, &PaletteView),
     top: f32,
 ) {
-    let grey = c(k::TITLE_COLOUR);
+    let grey = c(theme().secondary_label);
     let title_at = pos2(card.left() + k::LEFT, top + k::PALETTE_TITLE_MID);
     let font = FontId::proportional(k::TITLE_SIZE);
     match st.renaming.as_mut() {
@@ -562,7 +562,7 @@ fn palette_cell(
     let grid =
         Rect::from_min_size(pos2(card.left() + k::LEFT, top + k::PALETTE_GRID_TOP), vec2(k::WIDTH, 3.0 * k::CELL));
     if palette.current {
-        let ring = Stroke::new(k::CURRENT_RING, c(k::CURRENT_COLOUR));
+        let ring = Stroke::new(k::CURRENT_RING, c(theme().accent1));
         p.rect_stroke(grid.expand(k::CURRENT_GAP), k::CURRENT_RADIUS, ring, StrokeKind::Middle);
     }
     palette_grid(ui, session, st, p, grid.min, (i, &palette.slots), "palette slot", clip);
@@ -590,13 +590,13 @@ fn palette_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32,
         );
         let icon =
             Rect::from_center_size(pos2(row.left() + k::MENU_ICON_X, row.center().y), vec2(k::MENU_ICON, k::MENU_ICON));
-        icons::draw_on(&p, icon, action.icon(), c(DARK.menu_label), c(DARK.background3));
+        icons::draw_on(&p, icon, action.icon(), c(theme().menu_label), c(theme().background3));
         p.text(
             pos2(row.left() + k::MENU_LABEL_X, row.center().y),
             Align2::LEFT_CENTER,
             action.label(),
             FontId::proportional(k::MENU_LABEL_SIZE),
-            c(DARK.menu_label),
+            c(theme().menu_label),
         );
         let area =
             egui::Area::new(ui.scope_id().with(("palette action", n))).order(egui::Order::Tooltip).fixed_pos(row.min);
@@ -625,8 +625,8 @@ fn palette_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32,
 
 /// A menu's arrow from its card's edge (`[base, tip, base]`), filled and edged as the card.
 fn arrow(p: &egui::Painter, [a, tip, b]: [Pos2; 3]) {
-    p.add(Shape::convex_polygon(vec![a, tip, b], c(DARK.background3), Stroke::NONE));
-    let edge = Stroke::new(1.0, c(DARK.popover_border));
+    p.add(Shape::convex_polygon(vec![a, tip, b], c(theme().background3), Stroke::NONE));
+    let edge = Stroke::new(1.0, c(theme().popover_border));
     p.line_segment([a, tip], edge);
     p.line_segment([tip, b], edge);
 }
@@ -675,9 +675,9 @@ fn slot_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32, sl
     let row = Rect::from_min_size(pos2(menu.left(), menu.top() + k::MENU_PAD), vec2(k::MENU_WIDTH, k::MENU_ROW));
     let icon =
         Rect::from_center_size(pos2(row.left() + k::MENU_ICON_X, row.center().y), vec2(k::MENU_ICON, k::MENU_ICON));
-    icons::draw_on(&p, icon, icons::Icon::Trash, c(DARK.menu_label), c(DARK.background3));
+    icons::draw_on(&p, icon, icons::Icon::Trash, c(theme().menu_label), c(theme().background3));
     let label = pos2(row.left() + k::MENU_LABEL_X, row.center().y);
-    p.text(label, Align2::LEFT_CENTER, "Delete", FontId::proportional(k::MENU_LABEL_SIZE), c(DARK.menu_label));
+    p.text(label, Align2::LEFT_CENTER, "Delete", FontId::proportional(k::MENU_LABEL_SIZE), c(theme().menu_label));
     let area = egui::Area::new(ui.scope_id().with("slot delete")).order(egui::Order::Tooltip).fixed_pos(row.min);
     let clicked =
         area.show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked());
@@ -698,10 +698,10 @@ fn tab_bar(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, shown:
             pos2(card.left() + i as f32 * k::TAB_WIDTH, card.bottom() - k::TAB_BAR),
             vec2(k::TAB_WIDTH, k::TAB_BAR),
         );
-        let colour = c(if tab == shown { k::TAB_ON } else { k::TAB_OFF });
+        let colour = c(if tab == shown { theme().panel_title } else { theme().tab_text });
         let icon =
             Rect::from_center_size(pos2(r.center().x, r.top() + k::TAB_ICON_MID), vec2(k::TAB_ICON, k::TAB_ICON));
-        icons::draw_on(p, icon, tab.icon(), colour, c(DARK.background3));
+        icons::draw_on(p, icon, tab.icon(), colour, c(theme().background3));
         p.text(
             pos2(r.center().x, r.top() + k::TAB_LABEL_MID),
             Align2::CENTER_CENTER,

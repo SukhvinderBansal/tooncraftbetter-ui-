@@ -5,10 +5,11 @@
 
 use std::collections::HashMap;
 
+use crate::ui::looks;
+use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::chrome::DARK;
 use tooncraft_core::library::{self, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary};
-use tooncraft_core::projects::{self as pj, COLOURS as K};
+use tooncraft_core::projects as pj;
 use tooncraft_core::{ItemKind, SortOrder, TapOutcome, ViewMode};
 
 use crate::icons::{self, Icon};
@@ -121,7 +122,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
     let (top_inset, bottom_inset) = st.insets;
     let view = library.view();
     let p = ui.painter().clone();
-    p.rect_filled(screen, 0, c(K.background));
+    p.rect_filled(screen, 0, c(looks().background));
     let top = screen.top() + top_inset;
     let modal = st.sheet.is_some() || st.confirm_delete || st.message.is_some();
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
@@ -139,7 +140,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
     let labels = ["Help", if view.selecting { "Done" } else { "Select" }, "Import"];
     for (i, label) in labels.iter().enumerate() {
         let r = header_rect(i, widths.get(i).copied().unwrap_or(50.0));
-        if text_button(ui, r, label, pj::HEADER_TEXT_SIZE, c(K.header_text), label) && !modal {
+        if text_button(ui, r, label, pj::HEADER_TEXT_SIZE, c(looks().header_text), label) && !modal {
             match i {
                 0 => st.popover = Some(Pop::Help),
                 1 => library.set_selecting(!view.selecting),
@@ -151,7 +152,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
     for (i, icon) in [(3, mode_icon), (4, Icon::AddFolder), (5, Icon::Add)] {
         let r = header_rect(i, pj::HEADER);
         let response = ui.interact(r, ui.scope_id().with(("header icon", i)), Sense::click());
-        icons::draw_on(&p, r, icon, c(K.header_text), c(K.background));
+        icons::draw_on(&p, r, icon, c(looks().header_text), c(looks().background));
         if response.clicked() && !modal {
             match i {
                 3 => st.popover = if st.popover == Some(Pop::View) { None } else { Some(Pop::View) },
@@ -172,14 +173,14 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
     if view.in_folder {
         let chevron =
             Rect::from_center_size(pos2(screen.left() + pj::BACK_X + 10.0, title_mid + 2.5), vec2(50.0, 50.0));
-        icons::draw_on(&p, chevron, Icon::Back, c(K.title), c(K.background));
+        icons::draw_on(&p, chevron, Icon::Back, c(looks().title), c(looks().background));
         let name = text(
             &p,
             pos2(screen.left() + pj::BACK_NAME_X, title_mid),
             Align2::LEFT_CENTER,
             &view.title,
             bold(pj::TITLE_SIZE),
-            c(K.title),
+            c(looks().title),
         );
         let hit = Rect::from_min_max(pos2(screen.left() + pj::TITLE_X, name.top()), name.right_bottom());
         if ui.interact(hit, ui.scope_id().with("back"), Sense::click()).clicked() && !modal {
@@ -194,7 +195,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
             Align2::LEFT_CENTER,
             &view.title,
             bold(pj::TITLE_SIZE),
-            c(K.title),
+            c(looks().title),
         );
     }
 
@@ -203,10 +204,10 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
         pos2(screen.left() + pj::INSET, top + pj::SEARCH_TOP),
         vec2(screen.width() - 2.0 * pj::INSET, pj::SEARCH_HEIGHT),
     );
-    p.rect_filled(search, pj::SEARCH_RADIUS, c(K.search_fill));
+    p.rect_filled(search, pj::SEARCH_RADIUS, c(looks().search_fill));
     let glass =
         Rect::from_center_size(pos2(search.left() + pj::SEARCH_GLYPH_X + 8.25, search.center().y), vec2(50.0, 50.0));
-    icons::draw_on(&p, glass, Icon::Search, c(K.search_glyph), c(K.search_fill));
+    icons::draw_on(&p, glass, Icon::Search, c(looks().search_glyph), c(looks().search_fill));
     let field = Rect::from_min_max(pos2(search.left() + 34.0, search.top()), search.max);
     if st.search != view.search {
         st.search = view.search.clone();
@@ -217,7 +218,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::symmetric(0, 8))
             .font(regular(16.5))
-            .text_color(c(K.title))
+            .text_color(c(looks().title))
             .align(Align2::LEFT_CENTER),
     );
     if edit.changed() {
@@ -372,18 +373,18 @@ fn picture(
                 rect.center() - vec2(0.0, folder_box / pj::FOLDER_WIDTH * 1.75),
                 vec2(side, side),
             );
-            icons::draw_on(p, at, Icon::FolderBack, c(K.folder_back), c(K.background));
-            icons::draw_on(p, at, Icon::FolderFront, c(K.folder_front), c(K.background));
+            icons::draw_on(p, at, Icon::FolderBack, c(looks().folder_back), c(looks().background));
+            icons::draw_on(p, at, Icon::FolderFront, c(looks().folder_front), c(looks().background));
         }
         ItemKind::Damaged => {
-            p.rect_filled(rect, radius, c(DARK.background0));
+            p.rect_filled(rect, radius, c(theme().background0));
             let side = rect.height().min(rect.width()) * 0.6;
             icons::draw_on(
                 p,
                 Rect::from_center_size(rect.center(), vec2(side, side)),
                 Icon::Damaged,
-                c(K.detail),
-                c(DARK.background0),
+                c(looks().detail),
+                c(theme().background0),
             );
         }
     }
@@ -393,11 +394,17 @@ fn picture(
 pub(crate) fn check_circle(p: &egui::Painter, at: Pos2, checked: bool) {
     let r = pj::CHECK / 2.0;
     if checked {
-        p.circle_filled(at, r, c(K.check_fill));
+        p.circle_filled(at, r, c(looks().check_fill));
         p.circle_stroke(at, r - 0.75, Stroke::new(1.5, Color32::WHITE));
-        icons::draw_on(p, Rect::from_center_size(at, vec2(46.0, 46.0)), Icon::Tick, Color32::WHITE, c(K.check_fill));
+        icons::draw_on(
+            p,
+            Rect::from_center_size(at, vec2(46.0, 46.0)),
+            Icon::Tick,
+            Color32::WHITE,
+            c(looks().check_fill),
+        );
     } else {
-        p.circle_stroke(at, r - 0.75, Stroke::new(1.5, c(K.check_ring)));
+        p.circle_stroke(at, r - 0.75, Stroke::new(1.5, c(looks().check_ring)));
     }
 }
 
@@ -422,7 +429,7 @@ fn name_line(
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .font(font)
-                    .text_color(c(K.name))
+                    .text_color(c(looks().name))
                     .align(Align2::LEFT_CENTER),
             );
             if st.focus_rename {
@@ -439,7 +446,7 @@ fn name_line(
         }
         return;
     }
-    text(ui.painter(), pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, &item.name, font, c(K.name));
+    text(ui.painter(), pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, &item.name, font, c(looks().name));
     // tapping the name renames it in place
     let hit = ui.interact(rect, ui.scope_id().with(("name", &item.id)), Sense::click());
     if hit.clicked() && !modal && item.kind != ItemKind::Damaged && !selecting {
@@ -491,7 +498,7 @@ fn grid_cell(
             ui.painter().rect_stroke(
                 thumb,
                 pj::THUMB_RADIUS,
-                Stroke::new(pj::CHECK_BORDER, c(K.check_fill)),
+                Stroke::new(pj::CHECK_BORDER, c(looks().check_fill)),
                 StrokeKind::Inside,
             );
         }
@@ -508,7 +515,7 @@ fn grid_cell(
         Align2::LEFT_CENTER,
         &item.detail,
         regular(pj::DETAIL_SIZE),
-        c(K.detail),
+        c(looks().detail),
     );
     press(&response, library, item, modal)
 }
@@ -544,12 +551,12 @@ fn list_row(
         Align2::LEFT_CENTER,
         &item.detail,
         regular(pj::DETAIL_SIZE),
-        c(K.detail),
+        c(looks().detail),
     );
     let y = row.bottom() - 0.5;
     ui.painter().line_segment(
         [pos2(row.left() + pj::LIST_TEXT_X, y), pos2(row.right() - pj::INSET, y)],
-        Stroke::new(1.0, c(K.separator)),
+        Stroke::new(1.0, c(looks().separator)),
     );
     press(&response, library, item, modal)
 }
@@ -566,7 +573,7 @@ fn select_bar(
 ) -> Option<String> {
     let bar = Rect::from_min_max(pos2(screen.left(), screen.bottom() - bottom_inset - pj::SELECT_BAR), screen.max);
     let p = ui.painter().clone();
-    p.rect_filled(bar, 0, c(K.bar));
+    p.rect_filled(bar, 0, c(looks().bar));
     ui.interact(bar, ui.scope_id().with("select bar"), Sense::click());
     let a = view.actions;
     let buttons = [
@@ -588,7 +595,7 @@ fn select_bar(
             pos2(screen.left() + x - pj::SELECT_PAD, bar.top()),
             vec2(w + 2.0 * pj::SELECT_PAD, pj::SELECT_BAR),
         );
-        let colour = c(if *enabled { K.bar_text } else { K.bar_text_disabled });
+        let colour = c(if *enabled { looks().bar_text } else { looks().bar_text_disabled });
         let clicked = text_button(ui, r, label, pj::SELECT_TEXT_SIZE, colour, label);
         if !clicked || !enabled || modal {
             continue;
@@ -665,7 +672,7 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
         pos2(anchor.x - pj::POPOVER_WIDTH / 2.0, tip.y + pj::ARROW),
         vec2(pj::POPOVER_WIDTH, tooncraft_core::projects::view_popover_height()),
     );
-    popover_with_arrow(&p, card, tip, c(K.background), c(K.popover_border));
+    popover_with_arrow(&p, card, tip, c(looks().background), c(looks().popover_border));
     sink(ui, card, "view popover");
     let mut y = card.top() + pj::POPOVER_PAD;
     let row = |ui: &mut Ui, y: f32, id: &str| -> (Rect, bool) {
@@ -681,14 +688,14 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
         let (r, clicked) = row(ui, y, label);
         let glyph =
             Rect::from_center_size(pos2(card.left() + pj::POPOVER_ICON_X + 20.0, r.center().y), vec2(50.0, 50.0));
-        icons::draw_on(&p, glyph, icon, c(K.title), c(K.background));
+        icons::draw_on(&p, glyph, icon, c(looks().title), c(looks().background));
         text(
             &p,
             pos2(card.left() + pj::POPOVER_LABEL_X, r.center().y),
             Align2::LEFT_CENTER,
             label,
             regular(pj::POPOVER_TEXT_SIZE),
-            c(K.title),
+            c(looks().title),
         );
         if clicked {
             library.set_view_mode(mode);
@@ -697,7 +704,10 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
         y += pj::POPOVER_ROW;
     }
     y += pj::POPOVER_GAP;
-    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(K.popover_separator)));
+    p.line_segment(
+        [pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)],
+        Stroke::new(1.0, c(looks().popover_separator)),
+    );
     y += 1.0 + pj::POPOVER_GAP;
     text(
         &p,
@@ -705,7 +715,7 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
         Align2::LEFT_CENTER,
         "Sort by",
         regular(pj::POPOVER_SECTION_SIZE),
-        c(K.title),
+        c(looks().title),
     );
     y += pj::POPOVER_SECTION;
     for (label, order) in [
@@ -718,7 +728,7 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
         if view.sort == order {
             let glyph =
                 Rect::from_center_size(pos2(card.left() + pj::POPOVER_ICON_X + 20.0, r.center().y), vec2(50.0, 50.0));
-            icons::draw_on(&p, glyph, Icon::Tick, c(K.title), c(K.background));
+            icons::draw_on(&p, glyph, Icon::Tick, c(looks().title), c(looks().background));
         }
         text(
             &p,
@@ -726,7 +736,7 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
             Align2::LEFT_CENTER,
             label,
             regular(pj::POPOVER_TEXT_SIZE),
-            c(K.title),
+            c(looks().title),
         );
         if clicked {
             library.set_sort(order);
@@ -767,10 +777,17 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
     let card = Rect::from_center_size(screen.center(), vec2(pj::HELP_WIDTH, height));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("help"));
     let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(card, pj::HELP_RADIUS, c(K.help_fill));
-    p.rect_stroke(card, pj::HELP_RADIUS, Stroke::new(1.0, c(K.help_border)), StrokeKind::Inside);
+    p.rect_filled(card, pj::HELP_RADIUS, c(looks().help_fill));
+    p.rect_stroke(card, pj::HELP_RADIUS, Stroke::new(1.0, c(looks().help_border)), StrokeKind::Inside);
     sink(ui, card, "help");
-    text(&p, pos2(card.center().x, card.top() + 25.5), Align2::CENTER_CENTER, "Help", semibold(14.5), c(K.help_title));
+    text(
+        &p,
+        pos2(card.center().x, card.top() + 25.5),
+        Align2::CENTER_CENTER,
+        "Help",
+        semibold(14.5),
+        c(looks().help_title),
+    );
     let version = format!("ToonCraft {}", env!("TOONCRAFT_VERSION"));
     text(
         &p,
@@ -778,10 +795,10 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
         Align2::CENTER_CENTER,
         &version,
         regular(14.5),
-        c(K.help_version),
+        c(looks().help_version),
     );
     let mut y = card.top() + pj::HELP_HEADER;
-    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(K.help_border)));
+    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(looks().help_border)));
     y += 1.0;
     for (i, label) in rows.iter().enumerate() {
         text(
@@ -790,13 +807,13 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
             Align2::CENTER_CENTER,
             label,
             regular(18.5),
-            c(K.help_row),
+            c(looks().help_row),
         );
         y += pj::HELP_ROW;
         if i + 1 < rows.len() {
             p.line_segment(
                 [pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)],
-                Stroke::new(1.0, c(K.help_separator)),
+                Stroke::new(1.0, c(looks().help_separator)),
             );
             y += 1.0;
         }
@@ -825,15 +842,15 @@ fn alert_in(
 ) -> Option<usize> {
     let layer = egui::LayerId::new(order, ui.scope_id().with(("alert", title)));
     let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(screen, 0, Color32::from_black_alpha((K.dim * 255.0) as u8));
+    p.rect_filled(screen, 0, Color32::from_black_alpha((looks().dim * 255.0) as u8));
     let area = egui::Area::new(ui.scope_id().with(("sink", title))).order(order).fixed_pos(screen.min);
     area.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
-    let galley = p.layout(message.to_owned(), regular(14.0), c(K.caption), 240.0);
+    let galley = p.layout(message.to_owned(), regular(14.0), c(looks().caption), 240.0);
     let h = 20.0 + 24.0 + 8.0 + galley.size().y + 20.0 + 44.0;
     let card = Rect::from_center_size(screen.center(), vec2(280.0, h));
-    p.rect_filled(card, pj::SHEET_RADIUS, c(K.sheet));
-    text(&p, pos2(card.center().x, card.top() + 32.0), Align2::CENTER_CENTER, title, semibold(17.0), c(K.title));
-    p.galley(pos2(card.center().x - galley.size().x / 2.0, card.top() + 52.0), galley.clone(), c(K.caption));
+    p.rect_filled(card, pj::SHEET_RADIUS, c(looks().sheet));
+    text(&p, pos2(card.center().x, card.top() + 32.0), Align2::CENTER_CENTER, title, semibold(17.0), c(looks().title));
+    p.galley(pos2(card.center().x - galley.size().x / 2.0, card.top() + 52.0), galley.clone(), c(looks().caption));
     let n = buttons.len().max(1) as f32;
     let bw = (card.width() - 40.0 - 10.0 * (n - 1.0)) / n;
     let mut picked = None;
@@ -842,8 +859,15 @@ fn alert_in(
             pos2(card.left() + 20.0 + i as f32 * (bw + 10.0), card.bottom() - 20.0 - 36.0),
             vec2(bw, 36.0),
         );
-        p.rect_filled(r, pj::CANCEL_RADIUS, c(if *destructive { 0xC1453C } else { K.cancel }));
-        text(&p, r.center(), Align2::CENTER_CENTER, label, regular(17.0), Color32::WHITE);
+        p.rect_filled(r, pj::CANCEL_RADIUS, c(if *destructive { 0xC1453C } else { looks().cancel }));
+        text(
+            &p,
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            regular(17.0),
+            c(if *destructive { 0xFFFFFF } else { theme().text }),
+        );
         let area = egui::Area::new(ui.scope_id().with(("alert button", title, i))).order(order).fixed_pos(r.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner {
             picked = Some(i);
@@ -886,14 +910,14 @@ fn field(
     id: &str,
     over: egui::Order,
 ) -> egui::Response {
-    layer.rect_stroke(rect, pj::FIELD_RADIUS, Stroke::new(1.0, c(K.field_border)), StrokeKind::Inside);
+    layer.rect_stroke(rect, pj::FIELD_RADIUS, Stroke::new(1.0, c(looks().field_border)), StrokeKind::Inside);
     text(
         layer,
         pos2(rect.left() + pj::FIELD_TEXT_X, rect.top() + pj::CAPTION_MID),
         Align2::LEFT_CENTER,
         caption,
         regular(pj::CAPTION_SIZE),
-        c(K.caption),
+        c(looks().caption),
     );
     let at = Rect::from_min_size(
         pos2(rect.left() + pj::FIELD_TEXT_X, rect.top() + pj::VALUE_MID - 14.0),
@@ -907,7 +931,7 @@ fn field(
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
                 .font(regular(pj::VALUE_SIZE))
-                .text_color(c(K.value))
+                .text_color(c(looks().value))
                 .align(Align2::LEFT_CENTER),
         )
     })
@@ -925,7 +949,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     let layer = egui::LayerId::new(under, ui.scope_id().with("sheet"));
     let p = ui.ctx().layer_painter(layer);
     // the screen dims; taps on it go nowhere
-    p.rect_filled(screen, 0, Color32::from_black_alpha((K.dim * 255.0).round() as u8));
+    p.rect_filled(screen, 0, Color32::from_black_alpha((looks().dim * 255.0).round() as u8));
     let origin = tooncraft_core::projects::sheet_origin(screen.width(), screen.height());
     let card = Rect::from_min_size(
         pos2(
@@ -938,7 +962,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         let spread = k as f32 * 6.0;
         p.rect_filled(card.expand(spread), pj::SHEET_RADIUS + spread, Color32::from_black_alpha(10));
     }
-    p.rect_filled(card, pj::SHEET_RADIUS, c(K.sheet));
+    p.rect_filled(card, pj::SHEET_RADIUS, c(looks().sheet));
     let blocker = egui::Area::new(ui.scope_id().with("sheet blocker")).order(under).fixed_pos(screen.min);
     blocker.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
     let x0 = card.left() + pj::SHEET_PAD;
@@ -949,7 +973,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         Align2::LEFT_CENTER,
         title,
         semibold(pj::SHEET_TITLE_SIZE),
-        c(K.title),
+        c(looks().title),
     );
 
     let name_rect = Rect::from_min_size(pos2(x0, card.top() + pj::NAME_TOP), vec2(inner_w, pj::FIELD_HEIGHT));
@@ -987,7 +1011,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         Align2::LEFT_CENTER,
         "FPS",
         regular(pj::CAPTION_SIZE),
-        c(K.caption),
+        c(looks().caption),
     );
     let fps_at = Rect::from_min_size(
         pos2(card.right() - pj::SHEET_PAD - 60.0, card.top() + pj::FPS_VALUE_MID - 9.0),
@@ -1002,7 +1026,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .font(regular(pj::CAPTION_SIZE))
-                    .text_color(c(K.value))
+                    .text_color(c(looks().value))
                     .align(Align2::RIGHT_CENTER),
             )
         })
@@ -1029,10 +1053,10 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     sheet.dragging = drag.dragged();
     let t = library::fps_slider(sheet.fps);
     let tx = track.left() + track.width() * t;
-    p.rect_filled(track, 2, c(K.slider_track));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(K.slider_fill));
+    p.rect_filled(track, 2, c(looks().slider_track));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(looks().slider_fill));
     let thumb = if sheet.dragging { pj::FPS_THUMB_DRAGGED } else { pj::FPS_THUMB };
-    p.circle_filled(pos2(tx, track.center().y), thumb / 2.0, Color32::WHITE);
+    p.circle_filled(pos2(tx, track.center().y), thumb / 2.0, c(theme().thumb));
 
     // the workflow
     text(
@@ -1041,10 +1065,10 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         Align2::LEFT_CENTER,
         "Default Workflow",
         regular(pj::CAPTION_SIZE),
-        c(K.caption),
+        c(looks().caption),
     );
     let seg = Rect::from_min_size(pos2(x0, card.top() + pj::SEGMENTS_TOP), vec2(inner_w, pj::SEGMENTS_HEIGHT));
-    p.rect_filled(seg, pj::SEGMENT_RADIUS, c(K.segments));
+    p.rect_filled(seg, pj::SEGMENT_RADIUS, c(looks().segments));
     for (i, label) in ["Traditional", "Keyframing"].iter().enumerate() {
         let part = Rect::from_min_size(
             pos2(seg.left() + i as f32 * seg.width() / 2.0, seg.top()),
@@ -1054,10 +1078,10 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
             p.rect_filled(
                 part.shrink(pj::SEGMENT_INSET),
                 pj::SEGMENT_RADIUS - pj::SEGMENT_INSET,
-                c(K.segment_selected),
+                c(looks().segment_selected),
             );
         }
-        text(&p, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), Color32::WHITE);
+        text(&p, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
         let area = egui::Area::new(ui.scope_id().with(("segment", i))).order(over).fixed_pos(part.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(part, Sense::click()).clicked()).inner {
             sheet.keyframing = i == 1;
@@ -1075,14 +1099,14 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
             Align2::LEFT_CENTER,
             title,
             semibold(pj::PRESETS_SIZE),
-            c(K.presets_title),
+            c(looks().presets_title),
         );
         for (i, config) in configs.iter().enumerate() {
             let chip = Rect::from_min_size(
                 pos2(left, card.top() + pj::CHIPS_TOP + i as f32 * pj::CHIP_PITCH),
                 vec2(half, pj::CHIP_HEIGHT),
             );
-            p.rect_filled(chip, pj::CHIP_RADIUS, c(K.chip));
+            p.rect_filled(chip, pj::CHIP_RADIUS, c(looks().chip));
             let labels = library::config_labels(config.clone());
             if let [size, fps] = labels.as_slice() {
                 text(
@@ -1091,7 +1115,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
                     Align2::LEFT_CENTER,
                     size,
                     regular(pj::CHIP_TEXT_SIZE),
-                    c(K.chip_text),
+                    c(looks().chip_text),
                 );
                 text(
                     &p,
@@ -1099,14 +1123,14 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
                     Align2::RIGHT_CENTER,
                     fps,
                     regular(pj::CHIP_TEXT_SIZE),
-                    c(K.chip_text),
+                    c(looks().chip_text),
                 );
             }
             let divider = Rect::from_center_size(
                 pos2(chip.right() - pj::CHIP_DIVIDER, chip.center().y),
                 vec2(2.0, pj::CHIP_HEIGHT - 12.0),
             );
-            p.rect_filled(divider, 1, c(K.chip_divider));
+            p.rect_filled(divider, 1, c(looks().chip_divider));
             let area = egui::Area::new(ui.scope_id().with(("chip", title, i))).order(over).fixed_pos(chip.min);
             if area.show(ui.ctx(), |ui| ui.allocate_rect(chip, Sense::click()).clicked()).inner {
                 take = Some(config.clone());
@@ -1124,10 +1148,10 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         pos2(cancel.right() + pj::BUTTON_GAP, by),
         pos2(card.right() - pj::SHEET_PAD, by + pj::BUTTON_HEIGHT),
     );
-    p.rect_filled(cancel, pj::CANCEL_RADIUS, c(K.cancel));
-    text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", regular(pj::CANCEL_TEXT_SIZE), c(K.value));
-    p.rect_filled(create, pj::CREATE_RADIUS, c(K.create));
-    text(&p, create.center(), Align2::CENTER_CENTER, "Create", regular(pj::CREATE_TEXT_SIZE), c(K.create_text));
+    p.rect_filled(cancel, pj::CANCEL_RADIUS, c(looks().cancel));
+    text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", regular(pj::CANCEL_TEXT_SIZE), c(looks().value));
+    p.rect_filled(create, pj::CREATE_RADIUS, c(looks().create));
+    text(&p, create.center(), Align2::CENTER_CENTER, "Create", regular(pj::CREATE_TEXT_SIZE), c(looks().create_text));
     let hit = |ui: &mut Ui, r: Rect, id: &str| {
         let area = egui::Area::new(ui.scope_id().with(("sheet button", id))).order(over).fixed_pos(r.min);
         area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner

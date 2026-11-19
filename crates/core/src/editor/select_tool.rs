@@ -335,7 +335,7 @@ impl Editor {
         let under = if on_page {
             self.sample(at).unwrap_or(tooncraft_engine::colour::Rgba::WHITE)
         } else {
-            tooncraft_engine::colour::Rgba::from_rgb_hex(crate::chrome::DARK.background0)
+            tooncraft_engine::colour::Rgba::from_rgb_hex(self.surround())
         };
         let luma = 0.299 * under.r + 0.587 * under.g + 0.114 * under.b;
         if luma.clamp(0.0, 1.0).round() >= 1.0 { 0x000000 } else { 0xFFFFFF }
@@ -746,5 +746,10 @@ mod tests {
         assert_eq!((o.width, o.alpha, o.close), (2.0, 1.0, None));
         assert_eq!(e.contrast_under(Vec2::new(50.0, 50.0)), 0xFFFFFF);
         assert_eq!(e.contrast_under(Vec2::new(150.0, 50.0)), 0x000000);
+        // the light theme's surround is light: black dashes there
+        assert_eq!(e.contrast_under(Vec2::new(250.0, 150.0)), 0xFFFFFF);
+        e.set_light_theme(true);
+        assert_eq!(e.contrast_under(Vec2::new(250.0, 150.0)), 0x000000);
+        assert_eq!(e.contrast_under(Vec2::new(50.0, 50.0)), 0xFFFFFF);
     }
 }

@@ -5,8 +5,9 @@
 
 use std::collections::HashMap;
 
+use crate::ui::{looks, theme};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::projects::{self as pj, COLOURS as K};
+use tooncraft_core::projects as pj;
 use tooncraft_core::{ClipAction, ClipAddItem, ClipLibraryItem, ClipLibraryView, Session, SortOrder, ViewMode};
 
 use crate::icons::{self, Icon};
@@ -69,11 +70,11 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     let view = session.clip_library();
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("clip library"));
     let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(screen, 0, Color32::from_black_alpha(150));
+    p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
     let top = screen.top() + z.sheet_top + st.pull.max(0.0);
     let sheet = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), screen.bottom().max(top)));
     let r = z.sheet_radius as u8;
-    p.rect_filled(sheet, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, c(K.background));
+    p.rect_filled(sheet, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, c(looks().background));
     // everything under the sheet is out of reach
     hit(ui, "library sink", screen, Sense::click_and_drag());
     let modal = st.sheet.is_some();
@@ -102,7 +103,9 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         vec2(z.select_width, pj::HEADER),
     );
     let label = if view.selecting { "Done" } else { "Select" };
-    if area_text_button(ui, &p, select, label, pj::HEADER_TEXT_SIZE, c(K.header_text), "library select") && !blocked {
+    if area_text_button(ui, &p, select, label, pj::HEADER_TEXT_SIZE, c(looks().header_text), "library select")
+        && !blocked
+    {
         session.set_library_selecting(!view.selecting);
         st.renaming = None;
     }
@@ -110,7 +113,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     let icon_rect = |gap: f32| Rect::from_min_size(pos2(screen.right() - gap - pj::HEADER, top), vec2(50.0, 50.0));
     for (i, (gap, icon)) in pj::HEADER_ICONS.iter().zip([mode_icon, Icon::AddFolder, Icon::Add]).enumerate() {
         let r = icon_rect(*gap);
-        icons::draw_on(&p, r, icon, c(K.header_text), c(K.background));
+        icons::draw_on(&p, r, icon, c(looks().header_text), c(looks().background));
         if hit(ui, &format!("library icon {i}"), r, Sense::click()).clicked() && !blocked {
             match i {
                 0 => st.popover = Some(Pop::View),
@@ -128,13 +131,13 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         Align2::LEFT_CENTER,
         "Library",
         bold(pj::TITLE_SIZE),
-        c(K.title),
+        c(looks().title),
     );
     let seg = Rect::from_min_size(
         pos2(screen.center().x - z.segments_width / 2.0, top + z.segments_top),
         vec2(z.segments_width, z.segments_height),
     );
-    p.rect_filled(seg, pj::SEGMENT_RADIUS, c(K.segments));
+    p.rect_filled(seg, pj::SEGMENT_RADIUS, c(looks().segments));
     let tabs = tooncraft_core::library_tabs();
     let part_w = seg.width() / tabs.len().max(1) as f32;
     let chosen = tabs.iter().position(|t| *t == view.tab).unwrap_or(0);
@@ -144,18 +147,18 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
             p.rect_filled(
                 part.shrink(pj::SEGMENT_INSET),
                 pj::SEGMENT_RADIUS - pj::SEGMENT_INSET,
-                c(K.segment_selected),
+                c(looks().segment_selected),
             );
         } else if i > 0 && i - 1 != chosen {
             // a thin line between two parts neither chosen
             let x = part.left();
             p.line_segment(
                 [pos2(x, seg.top() + 8.0), pos2(x, seg.bottom() - 8.0)],
-                Stroke::new(1.5, Color32::from_gray(0x4A)),
+                Stroke::new(1.5, c(theme().segment_divider)),
             );
         }
         let name = tooncraft_core::library_tab_label(*tab);
-        text(&p, part.center(), Align2::CENTER_CENTER, &name, medium(pj::SEGMENT_TEXT_SIZE), Color32::WHITE);
+        text(&p, part.center(), Align2::CENTER_CENTER, &name, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
         if hit(ui, &format!("library tab {i}"), part, Sense::click()).clicked() && !blocked {
             session.set_library_tab(*tab);
             st.scroll = 0.0;
@@ -167,10 +170,10 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         pos2(screen.left() + pj::INSET, top + pj::SEARCH_TOP),
         vec2(screen.width() - 2.0 * pj::INSET, pj::SEARCH_HEIGHT),
     );
-    p.rect_filled(search, pj::SEARCH_RADIUS, c(K.search_fill));
+    p.rect_filled(search, pj::SEARCH_RADIUS, c(looks().search_fill));
     let glass =
         Rect::from_center_size(pos2(search.left() + pj::SEARCH_GLYPH_X + 8.25, search.center().y), vec2(50.0, 50.0));
-    icons::draw_on(&p, glass, Icon::Search, c(K.search_glyph), c(K.search_fill));
+    icons::draw_on(&p, glass, Icon::Search, c(looks().search_glyph), c(looks().search_fill));
     if st.search != view.search {
         st.search = view.search.clone();
     }
@@ -185,7 +188,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::symmetric(0, 8))
                     .font(regular(16.5))
-                    .text_color(c(K.title))
+                    .text_color(c(looks().title))
                     .align(Align2::LEFT_CENTER),
             )
         })
@@ -361,7 +364,7 @@ fn name_line(
                             .frame(egui::Frame::NONE)
                             .margin(egui::Margin::ZERO)
                             .font(font)
-                            .text_color(c(K.name))
+                            .text_color(c(looks().name))
                             .align(Align2::LEFT_CENTER),
                     )
                 })
@@ -377,7 +380,7 @@ fn name_line(
         }
         return;
     }
-    text(p, pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, &item.name, font, c(K.name));
+    text(p, pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, &item.name, font, c(looks().name));
     // tapping the name renames it in place
     if hit(ui, &format!("clip name {}", item.id), rect, Sense::click()).clicked() && !blocked && !selecting {
         st.renaming = Some((item.id, item.name.clone()));
@@ -415,7 +418,12 @@ fn grid_cell(
     picture(ui, p, session, st, item, thumb, ppp);
     if view.selecting {
         if item.selected {
-            p.rect_stroke(thumb, pj::THUMB_RADIUS, Stroke::new(pj::CHECK_BORDER, c(K.check_fill)), StrokeKind::Inside);
+            p.rect_stroke(
+                thumb,
+                pj::THUMB_RADIUS,
+                Stroke::new(pj::CHECK_BORDER, c(looks().check_fill)),
+                StrokeKind::Inside,
+            );
         }
         check_circle(p, pos2(cell.center().x, cell.top() + pj::CHECK_Y), item.selected);
     }
@@ -431,7 +439,7 @@ fn grid_cell(
         Align2::LEFT_CENTER,
         &item.detail,
         regular(pj::DETAIL_SIZE),
-        c(K.detail),
+        c(looks().detail),
     );
     let response = hit(ui, &format!("clip cell {}", item.id), thumb.intersect(list), Sense::click());
     !blocked && press(&response, session, st, item)
@@ -472,12 +480,12 @@ fn list_row(
         Align2::LEFT_CENTER,
         &item.detail,
         regular(pj::DETAIL_SIZE),
-        c(K.detail),
+        c(looks().detail),
     );
     let y = row.bottom() - 0.5;
     p.line_segment(
         [pos2(row.left() + pj::LIST_TEXT_X, y), pos2(row.right() - pj::INSET, y)],
-        Stroke::new(1.0, c(K.separator)),
+        Stroke::new(1.0, c(looks().separator)),
     );
     let response = hit(ui, &format!("clip row {}", item.id), whole, Sense::click());
     !blocked && press(&response, session, st, item)
@@ -494,7 +502,7 @@ fn select_bar(
     blocked: bool,
 ) -> bool {
     let bar = Rect::from_min_max(pos2(screen.left(), screen.bottom() - pj::SELECT_BAR), screen.max);
-    p.rect_filled(bar, 0, c(K.bar));
+    p.rect_filled(bar, 0, c(looks().bar));
     hit(ui, "library bar", bar, Sense::click());
     let shown: Vec<_> = view.actions.iter().filter(|a| a.shown).collect();
     let labels: Vec<String> = shown.iter().map(|a| tooncraft_core::clip_action_label(a.action)).collect();
@@ -510,7 +518,7 @@ fn select_bar(
             pos2(screen.left() + x - pj::SELECT_PAD, bar.top()),
             vec2(w + 2.0 * pj::SELECT_PAD, pj::SELECT_BAR),
         );
-        let colour = c(if a.enabled { K.bar_text } else { K.bar_text_disabled });
+        let colour = c(if a.enabled { looks().bar_text } else { looks().bar_text_disabled });
         let label = labels.get(i).cloned().unwrap_or_default();
         if !area_text_button(ui, p, r, &label, pj::SELECT_TEXT_SIZE, colour, &format!("library bar {i}"))
             || !a.enabled
@@ -547,7 +555,7 @@ fn view_popover(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &C
         pos2(anchor.x - pj::POPOVER_WIDTH / 2.0, tip.y + pj::ARROW),
         vec2(pj::POPOVER_WIDTH, height),
     );
-    popover_with_arrow(&p, card, tip, c(K.background), c(K.popover_border));
+    popover_with_arrow(&p, card, tip, c(looks().background), c(looks().popover_border));
     hit(ui, "library view card", card, Sense::click());
     let mut y = card.top() + pj::POPOVER_PAD;
     let glyph_at =
@@ -559,12 +567,12 @@ fn view_popover(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &C
             Align2::LEFT_CENTER,
             label,
             regular(pj::POPOVER_TEXT_SIZE),
-            c(K.title),
+            c(looks().title),
         );
     };
     for (label, icon, mode) in [("Grid", Icon::Grid, ViewMode::Grid), ("List", Icon::List, ViewMode::List)] {
         let r = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::POPOVER_ROW));
-        icons::draw_on(&p, glyph_at(r), icon, c(K.title), c(K.background));
+        icons::draw_on(&p, glyph_at(r), icon, c(looks().title), c(looks().background));
         label_at(&p, r, label);
         if hit(ui, &format!("library view {label}"), r, Sense::click()).clicked() {
             session.set_library_view(mode);
@@ -573,7 +581,10 @@ fn view_popover(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &C
         y += pj::POPOVER_ROW;
     }
     y += pj::POPOVER_GAP;
-    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(K.popover_separator)));
+    p.line_segment(
+        [pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)],
+        Stroke::new(1.0, c(looks().popover_separator)),
+    );
     y += 1.0 + pj::POPOVER_GAP;
     text(
         &p,
@@ -581,13 +592,13 @@ fn view_popover(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &C
         Align2::LEFT_CENTER,
         "Sort by",
         regular(pj::POPOVER_SECTION_SIZE),
-        c(K.title),
+        c(looks().title),
     );
     y += pj::POPOVER_SECTION;
     for order in sorts {
         let r = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::POPOVER_ROW));
         if view.sort == order {
-            icons::draw_on(&p, glyph_at(r), Icon::Tick, c(K.title), c(K.background));
+            icons::draw_on(&p, glyph_at(r), Icon::Tick, c(looks().title), c(looks().background));
         }
         let label = match order {
             SortOrder::Name => "Name",
@@ -617,7 +628,7 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
     let tip = anchor + vec2(0.0, 1.5);
     let right = (screen.right() - 9.5).max(anchor.x + 20.0);
     let card = Rect::from_min_size(pos2(right - z.menu_width, tip.y + pj::ARROW), vec2(z.menu_width, height));
-    popover_with_arrow(&p, card, tip, c(K.background), c(K.popover_border));
+    popover_with_arrow(&p, card, tip, c(looks().background), c(looks().popover_border));
     hit(ui, "library add card", card, Sense::click());
     let mut y = card.top() + z.menu_pad;
     for (g, group) in groups.iter().enumerate() {
@@ -625,7 +636,7 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
             y += z.menu_gap;
             p.line_segment(
                 [pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)],
-                Stroke::new(1.0, c(K.popover_separator)),
+                Stroke::new(1.0, c(looks().popover_separator)),
             );
             y += 1.0 + z.menu_gap;
         }
@@ -637,14 +648,14 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
                 ClipAddItem::ImportFiles => Icon::ExportProject,
             };
             let glyph = Rect::from_center_size(pos2(card.left() + z.menu_icon_x, r.center().y), vec2(44.0, 44.0));
-            icons::draw_on(&p, glyph, icon, c(K.title), c(K.background));
+            icons::draw_on(&p, glyph, icon, c(looks().title), c(looks().background));
             text(
                 &p,
                 pos2(card.left() + z.menu_label_x, r.center().y),
                 Align2::LEFT_CENTER,
                 &tooncraft_core::clip_add_label(*item),
                 regular(z.menu_text_size),
-                c(K.title),
+                c(looks().title),
             );
             if hit(ui, &format!("library add {item:?}"), r, Sense::click()).clicked() {
                 st.popover = None;

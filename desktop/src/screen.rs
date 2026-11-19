@@ -73,6 +73,7 @@ impl Screen {
     /// Runs the interface (`run`) and shows it: over the canvas of `session` when `canvas`, else
     /// over the projects screen's colour.
     pub fn frame(&mut self, session: &Session, canvas: bool, run: impl FnMut(&mut egui::Ui)) {
+        crate::ui::follow_theme(session);
         let raw = self.egui.take_egui_input(&self.window);
         let mut run = run;
         let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| run(ui));
@@ -108,7 +109,7 @@ impl Screen {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let canvas = canvas.then(|| session.render(&mut self.canvas, &self.device, &self.queue, &view, size));
         let clear = {
-            let k = tooncraft_core::projects::COLOURS.background;
+            let k = crate::ui::looks().background;
             let v = |s: u32| f64::from((k >> s) & 0xFF) / 255.0;
             wgpu::Color { r: v(16), g: v(8), b: v(0), a: 1.0 }
         };

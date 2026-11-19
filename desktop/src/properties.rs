@@ -2,16 +2,17 @@
 //! the Effects card with the selected effect's settings (see `effects`), the Blending card (opacity, blend mode) and, for the animation
 //! layer, the Playback card. Values are the core's.
 
+use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
-use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::chrome;
 use tooncraft_core::{RowAction, Session};
 
 use crate::ui::{UiState, c, semibold};
 
 /// A card: the panel's lighter fill, round corners, its title at the top.
 fn card(p: &egui::Painter, r: Rect, title: &str) {
-    p.rect_filled(r, 10, c(0x242424));
-    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, title, semibold(16.3), c(0xB2B2B2));
+    p.rect_filled(r, 10, c(theme().card));
+    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, title, semibold(16.3), c(theme().card_title));
 }
 
 /// The opacity row: its label and percentage, and a slider under them. Returns a new value.
@@ -22,14 +23,14 @@ fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
         Align2::LEFT_CENTER,
         "Opacity",
         FontId::proportional(14.0),
-        c(0xB5B5B5),
+        c(theme().label),
     );
     p.text(
         pos2(r.right() - 15.0, r.top() + 14.0),
         Align2::RIGHT_CENTER,
         format!("{}%", (value * 100.0).round()),
         FontId::proportional(15.0),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     let track = Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
     let response = ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with(id), Sense::click_and_drag());
@@ -41,32 +42,38 @@ fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
     }
     let v = out.unwrap_or(value).clamp(0.0, 1.0);
     let x = track.left() + track.width() * v;
-    p.rect_filled(track, 2, c(0x606060));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(DARK.slider_fill));
-    p.circle_filled(pos2(x, track.center().y), 6.0, c(DARK.foreground));
+    p.rect_filled(track, 2, c(theme().card_track));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(theme().slider_fill));
+    p.circle_filled(pos2(x, track.center().y), 6.0, c(theme().slider_fill));
     out
 }
 
 /// A row with a label and a value with a chevron (a list it would open).
 fn choice_row(p: &egui::Painter, r: Rect, label: &str, value: &str) {
-    p.text(pos2(r.left() + 15.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), c(0xB5B5B5));
+    p.text(
+        pos2(r.left() + 15.0, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.0),
+        c(theme().label),
+    );
     p.text(
         pos2(r.right() - 30.0, r.center().y),
         Align2::RIGHT_CENTER,
         value,
         FontId::proportional(17.0),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     let m = pos2(r.right() - 18.0, r.center().y);
-    p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(DARK.icon)));
-    p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(DARK.icon)));
+    p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
+    p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
 }
 
 /// The app's switch: 51 by 31, off grey, on the accent, a white knob. Returns whether it was
 /// tapped.
 fn toggle(ui: &mut Ui, r: Rect, on: bool, id: &str) -> bool {
     let p = ui.painter().clone();
-    p.rect_filled(r, 15.5, c(if on { DARK.accent1 } else { 0x454545 }));
+    p.rect_filled(r, 15.5, c(if on { theme().accent1 } else { theme().toggle_off }));
     let x = if on { r.right() - 15.5 } else { r.left() + 15.5 };
     p.circle_filled(pos2(x, r.center().y), 13.5, Color32::WHITE);
     ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
@@ -80,7 +87,7 @@ fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(15.0),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     let switch = Rect::from_min_size(pos2(r.right() - 15.0 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
     toggle(ui, switch, on, id)
@@ -90,13 +97,19 @@ fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
 /// opacity row. Returns a new value.
 fn number_row(ui: &mut Ui, r: Rect, label: &str, (value, min, max): (u32, u32, u32), id: &str) -> Option<u32> {
     let p = ui.painter().clone();
-    p.text(pos2(r.left() + 15.0, r.top() + 14.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), c(0xB5B5B5));
+    p.text(
+        pos2(r.left() + 15.0, r.top() + 14.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.0),
+        c(theme().label),
+    );
     p.text(
         pos2(r.right() - 15.0, r.top() + 14.0),
         Align2::RIGHT_CENTER,
         value.to_string(),
         FontId::proportional(15.0),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     let track = Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
     let response = ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with(id), Sense::click_and_drag());
@@ -110,9 +123,9 @@ fn number_row(ui: &mut Ui, r: Rect, label: &str, (value, min, max): (u32, u32, u
     }
     let v = out.unwrap_or(value).clamp(min, max);
     let x = track.left() + track.width() * (v - min) as f32 / span;
-    p.rect_filled(track, 2, c(0x606060));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(DARK.slider_fill));
-    p.circle_filled(pos2(x, track.center().y), 6.0, c(DARK.foreground));
+    p.rect_filled(track, 2, c(theme().card_track));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(theme().slider_fill));
+    p.circle_filled(pos2(x, track.center().y), 6.0, c(theme().slider_fill));
     out.filter(|n| *n != value)
 }
 
@@ -172,23 +185,23 @@ fn picker_page(
 ) -> Option<u32> {
     let s = tooncraft_core::brush_sizes();
     let p = ui.painter().clone();
-    p.rect_filled(panel, 0, c(DARK.background2));
+    p.rect_filled(panel, 0, c(theme().background2));
     ui.interact(panel, ui.scope_id().with("blend page"), Sense::click());
     let head = Rect::from_min_size(panel.min, vec2(panel.width(), s.editor_header));
-    p.rect_filled(head, 0, c(DARK.background3));
+    p.rect_filled(head, 0, c(theme().background3));
     crate::icons::draw_on(
         &p,
         Rect::from_center_size(pos2(panel.left() + 21.0, head.center().y), vec2(40.0, 40.0)),
         crate::icons::Icon::Back,
-        c(BACK_TEXT),
-        c(DARK.background3),
+        c(theme().secondary_label),
+        c(theme().background3),
     );
     p.text(
         pos2(panel.left() + 36.0, head.center().y),
         Align2::LEFT_CENTER,
         "Properties",
         FontId::proportional(s.picker_back_size),
-        c(BACK_TEXT),
+        c(theme().secondary_label),
     );
     let back = Rect::from_min_size(head.min, vec2(150.0, head.height()));
     if ui.interact(back, ui.scope_id().with("blend back"), Sense::click()).clicked() {
@@ -222,14 +235,20 @@ fn picker_page(
     state.blend_scroll = Some(scroll);
     let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
     let p = p.with_clip_rect(list);
-    let sep = c(DARK.background4);
+    let sep = c(theme().background4);
     let (x0, x1) = (panel.left(), panel.right());
     let mut y = head.bottom() - scroll;
     let mut index = 0u32;
     let mut picked = None;
     for group in &picker.groups {
         if let Some(title) = &group.title {
-            p.text(pos2(x0 + 17.0, y + 23.0), Align2::LEFT_CENTER, title, FontId::proportional(13.5), c(HEADING));
+            p.text(
+                pos2(x0 + 17.0, y + 23.0),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(13.5),
+                c(theme().sheet_label),
+            );
             y += 39.5;
             p.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, sep));
             y += 1.0;
@@ -238,13 +257,13 @@ fn picker_page(
             let line = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
             if line.top() < panel.bottom() && line.bottom() > list.top() {
                 let on = picker.chosen == Some(index);
-                p.rect_filled(line, 0, c(if on { PICKED } else { DARK.background3 }));
+                p.rect_filled(line, 0, c(if on { theme().accent3 } else { theme().background3 }));
                 p.text(
                     pos2(x0 + 16.0, line.center().y),
                     Align2::LEFT_CENTER,
                     item,
                     FontId::proportional(s.picker_label_size),
-                    Color32::WHITE,
+                    c(theme().text),
                 );
                 p.line_segment([pos2(x0, line.bottom() + 0.5), pos2(x1, line.bottom() + 0.5)], Stroke::new(1.0, sep));
                 if ui.interact(line, ui.scope_id().with(("pick", key, index)), Sense::click()).clicked() {
@@ -258,21 +277,16 @@ fn picker_page(
     picked
 }
 
-/// The picker's back button, its group headings and its current mode's row.
-const BACK_TEXT: u32 = 0x9D9D9D;
-const HEADING: u32 = 0xB0B0B0;
-const PICKED: u32 = 0x3C4F54;
-
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let p = ui.painter().clone();
-    p.rect_filled(panel, 0, c(DARK.background1));
+    p.rect_filled(panel, 0, c(theme().background1));
     ui.interact(panel, ui.scope_id().with("properties panel"), Sense::click());
     p.text(
         pos2(panel.left() + 15.5, panel.top() + 25.0),
         Align2::LEFT_CENTER,
         "Properties",
         semibold(20.6),
-        c(DARK.panel_title),
+        c(theme().panel_title),
     );
     let tabs =
         Rect::from_min_size(pos2(panel.left() + 7.0, panel.top() + 50.0), vec2(chrome::PANEL_WIDTH - 14.0, 32.0));
@@ -418,7 +432,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(15.0),
-                c(DARK.foreground),
+                c(theme().foreground),
             );
             let switch = Rect::from_min_size(pos2(row.right() - 15.0 - 51.0, row.center().y - 15.5), vec2(51.0, 31.0));
             if toggle(ui, switch, on, label) && k == 0 {

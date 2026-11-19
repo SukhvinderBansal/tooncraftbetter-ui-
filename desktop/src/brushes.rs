@@ -5,10 +5,10 @@
 
 use std::collections::HashMap;
 
+use crate::ui::theme;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2,
 };
-use tooncraft_core::chrome::DARK;
 use tooncraft_core::{
     BrushAction, BrushEditorView, CollectionAction, Control, EditorCard, EditorRow, EditorTab, LibraryAdd, Phase,
     RowKind, Session, TextureKind, Thumbnail,
@@ -16,25 +16,6 @@ use tooncraft_core::{
 
 use crate::icons::{self, Icon};
 use crate::ui::{bold, c, medium, semibold};
-
-/// Colours measured on the reference (beyond the theme's).
-const LABEL: u32 = 0xB3B3B3;
-const TRACK: u32 = 0x636363;
-const TOGGLE_OFF: u32 = 0x454545;
-const TAB_LABEL: u32 = 0x868686;
-const TITLE: u32 = 0xDADADA;
-const LIBRARY_TEXT: u32 = 0x9D9D9D;
-const COLLECTION_TEXT: u32 = 0x747474;
-const SELECTED_CELL: u32 = 0x59828C;
-const SELECTED_NAME: u32 = 0xD0D8D9;
-const EDIT_BUTTON: u32 = 0x3F5257;
-const EDIT_TEXT: u32 = 0xDCDFDE;
-const PAD: u32 = 0x1A1A1A;
-const ACTION_BUTTON: u32 = 0x505050;
-const ACTION_TEXT: u32 = 0xDEDEDE;
-const HEADING: u32 = 0xB0B0B0;
-const PICKER_SELECTED: u32 = 0x3C4F54;
-const SEARCH: u32 = 0x373737;
 
 /// What the brush interface keeps between frames: pictures made from the core's, scrolling, and
 /// pointers held.
@@ -102,8 +83,8 @@ fn action_menu<T: Copy>(ui: &mut Ui, id: &str, at: MenuAt, items: &[(T, String, 
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with((id, "menu")));
     let p = ui.ctx().layer_painter(layer);
     crate::ui::popover_card(&p, card);
-    p.add(egui::Shape::convex_polygon(arrow.to_vec(), c(DARK.background3), Stroke::NONE));
-    let edge = Stroke::new(1.0, c(DARK.popover_border));
+    p.add(egui::Shape::convex_polygon(arrow.to_vec(), c(theme().background3), Stroke::NONE));
+    let edge = Stroke::new(1.0, c(theme().popover_border));
     p.line_segment([arrow[0], arrow[1]], edge);
     p.line_segment([arrow[1], arrow[2]], edge);
     let mut picked = None;
@@ -114,14 +95,14 @@ fn action_menu<T: Copy>(ui: &mut Ui, id: &str, at: MenuAt, items: &[(T, String, 
         );
         let icon_box =
             Rect::from_center_size(pos2(row.left() + s.menu_icon_x, row.center().y), vec2(s.menu_icon, s.menu_icon));
-        icons::draw_on(&p, icon_box, *icon, c(DARK.menu_label), c(DARK.background3));
+        icons::draw_on(&p, icon_box, *icon, c(theme().menu_label), c(theme().background3));
         text(
             &p,
             pos2(row.left() + s.menu_label_x, row.center().y),
             Align2::LEFT_CENTER,
             label,
             regular(s.menu_label_size),
-            DARK.menu_label,
+            theme().menu_label,
         );
         let clicked = egui::Area::new(ui.scope_id().with((id, n)))
             .order(egui::Order::Tooltip)
@@ -188,8 +169,8 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
     let card = Rect::from_min_max(pos2(left, top), pos2(left + s.library_width, bottom));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("brush library"));
     let p = ui.ctx().layer_painter(layer);
-    let fill = c(DARK.background3);
-    let edge = Stroke::new(1.0, c(DARK.popover_border));
+    let fill = c(theme().background3);
+    let edge = Stroke::new(1.0, c(theme().popover_border));
     p.rect_filled(card, CornerRadius::same(14), fill);
     p.rect_stroke(card, CornerRadius::same(14), edge, StrokeKind::Inside);
     // the arrow toward the tool
@@ -206,10 +187,10 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         Align2::LEFT_CENTER,
         "Brushes",
         semibold(s.library_title_size),
-        LIBRARY_TEXT,
+        theme().secondary_label,
     );
     let add = Rect::from_min_size(pos2(left + s.library_add_x, top), vec2(50.0, 50.0));
-    icons::draw_on(&p, add, Icon::Add, c(0xC5C5C5), fill);
+    icons::draw_on(&p, add, Icon::Add, c(theme().menu_label), fill);
     let list_top = top + s.library_header + 1.0;
     let area = |r: Rect, id: &str| -> egui::Response {
         egui::Area::new(ui.scope_id().with(id))
@@ -224,7 +205,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             vec2(s.collection_width, s.collection_row),
         );
         let on = i as u32 == view.shown;
-        let colour = if on { LIBRARY_TEXT } else { COLLECTION_TEXT };
+        let colour = if on { theme().secondary_label } else { theme().quiet_label };
         let icon_box = Rect::from_min_size(pos2(left + s.collection_icon_x, row.top()), vec2(40.0, 40.0));
         icons::draw_on(&p, icon_box, col.icon, c(colour), fill);
         let font = if on { semibold(s.collection_name_size) } else { regular(s.collection_name_size) };
@@ -277,7 +258,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         );
         let on = view.selected == Some(i as u32);
         if on {
-            pc.rect_filled(cell.shrink2(vec2(0.0, 0.25)), 8, c(SELECTED_CELL));
+            pc.rect_filled(cell.shrink2(vec2(0.0, 0.25)), 8, c(theme().chosen));
         }
         let key = (view.shown, i as u32);
         let fresh = st.previews.get(&key).is_some_and(|(v, _)| *v == b.version);
@@ -290,7 +271,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             }
         }
         if let Some((_, t)) = st.previews.get(&key) {
-            pc.image(t.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            pc.image(t.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), c(theme().ink));
         }
         let name_font = medium(s.brush_name_size);
         let name_at = pos2(cell.left() + s.brush_name_x, cell.top() + s.brush_name_y);
@@ -325,13 +306,13 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                     Align2::LEFT_CENTER,
                     &b.name,
                     name_font,
-                    if on { SELECTED_NAME } else { LIBRARY_TEXT },
+                    if on { theme().chosen_name } else { theme().secondary_label },
                 );
             }
         }
         if b.vector_shape || b.vector_stroke {
             let badge = Rect::from_min_size(pos2(cell.right() - 28.0, cell.top() + 4.0), vec2(24.0, 24.0));
-            icons::draw_on(&pc, badge, Icon::CollectionVector, c(DARK.foreground), fill);
+            icons::draw_on(&pc, badge, Icon::CollectionVector, c(theme().foreground), fill);
         }
         if cell.bottom() <= cells_clip.bottom() {
             let response = area(cell, &format!("brush cell {i}"));
@@ -342,8 +323,8 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             }
         }
     }
-    p.rect_filled(edit, 8, c(EDIT_BUTTON));
-    text(&p, edit.center(), Align2::CENTER_CENTER, "Edit Brush", regular(s.edit_button_size), EDIT_TEXT);
+    p.rect_filled(edit, 8, c(theme().row_selected));
+    text(&p, edit.center(), Align2::CENTER_CENTER, "Edit Brush", regular(s.edit_button_size), theme().chosen_text);
     let mut open = area(edit, "edit brush").clicked() && session.open_brush_editor();
     let mut bounds = card.union(Rect::from_min_max(pos2(tip_x, ay - half), pos2(left, ay + half)));
     // "+" and its menu
@@ -506,10 +487,10 @@ pub fn editor(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEdit
     let screen = ui.max_rect();
     let ppp = ui.ctx().pixels_per_point();
     let p = ui.painter().clone();
-    p.rect_filled(screen, 0, c(DARK.background2));
+    p.rect_filled(screen, 0, c(theme().background2));
     // the scratch pad
     let pad = Rect::from_min_max(pos2(screen.left() + s.pad_x, screen.top() + s.editor_header), screen.max);
-    p.rect_filled(pad, 0, c(PAD));
+    p.rect_filled(pad, 0, c(theme().pad));
     scratch_pad(ui, session, st, view, pad, ppp);
     header(ui, session, &p, screen);
     tab_rail(ui, session, &p, view, screen);
@@ -525,32 +506,41 @@ pub fn editor(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEdit
 
 fn button(ui: &mut Ui, p: &egui::Painter, r: Rect, label: &str, fill: u32, id: &str) -> bool {
     p.rect_filled(r, 8, c(fill));
-    text(
-        p,
-        r.center(),
-        Align2::CENTER_CENTER,
-        label,
-        regular(tooncraft_core::brush_sizes().editor_button_size),
-        DARK.foreground,
-    );
+    // Done's label on the accent in the selected foreground
+    let ink = if fill == theme().accent2 { theme().selected_foreground } else { theme().foreground };
+    text(p, r.center(), Align2::CENTER_CENTER, label, regular(tooncraft_core::brush_sizes().editor_button_size), ink);
     ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
 }
 
 fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
     let (x, top) = (screen.left(), screen.top());
-    text(p, pos2(x + s.editor_title_x, top + 22.5), Align2::LEFT_CENTER, "Brush", bold(s.editor_title_size), TITLE);
-    text(p, pos2(x + s.editor_title_x, top + 43.5), Align2::LEFT_CENTER, "Editor", bold(s.editor_title_size), TITLE);
+    text(
+        p,
+        pos2(x + s.editor_title_x, top + 22.5),
+        Align2::LEFT_CENTER,
+        "Brush",
+        bold(s.editor_title_size),
+        theme().panel_title,
+    );
+    text(
+        p,
+        pos2(x + s.editor_title_x, top + 43.5),
+        Align2::LEFT_CENTER,
+        "Editor",
+        bold(s.editor_title_size),
+        theme().panel_title,
+    );
     let b = |bx: f32| {
         Rect::from_min_size(pos2(x + bx, top + s.editor_button_y), vec2(s.editor_button_width, s.editor_button_height))
     };
-    if button(ui, p, b(s.done_x), "Done", DARK.accent2, "done") {
+    if button(ui, p, b(s.done_x), "Done", theme().accent2, "done") {
         session.close_brush_editor(true);
     }
-    if button(ui, p, b(s.cancel_x), "Cancel", DARK.background4, "cancel") {
+    if button(ui, p, b(s.cancel_x), "Cancel", theme().quiet_button, "cancel") {
         session.close_brush_editor(false);
     }
-    if button(ui, p, b(s.clear_x), "Clear", DARK.background4, "clear") {
+    if button(ui, p, b(s.clear_x), "Clear", theme().quiet_button, "clear") {
         session.clear_scratch();
     }
     // the pad's own size and strength sliders, and its colour
@@ -585,10 +575,10 @@ fn bar_slider(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: f32, id: &str) 
     }
     let y = rect.center().y;
     let track = Rect::from_min_max(pos2(rect.left(), y - 2.0), pos2(rect.right(), y + 2.0));
-    p.rect_filled(track, 2, c(DARK.slider_track));
+    p.rect_filled(track, 2, c(theme().slider_track));
     let tx = x0 + (x1 - x0) * v;
-    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
-    p.circle_filled(pos2(tx, y), half, c(DARK.foreground));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
+    p.circle_filled(pos2(tx, y), half, c(theme().slider_fill));
     out
 }
 
@@ -609,10 +599,10 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
         let on = *tab == view.tab;
         let row = Rect::from_min_size(pos2(screen.left(), y), vec2(s.tab_rail, s.tab_row));
         if on {
-            p.rect_filled(chip(y), 9, c(DARK.accent2));
+            p.rect_filled(chip(y), 9, c(theme().accent2));
         }
-        let colour = if on { DARK.foreground } else { TAB_LABEL };
-        let under = if on { DARK.accent2 } else { DARK.background2 };
+        let colour = if on { theme().selected_foreground } else { theme().rail_label };
+        let under = if on { theme().accent2 } else { theme().background2 };
         let mid_x = screen.left() + s.tab_rail / 2.0;
         icons::draw_on(
             p,
@@ -640,7 +630,7 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
             for second in [false, true] {
                 let row = Rect::from_min_size(pos2(screen.left(), y), vec2(s.tab_rail, s.tab_row));
                 if second == secondary {
-                    p.rect_filled(chip(y), 9, c(DARK.accent2));
+                    p.rect_filled(chip(y), 9, c(theme().accent2));
                 }
                 p.circle_filled(row.center(), 14.0, Color32::WHITE);
                 if ui.interact(row, ui.scope_id().with(("dual", second)), Sense::click()).clicked() {
@@ -691,7 +681,7 @@ fn draw_card(
     k: usize,
 ) {
     let s = tooncraft_core::brush_sizes();
-    p.rect_filled(r, s.card_radius.round() as u8, c(DARK.background4));
+    p.rect_filled(r, s.card_radius.round() as u8, c(theme().background4));
     let mut y = r.top() + s.card_pad;
     if let Some(title) = &card.title {
         text(
@@ -700,7 +690,7 @@ fn draw_card(
             Align2::LEFT_CENTER,
             title,
             semibold(s.title_size),
-            LABEL,
+            theme().editor_label,
         );
         y += s.card_title;
     }
@@ -727,8 +717,15 @@ fn draw_row(
     let id = ui.scope_id().with(("row", key));
     match &row.kind {
         RowKind::Slider { position, text: value } => {
-            text(p, pos2(x0, r.top() + 22.0), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
-            text(p, pos2(x1, r.top() + 22.0), Align2::RIGHT_CENTER, value, regular(s.value_size), LABEL);
+            text(
+                p,
+                pos2(x0, r.top() + 22.0),
+                Align2::LEFT_CENTER,
+                &row.label,
+                regular(s.label_size),
+                theme().editor_label,
+            );
+            text(p, pos2(x1, r.top() + 22.0), Align2::RIGHT_CENTER, value, regular(s.value_size), theme().editor_label);
             let ty = r.top() + 43.5;
             let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
             let response = ui.interact(r, id, Sense::click_and_drag());
@@ -742,15 +739,22 @@ fn draw_row(
             st.dragging =
                 if response.dragged() { Some(row.control) } else { st.dragging.filter(|c| *c != row.control) };
             let tx = x0 + (x1 - x0) * pos;
-            p.rect_filled(track, 2, c(TRACK));
-            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.foreground));
+            p.rect_filled(track, 2, c(theme().editor_track));
+            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
             let radius = if st.dragging == Some(row.control) { 15.0 } else { 6.0 };
-            p.circle_filled(pos2(tx, ty), radius, Color32::WHITE);
+            p.circle_filled(pos2(tx, ty), radius, c(theme().thumb));
         }
         RowKind::Toggle { on } => {
-            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            text(
+                p,
+                pos2(x0, r.center().y),
+                Align2::LEFT_CENTER,
+                &row.label,
+                regular(s.label_size),
+                theme().editor_label,
+            );
             let sw = Rect::from_min_size(pos2(x1 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
-            p.rect_filled(sw, 15.5, c(if *on { DARK.accent1 } else { TOGGLE_OFF }));
+            p.rect_filled(sw, 15.5, c(if *on { theme().accent1 } else { theme().toggle_off }));
             let kx = if *on { sw.right() - 15.5 } else { sw.left() + 15.5 };
             p.circle_filled(pos2(kx, sw.center().y), 13.5, Color32::WHITE);
             if ui.interact(r, id, Sense::click()).clicked() {
@@ -758,21 +762,28 @@ fn draw_row(
             }
         }
         RowKind::Choice { value } => {
-            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            text(
+                p,
+                pos2(x0, r.center().y),
+                Align2::LEFT_CENTER,
+                &row.label,
+                regular(s.label_size),
+                theme().editor_label,
+            );
             text(
                 p,
                 pos2(x1 - 22.0, r.center().y),
                 Align2::RIGHT_CENTER,
                 value,
                 regular(s.choice_size),
-                DARK.foreground,
+                theme().foreground,
             );
             icons::draw_on(
                 p,
                 Rect::from_center_size(pos2(x1 - 7.5, r.center().y), vec2(25.0, 25.0)),
                 Icon::Chevron,
-                c(TITLE),
-                c(DARK.background4),
+                c(theme().panel_title),
+                c(theme().background4),
             );
             if ui.interact(r, id, Sense::click()).clicked() {
                 session.open_editor_picker(Some(row.control));
@@ -790,7 +801,7 @@ fn draw_row(
             let ppp = ui.ctx().pixels_per_point();
             let px = (side * ppp).round() as u32;
             if let Some(t) = picture(ui, session, st, tex, px) {
-                p.image(t.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), c(DARK.foreground));
+                p.image(t.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), c(theme().foreground));
             }
             if ui.interact(r, id, Sense::click()).clicked() {
                 let kind = if matches!(row.control, Control::Texture { kind: TextureKind::Grain }) {
@@ -803,7 +814,14 @@ fn draw_row(
             }
         }
         RowKind::Text { value } => {
-            text(p, pos2(x0, r.center().y), Align2::LEFT_CENTER, &row.label, regular(s.label_size), LABEL);
+            text(
+                p,
+                pos2(x0, r.center().y),
+                Align2::LEFT_CENTER,
+                &row.label,
+                regular(s.label_size),
+                theme().editor_label,
+            );
             if let Some(name) = st.renaming.as_mut() {
                 let field = Rect::from_min_max(pos2(r.center().x - 30.0, r.top() + 8.0), pos2(x1, r.bottom() - 8.0));
                 let edit = ui.put(
@@ -821,7 +839,7 @@ fn draw_row(
                     edit.request_focus();
                 }
             } else {
-                text(p, pos2(x1, r.center().y), Align2::RIGHT_CENTER, value, regular(15.0), DARK.foreground);
+                text(p, pos2(x1, r.center().y), Align2::RIGHT_CENTER, value, regular(15.0), theme().foreground);
                 if ui.interact(r, id, Sense::click()).clicked() {
                     st.renaming = Some(value.clone());
                 }
@@ -829,8 +847,8 @@ fn draw_row(
         }
         RowKind::Button => {
             let b = Rect::from_min_max(pos2(x0, r.top() + 3.0), pos2(x1, r.bottom() - 3.0));
-            p.rect_filled(b, 8, c(ACTION_BUTTON));
-            text(p, b.center(), Align2::CENTER_CENTER, &row.label, regular(16.0), ACTION_TEXT);
+            p.rect_filled(b, 8, c(theme().editor_button));
+            text(p, b.center(), Align2::CENTER_CENTER, &row.label, regular(16.0), theme().button_text);
             if ui.interact(b, id, Sense::click()).clicked() {
                 match row.control {
                     Control::Reset => session.reset_edited_brush(),
@@ -852,16 +870,16 @@ fn segments(
     chosen: usize,
     id: egui::Id,
 ) -> Option<usize> {
-    p.rect_filled(rect, 8, c(0x383838));
+    p.rect_filled(rect, 8, c(theme().segment_track));
     let w = rect.width() / labels.len().max(1) as f32;
     let mut picked = None;
     for (i, label) in labels.iter().enumerate() {
         let part = Rect::from_min_size(pos2(rect.left() + i as f32 * w, rect.top()), vec2(w, rect.height()));
         if i == chosen {
-            p.rect_filled(part.shrink(2.0), 6, c(0x737373));
+            p.rect_filled(part.shrink(2.0), 6, c(theme().segment_selected));
         }
         let font = if i == chosen { semibold(13.0) } else { regular(13.0) };
-        text(p, part.center(), Align2::CENTER_CENTER, label, font, 0xFFFFFF);
+        text(p, part.center(), Align2::CENTER_CENTER, label, font, theme().text);
         if ui.interact(part, id.with(i), Sense::click()).clicked() && i != chosen {
             picked = Some(i);
         }
@@ -900,15 +918,15 @@ fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorV
     let s = tooncraft_core::brush_sizes();
     let (x0, x1) = (screen.left() + s.options_x, screen.left() + s.options_x + s.options_width);
     let column = Rect::from_min_max(pos2(x0, screen.top()), pos2(x1, screen.bottom()));
-    p.rect_filled(column, 0, c(DARK.background2));
+    p.rect_filled(column, 0, c(theme().background2));
     let head = Rect::from_min_max(column.min, pos2(x1, screen.top() + s.editor_header));
-    p.rect_filled(head, 0, c(DARK.background3));
+    p.rect_filled(head, 0, c(theme().background3));
     icons::draw_on(
         p,
         Rect::from_center_size(pos2(x0 + 21.0, head.center().y), vec2(40.0, 40.0)),
         Icon::Back,
-        c(LIBRARY_TEXT),
-        c(DARK.background3),
+        c(theme().secondary_label),
+        c(theme().background3),
     );
     text(
         p,
@@ -916,7 +934,7 @@ fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorV
         Align2::LEFT_CENTER,
         "Properties",
         regular(s.picker_back_size),
-        LIBRARY_TEXT,
+        theme().secondary_label,
     );
     if ui
         .interact(
@@ -931,10 +949,10 @@ fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorV
     }
     let mut y = head.bottom();
     let mut index = 0u32;
-    let sep = c(DARK.background4);
+    let sep = c(theme().background4);
     for group in &view.picker_groups {
         if let Some(title) = &group.title {
-            text(p, pos2(x0 + 17.0, y + 23.0), Align2::LEFT_CENTER, title, regular(13.5), HEADING);
+            text(p, pos2(x0 + 17.0, y + 23.0), Align2::LEFT_CENTER, title, regular(13.5), theme().sheet_label);
             y += 39.5;
             p.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, sep));
             y += 1.0;
@@ -942,8 +960,15 @@ fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorV
         for item in &group.items {
             let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
             let on = view.picker_chosen == Some(index);
-            p.rect_filled(row, 0, c(if on { PICKER_SELECTED } else { DARK.background3 }));
-            text(p, pos2(x0 + 16.0, row.center().y), Align2::LEFT_CENTER, item, regular(s.picker_label_size), 0xFFFFFF);
+            p.rect_filled(row, 0, c(if on { theme().accent3 } else { theme().background3 }));
+            text(
+                p,
+                pos2(x0 + 16.0, row.center().y),
+                Align2::LEFT_CENTER,
+                item,
+                regular(s.picker_label_size),
+                theme().text,
+            );
             p.line_segment([pos2(x0, row.bottom() + 0.5), pos2(x1, row.bottom() + 0.5)], Stroke::new(1.0, sep));
             if ui.interact(row, ui.scope_id().with(("pick", control_key(control), index)), Sense::click()).clicked() {
                 session.choose_in_editor_picker(index);
@@ -1012,11 +1037,11 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     let s = tooncraft_core::brush_sizes();
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("textures sheet"));
     let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(screen, 0, Color32::from_black_alpha(150));
+    p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
     let top = screen.top() + s.sheet_top;
     let sheet = Rect::from_min_max(pos2(screen.left(), top), screen.max);
     let radius = s.sheet_radius.round() as u8;
-    p.rect_filled(sheet, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, c(DARK.background3));
+    p.rect_filled(sheet, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, c(theme().background3));
     let area = |r: Rect, id: &str| -> egui::Response {
         egui::Area::new(ui.scope_id().with(id))
             .order(egui::Order::Foreground)
@@ -1030,26 +1055,26 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         return;
     }
     let x = screen.left();
-    text(&p, pos2(x + 684.0, top + 25.0), Align2::RIGHT_CENTER, "Select", regular(16.0), 0xB2B2B2);
+    text(&p, pos2(x + 684.0, top + 25.0), Align2::RIGHT_CENTER, "Select", regular(16.0), theme().sheet_label);
     icons::draw_on(
         &p,
         Rect::from_center_size(pos2(x + 719.25, top + 25.0), vec2(50.0, 50.0)),
         Icon::Add,
-        c(0xB2B2B2),
-        c(DARK.background3),
+        c(theme().sheet_label),
+        c(theme().background3),
     );
-    text(&p, pos2(x + 30.0, top + 68.5), Align2::LEFT_CENTER, "Textures", bold(s.sheet_title_size), DARK.foreground);
+    text(&p, pos2(x + 30.0, top + 68.5), Align2::LEFT_CENTER, "Textures", bold(s.sheet_title_size), theme().foreground);
     let seg = Rect::from_min_size(pos2(x + s.sheet_segments_x, top + 57.5), vec2(s.sheet_segments_width, 32.0));
     let chosen = usize::from(kind == TextureKind::Grain);
-    p.rect_filled(seg, 8, c(0x383838));
+    p.rect_filled(seg, 8, c(theme().segment_track));
     let half = seg.width() / 2.0;
     for (i, label) in ["Shape", "Grain"].iter().enumerate() {
         let part = Rect::from_min_size(pos2(seg.left() + i as f32 * half, seg.top()), vec2(half, seg.height()));
         if i == chosen {
-            p.rect_filled(part.shrink(2.0), 6, c(0x737373));
+            p.rect_filled(part.shrink(2.0), 6, c(theme().segment_selected));
         }
         let font = if i == chosen { semibold(13.0) } else { regular(13.0) };
-        text(&p, part.center(), Align2::CENTER_CENTER, label, font, 0xFFFFFF);
+        text(&p, part.center(), Align2::CENTER_CENTER, label, font, theme().text);
         if area(part, &format!("sheet seg {i}")).clicked() && i != chosen {
             st.sheet_scroll = 0.0;
             session.open_textures(Some(if i == 1 { TextureKind::Grain } else { TextureKind::Shape }));
@@ -1057,13 +1082,13 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     }
     let search =
         Rect::from_min_max(pos2(x + 30.0, top + s.sheet_search_y), pos2(x + 714.0, top + s.sheet_search_y + 36.0));
-    p.rect_filled(search, 10, c(SEARCH));
+    p.rect_filled(search, 10, c(theme().search));
     icons::draw_on(
         &p,
         Rect::from_center_size(pos2(search.left() + 18.0, search.center().y), vec2(44.0, 44.0)),
         Icon::Search,
-        c(0x9A9A9A),
-        c(SEARCH),
+        c(theme().secondary_label),
+        c(theme().search),
     );
     let grid = Rect::from_min_max(pos2(x, top + s.sheet_grid_y - 10.0), screen.max);
     let list = session.textures(kind);
@@ -1097,7 +1122,7 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
             Align2::LEFT_CENTER,
             &t.name,
             regular(s.sheet_name_size),
-            DARK.foreground,
+            theme().foreground,
         );
         let hit =
             cell.expand2(vec2(10.0, 0.0)).union(Rect::from_min_size(cell.left_bottom(), vec2(s.sheet_preview, 45.0)));

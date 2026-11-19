@@ -2,7 +2,9 @@
 //! timeline's geometry (where a frame's cell is, which frame a point is on, how tall it is). In
 //! interface units (points on the reference, dp on Android, egui points on the desktop).
 
-/// The dark theme's colours, `0xRRGGBB`.
+/// A theme's colours, `0xRRGGBB`: the dark one and the light one (Settings › Appearance › Theme),
+/// [`DARK`] and [`LIGHT`]. Most are the foreground at some alpha over the ground they sit on,
+/// worked out for each theme; `dim` and `frame_shade` are alphas, 0 … 255.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Theme {
     /// Behind the canvas and under the timeline's cells.
@@ -16,14 +18,22 @@ pub struct Theme {
     /// Cards.
     pub background4: u32,
     pub foreground: u32,
-    /// Icons and labels at rest (the foreground at 70 % over the bars).
+    /// An icon or label on the accent: a chosen tool's, a chosen tab's, the FX switch on.
+    pub selected_foreground: u32,
+    /// Icons and labels at rest (the foreground at 70 % over the bars), and an icon on a selected
+    /// row.
     pub icon: u32,
+    pub selected_icon: u32,
+    /// Behind a chosen tool or button in the bars (the FX switch, the magnet, an open panel's
+    /// button), and behind the loop button while the scene loops.
+    pub highlight: u32,
+    pub loop_highlight: u32,
     /// The accent and its shades: the current frame; a chosen option; a chosen tool or row.
     pub accent1: u32,
     pub accent2: u32,
     pub accent3: u32,
     /// A selected timeline row, and an unselected one; a row selected beside the selected one (the
-    /// accent at 15 % over an unselected one's ground).
+    /// accent at its lightest over an unselected one's ground).
     pub row_selected: u32,
     pub row: u32,
     pub row_secondary: u32,
@@ -40,8 +50,7 @@ pub struct Theme {
     /// The slider's filled and empty track.
     pub slider_fill: u32,
     pub slider_track: u32,
-    /// A drawing's cell: drawn on, and its later frames' strip.
-    pub cell: u32,
+    /// A drawing's later frames' strip in its cell.
     pub cell_hold: u32,
     /// The Layers panel's title, and a layer's type badge.
     pub panel_title: u32,
@@ -49,8 +58,7 @@ pub struct Theme {
     /// The checker behind a thumbnail.
     pub checker_light: u32,
     pub checker_dark: u32,
-    /// The current-frame column's tint and the dark ring round the chosen drawing.
-    pub column_tint: u32,
+    /// A chosen drawing's grips and ring.
     pub retime: u32,
     /// Keyframe mode: the strip left of the property rows, their labels, a key's diamond and a
     /// picked key's fill.
@@ -58,6 +66,82 @@ pub struct Theme {
     pub key_label: u32,
     pub key: u32,
     pub key_picked: u32,
+    /// The text of lists and fields: a list's items, a segment's label, a value typed in.
+    pub text: u32,
+    /// A card in the side panel: its ground, title, a row's label, a slider's empty track; and a
+    /// slider's knob on a card or sheet.
+    pub card: u32,
+    pub card_title: u32,
+    pub label: u32,
+    pub card_track: u32,
+    pub thumb: u32,
+    /// A switch when off.
+    pub toggle_off: u32,
+    /// A text field on a card, and its edge.
+    pub field: u32,
+    pub field_border: u32,
+    /// A segmented control's track, its chosen segment, and the line between two unchosen ones.
+    pub segment_track: u32,
+    pub segment_selected: u32,
+    pub segment_divider: u32,
+    /// An effect's row in the Effects card, and the disc behind its icon.
+    pub effect_row: u32,
+    pub effect_disc: u32,
+    /// A card on a sheet (Settings, Export): its ground, a row's label, a value, a slider's empty
+    /// track, the line between its parts.
+    pub settings_card: u32,
+    pub settings_label: u32,
+    pub value: u32,
+    pub settings_track: u32,
+    pub settings_separator: u32,
+    /// A chosen cell or tab on a sheet and a sheet's main button (the accent's second shade over a
+    /// sheet); the label on it, and a chosen brush's name.
+    pub chosen: u32,
+    pub chosen_text: u32,
+    pub chosen_name: u32,
+    /// An unchosen tab's label on a sheet, and on the brush editor's rail.
+    pub tab_text: u32,
+    pub rail_label: u32,
+    /// A plain button on a sheet's card, pressed, its label; the brush editor's buttons.
+    pub button: u32,
+    pub button_pressed: u32,
+    pub button_text: u32,
+    pub editor_button: u32,
+    /// The brush editor's labels and a slider's empty track on its page.
+    pub editor_label: u32,
+    pub editor_track: u32,
+    /// The brush editor's Cancel and Clear.
+    pub quiet_button: u32,
+    /// What brushes draw in on their previews and the brush editor's pad.
+    pub ink: u32,
+    /// Labels on a sheet or popover: a heading, a quieter one (a back button, a search field's
+    /// hint), and quieter still.
+    pub sheet_label: u32,
+    pub secondary_label: u32,
+    pub quiet_label: u32,
+    /// A search field, a sheet's boxes and buttons; a box's edge and label.
+    pub search: u32,
+    pub box_edge: u32,
+    pub box_label: u32,
+    /// An edge on a sheet (a form's field, a popover's grabber, a small graph), and the ring round
+    /// the second colour.
+    pub outline: u32,
+    pub swatch_ring: u32,
+    /// The export's progress track.
+    pub progress_track: u32,
+    /// The brush preview's pad.
+    pub pad: u32,
+    /// Graphs (the pressure curve, the easing curves): the frame, the grid, the middle lines, the
+    /// curve, its points, the Reset button under it.
+    pub graph_edge: u32,
+    pub graph_grid: u32,
+    pub graph_middle: u32,
+    pub curve: u32,
+    pub curve_point: u32,
+    pub curve_reset: u32,
+    /// Black's alpha behind a sheet, and over the current frame's column outside the selected row.
+    pub dim: u32,
+    pub frame_shade: u32,
 }
 
 pub const DARK: Theme = Theme {
@@ -67,7 +151,11 @@ pub const DARK: Theme = Theme {
     background3: 0x232323,
     background4: 0x282828,
     foreground: 0xEEEEEE,
+    selected_foreground: 0xEEEEEE,
     icon: 0xB0B0B0,
+    selected_icon: 0xB0B0B0,
+    highlight: 0x3C4F54,
+    loop_highlight: 0x3C4F54,
     accent1: 0x7EC1D2,
     accent2: 0x57808A,
     accent3: 0x3C4F54,
@@ -82,19 +170,173 @@ pub const DARK: Theme = Theme {
     menu_label: 0xC5C5C5,
     slider_fill: 0xEEEEEE,
     slider_track: 0x5C5C5C,
-    cell: 0xEEEEEE,
     cell_hold: 0x6B6B6B,
     panel_title: 0xD9D9D9,
     badge: 0x404040,
     checker_light: 0xFFFFFF,
     checker_dark: 0xD1D1D1,
-    column_tint: 0x6F8A91,
     retime: 0x262626,
     key_strip: 0x232323,
     key_label: 0xCBCFD0,
     key: 0xEEEEEE,
     key_picked: 0x4F7279,
+    text: 0xFFFFFF,
+    card: 0x242424,
+    card_title: 0xB2B2B2,
+    label: 0xB5B5B5,
+    card_track: 0x606060,
+    thumb: 0xFFFFFF,
+    toggle_off: 0x454545,
+    field: 0x2E2E2E,
+    field_border: 0x434343,
+    segment_track: 0x383838,
+    segment_selected: 0x737373,
+    segment_divider: 0x4A4A4A,
+    effect_row: 0x2D2D2D,
+    effect_disc: 0x3A3A3A,
+    settings_card: 0x2D2D2D,
+    settings_label: 0xB5B5B5,
+    value: 0xC0C0C0,
+    settings_track: 0x676767,
+    settings_separator: 0x404040,
+    chosen: 0x59828C,
+    chosen_text: 0xDFE3E4,
+    chosen_name: 0xD0D8D9,
+    tab_text: 0x898989,
+    rail_label: 0x868686,
+    button: 0x545454,
+    button_pressed: 0x484848,
+    button_text: 0xDFDFDF,
+    editor_button: 0x505050,
+    editor_label: 0xB3B3B3,
+    editor_track: 0x636363,
+    quiet_button: 0x282828,
+    ink: 0xFFFFFF,
+    sheet_label: 0xB0B0B0,
+    secondary_label: 0x9D9D9D,
+    quiet_label: 0x747474,
+    search: 0x373737,
+    box_edge: 0x4B4B4B,
+    box_label: 0xB8B8B8,
+    outline: 0x4C4C4C,
+    swatch_ring: 0x555555,
+    progress_track: 0x49494B,
+    pad: 0x1A1A1A,
+    graph_edge: 0x505050,
+    graph_grid: 0x303030,
+    graph_middle: 0x383838,
+    curve: 0xFFFFFF,
+    curve_point: 0xE6E6E6,
+    curve_reset: 0x43565B,
+    dim: 150,
+    frame_shade: 153,
 };
+
+/// The light theme: the same frame in light greys, the foreground near black, and a chosen thing
+/// in the full blue accent rather than a tint of it.
+pub const LIGHT: Theme = Theme {
+    background0: 0xB4B4B4,
+    background1: 0xBEBEBE,
+    background2: 0xC8C8C8,
+    background3: 0xD2D2D2,
+    background4: 0xE7E7E7,
+    foreground: 0x202020,
+    selected_foreground: 0xFFFFFF,
+    icon: 0x525252,
+    selected_icon: 0xFFFFFF,
+    highlight: 0x016EFA,
+    loop_highlight: 0x78A4DC,
+    accent1: 0x016EFA,
+    accent2: 0x1F7CF3,
+    accent3: 0x3D89EA,
+    row_selected: 0x3D89EA,
+    row: 0xC9C9C9,
+    row_secondary: 0x5596EA,
+    tick: 0x7C7C7C,
+    tick_strong: 0x313131,
+    disabled: 0xB2B2B2,
+    popover_border: 0xC0C0C0,
+    separator: 0xC0C0C2,
+    menu_label: 0x444444,
+    slider_fill: 0x4D4D4D,
+    slider_track: 0xA3A3A3,
+    cell_hold: 0x797979,
+    panel_title: 0x303030,
+    badge: 0xA2A2A2,
+    checker_light: 0xFFFFFF,
+    checker_dark: 0xD1D1D1,
+    retime: 0xE4F0FE,
+    key_strip: 0xC8C8C8,
+    key_label: 0x404040,
+    key: 0x2F2F2F,
+    key_picked: 0x6FA0DF,
+    text: 0x000000,
+    card: 0xCBCBCB,
+    card_title: 0x535353,
+    label: 0x535353,
+    card_track: 0xA5A5A5,
+    thumb: 0x4D4D4D,
+    toggle_off: 0xB3B3B3,
+    field: 0xC2C2C2,
+    field_border: 0xB1B1B1,
+    segment_track: 0xCFCFCF,
+    segment_selected: 0xFFFFFF,
+    segment_divider: 0xBEBEBE,
+    effect_row: 0xD3D3D3,
+    effect_disc: 0xC1C1C1,
+    settings_card: 0xDBDBDB,
+    settings_label: 0x585858,
+    value: 0x4D4D4D,
+    settings_track: 0xB0B0B0,
+    settings_separator: 0xC8C8C8,
+    chosen: 0x1E7DF2,
+    chosen_text: 0xE9F2FE,
+    chosen_name: 0xD2E5FC,
+    tab_text: 0x797979,
+    rail_label: 0x747474,
+    button: 0xB6B6B6,
+    button_pressed: 0xC1C1C1,
+    button_text: 0x2F2F2F,
+    editor_button: 0xBFBFBF,
+    editor_label: 0x5C5C5C,
+    editor_track: 0xB9B9B9,
+    quiet_button: 0x858585,
+    ink: 0x000000,
+    sheet_label: 0x555555,
+    secondary_label: 0x676767,
+    quiet_label: 0x8B8B8B,
+    search: 0xC0C0C0,
+    box_edge: 0xADADAD,
+    box_label: 0x505050,
+    outline: 0xAEAEAE,
+    swatch_ring: 0xA6A6A6,
+    progress_track: 0xB2B2B2,
+    pad: 0xB3B3B3,
+    graph_edge: 0xBFBFBF,
+    graph_grid: 0xDDDDDD,
+    graph_middle: 0xD7D7D7,
+    curve: 0x202020,
+    curve_point: 0x2A2A2A,
+    curve_reset: 0x4692F4,
+    dim: 64,
+    frame_shade: 26,
+};
+
+/// The theme for Settings' Theme row: Light, or else Dark.
+pub fn theme_of(light: bool) -> &'static Theme {
+    if light { &LIGHT } else { &DARK }
+}
+
+/// `colour` at `alpha` over `ground` (`0xRRGGBB`), each channel rounded.
+pub fn over(colour: u32, alpha: f32, ground: u32) -> u32 {
+    let a = alpha.clamp(0.0, 1.0);
+    let mix = |shift: u32| {
+        let c = ((colour >> shift) & 0xFF) as f32;
+        let g = ((ground >> shift) & 0xFF) as f32;
+        ((c * a + g * (1.0 - a)).round() as u32).min(255) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
 
 /// The bars round the canvas.
 pub const TOP_BAR: f32 = 50.0;
@@ -378,6 +620,12 @@ pub fn theme() -> Theme {
     DARK
 }
 
+/// The colours of the theme Settings' Theme row picks (`light`: Light).
+#[uniffi::export]
+pub fn theme_for(light: bool) -> Theme {
+    *theme_of(light)
+}
+
 /// The frame's sizes, for an interface that can't read the constants above.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct ChromeSizes {
@@ -622,6 +870,70 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_light_theme_follows_the_dark_ones_recipe_over_its_own_grounds() {
+        // the foreground at the same alphas over the grounds each colour sits on: exactly in the
+        // light theme, within the measuring's two levels in the dark one
+        for (t, slack) in [(&DARK, 2), (&LIGHT, 0)] {
+            let fg = |alpha: f32, ground: u32| over(t.foreground, alpha, ground);
+            let near =
+                |a: u32, b: u32| (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= slack);
+            for (got, want) in [
+                (t.icon, fg(0.7, t.background2)),
+                (t.menu_label, fg(0.8, t.background3)),
+                (t.tab_text, fg(0.5, t.background3)),
+                (t.sheet_label, fg(0.7, t.background3)),
+                (t.secondary_label, fg(0.6, t.background3)),
+                (t.quiet_label, fg(0.4, t.background3)),
+                (t.search, fg(0.1, t.background3)),
+                (t.outline, fg(0.2, t.background3)),
+                (t.row, fg(0.05, t.background3)),
+                (t.settings_separator, fg(0.1, t.settings_card)),
+                (t.button, fg(0.2, t.settings_card)),
+                (t.card_title, fg(0.7, t.card)),
+                (t.settings_label, fg(0.7, t.settings_card)),
+                (t.button_text, fg(0.9, t.button)),
+            ] {
+                assert!(near(got, want), "{got:06X} against {want:06X}");
+            }
+        }
+        let l = &LIGHT;
+        let fg = |alpha: f32, ground: u32| over(l.foreground, alpha, ground);
+        assert_eq!(l.panel_title, fg(0.9, l.background1));
+        assert_eq!(l.label, fg(0.7, l.card));
+        assert_eq!(l.editor_label, fg(0.7, l.background4));
+        assert_eq!(l.editor_track, over(l.slider_fill, 0.3, l.background4));
+        assert_eq!(l.quiet_button, fg(0.4, l.background2));
+        // a chosen tool's highlight is the accent's tint in the dark theme and the accent itself in
+        // the light one; the loop's, the accent at 40 %
+        assert_eq!((DARK.highlight, l.highlight), (DARK.accent3, l.accent1));
+        assert_eq!(l.loop_highlight, over(l.accent1, 0.4, l.background2));
+        assert_eq!(l.popover_border, fg(0.1, l.background3));
+        // the property rows' labels over their rows (the foreground at 5 % over the bars)
+        assert_eq!(l.key_label, fg(0.8, fg(0.05, l.background2)));
+        // a section's card is white at 20 % over the panel or the sheet under it
+        assert_eq!(l.card, over(0xFFFFFF, 0.2, l.background1));
+        assert_eq!(l.settings_card, over(0xFFFFFF, 0.2, l.background3));
+        // a slider's empty track is its colour at 30 % over what it lies on
+        assert_eq!(l.slider_track, over(l.slider_fill, 0.3, l.background2));
+        assert_eq!(l.card_track, over(l.slider_fill, 0.3, l.card));
+        assert_eq!(l.settings_track, over(l.slider_fill, 0.3, l.settings_card));
+        // the accent's shades: 100 %, 85 %, 70 % and 60 % in the light theme (100, 60, 30, 15 in
+        // the dark one), over the bars or a sheet
+        let near = |a: u32, b: u32| (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 2);
+        assert!(near(DARK.accent2, over(DARK.accent1, 0.6, DARK.background2)));
+        assert!(near(DARK.accent3, over(DARK.accent1, 0.3, DARK.background2)));
+        assert_eq!(l.accent2, over(l.accent1, 0.85, l.background2));
+        assert_eq!(l.row_secondary, over(l.accent1, 0.6, l.background3));
+        assert_eq!(l.chosen_name, over(0xFFFFFF, 0.8, l.chosen));
+        // what doesn't change: the checker, a thumb's knob in white on the dark theme only
+        assert_eq!((l.checker_light, l.checker_dark), (DARK.checker_light, DARK.checker_dark));
+        assert_eq!((l.dim, l.frame_shade), (64, 26));
+        assert_eq!(theme_for(true), LIGHT);
+        assert_eq!(theme_for(false), DARK);
+        assert_eq!(over(0x123456, 2.0, 0), 0x123456);
+    }
 
     #[test]
     fn the_timeline_grows_with_its_rows_to_a_cap() {

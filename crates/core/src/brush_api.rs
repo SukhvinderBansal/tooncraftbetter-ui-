@@ -1057,8 +1057,16 @@ mod tests {
         let pic = s.scratch_picture().unwrap();
         let at = |x: usize, y: usize| pic.pixels[(y * 300 + x) * 4 + 3];
         assert_eq!(at(150, 100), 255);
+        // white on the dark theme's pad; black on the light one's
+        let rgb = |pic: &Thumbnail| pic.pixels[(100 * 300 + 150) * 4..][..3].to_vec();
+        assert_eq!(rgb(&pic), [255, 255, 255]);
         s.clear_scratch();
         assert!(s.scratch_picture().unwrap().pixels.iter().all(|p| *p == 0));
+        s.settings_segment(crate::SettingsControl::Pref { pref: crate::Pref::Theme }, 1);
+        s.scratch_pointer(Phase::Down, 20.0, 100.0, 1.0);
+        s.scratch_pointer(Phase::Up, 280.0, 100.0, 1.0);
+        let pic = s.scratch_picture().unwrap();
+        assert_eq!((rgb(&pic), pic.pixels[(100 * 300 + 150) * 4 + 3]), (vec![0, 0, 0], 255));
     }
 
     #[test]

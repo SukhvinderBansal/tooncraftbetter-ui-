@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::chrome::DARK;
 use tooncraft_core::{
     ExportBox, ExportCard, ExportControl, ExportItem, ExportJobInfo, ExportJobKind, ExportPage, ExportResult,
     ExportRowKind, Session, export_layout, export_overlay, export_sizes, export_tabs,
@@ -15,25 +15,6 @@ use tooncraft_core::{
 use crate::icons::{self, Icon};
 use crate::ui::{bold, c, semibold};
 
-/// Measured on the reference.
-const LABEL: u32 = 0xB5B5B5;
-const CARD: u32 = 0x2D2D2D;
-const TRACK: u32 = 0x676767;
-const TOGGLE_OFF: u32 = 0x454545;
-const SEGMENT_TRACK: u32 = 0x383838;
-const SEGMENT_CHIP: u32 = 0x737373;
-const VALUE: u32 = 0xC0C0C0;
-const BOX_FILL: u32 = 0x373737;
-const BOX_EDGE: u32 = 0x4B4B4B;
-const BOX_LABEL: u32 = 0xB8B8B8;
-const BUTTON: u32 = 0x373737;
-const BUTTON_TEXT: u32 = 0xDFDFDF;
-const CANCEL: u32 = 0x373737;
-const EXPORT: u32 = 0x59828C;
-const BACK: u32 = 0x9D9D9D;
-const PICKER_SELECTED: u32 = 0x3C4F54;
-const PREVIEW_TRACK: u32 = 0x666666;
-const PROGRESS_TRACK: u32 = 0x49494B;
 /// The cards' inner margin, and the type list's rows' places.
 const INSET: f32 = 11.25;
 const LIST_BACK_Y: f32 = 26.0;
@@ -155,19 +136,19 @@ fn save(made: &ExportResult) -> Result<bool, String> {
 pub fn page(ui: &mut Ui, session: &Session, st: &mut ExportUi) -> bool {
     let screen = ui.max_rect();
     let p = ui.painter().clone();
-    p.rect_filled(screen, 0, c(DARK.background3));
+    p.rect_filled(screen, 0, c(theme().background3));
     // everything under the page is out of reach
     hit(ui, ui.scope_id().with("export sink"), screen, Sense::click_and_drag());
     let sizes = export_sizes();
     let bar = Rect::from_min_size(screen.min, vec2(screen.width(), sizes.bar));
-    p.rect_filled(bar, 0, c(DARK.background2));
+    p.rect_filled(bar, 0, c(theme().background2));
     text(
         &p,
         pos2(screen.left() + 30.0, screen.top() + 44.5),
         Align2::LEFT_CENTER,
         "Export",
         semibold(35.0),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     let l = export_layout(screen.width(), screen.height(), session.export_aspect());
     let at = |x: f32, y: f32| pos2(screen.left() + x, screen.top() + y);
@@ -187,9 +168,9 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut ExportUi) -> bool {
     // Cancel and Export
     let cancel = Rect::from_min_size(at(l.cancel_x, l.buttons_y), vec2(l.cancel_w, 44.0));
     let export = Rect::from_min_size(at(l.export_x, l.buttons_y), vec2(l.export_w, 44.0));
-    p.rect_filled(cancel, 10, c(CANCEL));
-    text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", regular(18.0), c(DARK.foreground));
-    p.rect_filled(export, 10, faded(EXPORT, page.can_export));
+    p.rect_filled(cancel, 10, c(theme().search));
+    text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", regular(18.0), c(theme().foreground));
+    p.rect_filled(export, 10, faded(theme().chosen, page.can_export));
     text(&p, export.center(), Align2::CENTER_CENTER, "Export", regular(18.0), faded(0xFFFFFF, page.can_export));
     let busy = st.running.is_some() || st.alert.is_some();
     if !busy && hit(ui, ui.scope_id().with("export cancel"), cancel, Sense::click()).clicked() {
@@ -335,10 +316,10 @@ fn progress(ui: &mut Ui, session: &Session, st: &mut ExportUi, screen: Rect) {
     let o = export_overlay();
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("export progress"));
     let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(screen, 0, c(DARK.background2));
+    p.rect_filled(screen, 0, c(theme().background2));
     hit(ui, ui.scope_id().with("progress sink"), screen, Sense::click_and_drag());
     let mid = screen.center();
-    text(&p, pos2(mid.x, mid.y - o.title_above), Align2::CENTER_CENTER, &o.title, bold(40.0), c(DARK.foreground));
+    text(&p, pos2(mid.x, mid.y - o.title_above), Align2::CENTER_CENTER, &o.title, bold(40.0), c(theme().foreground));
     let fraction = st
         .shown_progress
         .unwrap_or_else(|| st.running.as_ref().map_or(0.0, |r| r.done as f32 / r.info.steps.max(1) as f32));
@@ -346,13 +327,13 @@ fn progress(ui: &mut Ui, session: &Session, st: &mut ExportUi, screen: Rect) {
         pos2(screen.left() + o.bar_inset, mid.y - o.bar_height / 2.0),
         pos2(screen.right() - o.bar_inset, mid.y + o.bar_height / 2.0),
     );
-    p.rect_filled(track, 2, c(PROGRESS_TRACK));
+    p.rect_filled(track, 2, c(theme().progress_track));
     let filled =
         Rect::from_min_max(track.min, pos2(track.left() + track.width() * fraction.clamp(0.0, 1.0), track.bottom()));
-    p.rect_filled(filled, 2, c(DARK.accent1));
+    p.rect_filled(filled, 2, c(theme().accent1));
     let button = Rect::from_center_size(pos2(mid.x, mid.y + o.cancel_below), vec2(o.cancel_w, o.cancel_h));
-    p.rect_filled(button, o.cancel_radius, c(DARK.foreground).gamma_multiply(0.1));
-    let colour = c(DARK.foreground).gamma_multiply(0.4);
+    p.rect_filled(button, o.cancel_radius, c(theme().foreground).gamma_multiply(0.1));
+    let colour = c(theme().foreground).gamma_multiply(0.4);
     let label_w = p.layout_no_wrap(o.cancel.clone(), bold(25.0), colour).size().x;
     let left = button.center().x - (label_w + 30.0) / 2.0;
     icons::draw(
@@ -384,10 +365,10 @@ fn tabs(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, sc
         );
         let on = t.tab == current;
         if on {
-            p.rect_filled(row, 8, c(DARK.background2));
+            p.rect_filled(row, 8, c(theme().background2));
         }
-        let colour = if on { c(DARK.foreground) } else { c(DARK.foreground).gamma_multiply(0.5) };
-        let under = c(if on { DARK.background2 } else { DARK.background3 });
+        let colour = if on { c(theme().foreground) } else { c(theme().foreground).gamma_multiply(0.5) };
+        let under = c(if on { theme().background2 } else { theme().background3 });
         icons::draw_on(
             p,
             Rect::from_center_size(pos2(row.left() + 25.0, row.center().y), vec2(40.0, 40.0)),
@@ -432,10 +413,17 @@ fn draw_card(
     clip: Rect,
     k: usize,
 ) {
-    p.rect_filled(r, 10, c(CARD));
+    p.rect_filled(r, 10, c(theme().settings_card));
     let (x0, x1) = (r.left() + INSET, r.right() - INSET);
     if let Some(title) = &card.title {
-        text(p, pos2(x0, r.top() + export_sizes().title_y), Align2::LEFT_CENTER, title, semibold(16.0), c(LABEL));
+        text(
+            p,
+            pos2(x0, r.top() + export_sizes().title_y),
+            Align2::LEFT_CENTER,
+            title,
+            semibold(16.0),
+            c(theme().settings_label),
+        );
     }
     let mut y = r.top() + card.top;
     for (n, row) in card.rows.iter().enumerate() {
@@ -463,7 +451,7 @@ fn field(ui: &mut Ui, id: egui::Id, rect: Rect, typed: &mut String, font: FontId
                 .align(align)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
-                .text_color(Color32::WHITE),
+                .text_color(c(theme().text)),
         );
         edit.request_focus();
         if edit.lost_focus() {
@@ -492,20 +480,21 @@ fn draw_row(
     let mid = r.center().y;
     match &row.kind {
         ExportRowKind::Choice { value } => {
-            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(LABEL, on));
-            text(p, pos2(x1 - 22.5, mid), Align2::RIGHT_CENTER, value, regular(16.1), faded(DARK.foreground, on));
+            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
+            text(p, pos2(x1 - 22.5, mid), Align2::RIGHT_CENTER, value, regular(16.1), faded(theme().foreground, on));
             let chevron = Rect::from_center_size(pos2(x1 - 6.75, mid), vec2(25.0, 25.0));
-            icons::draw_on(p, chevron, Icon::Chevron, faded(DARK.foreground, on), c(CARD));
+            icons::draw_on(p, chevron, Icon::Chevron, faded(theme().foreground, on), c(theme().settings_card));
             if on && area(ui, r, Sense::click(), 0).clicked() {
                 st.picker = Some(row.control);
             }
         }
         ExportRowKind::Toggle { on: value } => {
             // a long label wraps beside the switch
-            let galley = p.layout(row.label.clone(), label_font, faded(LABEL, on), x1 - x0 - 51.0 - 12.0);
-            p.galley(pos2(x0, mid - galley.size().y / 2.0), galley, faded(LABEL, on));
+            let galley =
+                p.layout(row.label.clone(), label_font, faded(theme().settings_label, on), x1 - x0 - 51.0 - 12.0);
+            p.galley(pos2(x0, mid - galley.size().y / 2.0), galley, faded(theme().settings_label, on));
             let sw = Rect::from_min_size(pos2(x1 - 51.0, mid - 15.5), vec2(51.0, 31.0));
-            p.rect_filled(sw, 15.5, faded(if *value { DARK.accent1 } else { TOGGLE_OFF }, on));
+            p.rect_filled(sw, 15.5, faded(if *value { theme().accent1 } else { theme().toggle_off }, on));
             let kx = if *value { sw.right() - 15.5 } else { sw.left() + 15.5 };
             p.circle_filled(pos2(kx, sw.center().y), 13.5, faded(0xFFFFFF, on));
             if on && area(ui, r, Sense::click(), 0).clicked() {
@@ -514,8 +503,15 @@ fn draw_row(
         }
         ExportRowKind::Slider { position, text: value, title } => {
             let font = if *title { semibold(16.0) } else { label_font };
-            text(p, pos2(x0, r.top() + 23.0), Align2::LEFT_CENTER, &row.label, font, faded(LABEL, on));
-            text(p, pos2(x1, r.top() + 21.25), Align2::RIGHT_CENTER, value, regular(14.0), faded(LABEL, on));
+            text(p, pos2(x0, r.top() + 23.0), Align2::LEFT_CENTER, &row.label, font, faded(theme().settings_label, on));
+            text(
+                p,
+                pos2(x1, r.top() + 21.25),
+                Align2::RIGHT_CENTER,
+                value,
+                regular(14.0),
+                faded(theme().settings_label, on),
+            );
             let ty = r.top() + 43.5;
             let mut pos = position.clamp(0.0, 1.0);
             if on {
@@ -531,26 +527,33 @@ fn draw_row(
             }
             let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
             let tx = thumb_x(x0, x1, pos);
-            p.rect_filled(track, 2, faded(TRACK, on));
-            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, faded(DARK.foreground, on));
+            p.rect_filled(track, 2, faded(theme().settings_track, on));
+            p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, faded(theme().slider_fill, on));
             let radius = if st.dragging == Some(row.control) { 15.0 } else { THUMB };
-            p.circle_filled(pos2(tx, ty), radius, faded(0xFFFFFF, on));
+            p.circle_filled(pos2(tx, ty), radius, faded(theme().thumb, on));
         }
         ExportRowKind::Segments { labels, chosen, labelled } => {
             let seg = if *labelled {
-                text(p, pos2(x0, r.top() + 19.75), Align2::LEFT_CENTER, &row.label, label_font, faded(LABEL, on));
+                text(
+                    p,
+                    pos2(x0, r.top() + 19.75),
+                    Align2::LEFT_CENTER,
+                    &row.label,
+                    label_font,
+                    faded(theme().settings_label, on),
+                );
                 Rect::from_min_max(pos2(x0, r.top() + 36.25), pos2(x1, r.top() + 68.25))
             } else {
                 Rect::from_min_max(pos2(x0, mid - 16.0), pos2(x1, mid + 16.0))
             };
-            p.rect_filled(seg, 8, c(SEGMENT_TRACK));
+            p.rect_filled(seg, 8, c(theme().segment_track));
             let w = seg.width() / labels.len().max(1) as f32;
             for (i, l) in labels.iter().enumerate() {
                 let part = Rect::from_min_size(pos2(seg.left() + i as f32 * w, seg.top()), vec2(w, seg.height()));
                 if i == *chosen as usize {
-                    p.rect_filled(part.shrink(2.0), 6, c(SEGMENT_CHIP));
+                    p.rect_filled(part.shrink(2.0), 6, c(theme().segment_selected));
                 }
-                text(p, part.center(), Align2::CENTER_CENTER, l, regular(13.3), Color32::WHITE);
+                text(p, part.center(), Align2::CENTER_CENTER, l, regular(13.3), c(theme().text));
                 if on && area(ui, part, Sense::click(), i + 1).clicked() {
                     session.export_segment(row.control, i as u32);
                 }
@@ -569,7 +572,7 @@ fn draw_row(
                     st.editing = None;
                 }
             } else {
-                text(p, pos2(x0, mid), Align2::LEFT_CENTER, value, regular(20.0), Color32::WHITE);
+                text(p, pos2(x0, mid), Align2::LEFT_CENTER, value, regular(20.0), c(theme().text));
                 if area(ui, r, Sense::click(), 0).clicked() {
                     st.editing = Some((row.control, value.clone()));
                 }
@@ -589,15 +592,15 @@ fn draw_row(
             }
         }
         ExportRowKind::Value { text: value } => {
-            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(LABEL, on));
-            text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), c(VALUE));
+            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
+            text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), c(theme().value));
         }
         ExportRowKind::Button => {
             let b = Rect::from_min_max(pos2(x0, r.top() + 3.0), pos2(x1, r.top() + 47.0));
             let response = area(ui, b, Sense::click(), 0);
-            let fill = if response.is_pointer_button_down_on() { 0x2D2D2D } else { BUTTON };
+            let fill = if response.is_pointer_button_down_on() { theme().row } else { theme().search };
             p.rect_filled(b, 8, c(fill));
-            text(p, b.center(), Align2::CENTER_CENTER, &row.label, regular(16.0), c(BUTTON_TEXT));
+            text(p, b.center(), Align2::CENTER_CENTER, &row.label, regular(16.0), c(theme().button_text));
             if response.clicked() && row.control == ExportControl::Reset {
                 session.export_reset();
             }
@@ -616,9 +619,16 @@ fn draw_box(
     id: egui::Id,
     clip: Rect,
 ) {
-    p.rect_filled(rect, 8, c(BOX_FILL));
-    p.rect_stroke(rect, 8, Stroke::new(1.0, c(BOX_EDGE)), StrokeKind::Inside);
-    text(p, pos2(rect.left() + 6.25, rect.center().y), Align2::LEFT_CENTER, &b.label, regular(14.0), c(BOX_LABEL));
+    p.rect_filled(rect, 8, c(theme().search));
+    p.rect_stroke(rect, 8, Stroke::new(1.0, c(theme().box_edge)), StrokeKind::Inside);
+    text(
+        p,
+        pos2(rect.left() + 6.25, rect.center().y),
+        Align2::LEFT_CENTER,
+        &b.label,
+        regular(14.0),
+        c(theme().box_label),
+    );
     let value =
         Rect::from_min_max(pos2(rect.center().x, rect.top() + 4.0), pos2(rect.right() - 6.75, rect.bottom() - 4.0));
     let editing = st.editing.as_ref().is_some_and(|(c, _)| *c == b.control);
@@ -632,7 +642,7 @@ fn draw_box(
             st.editing = None;
         }
     } else {
-        text(p, pos2(value.right(), rect.center().y), Align2::RIGHT_CENTER, &b.text, regular(14.0), Color32::WHITE);
+        text(p, pos2(value.right(), rect.center().y), Align2::RIGHT_CENTER, &b.text, regular(14.0), c(theme().text));
         if hit(ui, id, rect.intersect(clip), Sense::click()).clicked() {
             st.editing = Some((b.control, b.text.clone()));
         }
@@ -649,10 +659,10 @@ fn picker(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, 
         p,
         Rect::from_center_size(pos2(x0 + 14.0, back_y), vec2(40.0, 40.0)),
         Icon::Back,
-        c(BACK),
-        c(DARK.background3),
+        c(theme().secondary_label),
+        c(theme().background3),
     );
-    text(p, pos2(x0 + 30.0, back_y), Align2::LEFT_CENTER, &choices.back, regular(17.0), c(BACK));
+    text(p, pos2(x0 + 30.0, back_y), Align2::LEFT_CENTER, &choices.back, regular(17.0), c(theme().secondary_label));
     let back = Rect::from_min_size(pos2(x0, back_y - 22.0), vec2(140.0, 44.0));
     if hit(ui, ui.scope_id().with("export back"), back, Sense::click()).clicked() {
         st.picker = None;
@@ -662,7 +672,7 @@ fn picker(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, 
     for (i, label) in choices.items.iter().enumerate() {
         let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + sizes.list_row));
         let on = choices.chosen == Some(i as u32);
-        let fill = if on { PICKER_SELECTED } else { DARK.background3 };
+        let fill = if on { theme().accent3 } else { theme().background3 };
         p.rect_filled(row, 0, c(fill));
         let mut label_x = x0 + 16.0;
         if let Some(icon) = choices.icons.get(i) {
@@ -670,15 +680,15 @@ fn picker(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, 
                 p,
                 Rect::from_center_size(pos2(x0 + 38.0, row.center().y), vec2(36.0, 36.0)),
                 *icon,
-                Color32::WHITE,
+                c(theme().text),
                 c(fill),
             );
             label_x = x0 + 66.0;
         }
-        text(p, pos2(label_x, row.center().y), Align2::LEFT_CENTER, label, regular(16.0), Color32::WHITE);
+        text(p, pos2(label_x, row.center().y), Align2::LEFT_CENTER, label, regular(16.0), c(theme().text));
         p.line_segment(
             [pos2(x0, row.bottom() + 0.5), pos2(x1, row.bottom() + 0.5)],
-            Stroke::new(1.0, c(DARK.background4)),
+            Stroke::new(1.0, c(theme().background4)),
         );
         if hit(ui, ui.scope_id().with(("export pick", i)), row, Sense::click()).clicked() {
             session.export_choose(control, i as u32);
@@ -702,7 +712,7 @@ fn preview(
 ) {
     let at = |x: f32, y: f32| pos2(screen.left() + x, screen.top() + y);
     let card = Rect::from_min_size(at(l.preview_x, l.top), vec2(l.preview_w, l.preview_h));
-    p.rect_filled(card, 10, c(CARD));
+    p.rect_filled(card, 10, c(theme().settings_card));
     let picture = Rect::from_min_size(at(l.picture_x, l.picture_y), vec2(l.picture_w, l.picture_h));
     // a checker under the frame, for its clear parts
     let cell = 8.0;
@@ -734,21 +744,28 @@ fn preview(
         p.image(texture.id(), picture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
     let (x0, x1) = (card.left() + 18.0, card.right() - 18.0);
-    text(p, pos2(x0 + 1.0, screen.top() + l.frame_label_y), Align2::LEFT_CENTER, "Frame", regular(14.0), c(LABEL));
+    text(
+        p,
+        pos2(x0 + 1.0, screen.top() + l.frame_label_y),
+        Align2::LEFT_CENTER,
+        "Frame",
+        regular(14.0),
+        c(theme().settings_label),
+    );
     text(
         p,
         pos2(x1 - 1.0, screen.top() + l.frame_label_y - 2.0),
         Align2::RIGHT_CENTER,
         &frame.frame.to_string(),
         regular(14.0),
-        c(LABEL),
+        c(theme().settings_label),
     );
     let ty = screen.top() + l.frame_slider_y;
     let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
-    p.rect_filled(track, 2, c(PREVIEW_TRACK));
+    p.rect_filled(track, 2, c(theme().settings_track));
     let pos = if frame.frames > 1 { (frame.frame - 1) as f32 / (frame.frames - 1) as f32 } else { 0.0 };
     let tx = thumb_x(x0, x1, pos);
-    p.circle_filled(pos2(tx, ty), THUMB, Color32::WHITE);
+    p.circle_filled(pos2(tx, ty), THUMB, c(theme().thumb));
     let slider = Rect::from_min_max(pos2(x0, ty - 15.0), pos2(x1, ty + 15.0));
     let response = hit(ui, ui.scope_id().with("export frame"), slider, Sense::click_and_drag());
     if (response.dragged() || response.clicked())

@@ -1,7 +1,8 @@
 //! A frame of the interface drawn without a window, to a PNG, for comparing with the reference:
 //! `tooncraft --snapshot out.png [WIDTHxHEIGHT] [SCALE] [fresh|expanded|drawn|...]`. Sizes in
 //! interface units; the picture is SCALE pixels per unit (2 by default). The `projects…` scenes
-//! and `new-project` show the projects screen over a library of sample projects made for it.
+//! and `new-project` show the projects screen over a library of sample projects made for it. Any
+//! scene's name after `light-` draws it in the light theme (Settings › Appearance › Theme).
 
 use tooncraft_core::gpu::{Gpu, Renderer, read_texture, wgpu};
 use tooncraft_core::{Phase, PointerEvent, PointerKind, ProjectLibrary, Session};
@@ -17,8 +18,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .unwrap_or((744.0, 1133.0));
     let scale: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2.0);
     let scene = args.get(3).map_or("fresh", String::as_str);
+    let (light, scene) = match scene.strip_prefix("light-") {
+        Some(rest) => (true, rest),
+        None => (false, scene),
+    };
     let gpu = Gpu::headless()?;
     let session = Session::new();
+    if light {
+        let theme = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::Theme };
+        session.settings_segment(theme, 1);
+    }
+    ui::follow_theme(&session);
     let ctx = egui::Context::default();
     ui::install_fonts(&ctx);
     if scene.starts_with("projects") || scene == "new-project" {
@@ -56,6 +66,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "properties-blend" {
         session.choose_blend(false, 2);
         state.blend_page = true;
+    }
+    // `properties-effects`: the layer with a blur, a shadow and a stroke, the stroke picked
+    if scene == "properties-effects" {
+        for kind in [100, 101, 128] {
+            session.add_effect(false, kind);
+        }
     }
     if scene == "properties-blend-row" {
         state.properties_tab = 1;

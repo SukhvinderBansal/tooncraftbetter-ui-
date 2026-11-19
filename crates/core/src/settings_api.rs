@@ -445,6 +445,7 @@ impl State {
         self.editor.set_selection_visibility(p.number(Pref::SelectionMask));
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
         self.editor.set_symbol_context(p.on(Pref::SymbolContext), p.number(Pref::SymbolContextOpacity));
+        self.editor.set_light_theme(p.index(Pref::Theme) == 1);
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),
             rotate_with_two_fingers: p.on(Pref::RotateWithFingers),
@@ -833,6 +834,17 @@ impl Session {
     /// Settings › General › Split Existing Drawings When Adding New Drawings (on by default).
     pub fn set_split_drawings(&self, on: bool) {
         self.with(|st| st.set_pref(Pref::SplitDrawings, f64::from(u8::from(on))));
+    }
+
+    /// Settings › Appearance › Theme is Light: the interfaces draw with [`crate::chrome::LIGHT`]
+    /// (`theme_for(true)`), at once when it changes.
+    pub fn light_theme(&self) -> bool {
+        self.with(|st| st.editor.light_theme())
+    }
+
+    /// The colours of the theme Settings picks.
+    pub fn theme(&self) -> crate::chrome::Theme {
+        self.with(|st| *crate::chrome::theme_of(st.editor.light_theme()))
     }
 
     /// The tab Settings opens on (the one last shown).
@@ -1297,6 +1309,34 @@ mod tests {
         again.pressure_curve_press(0.5, 0.9, 0.04);
         again.pressure_curve_reset();
         assert_eq!(again.pressure_curve().xs.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_theme_row_switches_the_colours_at_once_and_is_kept() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::with_canvas(200, 100, 12);
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        assert!(!s.light_theme());
+        assert_eq!(s.theme(), crate::chrome::DARK);
+        let r = s.revision();
+        s.settings_segment(SettingsControl::Pref { pref: Pref::Theme }, 1);
+        // at once: the colours, the canvas's surround (drawn again) and the page's row
+        assert!(s.light_theme());
+        assert_eq!(s.theme(), crate::chrome::LIGHT);
+        assert_eq!(s.edit(|e| e.surround()), 0xB4B4B4);
+        assert_ne!(s.revision(), r);
+        let page = s.settings_page(SettingsTab::Appearance);
+        let theme = row(&page, SettingsControl::Pref { pref: Pref::Theme });
+        assert!(matches!(&theme.kind, SettingsKind::Segments { chosen: 1, .. }), "{:?}", theme.kind);
+        // kept for the next run
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        assert!(again.light_theme());
+        assert_eq!(again.edit(|e| e.surround()), 0xB4B4B4);
+        again.settings_segment(SettingsControl::Pref { pref: Pref::Theme }, 0);
+        assert_eq!((again.theme(), again.edit(|e| e.surround())), (crate::chrome::DARK, 0x141414));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

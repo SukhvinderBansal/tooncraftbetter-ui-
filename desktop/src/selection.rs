@@ -2,8 +2,9 @@
 //! mode list, the More menu, the Soft Edge popover, and the outline of the area being drawn with
 //! the handle closing a lasso. Everything it shows and does is the core's.
 
+use crate::ui::theme;
 use egui::{Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use tooncraft_core::chrome::{self, DARK};
+use tooncraft_core::chrome;
 use tooncraft_core::icons::Icon;
 use tooncraft_core::{SelectionAction, Session, transform_looks};
 
@@ -23,9 +24,9 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
     let icon = |ui: &mut Ui, r: Rect, which: Icon, on: bool, id: &str| {
         let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
         if on {
-            ui.painter().rect_filled(r, l.option_radius, c(l.option_on));
+            ui.painter().rect_filled(r, l.option_radius, c(theme().accent2));
         }
-        icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(50.0, 50.0)), which, c(DARK.foreground));
+        icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(50.0, 50.0)), which, c(theme().foreground));
         response.clicked()
     };
     if icon(ui, rect(0), Icon::Add, !o.subtract, "select add") {
@@ -95,14 +96,14 @@ pub fn more_menu(ui: &mut Ui, session: &Session, anchor: Pos2) -> MoreOutcome {
             &p,
             Rect::from_center_size(pos2(row.left() + 29.0, row.center().y), vec2(38.0, 38.0)),
             tooncraft_core::selection_action_icon(*a),
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         p.text(
             pos2(row.left() + 53.0, row.center().y),
             Align2::LEFT_CENTER,
             tooncraft_core::selection_action_label(*a),
             FontId::proportional(17.0),
-            c(DARK.foreground),
+            c(theme().foreground),
         );
         let area = egui::Area::new(ui.scope_id().with(("selection more row", i)))
             .order(egui::Order::Foreground)
@@ -137,14 +138,14 @@ pub fn soft_edge(ui: &mut Ui, session: &Session, bar: Rect) -> Option<Rect> {
         Align2::LEFT_TOP,
         "Soft Edge",
         semibold(chrome::SOFT_EDGE_TITLE),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     p.text(
         pos2(r.right() - inset, r.top() + inset),
         Align2::RIGHT_TOP,
         format!("{}px", trim(v)),
         FontId::proportional(chrome::SOFT_EDGE_VALUE),
-        c(DARK.foreground),
+        c(theme().foreground),
     );
     let slider = Rect::from_min_size(
         pos2(r.left() + inset, r.top() + chrome::SOFT_EDGE_SLIDER_TOP),
@@ -162,10 +163,10 @@ pub fn soft_edge(ui: &mut Ui, session: &Session, bar: Rect) -> Option<Rect> {
     }
     let t = (v / most).clamp(0.0, 1.0);
     let tx = track.left() + track.width() * t;
-    p.rect_filled(track, 2, c(DARK.slider_track));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(DARK.slider_fill));
+    p.rect_filled(track, 2, c(theme().slider_track));
+    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
     let thumb = if response.dragged() { chrome::SLIDER_THUMB } else { 12.0 };
-    p.circle_filled(pos2(tx, track.center().y), thumb / 2.0, c(DARK.foreground));
+    p.circle_filled(pos2(tx, track.center().y), thumb / 2.0, c(theme().slider_fill));
     Some(r)
 }
 

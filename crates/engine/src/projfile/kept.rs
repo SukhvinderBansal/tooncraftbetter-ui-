@@ -48,8 +48,15 @@ pub const CLIP_ROW: [(&str, &str); 2] = [("id", "TEXT"), ("data", "BLOB")];
 pub const LAYERS: [(&str, &str); 3] = [("id", "TEXT"), ("type", "INTEGER"), ("data", "BLOB")];
 pub const DRAWINGS: [(&str, &str); 2] = [("id", "TEXT"), ("data", "BLOB")];
 
+/// The Library's folders, and the statement that makes their table.
+pub const FOLDERS: [(&str, &str); 5] =
+    [("id", "TEXT"), ("name", "TEXT"), ("lMD", "DATETIME"), ("children", "BLOB"), ("otherData", "BLOB")];
+pub const FOLDERS_SQL: &str = "CREATE TABLE \"folders\" (\"id\" TEXT PRIMARY KEY NOT NULL, \"name\" TEXT NOT NULL, \
+     \"lMD\" DATETIME NOT NULL, \"children\" BLOB NOT NULL, \"otherData\" BLOB)";
+
 /// The project database's tables we read, and a scene's.
-pub const PROJECT_TABLES: [&str; 8] = [
+pub const PROJECT_TABLES: [&str; 9] = [
+    "folders",
     "meta_i",
     "meta_d",
     "scenes",

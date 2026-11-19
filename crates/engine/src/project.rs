@@ -524,6 +524,8 @@ pub struct Project {
     pub scenes: Vec<Clip>,
     /// Its symbol clips (each with its own canvas), shown by symbol layers.
     pub symbols: Vec<Symbol>,
+    /// The Library's folders over its clips.
+    pub folders: Vec<crate::folders::Folder>,
     /// Its own UUID and those its objects have in its file.
     pub file: FileIds,
     next_id: Id,
@@ -547,6 +549,7 @@ impl Project {
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             scenes: Vec::new(),
             symbols: Vec::new(),
+            folders: Vec::new(),
             file: FileIds::new(),
             next_id: 1,
         }

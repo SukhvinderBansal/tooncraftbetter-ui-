@@ -7,13 +7,51 @@
 //! Opening a clip from the Library is no undo step; the breadcrumb leads back to where the editor
 //! was, with nothing drawn behind it. Renaming a clip is no undo step either; the rest are one each.
 //! The Videos and Audio Clips tabs list the project's videos and sounds, which it has none of yet.
+//!
+//! Folders: one tree for all three tabs. The sheet shows what the open folder holds (a tap on a
+//! folder opens it, its name with the back chevron leads out); the header's add folder button
+//! makes "Unnamed" there; a folder's name is edited in place (an undo step, kept as typed); select
+//! mode duplicates folders whole and deletes them with everything in them. A cell dragged onto a
+//! folder goes into it, onto a clip makes a new folder holding both, onto the cells' ground goes
+//! into the open folder; held over a folder (or the back button) for 1.8 seconds, it opens it
+//! (goes back), the target flickering for the last 0.8.
 
 use tooncraft_engine::clips::InsertAt;
+use tooncraft_engine::folders::{FolderItem, NEW_FOLDER_NAME};
 use tooncraft_engine::project::{Id, Project};
 
 use super::{Editor, open_clip};
 use crate::Thumbnail;
-use crate::library::{ProjectConfig, SortOrder, UNNAMED, ViewMode};
+use crate::library::{ProjectConfig, SortOrder, UNNAMED, ViewMode, folder_detail};
+
+/// How long a dragged cell rests on a folder (or the back button) before it opens it (goes back);
+/// from when, the target flickering; and how fast.
+pub const HOVER_OPEN: f64 = 1.8;
+pub const FLICKER_FROM: f64 = 1.0;
+pub const FLICKER_STEP: f64 = 0.15;
+
+/// What the sheet says when a folder was copied without its videos and sounds.
+pub const FOLDER_COPY_NOTICE: &str = "Videos and sounds can't be duplicated: the folder was copied without them.";
+
+/// What a cell of the Library shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LibraryItemKind {
+    Clip,
+    Folder,
+}
+
+/// What a dragged cell is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LibraryDropTarget {
+    /// A cell, a folder's or a clip's.
+    Item { id: u64 },
+    /// The open folder's name with its back chevron.
+    Back,
+    /// The cells' ground, away from any cell.
+    Grid,
+    /// Anything else.
+    Outside,
+}
 
 /// The Library's tabs, in their order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
@@ -83,12 +121,13 @@ pub struct ClipActionState {
 /// One cell of the Library.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ClipLibraryItem {
-    /// The clip's id.
+    /// The clip's or folder's id.
     pub id: u64,
+    pub kind: LibraryItemKind,
     pub name: String,
-    /// The line under the name: "1920 x 1080px 24fps".
+    /// The line under the name: "1920 x 1080px 24fps", "3 items".
     pub detail: String,
-    /// Its canvas, for the thumbnail's shape.
+    /// A clip's canvas, for the thumbnail's shape (none for a folder).
     pub width: u32,
     pub height: u32,
     pub selected: bool,
@@ -97,8 +136,11 @@ pub struct ClipLibraryItem {
 }
 
 /// Everything the Library sheet shows.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ClipLibraryView {
+    /// "Library", or the open folder's name (shown with the back chevron).
+    pub title: String,
+    pub in_folder: bool,
     pub tab: LibraryTab,
     pub selecting: bool,
     pub search: String,
@@ -107,6 +149,23 @@ pub struct ClipLibraryView {
     pub items: Vec<ClipLibraryItem>,
     /// Select mode's bar.
     pub actions: Vec<ClipActionState>,
+    /// The cells being dragged (the first under the pointer); the cell a drop there would land
+    /// on, or the back button; and how opaque that target shows (it flickers before opening).
+    pub dragging: Vec<u64>,
+    pub drop_target: Option<u64>,
+    pub drop_back: bool,
+    pub drop_alpha: f32,
+    /// A message to show (and dismiss).
+    pub notice: Option<String>,
+}
+
+/// A drag of cells under way.
+#[derive(Clone, Debug)]
+pub(crate) struct Drag {
+    items: Vec<Id>,
+    over: LibraryDropTarget,
+    since: f64,
+    alpha: f32,
 }
 
 /// What the Library keeps while the editor is open: its tab (kept between openings), for one
@@ -124,6 +183,10 @@ pub(crate) struct LibraryState {
     /// goes into the current drawing (else a new row).
     pub first_frame: bool,
     pub into_drawing: bool,
+    /// The folders opened, outermost first (the last is the open one while it is there).
+    pub open: Vec<Id>,
+    pub drag: Option<Drag>,
+    pub notice: Option<String>,
 }
 
 impl Default for LibraryState {
@@ -137,6 +200,9 @@ impl Default for LibraryState {
             view: ViewMode::Grid,
             first_frame: false,
             into_drawing: false,
+            open: Vec::new(),
+            drag: None,
+            notice: None,
         }
     }
 }
@@ -175,50 +241,100 @@ impl Editor {
         st.selecting = false;
         st.checked.clear();
         st.search.clear();
+        st.drag = None;
+        st.notice = None;
         self.changed();
     }
 
-    /// The clips the Animation Clips tab lists, in its order (searched).
-    fn listed_clips(&self) -> Vec<Id> {
+    /// What `id` names in the Library: a folder or a symbol clip.
+    fn library_item(&self, id: Id) -> Option<FolderItem> {
+        if self.project.folder(id).is_some() {
+            Some(FolderItem::Folder(id))
+        } else if self.project.symbol(id).is_some() {
+            Some(FolderItem::Clip(id))
+        } else {
+            None
+        }
+    }
+
+    /// The folder open in the Library: the last one opened, while it is there (else the root).
+    pub(crate) fn open_folder(&self) -> Option<Id> {
+        self.clip_library.open.last().copied().filter(|f| self.project.folder(*f).is_some())
+    }
+
+    /// What the open folder holds that the tab lists (every folder; clips on Animation Clips), in
+    /// its order (searched): by name; by kind, folders first; by date, folders first, the latest
+    /// changed first, then the clips, the newest made first (the project keeps no dates of change
+    /// for its clips).
+    fn listed_items(&self) -> Vec<FolderItem> {
         let st = &self.clip_library;
-        if st.tab != LibraryTab::AnimationClips {
-            return Vec::new();
-        }
-        let mut clips: Vec<(usize, Id, String)> = self
+        let clips_tab = st.tab == LibraryTab::AnimationClips;
+        let made = |id: Id| self.project.symbols.iter().position(|s| s.clip.id == id).unwrap_or(0);
+        let mut items: Vec<(usize, FolderItem, String, i64)> = self
             .project
-            .symbols
-            .iter()
+            .folder_items(self.open_folder())
+            .into_iter()
             .enumerate()
-            .filter(|(_, s)| found(&s.clip.name, &st.search))
-            .map(|(i, s)| (i, s.clip.id, folded(&s.clip.name)))
+            .filter_map(|(i, item)| {
+                let (name, date) = match &item {
+                    FolderItem::Folder(f) => {
+                        let f = self.project.folder(*f)?;
+                        (f.name.clone(), f.modified)
+                    }
+                    FolderItem::Clip(c) if clips_tab => (self.project.symbol(*c)?.clip.name.clone(), made(*c) as i64),
+                    _ => return None,
+                };
+                found(&name, &st.search).then(|| (i, item, folded(&name), date))
+            })
             .collect();
+        let not_folder = |a: &FolderItem| !matches!(a, FolderItem::Folder(_));
         match st.sort {
-            // the newest made first: the project keeps no dates of change for its clips
-            SortOrder::LastModified | SortOrder::LastCreated => clips.reverse(),
-            // folders first (there are none yet), then by name
-            SortOrder::Name | SortOrder::Kind => clips.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0))),
+            SortOrder::LastModified | SortOrder::LastCreated => {
+                items.sort_by(|a, b| not_folder(&a.1).cmp(&not_folder(&b.1)).then(b.3.cmp(&a.3)).then(a.0.cmp(&b.0)))
+            }
+            SortOrder::Name => items.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0))),
+            SortOrder::Kind => {
+                items.sort_by(|a, b| not_folder(&a.1).cmp(&not_folder(&b.1)).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)))
+            }
         }
-        clips.into_iter().map(|(_, id, _)| id).collect()
+        items.into_iter().map(|(_, item, _, _)| item).collect()
     }
 
     /// The Library as it shows now.
     pub fn clip_library(&self) -> ClipLibraryView {
         let st = &self.clip_library;
         let items = self
-            .listed_clips()
+            .listed_items()
             .into_iter()
-            .filter_map(|id| self.project.symbol(id))
-            .map(|s| ClipLibraryItem {
-                id: s.clip.id,
-                name: s.clip.name.clone(),
-                detail: format!("{} x {}px {}fps", s.width, s.height, s.clip.fps),
-                width: s.width,
-                height: s.height,
-                selected: st.checked.contains(&s.clip.id),
-                version: self.revision,
+            .filter_map(|item| match item {
+                FolderItem::Folder(f) => self.project.folder(f).map(|folder| ClipLibraryItem {
+                    id: f,
+                    kind: LibraryItemKind::Folder,
+                    name: folder.name.clone(),
+                    detail: folder_detail(self.project.folder_items(Some(f)).len()),
+                    width: 0,
+                    height: 0,
+                    selected: st.checked.contains(&f),
+                    version: self.revision,
+                }),
+                FolderItem::Clip(c) => self.project.symbol(c).map(|s| ClipLibraryItem {
+                    id: c,
+                    kind: LibraryItemKind::Clip,
+                    name: s.clip.name.clone(),
+                    detail: format!("{} x {}px {}fps", s.width, s.height, s.clip.fps),
+                    width: s.width,
+                    height: s.height,
+                    selected: st.checked.contains(&c),
+                    version: self.revision,
+                }),
+                FolderItem::Kept(_) => None,
             })
             .collect();
+        let open = self.open_folder();
+        let drag = st.drag.as_ref();
         ClipLibraryView {
+            title: open.and_then(|f| self.project.folder(f)).map_or_else(|| "Library".to_owned(), |f| f.name.clone()),
+            in_folder: open.is_some(),
             tab: st.tab,
             selecting: st.selecting,
             search: st.search.clone(),
@@ -226,22 +342,31 @@ impl Editor {
             view: st.view,
             items,
             actions: self.clip_actions(),
+            dragging: drag.map(|d| d.items.clone()).unwrap_or_default(),
+            drop_target: drag.and_then(|d| match d.over {
+                LibraryDropTarget::Item { id } if self.drop_accepted(d, id) => Some(id),
+                _ => None,
+            }),
+            drop_back: drag.is_some_and(|d| d.over == LibraryDropTarget::Back && open.is_some()),
+            drop_alpha: drag.map_or(1.0, |d| d.alpha),
+            notice: st.notice.clone(),
         }
     }
 
     /// Select mode's bar: Insert, Edit (on the Animation Clips tab) and Rename want one clip
-    /// checked, Duplicate and Delete one or more; Export isn't made yet.
+    /// checked, Duplicate and Delete one or more clips or folders; Export isn't made yet.
     fn clip_actions(&self) -> Vec<ClipActionState> {
         let st = &self.clip_library;
-        let checked = st.checked.iter().filter(|id| self.project.symbol(**id).is_some()).count();
+        let checked: Vec<FolderItem> = st.checked.iter().filter_map(|id| self.library_item(*id)).collect();
+        let one_clip = matches!(checked.as_slice(), [FolderItem::Clip(_)]);
         ClipAction::ALL
             .iter()
             .map(|&action| ClipActionState {
                 action,
                 shown: action != ClipAction::Edit || st.tab == LibraryTab::AnimationClips,
                 enabled: match action {
-                    ClipAction::Insert | ClipAction::Edit | ClipAction::Rename => checked == 1,
-                    ClipAction::Duplicate | ClipAction::Delete => checked >= 1,
+                    ClipAction::Insert | ClipAction::Edit | ClipAction::Rename => one_clip,
+                    ClipAction::Duplicate | ClipAction::Delete => !checked.is_empty(),
                     ClipAction::Export => false,
                 },
             })
@@ -292,8 +417,8 @@ impl Editor {
         self.clip_library.into_drawing = into_drawing;
     }
 
-    /// A tap on clip `id`: in select mode it is checked or unchecked (false); else it goes in as a
-    /// symbol, and the Library is to close (true).
+    /// A tap on cell `id`: in select mode it is checked or unchecked (false); else a folder opens
+    /// (false), a clip goes in as a symbol and the Library is to close (true).
     pub fn library_tap(&mut self, id: Id) -> bool {
         if self.clip_library.selecting {
             let checked = &mut self.clip_library.checked;
@@ -306,7 +431,171 @@ impl Editor {
             self.changed();
             return false;
         }
+        if self.project.folder(id).is_some() {
+            self.open_library_folder(id, true);
+            return false;
+        }
         self.insert_clip(id)
+    }
+
+    /// Folder `id` opened (one already on the way there: back to it), the search cleared, and
+    /// with `fresh` nothing checked.
+    fn open_library_folder(&mut self, id: Id, fresh: bool) {
+        let st = &mut self.clip_library;
+        match st.open.iter().position(|f| *f == id) {
+            Some(i) => st.open.truncate(i + 1),
+            None => st.open.push(id),
+        }
+        st.search.clear();
+        if fresh {
+            st.checked.clear();
+        }
+        self.changed();
+    }
+
+    /// The open folder's name tapped: out to the folder holding it (or the root). Whether one
+    /// was open.
+    pub fn library_back(&mut self) -> bool {
+        let Some(open) = self.open_folder() else {
+            self.clip_library.open.clear();
+            return false;
+        };
+        let parent = self.project.parent_folder(&FolderItem::Folder(open));
+        let st = &mut self.clip_library;
+        match parent.and_then(|p| st.open.iter().position(|f| *f == p)) {
+            Some(i) => st.open.truncate(i + 1),
+            None => {
+                st.open.clear();
+                st.open.extend(parent);
+            }
+        }
+        st.search.clear();
+        self.changed();
+        true
+    }
+
+    /// The header's add folder button: a new folder "Unnamed" in the open folder (one undo step),
+    /// whose name the interface then edits. Its id.
+    pub fn add_library_folder(&mut self) -> Option<Id> {
+        let (open, now) = (self.open_folder(), crate::unix_now_ms());
+        let mut made = None;
+        self.step(|e| {
+            made = Some(e.project.new_folder(NEW_FOLDER_NAME, open, now));
+            true
+        });
+        made
+    }
+
+    /// The message shown was dismissed.
+    pub fn dismiss_library_notice(&mut self) {
+        if self.clip_library.notice.take().is_some() {
+            self.changed();
+        }
+    }
+
+    /// Whether the cells `drag` carries can be dropped on cell `id`: a folder not among them, or a
+    /// clip not among them when no folder is.
+    fn drop_accepted(&self, drag: &Drag, id: Id) -> bool {
+        if drag.items.contains(&id) {
+            return false;
+        }
+        match self.library_item(id) {
+            Some(FolderItem::Folder(_)) => true,
+            Some(FolderItem::Clip(_)) => !drag.items.iter().any(|i| self.project.folder(*i).is_some()),
+            _ => false,
+        }
+    }
+
+    /// A drag of cell `id` begins: with it, every cell checked if it is.
+    pub fn library_drag_start(&mut self, id: Id) {
+        if self.library_item(id).is_none() {
+            return;
+        }
+        let st = &self.clip_library;
+        let items: Vec<Id> = if st.checked.contains(&id) {
+            st.checked.iter().copied().filter(|c| self.library_item(*c).is_some()).collect()
+        } else {
+            vec![id]
+        };
+        self.clip_library.drag = Some(Drag { items, over: LibraryDropTarget::Outside, since: 0.0, alpha: 1.0 });
+        self.changed();
+    }
+
+    /// The dragged cells are over `target` at `now` (seconds, any clock): resting on a folder (or
+    /// the back button) for 1.8 seconds opens it (goes back), flickering over the last 0.8.
+    pub fn library_drag_over(&mut self, target: LibraryDropTarget, now: f64) {
+        let Some(mut drag) = self.clip_library.drag.take() else { return };
+        let before = (drag.over, drag.alpha);
+        if drag.over != target {
+            drag.over = target;
+            drag.since = now;
+        }
+        let waits = match target {
+            LibraryDropTarget::Item { id } => self.project.folder(id).is_some() && !drag.items.contains(&id),
+            LibraryDropTarget::Back => self.open_folder().is_some(),
+            _ => false,
+        };
+        let elapsed = now - drag.since;
+        drag.alpha = 1.0;
+        if waits && elapsed >= HOVER_OPEN {
+            match target {
+                LibraryDropTarget::Item { id } => self.open_library_folder(id, false),
+                _ => {
+                    self.library_back();
+                }
+            }
+            // what lies under the pointer now is told next
+            drag.over = LibraryDropTarget::Outside;
+            drag.since = now;
+        } else if waits && elapsed >= FLICKER_FROM {
+            let step = ((elapsed - FLICKER_FROM) / FLICKER_STEP).floor() as i64;
+            drag.alpha = if step % 2 == 0 { 0.5 } else { 1.0 };
+        }
+        if (drag.over, drag.alpha) != before {
+            self.changed();
+        }
+        self.clip_library.drag = Some(drag);
+    }
+
+    /// The dragged cells let go over `target`: onto a folder they go into it, onto a clip a new
+    /// folder "Unnamed" in the open folder takes them and it (two undo steps; its id is handed
+    /// back for its name to be edited), onto the cells' ground they go into the open folder. A
+    /// drop that moved something leaves select mode.
+    pub fn library_drop(&mut self, target: LibraryDropTarget) -> Option<Id> {
+        let drag = self.clip_library.drag.take()?;
+        self.changed();
+        let items: Vec<FolderItem> = drag.items.iter().filter_map(|id| self.library_item(*id)).collect();
+        let (open, now) = (self.open_folder(), crate::unix_now_ms());
+        let mut made = None;
+        let moved = match target {
+            LibraryDropTarget::Item { id } if self.drop_accepted(&drag, id) => match self.library_item(id) {
+                Some(FolderItem::Folder(f)) => self.step(|e| e.project.move_to_folder(&items, Some(f), now)),
+                Some(FolderItem::Clip(c)) => {
+                    self.step(|e| {
+                        made = Some(e.project.new_folder(NEW_FOLDER_NAME, open, now));
+                        true
+                    });
+                    let mut all = items.clone();
+                    all.push(FolderItem::Clip(c));
+                    made.is_some_and(|f| self.step(|e| e.project.move_to_folder(&all, Some(f), now)))
+                }
+                _ => false,
+            },
+            LibraryDropTarget::Grid => self.step(|e| e.project.move_to_folder(&items, open, now)),
+            _ => false,
+        };
+        if moved {
+            self.clip_library.selecting = false;
+            self.clip_library.checked.clear();
+        }
+        made
+    }
+
+    /// The drag called off.
+    pub fn library_drag_cancel(&mut self) {
+        if self.clip_library.drag.take().is_some() {
+            self.changed();
+        }
     }
 
     /// A long press on clip `id`: select mode, with it checked.
@@ -319,7 +608,7 @@ impl Editor {
         self.changed();
     }
 
-    /// The one clip checked, if exactly one is.
+    /// The one clip checked, if exactly one cell is and it is a clip.
     pub fn library_checked_one(&self) -> Option<Id> {
         match self.clip_library.checked.as_slice() {
             [id] => Some(*id).filter(|id| self.project.symbol(*id).is_some()),
@@ -343,11 +632,11 @@ impl Editor {
             ClipAction::Insert => one.is_some_and(|id| self.insert_clip(id)),
             ClipAction::Edit => one.is_some_and(|id| self.edit_library_clip(id)),
             ClipAction::Duplicate => {
-                self.duplicate_clips(&checked);
+                self.duplicate_items(&checked);
                 false
             }
             ClipAction::Delete => {
-                self.delete_clips(&checked);
+                self.delete_items(&checked);
                 false
             }
             ClipAction::Rename | ClipAction::Export => false,
@@ -465,17 +754,24 @@ impl Editor {
     /// of the size and rate asked for, on the Animation Clips tab, opened to edit. One undo step.
     pub fn create_animation_clip(&mut self, config: &ProjectConfig) -> bool {
         let config = crate::library::checked_project_config(config.clone());
+        let (open, now) = (self.open_folder(), crate::unix_now_ms());
         let mut made = None;
         let done = self.step(|e| {
-            made = Some(e.project.new_clip(&config.name, (config.width, config.height), config.fps));
+            let id = e.project.new_clip(&config.name, (config.width, config.height), config.fps);
+            e.project.move_to_folder(&[FolderItem::Clip(id)], open, now);
+            made = Some(id);
             true
         });
         self.clip_library.tab = LibraryTab::AnimationClips;
         done && made.is_some_and(|id| self.edit_library_clip(id))
     }
 
-    /// Clip `id` renamed `name` (an empty name keeps the old one). No undo step.
+    /// Clip `id` renamed `name` (an empty name keeps the old one), no undo step; or folder `id`,
+    /// as typed (empty too), one undo step.
     pub fn rename_clip(&mut self, id: Id, name: &str) -> bool {
+        if self.project.folder(id).is_some() {
+            return self.step(|e| e.project.rename_folder(id, name));
+        }
         let name = name.trim();
         let Some(s) = self.project.symbol_mut(id).filter(|_| !name.is_empty()) else { return false };
         if s.clip.name == name {
@@ -486,24 +782,74 @@ impl Editor {
         true
     }
 
-    /// Copies of `clips` ("<name> Copy", each right after its own). One undo step.
-    fn duplicate_clips(&mut self, clips: &[Id]) -> bool {
-        self.step(|e| {
+    /// Copies of the clips and folders `ids` ("<name> Copy", each clip right after its own, in
+    /// its folder; each folder beside its own, with copies of what it holds but videos and
+    /// sounds, which a notice then tells of). One undo step.
+    fn duplicate_items(&mut self, ids: &[Id]) -> bool {
+        let now = crate::unix_now_ms();
+        let mut skipped = false;
+        let done = self.step(|e| {
             let mut any = false;
-            for &id in clips {
-                any |= e.project.duplicate_symbol(id).is_some();
+            for &id in ids {
+                match e.library_item(id) {
+                    Some(FolderItem::Folder(f)) => {
+                        if let Some((_, left_out)) = e.project.duplicate_folder(f, now) {
+                            any = true;
+                            skipped |= left_out;
+                        }
+                    }
+                    Some(FolderItem::Clip(c)) => {
+                        if let Some(copy) = e.project.duplicate_symbol(c) {
+                            e.project.file_beside(c, copy, now);
+                            any = true;
+                        }
+                    }
+                    _ => {}
+                }
             }
             any
-        })
+        });
+        if skipped {
+            self.clip_library.notice = Some(FOLDER_COPY_NOTICE.to_owned());
+            self.changed();
+        }
+        done
     }
 
-    /// `clips` taken out of the project, no questions asked; symbol layers showing them show
-    /// nothing. One that is open closes: the first scene opens. One undo step.
-    fn delete_clips(&mut self, clips: &[Id]) -> bool {
+    /// The clips and folders `ids` taken out of the project, no questions asked, folders with
+    /// every folder and clip in them (videos and sounds in them stay, at the root); symbol layers
+    /// showing a clip deleted show nothing. A clip open closes: the first scene opens. One undo
+    /// step.
+    fn delete_items(&mut self, ids: &[Id]) -> bool {
+        let now = crate::unix_now_ms();
+        let mut clips: Vec<Id> = Vec::new();
+        let mut folders: Vec<Id> = Vec::new();
+        for &id in ids {
+            match self.library_item(id) {
+                Some(FolderItem::Folder(f)) => {
+                    folders.push(f);
+                    for item in self.project.folder_contents(f) {
+                        if let FolderItem::Clip(c) = item
+                            && self.project.symbol(c).is_some()
+                            && !clips.contains(&c)
+                        {
+                            clips.push(c);
+                        }
+                    }
+                }
+                Some(FolderItem::Clip(c)) if !clips.contains(&c) => clips.push(c),
+                _ => {}
+            }
+        }
         let open_one = self.entered.iter().any(|e| clips.contains(&e.clip));
         self.step(|e| {
             let mut any = false;
-            for &id in clips {
+            for &f in &folders {
+                any |= e.project.folder(f).is_some();
+                e.project.remove_folder(f, now);
+            }
+            for &id in &clips {
+                e.project.unfile(&FolderItem::Clip(id), now);
                 any |= e.project.delete_symbol(id);
             }
             if any && open_one {
@@ -513,6 +859,38 @@ impl Editor {
             }
             any
         })
+    }
+
+    /// Clips of the pictures `pictures` (each with the name of its file) in the open folder, at
+    /// the open clip's rate, one undo step. How many were made.
+    pub(crate) fn import_pictures(&mut self, pictures: &[(String, crate::library_import::Picture)]) -> u32 {
+        if pictures.is_empty() {
+            return 0;
+        }
+        let fps = self.clip().map_or(tooncraft_engine::project::DEFAULT_FPS, |c| c.fps);
+        let (open, now) = (self.open_folder(), crate::unix_now_ms());
+        let mut made = 0;
+        self.step(|e| {
+            for (name, picture) in pictures {
+                let frames: Vec<(Vec<u8>, u32)> = picture
+                    .frames
+                    .iter()
+                    .map(|(px, ms)| (px.clone(), crate::library_import::frames_for(*ms, fps)))
+                    .collect();
+                let id = e.project.picture_clip(
+                    &crate::library_import::clip_name(name),
+                    (picture.width, picture.height),
+                    fps,
+                    &frames,
+                );
+                e.project.move_to_folder(&[FolderItem::Clip(id)], open, now);
+                made += 1;
+            }
+            made > 0
+        });
+        self.clip_library.tab = LibraryTab::AnimationClips;
+        self.changed();
+        made
     }
 
     /// Clip `id`'s picture cut to fill `width` × `height` pixels (premultiplied RGBA).
@@ -664,5 +1042,196 @@ mod tests {
         assert_eq!(e.project.symbols.len(), 2);
         assert!(e.undo());
         assert_eq!(e.project.symbols.len(), 1);
+    }
+
+    fn listed(e: &Editor) -> Vec<(String, LibraryItemKind)> {
+        e.clip_library().items.iter().map(|i| (i.name.clone(), i.kind)).collect()
+    }
+
+    fn named(items: &[(&str, LibraryItemKind)]) -> Vec<(String, LibraryItemKind)> {
+        items.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect()
+    }
+
+    const FOLDER: LibraryItemKind = LibraryItemKind::Folder;
+    const CLIP: LibraryItemKind = LibraryItemKind::Clip;
+
+    #[test]
+    fn a_new_folder_opens_lists_what_it_holds_and_leads_back() {
+        let mut e = editor();
+        let sym = e.project.symbols[0].clip.id;
+        let f = e.add_library_folder().unwrap();
+        let v = e.clip_library();
+        assert_eq!((v.title.as_str(), v.in_folder), ("Library", false));
+        assert_eq!(listed(&e), named(&[("Unnamed", FOLDER), ("Symbol 1", CLIP)]));
+        assert_eq!(v.items[0].detail, "0 items");
+        // one undo step
+        assert!(e.undo());
+        assert!(e.project.folders.is_empty());
+        assert!(e.redo());
+        // the clip dragged onto it goes in
+        e.library_drag_start(sym);
+        e.library_drag_over(LibraryDropTarget::Item { id: f }, 10.0);
+        assert_eq!(e.clip_library().drop_target, Some(f));
+        assert_eq!(e.library_drop(LibraryDropTarget::Item { id: f }), None);
+        assert_eq!(listed(&e), named(&[("Unnamed", FOLDER)]));
+        assert_eq!(e.clip_library().items[0].detail, "1 item");
+        // folders show on every tab
+        e.set_library_tab(LibraryTab::Videos);
+        assert_eq!(listed(&e), named(&[("Unnamed", FOLDER)]));
+        e.set_library_tab(LibraryTab::AnimationClips);
+        // a tap opens it, its name the title
+        assert!(!e.library_tap(f));
+        let v = e.clip_library();
+        assert_eq!((v.title.as_str(), v.in_folder), ("Unnamed", true));
+        assert_eq!(listed(&e), named(&[("Symbol 1", CLIP)]));
+        // a clip made in it goes in it
+        assert!(e.create_animation_clip(&ProjectConfig { name: "Walk".into(), ..e.animation_clip_config() }));
+        assert!(e.leave_symbol());
+        assert_eq!(listed(&e), named(&[("Walk", CLIP), ("Symbol 1", CLIP)]));
+        // and back out
+        assert!(e.library_back());
+        assert!(!e.clip_library().in_folder);
+        assert!(!e.library_back());
+        // undone until the folder goes, the view is back at the root
+        assert!(!e.library_tap(f));
+        assert!(e.clip_library().in_folder);
+        while !e.project.folders.is_empty() {
+            assert!(e.undo());
+        }
+        assert!(!e.clip_library().in_folder);
+    }
+
+    #[test]
+    fn a_folder_renamed_is_an_undo_step_and_keeps_its_name_as_typed() {
+        let mut e = editor();
+        let f = e.add_library_folder().unwrap();
+        assert!(e.rename_clip(f, " Walks "));
+        assert_eq!(e.project.folder(f).unwrap().name, " Walks ");
+        assert!(e.rename_clip(f, ""));
+        assert_eq!(e.project.folder(f).unwrap().name, "");
+        assert!(!e.rename_clip(f, ""));
+        assert!(e.undo());
+        assert_eq!(e.project.folder(f).unwrap().name, " Walks ");
+    }
+
+    #[test]
+    fn a_clip_dropped_on_a_clip_makes_a_folder_holding_both_and_resting_on_a_folder_opens_it() {
+        let mut e = editor();
+        let a = e.project.symbols[0].clip.id;
+        assert!(e.create_animation_clip(&ProjectConfig { name: "B".into(), ..e.animation_clip_config() }));
+        let b = e.open_symbol().unwrap();
+        assert!(e.leave_symbol());
+        e.library_long_press(a);
+        e.library_drag_start(a);
+        assert_eq!(e.clip_library().dragging, [a]);
+        let made = e.library_drop(LibraryDropTarget::Item { id: b }).unwrap();
+        assert_eq!(e.project.folder(made).unwrap().name, "Unnamed");
+        assert_eq!(listed(&e), named(&[("Unnamed", FOLDER)]));
+        assert_eq!(e.project.folder_items(Some(made)).len(), 2);
+        assert!(!e.clip_library().selecting);
+        // two undo steps: the move, then the folder
+        assert!(e.undo());
+        assert_eq!(e.project.folder_items(Some(made)).len(), 0);
+        assert!(e.redo());
+        // a new folder at the root; a clip of the first dragged out onto it
+        let g = e.add_library_folder().unwrap();
+        assert!(!e.library_tap(made));
+        e.library_drag_start(a);
+        assert!(e.library_back());
+        e.library_drag_over(LibraryDropTarget::Item { id: g }, 0.0);
+        e.library_drag_over(LibraryDropTarget::Item { id: g }, 0.9);
+        assert_eq!(e.clip_library().drop_alpha, 1.0);
+        // it flickers over the last 0.8 seconds, then opens
+        e.library_drag_over(LibraryDropTarget::Item { id: g }, 1.05);
+        assert_eq!(e.clip_library().drop_alpha, 0.5);
+        e.library_drag_over(LibraryDropTarget::Item { id: g }, 1.2);
+        assert_eq!(e.clip_library().drop_alpha, 1.0);
+        assert!(!e.clip_library().in_folder);
+        e.library_drag_over(LibraryDropTarget::Item { id: g }, 1.8);
+        let v = e.clip_library();
+        assert!(v.in_folder && v.drop_target.is_none());
+        assert_eq!(e.library_drop(LibraryDropTarget::Grid), None);
+        assert_eq!(e.project.folder_items(Some(g)), [FolderItem::Clip(a)]);
+        // resting on the back button goes back
+        e.library_drag_start(a);
+        e.library_drag_over(LibraryDropTarget::Back, 5.0);
+        assert!(e.clip_library().drop_back);
+        e.library_drag_over(LibraryDropTarget::Back, 6.9);
+        assert!(!e.clip_library().in_folder);
+        e.library_drag_cancel();
+        assert!(e.clip_library().dragging.is_empty());
+        // a folder never drops onto a clip
+        e.library_drag_start(g);
+        assert_eq!(e.library_drop(LibraryDropTarget::Item { id: b }), None);
+        assert_eq!(e.project.folders.len(), 2);
+    }
+
+    #[test]
+    fn select_mode_deletes_folders_with_what_they_hold_and_duplicates_them_whole() {
+        let mut e = editor();
+        let a = e.project.symbols[0].clip.id;
+        let f = e.add_library_folder().unwrap();
+        e.library_drag_start(a);
+        e.library_drop(LibraryDropTarget::Item { id: f });
+        // Insert, Edit and Rename want one clip; a folder can be duplicated and deleted
+        e.library_long_press(f);
+        let enabled = |e: &Editor, a: ClipAction| e.clip_library().actions.iter().any(|s| s.action == a && s.enabled);
+        assert!(!enabled(&e, ClipAction::Insert) && !enabled(&e, ClipAction::Rename));
+        assert!(enabled(&e, ClipAction::Duplicate) && enabled(&e, ClipAction::Delete));
+        assert!(!e.library_action(ClipAction::Duplicate));
+        assert_eq!(listed(&e), named(&[("Unnamed", FOLDER), ("Unnamed Copy", FOLDER)]));
+        let names: Vec<&str> = e.project.symbols.iter().map(|s| s.clip.name.as_str()).collect();
+        assert_eq!(names, ["Symbol 1", "Symbol 1 Copy"]);
+        assert!(e.clip_library().notice.is_none());
+        // deleting the copy deletes its clip too, in one step
+        let copy = e.clip_library().items[1].id;
+        e.library_long_press(copy);
+        assert!(!e.library_action(ClipAction::Delete));
+        assert_eq!(listed(&e), named(&[("Unnamed", FOLDER)]));
+        assert_eq!(e.project.symbols.len(), 1);
+        assert!(e.undo());
+        assert_eq!((e.project.symbols.len(), e.project.folders.len()), (2, 2));
+        // a folder holding a video is copied without it, and the sheet says so
+        e.project.folders[0].children.push(FolderItem::Kept("VID".into()));
+        e.library_long_press(f);
+        e.library_action(ClipAction::Duplicate);
+        assert_eq!(e.clip_library().notice.as_deref(), Some(FOLDER_COPY_NOTICE));
+        e.dismiss_library_notice();
+        assert!(e.clip_library().notice.is_none());
+    }
+
+    #[test]
+    fn a_copy_of_a_clip_in_a_folder_stays_in_it() {
+        let mut e = editor();
+        let a = e.project.symbols[0].clip.id;
+        let f = e.add_library_folder().unwrap();
+        e.library_drag_start(a);
+        e.library_drop(LibraryDropTarget::Item { id: f });
+        assert!(!e.library_tap(f));
+        e.library_long_press(a);
+        e.library_action(ClipAction::Duplicate);
+        assert_eq!(listed(&e), named(&[("Symbol 1 Copy", CLIP), ("Symbol 1", CLIP)]));
+        // a clip deleted leaves its folder
+        e.library_long_press(a);
+        e.library_action(ClipAction::Delete);
+        assert_eq!(e.project.folder_items(Some(f)).len(), 1);
+    }
+
+    #[test]
+    fn folders_sort_with_the_clips() {
+        let mut e = editor();
+        assert!(e.create_animation_clip(&ProjectConfig { name: "Alpha".into(), ..e.animation_clip_config() }));
+        assert!(e.leave_symbol());
+        let f = e.add_library_folder().unwrap();
+        assert!(e.rename_clip(f, "Middle"));
+        // by date: folders first, then the newest clip
+        assert_eq!(listed(&e), named(&[("Middle", FOLDER), ("Alpha", CLIP), ("Symbol 1", CLIP)]));
+        e.set_library_sort(SortOrder::Name);
+        assert_eq!(listed(&e), named(&[("Alpha", CLIP), ("Middle", FOLDER), ("Symbol 1", CLIP)]));
+        e.set_library_sort(SortOrder::Kind);
+        assert_eq!(listed(&e), named(&[("Middle", FOLDER), ("Alpha", CLIP), ("Symbol 1", CLIP)]));
+        // the search finds folders by name
+        e.set_library_search("midd");
+        assert_eq!(listed(&e), named(&[("Middle", FOLDER)]));
     }
 }

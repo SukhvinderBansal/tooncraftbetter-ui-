@@ -49,7 +49,10 @@ mod symbols;
 pub(crate) mod transform;
 mod vector;
 
-pub use clip_library::{ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, LIBRARY_SORTS, LibraryTab};
+pub use clip_library::{
+    ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, LIBRARY_SORTS, LibraryDropTarget, LibraryItemKind,
+    LibraryTab,
+};
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
 pub use groups::Refused;

@@ -1351,13 +1351,23 @@ pub(crate) fn rich_project() -> HashMap<String, Vec<u8>> {
             &[0, 1],
             vec![vec![t("PIX-2"), Cell::Int(1), t("TEX-2"), Cell::Int(0)]],
         ),
-        ours(
+        (
             "folders",
-            &format!("{id}, \"name\" TEXT NOT NULL, \"lMD\" REAL, \"children\" BLOB"),
+            super::kept::FOLDERS_SQL.to_owned(),
             &[0],
+            None,
             vec![
-                vec![t("F-1"), t("Walks"), Cell::Real(1.5), Cell::Blob(b"[]".to_vec())],
-                vec![t("F-2"), t("Runs"), Cell::Null, Cell::Null],
+                // as the app writes it: holding the symbol's clip, the video, the other folder and
+                // an id naming nothing
+                vec![
+                    t("F-1"),
+                    t("Walks"),
+                    t("2025-11-13 10:00:00.250"),
+                    Cell::Blob(br#"["CLP-SYM","VID-1","F-2","GONE-1"]"#.to_vec()),
+                    Cell::Blob(br#"{"cD":"2025-11-13T09:00:00Z"}"#.to_vec()),
+                ],
+                // made by hand: the date a number, the list text, no date it was made
+                vec![t("F-2"), t("Runs"), Cell::Int(1_763_028_000), t("[]"), Cell::Null],
             ],
         ),
         (
@@ -1501,10 +1511,46 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     let (before, after) = (tables(&files["data"]), tables(&written["data"]));
     assert_eq!(after.len(), before.len());
     for (name, rows) in &before {
-        if name != "meta_d" {
+        if name != "meta_d" && name != "folders" {
             assert_eq!(sorted(&after[name]), sorted(rows), "{name}");
         }
     }
+    // the Library's folders: read into the project, written back in the app's own form (the id
+    // naming nothing dropped; the hand-made row's date, list and date made rewritten)
+    let walks = p.folders.iter().find(|f| f.name == "Walks").unwrap();
+    let runs = p.folders.iter().find(|f| f.name == "Runs").unwrap();
+    assert_eq!(
+        walks.children,
+        [
+            crate::folders::FolderItem::Clip(p.symbols[0].clip.id),
+            crate::folders::FolderItem::Kept("VID-1".into()),
+            crate::folders::FolderItem::Folder(runs.id)
+        ]
+    );
+    assert_eq!(
+        (walks.modified, walks.created, runs.modified, runs.created),
+        (1_763_028_000_250, 1_763_024_400, 1_763_028_000_000, 1_763_028_000)
+    );
+    let blob = |b: &[u8]| Cell::Blob(b.to_vec());
+    assert_eq!(
+        sorted(&after["folders"]),
+        sorted(&[
+            vec![
+                t("F-1"),
+                t("Walks"),
+                t("2025-11-13 10:00:00.250"),
+                blob(br#"["CLP-SYM","VID-1","F-2"]"#),
+                blob(br#"{"cD":"2025-11-13T09:00:00Z"}"#),
+            ],
+            vec![
+                t("F-2"),
+                t("Runs"),
+                t("2025-11-13 10:00:00.000"),
+                blob(b"[]"),
+                blob(br#"{"cD":"2025-11-13T10:00:00Z"}"#),
+            ],
+        ])
+    );
     let not_me = |db: &HashMap<String, Vec<Vec<Cell>>>| {
         sorted(&db["meta_d"].iter().filter(|r| r[0] != t("me")).cloned().collect::<Vec<_>>())
     };
@@ -1516,7 +1562,7 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     // columns alone
     let statement =
         |db: &[u8], name: &str| sqlite::open(db).unwrap().tables().into_iter().find(|(n, _)| n == name).unwrap().1;
-    assert_eq!(statement(&written["data"], "folders"), statement(&files["data"], "folders"));
+    assert_eq!(statement(&written["data"], "folders"), super::kept::FOLDERS_SQL);
     assert_eq!(statement(&written["data"], "notes"), "CREATE TABLE \"notes\" (\"n\" INTEGER, \"t\" TEXT)");
     // read again, the same; and written again, the same file
     let again = read(&bytes).unwrap();
@@ -2565,4 +2611,96 @@ fn a_new_clip_and_a_symbol_row_put_in_from_the_library_round_trip() {
     assert_eq!(l.symbol.as_ref().map(|u| u.clip), Some(walk));
     assert_eq!(l.transform.pivot, Some(crate::geom::Vec2::new(12.0, 12.0)));
     assert_eq!(l.transform.position, crate::geom::Vec2::new(20.0, 10.0));
+}
+
+#[test]
+fn library_folders_are_written_as_the_app_writes_them_and_read_back() {
+    use crate::folders::FolderItem;
+    let mut p = Project::new("Folders", 40, 20, 24);
+    let walk = p.new_clip("Walk", (40, 20), 24);
+    let run = p.new_clip("Run", (40, 20), 24);
+    let f = p.new_folder("Cycles", None, 1_763_547_630_457);
+    let g = p.new_folder("", Some(f), 1_763_547_631_000);
+    p.move_to_folder(&[FolderItem::Clip(walk)], Some(g), 1_763_547_632_001);
+    let bytes = write(&p, &crate::projfile::EditState::default(), NOW).unwrap();
+    let (_, files) = unpack(&bytes);
+    let db = sqlite::open(&files["data"]).unwrap();
+    let sql = db.tables().into_iter().find(|(n, _)| n == "folders").unwrap().1;
+    assert_eq!(
+        sql,
+        "CREATE TABLE \"folders\" (\"id\" TEXT PRIMARY KEY NOT NULL, \"name\" TEXT NOT NULL, \"lMD\" DATETIME NOT NULL, \
+         \"children\" BLOB NOT NULL, \"otherData\" BLOB)"
+    );
+    let rows = &tables(&files["data"])["folders"];
+    let uuid = |id| p.file.uuid(Kind::Object, id);
+    let row_of = |id| rows.iter().find(|r| r[0] == Cell::Text(uuid(id))).unwrap().clone();
+    let cycles = row_of(f);
+    assert_eq!(cycles[1], Cell::Text("Cycles".into()));
+    // changed when the sub-folder went in, to the millisecond, UTC
+    assert_eq!(cycles[2], Cell::Text("2025-11-19 10:20:31.000".into()));
+    assert_eq!(cycles[3], Cell::Blob(format!("[\"{}\"]", uuid(g)).into_bytes()));
+    assert_eq!(cycles[4], Cell::Blob(br#"{"cD":"2025-11-19T10:20:30Z"}"#.to_vec()));
+    let sub = row_of(g);
+    assert_eq!(sub[3], Cell::Blob(format!("[\"{}\"]", uuid(walk)).into_bytes()));
+    assert_eq!(sub[2], Cell::Text("2025-11-19 10:20:32.001".into()));
+    let id = uuid(f);
+    assert_eq!(id, id.to_uppercase());
+    // read back: the same tree, the same names and dates
+    let back = read(&bytes).unwrap().project;
+    let by_name = |n: &str| back.folders.iter().find(|x| x.name == n).unwrap();
+    let (cycles, sub) = (by_name("Cycles"), by_name(""));
+    let walk_back = back.symbols.iter().find(|s| s.clip.name == "Walk").unwrap().clip.id;
+    assert_eq!(cycles.children, [FolderItem::Folder(sub.id)]);
+    assert_eq!(sub.children, [FolderItem::Clip(walk_back)]);
+    assert_eq!((cycles.modified, cycles.created), (1_763_547_631_000, 1_763_547_630));
+    assert_eq!(back.folder_items(None).len(), 2, "the folder and Run at the root");
+    assert!(
+        back.folder_items(None)
+            .iter()
+            .any(|i| matches!(i, FolderItem::Clip(c) if back.symbol(*c).unwrap().clip.name == "Run"))
+    );
+    let _ = run;
+    // written again, the same rows
+    let again = write(&back, &crate::projfile::EditState::default(), NOW).unwrap();
+    assert_eq!(sorted(&tables(&unpack(&again).1["data"])["folders"]), sorted(rows));
+}
+
+#[test]
+fn a_folder_row_that_cannot_be_read_holds_nothing_and_never_stops_the_project() {
+    let mut p = Project::new("Folders", 40, 20, 24);
+    p.new_folder("Odd", None, 0);
+    let bytes = write(&p, &crate::projfile::EditState::default(), NOW).unwrap();
+    let (_, mut files) = unpack(&bytes);
+    // the folder's list and date made broken, and a project without the table at all
+    let db = sqlite::open(&files["data"]).unwrap();
+    let mut specs: Vec<(String, String, Vec<Vec<Cell>>)> =
+        db.tables().into_iter().map(|(n, sql)| (n.clone(), sql, db.table(&n).unwrap().rows)).collect();
+    for (name, _, rows) in &mut specs {
+        if name == "folders" {
+            for r in rows.iter_mut() {
+                r[2] = Cell::Text("not a date".into());
+                r[3] = Cell::Blob(b"{oops".to_vec());
+                r[4] = Cell::Blob(b"7".to_vec());
+            }
+        }
+    }
+    let rebuilt = |specs: &[(String, String, Vec<Vec<Cell>>)]| {
+        let tables: Vec<sqlitewrite::NewTable> = specs
+            .iter()
+            .map(|(n, sql, rows)| sqlitewrite::NewTable {
+                sql: Some(sql.as_str()),
+                ..sqlitewrite::NewTable::new(n, &[], &[0], rows.clone())
+            })
+            .collect();
+        sqlitewrite::write(&tables)
+    };
+    files.insert("data".into(), rebuilt(&specs));
+    let back = read(&pack(&files)).unwrap().project;
+    assert_eq!(back.folders.len(), 1);
+    let odd = &back.folders[0];
+    assert!(odd.children.is_empty());
+    assert_eq!((odd.name.as_str(), odd.modified, odd.created), ("Odd", 0, 0));
+    specs.retain(|(n, _, _)| n != "folders");
+    files.insert("data".into(), rebuilt(&specs));
+    assert!(read(&pack(&files)).unwrap().project.folders.is_empty());
 }

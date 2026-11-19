@@ -27,6 +27,7 @@ pub mod icons;
 mod keyframe_api;
 pub mod keys;
 pub mod library;
+mod library_import;
 pub mod palettes;
 pub mod projects;
 mod reorder_api;
@@ -67,7 +68,7 @@ pub use brush_editor::{
 };
 pub use clips_api::{
     ClipAddItem, LIBRARY_SIZES, LibrarySizes, clip_action_label, clip_add_label, clip_add_menu, library_sizes,
-    library_sorts, library_tab_label, library_tabs,
+    library_sorts, library_tab_label, library_tabs, new_folder_name,
 };
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
@@ -75,9 +76,9 @@ pub use editor::cell_strip::StripPicture;
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
-    KeyRowInfo, LOOP_MODES, LayerList, LibraryTab, ListDragView, RowInfo, ScalingMode, SelectionAction, SelectionDash,
-    SelectionMode, SelectionOverlay, SymbolCard, SymbolPath, TimelineInfo, Tool, TransformAction, TransformField,
-    TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, ListDragView, RowInfo,
+    ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, SymbolCard, SymbolPath, TimelineInfo,
+    Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -92,6 +93,7 @@ pub use library::{
     ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,
     TapOutcome, ViewMode,
 };
+pub use library_import::{ImportFile, ImportReport, library_import_endings, library_import_types};
 pub use palettes::{PaletteAction, PaletteError};
 pub use reorder_api::{ListLooks, list_looks};
 pub use selection_api::{
@@ -624,6 +626,13 @@ pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
         let _ = std::fs::remove_file(&beside);
     }
     written
+}
+
+/// Milliseconds since 1970, UTC.
+pub(crate) fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Seconds since 1970, UTC.

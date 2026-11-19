@@ -4,7 +4,7 @@
 
 use crate::Session;
 use crate::Thumbnail;
-use crate::editor::{ClipAction, ClipLibraryView, LIBRARY_SORTS, LibraryTab};
+use crate::editor::{ClipAction, ClipLibraryView, LIBRARY_SORTS, LibraryDropTarget, LibraryTab};
 use crate::library::{ProjectConfig, SortOrder, ViewMode};
 
 /// The Library's tabs, in their order.
@@ -22,6 +22,12 @@ pub fn library_tab_label(tab: LibraryTab) -> String {
 #[uniffi::export]
 pub fn library_sorts() -> Vec<SortOrder> {
     LIBRARY_SORTS.to_vec()
+}
+
+/// The name a new folder of the Library gets (its name field then edited).
+#[uniffi::export]
+pub fn new_folder_name() -> String {
+    tooncraft_engine::folders::NEW_FOLDER_NAME.to_owned()
 }
 
 #[uniffi::export]
@@ -131,10 +137,49 @@ impl Session {
         self.edit(|e| e.set_library_selecting(on));
     }
 
-    /// A tap on clip `id`'s cell: checked or unchecked in select mode (false); else it goes into
-    /// the open clip as a symbol and the Library is to close (true).
+    /// A tap on cell `id`: checked or unchecked in select mode (false); else a folder opens
+    /// (false), or a clip goes into the open clip as a symbol and the Library is to close (true).
     pub fn library_tap(&self, id: u64) -> bool {
         self.edit(|e| e.library_tap(id))
+    }
+
+    /// The open folder's name with its back chevron tapped: out one level. Whether a folder was
+    /// open.
+    pub fn library_back(&self) -> bool {
+        self.edit(|e| e.library_back())
+    }
+
+    /// The header's add folder button: a new folder "Unnamed" in the open folder, whose name is
+    /// then edited in place. Its id.
+    pub fn add_library_folder(&self) -> Option<u64> {
+        self.edit(|e| e.add_library_folder())
+    }
+
+    /// The Library's notice was dismissed.
+    pub fn dismiss_library_notice(&self) {
+        self.edit(|e| e.dismiss_library_notice());
+    }
+
+    /// A drag of cell `id` begins (with every cell checked, if it is).
+    pub fn library_drag_start(&self, id: u64) {
+        self.edit(|e| e.library_drag_start(id));
+    }
+
+    /// The dragged cells are over `target` at `now` (seconds; tell it every frame while they
+    /// rest, for the hover's timer).
+    pub fn library_drag_over(&self, target: LibraryDropTarget, now: f64) {
+        self.edit(|e| e.library_drag_over(target, now));
+    }
+
+    /// The dragged cells let go over `target`. A new folder made to hold them, whose name is
+    /// then edited in place.
+    pub fn library_drop(&self, target: LibraryDropTarget) -> Option<u64> {
+        self.edit(|e| e.library_drop(target))
+    }
+
+    /// The drag called off.
+    pub fn library_drag_cancel(&self) {
+        self.edit(|e| e.library_drag_cancel());
     }
 
     /// A long press on clip `id`'s cell: select mode with it checked.
@@ -152,7 +197,8 @@ impl Session {
         self.edit(|e| e.library_action(action))
     }
 
-    /// Clip `id`'s name edited in place (no undo step; an empty name keeps the old one).
+    /// Clip `id`'s name edited in place (no undo step; an empty name keeps the old one), or
+    /// folder `id`'s (an undo step; kept as typed).
     pub fn rename_clip(&self, id: u64, name: String) -> bool {
         self.edit(|e| e.rename_clip(id, &name))
     }

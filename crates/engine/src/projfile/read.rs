@@ -16,6 +16,7 @@ use super::{EditState, Error, Opened, Source, is_safe_path};
 use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::{self, Effect, EffectKind};
+use crate::folders::{Folder, FolderItem};
 use crate::geom::Vec2;
 use crate::groups::Group;
 use crate::keyframes::{Keyframes, OPACITY};
@@ -76,6 +77,8 @@ struct Head {
     clips: Vec<String>,
     /// The rows of `res_shared_textures`, in our columns' order.
     shared: Vec<Vec<Cell>>,
+    /// The rows of `folders`, in our columns' order.
+    folders: Vec<Vec<Cell>>,
     edit: Option<Value>,
     /// The rest of the project's own parts.
     kept: ProjectKept,
@@ -166,6 +169,7 @@ fn head_fields(record: &Value) -> Head {
         scenes: Vec::new(),
         clips: Vec::new(),
         shared: Vec::new(),
+        folders: Vec::new(),
         edit: None,
         kept: ProjectKept::default(),
     }
@@ -218,6 +222,7 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
     let anim_clips = table_rows(&db, "res_anim_clips", &kept::CLIPS);
     head.clips = anim_clips.iter().filter_map(|r| text_of(r, 0).map(str::to_owned)).collect();
     head.shared = table_rows(&db, "res_shared_textures", &kept::SHARED);
+    head.folders = table_rows(&db, "folders", &kept::FOLDERS);
     head.edit = edit;
     head.kept = ProjectKept {
         meta_i,
@@ -1534,6 +1539,75 @@ impl Reader {
     }
 
     /// The editor's state from the file's, with its UUIDs found among what was read.
+    /// The Library's folders: each row's id, name, dates and what it holds. A child naming
+    /// nothing the project has is dropped; a list that can't be read holds nothing; a missing or
+    /// bad created date is the changed one.
+    fn folders(&mut self, head: &Head) {
+        // the folders' ids first: they hold each other
+        let mut ids: HashMap<String, Id> = HashMap::new();
+        let mut rows = Vec::new();
+        for row in &head.folders {
+            let Some(uuid) = text_of(row, 0).filter(|u| !ids.contains_key(*u)) else { continue };
+            let id = self.project.new_id();
+            if !self.name(Kind::Object, id, Some(uuid)) {
+                self.skip("folder with a name already used");
+                continue;
+            }
+            ids.insert(uuid.to_owned(), id);
+            rows.push((id, row));
+        }
+        let read: HashSet<Id> =
+            self.project.scenes.iter().map(|c| c.id).chain(self.project.symbols.iter().map(|s| s.clip.id)).collect();
+        let kept: HashSet<&str> = [&head.kept.anim_clips, &head.kept.video_clips, &head.kept.audio_clips]
+            .into_iter()
+            .flatten()
+            .filter_map(|r| text_of(r, 0))
+            .collect();
+        for (id, row) in rows {
+            let modified = match row.get(2) {
+                Some(Cell::Text(t)) => super::json::parse_database_date(t),
+                Some(Cell::Int(i)) => i.checked_mul(1000),
+                Some(Cell::Real(f)) if f.is_finite() => Some((f * 1000.0).round() as i64),
+                _ => None,
+            }
+            .unwrap_or(0);
+            let created = row
+                .get(4)
+                .and_then(Cell::as_bytes)
+                .and_then(parse)
+                .and_then(|v| str_at(&v, "cD").and_then(super::json::parse_date))
+                .unwrap_or(modified.div_euclid(1000));
+            let listed: Vec<String> = row
+                .get(3)
+                .and_then(Cell::as_bytes)
+                .and_then(parse)
+                .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect()))
+                .unwrap_or_default();
+            let mut children: Vec<FolderItem> = Vec::new();
+            for uuid in &listed {
+                let child = if let Some(f) = ids.get(uuid) {
+                    FolderItem::Folder(*f)
+                } else if let Some(c) = self.clip_ids.get(uuid).filter(|c| read.contains(c)) {
+                    FolderItem::Clip(*c)
+                } else if kept.contains(uuid.as_str()) {
+                    FolderItem::Kept(uuid.clone())
+                } else {
+                    continue;
+                };
+                if !children.contains(&child) {
+                    children.push(child);
+                }
+            }
+            let name = match row.get(1) {
+                Some(Cell::Text(t)) => t.clone(),
+                Some(Cell::Int(i)) => i.to_string(),
+                Some(Cell::Real(f)) => f.to_string(),
+                _ => String::new(),
+            };
+            self.project.folders.push(Folder { id, name, modified, created, children });
+        }
+    }
+
     fn edit_state(&self, e: &Value, scenes: &[String]) -> EditState {
         let mut st = EditState::default();
         if i64_at(e, "v").is_some_and(|v| v > EDIT_VERSION) {
@@ -1943,6 +2017,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             Err(ClipError::Damaged) => r.skip("damaged symbol"),
         }
     }
+    r.folders(&head);
     // picture rows no layer of ours holds: with the kept layer they belong to, else the project's
     for (at, row) in head.shared.iter().enumerate() {
         if r.claimed.contains(&at) {

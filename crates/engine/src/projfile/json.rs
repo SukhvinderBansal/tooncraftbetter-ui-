@@ -117,6 +117,42 @@ pub fn date(unix_seconds: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", c.year, c.month, c.day, c.hour, c.minute, c.second)
 }
 
+/// A date as the project database's own date columns hold it: `2026-11-19 10:20:30.457` (UTC,
+/// to the millisecond) from milliseconds since 1970.
+pub fn database_date(unix_ms: i64) -> String {
+    let ms = unix_ms.clamp(0, 253_402_300_799_999);
+    let c = civil(ms.div_euclid(1000));
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        c.year,
+        c.month,
+        c.day,
+        c.hour,
+        c.minute,
+        c.second,
+        ms.rem_euclid(1000)
+    )
+}
+
+/// The milliseconds since 1970 (UTC) of a date in a database's date column: `YYYY-MM-DD`, with
+/// ` HH:MM`, `:SS` and `.SSS` after it if there (a `T` in place of the space, a `Z` or an offset
+/// at the end, are read too); none for anything else.
+pub fn parse_database_date(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let full = match s.len() {
+        10 => format!("{s} 00:00:00"),
+        16 => format!("{s}:00"),
+        _ => s.to_owned(),
+    };
+    let seconds = parse_date(&full)?;
+    // the fraction's first three digits, if any
+    let fraction = full.get(19..).and_then(|r| r.strip_prefix('.')).map_or(0, |r| {
+        let digits: String = r.chars().take_while(char::is_ascii_digit).chain("000".chars()).take(3).collect();
+        digits.parse::<i64>().unwrap_or(0)
+    });
+    Some(seconds * 1000 + fraction)
+}
+
 /// The seconds since 1970 (UTC) of a date as files write them (`2026-11-13T10:00:00Z`; fractions
 /// of a second and an offset such as `+01:00` are read too); none for anything else.
 pub fn parse_date(s: &str) -> Option<i64> {
@@ -215,5 +251,19 @@ mod tests {
         for bad in ["", "yesterday", "2022-13-01T00:00:00Z", "2022-05-01X08:42:16Z", "2022-05-01T08:42:16+2"] {
             assert_eq!(parse_date(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn database_dates_keep_milliseconds_and_read_every_form() {
+        assert_eq!(database_date(1_763_547_630_457), "2025-11-19 10:20:30.457");
+        assert_eq!(database_date(0), "1970-01-01 00:00:00.000");
+        for t in [0, 1_763_547_630_457, 951_782_400_001] {
+            assert_eq!(parse_database_date(&database_date(t)), Some(t));
+        }
+        assert_eq!(parse_database_date("2025-11-19"), Some(1_763_510_400_000));
+        assert_eq!(parse_database_date("2025-11-19 10:20"), Some(1_763_547_600_000));
+        assert_eq!(parse_database_date("2025-11-19T10:20:30.4Z"), Some(1_763_547_630_400));
+        assert_eq!(parse_database_date("2025-11-19 10:20:30"), Some(1_763_547_630_000));
+        assert_eq!(parse_database_date("soon"), None);
     }
 }

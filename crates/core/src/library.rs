@@ -206,7 +206,7 @@ pub fn config_labels(config: ProjectConfig) -> Vec<String> {
 }
 
 /// A folder's line: "1 item", "3 items".
-fn folder_detail(count: usize) -> String {
+pub(crate) fn folder_detail(count: usize) -> String {
     if count == 1 { "1 item".to_owned() } else { format!("{count} items") }
 }
 

@@ -12,6 +12,7 @@ pub mod effects;
 pub mod export;
 pub mod fill;
 pub mod flatten;
+pub mod folders;
 pub mod geom;
 pub mod group_loop;
 pub mod groups;

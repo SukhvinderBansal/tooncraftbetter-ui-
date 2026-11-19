@@ -177,12 +177,62 @@ impl Project {
         let mut pictures = SymbolPictures::default();
         crate::symbol::show_drawing(&self.symbols, fps, canvas, d, local, &mut pictures, &mut vec![outer]);
     }
+
+    /// A new clip `name` of a picture taken in: `size` at `fps`, a white paper and one row "Layer
+    /// 1" holding a drawing a frame of the picture (`frames`: each one's straight RGBA pixels, the
+    /// size's, and how many frames it lasts), one after another from frame 1. Its id.
+    pub fn picture_clip(&mut self, name: &str, size: (u32, u32), fps: u32, frames: &[(Vec<u8>, u32)]) -> Id {
+        let id = self.new_clip(name, size, fps);
+        let (w, h) = self.symbol(id).map_or((1, 1), |s| (s.width, s.height));
+        let mut start = 1u32;
+        let mut drawings = Vec::new();
+        for (rgba, length) in frames {
+            let mut d = self.new_drawing(start, (*length).max(1));
+            if let Some(l) = d.layers.first_mut() {
+                l.pixels = crate::raster::Raster::new(w, h);
+                let premultiplied: Vec<u8> = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, a]| {
+                        let m = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+                        [m(r), m(g), m(b), a]
+                    })
+                    .collect();
+                l.pixels.paste(0, 0, w, h, &premultiplied);
+            }
+            start = start.saturating_add(d.length);
+            drawings.push(d);
+        }
+        if let Some(row) = self.symbol_mut(id).and_then(|s| s.clip.layers.first_mut()) {
+            row.drawings = drawings;
+        }
+        id
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::colour::Rgba;
+
+    #[test]
+    fn a_picture_taken_in_is_a_clip_of_its_frames_one_after_another() {
+        let mut p = Project::new("P", 200, 100, 24);
+        let red: Vec<u8> = [255, 0, 0, 255].repeat(6);
+        let half: Vec<u8> = [0, 0, 255, 128].repeat(6);
+        let id = p.picture_clip("Sprite", (3, 2), 12, &[(red, 1), (half, 3)]);
+        let s = p.symbol(id).unwrap();
+        assert_eq!((s.clip.name.as_str(), s.width, s.height, s.clip.fps), ("Sprite", 3, 2, 12));
+        let row = &s.clip.layers[0];
+        let spans: Vec<(u32, u32)> = row.drawings.iter().map(|d| (d.start, d.length)).collect();
+        assert_eq!(spans, [(1, 1), (2, 3)]);
+        assert_eq!(s.clip.length(), 4);
+        // kept premultiplied, as every picture is
+        let px = row.drawings[1].layers[0].pixels.pixel(2, 1);
+        assert_eq!(px, [0, 0, 128, 128]);
+        assert_eq!(row.drawings[0].layers[0].pixels.pixel(0, 0), [255, 0, 0, 255]);
+    }
 
     /// A project of 200 × 100 at 24 fps whose symbol "Walk" (100 × 50 at `fps`) has a red block
     /// at (10, 10)–(30, 20) on its first frame and drawings over `frames` frames.

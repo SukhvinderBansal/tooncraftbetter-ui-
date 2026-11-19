@@ -23,6 +23,7 @@ use super::{EditState, Error, png};
 use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
+use crate::folders::FolderItem;
 use crate::geom::Vec2;
 use crate::groups::{self, Nested};
 use crate::keyframes::Keyframes;
@@ -2043,6 +2044,35 @@ impl<'a> Writer<'a> {
         Value::Object(patch.m)
     }
 
+    /// The rows of the Library's folders: the UUID, the name, when changed (to the millisecond),
+    /// what each holds (a JSON list of UUIDs) and when it was made (`{"cD":…}`, to the second).
+    fn folder_rows(&self) -> Vec<Vec<Cell>> {
+        let p = self.p;
+        let uuid_of = |item: &FolderItem| match item {
+            FolderItem::Clip(id) | FolderItem::Folder(id) => {
+                p.holds_item(item).then(|| self.ids.uuid(Kind::Object, *id))
+            }
+            FolderItem::Kept(u) => (!self.gone.contains(u)).then(|| u.clone()),
+        };
+        p.folders
+            .iter()
+            .map(|f| {
+                let children: Vec<String> = f.children.iter().filter_map(uuid_of).collect();
+                vec![
+                    text(&self.ids.uuid(Kind::Object, f.id)),
+                    text(&f.name),
+                    text(&super::json::database_date(f.modified)),
+                    blob(&json!(children)),
+                    blob(&json!({"cD": date(f.created)})),
+                ]
+            })
+            .collect()
+    }
+
+    fn folders_table(&self) -> NewTable<'static> {
+        NewTable { sql: Some(kept::FOLDERS_SQL), ..NewTable::new("folders", &kept::FOLDERS, &[0], self.folder_rows()) }
+    }
+
     fn fresh_data(&self, view: &EditView, scenes: &[String], symbols: &[String], shared: Vec<Vec<Cell>>) -> Vec<u8> {
         let p = self.p;
         let fps = p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps);
@@ -2089,6 +2119,7 @@ impl<'a> Writer<'a> {
             NewTable::new("res_audio_clips", &kept::AUDIO, &[0], Vec::new()),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], Vec::new()),
+            self.folders_table(),
         ])
     }
 
@@ -2194,6 +2225,7 @@ impl<'a> Writer<'a> {
             NewTable::new("res_audio_clips", &kept::AUDIO, &[0], pk.audio_clips.clone()),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], owners),
+            self.folders_table(),
         ];
         tables.extend(raw.iter().map(RawShape::table));
         sqlitewrite::write(&tables)

@@ -23,3 +23,7 @@ Apache-2.0), winit (Apache-2.0) and wgpu (MIT OR Apache-2.0).
 Both apps (crates/engine) use i_overlay (MIT OR Apache-2.0) with i_float, i_shape, i_tree and
 i_key_sort (MIT), all by Nail Sharipov (https://github.com/iShape-Rust), to join and cut vector
 shapes.
+
+Both apps (crates/core) use image (MIT OR Apache-2.0, https://github.com/image-rs/image) with png,
+zune-jpeg, gif, image-webp, tiff, moxcms and their own dependencies (MIT, Apache-2.0, Zlib or BSD),
+to read the pictures taken into the Library.

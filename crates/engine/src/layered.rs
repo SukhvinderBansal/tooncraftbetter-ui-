@@ -10,6 +10,7 @@
 //! A row or a group at full opacity in Pass Through has no group of its own: its layers meet
 //! everything under it, each with its own mode. A group's members make their masks among themselves.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::blending::{Blend, blend_pixel};
@@ -121,12 +122,28 @@ pub fn grouped<T>(blend: Blend, opacity: f32, content: Vec<Layered<T>>) -> Vec<L
 pub fn drawing_items<'a, T>(
     d: &'a Drawing,
     local: i64,
-    mut leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
+    leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
 ) -> Vec<Layered<T>> {
-    nest(&d.layers, 0, d.layers.len(), &mut |_, l: &'a DrawingLayer, inner| {
+    drawing_part(d, local, 0..d.layers.len(), leaf, |_, _| None)
+}
+
+/// As [`drawing_items`], only the layers in `range` (what a group just before it holds), a group
+/// laying what `group` gives for it at its opacity there (its effects' picture) in place of what
+/// it holds, when it gives anything.
+pub fn drawing_part<'a, T>(
+    d: &'a Drawing,
+    local: i64,
+    range: Range<usize>,
+    mut leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
+    mut group: impl FnMut(&'a DrawingLayer, f32) -> Option<Vec<Layered<T>>>,
+) -> Vec<Layered<T>> {
+    nest(&d.layers, range.start, range.end, &mut |_, l: &'a DrawingLayer, inner| {
         let items = match inner {
             _ if !l.visible => Vec::new(),
-            Some(content) => grouped(l.blend, l.opacity_at(local), content),
+            Some(content) => {
+                let opacity = l.opacity_at(local);
+                group(l, opacity).unwrap_or_else(|| grouped(l.blend, opacity, content))
+            }
             None => leaf(l),
         };
         (l.masking, l.blend.mode(), items)
@@ -147,17 +164,30 @@ pub fn row_items<T>(row: &AnimationLayer, content: Vec<Layered<T>>) -> Vec<Layer
 pub fn clip_items<'a, T>(
     clip: &'a Clip,
     frame: u32,
+    items: impl FnMut(&'a AnimationLayer, &RowTime) -> Vec<Layered<T>>,
+) -> Vec<Layered<T>> {
+    clip_part(clip, frame, 0..clip.layers.len(), items, |_, _| None)
+}
+
+/// As [`clip_items`], only the rows in `range` (what a group just before it holds), a group of
+/// rows laying what `group` gives for it at its opacity there (its effects' picture) in place of
+/// what it holds, when it gives anything.
+pub fn clip_part<'a, T>(
+    clip: &'a Clip,
+    frame: u32,
+    range: Range<usize>,
     mut items: impl FnMut(&'a AnimationLayer, &RowTime) -> Vec<Layered<T>>,
+    mut group: impl FnMut(&'a AnimationLayer, f32) -> Option<Vec<Layered<T>>>,
 ) -> Vec<Layered<T>> {
     let times = clip.row_times(frame);
-    nest(&clip.layers, 0, clip.layers.len(), &mut |i, r: &'a AnimationLayer, inner| {
+    nest(&clip.layers, range.start, range.end, &mut |i, r: &'a AnimationLayer, inner| {
         let time = times.get(i).and_then(Option::as_ref);
         let opacity = time.map_or(0.0, |t| r.opacity_at(t.frame));
         let items = match (inner, time) {
             (_, None) => Vec::new(),
             _ if !r.visible || opacity <= 0.0 => Vec::new(),
             (_, Some(t)) if !r.shows_on(t.frame) => Vec::new(),
-            (Some(content), _) => grouped(r.blend, opacity, content),
+            (Some(content), _) => group(r, opacity).unwrap_or_else(|| grouped(r.blend, opacity, content)),
             (None, Some(t)) => items(r, t),
         };
         (r.masking, r.blend.mode(), items)
@@ -317,8 +347,8 @@ pub fn composite<T>(items: &[Layered<T>], dst: &mut Raster, leaf: &impl Fn(&T, &
 pub type Placed<'a> = (&'a Raster, f32, Option<Affine>, BlendMode);
 
 /// What frame `frame` of `clip` shows, bottom first, laid out, to look up points in: each showing
-/// layer's picture (or, with `fx`, what its effects or its row's make) at its strength and mode,
-/// where its transform (with its Noise and Spin, `modifiers`) puts it.
+/// layer's picture (or, with `fx`, what its effects, its row's or a group's round it make) at its
+/// strength and mode, where its transform (with its Noise and Spin, `modifiers`) puts it.
 pub fn frame_stack<'a>(
     clip: &'a Clip,
     frame: u32,
@@ -337,22 +367,28 @@ pub fn frame_stack_of<'a>(
     modifiers: bool,
     keep: impl Fn(&AnimationLayer) -> bool,
 ) -> Vec<Layered<Placed<'a>>> {
-    clip_items(clip, frame, |row, time| {
+    // a group with effects: their picture, on the canvas as it is
+    let effected = |id, opacity, mode| -> Option<Vec<Layered<Placed<'a>>>> {
+        fx.and_then(|fx| fx.get(id)).map(|shown| vec![Layered::One((shown, opacity, None, mode))])
+    };
+    let rows = |row: &'a AnimationLayer, time: &RowTime| {
         if !keep(row) {
             return Vec::new();
         }
         let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { return Vec::new() };
-        if let Some(shown) = fx.and_then(|fx| fx.get(row.id)) {
-            return vec![Layered::One((shown, row.opacity, None, row.blend.mode()))];
+        if let Some(shown) = effected(row.id, row.opacity, row.blend.mode()) {
+            return shown;
         }
         let local = i64::from(time.frame) - i64::from(d.start);
-        let content = drawing_items(d, local, |l| {
+        let layer = |l: &'a DrawingLayer| {
             let back = back_map(row.world_at(l, time, local, clip.fps, modifiers));
             let pixels = fx.and_then(|fx| fx.get(l.id)).unwrap_or(&l.pixels);
             vec![Layered::One((pixels, l.opacity_at(local), back, l.blend.mode()))]
-        });
+        };
+        let content = drawing_part(d, local, 0..d.layers.len(), layer, |g, op| effected(g.id, op, g.blend.mode()));
         row_items(row, content)
-    })
+    };
+    clip_part(clip, frame, 0..clip.layers.len(), rows, |g, op| effected(g.id, op, g.blend.mode()))
 }
 
 /// The colour `stack` shows at canvas point `(x, y)` over `under` (premultiplied, 0..1).

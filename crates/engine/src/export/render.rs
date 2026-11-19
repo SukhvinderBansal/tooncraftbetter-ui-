@@ -18,8 +18,9 @@ use crate::blending::blend_pixel;
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::geom::Affine;
-use crate::layered::{Layered, clip_items, drawing_items, group_picture, lay, row_items};
-use crate::project::Clip;
+use crate::group_loop::RowTime;
+use crate::layered::{Layered, clip_part, drawing_part, group_picture, lay, row_items};
+use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::raster::{Raster, TILE};
 use crate::transform::{is_identity, place};
 use crate::vector::VectorArt;
@@ -44,17 +45,22 @@ struct Part<'a> {
 }
 
 /// The pictures frame `frame` of `clip` shows, bottom first, with their masks and groups laid out
-/// (`fx` holding its effects' pictures).
+/// (`fx` holding its effects' pictures: a layer's, a row's or a group's).
 fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Part<'a>>> {
-    clip_items(clip, frame, |row, time| {
+    // a row or a group with effects: their picture, on the canvas as it is
+    let effected = |id, opacity: f32, blend| {
+        fx.get(id).map(|pixels| {
+            let opacity = opacity.clamp(0.0, 1.0);
+            vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: Affine::IDENTITY })]
+        })
+    };
+    let rows = |row: &'a AnimationLayer, time: &RowTime| {
         let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { return Vec::new() };
-        if let Some(pixels) = fx.get(row.id) {
-            let opacity = row.opacity.clamp(0.0, 1.0);
-            let blend = row.blend.mode();
-            return vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: Affine::IDENTITY })];
+        if let Some(shown) = effected(row.id, row.opacity, row.blend.mode()) {
+            return shown;
         }
         let local = i64::from(time.frame) - i64::from(d.start);
-        let content = drawing_items(d, local, |layer| {
+        let layer = |layer: &'a DrawingLayer| {
             let opacity = layer.opacity_at(local);
             let matrix = row.world_at(layer, time, local, clip.fps, true);
             let blend = layer.blend.mode();
@@ -65,9 +71,11 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Par
                 None => Some(Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, blend, matrix }),
             };
             part.map(Layered::One).into_iter().collect()
-        });
+        };
+        let content = drawing_part(d, local, 0..d.layers.len(), layer, |g, op| effected(g.id, op, g.blend.mode()));
         row_items(row, content)
-    })
+    };
+    clip_part(clip, frame, 0..clip.layers.len(), rows, |g, op| effected(g.id, op, g.blend.mode()))
 }
 
 /// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`, effects
@@ -453,5 +461,30 @@ mod tests {
         let shadowed = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert_eq!(at(&shadowed, 40, 15, 15), [128, 128, 128, 128]);
         assert!(at(&shadowed, 40, 32, 32)[3] > 0);
+    }
+
+    #[test]
+    fn a_group_with_effects_exports_its_picture_at_its_opacity() {
+        use crate::effects::{self, Effect};
+        let mut p = Project::new("t", 40, 40, 24);
+        let shadow = Effect::new(p.new_id(), effects::DROP_SHADOW);
+        let mut g = p.new_row_group("G");
+        g.effects.push(shadow);
+        let clip = &mut p.scenes[0];
+        clip.background_visible = false;
+        clip.layers[0].depth = 1;
+        clip.layers.insert(0, g);
+        clip.settle_groups();
+        paint(&mut clip.layers[1].drawings[0].layers[0].pixels, 10, 10, 20, 20, [255, 255, 255, 255]);
+        // the group's shadow under what it holds, all of it at the group's opacity
+        clip.layers[0].opacity = 0.5;
+        let half = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        assert_eq!(at(&half, 40, 15, 15), [128, 128, 128, 128]);
+        assert!(at(&half, 40, 32, 32)[3] > 0);
+        // its effects hidden: as it is, at its opacity
+        clip.layers[0].effects[0].visible = false;
+        let hidden = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        assert_eq!(at(&hidden, 40, 32, 32)[3], 0);
+        assert_eq!(at(&hidden, 40, 15, 15), [128, 128, 128, 128]);
     }
 }

@@ -877,6 +877,31 @@ mod tests {
     }
 
     #[test]
+    fn a_group_of_rows_with_effects_shows_their_picture_on_the_canvas() {
+        use tooncraft_engine::layered::Layered;
+        // a group with a blur holding the row drawn on
+        let mut p = Project::new("t", 100, 80, 24);
+        let mut g = p.new_row_group("G");
+        g.effects.push(Effect::new(p.new_id(), effects::GAUSSIAN_BLUR));
+        let clip = &mut p.scenes[0];
+        clip.layers[0].depth = 1;
+        clip.layers[0].drawings[0].layers[0].pixels.paste(40, 30, 10, 10, &[255; 400]);
+        let layer = clip.layers[0].drawings[0].layers[0].id;
+        clip.layers.insert(0, g);
+        clip.settle_groups();
+        let group = clip.layers[0].id;
+        let mut e = Editor::new(p);
+        let shown = |e: &mut Editor| -> Vec<u64> {
+            e.render_frame().layers.iter().flat_map(Layered::leaves).map(|l| l.id).collect()
+        };
+        // the group's picture in place of what it holds
+        assert_eq!(shown(&mut e), [group]);
+        // effects not shown (the FX switch): what it holds, as it is
+        e.set_effects_enabled(false);
+        assert_eq!(shown(&mut e), [layer]);
+    }
+
+    #[test]
     fn values_are_written_as_the_cards_show_them() {
         assert_eq!(text(20.0, Format::Px(0)), "20px");
         assert_eq!(text(2.5, Format::Px(1)), "2.5px");

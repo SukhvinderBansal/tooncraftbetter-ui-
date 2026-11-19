@@ -11,7 +11,7 @@ use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::history::History;
-use tooncraft_engine::layered::{Layered, clip_items, drawing_items, row_items};
+use tooncraft_engine::layered::{Layered, clip_part, drawing_items, drawing_part, row_items};
 use tooncraft_engine::mask::Masking;
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
@@ -3007,61 +3007,92 @@ impl Editor {
             })
             .into_iter()
             .collect();
-        let rows = clip_items(clip, self.frame, |row, time| {
-            let i = clip.layers.iter().position(|r| r.id == row.id).unwrap_or(usize::MAX);
-            let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
-                self.onion.ghosts(row, time.frame, length)
-            } else {
-                Vec::new()
-            };
-            let order = self.onion.order;
-            let mut items = Vec::new();
-            if order == OnionOrder::Behind {
-                ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
-            }
-            if let Some(shown) = self.effects.get(row.id) {
-                items.push(Layered::One(FrameLayer {
-                    id: row.id,
-                    pixels: shown,
-                    opacity: row.opacity,
-                    tint: None,
-                    transform: UNMOVED,
-                    nearest: false,
-                    blend: row.blend.mode(),
-                }));
-            } else if let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) {
-                let local = i64::from(time.frame) - i64::from(d.start);
-                let content = drawing_items(d, local, |l| {
-                    let m = row.world_at(l, time, local, fps, fx);
-                    let (opacity, blend) = (l.opacity_at(local), l.blend.mode());
-                    let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
-                    let layer = |id, pixels, transform, nearest| {
-                        Layered::One(FrameLayer { id, pixels, opacity, tint: None, transform, nearest, blend })
-                    };
-                    let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
-                        return vec![layer(l.id, self.effects.get(l.id).unwrap_or(&l.pixels), transform, false)];
-                    };
-                    // what the layer keeps, and the lifted pixels where they go (bent: as drawn where
-                    // they show on the layer)
-                    let rest = layer(selection::REST_ID, &lift.rest, transform, false);
-                    let nearest = self.sel.filter.nearest();
-                    let moving = match self.sel.preview.as_ref().filter(|_| !lift.distortion.is_flat()) {
-                        Some((_, bent)) => layer(selection::LIFTED_ID, bent, transform, nearest),
-                        None => {
-                            let moved = lift.matrix().then(m);
-                            let to = [moved.a, moved.b, moved.c, moved.d, moved.e, moved.f];
-                            layer(selection::LIFTED_ID, &lift.pixels, to, nearest)
-                        }
-                    };
-                    vec![rest, moving]
-                });
-                items.extend(row_items(row, content));
-            }
-            if order == OnionOrder::InFront {
-                ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
-            }
-            items
-        });
+        // a group (of layers or of rows) with effects: their picture, on the canvas as it is
+        let effected = |id, opacity, blend| {
+            let pixels = self.effects.get(id)?;
+            Some(vec![Layered::One(FrameLayer {
+                id,
+                pixels,
+                opacity,
+                tint: None,
+                transform: UNMOVED,
+                nearest: false,
+                blend,
+            })])
+        };
+        let rows = clip_part(
+            clip,
+            self.frame,
+            0..clip.layers.len(),
+            |row, time| {
+                let i = clip.layers.iter().position(|r| r.id == row.id).unwrap_or(usize::MAX);
+                let ghosts = if self.onion_enabled && !self.playing() && (i == self.layer || row.onion_skin) {
+                    self.onion.ghosts(row, time.frame, length)
+                } else {
+                    Vec::new()
+                };
+                let order = self.onion.order;
+                let mut items = Vec::new();
+                if order == OnionOrder::Behind {
+                    ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
+                }
+                if let Some(shown) = self.effects.get(row.id) {
+                    items.push(Layered::One(FrameLayer {
+                        id: row.id,
+                        pixels: shown,
+                        opacity: row.opacity,
+                        tint: None,
+                        transform: UNMOVED,
+                        nearest: false,
+                        blend: row.blend.mode(),
+                    }));
+                } else if let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) {
+                    let local = i64::from(time.frame) - i64::from(d.start);
+                    let shown = 0..d.layers.len();
+                    let content = drawing_part(
+                        d,
+                        local,
+                        shown,
+                        |l| {
+                            let m = row.world_at(l, time, local, fps, fx);
+                            let (opacity, blend) = (l.opacity_at(local), l.blend.mode());
+                            let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
+                            let layer = |id, pixels, transform, nearest| {
+                                Layered::One(FrameLayer { id, pixels, opacity, tint: None, transform, nearest, blend })
+                            };
+                            let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
+                                return vec![layer(
+                                    l.id,
+                                    self.effects.get(l.id).unwrap_or(&l.pixels),
+                                    transform,
+                                    false,
+                                )];
+                            };
+                            // what the layer keeps, and the lifted pixels where they go (bent: as drawn where
+                            // they show on the layer)
+                            let rest = layer(selection::REST_ID, &lift.rest, transform, false);
+                            let nearest = self.sel.filter.nearest();
+                            let moving = match self.sel.preview.as_ref().filter(|_| !lift.distortion.is_flat()) {
+                                Some((_, bent)) => layer(selection::LIFTED_ID, bent, transform, nearest),
+                                None => {
+                                    let moved = lift.matrix().then(m);
+                                    let to = [moved.a, moved.b, moved.c, moved.d, moved.e, moved.f];
+                                    layer(selection::LIFTED_ID, &lift.pixels, to, nearest)
+                                }
+                            };
+                            vec![rest, moving]
+                        },
+                        |g, op| effected(g.id, op, g.blend.mode()),
+                    );
+                    items.extend(row_items(row, content));
+                }
+                if order == OnionOrder::InFront {
+                    ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
+                }
+                items
+            },
+            |g, op| effected(g.id, op, g.blend.mode()),
+        );
         layers.extend(rows);
         let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
         let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {

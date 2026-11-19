@@ -3,17 +3,23 @@
 //! A drawing layer with effects shows the picture its effects make of it, in its own coordinates
 //! (its transform places it after). A row with effects shows its drawing's layers laid together
 //! where they show on the canvas (each with its own effects, transform and opacity, masks laid as
-//! they show) with the row's effects run over them, as one picture, at the row's opacity.
+//! they show) with the row's effects run over them, as one picture, at the row's opacity. A group
+//! (of layers or of rows) with effects shows what it holds laid together the same way, at full
+//! opacity in Normal, with its effects run over that, as one picture laid at its own opacity and
+//! mode (Pass Through as Normal); groups inside groups first.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use super::{EffectKind, drawn_at, render};
 use crate::brush::BlendMode;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
-use crate::layered::{Layered, composite, drawing_items, lay};
+use crate::groups::{block_end, hidden_by};
+use crate::layered::{Layered, clip_part, composite, drawing_part, lay, row_items};
 use crate::mask::Masking;
-use crate::project::{AnimationLayer, Clip, Drawing, Id};
+use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
 
@@ -51,7 +57,62 @@ fn fingerprint(r: &Raster) -> Vec<u64> {
     out
 }
 
-/// The pictures effects made, by the drawing layer's or row's id.
+/// Every picture laid out in `items` (by its tiles' versions, opacity, place and mode) and how
+/// they are laid (masks and groups), as numbers: the same for the same look.
+fn shape_of(items: &[Layered<Shown<'_>>], out: &mut Vec<u64>) {
+    for item in items {
+        match item {
+            Layered::One((r, opacity, m, mode)) => {
+                out.push(1);
+                out.extend(fingerprint(r));
+                out.push(u64::from(opacity.to_bits()));
+                out.extend(bits(*m).map(u64::from));
+                out.push(mode.raw().unsigned_abs());
+            }
+            Layered::Masked { base, show_base, inverted, members, blend } => {
+                out.extend([2, u64::from(*show_base), u64::from(*inverted), blend.raw().unsigned_abs()]);
+                shape_of(base, out);
+                out.push(3);
+                shape_of(members, out);
+                out.push(4);
+            }
+            Layered::Group { items, opacity, blend, tint } => {
+                out.extend([5, u64::from(opacity.to_bits()), blend.raw().unsigned_abs()]);
+                out.extend(tint.iter().flatten().map(|v| u64::from(v.to_bits())));
+                shape_of(items, out);
+                out.push(6);
+            }
+        }
+    }
+}
+
+/// What a group's picture is made from: what it holds laid out (`items`), its effects and the
+/// working size.
+fn group_key(items: &[Layered<Shown<'_>>], effects: Vec<EffectKind>, cap: u32) -> Key {
+    let mut shape = Vec::new();
+    shape_of(items, &mut shape);
+    Key { sources: vec![(shape, 0, [0; 6], (Masking::default(), 0, 0, true, true))], effects, cap }
+}
+
+/// A canvas the size of layer `l`'s picture.
+fn canvas(l: &DrawingLayer) -> (u32, u32) {
+    (l.pixels.width(), l.pixels.height())
+}
+
+/// `items` laid together on a clear canvas `w` × `h`, each picture where its map puts it.
+fn laid_out(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> Raster {
+    let mut together = Raster::new(w, h);
+    composite(items, &mut together, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
+        if is_identity(m) && (r.width(), r.height()) == (w, h) {
+            lay(dst, r, opacity, mode);
+        } else {
+            lay(dst, &place(r, m, w, h, false), opacity, mode);
+        }
+    });
+    together
+}
+
+/// The pictures effects made, by the drawing layer's, row's or group's id.
 #[derive(Clone, Debug, Default)]
 pub struct EffectCache {
     entries: HashMap<Id, (Key, Option<Raster>)>,
@@ -65,17 +126,109 @@ impl EffectCache {
     }
 
     /// Brings the pictures up to date for frame `frame` of `clip`, effects working within `cap`
-    /// pixels a side: every visible drawing layer and row with effects drawing there (at the frame
-    /// it shows, its looping groups' applied) gets its picture (made again only when what it comes
-    /// from changed); the others are let go.
+    /// pixels a side: every visible drawing layer, group of layers, row and group of rows with
+    /// effects drawing there (at the frame it shows, its looping groups' applied) gets its picture
+    /// (made again only when what it comes from changed); the others are let go.
     pub fn update(&mut self, clip: &Clip, frame: u32, cap: u32) {
         let mut live = HashSet::new();
-        for (row, time) in clip.layers.iter().zip(clip.row_times(frame)) {
-            let Some(time) = time.filter(|_| row.visible) else { continue };
+        let times = clip.row_times(frame);
+        for (row, time) in clip.layers.iter().zip(&times) {
+            let Some(time) = time.as_ref().filter(|_| row.visible) else { continue };
             let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
-            self.update_row(row, d, (&time, clip.fps), cap, &mut live);
+            self.update_row(row, d, (time, clip.fps), cap, &mut live);
+        }
+        // groups of rows, those inside others first
+        let mut groups: Vec<usize> =
+            (0..clip.layers.len()).filter(|&g| clip.layers.get(g).is_some_and(|r| r.is_group())).collect();
+        groups.sort_by_key(|&g| Reverse(clip.layers.get(g).map_or(0, |r| r.depth)));
+        for g in groups {
+            self.update_row_group(clip, frame, g, times.get(g).and_then(Option::as_ref), cap, &mut live);
         }
         self.entries.retain(|id, _| live.contains(id));
+    }
+
+    /// A picture laid as it is on the canvas, at `opacity` and `mode`: a group's effects' picture.
+    fn effected(&self, id: Id, opacity: f32, mode: BlendMode) -> Option<Vec<Layered<Shown<'_>>>> {
+        self.get(id).map(|r| vec![Layered::One((r, opacity, Affine::IDENTITY, mode))])
+    }
+
+    /// The layers `range` of drawing `d` (shown by `row` at `time`) laid out where they show on the
+    /// canvas, each with its effects' picture, a group with effects as its picture.
+    fn layers_shown<'a>(
+        &'a self,
+        row: &'a AnimationLayer,
+        d: &'a Drawing,
+        (time, fps): (&RowTime, u32),
+        range: Range<usize>,
+    ) -> Vec<Layered<Shown<'a>>> {
+        let local = i64::from(time.frame) - i64::from(d.start);
+        let layer = |l: &'a DrawingLayer| {
+            let shown: Shown<'a> = (
+                self.get(l.id).unwrap_or(&l.pixels),
+                l.opacity_at(local),
+                row.world_at(l, time, local, fps, true),
+                l.blend.mode(),
+            );
+            vec![Layered::One(shown)]
+        };
+        drawing_part(d, local, range, layer, |g, opacity| self.effected(g.id, opacity, g.blend.mode()))
+    }
+
+    /// The rows `range` of `clip` laid out as they show at scene frame `frame`, each with its
+    /// effects' pictures, a group with effects as its picture.
+    fn rows_shown<'a>(&'a self, clip: &'a Clip, frame: u32, range: Range<usize>) -> Vec<Layered<Shown<'a>>> {
+        let rows = |row: &'a AnimationLayer, time: &RowTime| {
+            let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { return Vec::new() };
+            if let Some(shown) = self.effected(row.id, row.opacity, row.blend.mode()) {
+                return shown;
+            }
+            row_items(row, self.layers_shown(row, d, (time, clip.fps), 0..d.layers.len()))
+        };
+        clip_part(clip, frame, range, rows, |g, opacity| self.effected(g.id, opacity, g.blend.mode()))
+    }
+
+    /// Whether `id`'s picture was made from `key`.
+    fn made_from(&self, id: Id, key: &Key) -> bool {
+        self.entries.get(&id).is_some_and(|(k, _)| k == key)
+    }
+
+    /// Keeps `id`'s picture of `key`'s effects run over `together` (what it holds laid together).
+    fn keep_group(&mut self, id: Id, key: Key, together: Raster) {
+        let made = render::apply(&together, &key.effects, key.cap, IDENTITY).or(Some(together));
+        self.entries.insert(id, (key, made));
+    }
+
+    /// Group of rows `g` of `clip` at scene frame `frame` (`time` where it is in time): with effects
+    /// drawing there and showing, its picture of what it holds.
+    fn update_row_group(
+        &mut self,
+        clip: &Clip,
+        frame: u32,
+        g: usize,
+        time: Option<&RowTime>,
+        cap: u32,
+        live: &mut HashSet<Id>,
+    ) {
+        let (Some(group), Some(time)) = (clip.layers.get(g), time) else { return };
+        if !group.shows_on(time.frame) || hidden_by(&clip.layers, g, |r| !r.visible) {
+            return;
+        }
+        let effects = drawn_at(&group.effects, i64::from(time.frame) - 1);
+        if effects.is_empty() {
+            return;
+        }
+        let inside = g + 1..block_end(&clip.layers, g);
+        let rows = clip.layers.get(inside.clone()).unwrap_or_default();
+        // holding no drawings: no picture (an old one let go)
+        let Some(size) = rows.iter().flat_map(|r| &r.drawings).find_map(|d| d.layers.first()).map(canvas) else {
+            return;
+        };
+        live.insert(group.id);
+        let key = group_key(&self.rows_shown(clip, frame, inside.clone()), effects, cap);
+        if !self.made_from(group.id, &key) {
+            let together = laid_out(&self.rows_shown(clip, frame, inside), size);
+            self.keep_group(group.id, key, together);
+        }
     }
 
     fn update_row(
@@ -108,23 +261,44 @@ impl EffectCache {
                 self.entries.insert(l.id, (key, made));
             }
         }
+        // groups of layers, those inside others first: what each holds laid together
+        let size = d.layers.first().map_or((1, 1), canvas);
+        let mut groups: Vec<usize> =
+            (0..d.layers.len()).filter(|&i| d.layers.get(i).is_some_and(|l| l.is_group())).collect();
+        groups.sort_by_key(|&i| Reverse(d.layers.get(i).map_or(0, |l| l.depth)));
+        for i in groups {
+            let Some(g) = d.layers.get(i) else { continue };
+            let effects = drawn_at(&g.effects, local);
+            if effects.is_empty() || hidden_by(&d.layers, i, |l| !l.visible) {
+                continue;
+            }
+            live.insert(g.id);
+            let inside = i + 1..block_end(&d.layers, i);
+            let key = group_key(&self.layers_shown(row, d, (time, fps), inside.clone()), effects, cap);
+            if !self.made_from(g.id, &key) {
+                let together = laid_out(&self.layers_shown(row, d, (time, fps), inside), size);
+                self.keep_group(g.id, key, together);
+            }
+        }
         let effects = drawn_at(&row.effects, i64::from(frame) - 1);
         if effects.is_empty() {
             return;
         }
         live.insert(row.id);
         // the drawing's layers and groups as they show (a hidden one shows nothing but takes part
-        // in its masks)
+        // in its masks; a group with effects by its picture)
         let sources = d
             .layers
             .iter()
             .map(|l| {
                 let place = (l.masking, l.blend.mode().raw(), l.depth, l.is_group(), l.visible);
                 let opacity = l.opacity_at(local).to_bits();
-                if l.visible && !l.is_group() {
-                    (fingerprint(self.get(l.id).unwrap_or(&l.pixels)), opacity, bits(world(l)), place)
-                } else {
-                    (Vec::new(), opacity, [0; 6], place)
+                match self.get(l.id) {
+                    Some(made) if l.is_group() => (fingerprint(made), opacity, [0; 6], place),
+                    _ if l.visible && !l.is_group() => {
+                        (fingerprint(self.get(l.id).unwrap_or(&l.pixels)), opacity, bits(world(l)), place)
+                    }
+                    _ => (Vec::new(), opacity, [0; 6], place),
                 }
             })
             .collect();
@@ -132,19 +306,7 @@ impl EffectCache {
         if self.entries.get(&row.id).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let (w, h) = d.layers.first().map_or((1, 1), |l| (l.pixels.width(), l.pixels.height()));
-        let mut together = Raster::new(w, h);
-        let laid = drawing_items(d, local, |l| {
-            let shown: Shown<'_> = (self.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), world(l), l.blend.mode());
-            vec![Layered::One(shown)]
-        });
-        composite(&laid, &mut together, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
-            if is_identity(m) {
-                lay(dst, r, opacity, mode);
-            } else {
-                lay(dst, &place(r, m, w, h, false), opacity, mode);
-            }
-        });
+        let together = laid_out(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), size);
         let made = render::apply(&together, &key.effects, cap, IDENTITY).or(Some(together));
         self.entries.insert(row.id, (key, made));
     }
@@ -210,5 +372,136 @@ mod tests {
         clip.layers[0].effects[0].visible = false;
         cache.update(clip, 1, 2048);
         assert!(cache.get(row).is_none());
+    }
+
+    /// A red stroke 2 wide round the outside, without smoothing.
+    fn red_stroke(p: &mut Project) -> Effect {
+        let mut stroke = Effect::new(p.new_id(), effects::STROKE);
+        stroke.kind = EffectKind::Stroke {
+            width: 2.0,
+            align: effects::StrokeAlign::Outside,
+            colour: crate::colour::Rgba::new(1.0, 0.0, 0.0, 1.0),
+            anti_alias: false,
+        };
+        stroke
+    }
+
+    #[test]
+    fn a_group_of_rows_effects_run_over_what_it_holds_laid_together() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let stroke = red_stroke(&mut p);
+        // G (frames 1 to 4) holding rows A and B, a white block on each; C under it, outside
+        let mut g = p.new_row_group("G");
+        g.group = Some(crate::groups::Group { end: Some(4), ..Default::default() });
+        g.effects.push(stroke);
+        let mut rows = vec![g];
+        for (name, at, depth) in [("A", 10, 1), ("B", 30, 1), ("C", 50, 0)] {
+            let mut r = p.new_animation_layer(name);
+            r.depth = depth;
+            r.drawings[0].length = 8;
+            r.drawings[0].layers[0].pixels.paste(at, at, 4, 4, &[255; 64]);
+            rows.push(r);
+        }
+        let clip = &mut p.scenes[0];
+        clip.layers = rows;
+        clip.settle_groups();
+        let g = clip.layers[0].id;
+        let mut cache = EffectCache::default();
+        cache.update(clip, 1, 2048);
+        let shown = cache.get(g).unwrap();
+        // both rows in it, each outlined; the row outside it not in it
+        assert_eq!(shown.pixel(11, 11), [255, 255, 255, 255]);
+        assert_eq!(shown.pixel(8, 11), [255, 0, 0, 255]);
+        assert_eq!(shown.pixel(28, 31), [255, 0, 0, 255]);
+        assert_eq!(shown.pixel(51, 51), [0, 0, 0, 0]);
+        let first = fingerprint(shown);
+        // the canvas's colours (the pipette's) show it, at the group's opacity
+        clip.layers[0].opacity = 0.5;
+        {
+            let stack = crate::layered::frame_stack(clip, 1, Some(&cache), false);
+            assert_eq!(crate::layered::colour_at(&stack, [0.0; 4], 8.5, 11.5), [0.5, 0.0, 0.0, 0.5]);
+            assert_eq!(crate::layered::colour_at(&stack, [0.0; 4], 51.5, 51.5), [1.0; 4]);
+        }
+        clip.layers[0].opacity = 1.0;
+        // made once: the same picture while nothing in it changes
+        cache.update(clip, 1, 2048);
+        assert_eq!(fingerprint(cache.get(g).unwrap()), first);
+        // painted again inside it: made again; beside it: not
+        clip.layers[1].drawings[0].layers[0].pixels.paste(20, 40, 2, 2, &[255; 16]);
+        cache.update(clip, 1, 2048);
+        let second = fingerprint(cache.get(g).unwrap());
+        assert_ne!(second, first);
+        clip.layers[3].drawings[0].layers[0].pixels.paste(40, 50, 2, 2, &[255; 16]);
+        cache.update(clip, 1, 2048);
+        assert_eq!(fingerprint(cache.get(g).unwrap()), second);
+        // past its last frame, or hidden: let go
+        cache.update(clip, 5, 2048);
+        assert!(cache.get(g).is_none());
+        clip.layers[0].visible = false;
+        cache.update(clip, 1, 2048);
+        assert!(cache.get(g).is_none());
+        // shown again: made; then holding no drawings: let go, not kept from before
+        clip.layers[0].visible = true;
+        cache.update(clip, 1, 2048);
+        assert!(cache.get(g).is_some());
+        clip.layers[1].drawings.clear();
+        clip.layers[2].drawings.clear();
+        cache.update(clip, 1, 2048);
+        assert!(cache.get(g).is_none());
+    }
+
+    #[test]
+    fn a_group_inside_a_group_is_made_first_and_shows_in_the_outer_ones_picture() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let (inner_stroke, outer_stroke) = (red_stroke(&mut p), red_stroke(&mut p));
+        // O holding I holding A (a white block): I's stroke 2 wide, then O's 2 more round that
+        let mut outer = p.new_row_group("O");
+        outer.effects.push(outer_stroke);
+        let mut inner = p.new_row_group("I");
+        inner.depth = 1;
+        inner.effects.push(inner_stroke);
+        let mut a = p.new_animation_layer("A");
+        a.depth = 2;
+        a.drawings[0].layers[0].pixels.paste(20, 20, 4, 4, &[255; 64]);
+        let clip = &mut p.scenes[0];
+        clip.layers = vec![outer, inner, a];
+        clip.settle_groups();
+        let mut cache = EffectCache::default();
+        cache.update(clip, 1, 2048);
+        let (o, i) = (clip.layers[0].id, clip.layers[1].id);
+        assert_eq!(cache.get(i).unwrap().pixel(18, 21), [255, 0, 0, 255]);
+        assert_eq!(cache.get(i).unwrap().pixel(16, 21), [0, 0, 0, 0]);
+        assert_eq!(cache.get(o).unwrap().pixel(16, 21), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_group_of_layers_effects_run_over_its_layers_laid_together() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let stroke = red_stroke(&mut p);
+        // a drawing: G holding Top and Bottom, a block on each; Base under G, outside it
+        let mut g = p.new_layer_group("G");
+        g.effects.push(stroke);
+        let mut top = p.new_drawing_layer("Top");
+        let mut bottom = p.new_drawing_layer("Bottom");
+        let mut base = p.new_drawing_layer("Base");
+        (top.depth, bottom.depth) = (1, 1);
+        top.pixels.paste(10, 10, 4, 4, &[255; 64]);
+        bottom.pixels.paste(30, 30, 4, 4, &[255; 64]);
+        base.pixels.paste(50, 50, 4, 4, &[255; 64]);
+        let clip = &mut p.scenes[0];
+        let d = &mut clip.layers[0].drawings[0];
+        d.layers = vec![g, top, bottom, base];
+        d.settle_groups();
+        let g = d.layers[0].id;
+        let mut cache = EffectCache::default();
+        cache.update(clip, 1, 2048);
+        let shown = cache.get(g).unwrap();
+        assert_eq!(shown.pixel(8, 11), [255, 0, 0, 255]);
+        assert_eq!(shown.pixel(28, 31), [255, 0, 0, 255]);
+        assert_eq!(shown.pixel(51, 51), [0, 0, 0, 0]);
+        // hidden: let go
+        clip.layers[0].drawings[0].layers[0].visible = false;
+        cache.update(clip, 1, 2048);
+        assert!(cache.get(g).is_none());
     }
 }

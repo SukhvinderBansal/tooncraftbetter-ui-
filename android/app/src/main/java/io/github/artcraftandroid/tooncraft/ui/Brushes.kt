@@ -92,27 +92,28 @@ import io.github.artcraftandroid.tooncraft.core.editorTabLabel
 import java.io.File
 import java.nio.ByteBuffer
 
-/** Colours measured on the reference, beyond the theme's. */
+/** The brush library's and the brush editor's colours, the theme's. */
 private object BrushColours {
-    val label = rgb(0xB3B3B3u)
-    val track = rgb(0x636363u)
-    val toggleOff = rgb(0x454545u)
-    val tabLabel = rgb(0x868686u)
-    val title = rgb(0xDADADAu)
-    val libraryText = rgb(0x9D9D9Du)
-    val collectionText = rgb(0x747474u)
-    val selectedCell = rgb(0x59828Cu)
-    val selectedName = rgb(0xD0D8D9u)
-    val editButton = rgb(0x3F5257u)
-    val editText = rgb(0xDCDFDEu)
-    val pad = rgb(0x1A1A1Au)
-    val actionButton = rgb(0x505050u)
-    val actionText = rgb(0xDEDEDEu)
-    val heading = rgb(0xB0B0B0u)
-    val pickerSelected = rgb(0x3C4F54u)
-    val search = rgb(0x373737u)
-    val segments = rgb(0x383838u)
-    val segment = rgb(0x737373u)
+    private val t get() = Look.theme
+    val label get() = rgb(t.editorLabel)
+    val track get() = rgb(t.editorTrack)
+    val toggleOff get() = rgb(t.toggleOff)
+    val tabLabel get() = rgb(t.railLabel)
+    val title get() = rgb(t.panelTitle)
+    val libraryText get() = rgb(t.secondaryLabel)
+    val collectionText get() = rgb(t.quietLabel)
+    val selectedCell get() = rgb(t.chosen)
+    val selectedName get() = rgb(t.chosenName)
+    val editButton get() = rgb(t.rowSelected)
+    val editText get() = rgb(t.chosenText)
+    val pad get() = rgb(t.pad)
+    val actionButton get() = rgb(t.editorButton)
+    val actionText get() = rgb(t.buttonText)
+    val heading get() = rgb(t.sheetLabel)
+    val pickerSelected get() = rgb(t.accent3)
+    val search get() = rgb(t.search)
+    val segments get() = rgb(t.segmentTrack)
+    val segment get() = rgb(t.segmentSelected)
 }
 
 private val Z = brushSizes()
@@ -217,7 +218,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
             addMenu = !addMenu
             brushMenu = null
             collectionMenu = null
-        }) { drawIcon(Icon.ADD, rgb(0xC5C5C5u), rgb(t.background3)) }
+        }) { drawIcon(Icon.ADD, rgb(t.menuLabel), rgb(t.background3)) }
     }
     val listTop = top + Z.libraryHeader + 1f
     view.collections.forEachIndexed { i, col ->
@@ -271,7 +272,10 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
                     vm.changed()
                 },
         ) {
-            if (preview != null) Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+            // drawn in white; in the theme's ink
+            if (preview != null) {
+                Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = ColorFilter.tint(rgb(t.ink), androidx.compose.ui.graphics.BlendMode.Modulate))
+            }
         }
         val renaming = renamingBrush?.takeIf { it.first == view.shown && it.second == i.toUInt() }
         LeftAt(x + Z.brushNameX, y + Z.brushNameY - 10f, Z.brushCellWidth - 2 * Z.brushNameX, 20f) {
@@ -509,12 +513,15 @@ private fun ScratchPad(s: Session, vm: CanvasViewModel, view: BrushEditorView, w
 }
 
 @Composable
-private fun HeaderButton(x: Float, label: String, fill: Color, onTap: () -> Unit) {
+private fun HeaderButton(x: Float, label: String, fill: UInt, onTap: () -> Unit) {
+    val t = Look.theme
+    // Done's label on the accent in the selected foreground
+    val ink = if (fill == t.accent2) t.selectedForeground else t.foreground
     Box(
         Modifier.offset(x.dp, Z.editorButtonY.dp).size(Z.editorButtonWidth.dp, Z.editorButtonHeight.dp)
-            .background(fill, RoundedCornerShape(8.dp)).tap(onTap),
+            .background(rgb(fill), RoundedCornerShape(8.dp)).tap(onTap),
         contentAlignment = Alignment.Center,
-    ) { T(label, Z.editorButtonSize, rgb(Look.theme.foreground)) }
+    ) { T(label, Z.editorButtonSize, rgb(ink)) }
 }
 
 @Composable
@@ -523,15 +530,15 @@ private fun EditorHeader(s: Session, vm: CanvasViewModel) {
     val tools = remember(vm.version) { s.toolState() }
     LeftAt(Z.editorTitleX, 12.5f, 100f, 20f) { T("Brush", Z.editorTitleSize, BrushColours.title, FontWeight.Bold) }
     LeftAt(Z.editorTitleX, 33.5f, 100f, 20f) { T("Editor", Z.editorTitleSize, BrushColours.title, FontWeight.Bold) }
-    HeaderButton(Z.doneX, "Done", rgb(t.accent2)) {
+    HeaderButton(Z.doneX, "Done", t.accent2) {
         s.closeBrushEditor(true)
         vm.changed()
     }
-    HeaderButton(Z.cancelX, "Cancel", rgb(t.background4)) {
+    HeaderButton(Z.cancelX, "Cancel", t.quietButton) {
         s.closeBrushEditor(false)
         vm.changed()
     }
-    HeaderButton(Z.clearX, "Clear", rgb(t.background4)) {
+    HeaderButton(Z.clearX, "Clear", t.quietButton) {
         s.clearScratch()
         vm.changed()
     }
@@ -559,7 +566,7 @@ private fun TabRail(s: Session, vm: CanvasViewModel, view: BrushEditorView) {
         val on = tab == view.tab
         val rowY = y
         if (on) Chip(rowY)
-        val colour = if (on) rgb(t.foreground) else BrushColours.tabLabel
+        val colour = if (on) rgb(t.selectedForeground) else BrushColours.tabLabel
         val under = if (on) rgb(t.accent2) else rgb(t.background2)
         Box(Modifier.offset(0.dp, rowY.dp).size(Z.tabRail.dp, Z.tabRow.dp).tap {
             s.selectEditorTab(tab)
@@ -663,8 +670,8 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                     val y = 43.5f * u
                     val x = x0 + (x1 - x0) * kind.position.coerceIn(0f, 1f)
                     drawRoundRect(BrushColours.track, Offset(x0, y - 2 * u), Size(x1 - x0, 4 * u), CornerRadius(2 * u))
-                    drawRoundRect(rgb(t.foreground), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
-                    drawCircle(Color.White, (if (dragging) 15f else 6f) * u, Offset(x, y))
+                    drawRoundRect(rgb(t.sliderFill), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
+                    drawCircle(rgb(t.thumb), (if (dragging) 15f else 6f) * u, Offset(x, y))
                 }
             }
         }
@@ -700,7 +707,7 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                             }
                         },
                         contentAlignment = Alignment.Center,
-                    ) { T(label, 13f, Color.White, if (on) FontWeight.SemiBold else FontWeight.Normal) }
+                    ) { T(label, 13f, rgb(t.text), if (on) FontWeight.SemiBold else FontWeight.Normal) }
                 }
             }
         }
@@ -811,7 +818,7 @@ private fun Picker(s: Session, vm: CanvasViewModel, view: BrushEditorView, h: Fl
                             vm.changed()
                         }.padding(start = 16.dp),
                         contentAlignment = Alignment.CenterStart,
-                    ) { T(item, Z.pickerLabelSize, Color.White) }
+                    ) { T(item, Z.pickerLabelSize, rgb(t.text)) }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
                     index++
                 }
@@ -825,7 +832,7 @@ private fun Picker(s: Session, vm: CanvasViewModel, view: BrushEditorView, h: Fl
 private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w: Float, h: Float) {
     val t = Look.theme
     val top = Z.sheetTop
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.59f)).tap {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = t.dim.toFloat() / 255f)).tap {
         s.openTextures(null)
         vm.changed()
     })
@@ -833,8 +840,8 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
         Modifier.offset(0.dp, top.dp).size(w.dp, (h - top).dp)
             .background(rgb(t.background3), RoundedCornerShape(topStart = Z.sheetRadius.dp, topEnd = Z.sheetRadius.dp)).blockTouches(),
     )
-    Box(Modifier.offset((w - 160f).dp, top.dp).size(100.dp, 50.dp), contentAlignment = Alignment.CenterEnd) { T("Select", 16f, rgb(0xB2B2B2u)) }
-    At(w - 50f, top, 50f, 50f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ADD, rgb(0xB2B2B2u), rgb(t.background3)) } }
+    Box(Modifier.offset((w - 160f).dp, top.dp).size(100.dp, 50.dp), contentAlignment = Alignment.CenterEnd) { T("Select", 16f, rgb(t.sheetLabel)) }
+    At(w - 50f, top, 50f, 50f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ADD, rgb(t.sheetLabel), rgb(t.background3)) } }
     LeftAt(30f, top + 48.5f, 200f, 40f) { T("Textures", Z.sheetTitleSize, rgb(t.foreground), FontWeight.Bold) }
     Row(
         Modifier.offset(Z.sheetSegmentsX.dp, (top + 57.5f).dp).size(Z.sheetSegmentsWidth.dp, 32.dp)
@@ -850,11 +857,11 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
                     }
                 },
                 contentAlignment = Alignment.Center,
-            ) { T(label, 13f, Color.White, if (on) FontWeight.SemiBold else FontWeight.Normal) }
+            ) { T(label, 13f, rgb(t.text), if (on) FontWeight.SemiBold else FontWeight.Normal) }
         }
     }
     Box(Modifier.offset(30.dp, (top + Z.sheetSearchY).dp).size((w - 60f).dp, 36.dp).background(BrushColours.search, RoundedCornerShape(10.dp))) {
-        Canvas(Modifier.padding(start = 0.dp).size(36.dp)) { drawIcon(Icon.SEARCH, rgb(0x9A9A9Au), BrushColours.search) }
+        Canvas(Modifier.padding(start = 0.dp).size(36.dp)) { drawIcon(Icon.SEARCH, rgb(t.secondaryLabel), BrushColours.search) }
     }
     val list = remember(kind) { s.textures(kind) }
     val density = LocalDensity.current.density

@@ -58,7 +58,6 @@ import io.github.artcraftandroid.tooncraft.core.ItemKind
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.LibraryItem
 import io.github.artcraftandroid.tooncraft.core.LibraryView
-import io.github.artcraftandroid.tooncraft.core.ProjectsColours
 import io.github.artcraftandroid.tooncraft.core.ProjectsSizes
 import io.github.artcraftandroid.tooncraft.core.SortOrder
 import io.github.artcraftandroid.tooncraft.core.TapOutcome
@@ -68,17 +67,15 @@ import io.github.artcraftandroid.tooncraft.core.descriptionFrame
 import io.github.artcraftandroid.tooncraft.core.gridLayout
 import io.github.artcraftandroid.tooncraft.core.headerPositions
 import io.github.artcraftandroid.tooncraft.core.headerTextWidths
-import io.github.artcraftandroid.tooncraft.core.projectsColours
 import io.github.artcraftandroid.tooncraft.core.projectsSizes
 import io.github.artcraftandroid.tooncraft.core.selectBarLayout
 import io.github.artcraftandroid.tooncraft.core.thumbFrame
 import io.github.artcraftandroid.tooncraft.core.viewPopoverHeight
 import java.nio.ByteBuffer
 
-/** The projects screen's sizes and colours, from the core, read once. */
+/** The projects screen's sizes, from the core, read once (its colours are [Look.projects]). */
 object Projects {
     val sizes: ProjectsSizes = projectsSizes()
-    val colours: ProjectsColours = projectsColours()
 
     /** The width grid cells and their thumbnails' row are measured against. */
     const val CELL_HEIGHT = 253f
@@ -143,7 +140,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     val lib = vm.library
     val version = vm.version
     val view = remember(version) { lib.view() }
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val thumbs = remember { ProjectThumbs() }
     var popover by remember { mutableStateOf<ProjectsPopover?>(null) }
@@ -272,7 +269,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
 
 @Composable
 private fun SearchField(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryView, x: Float, y: Float, w: Float) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.searchHeight.dp).background(rgb(k.searchFill), RoundedCornerShape(z.searchRadius.dp)))
     At(x + z.searchGlyphX + 8.25f - 25f, y + z.searchHeight / 2f - 25f, 50f, 50f) {
@@ -299,7 +296,7 @@ private fun SearchField(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryV
 /** A project's or folder's picture in the box at ([x], [y]), [w] by [h]. */
 @Composable
 private fun Picture(lib: ProjectLibrary, thumbs: ProjectThumbs, item: LibraryItem, x: Float, y: Float, w: Float, h: Float, folderBox: Float, selected: Boolean) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val shape = RoundedCornerShape(z.thumbRadius.dp)
     when (item.kind) {
@@ -335,7 +332,7 @@ private fun Picture(lib: ProjectLibrary, thumbs: ProjectThumbs, item: LibraryIte
 /** Select mode's check circle centred at ([cx], [cy]). */
 @Composable
 internal fun CheckCircle(cx: Float, cy: Float, checked: Boolean) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val r = z.check / 2f
     At(cx - 23f, cy - 23f, 46f, 46f) {
@@ -367,7 +364,7 @@ private fun NameLine(
     tappable: Boolean,
     onRename: (Pair<String, String>?) -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     if (renaming?.first == item.id) {
         val focus = remember { FocusRequester() }
@@ -439,7 +436,7 @@ private fun GridCell(
     blocked: Boolean,
     onRename: (Pair<String, String>?) -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val folder = item.kind == ItemKind.FOLDER
     val frame = if (item.kind == ItemKind.PROJECT) thumbFrame(cellW, item.width, item.height) else listOf(0f, cellW)
@@ -474,7 +471,7 @@ private fun ListRow(
     blocked: Boolean,
     onRename: (Pair<String, String>?) -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked))
     val tx = z.listThumbX
@@ -502,7 +499,7 @@ private fun SelectBar(
     onRename: (Pair<String, String>?) -> Unit,
     onDelete: () -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val barTop = h - bottomInset - z.selectBar
     Box(Modifier.offset(0.dp, barTop.dp).size(w.dp, (z.selectBar + bottomInset).dp).background(rgb(k.bar)).blockTouches())
@@ -543,7 +540,7 @@ private fun Outside(onClose: () -> Unit) {
 /** The view popover under the view mode button ([anchorX], [anchorY] its bottom middle). */
 @Composable
 private fun ViewPopover(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryView, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Outside(onClose)
     val tipY = anchorY + 1.5f
@@ -604,7 +601,7 @@ private fun ViewPopover(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryV
 /** The Help card in the middle of the screen; a tap outside closes it. */
 @Composable
 private fun HelpCard(w: Float, h: Float, onClose: () -> Unit) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Outside(onClose)
     val rows = listOf("Handbook", "Support", "Report an Issue", "Leave a Review", "Privacy Policy", "Terms of Service", "Licenses", "Imprint")
@@ -636,7 +633,7 @@ private fun HelpCard(w: Float, h: Float, onClose: () -> Unit) {
 /** A centred alert: a title, a message, and buttons (true for a destructive one). */
 @Composable
 fun Alert(w: Float, h: Float, title: String, message: String, buttons: List<Pair<String, Boolean>>, onPick: (Int) -> Unit) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = k.dim)).blockTouches())
     val cardW = 280f
@@ -655,7 +652,7 @@ fun Alert(w: Float, h: Float, title: String, message: String, buttons: List<Pair
             Box(
                 Modifier.fillMaxSize().background(rgb(if (destructive) 0xC1453Cu else k.cancel), RoundedCornerShape(z.cancelRadius.dp)).clickable { onPick(i) },
                 contentAlignment = Alignment.Center,
-            ) { Text(label, color = Color.White, fontSize = units(17f), fontFamily = Look.family) }
+            ) { Text(label, color = if (destructive) Color.White else rgb(Look.theme.text), fontSize = units(17f), fontFamily = Look.family) }
         }
     }
 }

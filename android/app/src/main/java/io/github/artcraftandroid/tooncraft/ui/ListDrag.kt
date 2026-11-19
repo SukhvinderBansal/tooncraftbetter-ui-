@@ -112,7 +112,7 @@ private val looks = listLooks()
 /** The strip a swiped row uncovers: at [x], [y], as wide as the row moved ([w]), [h] tall. */
 @Composable
 fun SwipeStrip(x: Float, y: Float, w: Float, h: Float) {
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(looks.swipeFill)))
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(Look.theme.background3)))
 }
 
 /** The count of rows dragged together on their picture's top right corner ([x], [y]); none for one. */

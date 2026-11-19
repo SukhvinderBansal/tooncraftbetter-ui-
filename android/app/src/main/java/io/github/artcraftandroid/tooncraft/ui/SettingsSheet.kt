@@ -66,30 +66,32 @@ import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import io.github.artcraftandroid.tooncraft.core.settingsSizes
 import io.github.artcraftandroid.tooncraft.core.settingsTabs
 
-/** Measured on the reference. */
+/** The sheet's colours, the theme's; its places, measured on the reference. */
 private object SettingsLook {
-    val label = rgb(0xB5B5B5u)
-    val card = rgb(0x2D2D2Du)
-    val track = rgb(0x676767u)
-    val toggleOff = rgb(0x454545u)
-    val separator = rgb(0x404040u)
-    val tabOff = rgb(0x898989u)
-    val tabChip = rgb(0x59828Cu)
-    val pickerSelected = rgb(0x3C4F54u)
-    val segmentTrack = rgb(0x383838u)
-    val segmentChip = rgb(0x737373u)
-    val value = rgb(0xC0C0C0u)
-    val field = rgb(0xFFFFFFu)
-    val button = rgb(0x545454u)
-    val buttonText = rgb(0xDFDFDFu)
-    val clear = rgb(0x676767u)
-    val back = rgb(0x9D9D9Du)
-    val page = rgb(0x282828u)
-    val graphEdge = rgb(0x505050u)
-    val graphGrid = rgb(0x303030u)
-    val graphMiddle = rgb(0x383838u)
-    val curvePoint = rgb(0xE6E6E6u)
-    val curveReset = rgb(0x43565Bu)
+    private val t get() = Look.theme
+    val label get() = rgb(t.settingsLabel)
+    val card get() = rgb(t.settingsCard)
+    val track get() = rgb(t.settingsTrack)
+    val toggleOff get() = rgb(t.toggleOff)
+    val separator get() = rgb(t.settingsSeparator)
+    val tabOff get() = rgb(t.tabText)
+    val tabChip get() = rgb(t.chosen)
+    val pickerSelected get() = rgb(t.accent3)
+    val segmentTrack get() = rgb(t.segmentTrack)
+    val segmentChip get() = rgb(t.segmentSelected)
+    val value get() = rgb(t.value)
+    val field get() = rgb(t.text)
+    val button get() = rgb(t.button)
+    val buttonText get() = rgb(t.buttonText)
+    val clear get() = rgb(t.settingsTrack)
+    val back get() = rgb(t.secondaryLabel)
+    val page get() = rgb(t.background4)
+    val graphEdge get() = rgb(t.graphEdge)
+    val graphGrid get() = rgb(t.graphGrid)
+    val graphMiddle get() = rgb(t.graphMiddle)
+    val curve get() = rgb(t.curve)
+    val curvePoint get() = rgb(t.curvePoint)
+    val curveReset get() = rgb(t.curveReset)
     const val SHEET_TOP = 54f
     const val TABS_TOP = 65f
     const val TAB_ROW = 50f
@@ -124,6 +126,12 @@ private val quiet = MutableInteractionSource()
 
 private fun Modifier.tap(onTap: () -> Unit): Modifier = clickable(interactionSource = quiet, indication = null, onClick = onTap)
 
+/** After a setting changes: the theme it may have switched, then the session read again. */
+private fun CanvasViewModel.settingsChanged(s: Session) {
+    Look.follow(s)
+    changed()
+}
+
 /**
  * The Settings sheet: the tabs on the left and the chosen tab's cards, a choice row's pushed list,
  * the pressure curve page. Opened from the menu (on the tab last shown) or the fill tool's More
@@ -143,7 +151,7 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
         when {
             s.settingsRecording() != null -> {
                 s.settingsStopRecording()
-                vm.changed()
+                vm.settingsChanged(s)
             }
             picker != null -> picker = null
             curve -> curve = false
@@ -154,7 +162,7 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
         }
     }
     val top = k.SHEET_TOP + pull.coerceAtLeast(0f)
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.59f)).blockTouches())
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = t.dim.toFloat() / 255f)).blockTouches())
     Box(
         Modifier.offset(0.dp, top.dp).size(w.dp, (h - top).coerceAtLeast(0f).dp)
             .background(rgb(t.background3), RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)).blockTouches(),
@@ -193,11 +201,11 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
                         tab = info.tab
                         picker = null
                         curve = false
-                        vm.changed()
+                        vm.settingsChanged(s)
                     }
                 },
         )
-        val colour = if (on) rgb(t.foreground) else k.tabOff
+        val colour = if (on) rgb(t.selectedForeground) else k.tabOff
         At(44f - 20f, y + k.TAB_ROW / 2f - 20f, 40f, 40f) {
             Canvas(Modifier.fillMaxSize()) { drawIcon(info.icon, colour, if (on) k.tabChip else rgb(t.background3)) }
         }
@@ -287,10 +295,10 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                             val down = awaitFirstDown()
                             dragging = true
                             s.settingsSlider(control, at(down.position.x))
-                            vm.changed()
+                            vm.settingsChanged(s)
                             drag(down.id) {
                                 s.settingsSlider(control, at(it.position.x))
-                                vm.changed()
+                                vm.settingsChanged(s)
                                 it.consume()
                             }
                             dragging = false
@@ -303,15 +311,15 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                     val y = 43.5f * u
                     val x = x0 + k.THUMB * u + (x1 - x0 - 2 * k.THUMB * u) * kind.position.coerceIn(0f, 1f)
                     drawRoundRect(k.track, Offset(x0, y - 2 * u), Size(x1 - x0, 4 * u), CornerRadius(2 * u))
-                    drawRoundRect(rgb(t.foreground), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
-                    drawCircle(Color.White, (if (dragging) 15f else k.THUMB) * u, Offset(x, y))
+                    drawRoundRect(rgb(t.sliderFill), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
+                    drawCircle(rgb(t.thumb), (if (dragging) 15f else k.THUMB) * u, Offset(x, y))
                 }
             }
         }
         is SettingsKind.Toggle -> Row(
             rowModifier.tap {
                 s.settingsToggle(row.control, !kind.on)
-                vm.changed()
+                vm.settingsChanged(s)
             }.padding(horizontal = inset.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -346,10 +354,10 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                         Modifier.weight(1f).fillMaxHeight().background(if (on) k.segmentChip else Color.Transparent, RoundedCornerShape(6.dp))
                             .tap {
                                 s.settingsSegment(row.control, i.toUInt())
-                                vm.changed()
+                                vm.settingsChanged(s)
                             },
                         contentAlignment = Alignment.Center,
-                    ) { S(label, 13.3f, Color.White) }
+                    ) { S(label, 13.3f, rgb(t.text)) }
                 }
             }
         }
@@ -369,7 +377,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                         is SettingsOutcome.Alert -> onAlert(outcome.title to outcome.message)
                         else -> {}
                     }
-                    vm.changed()
+                    vm.settingsChanged(s)
                 },
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -387,7 +395,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                 Box(
                     Modifier.weight(1f).fillMaxHeight().tap {
                         if (shortcut != null) s.settingsRecordKeys(shortcut)
-                        vm.changed()
+                        vm.settingsChanged(s)
                     },
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -403,7 +411,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                     if (kind.text != null && !kind.recording && shortcut != null) {
                         Canvas(Modifier.size(25.8f.dp).tap {
                             s.settingsClearKeys(shortcut)
-                            vm.changed()
+                            vm.settingsChanged(s)
                         }) { drawIcon(Icon.CLEAR_KEYS, k.clear, k.card) }
                     }
                 }
@@ -422,7 +430,7 @@ private fun FieldRow(s: Session, vm: CanvasViewModel, row: SettingsItem, kind: S
         val typed = editing ?: return
         editing = null
         s.settingsText(row.control, typed)
-        vm.changed()
+        vm.settingsChanged(s)
     }
     Row(modifier.padding(horizontal = k.INSET.dp).tap { if (editing == null) editing = kind.text }, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { RowLabel(row.label) }
@@ -464,11 +472,11 @@ private fun Picker(s: Session, vm: CanvasViewModel, control: SettingsControl, le
             Modifier.offset(left.dp, y.dp).size(width.dp, k.PICKER_ROW.dp).background(if (on) k.pickerSelected else rgb(t.background3))
                 .clickable {
                     s.settingsChoose(control, i.toUInt())
-                    vm.changed()
+                    vm.settingsChanged(s)
                     onBack()
                 },
             contentAlignment = Alignment.CenterStart,
-        ) { Box(Modifier.padding(start = 16.dp)) { S(item, 16f, Color.White) } }
+        ) { Box(Modifier.padding(start = 16.dp)) { S(item, 16f, rgb(t.text)) } }
         Box(Modifier.offset(left.dp, (y + k.PICKER_ROW).dp).size(width.dp, 1.dp).background(rgb(t.background4)))
     }
 }
@@ -509,12 +517,12 @@ private fun CurvePage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
                 val (ux, uy) = unit(down.position)
                 val existed = s.pressureCurvePointAt(ux, uy, reach) != null
                 val index = s.pressureCurvePress(ux, uy, reach) ?: return@awaitEachGesture
-                vm.changed()
+                vm.settingsChanged(s)
                 var moved = false
                 drag(down.id) {
                     val (mx, my) = unit(it.position)
                     s.pressureCurveMove(index, mx, my)
-                    vm.changed()
+                    vm.settingsChanged(s)
                     moved = true
                     it.consume()
                 }
@@ -540,7 +548,7 @@ private fun CurvePage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
             val py = sw * (1f - y)
             if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
         }
-        drawPath(path, Color.White, style = Stroke(u))
+        drawPath(path, k.curve, style = Stroke(u))
         view.xs.zip(view.ys).forEach { (px, py) ->
             val c = Offset(sw * px, sw * (1f - py))
             val d = 5f * u
@@ -560,7 +568,7 @@ private fun CurvePage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
             .background(k.curveReset, RoundedCornerShape(8.dp)).clickable {
                 s.pressureCurveReset()
                 menu = null
-                vm.changed()
+                vm.settingsChanged(s)
             },
         contentAlignment = Alignment.Center,
     ) { S("Reset", 17f, Color.White) }
@@ -569,7 +577,7 @@ private fun CurvePage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
         MenuAbove(left + width, open.second.x, open.second.y, 150f, listOf(listOf(open.first to "Delete")), onClose = { menu = null }) { index ->
             s.pressureCurveDelete(index)
             menu = null
-            vm.changed()
+            vm.settingsChanged(s)
         }
     }
 }

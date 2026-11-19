@@ -14,14 +14,12 @@ pub const POPOVER_WIDTH: f32 = 400.0;
 pub const POPOVER_HEIGHT: f32 = 718.0;
 pub const TAB_BAR: f32 = 50.0;
 pub const TAB_WIDTH: f32 = 80.0;
-/// The tab's icon (a 30 box centred this far below the bar's top), its label's middle, size and
-/// colours (chosen, the others).
+/// The tab's icon (a 30 box centred this far below the bar's top), its label's middle and size;
+/// the chosen one in the theme's `panel_title`, the others in its `tab_text`.
 pub const TAB_ICON: f32 = 30.0;
 pub const TAB_ICON_MID: f32 = 15.5;
 pub const TAB_LABEL_MID: f32 = 40.5;
 pub const TAB_LABEL_SIZE: f32 = 10.4;
-pub const TAB_ON: u32 = 0xDADADA;
-pub const TAB_OFF: u32 = 0x888888;
 pub const SWATCH_X: f32 = 30.0;
 pub const SWATCH_Y: f32 = 30.5;
 pub const SWATCH_RADIUS: f32 = 20.0;
@@ -42,10 +40,9 @@ pub const KNOB_RADIUS: f32 = 10.0;
 pub const KNOB_RING: f32 = 2.0;
 
 /// The recent colours (Classic and Wheel) and the current palette (Classic, Wheel and Values):
-/// their titles' middles (15 on the reference, grey), the recent strip and the palette's grid of 38 square cells,
-/// corners 3; an empty slot's colour.
+/// their titles' middles (15 on the reference, in the theme's `secondary_label`), the recent strip
+/// and the palette's grid of 38 square cells, corners 3; an empty slot's colour (both themes').
 pub const TITLE_SIZE: f32 = 14.6;
-pub const TITLE_COLOUR: u32 = 0x9D9D9D;
 pub const RECENT_MID: f32 = 442.75;
 pub const RECENT_TOP: f32 = 464.5;
 pub const RECENT_HEIGHT: f32 = 37.0;
@@ -63,27 +60,24 @@ pub const RING_SHARE: f32 = 0.0925;
 pub const TRIANGLE_KNOB: f32 = 10.0;
 
 /// Values: each slider's label middle and its track's top, label and value (15 on the reference;
-/// smaller here, where the interface font runs wider); the hexadecimal field (top, height, corners
-/// 8, edge 1; its caption's left inset and the value's right inset).
+/// smaller here, where the interface font runs wider; the label in the theme's `tab_text`, the
+/// value in its `text`); the hexadecimal field (top, height, corners 8, edge 1; its caption's left
+/// inset and the value's right inset; filled in the theme's `row`, edged in its `field_border`, the
+/// caption in its `menu_label`).
 pub const VALUE_LABEL_MID: [f32; 6] = [76.5, 128.5, 180.0, 320.75, 372.0, 424.0];
 pub const VALUE_TRACK_TOP: [f32; 6] = [90.5, 142.5, 194.0, 334.5, 386.5, 438.0];
 pub const VALUE_TEXT_SIZE: f32 = 13.8;
-pub const VALUE_LABEL: u32 = 0x878787;
-pub const VALUE_TEXT: u32 = 0xFFFFFF;
 pub const HEX_TOP: f32 = 248.0;
 pub const HEX_HEIGHT: f32 = 32.0;
 pub const HEX_RADIUS: f32 = 8.0;
-pub const HEX_FILL: u32 = 0x2D2D2D;
-pub const HEX_EDGE: u32 = 0x424242;
-pub const HEX_CAPTION: u32 = 0xC7C7C7;
 pub const HEX_INSET: f32 = 7.5;
 pub const HEX_VALUE_INSET: f32 = 6.0;
 
 /// Palettes: the list (from the content's top, clipped from `LIST_CLIP_TOP` to the tab bar's
 /// top less 7), a palette every 166, its title's middle and the grid's top within it, the "more"
 /// button (60 × 22 at the right, three rings 9 across every 15), the current palette's
-/// ring (2 wide, 3 out from the grid, corners 5), the add button (50 square, 5 from the top and
-/// 10 from the right; its cross 17 long).
+/// ring (2 wide, 3 out from the grid, corners 5, in the theme's `accent1`), the add button (50
+/// square, 5 from the top and 10 from the right; its cross 17 long).
 pub const LIST_CLIP_TOP: f32 = 44.0;
 pub const LIST_CLIP_BOTTOM: f32 = 57.0;
 pub const PALETTE_PITCH: f32 = 166.0;
@@ -98,7 +92,6 @@ pub const MORE_RING_GAP: f32 = 15.0;
 pub const CURRENT_RING: f32 = 2.0;
 pub const CURRENT_GAP: f32 = 3.0;
 pub const CURRENT_RADIUS: f32 = 5.0;
-pub const CURRENT_COLOUR: u32 = 0x7EC1D2;
 pub const ADD_SIZE: f32 = 50.0;
 pub const ADD_TOP: f32 = 5.0;
 pub const ADD_RIGHT: f32 = 10.0;
@@ -128,8 +121,6 @@ pub struct ColourSizes {
     pub tab_icon_mid: f32,
     pub tab_label_mid: f32,
     pub tab_label_size: f32,
-    pub tab_on: u32,
-    pub tab_off: u32,
     pub swatch_x: f32,
     pub swatch_y: f32,
     pub swatch_radius: f32,
@@ -144,7 +135,6 @@ pub struct ColourSizes {
     pub knob_radius: f32,
     pub knob_ring: f32,
     pub title_size: f32,
-    pub title_colour: u32,
     pub recent_mid: f32,
     pub recent_top: f32,
     pub recent_height: f32,
@@ -158,14 +148,9 @@ pub struct ColourSizes {
     pub value_label_mid: Vec<f32>,
     pub value_track_top: Vec<f32>,
     pub value_text_size: f32,
-    pub value_label: u32,
-    pub value_text: u32,
     pub hex_top: f32,
     pub hex_height: f32,
     pub hex_radius: f32,
-    pub hex_fill: u32,
-    pub hex_edge: u32,
-    pub hex_caption: u32,
     pub hex_inset: f32,
     pub hex_value_inset: f32,
     pub list_clip_top: f32,
@@ -182,7 +167,6 @@ pub struct ColourSizes {
     pub current_ring: f32,
     pub current_gap: f32,
     pub current_radius: f32,
-    pub current_colour: u32,
     pub add_size: f32,
     pub add_top: f32,
     pub add_right: f32,
@@ -208,8 +192,6 @@ pub fn colour_sizes() -> ColourSizes {
         tab_icon_mid: TAB_ICON_MID,
         tab_label_mid: TAB_LABEL_MID,
         tab_label_size: TAB_LABEL_SIZE,
-        tab_on: TAB_ON,
-        tab_off: TAB_OFF,
         swatch_x: SWATCH_X,
         swatch_y: SWATCH_Y,
         swatch_radius: SWATCH_RADIUS,
@@ -224,7 +206,6 @@ pub fn colour_sizes() -> ColourSizes {
         knob_radius: KNOB_RADIUS,
         knob_ring: KNOB_RING,
         title_size: TITLE_SIZE,
-        title_colour: TITLE_COLOUR,
         recent_mid: RECENT_MID,
         recent_top: RECENT_TOP,
         recent_height: RECENT_HEIGHT,
@@ -238,14 +219,9 @@ pub fn colour_sizes() -> ColourSizes {
         value_label_mid: VALUE_LABEL_MID.to_vec(),
         value_track_top: VALUE_TRACK_TOP.to_vec(),
         value_text_size: VALUE_TEXT_SIZE,
-        value_label: VALUE_LABEL,
-        value_text: VALUE_TEXT,
         hex_top: HEX_TOP,
         hex_height: HEX_HEIGHT,
         hex_radius: HEX_RADIUS,
-        hex_fill: HEX_FILL,
-        hex_edge: HEX_EDGE,
-        hex_caption: HEX_CAPTION,
         hex_inset: HEX_INSET,
         hex_value_inset: HEX_VALUE_INSET,
         list_clip_top: LIST_CLIP_TOP,
@@ -262,7 +238,6 @@ pub fn colour_sizes() -> ColourSizes {
         current_ring: CURRENT_RING,
         current_gap: CURRENT_GAP,
         current_radius: CURRENT_RADIUS,
-        current_colour: CURRENT_COLOUR,
         add_size: ADD_SIZE,
         add_top: ADD_TOP,
         add_right: ADD_RIGHT,

@@ -48,14 +48,15 @@ import kotlin.math.roundToInt
 /** The segmented control: a track with the chosen segment raised. */
 @Composable
 private fun Segmented(labels: List<String>, chosen: Int, modifier: Modifier, onPick: (Int) -> Unit) {
-    Row(modifier.background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
+    val t = Look.theme
+    Row(modifier.background(rgb(t.segmentTrack), RoundedCornerShape(8.dp)).padding(2.dp)) {
         labels.forEachIndexed { i, text ->
             Box(
                 Modifier.weight(1f).fillMaxHeight()
-                    .background(if (i == chosen) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp))
+                    .background(if (i == chosen) rgb(t.segmentSelected) else Color.Transparent, RoundedCornerShape(7.dp))
                     .clickable { if (i != chosen) onPick(i) },
                 contentAlignment = Alignment.Center,
-            ) { Label(text, 16f, Color.White, semibold = i == chosen) }
+            ) { Label(text, 16f, rgb(t.text), semibold = i == chosen) }
         }
     }
 }
@@ -86,14 +87,14 @@ private fun Track(t: Float, vertical: Boolean, mirrored: Boolean, modifier: Modi
         val u = density
         val inset = 6f * u
         val v = t.coerceIn(0f, 1f)
-        val grey = Color(0xFF606060)
+        val grey = rgb(Look.theme.cardTrack)
         val fill = rgb(Look.theme.sliderFill)
         if (vertical) {
             val x = size.width / 2
             val y = size.height - inset - (size.height - 2 * inset) * v
             drawRoundRect(grey, Offset(x - 2 * u, 0f), Size(4 * u, size.height), CornerRadius(2 * u))
             drawRoundRect(fill, Offset(x - 2 * u, y), Size(4 * u, size.height - y), CornerRadius(2 * u))
-            drawCircle(rgb(Look.theme.foreground), 6 * u, Offset(x, y))
+            drawCircle(fill, 6 * u, Offset(x, y))
         } else {
             val y = size.height / 2
             val pos = if (mirrored) 1f - v else v
@@ -104,7 +105,7 @@ private fun Track(t: Float, vertical: Boolean, mirrored: Boolean, modifier: Modi
             } else {
                 drawRoundRect(fill, Offset(0f, y - 2 * u), Size(x, 4 * u), CornerRadius(2 * u))
             }
-            drawCircle(rgb(Look.theme.foreground), 6 * u, Offset(x, y))
+            drawCircle(fill, 6 * u, Offset(x, y))
         }
     }
 }
@@ -296,7 +297,7 @@ fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Floa
                         onClose()
                     }.padding(start = 20.dp),
                     contentAlignment = Alignment.CenterStart,
-                ) { Label(name, 15f, rgb(if (open) t.foreground else t.icon)) }
+                ) { Label(name, 15f, rgb(if (open) t.selectedForeground else t.icon)) }
             }
         }
     }
@@ -375,7 +376,7 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                             vm.changed()
                         },
                     contentAlignment = Alignment.CenterStart,
-                ) { Box(Modifier.padding(start = 13.dp)) { Label(name, 18f, if (chosen) rgb(t.foreground) else Color(0xFF898989)) } }
+                ) { Box(Modifier.padding(start = 13.dp)) { Label(name, 18f, rgb(if (chosen) t.selectedForeground else t.tabText)) } }
             }
         }
     }
@@ -407,10 +408,10 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                 val u = density
                 for (k in 1..3) {
                     val g = size.width * k / 4f
-                    drawLine(Color(0xFF303030), Offset(g, 0f), Offset(g, size.height), u)
-                    drawLine(Color(0xFF303030), Offset(0f, g), Offset(size.width, g), u)
+                    drawLine(rgb(t.graphGrid), Offset(g, 0f), Offset(g, size.height), u)
+                    drawLine(rgb(t.graphGrid), Offset(0f, g), Offset(size.width, g), u)
                 }
-                drawRect(Color(0xFF4C4C4C), style = Stroke(u))
+                drawRect(rgb(t.outline), style = Stroke(u))
                 fun at(tx: Float, v: Float) = Offset(size.width * tx, size.height * (1f - v))
                 val n = (view.curve.size - 1).coerceAtLeast(1)
                 val path = Path()
@@ -418,7 +419,7 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                     val o = at(i.toFloat() / n, v)
                     if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
                 }
-                drawPath(path, Color.White, style = Stroke(u))
+                drawPath(path, rgb(t.curve), style = Stroke(u))
                 for (end in listOf(at(0f, 0f), at(1f, 1f))) {
                     val d = 4 * u
                     val diamond = Path().apply {
@@ -428,13 +429,13 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                         lineTo(end.x - d, end.y)
                         close()
                     }
-                    drawPath(diamond, Color.White)
+                    drawPath(diamond, rgb(t.curve))
                 }
                 if (view.isCustom && view.controls.size == 4) {
                     val c = view.controls
                     for ((from, knob) in listOf(at(0f, 0f) to at(c[0], c[1]), at(1f, 1f) to at(c[2], c[3]))) {
-                        drawLine(Color(0xFFA0A0A0), from, knob, u)
-                        drawCircle(Color.White, radius = 6 * u, center = knob, style = Stroke(2 * u))
+                        drawLine(rgb(t.secondaryLabel), from, knob, u)
+                        drawCircle(rgb(t.curve), radius = 6 * u, center = knob, style = Stroke(2 * u))
                     }
                 }
             }
@@ -492,7 +493,7 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                 val tx = inset + (size.width - 2 * inset) * at.coerceIn(0f, 1f)
                 drawRoundRect(rgb(t.sliderTrack), Offset(inset, cy - 2 * u), Size(size.width - 2 * inset, 4 * u), CornerRadius(2 * u))
                 drawRoundRect(rgb(t.sliderFill), Offset(inset, cy - 2 * u), Size(tx - inset, 4 * u), CornerRadius(2 * u))
-                drawCircle(rgb(t.foreground), radius = 9 * u, center = Offset(tx, cy))
+                drawCircle(rgb(t.sliderFill), radius = 9 * u, center = Offset(tx, cy))
             }
         }
         y += 56f

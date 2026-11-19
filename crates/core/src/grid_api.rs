@@ -10,17 +10,17 @@ use crate::editor::grid::{BOX_ALPHA, BOX_RADIUS};
 use crate::editor::{DrawingMenuAt, GridView, GridWindow};
 use crate::{Session, Thumbnail};
 
-/// How the selecting rectangle looks: the accent at this strength, its corners rounded this much.
+/// How the selecting rectangle looks: the theme's `accent1` at this strength, its corners rounded
+/// this much.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct GridLooks {
-    pub box_fill: u32,
     pub box_alpha: f32,
     pub box_radius: f32,
 }
 
 #[uniffi::export]
 pub fn grid_looks() -> GridLooks {
-    GridLooks { box_fill: crate::chrome::DARK.accent1, box_alpha: BOX_ALPHA, box_radius: BOX_RADIUS }
+    GridLooks { box_alpha: BOX_ALPHA, box_radius: BOX_RADIUS }
 }
 
 /// Where a picture `width` × `height` goes in a place `box_width` × `box_height` (from its top

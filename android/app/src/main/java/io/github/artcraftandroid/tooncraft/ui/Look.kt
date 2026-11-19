@@ -3,6 +3,7 @@ package io.github.artcraftandroid.tooncraft.ui
 import android.content.res.AssetManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -10,7 +11,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -31,15 +35,40 @@ import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.core.ChromeSizes
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.IconShape
+import io.github.artcraftandroid.tooncraft.core.ProjectsColours
+import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.Theme
 import io.github.artcraftandroid.tooncraft.core.chromeSizes
 import io.github.artcraftandroid.tooncraft.core.iconShapes
-import io.github.artcraftandroid.tooncraft.core.theme
+import io.github.artcraftandroid.tooncraft.core.projectsColoursFor
+import io.github.artcraftandroid.tooncraft.core.themeFor
 
-/** The core's theme and sizes, read once, and the interface font. */
+/**
+ * The core's sizes, read once; the colours of the theme Settings picks, as Compose state, so what
+ * reads them in composition or in a draw is drawn again when the theme changes; the interface font.
+ */
 object Look {
-    val theme: Theme = theme()
+    var theme: Theme by mutableStateOf(themeFor(false))
+        private set
+
+    /** The projects screen's, the New Project sheet's and the Library's colours in that theme. */
+    var projects: ProjectsColours by mutableStateOf(projectsColoursFor(false))
+        private set
+
     val sizes: ChromeSizes = chromeSizes()
+
+    /** Settings' Theme is Light, as the session last said. */
+    private var light = false
+
+    /** Takes Settings' Theme from [session]: every colour read from now on is that theme's. */
+    fun follow(session: Session) {
+        val now = session.lightTheme()
+        if (now != light) {
+            light = now
+            theme = themeFor(now)
+            projects = projectsColoursFor(now)
+        }
+    }
 
     /** Inter (regular, medium, semibold, bold), from the app's assets; the system's until loaded. */
     var family: FontFamily = FontFamily.Default
@@ -61,6 +90,24 @@ object Look {
 
 /** A `0xRRGGBB` colour from the core. */
 fun rgb(hex: UInt): Color = Color(0xFF000000.toInt() or hex.toInt())
+
+/**
+ * Text and marks on a row whose ground is [under]: the selected row's in the selected foreground
+ * (white on the light theme's accent), others in the foreground.
+ */
+fun inkOn(under: UInt): UInt = Look.theme.let { if (under == it.rowSelected) it.selectedForeground else it.foreground }
+
+/** An icon at rest on a row whose ground is [under] (white on the light theme's selected row). */
+fun iconOn(under: UInt): UInt = Look.theme.let { if (under == it.rowSelected) it.selectedIcon else it.icon }
+
+/** A row's icon button (its eye): [icon] in [colour] over the row's ground [under]. */
+@Composable
+fun RowIconButton(icon: Icon, colour: Color, under: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Canvas(modifier.clickable(interactionSource = source, indication = null, onClick = onClick)) {
+        drawIcon(icon, colour, under)
+    }
+}
 
 /** Text sized in interface units (dp), not scaled by the system's font size. */
 @Composable
@@ -100,7 +147,10 @@ fun At(x: Float, y: Float, w: Float, h: Float, content: @Composable () -> Unit) 
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp), contentAlignment = Alignment.Center) { content() }
 }
 
-/** A square button with an icon, a highlight behind it when [on]; [onLongClick] for a long press. */
+/**
+ * A square button with an icon, a highlight behind it when [on] (in [lit]: the theme's highlight
+ * unless given, the loop button's own); [onLongClick] for a long press.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IconButton(
@@ -108,6 +158,7 @@ fun IconButton(
     on: Boolean = false,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    lit: UInt = Look.theme.highlight,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -125,7 +176,7 @@ fun IconButton(
             val inset = (Look.sizes.button - Look.sizes.highlight) / 2f * density
             val side = minOf(size.width, size.height) - 2 * inset
             drawRoundRect(
-                rgb(t.accent3),
+                rgb(lit),
                 topLeft = Offset(center.x - side / 2, center.y - side / 2),
                 size = Size(side, side),
                 cornerRadius = CornerRadius(Look.sizes.highlightRadius * density),
@@ -133,10 +184,10 @@ fun IconButton(
         }
         val colour = when {
             !enabled -> rgb(t.disabled)
-            on -> rgb(t.foreground)
+            on -> rgb(t.selectedForeground)
             else -> rgb(t.icon)
         }
-        drawIcon(icon, colour, rgb(if (on) t.accent3 else t.background2))
+        drawIcon(icon, colour, rgb(if (on) lit else t.background2))
     }
 }
 

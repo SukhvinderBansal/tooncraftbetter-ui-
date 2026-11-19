@@ -155,7 +155,7 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
         val y = canvasTop + looks.angleLabelY
         Box(
             Modifier.offset(x.dp, y.dp).size(looks.angleLabelWidth.dp, looks.angleLabelHeight.dp)
-                .background(rgb(looks.angleLabelFill), RoundedCornerShape(looks.angleLabelRadius.dp)),
+                .background(rgb(t.background2), RoundedCornerShape(looks.angleLabelRadius.dp)),
             contentAlignment = Alignment.Center,
         ) { Label(text, looks.angleLabelText, rgb(t.foreground).copy(alpha = looks.angleLabelAlpha)) }
     }
@@ -177,13 +177,13 @@ fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
         At(lefts[i], top, looks.optionWidth, looks.optionHeight) {
             Box(
                 Modifier.fillMaxSize()
-                    .background(if (on) rgb(looks.optionOn) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
+                    .background(if (on) rgb(Look.theme.accent2) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
                     .clickable(onClick = onTap),
                 contentAlignment = Alignment.Center,
             ) {
                 // the icon at its own size, as in the bars
                 Canvas(Modifier.requiredSize(50.dp)) {
-                    drawIcon(icon, rgb(Look.theme.foreground), if (on) rgb(looks.optionOn) else rgb(Look.theme.background2))
+                    drawIcon(icon, rgb(Look.theme.foreground), if (on) rgb(Look.theme.accent2) else rgb(Look.theme.background2))
                 }
             }
         }
@@ -297,8 +297,8 @@ fun TransformMenuPopover(s: Session, vm: CanvasViewModel, screenW: Float) {
 fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float): Float {
     val v = remember(vm.version) { s.transformValues() } ?: return y - 12f
     val t = Look.theme
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, 131.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-        Label("Transform", 16.3f, rgb(0xB2B2B2u), semibold = true)
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, 131.dp).background(rgb(t.card), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
+        Label("Transform", 16.3f, rgb(t.cardTitle), semibold = true)
     }
     val inner = w - 23f
     val third = (inner - 22f) / 3f
@@ -325,11 +325,11 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
             vm.changed()
         }
         Box(
-            Modifier.offset(fx.dp, fy.dp).size(fw.dp, 30.dp).background(rgb(0x2E2E2Eu), RoundedCornerShape(8.dp))
-                .border(1.dp, rgb(0x434343u), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
+            Modifier.offset(fx.dp, fy.dp).size(fw.dp, 30.dp).background(rgb(t.field), RoundedCornerShape(8.dp))
+                .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Label(caption, 14f, rgb(0xB5B5B5u))
+            Label(caption, 14f, rgb(t.label))
             BasicTextField(
                 typed,
                 { typed = it },

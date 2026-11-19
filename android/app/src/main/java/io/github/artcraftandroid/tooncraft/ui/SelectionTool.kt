@@ -68,12 +68,12 @@ fun SelectionOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
         At(lefts[i], top, looks.optionWidth, looks.optionHeight) {
             Box(
                 Modifier.fillMaxSize()
-                    .background(if (on) rgb(looks.optionOn) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
+                    .background(if (on) rgb(Look.theme.accent2) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
                     .clickable(onClick = onTap),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.requiredSize(50.dp)) {
-                    drawIcon(icon, rgb(Look.theme.foreground), if (on) rgb(looks.optionOn) else rgb(Look.theme.background2))
+                    drawIcon(icon, rgb(Look.theme.foreground), if (on) rgb(Look.theme.accent2) else rgb(Look.theme.background2))
                 }
             }
         }
@@ -188,7 +188,7 @@ fun SoftEdgePopover(s: Session, vm: CanvasViewModel, w: Float, onClose: () -> Un
             drawRoundRect(rgb(t.sliderTrack), topLeft = Offset(0f, y - 2 * u), size = Size(size.width, 4 * u), cornerRadius = CornerRadius(2 * u))
             drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - 2 * u), size = Size(x, 4 * u), cornerRadius = CornerRadius(2 * u))
             val thumb = if (dragging) Look.sizes.sliderThumb else 12f
-            drawCircle(rgb(t.foreground), radius = thumb / 2f * u, center = Offset(x, y))
+            drawCircle(rgb(t.sliderFill), radius = thumb / 2f * u, center = Offset(x, y))
         }
     }
 }

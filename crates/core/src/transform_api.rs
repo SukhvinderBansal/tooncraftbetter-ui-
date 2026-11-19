@@ -29,7 +29,6 @@ pub struct TransformLooks {
     pub angle_label_width: f32,
     pub angle_label_height: f32,
     pub angle_label_radius: f32,
-    pub angle_label_fill: u32,
     pub angle_label_text: f32,
     pub angle_label_alpha: f32,
     pub angle_label_y: f32,
@@ -48,7 +47,6 @@ pub struct TransformLooks {
     pub path_knob_line_width: f32,
     pub option_width: f32,
     pub option_height: f32,
-    pub option_on: u32,
     pub option_radius: f32,
 }
 
@@ -72,7 +70,6 @@ pub fn transform_looks() -> TransformLooks {
         angle_label_width: xf::ANGLE_LABEL_WIDTH,
         angle_label_height: xf::ANGLE_LABEL_HEIGHT,
         angle_label_radius: xf::ANGLE_LABEL_RADIUS,
-        angle_label_fill: xf::ANGLE_LABEL_FILL,
         angle_label_text: xf::ANGLE_LABEL_TEXT,
         angle_label_alpha: xf::ANGLE_LABEL_ALPHA,
         angle_label_y: xf::ANGLE_LABEL_Y,
@@ -91,7 +88,6 @@ pub fn transform_looks() -> TransformLooks {
         path_knob_line_width: xf::PATH_KNOB_LINE_WIDTH,
         option_width: chrome::OPTION_WIDTH,
         option_height: chrome::OPTION_HEIGHT,
-        option_on: chrome::OPTION_ON,
         option_radius: chrome::OPTION_RADIUS,
     }
 }

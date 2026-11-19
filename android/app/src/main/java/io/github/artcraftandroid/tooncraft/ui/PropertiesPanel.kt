@@ -44,8 +44,9 @@ import io.github.artcraftandroid.tooncraft.core.brushSizes
 /** A card: the panel's lighter fill, round corners, its title at the top. */
 @Composable
 private fun Card(x: Float, y: Float, w: Float, h: Float, title: String) {
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-        Label(title, 16.3f, rgb(0xB2B2B2u), semibold = true)
+    val t = Look.theme
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(t.card), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
+        Label(title, 16.3f, rgb(t.cardTitle), semibold = true)
     }
 }
 
@@ -56,7 +57,7 @@ private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Flo
     val change by rememberUpdatedState(onValue)
     At(x + 15f, y + 4f, w - 30f, 20f) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label("Opacity", 14f, rgb(0xB5B5B5u)) }
+            Box(Modifier.weight(1f)) { Label("Opacity", 14f, rgb(t.label)) }
             Label("${(value * 100f).toInt()}%", 15f, rgb(t.foreground))
         }
     }
@@ -77,9 +78,9 @@ private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Flo
             val u = density
             val cy = size.height / 2
             val px = size.width * value.coerceIn(0f, 1f)
-            drawRoundRect(Color(0xFF606060), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
+            drawRoundRect(rgb(t.cardTrack), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
             drawRoundRect(rgb(t.sliderFill), Offset(0f, cy - 2 * u), Size(px, 4 * u), CornerRadius(2 * u))
-            drawCircle(rgb(t.foreground), 6 * u, Offset(px, cy))
+            drawCircle(rgb(t.sliderFill), 6 * u, Offset(px, cy))
         }
     }
 }
@@ -92,7 +93,7 @@ private fun NumberRow(x: Float, y: Float, w: Float, label: String, value: UInt, 
     val span = (max - min).toFloat().coerceAtLeast(1f)
     At(x + 15f, y + 4f, w - 30f, 20f) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(0xB5B5B5u)) }
+            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(t.label)) }
             Label("$value", 15f, rgb(t.foreground))
         }
     }
@@ -113,9 +114,9 @@ private fun NumberRow(x: Float, y: Float, w: Float, label: String, value: UInt, 
             val u = density
             val cy = size.height / 2
             val px = size.width * ((value.coerceIn(min, max) - min).toFloat() / span)
-            drawRoundRect(Color(0xFF606060), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
+            drawRoundRect(rgb(t.cardTrack), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
             drawRoundRect(rgb(t.sliderFill), Offset(0f, cy - 2 * u), Size(px, 4 * u), CornerRadius(2 * u))
-            drawCircle(rgb(t.foreground), 6 * u, Offset(px, cy))
+            drawCircle(rgb(t.sliderFill), 6 * u, Offset(px, cy))
         }
     }
 }
@@ -127,7 +128,7 @@ private fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String
     At(x + 15f, y, w - 30f, 47f) {
         val tap = if (onTap != null) Modifier.clickable(onClick = onTap) else Modifier
         Row(Modifier.fillMaxSize().then(tap), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(0xB5B5B5u)) }
+            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(t.label)) }
             Label("$value ›", 17f, rgb(t.foreground))
         }
     }
@@ -139,7 +140,7 @@ private fun Switch(x: Float, y: Float, on: Boolean, onTap: () -> Unit) {
     At(x, y, 51f, 31f) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onTap)) {
             val u = density
-            drawRoundRect(if (on) rgb(Look.theme.accent1) else rgb(0x454545u), cornerRadius = CornerRadius(15.5f * u))
+            drawRoundRect(if (on) rgb(Look.theme.accent1) else rgb(Look.theme.toggleOff), cornerRadius = CornerRadius(15.5f * u))
             drawCircle(Color.White, 13.5f * u, Offset(if (on) size.width - 15.5f * u else 15.5f * u, size.height / 2))
         }
     }
@@ -183,12 +184,12 @@ fun PropertiesPanel(
     val row = alone || tab == 1
     if (!alone) {
         At(left + 7f, top + 50f, cw, 32f) {
-            Row(Modifier.fillMaxSize().background(rgb(0x383838u), RoundedCornerShape(8.dp)).padding(2.dp)) {
+            Row(Modifier.fillMaxSize().background(rgb(t.segmentTrack), RoundedCornerShape(8.dp)).padding(2.dp)) {
                 labels.forEachIndexed { i, text ->
                     Box(
-                        Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(0x737373u) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { onTab(i) },
+                        Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(t.segmentSelected) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { onTab(i) },
                         contentAlignment = Alignment.Center,
-                    ) { Label(text, 13.5f, Color.White, semibold = true) }
+                    ) { Label(text, 13.5f, rgb(t.text), semibold = true) }
                 }
             }
         }
@@ -340,15 +341,15 @@ private fun PickerPage(
                 .clickable(interactionSource = quiet, indication = null, onClick = onBack),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(BLEND_BACK), rgb(t.background3)) }
-            Label("Properties", z.pickerBackSize, rgb(BLEND_BACK))
+            Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
+            Label("Properties", z.pickerBackSize, rgb(t.secondaryLabel))
         }
         Column(Modifier.verticalScroll(scroll)) {
             var index = 0u
             for (group in picker.groups) {
                 group.title?.let {
                     Box(Modifier.fillMaxWidth().height(39.5.dp).padding(start = 17.dp, top = 12.dp), contentAlignment = Alignment.CenterStart) {
-                        Label(it, 13.5f, rgb(BLEND_HEADING))
+                        Label(it, 13.5f, rgb(t.sheetLabel))
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
                 }
@@ -356,13 +357,13 @@ private fun PickerPage(
                     val i = index
                     val on = picker.chosen == i
                     Box(
-                        Modifier.fillMaxWidth().height(z.pickerRow.dp).background(if (on) rgb(BLEND_PICKED) else rgb(t.background3))
+                        Modifier.fillMaxWidth().height(z.pickerRow.dp).background(if (on) rgb(t.accent3) else rgb(t.background3))
                             .clickable(interactionSource = quiet, indication = null) {
                                 pick(i)
                                 vm.changed()
                             }.padding(start = 16.dp),
                         contentAlignment = Alignment.CenterStart,
-                    ) { Label(item, z.pickerLabelSize, Color.White) }
+                    ) { Label(item, z.pickerLabelSize, rgb(t.text)) }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
                     index++
                 }
@@ -370,8 +371,3 @@ private fun PickerPage(
         }
     }
 }
-
-/** The picker's back button, its group headings and its current mode's row. */
-private const val BLEND_BACK = 0x9D9D9Du
-private const val BLEND_HEADING = 0xB0B0B0u
-private const val BLEND_PICKED = 0x3C4F54u

@@ -76,7 +76,7 @@ import io.github.artcraftandroid.tooncraft.core.trackPosition
 import java.io.File
 import kotlinx.coroutines.launch
 
-/** The colour picker's sizes and colours, read once from the core. */
+/** The colour picker's sizes, read once from the core (its colours are the theme's). */
 private object ColourLook {
     val z = colourSizes()
 }
@@ -170,7 +170,7 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
         }
     }
     // the grabber
-    Box(Modifier.offset((left + 180f).dp, (top + 6.5f).dp).size(40.dp, 6.dp).background(rgb(0x4C4C4Cu), RoundedCornerShape(3.dp)))
+    Box(Modifier.offset((left + 180f).dp, (top + 6.5f).dp).size(40.dp, 6.dp).background(rgb(Look.theme.outline), RoundedCornerShape(3.dp)))
     Swatches(s, vm, state, left, top)
     when (view.tab) {
         ColourTab.WHEEL -> {
@@ -233,7 +233,7 @@ private fun Swatches(s: Session, vm: CanvasViewModel, state: ColourState, left: 
             vm.changed()
         }) {
             drawCircle(rgb(state.secondary))
-            drawCircle(Color(0xFF555555), style = Stroke(density))
+            drawCircle(rgb(Look.theme.swatchRing), style = Stroke(density))
         }
     }
     At(left + z.swatchX - r, top + z.swatchY - r, 2 * r, 2 * r) {
@@ -279,7 +279,7 @@ private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: F
 @Composable
 private fun Recent(s: Session, vm: CanvasViewModel, recent: List<UInt>, left: Float, top: Float) {
     val z = ColourLook.z
-    TextAt(left + z.left, top + z.recentMid, "Recent", z.titleSize, rgb(z.titleColour))
+    TextAt(left + z.left, top + z.recentMid, "Recent", z.titleSize, rgb(Look.theme.secondaryLabel))
     val shape = RoundedCornerShape(z.gridRadius.dp)
     Box(Modifier.offset((left + z.left).dp, (top + z.recentTop).dp).size(z.width.dp, z.recentHeight.dp).background(rgb(z.emptySlot), shape))
     recent.take(COLUMNS).forEachIndexed { i, colour ->
@@ -396,7 +396,7 @@ private fun PaletteGrid(s: Session, vm: CanvasViewModel, palette: UInt, slots: L
 @Composable
 private fun CurrentPalette(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float, onHold: (UInt, UInt, Offset) -> Unit) {
     val z = ColourLook.z
-    TextAt(left + z.left, top + z.paletteMid, view.palette.name, z.titleSize, rgb(z.titleColour))
+    TextAt(left + z.left, top + z.paletteMid, view.palette.name, z.titleSize, rgb(Look.theme.secondaryLabel))
     PaletteGrid(s, vm, view.currentPalette, view.palette.slots, left + z.left, top + z.paletteTop, onHold)
 }
 
@@ -445,8 +445,8 @@ private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left
     val fx = left + z.left
     val fy = top + z.hexTop
     val shape = RoundedCornerShape(z.hexRadius.dp)
-    Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).background(rgb(z.hexFill), shape).border(1.dp, rgb(z.hexEdge), shape))
-    TextAt(fx + z.hexInset, fy + z.hexHeight / 2f, "Hexadecimal", z.valueTextSize, rgb(z.hexCaption))
+    Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).background(rgb(Look.theme.row), shape).border(1.dp, rgb(Look.theme.fieldBorder), shape))
+    TextAt(fx + z.hexInset, fy + z.hexHeight / 2f, "Hexadecimal", z.valueTextSize, rgb(Look.theme.menuLabel))
     var editing by remember { mutableStateOf(false) }
     if (editing) {
         val focus = remember { FocusRequester() }
@@ -457,7 +457,7 @@ private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left
                 text,
                 onValueChange = { text = it },
                 singleLine = true,
-                textStyle = TextStyle(color = rgb(z.valueText), fontSize = units(z.valueTextSize), fontFamily = Look.family, textAlign = TextAlign.End),
+                textStyle = TextStyle(color = rgb(Look.theme.text), fontSize = units(z.valueTextSize), fontFamily = Look.family, textAlign = TextAlign.End),
                 cursorBrush = SolidColor(rgb(Look.theme.accent1)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
@@ -473,7 +473,7 @@ private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
     } else {
-        TextAt(fx + z.width - z.hexValueInset, fy + z.hexHeight / 2f, view.hex, z.valueTextSize, rgb(z.valueText), align = Alignment.CenterEnd)
+        TextAt(fx + z.width - z.hexValueInset, fy + z.hexHeight / 2f, view.hex, z.valueTextSize, rgb(Look.theme.text), align = Alignment.CenterEnd)
         Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).clickable { editing = true })
     }
 }
@@ -481,8 +481,8 @@ private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left
 @Composable
 private fun ValueRow(s: Session, vm: CanvasViewModel, slider: ValueSlider, left: Float, top: Float, mid: Float, trackTop: Float) {
     val z = ColourLook.z
-    TextAt(left + z.left, top + mid, slider.label, z.valueTextSize, rgb(z.valueLabel))
-    TextAt(left + z.left + z.width, top + mid, slider.text, z.valueTextSize, rgb(z.valueText), align = Alignment.CenterEnd)
+    TextAt(left + z.left, top + mid, slider.label, z.valueTextSize, rgb(Look.theme.tabText))
+    TextAt(left + z.left + z.width, top + mid, slider.text, z.valueTextSize, rgb(Look.theme.text), align = Alignment.CenterEnd)
     At(left + z.left, top + trackTop, z.width, z.track) {
         Canvas(Modifier.fillMaxSize().touches { _, x, _ ->
             s.setColourValue(slider.kind, trackPosition(x, z.width))
@@ -523,7 +523,7 @@ private fun Palettes(
             scope.launch { scroll.scrollTo(0) }
         }) {
             val half = z.addCross / 2f * density
-            val ink = rgb(z.tabOn)
+            val ink = rgb(Look.theme.panelTitle)
             drawLine(ink, Offset(center.x - half, center.y), Offset(center.x + half, center.y), 1.6f * density)
             drawLine(ink, Offset(center.x, center.y - half), Offset(center.x, center.y + half), 1.6f * density)
         }
@@ -562,7 +562,7 @@ private fun PaletteCell(
     onHold: (UInt, UInt, Offset) -> Unit,
 ) {
     val z = ColourLook.z
-    val grey = rgb(z.titleColour)
+    val grey = rgb(Look.theme.secondaryLabel)
     if (renaming) {
         val focus = remember { FocusRequester() }
         var text by remember { mutableStateOf(palette.name) }
@@ -616,7 +616,7 @@ private fun PaletteCell(
             Canvas(Modifier.fillMaxSize()) {
                 val ring = z.currentRing * density
                 drawRoundRect(
-                    rgb(z.currentColour), Offset(ring / 2f, ring / 2f), Size(size.width - ring, size.height - ring),
+                    rgb(Look.theme.accent1), Offset(ring / 2f, ring / 2f), Size(size.width - ring, size.height - ring),
                     CornerRadius(z.currentRadius * density), style = Stroke(ring),
                 )
             }
@@ -702,7 +702,7 @@ private fun MenuRow(left: Float, top: Float, icon: Icon, label: String, onTap: (
 private fun TabBar(s: Session, vm: CanvasViewModel, shown: ColourTab, left: Float, top: Float, onClose: () -> Unit) {
     val z = ColourLook.z
     colourTabs().forEachIndexed { i, tab ->
-        val colour = rgb(if (tab == shown) z.tabOn else z.tabOff)
+        val colour = rgb(if (tab == shown) Look.theme.panelTitle else Look.theme.tabText)
         val x = left + i * z.tabWidth
         val barTop = top + z.popoverHeight - z.tabBar
         Box(

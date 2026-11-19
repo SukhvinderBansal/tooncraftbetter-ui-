@@ -94,26 +94,29 @@ import io.github.artcraftandroid.tooncraft.export.VideoEncoder
 import java.io.File
 import java.nio.ByteBuffer
 
-/** Measured on the reference. */
+/** The page's colours, the theme's; its places, measured on the reference. */
 private object ExportLook {
-    val label = rgb(0xB5B5B5u)
-    val card = rgb(0x2D2D2Du)
-    val track = rgb(0x676767u)
-    val toggleOff = rgb(0x454545u)
-    val segmentTrack = rgb(0x383838u)
-    val segmentChip = rgb(0x737373u)
-    val value = rgb(0xC0C0C0u)
-    val boxFill = rgb(0x373737u)
-    val boxEdge = rgb(0x4B4B4Bu)
-    val boxLabel = rgb(0xB8B8B8u)
-    val button = rgb(0x373737u)
-    val buttonText = rgb(0xDFDFDFu)
-    val cancel = rgb(0x373737u)
-    val export = rgb(0x59828Cu)
-    val back = rgb(0x9D9D9Du)
-    val pickerSelected = rgb(0x3C4F54u)
-    val previewTrack = rgb(0x666666u)
-    val progressTrack = rgb(0x49494Bu)
+    private val t get() = Look.theme
+    val label get() = rgb(t.settingsLabel)
+    val card get() = rgb(t.settingsCard)
+    val track get() = rgb(t.settingsTrack)
+    val toggleOff get() = rgb(t.toggleOff)
+    val segmentTrack get() = rgb(t.segmentTrack)
+    val segmentChip get() = rgb(t.segmentSelected)
+    val value get() = rgb(t.value)
+    val boxFill get() = rgb(t.search)
+    val boxEdge get() = rgb(t.boxEdge)
+    val boxLabel get() = rgb(t.boxLabel)
+    val button get() = rgb(t.search)
+    val buttonText get() = rgb(t.buttonText)
+    val cancel get() = rgb(t.search)
+    val export get() = rgb(t.chosen)
+    val back get() = rgb(t.secondaryLabel)
+    val pickerSelected get() = rgb(t.accent3)
+    val previewTrack get() = rgb(t.settingsTrack)
+    val progressTrack get() = rgb(t.progressTrack)
+    val text get() = rgb(t.text)
+    val thumb get() = rgb(t.thumb)
     const val INSET = 11.25f
     const val LIST_BACK_Y = 26f
     const val LIST_TOP = 50f
@@ -496,8 +499,8 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
                     val y = 43.5f * u
                     val x = x0 + k.THUMB * u + (x1 - x0 - 2 * k.THUMB * u) * kind.position.coerceIn(0f, 1f)
                     drawRoundRect(k.track.faded(on), Offset(x0, y - 2 * u), Size(x1 - x0, 4 * u), CornerRadius(2 * u))
-                    drawRoundRect(rgb(t.foreground).faded(on), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
-                    drawCircle(Color.White.faded(on), (if (dragging) 15f else k.THUMB) * u, Offset(x, y))
+                    drawRoundRect(rgb(t.sliderFill).faded(on), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
+                    drawCircle(k.thumb.faded(on), (if (dragging) 15f else k.THUMB) * u, Offset(x, y))
                 }
             }
         }
@@ -515,7 +518,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
                                 vm.changed()
                             },
                         contentAlignment = Alignment.Center,
-                    ) { T(label, 13.3f, Color.White) }
+                    ) { T(label, 13.3f, k.text) }
                 }
             }
         }
@@ -557,14 +560,14 @@ private fun NameRow(s: Session, vm: CanvasViewModel, control: ExportControl, tex
     Box(modifier.padding(horizontal = ExportLook.INSET.dp).tap { if (editing == null) editing = text }, contentAlignment = Alignment.CenterStart) {
         val typed = editing
         if (typed == null) {
-            T(text, 20f, Color.White)
+            T(text, 20f, ExportLook.text)
         } else {
             BasicTextField(
                 typed,
                 onValueChange = { editing = it },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
                 singleLine = true,
-                textStyle = TextStyle(color = Color.White, fontSize = units(20f), fontFamily = Look.family),
+                textStyle = TextStyle(color = ExportLook.text, fontSize = units(20f), fontFamily = Look.family),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { commit() }),
             )
@@ -594,14 +597,14 @@ private fun BoxField(s: Session, vm: CanvasViewModel, b: ExportBox, modifier: Mo
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             val typed = editing
             if (typed == null) {
-                T(b.text, 14f, Color.White)
+                T(b.text, 14f, k.text)
             } else {
                 BasicTextField(
                     typed,
                     onValueChange = { editing = it },
                     modifier = Modifier.width(60.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
                     singleLine = true,
-                    textStyle = TextStyle(color = Color.White, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
+                    textStyle = TextStyle(color = k.text, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { commit() }),
                 )
@@ -637,12 +640,12 @@ private fun ChoiceList(s: Session, vm: CanvasViewModel, control: ExportControl, 
             val icon = choices.icons.getOrNull(i)
             if (icon != null) {
                 Box(Modifier.width(20.dp))
-                Canvas(Modifier.size(36.dp)) { drawIcon(icon, Color.White, fill) }
+                Canvas(Modifier.size(36.dp)) { drawIcon(icon, k.text, fill) }
                 Box(Modifier.width(10.dp))
             } else {
                 Box(Modifier.width(16.dp))
             }
-            T(item, 16f, Color.White)
+            T(item, 16f, k.text)
         }
         Box(Modifier.offset(left.dp, (y + sizes.listRow).dp).size(width.dp, 1.dp).background(rgb(t.background4)))
     }
@@ -714,6 +717,6 @@ private fun Preview(s: Session, vm: CanvasViewModel, l: io.github.artcraftandroi
         drawRoundRect(k.previewTrack, Offset(0f, y - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
         val pos = if (frames > 1) (frame.frame.toInt() - 1).toFloat() / (frames - 1) else 0f
         val x = k.THUMB * u + (size.width - 2 * k.THUMB * u) * pos
-        drawCircle(Color.White, k.THUMB * u, Offset(x, y))
+        drawCircle(k.thumb, k.THUMB * u, Offset(x, y))
     }
 }

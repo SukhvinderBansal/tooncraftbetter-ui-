@@ -2,7 +2,6 @@ package io.github.artcraftandroid.tooncraft.ui
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -221,7 +220,9 @@ private fun LayerRow(
     val t = Look.theme
     val z = Look.sizes
     val i = layer.index.toInt()
-    val under = rgb(if (layer.selected) t.rowSelected else if (layer.secondary) t.rowSecondary else t.row)
+    val ground = if (layer.selected) t.rowSelected else if (layer.secondary) t.rowSecondary else t.row
+    val under = rgb(ground)
+    val ink = rgb(inkOn(ground))
     Box(Modifier.fillMaxSize().padding(start = indent.dp).background(under))
     // a masked layer: the mask's arrow first; a group: its triangle; the rest moved along
     var shift = indent
@@ -230,7 +231,7 @@ private fun LayerRow(
         shift += z.clipShift
     }
     if (layer.group) {
-        Disclosure(shift, z.panelRow, layer.collapsed, under, live) {
+        Disclosure(shift, z.panelRow, layer.collapsed, ground, live) {
             s.setGroupCollapsed(LayerList.DRAWING_LAYERS, layer.index, !layer.collapsed)
             vm.changed()
         }
@@ -270,7 +271,7 @@ private fun LayerRow(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,
-                textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
+                textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
                 cursorBrush = SolidColor(rgb(t.accent1)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
@@ -282,35 +283,36 @@ private fun LayerRow(
             )
             LaunchedEffect(Unit) { focus.requestFocus() }
         } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, rgb(t.foreground)) }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, ink) }
         }
     }
-    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, z.layerEyeX, layer.visible, under)
+    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, z.layerEyeX, layer.visible, ground)
     val eye = if (layer.visible) Icon.EYE else Icon.EYE_CLOSED
+    val eyeColour = rgb(iconOn(ground))
     At(z.layerEyeX, (z.panelRow - 38f) / 2f, 38f, 38f) {
         if (live) {
-            IconButton(eye, modifier = Modifier.fillMaxSize()) {
+            RowIconButton(eye, eyeColour, under, Modifier.fillMaxSize()) {
                 s.setDrawingLayerVisible(i.toUInt(), !layer.visible)
                 vm.changed()
             }
         } else {
-            Canvas(Modifier.fillMaxSize()) { drawIcon(eye, rgb(t.icon), under) }
+            Canvas(Modifier.fillMaxSize()) { drawIcon(eye, eyeColour, under) }
         }
     }
 }
 
 /**
- * A group's folding triangle on a row [rowH] tall, past [left] (pointing down while open); [live], a
- * tap folds or opens it.
+ * A group's folding triangle on a row [rowH] tall whose ground is [under], past [left] (pointing down
+ * while open); [live], a tap folds or opens it.
  */
 @Composable
-fun Disclosure(left: Float, rowH: Float, collapsed: Boolean, under: Color, live: Boolean, onTap: () -> Unit) {
+fun Disclosure(left: Float, rowH: Float, collapsed: Boolean, under: UInt, live: Boolean, onTap: () -> Unit) {
     val z = Look.sizes
     val icon = if (collapsed) Icon.DISCLOSURE_CLOSED else Icon.DISCLOSURE_OPEN
     At(left + z.disclosureX, 0f, z.disclosureWidth, rowH) {
         val tap = if (live) Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap) else Modifier
         Box(Modifier.fillMaxSize().then(tap), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.requiredSize(z.disclosureWidth.dp)) { drawIcon(icon, rgb(Look.theme.foreground), under) }
+            Canvas(Modifier.requiredSize(z.disclosureWidth.dp)) { drawIcon(icon, rgb(inkOn(under)), rgb(under)) }
         }
     }
 }
@@ -390,7 +392,7 @@ private fun <T> Menu(panelLeft: Float, y: Float, width: Float, groups: List<List
 
 /**
  * A row's markers (a locked row's padlock, a locked transparency's, a fill reference's bucket) before its eye at
- * [eyeX]; faded while it is hidden.
+ * [eyeX], on the row's ground [under]; faded while it is hidden.
  */
 @Composable
 fun RowMarkers(
@@ -402,13 +404,15 @@ fun RowMarkers(
     fillReference: Boolean,
     eyeX: Float,
     visible: Boolean,
-    under: Color,
+    under: UInt,
 ) {
-    val colour = rgb(Look.theme.foreground).copy(alpha = if (visible) 1f else 0.4f)
+    val ink = rgb(inkOn(under))
+    val colour = if (visible) ink else ink.copy(alpha = 0.4f)
+    val ground = rgb(under)
     val side = Look.sizes.marker
     for (m in rowMarkers(locked, alphaLock, fillReference, eyeX)) {
         At(left + m.x, top + (rowH - side) / 2f, side, side) {
-            Canvas(Modifier.fillMaxSize()) { drawIcon(m.icon, colour, under) }
+            Canvas(Modifier.fillMaxSize()) { drawIcon(m.icon, colour, ground) }
         }
     }
 }

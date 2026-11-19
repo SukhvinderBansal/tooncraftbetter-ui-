@@ -100,7 +100,7 @@ private val quiet = MutableInteractionSource()
  */
 @Composable
 fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: () -> Unit) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val lz = remember { librarySizes() }
     val view = remember(vm.version) { s.clipLibrary() }
@@ -118,7 +118,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     }
     val blocked = form != null || popover != null
     val top = lz.sheetTop + pull.coerceAtLeast(0f)
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.59f)).blockTouches())
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = Look.theme.dim.toFloat() / 255f)).blockTouches())
     Box(
         Modifier.offset(0.dp, top.dp).size(w.dp, (h - top).coerceAtLeast(0f).dp)
             .background(rgb(k.background), RoundedCornerShape(topStart = lz.sheetRadius.dp, topEnd = lz.sheetRadius.dp)).blockTouches(),
@@ -201,7 +201,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     tabs.forEachIndexed { i, tab ->
         val partX = segLeft + i * partW
         if (i > 0 && i != chosen && i - 1 != chosen) {
-            Box(Modifier.offset((partX - 0.75f).dp, (segTop + 8f).dp).size(1.5.dp, (lz.segmentsHeight - 16f).dp).background(Color(0xFF4A4A4A)))
+            Box(Modifier.offset((partX - 0.75f).dp, (segTop + 8f).dp).size(1.5.dp, (lz.segmentsHeight - 16f).dp).background(rgb(Look.theme.segmentDivider)))
         }
         At(partX, segTop, partW, lz.segmentsHeight) {
             Box(Modifier.fillMaxSize().clickable(enabled = !blocked) {
@@ -214,7 +214,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
                             .background(rgb(k.segmentSelected), RoundedCornerShape((z.segmentRadius - z.segmentInset).dp)),
                     )
                 }
-                Text(libraryTabLabel(tab), color = Color.White, fontSize = units(z.segmentTextSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(libraryTabLabel(tab), color = rgb(Look.theme.text), fontSize = units(z.segmentTextSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
@@ -247,7 +247,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
 
 @Composable
 private fun ClipSearchField(s: Session, vm: CanvasViewModel, view: ClipLibraryView, x: Float, y: Float, w: Float) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.searchHeight.dp).background(rgb(k.searchFill), RoundedCornerShape(z.searchRadius.dp)))
     At(x + z.searchGlyphX + 8.25f - 25f, y + z.searchHeight / 2f - 25f, 50f, 50f) {
@@ -273,7 +273,7 @@ private fun ClipSearchField(s: Session, vm: CanvasViewModel, view: ClipLibraryVi
 /** A clip's picture in the box at ([x], [y]), [w] by [h], on white. */
 @Composable
 private fun ClipPicture(s: Session, thumbs: ClipThumbs, item: ClipLibraryItem, x: Float, y: Float, w: Float, h: Float, selected: Boolean) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val shape = RoundedCornerShape(z.thumbRadius.dp)
     val density = LocalDensity.current.density
@@ -298,7 +298,7 @@ private fun ClipName(
     tappable: Boolean,
     onRename: (Pair<ULong, String>?) -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     if (renaming?.first == item.id) {
         val focus = remember { FocusRequester() }
@@ -366,7 +366,7 @@ private fun ClipCell(
     onRename: (Pair<ULong, String>?) -> Unit,
     onClose: () -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val frame = thumbFrame(cellW, item.width, item.height)
     val tx = x + frame.getOrElse(0) { 0f }
@@ -395,7 +395,7 @@ private fun ClipRow(
     onRename: (Pair<ULong, String>?) -> Unit,
     onClose: () -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.offset(0.dp, y.dp).size((z.listTextX - 4f).dp, z.listRow.dp).clipPress(s, vm, item, blocked, onClose))
     val tx = z.listThumbX
@@ -419,7 +419,7 @@ private fun ClipSelectBar(
     onRename: (Pair<ULong, String>?) -> Unit,
     onClose: () -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val barTop = h - z.selectBar
     Box(Modifier.offset(0.dp, barTop.dp).size(w.dp, z.selectBar.dp).background(rgb(k.bar)).blockTouches())
@@ -450,7 +450,7 @@ private fun ClipSelectBar(
 /** A popover card at ([left], [top]) with its arrow pointing up at ([tipX], [tipY]). */
 @Composable
 private fun CardWithArrow(left: Float, top: Float, width: Float, height: Float, tipX: Float, tipY: Float) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(
         Modifier.offset(left.dp, top.dp).size(width.dp, height.dp)
@@ -474,7 +474,7 @@ private fun CardWithArrow(left: Float, top: Float, width: Float, height: Float, 
 /** The view popover under the view mode button ([anchorX], [anchorY] its bottom middle). */
 @Composable
 private fun ClipViewPopover(s: Session, vm: CanvasViewModel, view: ClipLibraryView, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.fillMaxSize().clickable(interactionSource = quiet, indication = null, onClick = onClose))
     val sorts = librarySorts()
@@ -526,7 +526,7 @@ private fun ClipViewPopover(s: Session, vm: CanvasViewModel, view: ClipLibraryVi
 /** The "+" menu under the "+" button ([anchorX], [anchorY] its bottom middle), its right edge near the screen's. */
 @Composable
 private fun ClipAddMenu(w: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit, onPick: (ClipAddItem) -> Unit) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val lz = remember { librarySizes() }
     Box(Modifier.fillMaxSize().clickable(interactionSource = quiet, indication = null, onClick = onClose))

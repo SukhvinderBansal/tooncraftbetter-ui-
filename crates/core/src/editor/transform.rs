@@ -65,12 +65,12 @@ pub const PIVOT_COLOUR: u32 = 0xCBCBCB;
 /// Snapping's guides.
 pub const GUIDE_COLOUR: u32 = 0xF55445;
 pub const GUIDE_WIDTH: f32 = 1.5;
-/// The turn's label while the rotation handle is dragged: its size, corner, fill, the text's
-/// size and strength (of the foreground), and how far below the canvas area's top it sits.
+/// The turn's label while the rotation handle is dragged (filled in the theme's `background2`): its
+/// size, corner, the text's size and strength (of the foreground), and how far below the canvas
+/// area's top it sits.
 pub const ANGLE_LABEL_WIDTH: f32 = 90.0;
 pub const ANGLE_LABEL_HEIGHT: f32 = 40.0;
 pub const ANGLE_LABEL_RADIUS: f32 = 10.0;
-pub const ANGLE_LABEL_FILL: u32 = 0x1E1E1E;
 pub const ANGLE_LABEL_TEXT: f32 = 18.0;
 pub const ANGLE_LABEL_ALPHA: f32 = 0.9;
 pub const ANGLE_LABEL_Y: f32 = 20.0;

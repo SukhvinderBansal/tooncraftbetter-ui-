@@ -19,6 +19,7 @@ import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
+import io.github.artcraftandroid.tooncraft.ui.Look
 import java.io.File
 
 /**
@@ -113,6 +114,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         session.setPaletteFolder(File(app.filesDir, "palettes").absolutePath)
         // the settings the core keeps (the fill tool's among them)
         session.setSettingsFolder(File(app.filesDir, "settings").absolutePath)
+        // the interface's colours: the theme those settings pick
+        Look.follow(session)
         val last = library.reopen()
         showingProjects = last == null || !open(last)
     }

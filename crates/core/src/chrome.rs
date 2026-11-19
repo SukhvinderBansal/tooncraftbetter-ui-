@@ -361,11 +361,10 @@ pub const MORE_NARROW: f32 = 60.0;
 pub const MORE_WIDE: f32 = 100.0;
 pub const MORE_GAP: f32 = 6.0;
 /// The transform tool's options in the top bar: buttons this wide and tall (centred on the bar),
-/// this far apart between groups; a chosen one filled and rounded.
+/// this far apart between groups; a chosen one filled (in the theme's `accent2`) and rounded.
 pub const OPTION_WIDTH: f32 = 60.0;
 pub const OPTION_HEIGHT: f32 = 40.0;
 pub const OPTION_GAP: f32 = 6.0;
-pub const OPTION_ON: u32 = 0x57808A;
 pub const OPTION_RADIUS: f32 = 8.0;
 
 /// The lefts of the transform tool's options in a top bar whose right edge is at `bar_right`:
@@ -613,11 +612,6 @@ pub fn slider_width(width: f32) -> f32 {
 #[uniffi::export]
 pub fn more_width(width: f32) -> f32 {
     if width > WIDE_SCREEN { MORE_WIDE } else { MORE_NARROW }
-}
-
-#[uniffi::export]
-pub fn theme() -> Theme {
-    DARK
 }
 
 /// The colours of the theme Settings' Theme row picks (`light`: Light).

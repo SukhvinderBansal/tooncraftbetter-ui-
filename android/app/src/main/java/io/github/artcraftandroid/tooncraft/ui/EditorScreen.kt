@@ -486,7 +486,7 @@ fun BarSlider(value: Float, modifier: Modifier, onChange: (Float) -> Unit) {
         drawRoundRect(rgb(t.sliderTrack), topLeft = Offset(0f, y - track / 2), size = Size(size.width, track), cornerRadius = CornerRadius(track / 2))
         drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - track / 2), size = Size(x, track), cornerRadius = CornerRadius(track / 2))
         drawCircle(Color.Black.copy(alpha = 0.16f), radius = half, center = Offset(x, y + u))
-        drawCircle(rgb(t.foreground), radius = half, center = Offset(x, y))
+        drawCircle(rgb(t.sliderFill), radius = half, center = Offset(x, y))
     }
 }
 
@@ -606,9 +606,9 @@ private fun FpsPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, tl: 
             val u = density
             val y = size.height / 2
             val x = size.width * (tl.fps.toFloat() - 1f) / 59f
-            drawRoundRect(Color(0xFF606060), topLeft = Offset(0f, y - 2 * u), size = Size(size.width, 4 * u), cornerRadius = CornerRadius(2 * u))
+            drawRoundRect(rgb(t.cardTrack), topLeft = Offset(0f, y - 2 * u), size = Size(size.width, 4 * u), cornerRadius = CornerRadius(2 * u))
             drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - 2 * u), size = Size(x, 4 * u), cornerRadius = CornerRadius(2 * u))
-            drawCircle(rgb(t.foreground), radius = 6 * u, center = Offset(x, y))
+            drawCircle(rgb(t.sliderFill), radius = 6 * u, center = Offset(x, y))
         }
     }
 }

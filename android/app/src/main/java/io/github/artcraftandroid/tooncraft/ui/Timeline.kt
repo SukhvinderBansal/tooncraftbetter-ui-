@@ -371,7 +371,9 @@ private fun RowCell(
     val row = tl.rows.getOrNull(i)
     val index = row?.index ?: 0u
     val selected = row?.selected == true
-    val under = rgb(if (selected) t.rowSelected else if (row?.secondary == true) t.rowSecondary else t.row)
+    val ground = if (selected) t.rowSelected else if (row?.secondary == true) t.rowSecondary else t.row
+    val under = rgb(ground)
+    val ink = rgb(inkOn(ground))
     // the row's box starts past its groups' indent; a masked row's arrow, a group's triangle and
     // folder go before its name
     var shift = indent
@@ -381,13 +383,13 @@ private fun RowCell(
         shift += z.clipShift
     }
     if (row?.group == true) {
-        Disclosure(shift, z.timelineRow, row.collapsed, under, live) {
+        Disclosure(shift, z.timelineRow, row.collapsed, ground, live) {
             s.setGroupCollapsed(LayerList.ROWS, row.index, !row.collapsed)
             vm.changed()
         }
         shift += z.groupShift
         At(14f + shift, (z.timelineRow - z.layerThumb) / 2f, z.layerThumb, z.layerThumb) {
-            Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ACTION_GROUP, rgb(t.foreground), under) }
+            Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ACTION_GROUP, ink, under) }
         }
         shift += z.layerThumb + 6f
     }
@@ -402,7 +404,7 @@ private fun RowCell(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,
-                textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
+                textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
@@ -414,22 +416,23 @@ private fun RowCell(
             )
             androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
         } else {
-            Label(row?.name ?: "Background", 15f, rgb(t.foreground))
+            Label(row?.name ?: "Background", 15f, ink)
         }
     }
     val visible = row?.visible ?: tl.backgroundVisible
     if (row != null) {
-        RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, z.rowEyeX, row.visible, under)
+        RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, z.rowEyeX, row.visible, ground)
     }
     val eye = if (visible) Icon.EYE else Icon.EYE_CLOSED
+    val eyeColour = rgb(iconOn(ground))
     At(z.rowEyeX, (z.timelineRow - 38f) / 2f, 38f, 38f) {
         if (live) {
-            IconButton(eye, on = false, modifier = Modifier.fillMaxSize().background(under)) {
+            RowIconButton(eye, eyeColour, under, Modifier.fillMaxSize().background(under)) {
                 if (row != null) s.setLayerVisible(index, !visible) else s.setBackgroundVisible(!visible)
                 vm.changed()
             }
         } else {
-            Canvas(Modifier.fillMaxSize().background(under)) { drawIcon(eye, rgb(t.icon), under) }
+            Canvas(Modifier.fillMaxSize().background(under)) { drawIcon(eye, eyeColour, under) }
         }
     }
     if (!selected) return
@@ -452,7 +455,7 @@ private fun RowCell(
                 ),
         )
         At(z.keyLabelX, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(key.label, 12f, rgb(t.keyLabel)) }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(key.label, 12f, rgb(if (key.selected) t.selectedForeground else t.keyLabel)) }
         }
         At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
             Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.CROSS, rgb(t.keyLabel), rgb(t.row)) }
@@ -555,7 +558,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         val sel = tl.rows.indexOfFirst { it.selected }
         val tint = { top: Float, bottom: Float ->
             if (bottom > top) {
-                drawRect(Color.Black.copy(alpha = 0.6f), Offset(fx, top), Size(colW, bottom - top))
+                drawRect(Color.Black.copy(alpha = t.frameShade.toFloat() / 255f), Offset(fx, top), Size(colW, bottom - top))
                 drawRect(rgb(t.accent1).copy(alpha = 0.4f), Offset(fx, top), Size(colW, bottom - top))
             }
         }
@@ -590,7 +593,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         grid?.selecting?.let { r ->
             val looks = gridLooks()
             drawRoundRect(
-                rgb(looks.boxFill).copy(alpha = looks.boxAlpha),
+                rgb(t.accent1).copy(alpha = looks.boxAlpha),
                 Offset((r.x - scroll) * u, rulerH + r.y * u),
                 Size(r.width * u, r.height * u),
                 CornerRadius(looks.boxRadius * u),
@@ -708,7 +711,9 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
             else -> null
         }
         At(xs[i], top, width, z.timelineHeader) {
-            IconButton(icon, on = on, modifier = Modifier.fillMaxSize(), onLongClick = settings) {
+            // the loop button lit in the loop's own highlight
+            val lit = if (i == 3) t.loopHighlight else t.highlight
+            IconButton(icon, on = on, modifier = Modifier.fillMaxSize(), lit = lit, onLongClick = settings) {
                 action()
                 vm.changed()
             }
@@ -739,9 +744,9 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
                 contentAlignment = Alignment.Center,
             ) {
                 if (tl.effectsEnabled) {
-                    Box(Modifier.size(z.highlight.dp).background(rgb(t.accent3), RoundedCornerShape(z.highlightRadius.dp)))
+                    Box(Modifier.size(z.highlight.dp).background(rgb(t.highlight), RoundedCornerShape(z.highlightRadius.dp)))
                 }
-                Label("FX", 20f, rgb(if (tl.effectsEnabled) t.foreground else t.icon), semibold = true)
+                Label("FX", 20f, rgb(if (tl.effectsEnabled) t.selectedForeground else t.icon), semibold = true)
             }
         }
     }

@@ -265,11 +265,6 @@ pub const COLOURS_LIGHT: ProjectsColours = ProjectsColours {
     create_text: 0xE9F2FE,
 };
 
-#[uniffi::export]
-pub fn projects_colours() -> ProjectsColours {
-    COLOURS
-}
-
 /// The projects screen's colours in the theme Settings picks (`light`: Light).
 #[uniffi::export]
 pub fn projects_colours_for(light: bool) -> ProjectsColours {

@@ -7,25 +7,19 @@ use crate::Session;
 use crate::editor::reorder::{COUNT_BADGE, COUNT_FILL, COUNT_TEXT};
 use crate::editor::{LayerList, ListDragView};
 
-/// How the count on several dragged rows' picture and the strip behind a swiped row look.
+/// How the count on several dragged rows' picture looks (the strip behind a swiped row is the
+/// theme's `background3`).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct ListLooks {
     /// The count's disc: its width and fill; its number's size (white).
     pub count_badge: f32,
     pub count_fill: u32,
     pub count_text: f32,
-    /// The strip a swiped row uncovers.
-    pub swipe_fill: u32,
 }
 
 #[uniffi::export]
 pub fn list_looks() -> ListLooks {
-    ListLooks {
-        count_badge: COUNT_BADGE,
-        count_fill: COUNT_FILL,
-        count_text: COUNT_TEXT,
-        swipe_fill: crate::chrome::DARK.background3,
-    }
+    ListLooks { count_badge: COUNT_BADGE, count_fill: COUNT_FILL, count_text: COUNT_TEXT }
 }
 
 #[uniffi::export]

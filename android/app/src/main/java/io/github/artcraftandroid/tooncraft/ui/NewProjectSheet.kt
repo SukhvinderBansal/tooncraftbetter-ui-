@@ -61,7 +61,7 @@ private fun SheetField(
     onFocus: (Boolean) -> Unit = {},
     onChange: (TextFieldValue) -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.fieldHeight.dp).border(1.dp, rgb(k.fieldBorder), RoundedCornerShape(z.fieldRadius.dp)))
     TextAt(x + z.fieldTextX, y + z.captionMid, caption, z.captionSize, rgb(k.caption), width = w - 2 * z.fieldTextX)
@@ -103,7 +103,7 @@ fun ConfigSheet(
     onClose: () -> Unit,
     onCreate: (ProjectConfig) -> Unit,
 ) {
-    val k = Projects.colours
+    val k = Look.projects
     val z = Projects.sizes
     val d = remember { start }
     var name by remember { mutableStateOf(TextFieldValue(d.name)) }
@@ -196,7 +196,7 @@ fun ConfigSheet(
             val x = inset + trackWidth * fpsSlider(fps)
             drawRoundRect(rgb(k.sliderTrack), topLeft = Offset(inset, y - 2 * u), size = Size(trackWidth, 4 * u), cornerRadius = CornerRadius(2 * u))
             drawRoundRect(rgb(k.sliderFill), topLeft = Offset(inset, y - 2 * u), size = Size(x - inset, 4 * u), cornerRadius = CornerRadius(2 * u))
-            drawCircle(Color.White, radius = (if (dragging) z.fpsThumbDragged else z.fpsThumb) / 2f * u, center = Offset(x, y))
+            drawCircle(rgb(Look.theme.thumb), radius = (if (dragging) z.fpsThumbDragged else z.fpsThumb) / 2f * u, center = Offset(x, y))
         }
     }
 
@@ -215,7 +215,7 @@ fun ConfigSheet(
                             .background(rgb(k.segmentSelected), RoundedCornerShape((z.segmentRadius - z.segmentInset).dp)),
                     )
                 }
-                Text(label, color = Color.White, fontSize = units(z.segmentTextSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(label, color = rgb(Look.theme.text), fontSize = units(z.segmentTextSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }

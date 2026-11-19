@@ -11,7 +11,7 @@ use tooncraft_engine::vector::{Paint, StrokeAlign};
 
 use tooncraft_engine::groups::{self, Group};
 use tooncraft_engine::project::{Drawing, Project};
-use tooncraft_engine::vector::VectorArt;
+use tooncraft_engine::vector::{VectorArt, VectorShape};
 
 use super::Editor;
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, colour, row, slider};
@@ -201,6 +201,127 @@ impl Editor {
         d.settle_groups();
         self.drawing_layer = at;
         Some(at)
+    }
+
+    /// Whether layer `index`'s menu offers Create Vector Group: a vector layer.
+    pub fn can_create_vector_group(&self, index: usize) -> bool {
+        self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(DrawingLayer::is_vector)
+    }
+
+    /// Whether layer `index`'s menu offers Create Vector Layer: a group at full opacity (no opacity
+    /// keys), Normal or Pass Through, without effects, not masked, holding right inside it only
+    /// vector layers and plain path layers (one at least): full opacity, no keys, Normal or Pass
+    /// Through, no effects, not masked, no rounded corner, not trimmed.
+    pub fn can_create_vector_layer(&self, index: usize) -> bool {
+        let Some(d) = self.current_drawing() else { return false };
+        let Some(g) = d.layers.get(index).filter(|l| l.is_group()) else { return false };
+        let plain_blend =
+            |l: &DrawingLayer| matches!(l.blend, b if b == tooncraft_engine::blending::NORMAL || b.is_pass_through());
+        let plain = |l: &DrawingLayer| l.opacity == 1.0 && plain_blend(l) && l.effects.is_empty() && !l.masking.clipped;
+        if !plain(g) || g.keyframes.channel(tooncraft_engine::keyframes::OPACITY).is_some() {
+            return false;
+        }
+        let children = groups::children(&d.layers, index);
+        !children.is_empty()
+            && children.iter().filter_map(|&c| d.layers.get(c)).all(|l| {
+                l.is_vector()
+                    || l.path.as_ref().is_some_and(|p| {
+                        plain(l)
+                            && l.keyframes.is_empty()
+                            && p.corners.values().all(|r| *r <= 0.0)
+                            && p.start_trim == 0.0
+                            && p.end_trim == 1.0
+                    })
+            })
+    }
+
+    /// Create Vector Group on vector layer `index`: a folded group in its place, taking its name,
+    /// switches, opacity, transform, keys, effects and blend mode (Normal made Pass Through),
+    /// holding one path layer a shape in the shapes' order ("Shape N", each placed where it shows,
+    /// its pivot on its path's middle). One undo step; the group is selected.
+    pub fn create_vector_group(&mut self, index: usize) -> bool {
+        if !self.can_create_vector_group(index) || self.refuse_layer_edit(index) || self.refuse_row_edit() {
+            return false;
+        }
+        self.step(|e| {
+            let Some(d) = e.current_drawing() else { return false };
+            let Some(v) = d.layers.get(index).cloned() else { return false };
+            let mut names: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+            let shapes = v.vector.clone().unwrap_or_default().shapes;
+            let mut group = e.project.new_layer_group(&v.name);
+            group.visible = v.visible;
+            group.locked = v.locked;
+            group.fill_reference = v.fill_reference;
+            group.masking = v.masking;
+            group.opacity = v.opacity;
+            group.transform = v.transform;
+            group.keyframes = v.keyframes.clone();
+            group.effects = v.effects.clone();
+            group.blend = if v.blend == tooncraft_engine::blending::NORMAL { group.blend } else { v.blend };
+            group.group = Some(Group { collapsed: true, ..Group::default() });
+            group.depth = v.depth;
+            // the bottom shape first, as the file numbers the group's children
+            let mut made = Vec::with_capacity(shapes.len());
+            for shape in shapes {
+                let name = Project::free_name("Shape", names.iter().map(String::as_str));
+                names.push(name.clone());
+                let art = PathArt { shape: VectorShape { other: Default::default(), ..shape }, ..PathArt::default() };
+                let mut l = e.project.new_path_layer(&name, art);
+                l.depth = v.depth + 1;
+                if let Some(c) = l.content_centre() {
+                    l.transform = tooncraft_engine::transform::Transform::still_at(c);
+                }
+                made.push(l);
+            }
+            made.reverse();
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.splice(index..=index, std::iter::once(group).chain(made));
+            d.settle_groups();
+            e.drawing_layer = index;
+            e.clear_secondary_in_step()
+        })
+    }
+
+    /// Create Vector Layer on group `index`: one vector layer in its place, taking its name,
+    /// switches, opacity, blend mode, transform and keys, holding every shape of what the group
+    /// held (bottom first), each where it showed in the group. One undo step; it is selected.
+    pub fn create_vector_layer(&mut self, index: usize) -> bool {
+        if !self.can_create_vector_layer(index) || self.refuse_layer_edit(index) || self.refuse_row_edit() {
+            return false;
+        }
+        let (local, fps) = (self.local_frame().unwrap_or(0), self.fps());
+        self.step(|e| {
+            let Some(d) = e.current_drawing() else { return false };
+            let Some(g) = d.layers.get(index).cloned() else { return false };
+            let end = groups::block_end(&d.layers, index);
+            let mut shapes = Vec::new();
+            for &c in groups::children(&d.layers, index).iter().rev() {
+                let Some(l) = d.layers.get(c) else { continue };
+                let m = l.transform_at(local, fps, false).matrix();
+                if let Some(art) = &l.vector {
+                    shapes.extend(art.shapes.iter().map(|s| s.mapped(m)));
+                } else if let Some(p) = &l.path {
+                    shapes.push(p.shape_at(&l.keyframes, local).mapped(m));
+                }
+            }
+            let mut v = e.project.new_vector_layer(&g.name);
+            v.vector = Some(VectorArt { shapes });
+            v.visible = g.visible;
+            v.locked = g.locked;
+            v.fill_reference = g.fill_reference;
+            v.masking = g.masking;
+            v.opacity = g.opacity;
+            v.blend = g.blend;
+            v.transform = g.transform;
+            v.keyframes = g.keyframes.clone();
+            v.depth = g.depth;
+            v.redraw();
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.splice(index..end, [v]);
+            d.settle_groups();
+            e.drawing_layer = index;
+            e.clear_secondary_in_step()
+        })
     }
 
     /// The selected drawing layer's index when it is a path layer.
@@ -747,6 +868,45 @@ mod tests {
         e.tap_tool(Tool::Smudge);
         e.select_drawing_layer(1);
         assert!(!drag(&mut e, &[(30.0, 30.0), (60.0, 30.0)]));
+    }
+
+    #[test]
+    fn create_vector_group_and_create_vector_layer_turn_shapes_into_paths_and_back() {
+        // a vector layer of two lines (the Vector Layer workflow)
+        let mut e = path_brush_editor(false);
+        e.set_vector_groups(false);
+        assert!(drag(&mut e, &[(20.0, 30.0), (100.0, 30.0)]));
+        assert!(drag(&mut e, &[(20.0, 60.0), (100.0, 60.0)]));
+        assert!(e.can_create_vector_group(0) && !e.can_create_vector_layer(0) && !e.can_create_vector_group(1));
+        assert!(e.create_vector_group(0));
+        let t = tree(&e);
+        let names: Vec<(&str, usize)> = t.iter().map(|(n, d, _)| (n.as_str(), *d)).collect();
+        assert_eq!(names, [("Layer 2", 0), ("Shape 2", 1), ("Shape 1", 1), ("Layer 1", 0)]);
+        let d = e.current_drawing().unwrap();
+        assert!(d.is_vector_group(0) && d.layers[0].blend.is_pass_through());
+        assert!(d.layers[0].group.is_some_and(|g| g.collapsed));
+        // each path layer shows its line where it was, its pivot on its middle
+        assert!(d.layers[2].pixels.pixel(60, 30)[3] > 0 && d.layers[2].pixels.pixel(60, 60)[3] == 0);
+        assert!(d.layers[1].pixels.pixel(60, 60)[3] > 0);
+        let pivot = d.layers[1].transform.pivot.unwrap();
+        assert!((pivot.y - 60.0).abs() < 2.0, "{pivot:?}");
+        // and back: one vector layer of both lines, where they were
+        assert!(e.can_create_vector_layer(0));
+        assert!(e.create_vector_layer(0));
+        let d = e.current_drawing().unwrap();
+        assert_eq!(d.layers.len(), 2);
+        let v = &d.layers[0];
+        assert_eq!((v.name.as_str(), v.vector.as_ref().map(|a| a.shapes.len())), ("Layer 2", Some(2)));
+        assert!(v.pixels.pixel(60, 30)[3] > 0 && v.pixels.pixel(60, 60)[3] > 0);
+        // a path with a rounded corner keeps the group from becoming a vector layer
+        assert!(e.undo());
+        e.select_drawing_layer(2);
+        assert!(e.set_effect_number(false, 0, EffectControl::PathCornerRadius, 5.0));
+        assert!(!e.can_create_vector_layer(0));
+        assert!(!e.create_vector_layer(0));
+        // one undo step each
+        assert!(e.undo() && e.undo());
+        assert!(e.current_drawing().unwrap().layers[0].is_vector());
     }
 
     #[test]

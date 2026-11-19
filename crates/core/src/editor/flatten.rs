@@ -93,7 +93,7 @@ impl Editor {
 
     /// Refuses an edit of layer `index` of the current drawing when it is locked or hidden (its own
     /// switches): the alert asks to unlock (or show) it. Whether it was refused.
-    fn refuse_layer_edit(&mut self, index: usize) -> bool {
+    pub(super) fn refuse_layer_edit(&mut self, index: usize) -> bool {
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(index)) else { return false };
         let why = match (l.locked, l.visible) {
             (true, _) => Refused::Locked,

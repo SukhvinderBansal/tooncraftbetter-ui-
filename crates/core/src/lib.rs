@@ -437,6 +437,10 @@ pub enum LayerAction {
     MergeAllVisible,
     /// A symbol layer's clip opened to edit.
     EditClip,
+    /// A group of vector and plain path layers made one vector layer; a vector layer made a group
+    /// of path layers, one a shape.
+    CreateVectorLayer,
+    CreateVectorGroup,
 }
 
 /// What the layer menu's last group offers: Rasterize (every layer but a pixel layer), Merge Down
@@ -447,6 +451,10 @@ struct Merges {
     rasterize: bool,
     down: bool,
     all: bool,
+    /// Create Vector Layer (a group of vector and plain path layers), Create Vector Group (a vector
+    /// layer).
+    vector_layer: bool,
+    vector_group: bool,
 }
 
 /// The layer menu's groups for a layer that is `locked` or not, its transparency locked or not
@@ -463,10 +471,16 @@ fn layer_actions(
     symbol: bool,
 ) -> Vec<Vec<LayerAction>> {
     use LayerAction as A;
-    let last = [(merges.rasterize, A::Rasterize), (merges.down, A::MergeDown), (merges.all, A::MergeAllVisible)]
-        .into_iter()
-        .filter_map(|(on, a)| on.then_some(a))
-        .collect();
+    let last = [
+        (merges.rasterize, A::Rasterize),
+        (merges.down, A::MergeDown),
+        (merges.all, A::MergeAllVisible),
+        (merges.vector_layer, A::CreateVectorLayer),
+        (merges.vector_group, A::CreateVectorGroup),
+    ]
+    .into_iter()
+    .filter_map(|(on, a)| on.then_some(a))
+    .collect();
     let mut first = vec![A::Rename, if locked { A::Unlock } else { A::Lock }, A::Copy];
     if paste {
         first.push(A::PasteAbove);
@@ -514,6 +528,8 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::MergeDown => "Merge Down",
         LayerAction::MergeAllVisible => "Merge All Visible",
         LayerAction::EditClip => "Edit Clip",
+        LayerAction::CreateVectorLayer => "Create Vector Layer",
+        LayerAction::CreateVectorGroup => "Create Vector Group",
     }
     .to_owned()
 }
@@ -1091,6 +1107,8 @@ impl Session {
             LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
             LayerAction::InvertMask => e.invert_layer_mask(i),
             LayerAction::EditClip => e.edit_clip(i),
+            LayerAction::CreateVectorLayer => e.create_vector_layer(i),
+            LayerAction::CreateVectorGroup => e.create_vector_group(i),
             // renaming asks the interface for the name (rename_drawing_layer)
             LayerAction::Rename => false,
         })
@@ -1104,12 +1122,14 @@ impl Session {
             let (locked, fill_reference) = layer.as_ref().map_or((false, false), |l| (l.locked, l.fill_reference));
             // only a pixel layer's transparency can be locked
             let symbol = layer.as_ref().is_some_and(|l| l.symbol);
-            let alpha_lock = layer.filter(|l| !l.vector && !l.group && !l.symbol).map(|l| l.alpha_lock);
+            let alpha_lock = layer.filter(|l| !l.vector && !l.group && !l.symbol && !l.path).map(|l| l.alpha_lock);
             let paste = e.can_paste_layers();
             let merges = Merges {
                 rasterize: e.can_rasterize_layer(i),
                 down: e.can_merge_down(i),
                 all: e.can_merge_all_visible(),
+                vector_layer: e.can_create_vector_layer(i),
+                vector_group: e.can_create_vector_group(i),
             };
             layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol)
         })
@@ -1603,6 +1623,22 @@ pub fn core_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_layer_menus_last_group_ends_with_the_vector_conversions() {
+        use LayerAction as A;
+        let merges = Merges { rasterize: true, all: true, vector_group: true, ..Merges::default() };
+        let groups = layer_actions(false, None, false, MaskMenu::default(), merges, false, false);
+        assert_eq!(
+            groups.last().map(Vec::as_slice),
+            Some(&[A::Rasterize, A::MergeAllVisible, A::CreateVectorGroup][..])
+        );
+        let merges = Merges { vector_layer: true, ..Merges::default() };
+        let groups = layer_actions(false, None, false, MaskMenu::default(), merges, false, false);
+        assert_eq!(groups.last().map(Vec::as_slice), Some(&[A::CreateVectorLayer][..]));
+        assert_eq!(layer_action_label(A::CreateVectorLayer), "Create Vector Layer");
+        assert_eq!(layer_action_label(A::CreateVectorGroup), "Create Vector Group");
+    }
 
     #[test]
     fn a_new_session_holds_the_default_project() {

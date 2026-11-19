@@ -117,6 +117,9 @@ pub struct Touches {
     /// Fingers lifted after a gesture don't draw until all are up.
     held: bool,
     tap: Option<Tap>,
+    /// A finger put down while a knob of the motion path was dragged (the knob's other handle
+    /// stays put while it is down).
+    knob_finger: Option<u64>,
     pub settings: GestureSettings,
     /// The pen's pressure curve (Settings › Tools), none for the pressure as it comes.
     pub curve: Option<crate::settings::Curve>,
@@ -181,6 +184,16 @@ impl Touches {
                 if ev.radius.is_finite() && ev.radius > PALM_RADIUS * density {
                     return None;
                 }
+                // a second finger while a knob of the motion path is dragged: no gesture, the
+                // knob's other handle stays put
+                if self.drawing.is_some_and(|(id, _)| id != ev.id) && e.dragging_knob() {
+                    self.knob_finger = Some(ev.id);
+                    e.set_knob_alone(true);
+                    if let Some(t) = self.tap.as_mut() {
+                        t.moved = true;
+                    }
+                    return None;
+                }
                 self.fingers.retain(|f| f.id != ev.id);
                 self.fingers.push(Finger { id: ev.id, at, from: at });
                 let n = self.fingers.len();
@@ -226,6 +239,11 @@ impl Touches {
                 None
             }
             Phase::Up | Phase::Cancel => {
+                if self.knob_finger == Some(ev.id) {
+                    self.knob_finger = None;
+                    e.set_knob_alone(false);
+                    return None;
+                }
                 let known = self.fingers.iter().any(|f| f.id == ev.id);
                 self.fingers.retain(|f| f.id != ev.id);
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {

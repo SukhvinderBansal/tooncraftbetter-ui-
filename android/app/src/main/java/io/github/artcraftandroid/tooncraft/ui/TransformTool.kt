@@ -22,7 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -38,6 +40,7 @@ import io.github.artcraftandroid.tooncraft.core.GizmoPoint
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TransformField
+import io.github.artcraftandroid.tooncraft.core.TransformGizmo
 import io.github.artcraftandroid.tooncraft.core.resizeFilterIcon
 import io.github.artcraftandroid.tooncraft.core.resizeFilterLabel
 import io.github.artcraftandroid.tooncraft.core.resizeFilters
@@ -60,6 +63,45 @@ private fun DrawScope.handle(p: GizmoPoint) {
 }
 
 /**
+ * The motion path's keys over the gizmo: the picked key's handles (lines to their knobs), then the keys, the others
+ * faded while one is picked.
+ */
+private fun DrawScope.pathKeys(g: TransformGizmo) {
+    val u = density
+    fun o(p: GizmoPoint) = Offset(p.x * u, p.y * u)
+    val picked = g.pathKeyPicked?.let { g.pathKeys.getOrNull(it.toInt()) }
+    if (picked != null) {
+        for (k in g.pathKnobs) drawLine(rgb(looks.pathKnobLine), o(picked), o(k), looks.pathKnobLineWidth * u)
+    }
+    for (k in g.pathKnobs) {
+        val side = looks.pathKnob * u
+        val halo = side + 3f * u
+        val r = looks.pathKnobRadius * u
+        drawRoundRect(rgb(looks.pathKnobHalo), o(k) - Offset(halo / 2f, halo / 2f), Size(halo, halo), CornerRadius(r + 1.5f * u))
+        drawRoundRect(rgb(looks.pathKeyFill), o(k) - Offset(side / 2f, side / 2f), Size(side, side), CornerRadius(r))
+        drawRoundRect(
+            rgb(looks.pathKeyEdge), o(k) - Offset(side / 2f - 0.5f * u, side / 2f - 0.5f * u),
+            Size(side - u, side - u), CornerRadius(r), style = Stroke(1f * u),
+        )
+    }
+    g.pathKeys.forEachIndexed { i, k ->
+        val faded = g.pathKeyPicked != null && g.pathKeyPicked!!.toInt() != i
+        val alpha = if (faded) looks.pathKeyDimmed else 1f
+        val m = o(k)
+        val r = looks.pathKey / 2f * u
+        val diamond = Path().apply {
+            moveTo(m.x, m.y - r)
+            lineTo(m.x + r, m.y)
+            lineTo(m.x, m.y + r)
+            lineTo(m.x - r, m.y)
+            close()
+        }
+        drawPath(diamond, rgb(looks.pathKeyFill).copy(alpha = alpha))
+        drawPath(diamond, rgb(looks.pathKeyEdge).copy(alpha = alpha), style = Stroke(1f * u))
+    }
+}
+
+/**
  * The transform tool's gizmo over the canvas: the box with its handles, the rotation handle and
  * the pivot, snapping's guides, the turn's label while it is dragged and the motion path. Read
  * again whenever the session changes or a pointer moves on the canvas.
@@ -71,19 +113,11 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
     Canvas(Modifier.fillMaxSize()) {
         val u = density
         fun o(p: GizmoPoint) = Offset(p.x * u, p.y * u)
-        for (d in g.path) drawCircle(rgb(looks.pathDotColour), looks.pathDot / 2f * u, o(d))
-        for (k in g.pathKeys) {
-            val m = o(k)
-            val r = looks.pathKey / 2f * u
-            val diamond = Path().apply {
-                moveTo(m.x, m.y - r)
-                lineTo(m.x + r, m.y)
-                lineTo(m.x, m.y + r)
-                lineTo(m.x - r, m.y)
-                close()
-            }
-            drawPath(diamond, Color.White)
-            drawPath(diamond, rgb(looks.handleRing), style = Stroke(1f * u))
+        // the motion path's dots under everything
+        for (d in g.path) {
+            val r = (looks.pathDot / 2f - 0.5f) * u
+            drawCircle(rgb(looks.pathDotColour).copy(alpha = looks.pathDotAlpha), r, o(d))
+            drawCircle(rgb(looks.pathDotRim).copy(alpha = looks.pathDotAlpha), r, o(d), style = Stroke(1f * u))
         }
         val line = rgb(looks.boxLine).copy(alpha = if (g.dimmed) looks.boxLineDimmed else 1f)
         // the warp's grid lines on the bent box
@@ -114,6 +148,7 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
             }
         }
         for (l in g.guides) drawLine(rgb(looks.guideColour), Offset(l.x0 * u, l.y0 * u), Offset(l.x1 * u, l.y1 * u), looks.guideWidth * u)
+        pathKeys(g)
     }
     g.angle?.let { text ->
         val x = canvasLeft + canvasW / 2f - looks.angleLabelWidth / 2f
@@ -244,7 +279,7 @@ fun ScalingModeList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Fl
 fun TransformMenuPopover(s: Session, vm: CanvasViewModel, screenW: Float) {
     val m = remember(vm.version) { s.transformMenu() } ?: return
     val groups = m.groups.map { g -> g.map { it.action to it.label } }
-    MenuAbove(screenW, m.x, m.y - 10f, 220f, groups, onClose = {
+    MenuAbove(screenW, m.x, m.y - 10f, m.width, groups, onClose = {
         s.closeTransformMenu()
         vm.changed()
     }) { action ->

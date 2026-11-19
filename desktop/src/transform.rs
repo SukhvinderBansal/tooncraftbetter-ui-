@@ -3,7 +3,7 @@
 //! box opens, the top bar's options with the scaling mode list, and the Properties panel's
 //! Transform card. Everything it shows and does is the core's.
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, DARK};
 use tooncraft_core::icons::Icon;
 use tooncraft_core::{Session, TransformField, transform_looks};
@@ -24,20 +24,42 @@ fn handle(p: &egui::Painter, centre: Pos2) {
     p.circle_filled(centre, l.handle_middle_side / 2.0, c(l.handle_middle));
 }
 
+/// The motion path's keys over the gizmo: the picked key's handles (lines to their knobs), then
+/// the keys, the others faded while one is picked.
+fn path_keys(p: &egui::Painter, g: &tooncraft_core::TransformGizmo) {
+    let l = transform_looks();
+    let picked = g.path_key_picked.and_then(|k| g.path_keys.get(k as usize)).map(|k| at(*k));
+    if let Some(key) = picked {
+        for knob in &g.path_knobs {
+            p.line_segment([key, at(*knob)], Stroke::new(l.path_knob_line_width, c(l.path_knob_line)));
+        }
+    }
+    for knob in &g.path_knobs {
+        let r = Rect::from_center_size(at(*knob), vec2(l.path_knob, l.path_knob));
+        p.rect_filled(r.expand(1.5), l.path_knob_radius + 1.5, c(l.path_knob_halo));
+        p.rect(r, l.path_knob_radius, c(l.path_key_fill), Stroke::new(1.0, c(l.path_key_edge)), StrokeKind::Inside);
+    }
+    for (i, k) in g.path_keys.iter().enumerate() {
+        let faded = g.path_key_picked.is_some_and(|picked| picked as usize != i);
+        let alpha = if faded { l.path_key_dimmed } else { 1.0 };
+        let m = at(*k);
+        let r = l.path_key / 2.0;
+        let diamond = vec![m + vec2(0.0, -r), m + vec2(r, 0.0), m + vec2(0.0, r), m + vec2(-r, 0.0)];
+        let edge = Stroke::new(1.0, c(l.path_key_edge).gamma_multiply(alpha));
+        p.add(Shape::convex_polygon(diamond, c(l.path_key_fill).gamma_multiply(alpha), edge));
+    }
+}
+
 /// The gizmo over the canvas (`canvas`: the part of the screen the canvas shows in).
 pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     let Some(g) = session.transform_gizmo() else { return };
     let l = transform_looks();
     let p = ui.painter().with_clip_rect(canvas);
-    // the motion path under everything
+    // the motion path's dots under everything
     for d in &g.path {
-        p.circle_filled(at(*d), l.path_dot / 2.0, c(l.path_dot_colour));
-    }
-    for k in &g.path_keys {
-        let m = at(*k);
-        let r = l.path_key / 2.0;
-        let diamond = vec![m + vec2(0.0, -r), m + vec2(r, 0.0), m + vec2(0.0, r), m + vec2(-r, 0.0)];
-        p.add(Shape::convex_polygon(diamond, Color32::WHITE, Stroke::new(1.0, c(l.handle_ring))));
+        let r = l.path_dot / 2.0 - 0.5;
+        p.circle_filled(at(*d), r, c(l.path_dot_colour).gamma_multiply(l.path_dot_alpha));
+        p.circle_stroke(at(*d), r, Stroke::new(1.0, c(l.path_dot_rim).gamma_multiply(l.path_dot_alpha)));
     }
     let alpha = if g.dimmed { l.box_line_dimmed } else { 1.0 };
     let line = Stroke::new(l.box_line_width, c(l.box_line).gamma_multiply(alpha));
@@ -73,6 +95,7 @@ pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     for gl in &g.guides {
         p.line_segment([pos2(gl.x0, gl.y0), pos2(gl.x1, gl.y1)], Stroke::new(l.guide_width, c(l.guide_colour)));
     }
+    path_keys(&p, &g);
     if let Some(text) = &g.angle {
         let r = Rect::from_center_size(
             pos2(canvas.center().x, canvas.top() + l.angle_label_y + l.angle_label_height / 2.0),
@@ -94,7 +117,7 @@ pub fn menu(ui: &mut Ui, session: &Session) -> Option<Rect> {
     let m = session.transform_menu()?;
     let groups: Vec<Vec<_>> =
         m.groups.iter().map(|g| g.iter().map(|i| (i.action, i.label.clone())).collect()).collect();
-    let (picked, card) = crate::popovers::menu_above(ui, "transform menu", pos2(m.x, m.y - 10.0), 220.0, &groups);
+    let (picked, card) = crate::popovers::menu_above(ui, "transform menu", pos2(m.x, m.y - 10.0), m.width, &groups);
     if let Some(action) = picked {
         session.transform_action(action);
         return None;

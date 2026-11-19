@@ -159,6 +159,12 @@ pub enum Icon {
     /// A group's folding triangle: pointing right while folded, down while open.
     DisclosureClosed,
     DisclosureOpen,
+    /// A motion path key's menu: a sharp turn through a point; a curve through a point with its
+    /// handles on one line, equally long, of two lengths, or bent apart.
+    PointCorner,
+    PointSymmetric,
+    PointAsymmetric,
+    PointDisconnected,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -925,7 +931,29 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
         ],
         Icon::DisclosureClosed => vec![fill(&[(19.0, 15.0), (33.0, 25.0), (19.0, 35.0)])],
         Icon::DisclosureOpen => vec![fill(&[(15.0, 19.0), (35.0, 19.0), (25.0, 33.0)])],
+        Icon::PointCorner => vec![line(&[(11.0, 38.0), (25.0, 24.0), (39.0, 38.0)], 2.0), point_mark(25.0, 24.0)],
+        Icon::PointSymmetric => point_handles((13.0, 26.0), (37.0, 26.0)),
+        Icon::PointAsymmetric => point_handles((19.0, 26.0), (39.0, 26.0)),
+        Icon::PointDisconnected => point_handles((15.0, 17.0), (36.0, 19.0)),
     }
+}
+
+/// A small diamond marking a path's point at (`x`, `y`).
+fn point_mark(x: f32, y: f32) -> IconShape {
+    fill(&[(x, y - 3.5), (x + 3.5, y), (x, y + 3.5), (x - 3.5, y)])
+}
+
+/// A curve over the box's lower half through a point at (25, 26), with its two handles reaching
+/// to `a` and `b`, each ending in a dot.
+fn point_handles(a: (f32, f32), b: (f32, f32)) -> Vec<IconShape> {
+    let curve = arc(25.0, 40.0, 14.0, 14.0, PI, PI * 2.0, 20);
+    vec![
+        line(&curve, 2.0),
+        line(&[a, (25.0, 26.0), b], 1.2),
+        disc(a.0, a.1, 2.5),
+        disc(b.0, b.1, 2.5),
+        point_mark(25.0, 26.0),
+    ]
 }
 
 /// The tools' icons, in the left bar's order.
@@ -1042,6 +1070,10 @@ mod tests {
             Icon::Chevron,
             Icon::DisclosureClosed,
             Icon::DisclosureOpen,
+            Icon::PointCorner,
+            Icon::PointSymmetric,
+            Icon::PointAsymmetric,
+            Icon::PointDisconnected,
             Icon::ColourClassic,
             Icon::ColourWheel,
             Icon::ColourValues,

@@ -223,6 +223,55 @@ pub fn run(args: &[String]) -> Result<(), String> {
             pen(Phase::Up, x, y);
         }
     }
+    // `transform-path` / `transform-path-menu`: a stroke moved on frames 5 and 9 in keyframe mode, shown on frame 3
+    // with the transform tool's motion path, its middle key picked and given handles (Symmetric); and that key
+    // tapped again: its menu
+    if scene == "transform-path" || scene == "transform-path-menu" {
+        let pen = |phase, x: f32, y: f32| {
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x,
+                y,
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        };
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+            let t = i as f32 / 3.0;
+            pen(phase, pw as f32 * (0.3 + 0.25 * t), ph as f32 * (0.36 + 0.1 * (t * std::f32::consts::PI).sin()));
+        }
+        session.tap_tool(tooncraft_core::Tool::Pointer);
+        for _ in 0..8 {
+            session.extend_drawing();
+        }
+        session.set_keyframe_mode(true);
+        if let Some(v) = session.transform_values() {
+            session.go_to_frame(5);
+            session.set_transform_field(tooncraft_core::TransformField::X, v.x + 300.0);
+            session.set_transform_field(tooncraft_core::TransformField::Y, v.y + 80.0);
+            session.go_to_frame(9);
+            session.set_transform_field(tooncraft_core::TransformField::Y, v.y + 450.0);
+        }
+        session.go_to_frame(3);
+        let k = pw as f32 / w;
+        let tap_key = || {
+            if let Some(p) = session.transform_gizmo().and_then(|g| g.path_keys.get(1).copied()) {
+                pen(Phase::Down, p.x * k, p.y * k);
+                pen(Phase::Up, p.x * k, p.y * k);
+            }
+        };
+        tap_key();
+        tap_key();
+        session.transform_action(tooncraft_core::TransformAction::PathSymmetric);
+        if scene == "transform-path-menu" {
+            tap_key();
+        }
+    }
     // `selection`: the transform tool's second tap selects the stroke, whose pixels are then
     // dragged down and right (the canvas round the selection hatched, the resizing filter in the
     // top bar); `transform-perspective` / `transform-warp`: the selected pixels bent instead, by

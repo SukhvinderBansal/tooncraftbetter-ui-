@@ -24,6 +24,9 @@
 //! one without keys gets one in keyframe mode with Automatically Add Keyframes on (and one on the
 //! drawing's first frame holding the value before, with that option on); otherwise the plain value
 //! changes. The pivot is never keyed.
+//!
+//! With two position keys or more the motion path shows: a dot per frame and the keys on it,
+//! which are picked, dragged and given handles (see `path_keys`).
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
@@ -38,6 +41,7 @@ use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds, parents_at
 use super::keys::{key, value_of};
 use super::{Editor, Snapshot};
 
+mod path_keys;
 mod several;
 
 // ---- the gizmo's looks (interface units, colours as 0xRRGGBB) ----
@@ -74,10 +78,30 @@ pub const ANGLE_LABEL_Y: f32 = 20.0;
 /// (interface units); black over light, white over dark.
 pub const WARP_EDGE_WIDTH: f32 = 2.0;
 pub const WARP_LINE_WIDTH: f32 = 1.0;
-/// The motion path: a dot per frame and a diamond on each position key.
+/// The motion path: a faint dot per frame (a mid grey disc with a dark rim, at 30 %; only with
+/// three frames or more), a light diamond with a dark edge on each position key (tip to tip;
+/// the others at 60 % while one is picked), and on the picked key a knob (a rounded light square
+/// with a dark edge and a grey halo) at each handle's end, joined to the key by a grey line.
 pub const PATH_DOT: f32 = 8.0;
-pub const PATH_DOT_COLOUR: u32 = 0xC8C8C8;
-pub const PATH_KEY: f32 = 10.0;
+pub const PATH_DOT_COLOUR: u32 = 0x7F7F7F;
+pub const PATH_DOT_RIM: u32 = 0x181818;
+pub const PATH_DOT_ALPHA: f32 = 0.3;
+pub const PATH_KEY: f32 = 15.0;
+pub const PATH_KEY_FILL: u32 = 0xF0F0F0;
+pub const PATH_KEY_EDGE: u32 = 0x181818;
+pub const PATH_KEY_DIMMED: f32 = 0.6;
+pub const PATH_KNOB: f32 = 12.0;
+pub const PATH_KNOB_RADIUS: f32 = 3.0;
+pub const PATH_KNOB_HALO: u32 = 0x979797;
+pub const PATH_KNOB_LINE: u32 = 0x787878;
+pub const PATH_KNOB_LINE_WIDTH: f32 = 1.5;
+/// A key's or knob's square on the screen (touched this plus the handles' padding round it).
+const PATH_POINT_BOX: f32 = 16.0;
+/// The menus a tap on the picked key and on a knob open: their widths.
+pub const PATH_KEY_MENU_WIDTH: f32 = 220.0;
+pub const PATH_KNOB_MENU_WIDTH: f32 = 180.0;
+/// The box's menu's width.
+pub const MENU_WIDTH: f32 = 220.0;
 
 // ---- the gizmo's rules (interface units) ----
 
@@ -172,9 +196,13 @@ pub struct TransformGizmo {
     pub guides: Vec<GizmoLine>,
     /// The turn while the rotation handle is dragged ("12.5°").
     pub angle: Option<String>,
-    /// The motion path: where the pivot is on each frame of the drawing, and on its position keys.
+    /// The motion path: where the pivot is on each frame from its first position key to its last
+    /// (none under three frames), and its position keys; the picked key (the others dimmed) and
+    /// the ends of its handles (each joined to it by a line).
     pub path: Vec<GizmoPoint>,
     pub path_keys: Vec<GizmoPoint>,
+    pub path_key_picked: Option<u32>,
+    pub path_knobs: Vec<GizmoPoint>,
     /// The box's lines show (not while warping), and the rotation handle with its stem (not while
     /// bending the box).
     pub box_shown: bool,
@@ -198,13 +226,24 @@ pub enum TransformAction {
     EnterGroup,
     /// With a symbol layer chosen: its clip opened to edit.
     EditClip,
+    /// The picked motion path key's handles: none (a sharp turn), each the other's mirror, the
+    /// same line with their own lengths, or apart; the key deleted.
+    PathCorner,
+    PathSymmetric,
+    PathAsymmetric,
+    PathDisconnected,
+    PathDelete,
+    /// The tapped handle of the picked key taken away.
+    KnobDelete,
 }
 
-/// The transform menu: where it points (interface units) and its groups of actions with labels.
+/// The transform menu: where it points (interface units), how wide it is, and its groups of
+/// actions with labels.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct TransformMenu {
     pub x: f32,
     pub y: f32,
+    pub width: f32,
     pub groups: Vec<Vec<TransformMenuItem>>,
 }
 
@@ -258,6 +297,15 @@ enum Grab {
     Corner(usize),
     /// Warp: grid point `k` (across, then down).
     WarpPoint(usize),
+    /// Position key `k` on the motion path.
+    PathKey(usize),
+    /// A handle of position key `k` (the one toward the next key when `out`), and how its other
+    /// handle follows.
+    PathKnob {
+        key: usize,
+        out: bool,
+        joint: path_keys::Joint,
+    },
 }
 
 /// A press of the transform tool under way.
@@ -289,6 +337,8 @@ struct Drag {
     /// the box (in fractions of it; a warp's points: before the perspective).
     distortion: Distortion,
     grabbed: Vec2,
+    /// The motion path's keys on the screen as the press began (what a key or knob snaps to).
+    path_targets: Vec<Vec2>,
 }
 
 /// The transform tool's state in the editor.
@@ -300,6 +350,12 @@ pub(super) struct TransformState {
     pub motion_path: bool,
     drag: Option<Drag>,
     menu: bool,
+    /// The motion path's picked key (by its place among the position keys; kept whatever the
+    /// target), the menu a tap on it or on a knob opened, and whether a
+    /// second finger is down while a knob is dragged (the other handle then stays).
+    path_key: Option<usize>,
+    path_menu: Option<path_keys::PathMenu>,
+    knob_alone: bool,
     guides: Vec<(Vec2, Vec2)>,
     angle: Option<f32>,
     /// Each layer's content box, by its id and the version of its pixels.
@@ -317,6 +373,9 @@ impl Default for TransformState {
             motion_path: true,
             drag: None,
             menu: false,
+            path_key: None,
+            path_menu: None,
+            knob_alone: false,
             guides: Vec::new(),
             angle: None,
             bounds: HashMap::new(),
@@ -887,9 +946,20 @@ impl Editor {
             handles.extend(pl.handles.iter().skip(4).map(|p| pt(*p)));
         }
         let dragging_pivot = self.xf.drag.as_ref().is_some_and(|d| d.grab == Grab::Pivot && d.moved);
-        let (path, path_keys) = match f.target {
+        let path = match f.target {
             Some(t) if self.xf.motion_path => self.motion_path(t, density),
-            _ => (Vec::new(), Vec::new()),
+            _ => Vec::new(),
+        };
+        let (path_keys, path_key_picked, path_knobs) = match f.target.and_then(|t| self.path_points(t)) {
+            Some(pp) => {
+                let picked = self.xf.path_key.filter(|k| *k < pp.keys.len());
+                (
+                    pp.screen.iter().map(|p| pt(*p)).collect(),
+                    picked.and_then(|k| u32::try_from(k).ok()),
+                    pp.knobs(picked).into_iter().map(|(_, p)| pt(p)).collect(),
+                )
+            }
+            None => (Vec::new(), None, Vec::new()),
         };
         // lifted pixels and several things have no pivot of their own unless the temporary one is on
         let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi) || self.sel.temporary_pivot);
@@ -909,6 +979,8 @@ impl Editor {
             angle: self.xf.angle.map(|deg| format!("{}°", number_text(deg, 1))),
             path,
             path_keys,
+            path_key_picked,
+            path_knobs,
             box_shown: true,
             rotation_shown: true,
             warp_points: Vec::new(),
@@ -954,6 +1026,8 @@ impl Editor {
             angle: None,
             path: Vec::new(),
             path_keys: Vec::new(),
+            path_key_picked: None,
+            path_knobs: Vec::new(),
             box_shown: !warp,
             rotation_shown: false,
             warp_points,
@@ -1010,9 +1084,9 @@ impl Editor {
     }
 
     /// The motion path of the target (when its position has two keys or more): where its pivot
-    /// shows on each frame from its first position key to its last, and on each key.
-    fn motion_path(&self, t: Target, density: f32) -> (Vec<GizmoPoint>, Vec<GizmoPoint>) {
-        let none = (Vec::new(), Vec::new());
+    /// shows on each frame from its first position key to its last (none under three frames).
+    fn motion_path(&self, t: Target, density: f32) -> Vec<GizmoPoint> {
+        let none = Vec::new();
         let Some(clip) = self.clip() else { return none };
         let Some((_, plain, keys, _)) = self.target_parts(t) else { return none };
         let Some(c) = keys.channel(keyframes::POSITION).filter(|c| c.keys.len() >= 2) else { return none };
@@ -1042,8 +1116,10 @@ impl Editor {
                 Box::new(move |local: i64| Some(pt(r.group_matrix_at(u32::try_from(local + 1).ok()?).apply(pivot))))
             }
         };
-        let dots = (first..=last).filter_map(&at).collect();
-        (dots, frames.into_iter().filter_map(&at).collect())
+        if last - first < 2 {
+            return none;
+        }
+        (first..=last).filter_map(&at).collect()
     }
 
     // ---- presses ----
@@ -1052,7 +1128,8 @@ impl Editor {
     /// pivot editing on), the rotation handle, or the layer. False when there's nothing to move.
     pub(super) fn transform_begin(&mut self, at: Vec2) -> bool {
         self.xf.drag = None;
-        let was_open = std::mem::replace(&mut self.xf.menu, false);
+        let was_open = std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some();
+        self.xf.knob_alone = false;
         if was_open {
             self.changed();
         }
@@ -1079,7 +1156,9 @@ impl Editor {
         // else a press there takes the layer
         let pivot_moves = if f.lift || f.multi { self.sel.temporary_pivot } else { self.xf.pivot_editing };
         let bent = if f.lift && self.xf.scaling.bends() { self.bent_grab(&f, at) } else { None };
-        let grab = if let Some(g) = bent {
+        // the motion path's keys and knobs lie over the box
+        let on_path = f.target.and_then(|t| self.path_grab(t, at));
+        let grab = if let Some(g) = on_path.or(bent) {
             g
         } else if f.lift && self.xf.scaling.bends() {
             Grab::Move { on_box }
@@ -1105,6 +1184,10 @@ impl Editor {
             lift.distortion.warp.bring_to_front(k);
         }
         let distortion = self.sel.lift.as_ref().map(|l| l.distortion).unwrap_or_default();
+        let path_targets = match (on_path, f.target) {
+            (Some(_), Some(t)) => self.path_points(t).map(|pp| pp.screen).unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let grabbed = match grab {
             Grab::Corner(_) | Grab::WarpPoint(_) => {
                 self.bent_at(parent, at, matches!(grab, Grab::WarpPoint(_))).unwrap_or(Vec2::ZERO)
@@ -1127,6 +1210,7 @@ impl Editor {
             bounds: b,
             distortion,
             grabbed,
+            path_targets,
         });
         self.changed();
         true
@@ -1173,6 +1257,12 @@ impl Editor {
         self.xf.angle = None;
         if let Grab::Corner(k) | Grab::WarpPoint(k) = drag.grab {
             self.bend(&drag, k, at);
+            return;
+        }
+        // the motion path's keys and knobs change from where the last move left them
+        if let Grab::PathKey(_) | Grab::PathKnob { .. } = drag.grab {
+            self.path_drag_to(&drag, at);
+            self.changed();
             return;
         }
         // each move starts again from the project as the press found it (what snapping pulls to
@@ -1225,6 +1315,7 @@ impl Editor {
 
     /// The press ends: a drag becomes one undo step; a tap on the box opens its menu.
     pub(super) fn transform_end(&mut self) {
+        self.xf.knob_alone = false;
         let Some(drag) = self.xf.drag.take() else { return };
         self.xf.guides.clear();
         self.xf.angle = None;
@@ -1234,7 +1325,11 @@ impl Editor {
         };
         if !drag.moved {
             let on_gizmo = !matches!(drag.grab, Grab::Move { on_box: false });
-            if quick && on_gizmo {
+            if let Grab::PathKey(_) | Grab::PathKnob { .. } = drag.grab {
+                if quick {
+                    self.path_tap(drag.grab);
+                }
+            } else if quick && on_gizmo {
                 self.xf.menu = true;
             } else if quick && self.has_selection() {
                 // a tap round the box drops what the selection lifted, and lets the selection go
@@ -1280,6 +1375,7 @@ impl Editor {
 
     /// The press is called off: the layer goes back.
     pub(super) fn transform_cancel(&mut self) {
+        self.xf.knob_alone = false;
         if let Some(drag) = self.xf.drag.take() {
             if drag.lift {
                 if let Some(lift) = self.sel.lift.as_mut() {
@@ -1381,7 +1477,7 @@ impl Editor {
                 Transform { auto_pivot: false, ..start.with_pivot(inv.apply(q)) }
             }
             Grab::Handle(i) => self.scaled(drag, i, at, &targets, reach),
-            Grab::Corner(_) | Grab::WarpPoint(_) => start,
+            Grab::Corner(_) | Grab::WarpPoint(_) | Grab::PathKey(_) | Grab::PathKnob { .. } => start,
         }
     }
 
@@ -1654,7 +1750,15 @@ impl Editor {
     /// The transform menu while it is open: it points at the pivot (or the canvas area's middle
     /// when the pivot is off the screen).
     pub fn transform_menu(&mut self) -> Option<TransformMenu> {
-        if !self.xf.menu || self.tool != super::Tool::Pointer {
+        if self.tool != super::Tool::Pointer || self.playing() {
+            return None;
+        }
+        // the motion path's menus: on the picked key, or on one of its knobs
+        if self.xf.path_menu.is_some() {
+            let f = self.framed()?;
+            return self.path_menu(f.target?);
+        }
+        if !self.xf.menu {
             return None;
         }
         let gizmo = self.transform_gizmo()?;
@@ -1681,7 +1785,8 @@ impl Editor {
                 label: if self.sel.temporary_pivot { "Disable Pivot" } else { "Enable Pivot" }.to_owned(),
             };
             let duplicate = TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() };
-            return Some(TransformMenu { x: anchor.x, y: anchor.y, groups: vec![vec![pivot], vec![duplicate]] });
+            let groups = vec![vec![pivot], vec![duplicate]];
+            return Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups });
         }
         // several things: their temporary pivot (while the handles scale), and Duplicate
         if f.multi {
@@ -1694,7 +1799,7 @@ impl Editor {
             if !self.xf.scaling.bends() {
                 groups.insert(0, vec![pivot]);
             }
-            return Some(TransformMenu { x: anchor.x, y: anchor.y, groups });
+            return Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups });
         }
         let target = f.target?;
         let item = |action, label: &str| TransformMenuItem { action, label: label.to_owned() };
@@ -1716,19 +1821,32 @@ impl Editor {
         if matches!(target, Target::Layer(i) if self.is_symbol_layer(i)) {
             groups.push(vec![item(TransformAction::EditClip, "Edit Clip")]);
         }
-        Some(TransformMenu { x: anchor.x, y: anchor.y, groups })
+        Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups })
     }
 
     pub fn close_transform_menu(&mut self) {
-        if std::mem::replace(&mut self.xf.menu, false) {
+        if std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some() {
             self.changed();
         }
     }
 
     /// Does what the transform menu's `action` says, and closes the menu.
     pub fn transform_action(&mut self, action: TransformAction) -> bool {
+        let path_menu = self.xf.path_menu;
         self.close_transform_menu();
         match action {
+            TransformAction::PathCorner
+            | TransformAction::PathSymmetric
+            | TransformAction::PathAsymmetric
+            | TransformAction::PathDisconnected
+            | TransformAction::PathDelete
+            | TransformAction::KnobDelete => {
+                let target = self.framed().and_then(|f| f.target);
+                match (target, path_menu) {
+                    (Some(t), Some(m)) => self.path_action(t, m, action),
+                    _ => false,
+                }
+            }
             TransformAction::TogglePivotEditing => {
                 self.set_pivot_editing(!self.xf.pivot_editing);
                 true
@@ -2263,8 +2381,10 @@ mod tests {
         assert_eq!(e.transform_values().unwrap().x, 70.0);
         e.select_layer(1);
         assert_eq!(e.drawing_layer_world(0).unwrap().apply(Vec2::new(40.0, 40.0)), Vec2::new(60.0, 40.0));
-        // its menu: no Merge Down; Enter Group picks the row inside
+        // its menu (the motion path's keys, which cover the small box, hidden): no Merge Down; Enter
+        // Group picks the row inside
         e.select_layer(0);
+        e.set_motion_path(false);
         let menu = labels(&mut e, Vec2::new(70.0, 50.0));
         assert_eq!(menu, [vec!["Enable Pivot Editing"], vec!["Duplicate"], vec!["Enter Group"]]);
         assert!(e.transform_action(TransformAction::EnterGroup));
@@ -2282,8 +2402,9 @@ mod tests {
         // keys on frames 1 and 3
         let g = e.transform_gizmo().unwrap();
         assert_eq!((g.path.len(), g.path_keys.len()), (3, 2));
+        // moved by a press beside the keys (on a key it would move that key)
         e.go_to_frame(6);
-        drag(&mut e, Vec2::new(60.0, 50.0), Vec2::new(60.0, 70.0));
+        drag(&mut e, Vec2::new(60.0, 75.0), Vec2::new(60.0, 95.0));
         let g = e.transform_gizmo().unwrap();
         assert_eq!((g.path.len(), g.path_keys.len()), (6, 3));
         assert_eq!(g.path[5], GizmoPoint { x: 60.0, y: 70.0 });

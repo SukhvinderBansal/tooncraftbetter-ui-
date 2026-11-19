@@ -13,6 +13,7 @@ mod effects;
 mod export;
 mod icons;
 mod layers;
+mod paths;
 mod popovers;
 mod projects;
 mod properties;

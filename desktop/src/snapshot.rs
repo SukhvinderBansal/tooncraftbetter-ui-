@@ -394,6 +394,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     settings_scene(&session, &mut state, scene);
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
+    path_scene(&session, &mut state, scene);
     reorder_scene(&session, scene, (pw as f32, ph as f32));
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
@@ -1091,6 +1092,25 @@ fn selection_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, 
     if let Some(x) = lefts.get(4) {
         state.popover = Some(crate::ui::Popover::SelectionMore);
         state.popover_anchor = egui::pos2(x + 30.0, tooncraft_core::chrome::TOP_BAR / 2.0 + 20.0);
+    }
+}
+
+/// The path tool's scenes: `path-add-shape` (the tool picked and tapped again: Add Shape open
+/// beside it) and `path-shape` (a red star put in, the transform tool's box round it).
+fn path_scene(session: &Session, state: &mut UiState, scene: &str) {
+    use tooncraft_core::{ShapePreset, Tool, chrome};
+    match scene {
+        "path-add-shape" => {
+            session.tap_tool(Tool::Path);
+            session.tap_tool(Tool::Path);
+            state.popover = Some(crate::ui::Popover::AddShape);
+            state.popover_anchor = egui::pos2(chrome::SIDE_BAR / 2.0, chrome::TOP_BAR + 8.5 * chrome::BUTTON);
+        }
+        "path-shape" => {
+            session.set_colour(0xE5_43_2B);
+            session.add_shape(ShapePreset::Star);
+        }
+        _ => {}
     }
 }
 

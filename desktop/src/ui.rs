@@ -111,6 +111,8 @@ pub struct UiState {
     pub to_projects: bool,
     /// The brush library and editor's own state.
     pub brushes: crate::brushes::BrushUi,
+    /// Add Shape's pictures of its presets.
+    pub shape_pictures: crate::paths::ShapePictures,
     /// Whether the colour picker was open the frame before (its closing adds a recent colour).
     colour_was_open: bool,
     /// The colour popover's own state.
@@ -175,6 +177,8 @@ pub enum Popover {
     SelectionMode,
     SelectionMore,
     SoftEdge,
+    /// The path tool's Add Shape (its second tap).
+    AddShape,
 }
 
 impl UiState {
@@ -631,8 +635,9 @@ fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, curr
             vec2(chrome::BUTTON, chrome::BUTTON),
         );
         if icon_button(ui, r, *icon, *tool == current, true, &format!("tool {i}")).clicked() {
-            // a second tap on a brush tool opens the brush library
-            if session.tap_tool(*tool) && tool.has_brush() {
+            // a second tap on a brush tool opens the brush library, on the path tool Add Shape
+            let again = session.tap_tool(*tool);
+            if again && tool.has_brush() {
                 if state.popover == Some(Popover::Brushes) {
                     state.popover = None;
                 } else {
@@ -640,7 +645,10 @@ fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, curr
                     state.popover = Some(Popover::Brushes);
                     state.popover_anchor = r.center();
                 }
-            } else if state.popover == Some(Popover::Brushes) {
+            } else if again && *tool == Tool::Path {
+                state.popover = toggle(state.popover, Popover::AddShape);
+                state.popover_anchor = r.center();
+            } else if matches!(state.popover, Some(Popover::Brushes | Popover::AddShape)) {
                 state.popover = None;
             }
         }
@@ -767,6 +775,15 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         Popover::Brushes => {
             let (r, edit) = crate::brushes::library(ui, session, &mut state.brushes, state.popover_anchor, screen);
             if edit {
+                state.popover = None;
+                return;
+            }
+            r
+        }
+        Popover::AddShape => {
+            let (r, picked) =
+                crate::paths::add_shape(ui, session, &mut state.shape_pictures, state.popover_anchor, screen);
+            if picked {
                 state.popover = None;
                 return;
             }

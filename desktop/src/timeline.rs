@@ -619,7 +619,13 @@ fn paint_grid_cell(
     cull: Rect,
 ) {
     if cell.group {
-        group_cell(p, at.x, at.x + chrome::cell_width(cell.length, chrome::FRAME_WIDTH), at.y);
+        let fw = chrome::FRAME_WIDTH;
+        let x1 = at.x + chrome::cell_width(cell.length, fw);
+        group_cell(p, at.x, x1, at.y);
+        // its pictures go with it
+        if let Some(row) = tl.rows.iter().find(|r| r.index == cell.row && r.group) {
+            group_pictures(ui, session, state, p, row, at.x, x1, at.y, fw);
+        }
         return;
     }
     let info = tl.rows.iter().find(|r| r.index == cell.row).and_then(|r| r.cells.iter().find(|c| c.id == cell.id));

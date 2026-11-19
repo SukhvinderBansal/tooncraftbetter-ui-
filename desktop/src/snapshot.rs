@@ -486,7 +486,8 @@ fn clipboard_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, 
 /// with Loop Drawings), `timeline-loop` (Loop Drawings done: a new group of rows over frames 1 to
 /// 4 holding the top row, the current frame on 3, where it shows its first drawing again, the
 /// group's cell selected with its grips), `timeline-group-menu` (then the group's cell tapped
-/// again: its menu) and `properties-loop` / `properties-loop-list` (the group's Properties: the
+/// again: its menu), `timeline-group-drag` (the group's cell held and dragged a frame on, its
+/// pictures with it) and `properties-loop` / `properties-loop-list` (the group's Properties: the
 /// Group card's Loop Mode, Normal; its list pushed over the panel). `h`: the screen's height in
 /// interface units, `size`: the picture's pixels.
 fn loop_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, ph): (f32, f32)) {
@@ -494,8 +495,14 @@ fn loop_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, 
         FRAME_WIDTH, LAYER_COLUMN, TIMELINE_HEADER, TIMELINE_ROW, TIMELINE_RULER, frame_x, timeline_height,
     };
     use tooncraft_core::{DrawingAction, GridWindow};
-    let scenes =
-        ["timeline-loop", "timeline-loop-menu", "timeline-group-menu", "properties-loop", "properties-loop-list"];
+    let scenes = [
+        "timeline-loop",
+        "timeline-loop-menu",
+        "timeline-group-menu",
+        "timeline-group-drag",
+        "properties-loop",
+        "properties-loop-list",
+    ];
     if !scenes.contains(&scene) {
         return;
     }
@@ -560,6 +567,13 @@ fn loop_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, 
         if let Some(menu) = session.grid_release(2.05) {
             open_menu(menu);
         }
+    }
+    if scene == "timeline-group-drag" {
+        // the group's cell held, then dragged a frame on: its pictures go with it
+        let (x, y) = at(0.0, 2);
+        session.grid_press(x, y, FRAME_WIDTH, window, 1.1);
+        session.grid_move(x + 1.0, y, 1.7);
+        session.grid_move(x + FRAME_WIDTH, y + 20.0, 2.0);
     }
     if scene == "properties-loop-list" {
         state.loop_page = true;

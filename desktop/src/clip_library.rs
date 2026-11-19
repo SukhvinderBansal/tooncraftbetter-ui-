@@ -1,22 +1,34 @@
-//! The Library sheet in egui: the header (Select, the view mode, add folder, "+"), the title, the
-//! tabs, the search field, the clips as a grid or a list, select mode with its bar, the view
-//! popover, the "+" menu and the New Animation Clip sheet. What each does, and the sizes, are the
-//! core's (`editor::clip_library`, `clips_api`, the projects screen's `projects`).
+//! The Library sheet in egui: the header (Select, the view mode, add folder, "+"), the title (or
+//! the open folder's name with its back chevron), the tabs, the search field, the folders and clips
+//! as a grid or a list, cells dragged into folders, select mode with its bar, the view popover, the
+//! "+" menu and the New Animation Clip sheet. What each does, and the sizes, are the core's
+//! (`editor::clip_library`, `clips_api`, the projects screen's `projects`).
 
 use std::collections::HashMap;
 
 use crate::ui::{looks, theme};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::projects as pj;
-use tooncraft_core::{ClipAction, ClipAddItem, ClipLibraryItem, ClipLibraryView, Session, SortOrder, ViewMode};
+use tooncraft_core::{
+    ClipAction, ClipAddItem, ClipLibraryItem, ClipLibraryView, ImportFile, LibraryDropTarget, LibraryItemKind, Session,
+    SortOrder, ViewMode,
+};
 
 use crate::icons::{self, Icon};
 use crate::projects::{SheetOutcome, check_circle, popover_with_arrow, regular, text};
 use crate::ui::{bold, c, medium};
 
+/// Where the "+" menu's imports get their files (Import from Photos: true): the system's file
+/// dialog, or what a test hands in. The files read, and a line for each that couldn't be.
+pub type Picker = fn(photos: bool) -> (Vec<ImportFile>, Vec<String>);
+
 /// What the sheet itself keeps while it is open.
 #[derive(Default)]
 pub struct ClipLibraryUi {
+    /// In place of the system's file dialog (for tests).
+    pub picker: Option<Picker>,
+    /// What the last import couldn't take in, to show.
+    message: Option<String>,
     /// How far its header has been pulled down.
     pull: f32,
     popover: Option<Pop>,
@@ -30,6 +42,11 @@ pub struct ClipLibraryUi {
     /// A press closed a popover: until it is let go, it reaches nothing under it.
     swallow: bool,
     thumbs: HashMap<u64, (u64, [u32; 2], egui::TextureHandle)>,
+    /// Where the cells and the back button lay on the last frame, for a drag's target.
+    cells: Vec<(Rect, u64)>,
+    back: Option<Rect>,
+    /// A drag of cells is under way (begun on this sheet).
+    dragging: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +59,21 @@ impl ClipLibraryUi {
     /// The sheet opens afresh.
     pub fn open(&mut self, session: &Session) {
         session.open_clip_library();
-        *self = ClipLibraryUi::default();
+        *self = ClipLibraryUi { picker: self.picker, ..ClipLibraryUi::default() };
+    }
+
+    /// Import from Photos (`photos`) or from Files: the files picked go in, and what couldn't is
+    /// told.
+    pub fn import(&mut self, session: &Session, photos: bool) {
+        let (files, mut failed) = (self.picker.unwrap_or(system_picker))(photos);
+        if !files.is_empty() {
+            let report = session.import_into_library(files);
+            failed.extend(report.failed);
+            self.scroll = 0.0;
+        }
+        if !failed.is_empty() {
+            self.message = Some(failed.join("\n"));
+        }
     }
 
     /// The "+" menu shows (for the snapshot scenes).
@@ -57,10 +88,42 @@ impl ClipLibraryUi {
         self.sheet = Some(form);
     }
 
+    /// The newest folder's name is being edited (for the snapshot scenes): a new one made.
+    pub fn rename_new_folder(&mut self, session: &Session) {
+        if let Some(id) = session.add_library_folder() {
+            self.renaming = Some((id, tooncraft_core::new_folder_name()));
+        }
+    }
+
     /// The view popover shows (for the snapshot scenes).
     pub fn show_view_popover(&mut self) {
         self.popover = Some(Pop::View);
     }
+}
+
+/// The system's file dialog: pictures alone (opening in the pictures folder) for Import from
+/// Photos, pictures, brushes and palettes for Import from Files; several at once.
+fn system_picker(photos: bool) -> (Vec<ImportFile>, Vec<String>) {
+    let endings = tooncraft_core::library_import_endings(photos);
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(if photos { "Import from Photos" } else { "Import from Files" })
+        .add_filter(if photos { "Pictures" } else { "Pictures, brushes and palettes" }, &endings);
+    if photos && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let pictures = std::path::PathBuf::from(home).join("Pictures");
+        if pictures.is_dir() {
+            dialog = dialog.set_directory(pictures);
+        }
+    }
+    let Some(paths) = dialog.pick_files() else { return (Vec::new(), Vec::new()) };
+    let (mut files, mut failed) = (Vec::new(), Vec::new());
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match std::fs::read(&path) {
+            Ok(bytes) => files.push(ImportFile { name, bytes }),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    (files, failed)
 }
 
 /// Draws the sheet over `screen`; false once it is closed (a clip went in or opened, pulled down
@@ -117,22 +180,50 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         if hit(ui, &format!("library icon {i}"), r, Sense::click()).clicked() && !blocked {
             match i {
                 0 => st.popover = Some(Pop::View),
-                // folders aren't made yet
-                1 => {}
+                1 => {
+                    if let Some(id) = session.add_library_folder() {
+                        st.renaming = Some((id, tooncraft_core::new_folder_name()));
+                        st.focus_rename = true;
+                    }
+                }
                 _ => st.popover = Some(Pop::Add),
             }
         }
     }
 
-    // the title and the tabs
-    text(
-        &p,
-        pos2(screen.left() + pj::TITLE_X, top + pj::TITLE_MID),
-        Align2::LEFT_CENTER,
-        "Library",
-        bold(pj::TITLE_SIZE),
-        c(looks().title),
-    );
+    // the title (or the open folder's name with its back chevron, which leads out) and the tabs
+    let title_mid = top + pj::TITLE_MID;
+    let title_colour = if view.drop_back { c(looks().title).gamma_multiply(view.drop_alpha) } else { c(looks().title) };
+    st.back = None;
+    if view.in_folder {
+        let chevron =
+            Rect::from_center_size(pos2(screen.left() + pj::BACK_X + 10.0, title_mid + 2.5), vec2(50.0, 50.0));
+        icons::draw_on(&p, chevron, Icon::Back, title_colour, c(looks().background));
+        let name = text(
+            &p,
+            pos2(screen.left() + pj::BACK_NAME_X, title_mid),
+            Align2::LEFT_CENTER,
+            &view.title,
+            bold(pj::TITLE_SIZE),
+            title_colour,
+        );
+        let back = Rect::from_min_max(pos2(screen.left() + pj::TITLE_X, name.top()), name.right_bottom());
+        st.back = Some(back);
+        if hit(ui, "library back", back, Sense::click()).clicked() && !blocked {
+            session.library_back();
+            st.scroll = 0.0;
+            st.renaming = None;
+        }
+    } else {
+        text(
+            &p,
+            pos2(screen.left() + pj::TITLE_X, title_mid),
+            Align2::LEFT_CENTER,
+            &view.title,
+            bold(pj::TITLE_SIZE),
+            title_colour,
+        );
+    }
     let seg = Rect::from_min_size(
         pos2(screen.center().x - z.segments_width / 2.0, top + z.segments_top),
         vec2(z.segments_width, z.segments_height),
@@ -216,6 +307,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     st.scroll = st.scroll.clamp(0.0, (content_h - list.height()).max(0.0));
     let ppp = ui.ctx().pixels_per_point();
     let cells = p.with_clip_rect(list);
+    st.cells.clear();
     for (i, item) in view.items.iter().enumerate() {
         let tapped = match view.view {
             ViewMode::Grid => {
@@ -230,6 +322,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
                 if !cell.intersects(list) {
                     continue;
                 }
+                st.cells.push((cell.intersect(list), item.id));
                 grid_cell(ui, &cells, session, st, &view, item, cell, grid.thumb_height, ppp, list, blocked)
             }
             ViewMode::List => {
@@ -240,12 +333,16 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
                 if !row.intersects(list) {
                     continue;
                 }
+                st.cells.push((row.intersect(list), item.id));
                 list_row(ui, &cells, session, st, &view, item, row, ppp, list, blocked)
             }
         };
         close |= tapped;
     }
 
+    if st.dragging {
+        drag(ui, session, st, &view, list, ppp);
+    }
     if view.selecting {
         close |= select_bar(ui, &p, session, st, &view, screen, blocked);
     }
@@ -266,8 +363,21 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
             SheetOutcome::Stay => {}
         }
     }
+    if let Some(notice) = view.notice.as_ref()
+        && crate::projects::top_alert(ui, screen, "Not Everything Was Copied", notice, &[("OK", false)]).is_some()
+    {
+        session.dismiss_library_notice();
+    }
+    if let Some(message) = st.message.clone()
+        && crate::projects::top_alert(ui, screen, "Not Everything Was Imported", &message, &[("OK", false)]).is_some()
+    {
+        st.message = None;
+    }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if st.sheet.is_some() {
+        if st.dragging {
+            st.dragging = false;
+            session.library_drag_cancel();
+        } else if st.sheet.is_some() {
             st.sheet = None;
         } else if st.popover.is_some() {
             st.popover = None;
@@ -328,6 +438,16 @@ fn picture(
     rect: Rect,
     ppp: f32,
 ) {
+    if item.kind == LibraryItemKind::Folder {
+        // the folder's picture, drawn in a box of 50 units round it as the projects screen's
+        let folder_box = rect.width().min(pj::FOLDER_WIDTH);
+        let side = folder_box * 50.0 / 40.0;
+        let at =
+            Rect::from_center_size(rect.center() - vec2(0.0, folder_box / pj::FOLDER_WIDTH * 1.75), vec2(side, side));
+        icons::draw_on(p, at, Icon::FolderBack, c(looks().folder_back), c(looks().background));
+        icons::draw_on(p, at, Icon::FolderFront, c(looks().folder_front), c(looks().background));
+        return;
+    }
     p.rect_filled(rect, pj::THUMB_RADIUS, Color32::WHITE);
     if let Some(tex) = thumbnail(ui, session, st, item, rect, ppp) {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -388,8 +508,13 @@ fn name_line(
     }
 }
 
-/// What a tap or long press on a cell's picture does; true when the Library is to close.
+/// What a tap, long press or drag on a cell's picture does; true when the Library is to close.
 fn press(response: &egui::Response, session: &Session, st: &mut ClipLibraryUi, item: &ClipLibraryItem) -> bool {
+    if response.drag_started() && st.renaming.is_none() {
+        session.library_drag_start(item.id);
+        st.dragging = true;
+        return false;
+    }
     if response.long_touched() || response.secondary_clicked() {
         session.library_long_press(item.id);
         st.renaming = None;
@@ -412,12 +537,14 @@ fn grid_cell(
     list: Rect,
     blocked: bool,
 ) -> bool {
-    let frame = pj::thumb_frame(cell.width(), item.width, item.height);
+    let folder = item.kind == LibraryItemKind::Folder;
+    let frame = if folder { vec![0.0, cell.width()] } else { pj::thumb_frame(cell.width(), item.width, item.height) };
     let (tx, tw) = (frame.first().copied().unwrap_or(0.0), frame.get(1).copied().unwrap_or(cell.width()));
     let thumb = Rect::from_min_size(pos2(cell.left() + tx, cell.top()), vec2(tw, thumb_h));
     picture(ui, p, session, st, item, thumb, ppp);
+    drop_mark(p, view, item, thumb);
     if view.selecting {
-        if item.selected {
+        if item.selected && !folder {
             p.rect_stroke(
                 thumb,
                 pj::THUMB_RADIUS,
@@ -427,11 +554,12 @@ fn grid_cell(
         }
         check_circle(p, pos2(cell.center().x, cell.top() + pj::CHECK_Y), item.selected);
     }
-    let desc = pj::description_frame(cell.width(), tw);
+    let desc = pj::description_frame(cell.width(), if folder { pj::FOLDER_WIDTH } else { tw });
     let (dx, dw) = (desc.first().copied().unwrap_or(0.0), desc.get(1).copied().unwrap_or(cell.width()));
     let name = Rect::from_min_size(pos2(cell.left() + dx, thumb.bottom() + pj::NAME_GAP), vec2(dw, pj::NAME_HEIGHT));
+    let font = if folder { regular(pj::FOLDER_NAME_SIZE) } else { medium(pj::NAME_SIZE) };
     if name.intersects(list) {
-        name_line(ui, p, session, st, item, name, medium(pj::NAME_SIZE), blocked, view.selecting);
+        name_line(ui, p, session, st, item, name, font, blocked, view.selecting);
     }
     text(
         p,
@@ -441,7 +569,7 @@ fn grid_cell(
         regular(pj::DETAIL_SIZE),
         c(looks().detail),
     );
-    let response = hit(ui, &format!("clip cell {}", item.id), thumb.intersect(list), Sense::click());
+    let response = hit(ui, &format!("clip cell {}", item.id), thumb.intersect(list), Sense::click_and_drag());
     !blocked && press(&response, session, st, item)
 }
 
@@ -463,6 +591,7 @@ fn list_row(
         vec2(pj::LIST_THUMB, pj::LIST_THUMB),
     );
     picture(ui, p, session, st, item, thumb, ppp);
+    drop_mark(p, view, item, thumb);
     if view.selecting {
         check_circle(p, thumb.center(), item.selected);
     }
@@ -487,8 +616,65 @@ fn list_row(
         [pos2(row.left() + pj::LIST_TEXT_X, y), pos2(row.right() - pj::INSET, y)],
         Stroke::new(1.0, c(looks().separator)),
     );
-    let response = hit(ui, &format!("clip row {}", item.id), whole, Sense::click());
+    let response = hit(ui, &format!("clip row {}", item.id), whole, Sense::click_and_drag());
     !blocked && press(&response, session, st, item)
+}
+
+/// The cell a drop would land on, ringed, shown at the opacity the core says (it flickers before
+/// a folder opens).
+fn drop_mark(p: &egui::Painter, view: &ClipLibraryView, item: &ClipLibraryItem, thumb: Rect) {
+    if view.drop_target != Some(item.id) {
+        return;
+    }
+    if view.drop_alpha < 1.0 {
+        p.rect_filled(thumb, pj::THUMB_RADIUS, c(looks().background).gamma_multiply(1.0 - view.drop_alpha));
+    }
+    p.rect_stroke(thumb, pj::THUMB_RADIUS, Stroke::new(pj::CHECK_BORDER, c(looks().check_fill)), StrokeKind::Inside);
+}
+
+/// A drag of cells under way: what is under the pointer told to the core every frame (its hover
+/// opens folders), the first cell's picture following the pointer with the count when there are
+/// more, and the drop when it is let go.
+fn drag(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &ClipLibraryView, list: Rect, ppp: f32) {
+    let Some(at) = ui.input(|i| i.pointer.latest_pos()) else { return };
+    let target = if st.back.is_some_and(|b| b.contains(at)) {
+        LibraryDropTarget::Back
+    } else if let Some((_, id)) = st.cells.iter().find(|(r, _)| r.contains(at)) {
+        LibraryDropTarget::Item { id: *id }
+    } else if list.contains(at) {
+        LibraryDropTarget::Grid
+    } else {
+        LibraryDropTarget::Outside
+    };
+    if ui.input(|i| !i.pointer.any_down()) {
+        st.dragging = false;
+        if let Some(id) = session.library_drop(target) {
+            st.renaming = Some((id, tooncraft_core::new_folder_name()));
+            st.focus_rename = true;
+        }
+        return;
+    }
+    session.library_drag_over(target, ui.input(|i| i.time));
+    ui.ctx().request_repaint();
+    // the lifted picture, under the pointer
+    let Some(first) = view.dragging.first().and_then(|id| view.items.iter().find(|i| i.id == *id)) else { return };
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library dragged"));
+    let p = ui.ctx().layer_painter(layer);
+    let side = pj::LIST_THUMB * 1.5;
+    let size = if first.kind == LibraryItemKind::Folder || first.width == 0 || first.height == 0 {
+        vec2(side, side)
+    } else {
+        let k = side / first.width.max(first.height) as f32;
+        vec2(first.width as f32 * k, first.height as f32 * k)
+    };
+    let rect = Rect::from_center_size(at, size);
+    let item = first.clone();
+    picture(ui, &p, session, st, &item, rect, ppp);
+    if view.dragging.len() > 1 {
+        let badge = pos2(rect.right(), rect.top());
+        p.circle_filled(badge, 11.0, c(looks().check_fill));
+        text(&p, badge, Align2::CENTER_CENTER, &view.dragging.len().to_string(), medium(13.0), Color32::WHITE);
+    }
 }
 
 /// Select mode's bar at the bottom; true when the Library is to close (Insert, Edit).
@@ -660,10 +846,13 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
             if hit(ui, &format!("library add {item:?}"), r, Sense::click()).clicked() {
                 st.popover = None;
                 st.swallow = true;
-                // importing pictures and films into the Library isn't made yet
-                if *item == ClipAddItem::CreateClip {
-                    session.set_library_tab(tooncraft_core::LibraryTab::AnimationClips);
-                    st.open_form(session);
+                match item {
+                    ClipAddItem::CreateClip => {
+                        session.set_library_tab(tooncraft_core::LibraryTab::AnimationClips);
+                        st.open_form(session);
+                    }
+                    ClipAddItem::ImportPhotos => st.import(session, true),
+                    ClipAddItem::ImportFiles => st.import(session, false),
                 }
             }
             y += z.menu_row;

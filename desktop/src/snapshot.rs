@@ -731,8 +731,12 @@ fn symbol_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (
 /// (as a list), `library-add` (the "+" menu), `library-view` (the view popover), `library-new-clip`
 /// (the New Animation Clip sheet), `library-select` (select mode, the clip checked, the bar),
 /// `library-insert` (the clip tapped on frame 2: a new row "Walk" above, its drawing from frame 2 to
-/// 5, the sheet closed) and `library-edit` (Create Animation Clip: the new clip open, the
-/// breadcrumb back).
+/// 5, the sheet closed), `library-edit` (Create Animation Clip: the new clip open, the breadcrumb
+/// back), `library-folders` (a new folder "Cycles" beside the clip, then a second one being named),
+/// `library-folder-open` (the clip dragged into "Cycles", then the folder opened: its name with the
+/// back chevron), `library-folders-list` (the folders as a list) and `library-imported` (Import from
+/// Files given a picture and a text file by the test picker: a clip "Disc" beside "Walk", the alert
+/// telling of the text file).
 fn library_scene(session: &Session, state: &mut UiState, scene: &str) {
     use tooncraft_core::{RowAction, ViewMode};
     if !scene.starts_with("library") {
@@ -762,8 +766,55 @@ fn library_scene(session: &Session, state: &mut UiState, scene: &str) {
             }
         }
         "library-edit" if session.create_animation_clip(session.animation_clip_config()) => state.popover = None,
+        "library-folders" | "library-folder-open" | "library-folders-list" => {
+            if let Some(f) = session.add_library_folder() {
+                session.rename_clip(f, "Cycles".to_owned());
+                if scene == "library-folder-open" {
+                    if let Some(id) = walk {
+                        session.library_drag_start(id);
+                        session.library_drop(tooncraft_core::LibraryDropTarget::Item { id: f });
+                    }
+                    session.library_tap(f);
+                } else {
+                    state.clip_library.rename_new_folder(session);
+                }
+            }
+            if scene == "library-folders-list" {
+                session.set_library_view(ViewMode::List);
+            }
+        }
+        "library-imported" => {
+            state.clip_library.picker = Some(sample_pictures);
+            state.clip_library.import(session, false);
+        }
         _ => {}
     }
+}
+
+/// The test picker of `library-imported`: a picture (a green disc on clear) and a file the Library
+/// can't take.
+fn sample_pictures(_photos: bool) -> (Vec<tooncraft_core::ImportFile>, Vec<String>) {
+    let (w, h) = (96u32, 64u32);
+    let mut disc = vec![0u8; (w * h * 4) as usize];
+    for (i, px) in disc.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % w) as f32 - 48.0, (i as u32 / w) as f32 - 32.0);
+        if x * x + y * y < 26.0 * 26.0 {
+            *px = [40, 170, 60, 255];
+        }
+    }
+    let mut png = Vec::new();
+    {
+        let mut enc = ::png::Encoder::new(&mut png, w, h);
+        enc.set_color(::png::ColorType::Rgba);
+        if let Ok(mut writer) = enc.write_header() {
+            let _ = writer.write_image_data(&disc);
+        }
+    }
+    let files = vec![
+        tooncraft_core::ImportFile { name: "Disc.png".into(), bytes: png },
+        tooncraft_core::ImportFile { name: "Notes.txt".into(), bytes: b"words".to_vec() },
+    ];
+    (files, Vec::new())
 }
 
 /// Rows and layers copied and pasted: `layers-paste` (the top layer copied by its menu and pasted

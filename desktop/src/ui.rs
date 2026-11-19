@@ -44,8 +44,11 @@ pub struct UiState {
     pub renaming: Option<(usize, String)>,
     /// The layers' thumbnails: by layer, the version made, and the texture.
     pub layer_thumbs: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
-    /// The drawings' thumbnails: by drawing, the version and size made, and the texture.
-    pub thumbs: std::collections::HashMap<u64, (u64, [u32; 2], egui::TextureHandle)>,
+    /// The pictures along drawings' cells: by drawing and its frame, the version made and the
+    /// texture (none: nothing shows there).
+    pub thumbs: std::collections::HashMap<(u64, u32), (u64, Option<egui::TextureHandle>)>,
+    /// The paper under a drawing's first picture: two by two squares, repeated.
+    pub checker_tile: Option<egui::TextureHandle>,
     /// The pictures along groups of rows' cells: by group and frame, the version made and the
     /// texture (none: nothing shows there).
     pub group_thumbs: std::collections::HashMap<(u64, u32), (u64, Option<egui::TextureHandle>)>,

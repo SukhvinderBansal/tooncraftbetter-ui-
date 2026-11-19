@@ -307,6 +307,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     loop_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     symbol_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     library_scene(&session, &mut state, scene);
+    cells_scene(&session, scene, (pw as f32, ph as f32));
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -318,6 +319,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// Drawings' cells: `timeline-cells` (the drawn row's second drawing held over three frames: its
+/// first picture over the paper, the same picture again over the grey after it, one a frame, each
+/// cropped to its stroke; a row above with a short stroke, its picture cropped to it and fitted).
+fn cells_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
+    if scene != "timeline-cells" {
+        return;
+    }
+    session.set_onion_skin(false);
+    session.go_to_frame(2);
+    session.extend_drawing();
+    session.extend_drawing();
+    session.add_layer();
+    session.go_to_frame(1);
+    for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+        let t = i as f32 / 2.0;
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * (0.6 + 0.04 * t),
+            y: ph * (0.4 + 0.01 * t),
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    }
+    session.go_to_frame(7);
 }
 
 /// The transform tool on groups: `layers-group-transform` (a group of two strokes over the drawing's
@@ -1304,6 +1336,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "timeline-drawings",
         "timeline-move",
         "timeline-move-refused",
+        "timeline-cells",
     ]
     .contains(&scene)
         && !scene.starts_with("layers")

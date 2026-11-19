@@ -178,8 +178,6 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let window = tooncraft_core::GridWindow { left: scroll, width: grid.width(), height: grid.height() };
     let view = grid_input(ui, session, state, grid, &blocked, fw, window);
     let hidden = |id: u64| view.as_ref().is_some_and(|v| v.hidden.contains(&id));
-    let ppp = ui.ctx().pixels_per_point();
-    let slot = [((fw - 1.0) * ppp).round().max(1.0) as u32, (chrome::TIMELINE_ROW * ppp).round() as u32];
     for i in 0..=n {
         let y = y_of(i);
         if y >= rows.bottom() {
@@ -198,7 +196,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             }
             Some(r) => {
                 for cell in r.cells.iter().filter(|c| !hidden(c.id)) {
-                    drawing_cell(ui, session, state, &clip, r.index, cell, pos2(x_of(cell.start), y), cells, slot);
+                    drawing_cell(ui, session, state, &clip, r.index, cell, pos2(x_of(cell.start), y), cells);
                 }
             }
             None => {
@@ -219,7 +217,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let mut p = clip.clone();
         p.set_opacity(m.alpha);
         let at = pos2(x_of(m.start), rows.top() + m.top);
-        paint_grid_cell(ui, session, state, &p, tl, m, at, cells, slot);
+        paint_grid_cell(ui, session, state, &p, tl, m, at, cells);
     }
 
     // the current frame's column: tinted above and below the selected row, whose cell stays clear
@@ -288,7 +286,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("lifted cell"));
             ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(centre * (1.0 - l.scale), l.scale));
             let p = ui.ctx().layer_painter(layer);
-            paint_grid_cell(ui, session, state, &p, tl, l, place, ui.ctx().content_rect(), slot);
+            paint_grid_cell(ui, session, state, &p, tl, l, place, ui.ctx().content_rect());
         }
         // the rectangle selecting drawings, in front of the cells
         if let Some(r) = v.selecting {
@@ -307,7 +305,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("grid picture"));
             let mut p = ui.ctx().layer_painter(layer);
             p.set_opacity(pic.cell.alpha);
-            paint_grid_cell(ui, session, state, &p, tl, &pic.cell, rect.min, ui.ctx().content_rect(), slot);
+            paint_grid_cell(ui, session, state, &p, tl, &pic.cell, rect.min, ui.ctx().content_rect());
             crate::reorder::count_badge(&p, rect, v.count);
         }
     }
@@ -508,27 +506,44 @@ fn group_pictures(
     fw: f32,
 ) {
     let cell = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
+    let version = row.group_version;
+    let strip = session.group_strip(row.index, fw);
+    strip_pictures(p, cell, &strip, |frame| {
+        let key = (row.id, frame);
+        match state.group_thumbs.get(&key) {
+            Some((made, t)) if *made == version => t.clone(),
+            _ => {
+                let name = format!("group {} {frame}", row.id);
+                let t = session.group_picture(row.index, frame).map(|t| picture_texture(ui, name, &t));
+                state.group_thumbs.insert(key, (version, t.clone()));
+                t
+            }
+        }
+    });
+}
+
+/// A picture from the core as a texture.
+fn picture_texture(ui: &Ui, name: String, t: &tooncraft_core::Thumbnail) -> egui::TextureHandle {
+    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+    ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR)
+}
+
+/// The pictures `strip` lays along `cell` (each place from the cell's left, the cell's full
+/// height), each `texture` gives for its frame fitted into its place, centred, cut at the cell's
+/// end; those off the painter's area are skipped.
+fn strip_pictures(
+    p: &egui::Painter,
+    cell: Rect,
+    strip: &[tooncraft_core::StripPicture],
+    mut texture: impl FnMut(u32) -> Option<egui::TextureHandle>,
+) {
     let p = p.with_clip_rect(cell.intersect(p.clip_rect()));
-    for pic in session.group_strip(row.index, fw) {
-        let place = Rect::from_min_size(pos2(x0 + pic.x, y), vec2(pic.width, cell.height()));
+    for pic in strip {
+        let place = Rect::from_min_size(pos2(cell.left() + pic.x, cell.top()), vec2(pic.width, cell.height()));
         if !place.intersects(p.clip_rect()) {
             continue;
         }
-        let key = (row.id, pic.frame);
-        let texture = match state.group_thumbs.get(&key) {
-            Some((version, t)) if *version == row.group_version => t.clone(),
-            _ => {
-                let t = session.group_picture(row.index, pic.frame).map(|t| {
-                    let image =
-                        egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
-                    let name = format!("group {} {}", row.id, pic.frame);
-                    ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR)
-                });
-                state.group_thumbs.insert(key, (row.group_version, t.clone()));
-                t
-            }
-        };
-        let Some(t) = texture else { continue };
+        let Some(t) = texture(pic.frame) else { continue };
         let [w, h] = t.size().map(|v| v as f32);
         let fit = tooncraft_core::fit_picture(w, h, place.width(), place.height());
         if let [px, py, pw, ph] = fit.as_slice() {
@@ -538,9 +553,9 @@ fn group_pictures(
     }
 }
 
-/// Drawing `cell` of row `row` with its top left at `at`: its picture over the checker on its first
-/// frame, then over the held frames' grey; nothing when it is empty or outside `cull`. `slot` is a
-/// frame's picture size in pixels.
+/// Drawing `cell` of row `row` with its top left at `at`: one rounded grey cell over its frames,
+/// the paper (the checker) under its first picture, and its pictures along it; nothing when it is
+/// empty or outside `cull`.
 #[allow(clippy::too_many_arguments)]
 fn drawing_cell(
     ui: &Ui,
@@ -551,7 +566,6 @@ fn drawing_cell(
     cell: &tooncraft_core::CellInfo,
     at: Pos2,
     cull: Rect,
-    slot: [u32; 2],
 ) {
     let fw = chrome::FRAME_WIDTH;
     let whole = Rect::from_min_size(at, vec2(chrome::cell_width(cell.length, fw), chrome::TIMELINE_ROW));
@@ -559,19 +573,36 @@ fn drawing_cell(
     if whole.right() < cull.left() || whole.left() > cull.right() || cell.clear {
         return;
     }
-    let texture = thumbnail(ui, session, state, row, cell, slot);
-    for k in 0..cell.length {
-        let frame = Rect::from_min_size(pos2(at.x + k as f32 * fw, at.y), vec2(fw - 1.0, chrome::TIMELINE_ROW));
-        if k == 0 {
-            checker(p, frame);
-        } else {
-            // the frames the drawing is held for
-            p.rect_filled(frame, 0, c(DARK.cell_hold));
+    p.rect_filled(whole, chrome::CELL_RADIUS, c(DARK.cell_hold));
+    let strip = session.drawing_strip(row, cell.id, fw);
+    let first = strip.first().map_or(fw - 1.0, |s| s.width).min(whole.width());
+    cell_paper(ui, state, p, Rect::from_min_size(at, vec2(first, whole.height())));
+    strip_pictures(p, whole, &strip, |frame| {
+        let key = (cell.id, frame);
+        match state.thumbs.get(&key) {
+            Some((made, t)) if *made == cell.version => t.clone(),
+            _ => {
+                let name = format!("drawing {} {frame}", cell.id);
+                let t = session.drawing_picture(row, cell.id, frame).map(|t| picture_texture(ui, name, &t));
+                state.thumbs.insert(key, (cell.version, t.clone()));
+                t
+            }
         }
-        if let Some(t) = texture.as_ref() {
-            p.image(t.id(), frame, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-    }
+    });
+}
+
+/// The paper under a drawing's first picture over `rect`: the checker of 5-unit squares (the light
+/// one first), its corners rounded as the cell's.
+fn cell_paper(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect) {
+    let tile = state.checker_tile.get_or_insert_with(|| {
+        let [l, d] = [DARK.checker_light, DARK.checker_dark].map(c);
+        let image = egui::ColorImage::new([2, 2], vec![l, d, d, l]);
+        ui.ctx().load_texture("cell paper", image, egui::TextureOptions::NEAREST_REPEAT)
+    });
+    // one texel a square, two squares a repeat
+    let uv = Rect::from_min_size(pos2(0.0, 0.0), rect.size() / 10.0);
+    let radius = chrome::CELL_RADIUS.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tile.id(), uv));
 }
 
 /// A cell the grid draws away from its place (moved, lifted or following the pointer) with its top
@@ -586,7 +617,6 @@ fn paint_grid_cell(
     cell: &tooncraft_core::GridCell,
     at: Pos2,
     cull: Rect,
-    slot: [u32; 2],
 ) {
     if cell.group {
         group_cell(p, at.x, at.x + chrome::cell_width(cell.length, chrome::FRAME_WIDTH), at.y);
@@ -595,7 +625,7 @@ fn paint_grid_cell(
     let info = tl.rows.iter().find(|r| r.index == cell.row).and_then(|r| r.cells.iter().find(|c| c.id == cell.id));
     if let Some(info) = info {
         let info = tooncraft_core::CellInfo { length: cell.length, ..info.clone() };
-        drawing_cell(ui, session, state, p, cell.row, &info, at, cull, slot);
+        drawing_cell(ui, session, state, p, cell.row, &info, at, cull);
     }
 }
 
@@ -675,28 +705,6 @@ pub fn checker(p: &egui::Painter, rect: Rect) {
             p.rect_filled(Rect::from_min_size(at, vec2(size, size)).intersect(rect), 0, c(DARK.checker_dark));
         }
     }
-}
-
-/// A drawing's thumbnail as a texture, made again only when the drawing (or the size) changed.
-fn thumbnail(
-    ui: &Ui,
-    session: &Session,
-    state: &mut UiState,
-    row: u32,
-    cell: &tooncraft_core::CellInfo,
-    size: [u32; 2],
-) -> Option<egui::TextureHandle> {
-    if let Some((version, kept, texture)) = state.thumbs.get(&cell.id)
-        && *version == cell.version
-        && *kept == size
-    {
-        return Some(texture.clone());
-    }
-    let t = session.thumbnail(row, cell.id, size[0], size[1])?;
-    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
-    let texture = ui.ctx().load_texture(format!("drawing {}", cell.id), image, egui::TextureOptions::LINEAR);
-    state.thumbs.insert(cell.id, (cell.version, size, texture.clone()));
-    Some(texture)
 }
 
 fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, tl: &TimelineInfo) {

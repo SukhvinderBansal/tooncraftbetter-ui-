@@ -29,6 +29,7 @@ pub mod keys;
 pub mod library;
 mod library_import;
 pub mod palettes;
+mod path_api;
 pub mod projects;
 mod reorder_api;
 mod selection_api;
@@ -77,8 +78,9 @@ pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
     KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, ListDragView, RowInfo,
-    ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, SymbolCard, SymbolPath, TimelineInfo,
-    Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, ShapePreset, SymbolCard, SymbolPath,
+    TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem,
+    TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -95,6 +97,7 @@ pub use library::{
 };
 pub use library_import::{ImportFile, ImportReport, library_import_endings, library_import_types};
 pub use palettes::{PaletteAction, PaletteError};
+pub use path_api::{ShapePopoverLooks, shape_popover_looks, shape_preset_picture, shape_presets};
 pub use reorder_api::{ListLooks, list_looks};
 pub use selection_api::{
     SelectionLooks, SelectionOptions, max_soft_edge, selection_action_icon, selection_action_label, selection_looks,

@@ -45,6 +45,7 @@ mod paths;
 pub mod reorder;
 mod select_tool;
 mod selection;
+mod shapes;
 mod symbols;
 pub(crate) mod transform;
 mod vector;
@@ -60,6 +61,7 @@ pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use masks::MaskMenu;
 pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
+pub use shapes::{ICON_BOX, ShapePreset, preset_picture};
 pub use symbols::{LOOP_MODES, SymbolCard, SymbolPath};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
@@ -419,6 +421,9 @@ pub struct Editor {
     /// Settings' Vector Workflow Preference is Vector Group: a vector brush's strokes become path
     /// layers in groups.
     vector_groups: bool,
+    /// Settings › Tools › Path › Create Vector Groups: a new path at the top level goes into a new
+    /// open group.
+    create_vector_groups: bool,
     /// Settings' Merge Down Pixel and Vector Layers After Pasting, and the one pasted layer to
     /// merge down when the transform tool is put away.
     merge_after_paste: bool,
@@ -538,6 +543,7 @@ impl Editor {
             flip: (false, false),
             merge_vector_strokes: true,
             vector_groups: false,
+            create_vector_groups: false,
             merge_after_paste: false,
             merge_pasted: None,
             notice: None,

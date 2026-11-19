@@ -5,6 +5,7 @@ pub mod boolean;
 pub mod outline;
 pub mod path;
 pub mod path_layer;
+pub mod presets;
 pub mod render;
 pub mod scan;
 pub mod tools;

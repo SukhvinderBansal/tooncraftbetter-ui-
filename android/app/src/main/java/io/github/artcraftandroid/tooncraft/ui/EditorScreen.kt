@@ -64,7 +64,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -177,8 +177,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         tools().forEachIndexed { i, tool ->
             At(0f, z.topBar + i * z.button, z.button, z.button) {
                 IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
-                    // a second tap on a brush tool opens the brush library
-                    if (s.tapTool(tool) && tool.hasBrush()) {
+                    // a second tap on a brush tool opens the brush library, on the path tool Add Shape
+                    val again = s.tapTool(tool)
+                    if (again && tool.hasBrush()) {
                         if (popover == Popover.BRUSHES) {
                             popover = null
                         } else {
@@ -186,7 +187,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                             popover = Popover.BRUSHES
                             anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
                         }
-                    } else if (popover == Popover.BRUSHES) {
+                    } else if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.PATH) {
+                        popover = if (popover == Popover.ADD_SHAPE) null else Popover.ADD_SHAPE
+                        anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+                    } else if (popover == Popover.BRUSHES || popover == Popover.ADD_SHAPE) {
                         popover = null
                     }
                     vm.changed()
@@ -280,6 +284,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.SELECTION_MODES -> SelectionModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.SELECTION_MORE -> SelectionMoreMenu(s, vm, w, anchor.x, anchor.y, onSoftEdge = { popover = Popover.SOFT_EDGE }) { popover = null }
             Popover.SOFT_EDGE -> SoftEdgePopover(s, vm, w) { popover = null }
+            Popover.ADD_SHAPE -> AddShapePopover(s, vm, h, anchor.y) { popover = null }
             null -> TransformMenuPopover(s, vm, w)
         }
         // Perspective or Warp picked on a layer without a selection: edit its whole content?

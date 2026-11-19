@@ -1858,6 +1858,25 @@ fn vector_records(bytes: &[u8]) -> Vec<Value> {
 
 /// A written project with the record of each vector layer changed by `f`.
 fn with_vector_records(bytes: &[u8], f: impl Fn(&mut Value)) -> Vec<u8> {
+    with_kind_records(bytes, 1, f)
+}
+
+/// The records of the layers of kind `kind` in a written project, by name.
+fn kind_records(bytes: &[u8], kind: i64) -> Vec<Value> {
+    let (_, files) = unpack(bytes);
+    let mut out: Vec<Value> = files
+        .iter()
+        .filter(|(k, _)| k.ends_with(".tsanim"))
+        .flat_map(|(_, v)| records(v).layers.into_values())
+        .filter(|(k, _)| *k == kind)
+        .map(|(_, j)| j)
+        .collect();
+    out.sort_by_key(|j| j["Na"].as_str().unwrap_or_default().to_owned());
+    out
+}
+
+/// A written project with the record of each layer of kind `kind` changed by `f`.
+fn with_kind_records(bytes: &[u8], kind: i64, f: impl Fn(&mut Value)) -> Vec<u8> {
     let (folder, mut files) = unpack(bytes);
     for (_, file) in files.iter_mut().filter(|(k, _)| k.ends_with(".tsanim")) {
         let all = tables(file);
@@ -1866,7 +1885,7 @@ fn with_vector_records(bytes: &[u8], f: impl Fn(&mut Value)) -> Vec<u8> {
             .iter()
             .map(|r| {
                 let mut j: Value = serde_json::from_slice(r[2].as_bytes().unwrap()).unwrap();
-                if r[1] == Cell::Int(1) {
+                if r[1] == Cell::Int(kind) {
                     f(&mut j);
                 }
                 vec![r[0].clone(), r[1].clone(), b(&j)]
@@ -1882,6 +1901,225 @@ fn with_vector_records(bytes: &[u8], f: impl Fn(&mut Value)) -> Vec<u8> {
         zip.file(&format!("{folder}/{path}"), &files[path]);
     }
     zip.finish()
+}
+
+/// The sample with a vector group on top of its second row's drawing: a stroked open path whose
+/// width, second point and fill are keyed, and a filled square with rounded corners.
+fn path_sample() -> (Project, EditState) {
+    use crate::easing::Easing;
+    use crate::geom::Vec2;
+    use crate::keyframes::{self, KeyValue};
+    use crate::vector::path::{PathPoint, Subpath};
+    use crate::vector::path_layer::{self, PathArt};
+    use crate::vector::{Paint, VectorShape};
+    let (mut p, state) = sample();
+    let mut group = p.new_layer_group("Layer 9");
+    group.group = Some(crate::groups::Group { collapsed: true, ..Default::default() });
+    let line = PathArt {
+        shape: VectorShape {
+            subpaths: vec![Subpath {
+                points: vec![
+                    PathPoint { at: Vec2::new(10.0, 20.0), inward: None, outward: Some(Vec2::new(40.0, 0.0)) },
+                    PathPoint { at: Vec2::new(120.0, 20.0), inward: Some(Vec2::new(90.0, 0.0)), outward: None },
+                ],
+                closed: false,
+            }],
+            stroke: Paint::Colour(Rgba::BLACK),
+            stroke_width: 12.0,
+            join: crate::brush::LineJoin::Round,
+            cap: crate::brush::LineCap::Round,
+            ..VectorShape::default()
+        },
+        end_trim: 0.75,
+        ..PathArt::default()
+    };
+    let mut a = p.new_path_layer("Shape 1", line);
+    let e = Easing::default();
+    let w = a.keyframes.channel_mut(path_layer::STROKE_WIDTH, keyframes::FLOAT).unwrap();
+    w.set(0, KeyValue::Float(12.0), &e);
+    w.set(12, KeyValue::Float(30.0), &e);
+    let cp = a.keyframes.channel_mut(&path_layer::point_channel(0, 1), keyframes::POINT).unwrap();
+    let point =
+        |x: f32, y: f32| KeyValue::Point { at: Vec2::new(x, y), inward: Vec2::new(-30.0, -20.0), outward: Vec2::ZERO };
+    cp.set(0, point(120.0, 20.0), &e);
+    cp.set(12, point(140.0, 60.0), &e);
+    let fc = a.keyframes.channel_mut(path_layer::FILL, keyframes::FILL).unwrap();
+    fc.set(0, KeyValue::Other(json!({"c": {"r": 1, "g": 0, "b": 0, "a": 1}})), &e);
+    fc.set(12, KeyValue::Other(json!({"c": {"r": 0, "g": 0, "b": 1, "a": 1}})), &e);
+    a.redraw();
+    let corners = [Vec2::new(20.0, 40.0), Vec2::new(60.0, 40.0), Vec2::new(60.0, 80.0), Vec2::new(20.0, 80.0)];
+    let filled = PathArt {
+        shape: VectorShape {
+            subpaths: vec![Subpath::polygon(&corners)],
+            fill: Paint::Colour(Rgba::new(0.0, 0.5, 0.0, 1.0)),
+            ..VectorShape::default()
+        },
+        corners: (0..4).map(|i| ((0, i), 6.0)).collect(),
+        ..PathArt::default()
+    };
+    let mut b = p.new_path_layer("Shape 2", filled);
+    b.opacity = 0.5;
+    (a.depth, b.depth) = (1, 1);
+    let layers = &mut p.scenes[0].layers[1].drawings[0].layers;
+    for (i, l) in [group, a, b].into_iter().enumerate() {
+        layers.insert(i, l);
+    }
+    p.scenes[0].layers[1].drawings[0].settle_groups();
+    (p, state)
+}
+
+fn path_layers(p: &Project) -> Vec<&crate::project::DrawingLayer> {
+    let all = p.scenes.iter().flat_map(|c| &c.layers).flat_map(|r| &r.drawings).flat_map(|d| &d.layers);
+    all.filter(|l| l.is_path()).collect()
+}
+
+#[test]
+fn path_layers_and_vector_groups_round_trip() {
+    let (p, state) = path_sample();
+    assert!(p.scenes[0].layers[1].drawings[0].is_vector_group(0));
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let d = &back.project.scenes[0].layers[1].drawings[0];
+    assert!(d.is_vector_group(0));
+    assert_eq!(d.layers[0].group.map(|g| g.collapsed), Some(true));
+    let (was, now) = (path_layers(&p), path_layers(&back.project));
+    assert_eq!(now.len(), 2);
+    for (a, b) in was.iter().zip(&now) {
+        assert_eq!((&a.name, &a.path, &a.keyframes, a.transform), (&b.name, &b.path, &b.keyframes, b.transform));
+        assert!((a.opacity - b.opacity).abs() < 1e-6);
+        assert_eq!(a.pixels, b.pixels, "{}", a.name);
+    }
+    // the records: the current form, defaults left out, the keys under their own ids
+    let rec = kind_records(&bytes, 3);
+    let (line, square) = (&rec[0], &rec[1]);
+    assert_eq!(line["v"], json!(2));
+    assert_eq!(line["p"]["s"][0]["c"], json!(false));
+    assert_eq!(line["p"]["s"][0]["p"][1]["i"], json!([-30, -20]));
+    assert_eq!((&line["sW"], &line["jS"], &line["cS"], &line["eT"]), (&json!(12), &json!(1), &json!(1), &json!(0.75)));
+    assert!(["fC", "sT", "sA", "op", "bM"].iter().all(|k| line.get(*k).is_none()), "{line}");
+    let ids: Vec<&str> = line["K"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(ids, ["sw", "cp,0,1", "fc"]);
+    assert_eq!(line["K"][5]["t"], json!(3));
+    assert_eq!(line["K"][3]["v"][1]["p"], json!([140, 60]));
+    assert_eq!(square["fC"]["c"]["g"], json!(0.5));
+    let radius = |p: i64| [json!({"s": 0, "p": p}), json!(6)];
+    let radii: Vec<Value> = (0..4).flat_map(radius).collect();
+    assert_eq!(square["p"]["r"], Value::Array(radii));
+    assert_eq!(square["op"], json!(0.5));
+    assert!(square.get("sC").is_none() && square.get("K").is_none());
+    let group = kind_records(&bytes, 5).into_iter().find(|g| g["Na"] == json!("Layer 9")).unwrap();
+    assert_eq!(group["ch"].as_array().unwrap().len(), 2);
+    // saved again unchanged, the records are the same; a change writes only what changed
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(kind_records(&again, 3), rec);
+    let mut edited = back.project.clone();
+    let l = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.name == "Shape 2").unwrap();
+    if let Some(art) = l.path.as_mut() {
+        art.shape.stroke = crate::vector::Paint::Colour(Rgba::WHITE);
+        art.shape.stroke_width = 4.0;
+        art.corners.clear();
+    }
+    l.opacity = 1.0;
+    let changed = kind_records(&write(&edited, &back.state, NOW + 120).unwrap(), 3);
+    let s2 = &changed[1];
+    assert_eq!(s2["Id"], square["Id"]);
+    assert_eq!((&s2["sW"], &s2["sC"]["c"]["r"]), (&json!(4), &json!(1)));
+    assert!(s2["p"].get("r").is_none() && s2.get("op").is_none(), "{s2}");
+    assert_eq!(changed[0], rec[0]);
+}
+
+#[test]
+fn a_keyed_path_layer_shows_each_frame_as_its_keys_say() {
+    let (p, _) = path_sample();
+    // the drawing lengthened to see its keys play
+    let mut long = p.scenes[0].clone();
+    long.layers[1].drawings[0].length = 13;
+    let start = long.layers[1].drawings[0].start;
+    let at = |f: u32| {
+        let shown = p.with_symbols_at(&long, f, (p.width, p.height));
+        shown.layers[1].drawings[0].layers.iter().find(|l| l.name == "Shape 1").unwrap().clone()
+    };
+    let (first, last) = (at(start), at(start + 12));
+    let w = |l: &crate::project::DrawingLayer| l.path.as_ref().unwrap().drawn.shapes[0].stroke_width;
+    assert_eq!((w(&first), w(&last)), (12.0, 30.0));
+    assert_ne!(first.pixels, last.pixels);
+    // the end point at its last key's place
+    let end = last.path.as_ref().unwrap().keyed_at(&last.keyframes, 12).0.subpaths[0].points[1].at;
+    assert_eq!(end, crate::geom::Vec2::new(140.0, 60.0));
+}
+
+#[test]
+fn older_path_layers_read_and_change_to_the_current_form() {
+    let (p, state) = path_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let key = |f: i64, vl: Value| json!({"v": 1, "f": f, "vl": vl, "e": {"md": 2, "tp": 0}});
+    let one = |vl: Value| json!({"v": 1, "k": [key(0, vl)]});
+    let older = with_kind_records(&bytes, 3, |j| {
+        if j["Na"] != json!("Shape 2") {
+            return;
+        }
+        let m = j.as_object_mut().unwrap();
+        for k in ["p", "fC", "sC", "sW", "op", "tf", "K"] {
+            m.remove(k);
+        }
+        let pt = |x: f64, y: f64| json!({"v": 1, "po": [x, y], "in": null, "ou": null, "pT": 0, "r": 5});
+        let path =
+            |x: f64| json!({"v": 1, "cp": [pt(20.0, 40.0), pt(x, 40.0), pt(x, 80.0), pt(20.0, 80.0)], "cl": true});
+        let fill = |g: f64| json!({"v": 1, "c": {"r": 0, "g": g, "b": 0, "a": 1}, "g": null});
+        let clear = json!({"v": 1, "c": {"r": 0, "g": 0, "b": 0, "a": 0}, "g": null});
+        let still = json!({"v": 1, "vl": 0, "i": 0, "o": 0});
+        m.insert("v".into(), json!(1));
+        m.insert("op".into(), one(json!(1)));
+        m.insert("bM".into(), json!(0));
+        m.insert(
+            "tf".into(),
+            json!({"v": 1, "pX": one(still.clone()), "pY": one(still), "r": one(json!(0)), "sX": one(json!(1)),
+                "sY": one(json!(1)), "pi": [0, 0], "aU": true}),
+        );
+        m.insert("p".into(), json!({"v": 1, "k": [key(0, path(60.0)), key(10, path(100.0))]}));
+        m.insert("sC".into(), one(clear));
+        m.insert("sW".into(), one(json!(0)));
+        m.insert("fC".into(), json!({"v": 1, "k": [key(0, fill(0.5)), key(10, fill(1.0))]}));
+        m.insert("sT".into(), one(json!(0)));
+        m.insert("eT".into(), one(json!(1)));
+        m.insert("jS".into(), json!(0));
+        m.insert("cS".into(), json!(0));
+        m.insert("sA".into(), json!(1));
+    });
+    let back = read(&older).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let l = path_layers(&back.project).into_iter().find(|l| l.name == "Shape 2").unwrap();
+    let art = l.path.as_ref().unwrap();
+    assert_eq!(art.shape.subpaths[0].points.len(), 4);
+    assert!(art.shape.subpaths[0].closed);
+    assert_eq!(art.corners.get(&(0, 2)), Some(&5.0));
+    assert_eq!(art.shape.fill.colour(), Some(Rgba::new(0.0, 0.5, 0.0, 1.0)));
+    let ids: Vec<&str> = l.keyframes.channels.iter().map(|c| c.id.as_str()).collect();
+    assert!(ids.contains(&"fc") && ids.contains(&"cp,0,1") && ids.contains(&"cr,0,3"), "{ids:?}");
+    assert!((127..=128).contains(&l.pixels.pixel(40, 60)[1]));
+    // saved unchanged, the older record stays as it was
+    let rec = kind_records(&write(&back.project, &back.state, NOW).unwrap(), 3);
+    assert_eq!(rec[1]["v"], json!(1));
+    // changed, it is written in the current form with its keys
+    let mut edited = back.project.clone();
+    let l = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.name == "Shape 2").unwrap();
+    l.name = "Box".into();
+    l.path.as_mut().unwrap().shape.stroke_width = 2.0;
+    let written = write(&edited, &back.state, NOW).unwrap();
+    let rec = kind_records(&written, 3);
+    let r = rec.iter().find(|r| r["Na"] == json!("Box")).unwrap();
+    assert_eq!(r["v"], json!(2));
+    assert_eq!(r["sW"], json!(2));
+    assert_eq!(r["p"]["s"][0]["p"][1]["p"], json!([60, 40]));
+    assert!(r["tf"]["p"].is_array() && r.get("sC").is_none() && r.get("op").is_none(), "{r}");
+    let ids: Vec<&str> = r["K"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(ids.contains(&"fc") && ids.contains(&"cp,0,1"), "{ids:?}");
+    let reread = read(&written).unwrap().project;
+    let box_of = |p: &Project| {
+        path_layers(p).into_iter().find(|l| l.name == "Box").map(|l| (l.path.clone(), l.keyframes.clone()))
+    };
+    assert_eq!(box_of(&reread), box_of(&edited));
 }
 
 fn first_vector(p: &Project) -> &crate::project::DrawingLayer {

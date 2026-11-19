@@ -23,6 +23,10 @@ pub const OPACITY: &str = "op";
 pub const FLOAT: u8 = 0;
 pub const INT: u8 = 1;
 pub const POINT: u8 = 2;
+/// A fill (`{"c": colour}` or `{"g": gradient}`), as path layers key their colours.
+pub const FILL: u8 = 3;
+/// An older path layer's whole path, kept as read.
+pub const LEGACY_PATH: u8 = 4;
 pub const RGB: u8 = 5;
 pub const RGBA: u8 = 6;
 
@@ -146,6 +150,14 @@ impl Channel {
             }
             None => Some((i, None)),
         }
+    }
+
+    /// The values of the keys around `frame` and how far along from the first to the second it is
+    /// (eased): the first alone where it holds.
+    pub fn span_at(&self, frame: i64) -> Option<(&KeyValue, Option<(&KeyValue, f32)>)> {
+        let (i, next) = self.place(frame)?;
+        let a = &self.keys.get(i)?.value;
+        Some((a, next.and_then(|(j, e)| Some((&self.keys.get(j)?.value, e)))))
     }
 
     /// The value at `frame`, if the channel holds floats and has keys.

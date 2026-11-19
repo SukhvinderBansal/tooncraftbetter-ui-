@@ -110,6 +110,8 @@ pub enum Icon {
     BadgeVector,
     /// A symbol layer's badge: two links of a chain.
     BadgeSymbol,
+    /// A vector group's badge: a folder holding a curve.
+    BadgeVectorGroup,
     /// The easing popover's button: an S-curve over a grid; and a thin cross (a property row's
     /// remove button).
     Curves,
@@ -740,6 +742,13 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&stadium(21.0, 29.0, 7.0, 5.0, -FRAC_PI_4), 2.4),
             line(&stadium(29.0, 21.0, 7.0, 5.0, -FRAC_PI_4), 2.4),
         ],
+        Icon::BadgeVectorGroup => vec![
+            line(
+                &[(11.0, 15.0), (20.0, 15.0), (22.5, 18.0), (39.0, 18.0), (39.0, 36.0), (11.0, 36.0), (11.0, 15.0)],
+                2.0,
+            ),
+            line(&[(16.0, 31.5), (19.5, 26.5), (25.0, 24.0), (34.0, 23.5)], 2.0),
+        ],
         Icon::BadgeVector => vec![
             line(&[(16.5, 32.5), (18.5, 26.0), (22.5, 21.5), (28.0, 18.5), (33.5, 17.5)], 2.4),
             bar(13.5, 29.5, 19.5, 35.5),
@@ -1098,6 +1107,7 @@ mod tests {
             Icon::AlphaLock,
             Icon::BadgeVector,
             Icon::BadgeSymbol,
+            Icon::BadgeVectorGroup,
             Icon::Curves,
             Icon::Cross,
             Icon::ExportVideo,

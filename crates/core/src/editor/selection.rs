@@ -245,7 +245,7 @@ impl Editor {
         let Some(l) = self
             .current_drawing()
             .and_then(|d| d.layers.get(i))
-            .filter(|l| !l.is_vector() && !l.is_symbol() && !l.locked)
+            .filter(|l| !l.is_vector() && !l.is_symbol() && !l.is_path() && !l.locked)
         else {
             return false;
         };
@@ -266,7 +266,7 @@ impl Editor {
         self.sel.area.as_ref()?;
         let super::transform::Target::Layer(i) = self.transform_target()? else { return None };
         let l = self.current_drawing()?.layers.get(i)?;
-        (!l.is_vector() && !l.is_group() && !l.is_symbol()).then_some(i)
+        l.is_pixel().then_some(i)
     }
 
     /// The selected pixels of the selected layer, lifted now if they weren't (none when the

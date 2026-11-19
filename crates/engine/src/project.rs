@@ -17,6 +17,7 @@ use crate::raster::Raster;
 use crate::symbol::{Symbol, SymbolUse};
 use crate::transform::{Parent, Transform, parents_at};
 use crate::vector::VectorArt;
+use crate::vector::path_layer::{self, PathArt};
 
 /// Ids are unique within a project.
 pub type Id = u64;
@@ -67,6 +68,9 @@ pub struct DrawingLayer {
     /// A symbol layer's clip and how it runs (its picture is the clip's frame drawn for the frame
     /// shown: see `symbol`); none for any other layer.
     pub symbol: Option<SymbolUse>,
+    /// A path layer's path and style (its picture is them drawn for the frame shown); none for any
+    /// other layer.
+    pub path: Option<PathArt>,
 }
 
 impl Nested for DrawingLayer {
@@ -119,6 +123,39 @@ impl DrawingLayer {
         self.symbol.is_some()
     }
 
+    pub fn is_path(&self) -> bool {
+        self.path.is_some()
+    }
+
+    /// A plain pixel layer: painted on, not drawn from shapes, a path or a clip, nor a group.
+    pub fn is_pixel(&self) -> bool {
+        !self.is_vector() && !self.is_group() && !self.is_symbol() && !self.is_path()
+    }
+
+    /// The shapes its picture is drawn from: a vector layer's, or what a path layer drew last.
+    pub fn shapes(&self) -> Option<&VectorArt> {
+        self.vector.as_ref().or_else(|| self.path.as_ref().map(|p| &p.drawn))
+    }
+
+    /// The box round what it shows, in its own pixels (shapes past the canvas included).
+    pub fn content_bounds(&self) -> IRect {
+        match self.shapes() {
+            Some(art) => art.bounds(),
+            None => self.pixels.painted_bounds(),
+        }
+    }
+
+    /// A path layer whose keys change what it draws gets its picture for `local` (frames from its
+    /// drawing's first); whether it was drawn again.
+    pub fn show_at(&mut self, local: i64) -> bool {
+        let Some(p) = self.path.as_mut() else { return false };
+        if p.drawn_at == local || !path_layer::keyed(&self.keyframes) {
+            return false;
+        }
+        self.pixels = p.draw(&self.keyframes, local, self.pixels.width(), self.pixels.height());
+        true
+    }
+
     /// Its opacity at `local` (frames from its drawing's first): its keys', where it has any.
     pub fn opacity_at(&self, local: i64) -> f32 {
         self.keyframes.float_at(OPACITY, local).unwrap_or(self.opacity).clamp(0.0, 1.0)
@@ -146,10 +183,7 @@ impl DrawingLayer {
 
     /// The middle of what it shows (its own coordinates), none when it is empty.
     pub fn content_centre(&self) -> Option<Vec2> {
-        let r = match &self.vector {
-            Some(art) => art.bounds(),
-            None => self.pixels.painted_bounds(),
-        };
+        let r = self.content_bounds();
         (!r.is_empty()).then(|| Vec2::new((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0))
     }
 
@@ -167,10 +201,14 @@ impl DrawingLayer {
         true
     }
 
-    /// A vector layer's picture drawn again from its shapes.
+    /// A vector layer's picture drawn again from its shapes, a path layer's from its path (for the
+    /// frame it was drawn for last).
     pub fn redraw(&mut self) {
+        let (w, h) = (self.pixels.width(), self.pixels.height());
         if let Some(art) = &self.vector {
-            self.pixels = art.render(self.pixels.width(), self.pixels.height());
+            self.pixels = art.render(w, h);
+        } else if let Some(p) = self.path.as_mut() {
+            self.pixels = p.draw(&self.keyframes, p.drawn_at, w, h);
         }
     }
 
@@ -182,6 +220,7 @@ impl DrawingLayer {
         }
         let mut px = Raster::new(width, height);
         if self.vector.is_none()
+            && self.path.is_none()
             && let Some((r, bytes)) = self.pixels.cropped()
         {
             px.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
@@ -192,9 +231,10 @@ impl DrawingLayer {
 
     /// Whether nothing is drawn on it (a group: always).
     pub fn is_clear(&self) -> bool {
-        match &self.vector {
-            Some(art) => art.is_empty(),
-            None => self.pixels.is_clear(),
+        match (&self.vector, &self.path) {
+            (Some(art), _) => art.is_empty(),
+            (None, Some(p)) => p.is_empty(),
+            (None, None) => self.pixels.is_clear(),
         }
     }
 
@@ -257,6 +297,16 @@ impl Drawing {
             take_in(&mut b, l.matrix_at(local, fps, modifiers).then(back), content(l));
         }
         b
+    }
+
+    /// Whether layer `g` is a vector group: a group holding path layers only, one at least, right
+    /// inside it (a group inside it makes it a plain one).
+    pub fn is_vector_group(&self, g: usize) -> bool {
+        if !self.layers.get(g).is_some_and(DrawingLayer::is_group) {
+            return false;
+        }
+        let children = groups::children(&self.layers, g);
+        !children.is_empty() && children.iter().all(|&c| self.layers.get(c).is_some_and(DrawingLayer::is_path))
     }
 
     /// Keeps each layer's groups' transforms (`DrawingLayer::groups`) as the list has them.
@@ -577,6 +627,7 @@ impl Project {
             group: None,
             depth: 0,
             symbol: None,
+            path: None,
         }
     }
 
@@ -594,6 +645,17 @@ impl Project {
     /// A new empty vector layer.
     pub fn new_vector_layer(&mut self, name: &str) -> DrawingLayer {
         DrawingLayer { vector: Some(VectorArt::default()), ..self.new_drawing_layer(name) }
+    }
+
+    /// A new path layer of `art`, drawn, its pivot on the canvas's corner until it follows its path.
+    pub fn new_path_layer(&mut self, name: &str, art: PathArt) -> DrawingLayer {
+        let mut l = DrawingLayer {
+            path: Some(art),
+            transform: Transform { pivot: Some(Vec2::ZERO), ..Transform::default() },
+            ..self.new_drawing_layer(name)
+        };
+        l.redraw();
+        l
     }
 
     /// A copy of `drawing` with new ids (its pictures shared until either changes), its layers'
@@ -628,6 +690,75 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn square_path() -> PathArt {
+        let s = crate::vector::path::Subpath::polygon(&[
+            Vec2::new(10.0, 10.0),
+            Vec2::new(30.0, 10.0),
+            Vec2::new(30.0, 30.0),
+            Vec2::new(10.0, 30.0),
+        ]);
+        let shape = crate::vector::VectorShape {
+            subpaths: vec![s],
+            fill: crate::vector::Paint::Colour(Rgba::BLACK),
+            ..crate::vector::VectorShape::default()
+        };
+        PathArt { shape, ..PathArt::default() }
+    }
+
+    #[test]
+    fn a_group_of_path_layers_only_is_a_vector_group() {
+        let mut p = Project::new("x", 64, 64, 24);
+        let mut group = p.new_layer_group("Layer 2");
+        group.depth = 0;
+        let mut a = p.new_path_layer("Shape 1", square_path());
+        let mut b = p.new_path_layer("Shape 2", square_path());
+        a.depth = 1;
+        b.depth = 1;
+        let mut d = Drawing { id: 1, start: 1, length: 1, layers: vec![group.clone(), a.clone(), b.clone()] };
+        assert!(d.is_vector_group(0));
+        assert!(!d.is_vector_group(1));
+        assert!(a.is_path() && !a.is_pixel() && a.content_bounds() == a.shapes().unwrap().bounds());
+        assert_eq!(a.pixels.pixel(20, 20), [0, 0, 0, 255]);
+        // a pixel layer inside makes it a plain group; so does a group, and so does nothing
+        let mut px = p.new_drawing_layer("Ink");
+        px.depth = 1;
+        d.layers.push(px.clone());
+        assert!(!d.is_vector_group(0));
+        let mut inner = p.new_layer_group("Inner");
+        inner.depth = 1;
+        let mut deeper = b.clone();
+        deeper.depth = 2;
+        d.layers = vec![group.clone(), a.clone(), inner, deeper];
+        assert!(!d.is_vector_group(0));
+        d.layers = vec![group];
+        assert!(!d.is_vector_group(0));
+    }
+
+    #[test]
+    fn a_keyed_path_layer_draws_the_frame_shown() {
+        use crate::keyframes::KeyValue;
+        use crate::vector::path_layer::STROKE_WIDTH;
+        let mut p = Project::new("x", 64, 64, 24);
+        let mut art = square_path();
+        art.shape.fill = crate::vector::Paint::None;
+        art.shape.stroke = crate::vector::Paint::Colour(Rgba::BLACK);
+        art.shape.stroke_width = 2.0;
+        let mut l = p.new_path_layer("Shape 1", art);
+        assert!(!l.show_at(4), "no keys: nothing to draw again");
+        let e = crate::easing::Easing::default();
+        let c = l.keyframes.channel_mut(STROKE_WIDTH, crate::keyframes::FLOAT).unwrap();
+        c.set(0, KeyValue::Float(2.0), &e);
+        c.set(10, KeyValue::Float(10.0), &e);
+        assert_eq!(l.pixels.pixel(20, 14), [0, 0, 0, 0]);
+        assert!(l.show_at(10));
+        assert_eq!(l.pixels.pixel(20, 14), [0, 0, 0, 255]);
+        assert!(!l.show_at(10), "drawn for that frame already");
+        // a change redraws at the frame shown
+        l.path.as_mut().unwrap().shape.stroke = crate::vector::Paint::Colour(Rgba::WHITE);
+        l.redraw();
+        assert_eq!(l.pixels.pixel(20, 14), [255, 255, 255, 255]);
+    }
 
     #[test]
     fn a_new_project_has_one_scene_one_layer_and_one_drawing() {

@@ -243,15 +243,17 @@ private fun LayerRow(
             thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         }
     }
-    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder, a
-    // symbol's chain
+    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder (a vector
+    // group's holding a curve), a symbol's chain, a path layer's nib
     At(z.layerBadgeX + shift, (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
         Canvas(Modifier.fillMaxSize()) {
             drawCircle(rgb(t.badge))
-            if (layer.vector || layer.group || layer.symbol) {
+            if (layer.vector || layer.group || layer.symbol || layer.path) {
                 val icon = when {
+                    layer.vectorGroup -> Icon.BADGE_VECTOR_GROUP
                     layer.group -> Icon.ACTION_GROUP
                     layer.symbol -> Icon.BADGE_SYMBOL
+                    layer.path -> Icon.PATH
                     else -> Icon.BADGE_VECTOR
                 }
                 drawIcon(icon, rgb(t.foreground), rgb(t.badge))

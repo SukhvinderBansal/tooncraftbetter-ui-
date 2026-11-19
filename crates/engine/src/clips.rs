@@ -33,10 +33,7 @@ pub fn content_bounds(clip: &Clip, frame: u32) -> Option<[f32; 4]> {
         let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) else { continue };
         let local = i64::from(time.frame) - i64::from(d.start);
         for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
-            let painted = match &l.vector {
-                Some(art) => art.bounds(),
-                None => l.pixels.painted_bounds(),
-            };
+            let painted = l.content_bounds();
             take_in(&mut b, row.world_at(l, &time, local, clip.fps, false), painted);
         }
     }

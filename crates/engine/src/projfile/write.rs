@@ -34,6 +34,7 @@ use crate::symbol::SymbolUse;
 use crate::texture::{self, Texture};
 use crate::transform::Transform;
 use crate::vector::VectorArt;
+use crate::vector::path_layer::{PATH_VERSION, PathArt};
 
 /// A thumbnail's long side.
 pub const THUMBNAIL: u32 = 600;
@@ -303,6 +304,27 @@ fn symbol_fields(m: &mut Map<String, Value>, l: &DrawingLayer, u: &SymbolUse, cl
     }
     if !default_loop(u) {
         m.insert("lo".into(), loop_json(u));
+    }
+    if !l.keyframes.channels.is_empty() {
+        m.insert("K".into(), l.keyframes.json());
+    }
+}
+
+/// A path layer's own keys (the current form), each only where the file writes it, its opacity
+/// `opacity`.
+fn path_fields(m: &mut Map<String, Value>, l: &DrawingLayer, art: &PathArt, opacity: f32) {
+    m.insert("v".into(), json!(PATH_VERSION));
+    if opacity != 1.0 {
+        m.insert("op".into(), num(opacity));
+    }
+    if l.blend != blending::NORMAL {
+        m.insert("bM".into(), json!(l.blend.raw()));
+    }
+    m.insert("tf".into(), l.transform.json());
+    for (key, v) in art.fields() {
+        if let Some(v) = v {
+            m.insert(key.into(), v);
+        }
     }
     if !l.keyframes.channels.is_empty() {
         m.insert("K".into(), l.keyframes.json());
@@ -694,6 +716,7 @@ impl<'a> Writer<'a> {
                     | Snap::Effect { .. }
                     | Snap::Group { .. }
                     | Snap::Symbol { .. }
+                    | Snap::Path { .. }
             ) {
                 w.ours.insert(uuid.clone());
             }
@@ -1371,6 +1394,97 @@ impl<'a> Writer<'a> {
         (uuid, json, changed)
     }
 
+    /// A path layer's record: as read with what changed written over it (an older one written anew
+    /// in the current form once anything changed), or new.
+    fn path_layer(&self, l: &DrawingLayer, art: &PathArt, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, l.id);
+        let Some(Record {
+            json: original,
+            inherit,
+            snap:
+                Snap::Path {
+                    drawing,
+                    name,
+                    visible,
+                    locked,
+                    opacity,
+                    fill_reference,
+                    keyframes,
+                    transform,
+                    effects,
+                    masking,
+                    blend,
+                    path,
+                },
+            ..
+        }) = kept.records.get(&(Kind::Object, l.id))
+        else {
+            let mut json = Value::Object(base(
+                &uuid,
+                Some(d_uuid),
+                &l.name,
+                (l.visible, l.locked, l.fill_reference),
+                l.masking,
+                &self.now,
+            ));
+            if let Some(m) = json.as_object_mut() {
+                path_fields(m, l, art, l.opacity);
+            }
+            self.list_effects(&mut json, &l.effects);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
+        if *name != l.name {
+            patch.set("Na", json!(l.name));
+        }
+        if *visible != l.visible {
+            patch.set("Vi", json!(l.visible));
+        }
+        if *locked != l.locked {
+            patch.set("Lo", json!(l.locked));
+        }
+        if *fill_reference != l.fill_reference {
+            patch.set("Fr", json!(l.fill_reference));
+        }
+        set_masking(&mut patch, *masking, l.masking);
+        if *drawing != d.id {
+            patch.set("DI", json!(d_uuid));
+        }
+        if i64_at(original, "v") != Some(1) {
+            set_transform(&mut patch, (transform, keyframes), (&l.transform, &l.keyframes), true);
+            set_blend(&mut patch, *blend, l.blend, blending::NORMAL);
+            if *opacity != l.opacity {
+                let own = inherit.own_opacity(l.opacity);
+                if own == 1.0 {
+                    patch.remove("op");
+                } else {
+                    patch.set("op", num(own));
+                }
+            }
+            if path != art {
+                for (key, v) in art.fields() {
+                    match v {
+                        Some(v) => patch.set(key, v),
+                        None => patch.remove(key),
+                    }
+                }
+            }
+        } else if (transform, keyframes, *opacity, *blend, path)
+            != (&l.transform, &l.keyframes, l.opacity, l.blend, art)
+        {
+            // the older form, its values keyed inline, changes to the current one
+            for key in ["op", "bM", "tf", "p", "sC", "sW", "fC", "sT", "eT", "jS", "cS", "sA", "K"] {
+                patch.remove(key);
+            }
+            path_fields(&mut patch.m, l, art, inherit.own_opacity(l.opacity));
+            patch.changed = true;
+        }
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        (uuid, json, changed)
+    }
+
     fn drawing(
         &mut self,
         row: &AnimationLayer,
@@ -1405,6 +1519,11 @@ impl<'a> Writer<'a> {
                     let symbol = l.symbol.clone().unwrap_or_else(|| SymbolUse::new(0));
                     let (u, j, c) = self.symbol_layer(l, &symbol, d, &uuid);
                     (u, j, c, 4)
+                }
+                None if l.path.is_some() => {
+                    let art = l.path.clone().unwrap_or_default();
+                    let (u, j, c) = self.path_layer(l, &art, d, &uuid);
+                    (u, j, c, 3)
                 }
                 Some(art) => {
                     let (u, j, c) = self.vector_layer(l, art, d, &uuid);

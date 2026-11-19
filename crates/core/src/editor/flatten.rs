@@ -107,9 +107,7 @@ impl Editor {
 
     /// Whether layer `index`'s menu offers Rasterize: every layer but a pixel layer.
     pub fn can_rasterize_layer(&self, index: usize) -> bool {
-        self.current_drawing()
-            .and_then(|d| d.layers.get(index))
-            .is_some_and(|l| l.is_vector() || l.is_group() || l.is_symbol())
+        self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(|l| !l.is_pixel())
     }
 
     /// Rasterize: layer `index` (a vector layer, or a group with what is in it) made one pixel layer

@@ -41,6 +41,7 @@ mod groups;
 mod keys;
 mod masks;
 mod multi;
+mod paths;
 pub mod reorder;
 mod select_tool;
 mod selection;
@@ -304,6 +305,10 @@ pub struct DrawingLayerInfo {
     pub group: bool,
     /// A symbol layer (its badge shows a chain link).
     pub symbol: bool,
+    /// A path layer (its badge shows the path tool's nib), and a vector group (a group of path
+    /// layers only: its badge shows a folder holding a curve).
+    pub path: bool,
+    pub vector_group: bool,
     pub collapsed: bool,
     pub depth: u32,
     pub kind_label: String,
@@ -1371,6 +1376,14 @@ impl Editor {
                 return true;
             }
             Tool::Fill if self.group_chosen() || self.is_symbol_layer(self.selected_drawing_layer()) => return false,
+            Tool::Fill
+                if self
+                    .current_drawing()
+                    .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+                    .is_some_and(|l| l.is_path()) =>
+            {
+                return false;
+            }
             Tool::Fill => return self.fill_begin(at),
             Tool::Pointer => return self.transform_begin(at),
             Tool::Selection => return self.selection_begin(at),
@@ -1423,7 +1436,8 @@ impl Editor {
             return false;
         }
         let on_vector = target.is_vector();
-        let on_symbol = target.is_symbol();
+        // a path layer takes no stroke of its own yet: a brush on it draws on a new layer
+        let on_symbol = target.is_symbol() || target.is_path();
         // the smudge has nothing to smear on a vector layer; nothing erases or smears a symbol's
         if (self.tool == Tool::Smudge && on_vector) || (on_symbol && self.tool != Tool::Brush) {
             self.project = before.project;
@@ -1433,8 +1447,11 @@ impl Editor {
         // a vector layer on a new pixel layer above it; any brush on a symbol on a new layer
         if self.tool == Tool::Brush && (on_symbol || vector_brush != on_vector) {
             let name = Project::free_name("Layer", drawing.layers.iter().map(|l| l.name.as_str()));
-            let layer =
+            // beside it, in the group it is in
+            let depth = target.depth;
+            let mut layer =
                 if vector_brush { self.project.new_vector_layer(&name) } else { self.project.new_drawing_layer(&name) };
+            layer.depth = depth;
             let Some(d) = self.current_drawing_mut() else { return false };
             d.layers.insert(k.min(d.layers.len()), layer);
             self.drawing_layer = k;
@@ -2362,12 +2379,15 @@ impl Editor {
                     vector: l.is_vector(),
                     group: l.is_group(),
                     symbol: l.is_symbol(),
+                    path: l.is_path(),
+                    vector_group: d.is_vector_group(i),
                     collapsed: l.group.is_some_and(|g| g.collapsed),
                     depth: l.depth as u32,
                     kind_label: match () {
                         _ if l.is_group() => "Group Layer",
                         _ if l.is_vector() => "Vector Layer",
                         _ if l.is_symbol() => "Symbol Layer",
+                        _ if l.is_path() => "Path Layer",
                         _ => "Pixel Layer",
                     }
                     .to_owned(),
@@ -2513,6 +2533,15 @@ impl Editor {
             // a symbol's picture is its clip's
             if d.layers.get(index).is_some_and(|l| l.is_symbol()) {
                 return false;
+            }
+            // a path layer loses its path and the keys of its points
+            if let Some(l) = d.layers.get_mut(index).filter(|l| l.is_path()) {
+                let Some(art) = l.path.as_mut().filter(|a| !a.is_empty()) else { return false };
+                art.shape.subpaths.clear();
+                art.corners.clear();
+                l.keyframes.channels.retain(|c| !tooncraft_engine::vector::path_layer::shapes_path(&c.id));
+                l.redraw();
+                return true;
             }
             if d.layers.get(index).is_some_and(|l| l.is_group()) {
                 let end = tooncraft_engine::groups::block_end(&d.layers, index);

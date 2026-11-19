@@ -4,6 +4,7 @@
 pub mod boolean;
 pub mod outline;
 pub mod path;
+pub mod path_layer;
 pub mod render;
 pub mod scan;
 pub mod tools;
@@ -54,7 +55,7 @@ impl Paint {
         }
     }
 
-    fn read(v: Option<&Value>) -> Paint {
+    pub(crate) fn read(v: Option<&Value>) -> Paint {
         let Some(v) = v else { return Paint::None };
         if let Some(c) = get(v, "c") {
             let c = Paint::Colour(rgba(c));
@@ -66,7 +67,7 @@ impl Paint {
         Paint::None
     }
 
-    fn json(&self) -> Option<Value> {
+    pub(crate) fn json(&self) -> Option<Value> {
         if self.is_none() {
             return None;
         }
@@ -82,12 +83,12 @@ impl Paint {
     }
 }
 
-fn rgba(v: &Value) -> Rgba {
+pub(crate) fn rgba(v: &Value) -> Rgba {
     let part = |k: &str, d: f64| f64_at(v, k).unwrap_or(d) as f32;
     Rgba::new(part("r", 0.0), part("g", 0.0), part("b", 0.0), part("a", 1.0)).clamped()
 }
 
-fn rgba_json(c: Rgba) -> Value {
+pub(crate) fn rgba_json(c: Rgba) -> Value {
     let c = c.clamped();
     let mut m = Map::new();
     for (k, v) in [("r", c.r), ("g", c.g), ("b", c.b), ("a", c.a)] {
@@ -106,7 +107,7 @@ pub enum StrokeAlign {
 }
 
 impl StrokeAlign {
-    fn code(self) -> i64 {
+    pub(crate) fn code(self) -> i64 {
         match self {
             StrokeAlign::Inside => 0,
             StrokeAlign::Center => 1,
@@ -114,7 +115,7 @@ impl StrokeAlign {
         }
     }
 
-    fn from_code(c: i64) -> StrokeAlign {
+    pub(crate) fn from_code(c: i64) -> StrokeAlign {
         match c {
             0 => StrokeAlign::Inside,
             2 => StrokeAlign::Outside,
@@ -123,7 +124,7 @@ impl StrokeAlign {
     }
 }
 
-fn cap_code(c: LineCap) -> i64 {
+pub(crate) fn cap_code(c: LineCap) -> i64 {
     match c {
         LineCap::Butt => 0,
         LineCap::Round => 1,
@@ -131,7 +132,7 @@ fn cap_code(c: LineCap) -> i64 {
     }
 }
 
-fn join_code(j: LineJoin) -> i64 {
+pub(crate) fn join_code(j: LineJoin) -> i64 {
     match j {
         LineJoin::Miter => 0,
         LineJoin::Round => 1,
@@ -367,7 +368,7 @@ impl VectorShape {
     }
 }
 
-fn set_or_remove(m: &mut Map<String, Value>, key: &str, v: Option<Value>) {
+pub(crate) fn set_or_remove(m: &mut Map<String, Value>, key: &str, v: Option<Value>) {
     match v {
         Some(v) => {
             m.insert(key.to_owned(), v);
@@ -378,20 +379,20 @@ fn set_or_remove(m: &mut Map<String, Value>, key: &str, v: Option<Value>) {
     }
 }
 
-fn others(v: &Value, known: &[&str]) -> Map<String, Value> {
+pub(crate) fn others(v: &Value, known: &[&str]) -> Map<String, Value> {
     v.as_object()
         .map(|m| m.iter().filter(|(k, _)| !known.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default()
 }
 
-fn pair(v: Option<&Value>) -> Option<Vec2> {
+pub(crate) fn pair(v: Option<&Value>) -> Option<Vec2> {
     let a = v?.as_array()?;
     let (x, y) = (number(a.first()?)? as f32, number(a.get(1)?)? as f32);
     let p = Vec2::new(x, y);
     (p.is_finite() && x.abs() < 1.0e7 && y.abs() < 1.0e7).then_some(p)
 }
 
-fn read_subpath(v: &Value, budget: &mut usize) -> Option<Subpath> {
+pub(crate) fn read_subpath(v: &Value, budget: &mut usize) -> Option<Subpath> {
     let mut points = Vec::new();
     for p in array_at(v, "p") {
         if *budget == 0 {
@@ -410,7 +411,7 @@ fn read_subpath(v: &Value, budget: &mut usize) -> Option<Subpath> {
     Some(Subpath { points, closed })
 }
 
-fn subpath_json(s: &Subpath) -> Value {
+pub(crate) fn subpath_json(s: &Subpath) -> Value {
     let points = s
         .points
         .iter()

@@ -151,10 +151,7 @@ fn take_in_layers(b: &mut Option<[f32; 4]>, d: &Drawing, local: i64, map: impl F
         if l.is_group() || l.opacity_at(local) <= 0.0 || groups::hidden_by(&d.layers, i, |l| !l.visible) {
             continue;
         }
-        let painted = match &l.vector {
-            Some(art) => art.bounds(),
-            None => l.pixels.painted_bounds(),
-        };
+        let painted = l.content_bounds();
         crate::project::take_in(b, map(l), painted);
     }
 }

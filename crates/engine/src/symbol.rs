@@ -301,15 +301,19 @@ fn rows_centre(clip: &Clip, blocks: &[(usize, usize)], frame: u32) -> Option<Vec
 
 /// The box round what layer `l` shows, in its own pixels.
 fn bounds(l: &DrawingLayer) -> IRect {
-    match &l.vector {
-        Some(art) => art.bounds(),
-        None => l.pixels.painted_bounds(),
-    }
+    l.content_bounds()
+}
+
+/// Whether a layer's picture depends on the frame shown: a symbol's, or a path layer's whose keys
+/// change what it draws.
+fn per_frame(l: &DrawingLayer) -> bool {
+    l.symbol.is_some() || (l.path.is_some() && crate::vector::path_layer::keyed(&l.keyframes))
 }
 
 /// Gives every symbol layer of the drawings `clip` shows at frame `frame` (from 1) the picture of
 /// its clip's frame there, cut to `canvas` (the clip's canvas), with `symbols` the project's
-/// symbol clips (`clip` not among them while it is being changed: see [`Project::show_symbols`]).
+/// symbol clips (`clip` not among them while it is being changed: see [`Project::show_symbols`]);
+/// and every keyed path layer its path drawn there.
 pub fn show_symbols(
     symbols: &[Symbol],
     clip: &mut Clip,
@@ -328,7 +332,7 @@ fn show_in(
     pictures: &mut SymbolPictures,
     chain: &mut Vec<Id>,
 ) {
-    if !clip.layers.iter().any(|r| r.drawings.iter().any(|d| d.layers.iter().any(|l| l.symbol.is_some()))) {
+    if !clip.layers.iter().any(|r| r.drawings.iter().any(|d| d.layers.iter().any(per_frame))) {
         return;
     }
     let times = clip.row_times(frame);
@@ -342,7 +346,7 @@ fn show_in(
 }
 
 /// Gives the symbol layers of drawing `d`, `local` frames into it in a clip at `fps` on `canvas`,
-/// their pictures.
+/// their pictures, and its keyed path layers theirs.
 pub(crate) fn show_drawing(
     symbols: &[Symbol],
     fps: u32,
@@ -353,6 +357,7 @@ pub(crate) fn show_drawing(
     chain: &mut Vec<Id>,
 ) {
     for l in d.layers.iter_mut() {
+        l.show_at(local);
         let Some(u) = l.symbol.as_ref() else { continue };
         let found = symbols.iter().find(|s| s.clip.id == u.clip);
         let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
@@ -373,7 +378,7 @@ pub(crate) fn show_drawing(
 fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pictures: &mut SymbolPictures) {
     let (fps, id) = (clip.fps, clip.id);
     for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()) {
-        if d.layers.iter().any(|l| l.symbol.is_some()) {
+        if d.layers.iter().any(per_frame) {
             show_drawing(symbols, fps, canvas, d, 0, pictures, &mut vec![id]);
         }
     }

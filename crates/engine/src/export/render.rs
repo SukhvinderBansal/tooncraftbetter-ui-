@@ -68,7 +68,7 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Par
                 _ if opacity <= 0.0 => None,
                 Some(pixels) => Some(Part { pixels, vector: None, opacity, blend, matrix }),
                 None if layer.is_clear() => None,
-                None => Some(Part { pixels: &layer.pixels, vector: layer.vector.as_ref(), opacity, blend, matrix }),
+                None => Some(Part { pixels: &layer.pixels, vector: layer.shapes(), opacity, blend, matrix }),
             };
             part.map(Layered::One).into_iter().collect()
         };

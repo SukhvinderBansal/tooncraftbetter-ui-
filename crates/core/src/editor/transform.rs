@@ -386,7 +386,7 @@ impl Default for TransformState {
 
 /// The content's box: its painted part (a vector layer's shapes').
 fn content_bounds(cache: &mut HashMap<Id, (u64, IRect)>, l: &DrawingLayer) -> IRect {
-    if let Some(art) = &l.vector {
+    if let Some(art) = l.shapes() {
         return art.bounds();
     }
     let version = tooncraft_engine::thumbnail::layer_version(l);
@@ -651,9 +651,7 @@ impl Editor {
             return true;
         }
         let Some(Target::Layer(i)) = self.transform_target() else { return false };
-        self.current_drawing()
-            .and_then(|d| d.layers.get(i))
-            .is_some_and(|l| !l.is_vector() && !l.is_group() && !l.is_symbol())
+        self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| l.is_pixel())
     }
 
     /// The mode waiting for the answer to whether to edit the layer's whole content.
@@ -1894,7 +1892,7 @@ impl Editor {
         let Target::Layer(i) = t else { return false };
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
         let keyed = CHANNELS.iter().any(|c| l.keyframes.channel(c).is_some());
-        !l.is_vector() && !l.is_group() && !l.is_symbol() && (keyed || !l.transform.is_identity())
+        l.is_pixel() && (keyed || !l.transform.is_identity())
     }
 
     /// The entry Enter Group picks in group `t`: the bottom one right inside it (none for an empty

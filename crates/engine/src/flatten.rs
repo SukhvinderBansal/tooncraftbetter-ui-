@@ -1,5 +1,6 @@
 //! Pictures of what layers and rows show laid together, for turning them into pixels (Rasterize)
-//! and merging them (Merge Down, Merge All Visible); and plain vector layers merged as shapes.
+//! and merging them (Merge Down, Merge All Visible); and plain vector and path layers merged as
+//! shapes (into a vector layer, one path layer, or a group of path layers).
 //!
 //! A run of layers (whole entries of one drawing, side by side in one group: a layer, or a group
 //! with what is in it) is drawn as it shows over nothing, in the space of the group round it: each
@@ -21,6 +22,7 @@ use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
 use crate::raster::Raster;
 use crate::transform::{Transform, parents_at};
 use crate::vector::VectorArt;
+use crate::vector::path_layer::PathArt;
 
 /// Frame `at` of `clip` drawn over nothing on a picture `size` (the canvas's), effects worked on
 /// within `cap` pixels a side.
@@ -136,37 +138,111 @@ pub fn plain_vector(l: &DrawingLayer) -> bool {
     l.is_vector() && plain(l)
 }
 
-/// Whether entry `i` of `layers` merges as shapes: a plain vector layer, or a plain group without
-/// keys holding only plain vector layers.
+/// Whether path layer `l` merges with others as shapes: plain (see `plain`), no keys, no corner
+/// rounded, not trimmed.
+pub fn plain_path(l: &DrawingLayer) -> bool {
+    plain(l)
+        && l.keyframes.is_empty()
+        && l.path
+            .as_ref()
+            .is_some_and(|p| p.corners.values().all(|r| *r <= 0.0) && p.start_trim <= 0.0 && p.end_trim >= 1.0)
+}
+
+/// Whether `l` merges with others as shapes: a plain vector layer or a plain path layer.
+pub fn plain_shapes(l: &DrawingLayer) -> bool {
+    plain_vector(l) || plain_path(l)
+}
+
+/// Whether entry `i` of `layers` is a vector group that merges with others: plain, without
+/// opacity keys, holding right inside it only vector and path layers (one at least).
+pub fn plain_vector_group(layers: &[DrawingLayer], i: usize) -> bool {
+    let Some(g) = layers.get(i).filter(|l| l.is_group()) else { return false };
+    let children = crate::groups::children(layers, i);
+    plain(g)
+        && g.keyframes.channel(OPACITY).is_none()
+        && !children.is_empty()
+        && children.iter().all(|&c| layers.get(c).is_some_and(|l| l.is_vector() || l.is_path()))
+}
+
+/// Whether two plain path layers merge into one path layer: the same fill, and when stroked the
+/// same stroke, width, alignment, join and cap.
+pub fn same_path_style(a: &DrawingLayer, b: &DrawingLayer) -> bool {
+    let (Some(a), Some(b)) = (a.path.as_ref(), b.path.as_ref()) else { return false };
+    let (a, b) = (&a.shape, &b.shape);
+    let stroked = |s: &crate::vector::VectorShape| s.stroke != crate::vector::Paint::None;
+    a.fill == b.fill
+        && stroked(a) == stroked(b)
+        && (!stroked(a)
+            || (a.stroke == b.stroke
+                && a.stroke_width == b.stroke_width
+                && a.align == b.align
+                && a.join == b.join
+                && a.cap == b.cap))
+}
+
+/// Whether entry `i` of `layers` merges as shapes: a plain vector or path layer, or a plain group
+/// without keys holding only plain vector and path layers.
 pub fn plain_vector_entry(layers: &[DrawingLayer], i: usize) -> bool {
     let Some(l) = layers.get(i) else { return false };
     if !l.is_group() {
-        return plain_vector(l);
+        return plain_shapes(l);
     }
     plain(l)
         && l.keyframes.channels.is_empty()
-        && layers.get(i + 1..block_end(layers, i)).unwrap_or_default().iter().all(plain_vector)
+        && layers.get(i + 1..block_end(layers, i)).unwrap_or_default().iter().all(plain_shapes)
+}
+
+/// Whether layer `i` of `run` shows: it and the groups round it in the run visible.
+fn shown_in_run(run: &[DrawingLayer], i: usize) -> bool {
+    run.get(i).is_some_and(|l| l.visible)
+        && crate::groups::ancestors(run, i).into_iter().all(|g| run.get(g).is_some_and(|g| g.visible))
 }
 
 /// The shapes `run` (whole entries side by side, top first, each one [`plain_vector_entry`] says
 /// merges as shapes) shows `local` frames into its drawing, the bottom ones first, in the space of
-/// the group round it; hidden layers (and what is in a hidden group) left out.
+/// the group round it: vector layers' shapes and path layers' paths at the frame; hidden layers
+/// (and what is in a hidden group) left out.
 pub fn merged_shapes(run: &[DrawingLayer], local: i64, fps: u32) -> VectorArt {
     let base = run.iter().map(|l| l.depth).min().unwrap_or(0);
     let mut out = VectorArt::default();
-    let mut i = run.len();
-    while i > 0 {
-        i -= 1;
-        let Some(l) = run.get(i) else { continue };
-        let Some(art) = l.vector.as_ref() else { continue };
-        let hidden =
-            !l.visible || crate::groups::ancestors(run, i).into_iter().any(|g| run.get(g).is_some_and(|g| !g.visible));
-        if hidden {
-            continue;
+    for i in (0..run.len()).rev() {
+        let Some(l) = run.get(i).filter(|_| shown_in_run(run, i)) else { continue };
+        let m = in_run(l, base, local, fps);
+        if let Some(art) = l.vector.as_ref() {
+            out.shapes.extend(art.mapped(m).shapes);
+        } else if let Some(p) = l.path.as_ref() {
+            out.shapes.push(p.shape_at(&l.keyframes, local).mapped(m));
         }
-        out.shapes.extend(art.mapped(in_run(l, base, local, fps)).shapes);
     }
     out
+}
+
+/// Two plain path layers of the same style (`upper` over `lower`, side by side) as one path: the
+/// lower's style, its subpaths then the upper's, in the space of the group round them.
+pub fn merged_path(upper: &DrawingLayer, lower: &DrawingLayer, local: i64, fps: u32) -> Option<PathArt> {
+    let base = upper.depth.min(lower.depth);
+    let shape =
+        |l: &DrawingLayer| Some(l.path.as_ref()?.shape_at(&l.keyframes, local).mapped(in_run(l, base, local, fps)));
+    let (mut below, above) = (shape(lower)?, shape(upper)?);
+    below.subpaths.extend(above.subpaths);
+    Some(PathArt { shape: below, ..PathArt::default() })
+}
+
+/// Every path layer `run` shows (whole entries side by side, top first), top first, each standing
+/// alone in the space of the group round the run: its name, and its path, corners and trims as
+/// they are at the frame, placed where it shows (its keys left behind).
+pub fn loose_paths(run: &[DrawingLayer], local: i64, fps: u32) -> Vec<(String, PathArt)> {
+    let base = run.iter().map(|l| l.depth).min().unwrap_or(0);
+    (0..run.len())
+        .filter(|&i| shown_in_run(run, i))
+        .filter_map(|i| {
+            let l = run.get(i)?;
+            let p = l.path.as_ref()?;
+            let (shape, corners, start_trim, end_trim) = p.keyed_at(&l.keyframes, local);
+            let shape = shape.mapped(in_run(l, base, local, fps));
+            Some((l.name.clone(), PathArt { shape, corners, start_trim, end_trim, ..PathArt::default() }))
+        })
+        .collect()
 }
 
 #[cfg(test)]

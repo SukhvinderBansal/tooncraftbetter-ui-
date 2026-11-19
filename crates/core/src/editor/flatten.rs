@@ -6,16 +6,24 @@
 //! What they make is a new layer (or row) with a new id: drawn as the canvas shows what it is made
 //! of, at full opacity in Normal, its transform left plain (what the old ones' did drawn in) and its
 //! pivot on its middle, with no keys, no fill reference and its transparency unlocked; it takes the
-//! name, visibility, lock and mask switches of the layer it stands for. Plain vector layers merge
-//! into a vector layer, their shapes kept.
+//! name, visibility, lock and mask switches of the layer it stands for. Plain vector and path layers
+//! merge as shapes: into a vector layer, two path layers of one style into one path layer, two vector
+//! groups into one group, and Merge All Visible's path layers in groups that can't become a vector
+//! layer into a new group of path layers.
 
-use tooncraft_engine::flatten::{layers_picture, merged_shapes, plain_vector, plain_vector_entry, rows_picture};
+use tooncraft_engine::flatten::{
+    layers_picture, loose_paths, merged_path, merged_shapes, plain_path, plain_shapes, plain_vector_entry,
+    plain_vector_group, rows_picture, same_path_style,
+};
 use tooncraft_engine::geom::Affine;
-use tooncraft_engine::groups::{block_end, shown};
+use tooncraft_engine::groups::{Group, block_end, shown};
+use tooncraft_engine::mask::Masking;
 use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Project};
 use tooncraft_engine::raster::Raster;
+use tooncraft_engine::transform::Transform;
 use tooncraft_engine::transform::{is_identity, parents_at, place};
 use tooncraft_engine::vector::VectorArt;
+use tooncraft_engine::vector::path_layer::PathArt;
 
 use super::groups::{LockedGroup, Refused};
 use super::reorder::LayerList;
@@ -45,6 +53,32 @@ fn made_like(p: &mut Project, like: &DrawingLayer, art: Option<VectorArt>, pixel
     l
 }
 
+/// A new path layer of `art` standing for `like` (as [`made_like`]), placed where its path is (its
+/// pivot on the path's middle).
+fn path_like(p: &mut Project, like: &DrawingLayer, name: &str, art: PathArt) -> DrawingLayer {
+    let mut l = p.new_path_layer(name, art);
+    l.visible = like.visible;
+    l.locked = like.locked;
+    l.masking = like.masking;
+    l.depth = like.depth;
+    if let Some(c) = l.content_centre() {
+        l.transform = Transform::still_at(c);
+    }
+    l
+}
+
+/// A new folded group standing for `like` (as [`made_like`]: Pass Through at full opacity),
+/// holding `children` (top first; their depths as they are, one under it).
+fn group_like(p: &mut Project, like: &DrawingLayer, children: Vec<DrawingLayer>) -> Vec<DrawingLayer> {
+    let mut g = p.new_layer_group(&like.name);
+    g.visible = like.visible;
+    g.locked = like.locked;
+    g.masking = like.masking;
+    g.depth = like.depth;
+    g.group = Some(Group { collapsed: true, ..Group::default() });
+    std::iter::once(g).chain(children).collect()
+}
+
 /// The first and last frames `block` (a row, or a group of rows with what is in it) shows on: a
 /// group's own bounds where it has them, else those of the drawings in it; none when it has none.
 fn span_of(block: &[AnimationLayer]) -> Option<(u32, u32)> {
@@ -55,6 +89,36 @@ fn span_of(block: &[AnimationLayer]) -> Option<(u32, u32)> {
         Some(g) => Some((g.start.or(first)?, g.end.or(last)?)),
         None => Some((first?, last?)),
     }
+}
+
+/// Layer `l` of `run` (a child of one of two vector groups merged) standing alone where it shows in
+/// the space round the groups: a vector layer's shapes, or a path layer's path, corners and trims
+/// at the frame, its own and its group's transforms drawn in (its keys left behind); its name,
+/// switches and depth kept.
+fn baked_child(p: &mut Project, run: &[DrawingLayer], l: &DrawingLayer, local: i64, fps: u32) -> Option<DrawingLayer> {
+    let base = run.iter().map(|l| l.depth).min().unwrap_or(0);
+    let m = tooncraft_engine::flatten::in_run(l, base, local, fps);
+    let mut made = if let Some(art) = l.vector.as_ref() {
+        let mut v = p.new_vector_layer(&l.name);
+        v.vector = Some(art.mapped(m));
+        v.redraw();
+        v.settle_pivot();
+        v
+    } else {
+        let path = l.path.as_ref()?;
+        let (shape, corners, start_trim, end_trim) = path.keyed_at(&l.keyframes, local);
+        let art = PathArt { shape: shape.mapped(m), corners, start_trim, end_trim, ..PathArt::default() };
+        let mut n = p.new_path_layer(&l.name, art);
+        if let Some(c) = n.content_centre() {
+            n.transform = Transform::still_at(c);
+        }
+        n
+    };
+    made.visible = l.visible;
+    made.locked = l.locked;
+    made.masking = l.masking;
+    made.depth = l.depth;
+    Some(made)
 }
 
 /// `pixels` (a picture where things show on the canvas) brought into the space `parent` maps onto
@@ -149,10 +213,12 @@ impl Editor {
 
     /// Merge All Visible from layer `index`'s menu: every visible layer at the current drawing's
     /// top level (a group with what is in it) drawn as it shows into one new layer right under
-    /// layer `index`, beside it, standing for it (its name and switches); a vector layer of all
-    /// their shapes when every one of them is a plain vector layer or group of them, else a pixel
-    /// layer. What was merged stays as it was. The new layer is selected. A locked or hidden row
-    /// asks to be unlocked (or shown) instead.
+    /// layer `index`, beside it, standing for it (its name and switches): a vector layer of all
+    /// their shapes when every one of them is a plain vector or path layer or a vector group that
+    /// can become a vector layer; when one of those groups can't and no vector layer is among them,
+    /// a new folded group of their path layers (each placed where it showed, its corners and trims
+    /// kept); else a pixel layer. What was merged stays as it was. What is made is selected. A
+    /// locked or hidden row asks to be unlocked (or shown) instead.
     pub fn merge_all_visible(&mut self, index: usize) -> bool {
         if !self.can_merge_all_visible() || self.refuse_row_edit() {
             return false;
@@ -161,29 +227,60 @@ impl Editor {
         self.step(|e| {
             let Some(d) = e.current_drawing() else { return false };
             let Some(like) = d.layers.get(index).cloned() else { return false };
-            let (mut run, mut shapes) = (Vec::new(), true);
+            // each visible entry at the top: a plain vector or path layer, a vector group (one that
+            // can become a vector layer, or not), or anything else, which makes it pixels
+            let (mut run, mut pixels_only, mut every_group_converts, mut vector_layer) =
+                (Vec::new(), false, true, false);
             let mut i = 0;
             while let Some(l) = d.layers.get(i) {
                 let end = block_end(&d.layers, i).max(i + 1);
                 if l.visible {
-                    run.extend_from_slice(d.layers.get(i..end).unwrap_or_default());
-                    shapes &= plain_vector_entry(&d.layers, i);
+                    let entry = d.layers.get(i..end).unwrap_or_default();
+                    run.extend_from_slice(entry);
+                    vector_layer |= entry.iter().any(DrawingLayer::is_vector);
+                    if l.is_group() && plain_vector_group(&d.layers, i) {
+                        every_group_converts &= plain_vector_entry(&d.layers, i);
+                    } else if l.is_group() || !plain_shapes(l) {
+                        pixels_only = true;
+                    }
                 }
                 i = end;
             }
             // made in the space of the group the layer is in; as pixels, the whole drawing as it
             // shows (a hidden layer still masks what is over it)
             let parent = parents_at(&like.groups, i64::from(local));
-            let (art, pixels) = match (shapes, parent.inverse()) {
-                (true, Some(back)) => {
-                    (Some(merged_shapes(&run, i64::from(local), fps).mapped(back)), Raster::new(1, 1))
+            let local = i64::from(local);
+            let made: Vec<DrawingLayer> = match (pixels_only, every_group_converts, vector_layer, parent.inverse()) {
+                (false, true, _, Some(back)) => {
+                    vec![made_like(
+                        &mut e.project,
+                        &like,
+                        Some(merged_shapes(&run, local, fps).mapped(back)),
+                        Raster::new(1, 1),
+                    )]
                 }
-                _ => (None, into_space(layers_picture(&d.layers, local, fps, size, cap), parent)),
+                (false, false, false, Some(back)) => {
+                    let paths: Vec<DrawingLayer> = loose_paths(&run, local, fps)
+                        .into_iter()
+                        .map(|(name, art)| {
+                            let art = PathArt { shape: art.shape.mapped(back), ..art };
+                            let mut l = path_like(&mut e.project, &like, &name, art);
+                            (l.visible, l.locked, l.masking, l.depth) =
+                                (true, false, Masking::default(), like.depth + 1);
+                            l
+                        })
+                        .collect();
+                    group_like(&mut e.project, &like, paths)
+                }
+                _ => {
+                    let pixels = into_space(layers_picture(&d.layers, local as u32, fps, size, cap), parent);
+                    vec![made_like(&mut e.project, &like, None, pixels)]
+                }
             };
-            let made = made_like(&mut e.project, &like, art, pixels);
             let Some(d) = e.current_drawing_mut() else { return false };
             let at = block_end(&d.layers, index).min(d.layers.len());
-            d.layers.insert(at, made);
+            d.layers.splice(at..at, made);
+            d.settle_groups();
             e.drawing_layer = at;
             e.clear_secondary_in_step()
         })
@@ -191,8 +288,11 @@ impl Editor {
 
     /// Merge Down: layer `index` and the one under it drawn as they show (the upper masked by the
     /// lower when it is) into one new layer in their place, standing for the lower one (its name and
-    /// switches); a vector layer of both's shapes when both are plain vector layers. The new layer
-    /// is selected. A locked or hidden row asks to be unlocked (or shown) instead.
+    /// switches): a vector layer of both's shapes when both are plain vector or path layers (one
+    /// path layer when both are plain path layers of one style); two vector groups one group of what
+    /// both held (the upper's on top; placed where they showed when either group was moved); else a
+    /// pixel layer. What is made is selected. A locked or hidden row asks to be unlocked (or shown)
+    /// instead.
     pub fn merge_down(&mut self, index: usize) -> bool {
         if !self.current_drawing().is_some_and(|d| merges_down(&d.layers, index)) || self.refuse_row_edit() {
             return false;
@@ -200,17 +300,40 @@ impl Editor {
         let (local, fps, size, cap) = (self.frame_in_drawing(), self.fps(), self.canvas_size(), self.shown_cap());
         self.step(|e| {
             let Some(d) = e.current_drawing() else { return false };
-            let Some(run) = d.layers.get(index..index + 2).map(<[_]>::to_vec) else { return false };
-            let Some(like) = run.last().cloned() else { return false };
-            let shapes = run.iter().all(plain_vector);
-            let (art, pixels) = if shapes {
-                (Some(merged_shapes(&run, i64::from(local), fps)), Raster::new(1, 1))
-            } else {
-                (None, layers_picture(&run, local, fps, size, cap))
+            let lower_at = block_end(&d.layers, index);
+            let end = block_end(&d.layers, lower_at);
+            let Some(run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
+            let (Some(upper), Some(like)) = (d.layers.get(index).cloned(), d.layers.get(lower_at).cloned()) else {
+                return false;
             };
-            let made = made_like(&mut e.project, &like, art, pixels);
+            let local_i = i64::from(local);
+            let made: Vec<DrawingLayer> = if upper.is_group() {
+                // two vector groups: what both held, as it is when neither was moved
+                let moved = |g: &DrawingLayer| {
+                    !g.transform_at(local_i, fps, true).is_identity()
+                        || tooncraft_engine::transform::has_keys(&g.keyframes)
+                };
+                let children: Vec<DrawingLayer> = if moved(&upper) || moved(&like) {
+                    run.iter()
+                        .enumerate()
+                        .filter(|(i, l)| *i != 0 && *i != lower_at - index && !l.is_group())
+                        .filter_map(|(_, l)| baked_child(&mut e.project, &run, l, local_i, fps))
+                        .collect()
+                } else {
+                    run.iter().filter(|l| l.id != upper.id && l.id != like.id).cloned().collect()
+                };
+                group_like(&mut e.project, &like, children)
+            } else if plain_path(&upper) && plain_path(&like) && same_path_style(&upper, &like) {
+                let Some(art) = merged_path(&upper, &like, local_i, fps) else { return false };
+                vec![path_like(&mut e.project, &like, &like.name, art)]
+            } else if plain_shapes(&upper) && plain_shapes(&like) {
+                vec![made_like(&mut e.project, &like, Some(merged_shapes(&run, local_i, fps)), Raster::new(1, 1))]
+            } else {
+                vec![made_like(&mut e.project, &like, None, layers_picture(&run, local, fps, size, cap))]
+            };
             let Some(d) = e.current_drawing_mut() else { return false };
-            d.layers.splice(index..index + 2, [made]);
+            d.layers.splice(index..end, made);
+            d.settle_groups();
             e.drawing_layer = index;
             e.clear_secondary_in_step()
         })
@@ -293,6 +416,7 @@ mod tests {
     use tooncraft_engine::groups::Group;
     use tooncraft_engine::project::{DrawingLayer, Project};
     use tooncraft_engine::transform::Transform;
+    use tooncraft_engine::vector::path_layer::PathArt;
     use tooncraft_engine::vector::{VectorArt, VectorShape};
 
     use crate::editor::{Editor, Refused};
@@ -574,5 +698,159 @@ mod tests {
         assert!(at.is_some_and(|k| rows.get(k + 1) == Some(&vec![R::Rasterize])));
         assert!(s.row_action(0, R::Rasterize));
         assert_eq!(s.timeline().rows.len(), 2);
+    }
+
+    /// A path layer named `name`: a line along row 50 from x0 to x0 + 20, stroked `colour` 4 thick,
+    /// placed where it is.
+    fn path(p: &mut Project, name: &str, x0: f32, colour: Rgba) -> DrawingLayer {
+        let points = [Vec2::new(x0, 50.0), Vec2::new(x0 + 20.0, 50.0)];
+        let shape = VectorShape::stroked(&points, colour, 4.0, LineCap::Butt, LineJoin::Miter);
+        let mut l = p.new_path_layer(name, PathArt { shape, ..PathArt::default() });
+        if let Some(c) = l.content_centre() {
+            l.transform = Transform::still_at(c);
+        }
+        l
+    }
+
+    /// A folded group named `name` holding `children` (top first).
+    fn group(
+        p: &mut Project,
+        name: &str,
+        children: impl FnOnce(&mut Project) -> Vec<DrawingLayer>,
+    ) -> Vec<DrawingLayer> {
+        let children = children(p);
+        let mut g = p.new_layer_group(name);
+        g.group = Some(Group { collapsed: true, ..Group::default() });
+        std::iter::once(g)
+            .chain(children.into_iter().map(|mut c| {
+                c.depth = 1;
+                c
+            }))
+            .collect()
+    }
+
+    fn kinds(e: &Editor) -> Vec<(&str, &str, usize)> {
+        layers(e)
+            .iter()
+            .map(|l| {
+                let kind = if l.is_group() {
+                    "group"
+                } else if l.is_path() {
+                    "path"
+                } else if l.is_vector() {
+                    "vector"
+                } else {
+                    "pixels"
+                };
+                (l.name.as_str(), kind, l.depth)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn merge_down_keeps_paths_as_shapes_or_one_path() {
+        // two path layers of one style: one path layer of both paths, standing for the lower
+        let mut e = editor(|p| vec![path(p, "A", 0.0, Rgba::BLACK), path(p, "B", 60.0, Rgba::BLACK)]);
+        assert!(e.merge_down(0));
+        assert_eq!(kinds(&e), [("B", "path", 0)]);
+        let l = &layers(&e)[0];
+        assert_eq!(l.path.as_ref().map(|a| a.shape.subpaths.len()), Some(2));
+        // drawn where both were
+        assert!(l.pixels.pixel(10, 50)[3] > 0 && l.pixels.pixel(70, 50)[3] > 0);
+        // of two styles: a vector layer of both
+        let mut e = editor(|p| vec![path(p, "A", 0.0, Rgba::BLACK), path(p, "B", 60.0, Rgba::WHITE)]);
+        assert!(e.merge_down(0));
+        assert_eq!(kinds(&e), [("B", "vector", 0)]);
+        assert_eq!(layers(&e)[0].vector.as_ref().map(|a| a.shapes.len()), Some(2));
+        // a path onto a vector layer: a vector layer
+        let mut e = editor(|p| vec![path(p, "A", 0.0, Rgba::BLACK), line(p, "Ink", 60.0)]);
+        assert!(e.merge_down(0));
+        assert_eq!(kinds(&e), [("Ink", "vector", 0)]);
+        // a path with a rounded corner isn't plain: pixels
+        let mut e = editor(|p| {
+            let mut a = path(p, "A", 0.0, Rgba::BLACK);
+            if let Some(art) = a.path.as_mut() {
+                art.corners.insert((0, 0), 3.0);
+            }
+            vec![a, path(p, "B", 60.0, Rgba::BLACK)]
+        });
+        assert!(e.merge_down(0));
+        assert_eq!(kinds(&e), [("B", "pixels", 0)]);
+    }
+
+    #[test]
+    fn merge_down_makes_two_vector_groups_one_group_of_what_both_held() {
+        let mut e = editor(|p| {
+            let upper = group(p, "Upper", |p| vec![path(p, "Shape 1", 0.0, Rgba::BLACK)]);
+            let lower = group(p, "Lower", |p| vec![path(p, "Shape 2", 60.0, Rgba::BLACK), line(p, "Ink", 120.0)]);
+            upper.into_iter().chain(lower).collect()
+        });
+        assert!(e.can_merge_down(0));
+        assert!(e.merge_down(0));
+        assert_eq!(
+            kinds(&e),
+            [("Lower", "group", 0), ("Shape 1", "path", 1), ("Shape 2", "path", 1), ("Ink", "vector", 1)]
+        );
+        assert_eq!(e.selected_drawing_layer(), 0);
+        // a group moved: what it held is placed where it showed
+        let mut e = editor(|p| {
+            let mut upper = group(p, "Upper", |p| vec![path(p, "Shape 1", 0.0, Rgba::BLACK)]);
+            upper[0].transform =
+                Transform { position: Vec2::new(50.0, 0.0), pivot: Some(Vec2::ZERO), ..Transform::default() };
+            let lower = group(p, "Lower", |p| vec![path(p, "Shape 2", 120.0, Rgba::BLACK)]);
+            upper.into_iter().chain(lower).collect()
+        });
+        assert!(e.merge_down(0));
+        let moved = &layers(&e)[1];
+        assert_eq!(moved.name, "Shape 1");
+        assert!(moved.pixels.pixel(60, 50)[3] > 0 && moved.pixels.pixel(10, 50)[3] == 0);
+        // a group holding pixels doesn't merge down
+        let e = editor(|p| {
+            let upper = group(p, "Upper", |p| vec![square(p, "Px", 0, RED)]);
+            let lower = group(p, "Lower", |p| vec![path(p, "Shape 2", 60.0, Rgba::BLACK)]);
+            upper.into_iter().chain(lower).collect()
+        });
+        assert!(!e.can_merge_down(0));
+    }
+
+    #[test]
+    fn merge_all_visible_keeps_paths_as_shapes_or_a_group_of_paths() {
+        // a plain path and a vector group that can become a vector layer: one vector layer
+        let mut e = editor(|p| {
+            let mut all = vec![path(p, "Top", 0.0, Rgba::BLACK)];
+            all.extend(group(p, "G", |p| vec![path(p, "Shape 1", 60.0, Rgba::BLACK)]));
+            all
+        });
+        assert!(e.merge_all_visible(0));
+        assert_eq!(kinds(&e)[1], ("Top", "vector", 0));
+        assert_eq!(layers(&e)[1].vector.as_ref().map(|a| a.shapes.len()), Some(2));
+        // a group that can't (a rounded corner) and no vector layer: a folded group of the paths
+        let mut e = editor(|p| {
+            let mut all = vec![path(p, "Top", 0.0, Rgba::BLACK)];
+            let mut round = path(p, "Round", 60.0, Rgba::BLACK);
+            if let Some(art) = round.path.as_mut() {
+                art.corners.insert((0, 1), 2.0);
+            }
+            all.extend(group(p, "G", |_| vec![round]));
+            all
+        });
+        assert!(e.merge_all_visible(0));
+        assert_eq!(&kinds(&e)[1..4], [("Top", "group", 0), ("Top", "path", 1), ("Round", "path", 1)]);
+        assert!(layers(&e)[1].group.is_some_and(|g| g.collapsed));
+        assert_eq!(layers(&e)[3].path.as_ref().map(|a| a.corners.get(&(0, 1)).copied()), Some(Some(2.0)));
+        // the originals stay
+        assert_eq!(kinds(&e)[0], ("Top", "path", 0));
+        // with a vector layer among them: pixels
+        let mut e = editor(|p| {
+            let mut all = vec![line(p, "Ink", 0.0)];
+            let mut round = path(p, "Round", 60.0, Rgba::BLACK);
+            if let Some(art) = round.path.as_mut() {
+                art.corners.insert((0, 1), 2.0);
+            }
+            all.extend(group(p, "G", |_| vec![round]));
+            all
+        });
+        assert!(e.merge_all_visible(0));
+        assert_eq!(kinds(&e)[1], ("Ink", "pixels", 0));
     }
 }

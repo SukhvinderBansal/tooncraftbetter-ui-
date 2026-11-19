@@ -432,6 +432,7 @@ impl State {
         self.editor.set_drawing_length(p.number(Pref::DrawingLength) as u32);
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
+        self.editor.set_vector_groups(p.index(Pref::VectorWorkflow) == 1);
         self.editor.set_merge_after_paste(p.on(Pref::MergeAfterPaste));
         self.editor.set_library_insert(p.index(Pref::NewDrawingStart) == 0, p.on(Pref::ImagesIntoDrawing));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));

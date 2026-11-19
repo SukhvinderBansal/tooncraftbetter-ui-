@@ -117,9 +117,11 @@ pub fn settings_card(
 ) -> f32 {
     let p = ui.painter().clone();
     let rows_height: f32 = settings.rows.iter().map(|r| r.height).sum();
-    let r = Rect::from_min_size(pos2(left, top), vec2(width, 40.0 + rows_height + 4.0));
+    // an untitled card (a path layer's Corner Radius) has no head
+    let head = if settings.title.is_empty() { 8.0 } else { 40.0 };
+    let r = Rect::from_min_size(pos2(left, top), vec2(width, head + rows_height + 4.0));
     card_back(&p, r, &settings.title);
-    let mut y = r.top() + 40.0;
+    let mut y = r.top() + head;
     for spec in &settings.rows {
         let line = Rect::from_min_size(pos2(left, y), vec2(width, spec.height));
         setting_row(ui, session, state, line, row, settings.id, spec);

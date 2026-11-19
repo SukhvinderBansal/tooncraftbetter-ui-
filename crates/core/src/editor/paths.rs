@@ -9,9 +9,14 @@ use tooncraft_engine::project::DrawingLayer;
 use tooncraft_engine::vector::path_layer::{self, PathArt};
 use tooncraft_engine::vector::{Paint, StrokeAlign};
 
+use tooncraft_engine::groups::{self, Group};
+use tooncraft_engine::project::{Drawing, Project};
+use tooncraft_engine::vector::VectorArt;
+
 use super::Editor;
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, colour, row, slider};
 use super::keys::OpacityKeying;
+use super::vector::{VectorKind, VectorStroke};
 
 /// The Path Style card's lists, in their order.
 const ALIGNMENTS: [&str; 3] = ["Inside", "Center", "Outside"];
@@ -98,7 +103,106 @@ fn set_value(keying: &OpacityKeying, l: &mut DrawingLayer, channel: &str, value:
     changed
 }
 
+/// Whether a path layer's points are keyed (an eraser leaves such a path alone: its keys would no
+/// longer meet the points they key).
+fn points_keyed(l: &DrawingLayer) -> bool {
+    l.keyframes.channels.iter().any(|c| !c.keys.is_empty() && path_layer::shapes_path(&c.id))
+}
+
+/// The vector stroke `v` done on layer `i` of drawing `d`: into a vector layer's shapes; a line
+/// or shape made into a path layer's empty path; cut out of a path layer's path, or out of every
+/// visible, unlocked path layer right inside a vector group (a path left with nothing goes).
+/// Whether anything changed.
+pub(super) fn finish_vector_stroke(v: &VectorStroke, d: &mut Drawing, i: usize, merge: bool) -> bool {
+    let Some(l) = d.layers.get_mut(i) else { return false };
+    if let Some(art) = l.vector.as_mut() {
+        let changed = v.finish(art, merge);
+        l.redraw();
+        return changed;
+    }
+    let erasing = v.kind == VectorKind::Erase;
+    let targets: Vec<usize> = if l.is_path() {
+        vec![i]
+    } else if erasing && d.is_vector_group(i) {
+        let usable = |c: &usize| d.layers.get(*c).is_some_and(|l| l.is_path() && l.visible && !l.locked);
+        groups::children(&d.layers, i).into_iter().filter(usable).collect()
+    } else {
+        return false;
+    };
+    let mut changed = false;
+    let mut emptied = Vec::new();
+    for t in targets {
+        let Some(l) = d.layers.get_mut(t) else { continue };
+        if erasing && points_keyed(l) {
+            continue;
+        }
+        let Some(path) = l.path.as_mut() else { continue };
+        let mut art = VectorArt { shapes: if erasing { vec![path.shape.clone()] } else { Vec::new() } };
+        if !v.finish(&mut art, false) {
+            continue;
+        }
+        changed = true;
+        match art.shapes.pop() {
+            Some(mut shape) => {
+                shape.other.clear();
+                shape.path_other = std::mem::take(&mut path.shape.path_other);
+                path.shape = shape;
+                if erasing {
+                    // the points are new: no corner keeps its place
+                    path.corners.clear();
+                }
+                l.redraw();
+            }
+            None => emptied.push(t),
+        }
+    }
+    for t in emptied.into_iter().rev() {
+        d.layers.remove(t);
+    }
+    if changed {
+        d.settle_groups();
+    }
+    changed
+}
+
 impl Editor {
+    /// Settings › Tools › Brush › Vector Workflow Preference: Vector Group (`true`: a vector brush
+    /// draws each stroke as a path layer in a group) or Vector Layer.
+    pub fn set_vector_groups(&mut self, on: bool) {
+        self.vector_groups = on;
+    }
+
+    /// Puts a new empty path layer where a vector brush's stroke goes in the Vector Group workflow,
+    /// layer `k` of the current drawing being selected: into a selected group (at its top; at its
+    /// bottom with a brush that draws behind), beside a layer inside a group (right above it; at
+    /// the group's bottom drawing behind), else into a new folded group ("Layer N", Pass Through)
+    /// put above the layer. Selects it and returns its index.
+    pub(super) fn place_path_stroke(&mut self, k: usize, behind: bool) -> Option<usize> {
+        let names: Vec<String> = self.current_drawing()?.layers.iter().map(|l| l.name.clone()).collect();
+        let shape_name = Project::free_name("Shape", names.iter().map(String::as_str));
+        let group_name = Project::free_name("Layer", names.iter().map(String::as_str));
+        let mut path = self.project.new_path_layer(&shape_name, PathArt::default());
+        let mut group = self.project.new_layer_group(&group_name);
+        group.group = Some(Group { collapsed: true, ..Group::default() });
+        let d = self.current_drawing_mut()?;
+        let target = d.layers.get(k)?;
+        let at = if target.is_group() {
+            path.depth = target.depth + 1;
+            if behind { groups::block_end(&d.layers, k) } else { k + 1 }
+        } else if let Some(parent) = groups::parent(&d.layers, k) {
+            path.depth = target.depth;
+            if behind { groups::block_end(&d.layers, parent) } else { k }
+        } else {
+            (group.depth, path.depth) = (0, 1);
+            d.layers.insert(k, group);
+            k + 1
+        };
+        d.layers.insert(at.min(d.layers.len()), path);
+        d.settle_groups();
+        self.drawing_layer = at;
+        Some(at)
+    }
+
     /// The selected drawing layer's index when it is a path layer.
     fn path_index(&self) -> Option<usize> {
         let i = self.selected_drawing_layer();
@@ -529,6 +633,120 @@ mod tests {
         assert_eq!(e.current_drawing().unwrap().layers[1].pixels.pixel(70, 70), [0, 0, 255, 255]);
         assert!(e.delete_keyframe());
         assert_eq!(e.current_drawing().unwrap().layers[1].pixels.pixel(70, 70), [0, 0, 0, 0]);
+    }
+
+    /// A fresh editor (one pixel layer) in the Vector Group workflow, a vector line brush chosen
+    /// (drawing behind with `behind`).
+    fn path_brush_editor(behind: bool) -> Editor {
+        let mut e = Editor::new(Project::new("t", 200, 100, 24));
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e.set_vector_groups(true);
+        let id = e.tool_brush().brush.clone();
+        if let Some((c, b)) = e.library.find(&id)
+            && let Some(brush) = e.library.get_mut(c, b)
+        {
+            brush.mode = tooncraft_engine::brush::BrushMode::VectorStroke;
+            brush.draw_behind = behind;
+        }
+        e
+    }
+
+    fn drag(e: &mut Editor, pts: &[(f32, f32)]) -> bool {
+        let v = e.view().to_screen();
+        let mut it = pts.iter().map(|&(x, y)| v.apply(Vec2::new(x, y)));
+        let Some(first) = it.next() else { return false };
+        if !e.stroke_begin(first, 1.0) {
+            return false;
+        }
+        for p in it {
+            e.stroke_to(p, 1.0);
+        }
+        e.stroke_end();
+        true
+    }
+
+    fn tree(e: &Editor) -> Vec<(String, usize, bool)> {
+        let d = e.current_drawing().unwrap();
+        d.layers.iter().map(|l| (l.name.clone(), l.depth, l.is_path())).collect()
+    }
+
+    #[test]
+    fn in_the_vector_group_workflow_each_stroke_is_a_path_layer_in_a_folded_group() {
+        let mut e = path_brush_editor(false);
+        assert!(drag(&mut e, &[(20.0, 30.0), (60.0, 25.0), (100.0, 35.0)]));
+        assert_eq!(
+            tree(&e),
+            [("Layer 2".to_owned(), 0, false), ("Shape 1".to_owned(), 1, true), ("Layer 1".to_owned(), 0, false)]
+        );
+        let d = e.current_drawing().unwrap();
+        assert!(d.is_vector_group(0) && d.layers[0].group.is_some_and(|g| g.collapsed));
+        let art = d.layers[1].path.as_ref().unwrap();
+        assert!(art.shape.has_stroke() && !art.shape.has_fill() && !art.shape.subpaths[0].closed);
+        assert_eq!(art.shape.stroke_width, e.brush_size_px());
+        assert!(d.layers[1].pixels.pixel(60, 26)[3] > 0);
+        assert_eq!(e.selected_drawing_layer(), 1);
+        // the next stroke: a path layer of its own, right above the selected one in the group
+        assert!(drag(&mut e, &[(20.0, 70.0), (100.0, 70.0)]));
+        let names: Vec<String> = tree(&e).into_iter().map(|t| t.0).collect();
+        assert_eq!(names, ["Layer 2", "Shape 2", "Shape 1", "Layer 1"]);
+        // one undo takes back one stroke and its layer; the first takes its group too
+        assert!(e.undo());
+        assert_eq!(tree(&e).len(), 3);
+        assert!(e.undo());
+        assert_eq!(tree(&e), [("Layer 1".to_owned(), 0, false)]);
+    }
+
+    #[test]
+    fn drawing_behind_puts_the_path_at_the_bottom_of_the_group_and_a_chosen_group_takes_it() {
+        let mut e = path_brush_editor(true);
+        assert!(drag(&mut e, &[(20.0, 30.0), (100.0, 30.0)]));
+        assert!(drag(&mut e, &[(20.0, 60.0), (100.0, 60.0)]));
+        let names: Vec<String> = tree(&e).into_iter().map(|t| t.0).collect();
+        assert_eq!(names, ["Layer 2", "Shape 1", "Shape 2", "Layer 1"]);
+        // with the group chosen, a stroke goes in at its top (not behind: this brush draws in front)
+        let mut e = path_brush_editor(false);
+        assert!(drag(&mut e, &[(20.0, 30.0), (100.0, 30.0)]));
+        e.select_drawing_layer(0);
+        assert!(drag(&mut e, &[(20.0, 60.0), (100.0, 60.0)]));
+        let names: Vec<String> = tree(&e).into_iter().map(|t| t.0).collect();
+        assert_eq!(names, ["Layer 2", "Shape 2", "Shape 1", "Layer 1"]);
+        // a vector layer chosen takes the stroke as a shape, as before
+        let mut e = path_brush_editor(false);
+        e.set_vector_groups(false);
+        assert!(drag(&mut e, &[(20.0, 30.0), (100.0, 30.0)]));
+        e.set_vector_groups(true);
+        assert!(drag(&mut e, &[(20.0, 60.0), (100.0, 60.0)]));
+        let d = e.current_drawing().unwrap();
+        assert_eq!(d.layers.len(), 2);
+        assert_eq!(d.layers[0].vector.as_ref().map(|a| a.shapes.len()), Some(2));
+    }
+
+    #[test]
+    fn the_eraser_cuts_paths_and_a_path_left_with_nothing_goes() {
+        let mut e = path_brush_editor(false);
+        e.set_brush_size(0.01);
+        assert!(drag(&mut e, &[(20.0, 30.0), (180.0, 30.0)]));
+        assert!(drag(&mut e, &[(20.0, 70.0), (40.0, 70.0)]));
+        // across the middle of the long line: one path layer of two runs
+        e.tap_tool(Tool::Eraser);
+        e.select_drawing_layer(2);
+        assert!(drag(&mut e, &[(100.0, 10.0), (100.0, 50.0)]));
+        let d = e.current_drawing().unwrap();
+        let long = d.layers.iter().find(|l| l.name == "Shape 1").unwrap();
+        assert_eq!(long.path.as_ref().unwrap().shape.subpaths.len(), 2);
+        assert_eq!(long.pixels.pixel(100, 30)[3], 0);
+        assert!(long.pixels.pixel(60, 30)[3] > 0);
+        // with the vector group chosen, the eraser cuts every path in it: the short line goes
+        e.select_drawing_layer(0);
+        let mut over: Vec<(f32, f32)> = (0..=8).map(|i| (16.0 + i as f32 * 3.0, 70.0)).collect();
+        over.push((44.0, 70.0));
+        assert!(drag(&mut e, &over));
+        let names: Vec<String> = tree(&e).into_iter().map(|t| t.0).collect();
+        assert_eq!(names, ["Layer 2", "Shape 1", "Layer 1"]);
+        // the smudge leaves paths alone
+        e.tap_tool(Tool::Smudge);
+        e.select_drawing_layer(1);
+        assert!(!drag(&mut e, &[(30.0, 30.0), (60.0, 30.0)]));
     }
 
     #[test]

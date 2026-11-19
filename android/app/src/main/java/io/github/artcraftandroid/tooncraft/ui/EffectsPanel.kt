@@ -150,7 +150,10 @@ fun EffectsCards(
 }
 
 /** The height of a card of settings rows. */
-fun settingsCardHeight(card: EffectCard): Float = 40f + card.rows.sumOf { it.height.toDouble() }.toFloat() + 4f
+fun settingsCardHeight(card: EffectCard): Float = settingsCardHead(card) + card.rows.sumOf { it.height.toDouble() }.toFloat() + 4f
+
+/** A card's head over its rows: none (a little space) for an untitled one, a path layer's Corner Radius. */
+fun settingsCardHead(card: EffectCard): Float = if (card.title.isEmpty()) 8f else 40f
 
 /** A card of settings rows at [x], [top], [w] wide (an effect's, or a path layer's): its title and rows. Returns its bottom. */
 @Composable
@@ -168,7 +171,7 @@ fun SettingsCard(
     Box(Modifier.offset(x.dp, top.dp).size(w.dp, cardH.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
         Label(card.title, 16.3f, rgb(0xB2B2B2u), semibold = true)
     }
-    var ry = top + 40f
+    var ry = top + settingsCardHead(card)
     card.rows.forEach { spec ->
         SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell)
         ry += spec.height

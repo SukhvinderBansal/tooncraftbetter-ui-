@@ -413,6 +413,9 @@ pub struct Editor {
     flip: (bool, bool),
     /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
     merge_vector_strokes: bool,
+    /// Settings' Vector Workflow Preference is Vector Group: a vector brush's strokes become path
+    /// layers in groups.
+    vector_groups: bool,
     /// Settings' Merge Down Pixel and Vector Layers After Pasting, and the one pasted layer to
     /// merge down when the transform tool is put away.
     merge_after_paste: bool,
@@ -529,6 +532,7 @@ impl Editor {
             merging: None,
             flip: (false, false),
             merge_vector_strokes: true,
+            vector_groups: false,
             merge_after_paste: false,
             merge_pasted: None,
             notice: None,
@@ -1394,13 +1398,13 @@ impl Editor {
             return false;
         }
         // with a group chosen, a brush paints on a new layer (at the top of an open group, above a
-        // folded one); the eraser and the smudge have nothing to work on
-        if self
-            .current_drawing()
-            .and_then(|d| d.layers.get(self.selected_drawing_layer()))
-            .is_some_and(|l| l.is_group())
-            && (mode == PaintMode::Erase || !self.add_drawing_layer())
-        {
+        // folded one; a vector brush drawing path layers puts its own there); the eraser cuts a
+        // vector group's paths; the smudge has nothing to work on
+        let path_brush = self.tool == Tool::Brush && self.brush().mode != BrushMode::Pixel && self.vector_groups;
+        let chosen = self.selected_drawing_layer();
+        let group = self.current_drawing().filter(|d| d.layers.get(chosen).is_some_and(|l| l.is_group()));
+        let path_erase = self.tool == Tool::Eraser && group.is_some_and(|d| d.is_vector_group(chosen));
+        if group.is_some() && !path_brush && !path_erase && (mode == PaintMode::Erase || !self.add_drawing_layer()) {
             return false;
         }
         let before = self.snapshot();
@@ -1429,23 +1433,40 @@ impl Editor {
         let Some(drawing) = self.clip().and_then(|c| c.layers.get(self.layer)).and_then(|r| r.drawings.get(d)) else {
             return false;
         };
-        let k = self.drawing_layer.min(drawing.layers.len().saturating_sub(1));
+        let mut k = self.drawing_layer.min(drawing.layers.len().saturating_sub(1));
         let Some(target) = drawing.layers.get(k) else { return false };
         if !target.visible || target.locked {
             self.project = before.project;
             return false;
         }
         let on_vector = target.is_vector();
-        // a path layer takes no stroke of its own yet: a brush on it draws on a new layer
-        let on_symbol = target.is_symbol() || target.is_path();
-        // the smudge has nothing to smear on a vector layer; nothing erases or smears a symbol's
-        if (self.tool == Tool::Smudge && on_vector) || (on_symbol && self.tool != Tool::Brush) {
+        let on_path = target.is_path();
+        let empty_path = target.path.as_ref().is_some_and(tooncraft_engine::vector::path_layer::PathArt::is_empty);
+        // a brush on a symbol or (but a vector brush's own) a path layer draws on a new layer
+        let on_symbol = target.is_symbol() || on_path;
+        // the smudge has nothing to smear on a vector or path layer; nothing erases a symbol's
+        if self.tool == Tool::Smudge && (on_vector || on_symbol || target.is_group()) {
             self.project = before.project;
             return false;
         }
-        // a vector brush on a pixel layer draws on a new vector layer above it, a pixel brush on
-        // a vector layer on a new pixel layer above it; any brush on a symbol on a new layer
-        if self.tool == Tool::Brush && (on_symbol || vector_brush != on_vector) {
+        if self.tool == Tool::Eraser && target.is_symbol() {
+            self.project = before.project;
+            return false;
+        }
+        // the Vector Group workflow: each vector stroke a path layer of its own (an empty one
+        // selected is drawn into), but on a vector layer
+        if vector_brush && self.vector_groups && !on_vector {
+            if !empty_path {
+                let behind = self.brush().draw_behind;
+                let Some(at) = self.place_path_stroke(k, behind) else {
+                    self.project = before.project;
+                    return false;
+                };
+                k = at;
+            }
+        } else if self.tool == Tool::Brush && (on_symbol || vector_brush != on_vector) {
+            // a vector brush on a pixel layer draws on a new vector layer above it, a pixel brush
+            // on a vector layer on a new pixel layer above it; any brush on a symbol on a new layer
             let name = Project::free_name("Layer", drawing.layers.iter().map(|l| l.name.as_str()));
             // beside it, in the group it is in
             let depth = target.depth;
@@ -1470,7 +1491,7 @@ impl Editor {
             return false;
         };
         // with a selection, a pixel layer's stroke stays inside it
-        let clip = if target.vector.is_none() { self.layer_mask(k) } else { None };
+        let clip = if target.is_pixel() { self.layer_mask(k) } else { None };
         // a locked transparency keeps the layer's alpha as it is
         let alpha_locked = self.alpha_locked(k);
         let mut brush = self.brush().clone();
@@ -1491,7 +1512,7 @@ impl Editor {
                 None => p,
             })
         };
-        let vector = target.vector.is_some().then(|| {
+        let vector = (target.vector.is_some() || target.is_path() || target.is_group()).then(|| {
             let kind = VectorStroke::kind_for(mode == PaintMode::Erase, &brush);
             VectorStroke::new(kind, &target.pixels, &brush, (self.colour, self.secondary), self.brush_strength(), size)
         });
@@ -1655,16 +1676,14 @@ impl Editor {
             && let Some(v) = &stroke.vector
         {
             let merge = self.merge_vector_strokes;
-            let layer = open_clip(&mut self.project, stroke.scene, stroke.symbol)
+            let drawing = open_clip(&mut self.project, stroke.scene, stroke.symbol)
                 .and_then(|c| c.layers.get_mut(stroke.layer))
-                .and_then(|r| r.drawings.iter_mut().find(|d| d.id == stroke.drawing))
-                .and_then(|d| d.layers.iter_mut().find(|l| l.id == stroke.drawing_layer));
+                .and_then(|r| r.drawings.iter_mut().find(|d| d.id == stroke.drawing));
             let mut changed = false;
-            if let Some(layer) = layer {
-                if let Some(art) = layer.vector.as_mut() {
-                    changed = v.finish(art, merge);
-                }
-                layer.redraw();
+            if let Some(d) = drawing
+                && let Some(i) = d.layers.iter().position(|l| l.id == stroke.drawing_layer)
+            {
+                changed = paths::finish_vector_stroke(v, d, i, merge);
             }
             if !changed {
                 // nothing made or cut: as if the stroke never was

@@ -148,6 +148,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
             });
         }
     }
+    // `layers-vector-group`: two vector strokes in the Vector Group workflow (a group of two path
+    // layers, opened); `properties-path`: the top one's Properties (its rounded corners and trim set)
+    if scene == "layers-vector-group" || scene == "properties-path" {
+        session
+            .settings_segment(tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::VectorWorkflow }, 1);
+        session.show_brush_collection(3);
+        session.pick_brush(0);
+        for (k, y) in [0.3f32, 0.45].into_iter().enumerate() {
+            for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+                let t = i as f32 / 4.0;
+                session.pointer(PointerEvent {
+                    id: 1 + k as u64,
+                    phase,
+                    kind: PointerKind::Pen,
+                    x: pw as f32 * (0.3 + 0.3 * t),
+                    y: ph as f32 * (y + 0.06 * (t * std::f32::consts::PI * 2.0).sin()),
+                    pressure: 0.8,
+                    radius: 0.0,
+                    tilt: 0.0,
+                    orientation: 0.0,
+                    time: 0.0,
+                });
+            }
+        }
+        session.set_group_collapsed(tooncraft_core::LayerList::DrawingLayers, 0, false);
+        session.select_drawing_layer(1);
+        if scene == "properties-path" {
+            session.set_effect_number(false, 0, tooncraft_core::editor::EffectControl::PathEndTrim, 0.6);
+        }
+    }
     // `keyframes` / `easing`: a drawing held six frames with opacity keys, one picked (and its
     // curve's popover open)
     if scene == "keyframes" || scene == "easing" {

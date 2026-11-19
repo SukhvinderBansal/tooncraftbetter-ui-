@@ -295,6 +295,15 @@ pub enum SettingsOutcome {
     Alert { title: String, message: String },
 }
 
+/// What Convert Vector Groups to Vector Layers tells when it is done.
+fn converted_groups(made: usize) -> String {
+    match made {
+        0 => "No vector group could become a vector layer.".to_owned(),
+        1 => "1 vector group became a vector layer.".to_owned(),
+        n => format!("{n} vector groups became vector layers."),
+    }
+}
+
 /// The sizes the interfaces lay the sheet out by.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct SettingsSizes {
@@ -977,7 +986,11 @@ impl Session {
                 self.with(|st| st.editor.set_thumbnail_frame());
                 SettingsOutcome::Nothing
             }
-            // these need what isn't made yet: cropping, vectors, quick guides, a cache
+            SettingsButton::ConvertVectorGroups => {
+                let made = self.with(|st| st.editor.convert_vector_groups());
+                SettingsOutcome::Alert { title: "Convert Vector Groups".into(), message: converted_groups(made) }
+            }
+            // these need what isn't made yet: cropping, partial overlaps, quick guides, a cache
             _ => SettingsOutcome::Nothing,
         }
     }
@@ -1366,6 +1379,16 @@ mod tests {
         let s = Session::new();
         assert!(s.backup_now().is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn convert_vector_groups_tells_how_many_became_vector_layers() {
+        let s = Session::with_canvas(32, 32, 12);
+        let button = SettingsControl::Button { button: SettingsButton::ConvertVectorGroups };
+        let SettingsOutcome::Alert { message, .. } = s.settings_button(button) else { panic!("no alert") };
+        assert_eq!(message, "No vector group could become a vector layer.");
+        assert_eq!(converted_groups(1), "1 vector group became a vector layer.");
+        assert_eq!(converted_groups(3), "3 vector groups became vector layers.");
     }
 
     #[test]

@@ -165,6 +165,85 @@ pub(super) fn finish_vector_stroke(v: &VectorStroke, d: &mut Drawing, i: usize, 
     changed
 }
 
+/// Whether group `index` of `layers` can become one vector layer: at full opacity (no opacity
+/// keys), Normal or Pass Through, without effects, not masked, holding right inside it only vector
+/// layers and plain path layers (one at least): full opacity, no keys, Normal or Pass Through, no
+/// effects, not masked, no rounded corner, not trimmed.
+pub(crate) fn becomes_vector_layer(layers: &[DrawingLayer], index: usize) -> bool {
+    let Some(g) = layers.get(index).filter(|l| l.is_group()) else { return false };
+    let plain_blend =
+        |l: &DrawingLayer| matches!(l.blend, b if b == tooncraft_engine::blending::NORMAL || b.is_pass_through());
+    let plain = |l: &DrawingLayer| l.opacity == 1.0 && plain_blend(l) && l.effects.is_empty() && !l.masking.clipped;
+    if !plain(g) || g.keyframes.channel(tooncraft_engine::keyframes::OPACITY).is_some() {
+        return false;
+    }
+    let children = groups::children(layers, index);
+    !children.is_empty()
+        && children.iter().filter_map(|&c| layers.get(c)).all(|l| {
+            l.is_vector()
+                || l.path.as_ref().is_some_and(|p| {
+                    plain(l)
+                        && l.keyframes.is_empty()
+                        && p.corners.values().all(|r| *r <= 0.0)
+                        && p.start_trim == 0.0
+                        && p.end_trim == 1.0
+                })
+        })
+}
+
+/// Group `index` of `layers` (as [`becomes_vector_layer`] allows) as one vector layer standing
+/// for it, `local` frames into its drawing: its name, switches, opacity, blend mode, transform
+/// and keys, and every shape of what it held (bottom first), each where it showed in the group.
+fn vector_layer_of(
+    p: &mut Project,
+    layers: &[DrawingLayer],
+    index: usize,
+    local: i64,
+    fps: u32,
+) -> Option<DrawingLayer> {
+    let g = layers.get(index)?;
+    let mut shapes = Vec::new();
+    for &c in groups::children(layers, index).iter().rev() {
+        let Some(l) = layers.get(c) else { continue };
+        let m = l.transform_at(local, fps, false).matrix();
+        if let Some(art) = &l.vector {
+            shapes.extend(art.shapes.iter().map(|s| s.mapped(m)));
+        } else if let Some(path) = &l.path {
+            shapes.push(path.shape_at(&l.keyframes, local).mapped(m));
+        }
+    }
+    let mut v = p.new_vector_layer(&g.name);
+    v.vector = Some(VectorArt { shapes });
+    v.visible = g.visible;
+    v.locked = g.locked;
+    v.fill_reference = g.fill_reference;
+    v.masking = g.masking;
+    v.opacity = g.opacity;
+    v.blend = g.blend;
+    v.transform = g.transform;
+    v.keyframes = g.keyframes.clone();
+    v.depth = g.depth;
+    v.redraw();
+    Some(v)
+}
+
+/// Every vector group of `layers` that can become a vector layer made one (inner ones first, so a
+/// group that then holds only vector layers follows), at the drawing's first frame. How many.
+fn convert_groups(p: &mut Project, layers: &mut Vec<DrawingLayer>, fps: u32) -> usize {
+    let mut made = 0;
+    for index in (0..layers.len()).rev() {
+        if !becomes_vector_layer(layers, index) {
+            continue;
+        }
+        let end = groups::block_end(layers, index);
+        if let Some(v) = vector_layer_of(p, layers, index, 0, fps) {
+            layers.splice(index..end, [v]);
+            made += 1;
+        }
+    }
+    made
+}
+
 impl Editor {
     /// Settings › Tools › Brush › Vector Workflow Preference: Vector Group (`true`: a vector brush
     /// draws each stroke as a path layer in a group) or Vector Layer.
@@ -213,26 +292,7 @@ impl Editor {
     /// vector layers and plain path layers (one at least): full opacity, no keys, Normal or Pass
     /// Through, no effects, not masked, no rounded corner, not trimmed.
     pub fn can_create_vector_layer(&self, index: usize) -> bool {
-        let Some(d) = self.current_drawing() else { return false };
-        let Some(g) = d.layers.get(index).filter(|l| l.is_group()) else { return false };
-        let plain_blend =
-            |l: &DrawingLayer| matches!(l.blend, b if b == tooncraft_engine::blending::NORMAL || b.is_pass_through());
-        let plain = |l: &DrawingLayer| l.opacity == 1.0 && plain_blend(l) && l.effects.is_empty() && !l.masking.clipped;
-        if !plain(g) || g.keyframes.channel(tooncraft_engine::keyframes::OPACITY).is_some() {
-            return false;
-        }
-        let children = groups::children(&d.layers, index);
-        !children.is_empty()
-            && children.iter().filter_map(|&c| d.layers.get(c)).all(|l| {
-                l.is_vector()
-                    || l.path.as_ref().is_some_and(|p| {
-                        plain(l)
-                            && l.keyframes.is_empty()
-                            && p.corners.values().all(|r| *r <= 0.0)
-                            && p.start_trim == 0.0
-                            && p.end_trim == 1.0
-                    })
-            })
+        self.current_drawing().is_some_and(|d| becomes_vector_layer(&d.layers, index))
     }
 
     /// Create Vector Group on vector layer `index`: a folded group in its place, taking its name,
@@ -292,36 +352,48 @@ impl Editor {
         let (local, fps) = (self.local_frame().unwrap_or(0), self.fps());
         self.step(|e| {
             let Some(d) = e.current_drawing() else { return false };
-            let Some(g) = d.layers.get(index).cloned() else { return false };
             let end = groups::block_end(&d.layers, index);
-            let mut shapes = Vec::new();
-            for &c in groups::children(&d.layers, index).iter().rev() {
-                let Some(l) = d.layers.get(c) else { continue };
-                let m = l.transform_at(local, fps, false).matrix();
-                if let Some(art) = &l.vector {
-                    shapes.extend(art.shapes.iter().map(|s| s.mapped(m)));
-                } else if let Some(p) = &l.path {
-                    shapes.push(p.shape_at(&l.keyframes, local).mapped(m));
-                }
-            }
-            let mut v = e.project.new_vector_layer(&g.name);
-            v.vector = Some(VectorArt { shapes });
-            v.visible = g.visible;
-            v.locked = g.locked;
-            v.fill_reference = g.fill_reference;
-            v.masking = g.masking;
-            v.opacity = g.opacity;
-            v.blend = g.blend;
-            v.transform = g.transform;
-            v.keyframes = g.keyframes.clone();
-            v.depth = g.depth;
-            v.redraw();
+            let layers = d.layers.clone();
+            let Some(v) = vector_layer_of(&mut e.project, &layers, index, local, fps) else { return false };
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.splice(index..end, [v]);
             d.settle_groups();
             e.drawing_layer = index;
             e.clear_secondary_in_step()
         })
+    }
+
+    /// Settings › Info › Convert Vector Groups to Vector Layers: in every scene and clip, every
+    /// vector group that can become a vector layer (as Create Vector Layer allows) made one, at
+    /// each drawing's first frame, inner ones first. One undo step. How many were.
+    pub fn convert_vector_groups(&mut self) -> usize {
+        let mut made = 0;
+        self.step(|e| {
+            let p = &mut e.project;
+            let mut clips: Vec<tooncraft_engine::project::Clip> = std::mem::take(&mut p.scenes);
+            let symbols: Vec<tooncraft_engine::project::Clip> = p.symbols.iter().map(|s| s.clip.clone()).collect();
+            let scenes = clips.len();
+            clips.extend(symbols);
+            for clip in &mut clips {
+                let fps = clip.fps;
+                for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()) {
+                    let n = convert_groups(p, &mut d.layers, fps);
+                    if n > 0 {
+                        d.settle_groups();
+                        made += n;
+                    }
+                }
+            }
+            let symbols = clips.split_off(scenes);
+            p.scenes = clips;
+            for (s, clip) in p.symbols.iter_mut().zip(symbols) {
+                s.clip = clip;
+            }
+            made > 0
+        });
+        let last = self.current_drawing().map_or(0, |d| d.layers.len().saturating_sub(1));
+        self.drawing_layer = self.drawing_layer.min(last);
+        made
     }
 
     /// The selected drawing layer's index when it is a path layer.
@@ -868,6 +940,45 @@ mod tests {
         e.tap_tool(Tool::Smudge);
         e.select_drawing_layer(1);
         assert!(!drag(&mut e, &[(30.0, 30.0), (60.0, 30.0)]));
+    }
+
+    #[test]
+    fn settings_converts_every_vector_group_that_can_be_one_vector_layer() {
+        let mut e = editor();
+        // a second group, whose path is trimmed, can't become one
+        let mut kept = e.project.new_layer_group("Kept");
+        kept.group = Some(Group::default());
+        let mut inside = e.project.new_path_layer("Trimmed", PathArt { end_trim: 0.5, ..square(5.0, 5.0, 15.0, 15.0) });
+        inside.depth = 1;
+        if let Some(d) = e.current_drawing_mut() {
+            d.layers.push(kept);
+            d.layers.push(inside);
+            d.settle_groups();
+        }
+        // a clip of its own holding a vector group
+        let clip = e.project.new_clip("C", (200, 100), 24);
+        let mut g = e.project.new_layer_group("G");
+        g.group = Some(Group::default());
+        let mut a = e.project.new_path_layer("S", square(1.0, 1.0, 9.0, 9.0));
+        a.depth = 1;
+        let mut d = e.project.new_drawing(1, 1);
+        d.layers = vec![g, a];
+        d.settle_groups();
+        e.project.symbol_mut(clip).unwrap().clip.layers[0].drawings.push(d);
+        assert_eq!(e.convert_vector_groups(), 2);
+        let kinds: Vec<(String, bool, bool)> =
+            e.current_drawing().unwrap().layers.iter().map(|l| (l.name.clone(), l.is_vector(), l.is_group())).collect();
+        let want =
+            [("Layer 2", true, false), ("Layer 1", false, false), ("Kept", false, true), ("Trimmed", false, false)];
+        assert_eq!(kinds, want.map(|(n, v, g)| (n.to_owned(), v, g)));
+        let v = &e.current_drawing().unwrap().layers[0];
+        assert_eq!(v.vector.as_ref().map(|a| a.shapes.len()), Some(2));
+        assert!(e.project.symbol(clip).unwrap().clip.layers[0].drawings[0].layers[0].is_vector());
+        // one undo step
+        assert!(e.undo());
+        assert_eq!(names(&e).len(), 6);
+        assert!(e.redo());
+        assert_eq!(e.convert_vector_groups(), 0);
     }
 
     #[test]

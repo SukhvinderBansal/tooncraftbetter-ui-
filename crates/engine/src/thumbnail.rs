@@ -1,7 +1,8 @@
-//! A drawing's small picture for its timeline cell: its visible layers composited over clear (each
-//! where its transform puts it on the drawing's first frame, masks laid as they show), filling the cell (the canvas scaled to
-//! cover it, centred, its overflow cut off), each pixel the average of a few samples of the canvas
-//! under it. Premultiplied RGBA.
+//! Small pictures: a drawing's or a layer's for the Layers panel (the canvas scaled to cover the
+//! place, centred, its overflow cut off), and those along the timeline's cells (a drawing's or a
+//! group of rows' content at a frame, cropped to the box round it and fitted into
+//! [`CELL_PICTURE`]). Each pixel the average of a few samples of the canvas under it; masks and
+//! blend modes laid as they show. Premultiplied RGBA.
 
 use std::hash::{Hash, Hasher};
 
@@ -26,7 +27,8 @@ pub fn version(drawing: &Drawing) -> u64 {
     h.finish()
 }
 
-/// Changes whenever the layer's picture, visibility, opacity, masking or blend mode changes.
+/// Changes whenever the layer's picture, visibility, opacity, masking, blend mode, transform or
+/// keys change.
 pub fn layer_version(layer: &DrawingLayer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (layer.id, layer.visible, layer.opacity.to_bits(), layer.depth, layer.is_group()).hash(&mut h);
@@ -34,6 +36,10 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
     (m.clipped, m.hidden, m.inverted, layer.blend.raw()).hash(&mut h);
     let m = first_frame_map(layer);
     [m.a, m.b, m.c, m.d, m.e, m.f].map(f32::to_bits).hash(&mut h);
+    // its keys (and its groups') change it further on in its drawing
+    if !layer.keyframes.is_empty() || layer.groups.iter().any(|g| !g.keyframes.is_empty()) {
+        format!("{:?}{:?}", layer.keyframes, layer.groups).hash(&mut h);
+    }
     let (cols, rows) = layer.pixels.grid();
     for ty in 0..rows {
         for tx in 0..cols {
@@ -68,7 +74,7 @@ fn render_items(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let canvas = canvas.filter(|_| !items.is_empty());
+    let canvas = canvas.filter(|_| !items.is_empty()).map(|(w, h)| [0.0, 0.0, w.max(1) as f32, h.max(1) as f32]);
     covering(canvas, width, height, |cx, cy| {
         colour_over([0.0; 4], items, &|&(l, back): &(&DrawingLayer, Option<Affine>)| {
             (pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * l.opacity), l.blend.mode())
@@ -76,16 +82,20 @@ fn render_items(
     })
 }
 
-/// A picture `width` × `height` pixels (at least one, at most 1024 each way) of a canvas of
-/// `canvas` pixels scaled to cover it, centred, its overflow cut off: each pixel the average of a
-/// few samples of `colour` (premultiplied, 0..1) at canvas points under it. Clear with no canvas.
-fn covering(canvas: Option<(u32, u32)>, width: u32, height: u32, colour: impl Fn(f32, f32) -> [f32; 4]) -> Vec<u8> {
+/// A picture `width` × `height` pixels (at least one, at most 1024 each way) of the part `source`
+/// of the canvas (`[x0, y0, x1, y1]`) scaled to cover it, centred, its overflow cut off: each pixel
+/// the average of a few samples of `colour` (premultiplied, 0..1) at canvas points under it. Clear
+/// with no source.
+fn covering(source: Option<[f32; 4]>, width: u32, height: u32, colour: impl Fn(f32, f32) -> [f32; 4]) -> Vec<u8> {
     let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
     let mut out = vec![0u8; (w * h * 4) as usize];
-    let Some((cw, ch)) = canvas else { return out };
-    let (cw, ch) = (cw.max(1) as f32, ch.max(1) as f32);
+    let Some([x0, y0, x1, y1]) = source else { return out };
+    let (cw, ch) = (x1 - x0, y1 - y0);
     let scale = (w as f32 / cw).max(h as f32 / ch);
-    let (ox, oy) = ((cw - w as f32 / scale) / 2.0, (ch - h as f32 / scale) / 2.0);
+    if !(cw > 0.0 && ch > 0.0 && scale.is_finite()) {
+        return out;
+    }
+    let (ox, oy) = (x0 + (cw - w as f32 / scale) / 2.0, y0 + (ch - h as f32 / scale) / 2.0);
     // samples across each output pixel: enough to see thin lines, at most four by four
     let n = (1.0 / scale).ceil().clamp(1.0, 4.0) as u32;
     let step = 1.0 / (scale * n as f32);
@@ -96,7 +106,7 @@ fn covering(canvas: Option<(u32, u32)>, width: u32, height: u32, colour: impl Fn
             for sx in 0..n {
                 let cx = ox + x / scale + (sx as f32 + 0.5) * step;
                 let cy = oy + y / scale + (sy as f32 + 0.5) * step;
-                if cx < 0.0 || cy < 0.0 {
+                if cx < x0 || cy < y0 {
                     continue;
                 }
                 for (a, c) in sum.iter_mut().zip(colour(cx, cy)) {
@@ -112,8 +122,83 @@ fn covering(canvas: Option<(u32, u32)>, width: u32, height: u32, colour: impl Fn
     out
 }
 
-/// The largest picture of a group of rows' content: its box fitted into this many pixels.
-pub const GROUP_PICTURE: (u32, u32) = (180, 100);
+/// The largest picture along a timeline cell (a drawing's or a group of rows' content): its box
+/// fitted into this many pixels.
+pub const CELL_PICTURE: (u32, u32) = (180, 100);
+
+/// What `colour` shows inside `bounds` (canvas units, `[x0, y0, x1, y1]`) scaled up or down to
+/// fit [`CELL_PICTURE`], its shape kept (whole pixels): its width, height and premultiplied RGBA.
+/// None when the box is empty.
+fn cropped(bounds: [f32; 4], colour: impl Fn(f32, f32) -> [f32; 4]) -> Option<(u32, u32, Vec<u8>)> {
+    let [x0, y0, x1, y1] = bounds;
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let scale = (CELL_PICTURE.0 as f32 / bw).min(CELL_PICTURE.1 as f32 / bh);
+    if !(bw > 0.0 && bh > 0.0 && scale.is_finite()) {
+        return None;
+    }
+    let (w, h) = ((bw * scale) as u32, (bh * scale) as u32);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h, covering(Some(bounds), w, h, colour)))
+}
+
+/// Takes into `b` the box round what drawing `d`'s layers show `local` frames into it, each where
+/// `map` puts it: every layer that shows there (its groups too, at some opacity) with something
+/// drawn.
+fn take_in_layers(b: &mut Option<[f32; 4]>, d: &Drawing, local: i64, map: impl Fn(&DrawingLayer) -> Affine) {
+    for (i, l) in d.layers.iter().enumerate() {
+        if l.is_group() || l.opacity_at(local) <= 0.0 || groups::hidden_by(&d.layers, i, |l| !l.visible) {
+            continue;
+        }
+        let painted = match &l.vector {
+            Some(art) => art.bounds(),
+            None => l.pixels.painted_bounds(),
+        };
+        crate::project::take_in(b, map(l), painted);
+    }
+}
+
+/// The last frame (from 0 at its first) on which any of drawing `d`'s layers (or groups of layers)
+/// has a key: past it nothing in it moves. 0 with no keys.
+fn last_key(d: &Drawing) -> i64 {
+    let keys = d.layers.iter().flat_map(|l| &l.keyframes.channels).flat_map(|c| &c.keys);
+    keys.map(|k| k.frame).max().unwrap_or(0).max(0)
+}
+
+/// The frame of drawing `d` (from 0 at its first) whose picture its cell shows for its frame
+/// `local`: held at its last key, so a drawing without keys shows one picture all along.
+pub fn picture_frame(d: &Drawing, local: u32) -> u32 {
+    u32::try_from(last_key(d)).map_or(local, |last| local.min(last))
+}
+
+/// The box round what drawing `d` shows `local` frames into it, on its canvas (each layer where
+/// its own transform puts it there); none when nothing is drawn.
+pub fn drawing_bounds(d: &Drawing, local: u32) -> Option<[f32; 4]> {
+    let local = i64::from(local);
+    let mut b = None;
+    take_in_layers(&mut b, d, local, |l| l.matrix_at(local, 1, false));
+    b.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
+}
+
+/// What drawing `d` shows `local` frames into it (each layer where its own transform puts it, at
+/// its opacity there, masks and blend modes laid as they show), cropped to the box round it and
+/// scaled up or down to fit [`CELL_PICTURE`]: its width, height and premultiplied RGBA. None when
+/// nothing of it shows.
+pub fn drawing_picture(d: &Drawing, local: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let bounds = drawing_bounds(d, local)?;
+    let local = i64::from(local);
+    let items = drawing_items(d, local, |l| {
+        let strength = l.opacity_at(local);
+        let back = back_map(l.matrix_at(local, 1, false));
+        if strength > 0.0 { vec![Layered::One((l, back, strength))] } else { Vec::new() }
+    });
+    cropped(bounds, |cx, cy| {
+        colour_over([0.0; 4], &items, &|&(l, back, strength): &(&DrawingLayer, Option<Affine>, f32)| {
+            (pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * strength), l.blend.mode())
+        })
+    })
+}
 
 /// The box round what the rows inside group of rows `g` of `clip` show at scene frame `frame`, on
 /// the canvas (`[x0, y0, x1, y1]`, the groups' transforms applied): every visible layer of every
@@ -138,59 +223,22 @@ pub fn group_bounds(clip: &Clip, g: usize, frame: u32) -> Option<[f32; 4]> {
         }
         let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) else { continue };
         let local = i64::from(time.frame) - i64::from(d.start);
-        for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
-            let painted = match &l.vector {
-                Some(art) => art.bounds(),
-                None => l.pixels.painted_bounds(),
-            };
-            crate::project::take_in(&mut b, row.world_at(l, time, local, clip.fps, false), painted);
-        }
+        take_in_layers(&mut b, d, local, |l| row.world_at(l, time, local, clip.fps, false));
     }
     b.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
 }
 
 /// What group of rows `g` of `clip` shows at scene frame `frame` (the rows inside it as they show
 /// there, its loop played, laid as the groups round them lay them), cropped to the box round it and
-/// scaled up or down to fit [`GROUP_PICTURE`]: its width, height and premultiplied RGBA. None when
+/// scaled up or down to fit [`CELL_PICTURE`]: its width, height and premultiplied RGBA. None when
 /// nothing of it shows there (or `g` isn't a group of rows).
 pub fn group_picture(clip: &Clip, g: usize, frame: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let [x0, y0, x1, y1] = group_bounds(clip, g, frame)?;
-    let (bw, bh) = (x1 - x0, y1 - y0);
-    let (mw, mh) = (GROUP_PICTURE.0 as f32, GROUP_PICTURE.1 as f32);
-    let scale = (mw / bw).min(mh / bh);
-    if !scale.is_finite() {
-        return None;
-    }
-    let (w, h) = ((bw * scale) as u32, (bh * scale) as u32);
-    if w == 0 || h == 0 {
-        return None;
-    }
+    let bounds = group_bounds(clip, g, frame)?;
     let end = groups::block_end(&clip.layers, g);
     let inside: std::collections::HashSet<u64> =
         clip.layers.get(g + 1..end).unwrap_or_default().iter().map(|r| r.id).collect();
     let stack = crate::layered::frame_stack_of(clip, frame, None, false, |r| inside.contains(&r.id));
-    // samples across each output pixel: enough to see thin lines, at most four by four
-    let n = (1.0 / scale).ceil().clamp(1.0, 4.0) as u32;
-    let step = 1.0 / (scale * n as f32);
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
-        let mut sum = [0.0f32; 4];
-        for sy in 0..n {
-            for sx in 0..n {
-                let cx = x0 + x / scale + (sx as f32 + 0.5) * step;
-                let cy = y0 + y / scale + (sy as f32 + 0.5) * step;
-                for (a, c) in sum.iter_mut().zip(crate::layered::colour_at(&stack, [0.0; 4], cx, cy)) {
-                    *a += c;
-                }
-            }
-        }
-        let count = (n * n) as f32;
-        for (p, v) in px.iter_mut().zip(sum) {
-            *p = (v / count * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-    Some((w, h, out))
+    cropped(bounds, |cx, cy| crate::layered::colour_at(&stack, [0.0; 4], cx, cy))
 }
 
 /// Changes whenever what group of rows `g` of `clip` shows at any frame changes: what is in it,
@@ -312,5 +360,89 @@ mod tests {
         let before = group_version(&scene, 0);
         scene.layers[2].visible = false;
         assert_eq!(group_version(&scene, 0), before);
+    }
+
+    /// Every pixel of a picture.
+    fn pixels(px: &[u8]) -> &[[u8; 4]] {
+        px.as_chunks::<4>().0
+    }
+
+    #[test]
+    fn a_drawings_picture_is_cropped_to_what_it_shows_and_fitted() {
+        let mut p = Project::new("t", 200, 100, 24);
+        let mut d = p.new_drawing(1, 1);
+        assert!(drawing_picture(&d, 0).is_none());
+        // a black block 20 x 10 in the corner: scaled up to 180 x 90, all of it black (not the
+        // canvas shrunk with the block a speck in it)
+        d.layers[0].pixels.paste(170, 80, 20, 10, &[0, 0, 0, 255].repeat(200));
+        assert_eq!(drawing_bounds(&d, 0), Some([170.0, 80.0, 190.0, 90.0]));
+        let (w, h, px) = drawing_picture(&d, 0).unwrap();
+        assert_eq!((w, h), (180, 90));
+        assert!(pixels(&px).iter().all(|p| *p == [0, 0, 0, 255]));
+        // a dot 2 x 2: a square 100 x 100
+        let mut dot = p.new_drawing(1, 1);
+        dot.layers[0].pixels.paste(5, 5, 2, 2, &[255, 0, 0, 255].repeat(4));
+        let (w, h, px) = drawing_picture(&dot, 0).unwrap();
+        assert_eq!((w, h), (100, 100));
+        assert!(pixels(&px).iter().all(|p| *p == [255, 0, 0, 255]));
+        // a second layer far off widens the box: the block now at the right, the rest clear
+        let mut far = p.new_drawing_layer("far");
+        far.pixels.paste(10, 0, 10, 10, &[0, 0, 255, 255].repeat(100));
+        d.layers.insert(0, far);
+        assert_eq!(drawing_bounds(&d, 0), Some([10.0, 0.0, 190.0, 90.0]));
+        let (w, h, px) = drawing_picture(&d, 0).unwrap();
+        assert_eq!((w, h), (180, 90));
+        assert_eq!(px[..4], [0, 0, 255, 255]);
+        assert_eq!(pixels(&px)[(w * h - 1) as usize], [0, 0, 0, 255]);
+        assert_eq!(pixels(&px)[(w * 40 + 90) as usize], [0, 0, 0, 0]);
+        // hidden, in a hidden group or at no opacity, a layer adds nothing to the box
+        d.layers[0].visible = false;
+        assert_eq!(drawing_bounds(&d, 0), Some([170.0, 80.0, 190.0, 90.0]));
+        d.layers[0].visible = true;
+        d.layers[0].opacity = 0.0;
+        assert_eq!(drawing_bounds(&d, 0), Some([170.0, 80.0, 190.0, 90.0]));
+        d.layers[0].opacity = 1.0;
+        let mut g = p.new_layer_group("G");
+        g.visible = false;
+        d.layers.insert(0, g);
+        d.layers[1].depth = 1;
+        d.settle_groups();
+        assert_eq!(drawing_bounds(&d, 0), Some([170.0, 80.0, 190.0, 90.0]));
+        assert_eq!(drawing_picture(&d, 0).map(|(w, h, _)| (w, h)), Some((180, 90)));
+    }
+
+    #[test]
+    fn a_drawings_picture_shows_what_lies_past_the_page() {
+        let mut p = Project::new("t", 200, 100, 24);
+        let mut d = p.new_drawing(1, 1);
+        d.layers[0].pixels.paste(0, 0, 20, 10, &[0, 0, 0, 255].repeat(200));
+        // the layer moved 50 to the left: its block lies off the page, and still fills the picture
+        d.layers[0].transform.position.x -= 50.0;
+        assert_eq!(drawing_bounds(&d, 0), Some([-50.0, 0.0, -30.0, 10.0]));
+        let (w, h, px) = drawing_picture(&d, 0).unwrap();
+        assert_eq!((w, h), (180, 90));
+        assert!(pixels(&px).iter().all(|p| *p == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_drawings_picture_follows_its_keys_and_holds_after_the_last() {
+        use crate::easing::{EaseKind, Easing};
+        use crate::keyframes::{FLOAT, KeyValue, SCALE_X};
+        let mut p = Project::new("t", 200, 100, 24);
+        let mut d = p.new_drawing(1, 8);
+        d.layers[0].pixels.paste(90, 40, 20, 20, &[0, 0, 0, 255].repeat(400));
+        // no keys: one picture all along
+        assert_eq!((0..8).map(|f| picture_frame(&d, f)).collect::<Vec<_>>(), [0; 8]);
+        let before = version(&d);
+        // stretched to twice as wide from frame 0 to frame 4 (counted from its first)
+        let e = Easing::new(EaseKind::Linear);
+        let x = d.layers[0].keyframes.channel_mut(SCALE_X, FLOAT).unwrap();
+        x.set(0, KeyValue::Float(1.0), &e);
+        x.set(4, KeyValue::Float(2.0), &e);
+        // its first frame looks the same, but the cell's pictures change further on
+        assert_ne!(version(&d), before);
+        assert_eq!((0..8).map(|f| picture_frame(&d, f)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 4, 4, 4]);
+        assert_eq!(drawing_picture(&d, 0).map(|(w, h, _)| (w, h)), Some((100, 100)));
+        assert_eq!(drawing_picture(&d, 4).map(|(w, h, _)| (w, h)), Some((180, 90)));
     }
 }

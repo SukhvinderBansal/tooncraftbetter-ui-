@@ -5,8 +5,8 @@
 
 use tooncraft_engine::geom::Vec2;
 
+use crate::editor::cell_strip::StripPicture;
 use crate::editor::grid::{BOX_ALPHA, BOX_RADIUS};
-use crate::editor::group_strip::StripPicture;
 use crate::editor::{DrawingMenuAt, GridView, GridWindow};
 use crate::{Session, Thumbnail};
 
@@ -27,7 +27,7 @@ pub fn grid_looks() -> GridLooks {
 /// left): as large as fits, its shape kept, centred (`[x, y, width, height]`).
 #[uniffi::export]
 pub fn fit_picture(width: f32, height: f32, box_width: f32, box_height: f32) -> Vec<f32> {
-    crate::editor::group_strip::fit_in(width, height, box_width, box_height).to_vec()
+    crate::editor::cell_strip::fit_in(width, height, box_width, box_height).to_vec()
 }
 
 #[uniffi::export]
@@ -43,6 +43,21 @@ impl Session {
     /// it shows there.
     pub fn group_picture(&self, row: u32, frame: u32) -> Option<Thumbnail> {
         self.edit(|e| e.group_picture(row as usize, frame))
+    }
+
+    /// The pictures along the cell of drawing `drawing` on row `row`, its frames `frame_width` wide:
+    /// each one's left from the cell's left, its width, and the drawing's frame it shows (0 its
+    /// first; see [`Session::drawing_picture`]). The first is over the paper, the rest over the
+    /// cell's grey; none for an empty drawing.
+    pub fn drawing_strip(&self, row: u32, drawing: u64, frame_width: f32) -> Vec<StripPicture> {
+        self.edit(|e| e.drawing_strip(row as usize, drawing, frame_width))
+    }
+
+    /// What drawing `drawing` on row `row` shows `frame` frames into it, cropped to the box round it
+    /// and fitted into 180 × 100 pixels (premultiplied RGBA), to fit into its place in the cell; none
+    /// when nothing of it shows.
+    pub fn drawing_picture(&self, row: u32, drawing: u64, frame: u32) -> Option<Thumbnail> {
+        self.edit(|e| e.drawing_picture(row as usize, drawing, frame))
     }
 
     /// A press on the frames grid at `x`, `y`, its frames `frame_width` wide, the part of it on the

@@ -30,13 +30,13 @@ use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
 mod blend;
+pub mod cell_strip;
 mod clip_library;
 mod clipboard;
 mod effects;
 mod flatten;
 pub mod grid;
 mod group_loop;
-pub mod group_strip;
 mod groups;
 mod keys;
 mod masks;
@@ -227,7 +227,7 @@ impl Default for Viewport {
 /// One drawing's cell in a timeline row.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct CellInfo {
-    /// The drawing's id, and a number that changes whenever its thumbnail would.
+    /// The drawing's id, and a number that changes whenever its cell's pictures would.
     pub id: u64,
     pub version: u64,
     pub start: u32,

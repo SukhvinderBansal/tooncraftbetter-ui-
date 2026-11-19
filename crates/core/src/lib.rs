@@ -977,13 +977,6 @@ impl Session {
         self.edit(|e| e.timeline())
     }
 
-    /// Drawing `drawing`'s thumbnail on row `row`, `width` × `height` pixels (see
-    /// [`CellInfo::version`] for when to ask again).
-    pub fn thumbnail(&self, row: u32, drawing: u64, width: u32, height: u32) -> Option<Thumbnail> {
-        let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
-        self.edit(|e| e.thumbnail(row as usize, drawing, w, h)).map(|pixels| Thumbnail { width: w, height: h, pixels })
-    }
-
     // ---- the current drawing's layers ----
 
     /// The current drawing's layers, the top one first.

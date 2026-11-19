@@ -2962,13 +2962,6 @@ impl Editor {
         }
     }
 
-    /// Drawing `id`'s thumbnail on row `row`, `width` × `height` pixels, premultiplied RGBA.
-    pub fn thumbnail(&self, row: usize, id: Id, width: u32, height: u32) -> Option<Vec<u8>> {
-        let row = self.clip()?.layers.get(row)?;
-        let d = row.drawings.get(row.drawing_index(id)?)?;
-        Some(tooncraft_engine::thumbnail::render(d, width, height))
-    }
-
     /// The frame to draw: the paper, then each visible row from the bottom up, with the onion
     /// skin's neighbours behind or in front of the selected row's drawing (and any row that has
     /// its own onion skin on), never while playing. Layers and rows with effects show what their

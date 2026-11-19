@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,6 +59,8 @@ import io.github.artcraftandroid.tooncraft.core.KeyRowInfo
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.RowInfo
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.StripPicture
+import io.github.artcraftandroid.tooncraft.core.Thumbnail
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.fitPicture
@@ -84,16 +88,14 @@ private fun gripCells(tl: TimelineInfo): List<Pair<Int, Grip>> = tl.rows.flatMap
 }
 
 private class Thumbs {
-    private val kept = HashMap<ULong, Triple<ULong, IntSize, ImageBitmap>>()
+    /** The pictures along drawings' cells: by drawing and its frame, the version made and the picture (none: nothing shows there). */
+    private val drawings = HashMap<Pair<ULong, UInt>, Pair<ULong, ImageBitmap?>>()
 
-    fun get(s: Session, row: Int, cell: CellInfo, size: IntSize): ImageBitmap? {
-        kept[cell.id]?.let { (version, at, image) -> if (version == cell.version && at == size) return image }
-        val t = s.thumbnail(row.toUInt(), cell.id, size.width.toUInt(), size.height.toUInt()) ?: return null
-        // the core's pixels are premultiplied RGBA, as a bitmap keeps them
-        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
-        val image = bitmap.asImageBitmap()
-        kept[cell.id] = Triple(cell.version, size, image)
+    fun drawing(s: Session, row: Int, cell: CellInfo, frame: UInt): ImageBitmap? {
+        val key = cell.id to frame
+        drawings[key]?.let { (version, image) -> if (version == cell.version) return image }
+        val image = s.drawingPicture(row.toUInt(), cell.id, frame)?.let(::bitmap)
+        drawings[key] = cell.version to image
         return image
     }
 
@@ -103,13 +105,16 @@ private class Thumbs {
     fun group(s: Session, row: RowInfo, frame: UInt): ImageBitmap? {
         val key = row.id to frame
         groups[key]?.let { (version, image) -> if (version == row.groupVersion) return image }
-        val image = s.groupPicture(row.index, frame)?.let { t ->
-            val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
-            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
-            bitmap.asImageBitmap()
-        }
+        val image = s.groupPicture(row.index, frame)?.let(::bitmap)
         groups[key] = row.groupVersion to image
         return image
+    }
+
+    /** A picture from the core as a bitmap: its pixels are premultiplied RGBA, as a bitmap keeps them. */
+    private fun bitmap(t: Thumbnail): ImageBitmap {
+        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
+        return bitmap.asImageBitmap()
     }
 }
 
@@ -503,22 +508,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 val gx = x(row.spanStart)
                 val gw = x(maxOf(end, row.spanStart) + 1u) - u - gx
                 drawRoundRect(rgb(t.foreground).copy(alpha = z.groupCellAlpha), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
-                // its pictures, each fitted into its place, cut at the cell's end
-                clipRect(gx, y, gx + gw, y + rowH - u) {
-                    for (pic in s.groupStrip(row.index, fw)) {
-                        val px = gx + pic.x * u
-                        val pw = pic.width * u
-                        if (px > size.width || px + pw < 0f) continue
-                        val image = thumbs.group(s, row, pic.frame) ?: continue
-                        val fit = fitPicture(image.width.toFloat(), image.height.toFloat(), pw, rowH - u)
-                        if (fit.size < 4 || fit[2] < 1f || fit[3] < 1f) continue
-                        drawImage(
-                            image,
-                            dstOffset = IntOffset((px + fit[0]).toInt(), (y + fit[1]).toInt()),
-                            dstSize = IntSize(fit[2].toInt(), fit[3].toInt()),
-                        )
-                    }
-                }
+                stripPictures(s.groupStrip(row.index, fw), gx, y, gw, rowH - u, 1f) { thumbs.group(s, row, it) }
             }
             for (cell in row.cells) {
                 if (cell.id !in hidden) drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, fw, 1f)
@@ -623,19 +613,38 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     }
 }
 
-/** Drawing [cell] of row [row] with its top left at [x], [y] (pixels), at [alpha]: its picture over the checker on its first frame, over the held frames' grey after. */
+/** Drawing [cell] of row [row] with its top left at [x], [y] (pixels), at [alpha]: one rounded grey cell over its frames, the paper (the checker) under its first picture, and its pictures along it. */
 private fun DrawScope.drawingCell(s: Session, thumbs: Thumbs, row: Int, cell: CellInfo, x: Float, y: Float, fw: Float, alpha: Float) {
-    val t = Look.theme
     val u = density
     val rowH = Look.sizes.timelineRow * u
+    val w = cellWidth(cell.length, fw) * u
     if (cell.clear) return // an empty drawing shows as an empty frame
-    if (x > size.width || x + cellWidth(cell.length, fw) * u < 0f) return
-    val slot = IntSize(((fw - 1) * u).toInt().coerceAtLeast(1), rowH.toInt())
-    val image = thumbs.get(s, row, cell, slot)
-    for (k in 0 until cell.length.toInt()) {
-        val sx = x + k * fw * u
-        if (k == 0) checker(sx, y, (fw - 1) * u, rowH, alpha) else drawRect(rgb(t.cellHold), Offset(sx, y), Size((fw - 1) * u, rowH), alpha = alpha)
-        if (image != null) drawImage(image, dstOffset = IntOffset(sx.toInt(), y.toInt()), dstSize = slot, alpha = alpha)
+    if (x > size.width || x + w < 0f) return
+    drawRoundRect(rgb(Look.theme.cellHold), Offset(x, y), Size(w, rowH), CornerRadius(Look.sizes.cellRadius * u), alpha = alpha)
+    val strip = s.drawingStrip(row.toUInt(), cell.id, fw)
+    val first = minOf((strip.firstOrNull()?.width ?: (fw - 1)) * u, w)
+    checker(x, y, first, rowH, alpha)
+    stripPictures(strip, x, y, w, rowH, alpha) { thumbs.drawing(s, row, cell, it) }
+}
+
+/** The pictures [strip] lays along a cell at [x], [y] (pixels), [w] × [h] (each place from the cell's left, its full height), each [image] gives for its frame fitted into its place, centred, cut at the cell's end, at [alpha]; those off the screen are skipped. */
+private fun DrawScope.stripPictures(strip: List<StripPicture>, x: Float, y: Float, w: Float, h: Float, alpha: Float, image: (UInt) -> ImageBitmap?) {
+    val u = density
+    clipRect(x, y, x + w, y + h) {
+        for (pic in strip) {
+            val px = x + pic.x * u
+            val pw = pic.width * u
+            if (px > size.width || px + pw < 0f) continue
+            val picture = image(pic.frame) ?: continue
+            val fit = fitPicture(picture.width.toFloat(), picture.height.toFloat(), pw, h)
+            if (fit.size < 4 || fit[2] < 1f || fit[3] < 1f) continue
+            drawImage(
+                picture,
+                dstOffset = IntOffset((px + fit[0]).toInt(), (y + fit[1]).toInt()),
+                dstSize = IntSize(fit[2].toInt(), fit[3].toInt()),
+                alpha = alpha,
+            )
+        }
     }
 }
 
@@ -656,15 +665,17 @@ private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs,
     drawingCell(s, thumbs, cell.row.toInt(), info.copy(length = cell.length), x, y, fw, cell.alpha)
 }
 
-/** A 5-unit checker of the thumbnails' light and dark squares, at [alpha]. */
+/** The paper under a drawing's first picture: a 5-unit checker of the light and dark squares (the light one first), its corners rounded as the cell's, at [alpha]. */
 private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float, alpha: Float = 1f) {
     val t = Look.theme
     val sq = 5 * density
-    drawRect(rgb(t.checkerLight), Offset(x, y), Size(w, h), alpha = alpha)
-    clipRect(x, y, x + w, y + h) {
+    val r = minOf(Look.sizes.cellRadius * density, w / 2, h / 2)
+    val rounded = Path().apply { addRoundRect(RoundRect(x, y, x + w, y + h, CornerRadius(r))) }
+    drawRoundRect(rgb(t.checkerLight), Offset(x, y), Size(w, h), CornerRadius(r), alpha = alpha)
+    clipPath(rounded) {
         var j = 0
         while (j * sq < h) {
-            var i = j % 2
+            var i = (j + 1) % 2
             while (i * sq < w) {
                 drawRect(rgb(t.checkerDark), Offset(x + i * sq, y + j * sq), Size(sq, sq), alpha = alpha)
                 i += 2

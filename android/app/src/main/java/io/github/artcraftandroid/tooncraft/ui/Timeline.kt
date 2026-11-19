@@ -653,12 +653,12 @@ private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs,
     val u = density
     if (cell.group) {
         val z = Look.sizes
-        drawRoundRect(
-            rgb(Look.theme.foreground).copy(alpha = z.groupCellAlpha * cell.alpha),
-            Offset(x, y),
-            Size(cellWidth(cell.length, fw) * u, (z.timelineRow - 1) * u),
-            CornerRadius(z.cellRadius * u),
-        )
+        val w = cellWidth(cell.length, fw) * u
+        val h = (z.timelineRow - 1) * u
+        drawRoundRect(rgb(Look.theme.foreground).copy(alpha = z.groupCellAlpha * cell.alpha), Offset(x, y), Size(w, h), CornerRadius(z.cellRadius * u))
+        // its pictures go with it
+        val row = tl.rows.firstOrNull { it.index == cell.row && it.group } ?: return
+        stripPictures(s.groupStrip(row.index, fw), x, y, w, h, cell.alpha) { thumbs.group(s, row, it) }
         return
     }
     val info = tl.rows.firstOrNull { it.index == cell.row }?.cells?.firstOrNull { it.id == cell.id } ?: return

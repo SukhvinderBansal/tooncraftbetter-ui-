@@ -5,8 +5,9 @@
 //! every block of extra information is padded with one to four zero bytes. A frame animation or
 //! a video timeline adds its resources and each record's time (as Photoshop's descriptors).
 
-use crate::brush::BlendMode;
+use crate::brush::{BlendMode, LineCap, LineJoin};
 use crate::raster::Raster;
+use crate::vector::StrokeAlign;
 
 /// The resolution written, pixels an inch both ways.
 pub const DPI: u32 = 72;
@@ -29,6 +30,30 @@ pub struct PsdLayer<'a> {
     pub alpha_locked: bool,
     /// When it shows, in a frame animation or a video timeline.
     pub timing: Option<Timing>,
+}
+
+/// A shape as a PSD keeps it: its path (canvas pixels) and how it is filled and stroked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PsdShape {
+    /// Each part of the path: whether it is closed, and its points, each as the control point
+    /// before it, the point, and the control point after it.
+    pub subpaths: Vec<(bool, Vec<[[f32; 2]; 3]>)>,
+    /// The fill's colour (0..255 a part), none when it isn't filled.
+    pub fill: Option<[f32; 3]>,
+    pub stroke: Option<PsdStroke>,
+}
+
+/// A shape's stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PsdStroke {
+    /// Its colour, 0..255 a part, and its opacity, 0..1.
+    pub colour: [f32; 3],
+    pub opacity: f32,
+    /// Its full width, canvas pixels.
+    pub width: f32,
+    pub cap: LineCap,
+    pub join: LineJoin,
+    pub align: StrokeAlign,
 }
 
 /// When a record shows.
@@ -57,6 +82,8 @@ pub enum PsdKind<'a> {
     Pixels(&'a Raster),
     /// One opaque colour over the whole canvas (the paper).
     Solid([u8; 3]),
+    /// A shape kept as a path, filled and stroked (no pixels).
+    Shape(&'a PsdShape),
     /// The start of a folder: the layers after it, up to its [`PsdKind::GroupEnd`], are in it;
     /// `scene` a video timeline's row of clips.
     GroupStart {
@@ -268,6 +295,12 @@ fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32
         tagged(&mut extra, b"luni", &luni);
         // the reference point: none
         tagged(&mut extra, b"fxrp", &[0; 16]);
+        if let PsdKind::Shape(shape) = layer.kind {
+            tagged(&mut extra, b"vmsk", &vector_mask(shape, width, height));
+            let fill = shape.fill.unwrap_or([0.0; 3]);
+            tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb(fill))])));
+            tagged(&mut extra, b"vstk", &versioned(&stroke_style(shape)));
+        }
         if let Some(t) = layer.timing {
             tagged(&mut extra, b"shmd", &metadata(t, id));
         }
@@ -302,7 +335,13 @@ pub enum Value {
     Bool(bool),
     /// A nested descriptor (class `null`).
     Object(Vec<(&'static str, Value)>),
+    /// A nested descriptor of a class.
+    Class(&'static str, Vec<(&'static str, Value)>),
     List(Vec<Value>),
+    /// A choice: its type and value.
+    Enum(&'static str, &'static str),
+    /// A number in a unit (`#Pxl`, `#Prc`, `#Pnt`...).
+    Unit(&'static [u8; 4], f64),
 }
 
 /// A key: a four-letter one as a zero length and its letters, a longer one as its length and
@@ -331,6 +370,20 @@ fn value(out: &mut Vec<u8>, v: &Value) {
             out.extend_from_slice(b"Objc");
             out.extend_from_slice(&descriptor(items));
         }
+        Value::Class(class, items) => {
+            out.extend_from_slice(b"Objc");
+            out.extend_from_slice(&classed(class, items));
+        }
+        Value::Enum(kind, v) => {
+            out.extend_from_slice(b"enum");
+            key(out, kind);
+            key(out, v);
+        }
+        Value::Unit(unit, v) => {
+            out.extend_from_slice(b"UntF");
+            out.extend_from_slice(*unit);
+            out.extend_from_slice(&v.to_be_bytes());
+        }
         Value::List(items) => {
             out.extend_from_slice(b"VlLs");
             put32(out, u32::try_from(items.len()).unwrap_or(0));
@@ -343,9 +396,14 @@ fn value(out: &mut Vec<u8>, v: &Value) {
 
 /// A descriptor: an empty name, the class `null`, and its items.
 pub fn descriptor(items: &[(&'static str, Value)]) -> Vec<u8> {
+    classed("null", items)
+}
+
+/// A descriptor of class `class`: an empty name, the class, and its items.
+fn classed(class: &str, items: &[(&'static str, Value)]) -> Vec<u8> {
     let mut out = Vec::new();
     unicode(&mut out, "", false);
-    key(&mut out, "null");
+    key(&mut out, class);
     put32(&mut out, u32::try_from(items.len()).unwrap_or(0));
     for (k, v) in items {
         key(&mut out, k);
@@ -366,6 +424,101 @@ fn timecode(frames: i64, fps: u32) -> Value {
     let n = i32::try_from(frames.saturating_mul(100)).unwrap_or(i32::MAX);
     let d = i32::try_from(u64::from(fps.max(1)) * 100).unwrap_or(i32::MAX);
     Value::Object(vec![("numerator", Value::Long(n)), ("denominator", Value::Long(d))])
+}
+
+/// A colour (0..255 a part) as a descriptor's RGB colour.
+fn rgb([r, g, b]: [f32; 3]) -> Value {
+    let part = |v: f32| Value::Double(f64::from(v.clamp(0.0, 255.0)));
+    Value::Class("RGBC", vec![("Rd  ", part(r)), ("Grn ", part(g)), ("Bl  ", part(b))])
+}
+
+/// A shape's path as a vector mask: its version 3, no flags, the fill rule records, then each part's
+/// length record and points (each the control before, the point and the control after, as
+/// fractions of the canvas's height and width in 8.24 fixed point).
+fn vector_mask(shape: &PsdShape, width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    put32(&mut out, 3);
+    put32(&mut out, 0);
+    let record = |out: &mut Vec<u8>, selector: u16, data: &[u8]| {
+        put16(out, selector);
+        out.extend_from_slice(data);
+        out.extend(std::iter::repeat_n(0, 24 - data.len().min(24)));
+    };
+    record(&mut out, 6, &[]);
+    record(&mut out, 8, &[]);
+    let fixed = |v: f32, side: u32| ((v / side.max(1) as f32) * 16_777_216.0).round() as i32;
+    for (closed, points) in &shape.subpaths {
+        let count = u16::try_from(points.len()).unwrap_or(u16::MAX);
+        record(&mut out, if *closed { 0 } else { 3 }, &count.to_be_bytes());
+        for knot in points {
+            let mut data = Vec::new();
+            for [x, y] in knot {
+                data.extend_from_slice(&fixed(*y, height).to_be_bytes());
+                data.extend_from_slice(&fixed(*x, width).to_be_bytes());
+            }
+            // a smooth point (its controls in a line through it) linked, else not
+            let [a, p, b] = knot;
+            let cross = (a[0] - p[0]) * (b[1] - p[1]) - (a[1] - p[1]) * (b[0] - p[0]);
+            let linked = cross.abs() < 1e-3 && a != p && b != p;
+            let selector = match (*closed, linked) {
+                (true, true) => 1,
+                (true, false) => 2,
+                (false, true) => 4,
+                (false, false) => 5,
+            };
+            record(&mut out, selector, &data);
+        }
+    }
+    out
+}
+
+/// A shape's stroke style: whether it is stroked and filled, the stroke's width, ends, corners,
+/// side of the path, opacity and colour.
+fn stroke_style(shape: &PsdShape) -> Vec<u8> {
+    let s = shape.stroke.unwrap_or(PsdStroke {
+        colour: [0.0; 3],
+        opacity: 1.0,
+        width: 1.0,
+        cap: LineCap::Butt,
+        join: LineJoin::Miter,
+        align: StrokeAlign::Center,
+    });
+    let cap = match s.cap {
+        LineCap::Butt => "strokeStyleButtCap",
+        LineCap::Round => "strokeStyleRoundCap",
+        LineCap::Square => "strokeStyleSquareCap",
+    };
+    let join = match s.join {
+        LineJoin::Miter => "strokeStyleMiterJoin",
+        LineJoin::Round => "strokeStyleRoundJoin",
+        LineJoin::Bevel => "strokeStyleBevelJoin",
+    };
+    let align = match s.align {
+        StrokeAlign::Inside => "strokeStyleAlignInside",
+        StrokeAlign::Center => "strokeStyleAlignCenter",
+        StrokeAlign::Outside => "strokeStyleAlignOutside",
+    };
+    classed(
+        "strokeStyle",
+        &[
+            ("strokeStyleVersion", Value::Long(2)),
+            ("strokeEnabled", Value::Bool(shape.stroke.is_some())),
+            ("fillEnabled", Value::Bool(shape.fill.is_some())),
+            ("strokeStyleLineWidth", Value::Unit(b"#Pxl", f64::from(s.width))),
+            ("strokeStyleLineDashOffset", Value::Unit(b"#Pnt", 0.0)),
+            ("strokeStyleMiterLimit", Value::Double(100.0)),
+            ("strokeStyleLineCapType", Value::Enum("strokeStyleLineCapType", cap)),
+            ("strokeStyleLineJoinType", Value::Enum("strokeStyleLineJoinType", join)),
+            ("strokeStyleLineAlignment", Value::Enum("strokeStyleLineAlignment", align)),
+            ("strokeStyleScaleLock", Value::Bool(false)),
+            ("strokeStyleStrokeAdjust", Value::Bool(false)),
+            ("strokeStyleLineDashSet", Value::List(Vec::new())),
+            ("strokeStyleBlendMode", Value::Enum("BlnM", "Nrml")),
+            ("strokeStyleOpacity", Value::Unit(b"#Prc", f64::from(s.opacity.clamp(0.0, 1.0) * 100.0))),
+            ("strokeStyleContent", Value::Class("solidColorLayer", vec![("Clr ", rgb(s.colour))])),
+            ("strokeStyleResolution", Value::Double(f64::from(DPI))),
+        ],
+    )
 }
 
 /// A whole number as a long.

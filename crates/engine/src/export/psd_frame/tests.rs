@@ -226,3 +226,64 @@ fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
     };
     assert_eq!((span(&f.records[2]), span(&f.records[3]), span(&f.records[0])), (0, 200, 0));
 }
+
+#[test]
+fn a_vector_layer_is_kept_as_a_closed_folder_of_its_shapes_unless_rasterized() {
+    use crate::colour::Rgba;
+    use crate::geom::Vec2;
+    use crate::vector::{Paint, VectorShape};
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    let mut v = p.new_vector_layer("Ink");
+    let square = vec![Vec2::new(5.0, 2.0), Vec2::new(10.0, 2.0), Vec2::new(10.0, 7.0), Vec2::new(5.0, 7.0)];
+    let mut outlined = VectorShape::filled(std::slice::from_ref(&square), Rgba::new(1.0, 0.0, 0.0, 1.0));
+    outlined.fill = Paint::None;
+    outlined.stroke = Paint::Colour(Rgba::new(0.0, 0.0, 1.0, 0.5));
+    outlined.stroke_width = 3.0;
+    let art = v.vector.as_mut().unwrap();
+    art.shapes = vec![VectorShape::filled(&[square], Rgba::new(1.0, 0.0, 0.0, 1.0)), outlined];
+    v.redraw();
+    // moved right by 2: its paths with it
+    v.transform.position.x += 2.0;
+    clip.layers[0].drawings[0].layers = vec![v];
+    let f = export(&clip, PsdSettings::default());
+    // bottom first: the paper, the folder's end, the filled shape, the outlined one, the folder (named
+    // after the row: the drawing's one layer)
+    let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Background", "</Group Layer>", "Layer 1", "Layer 1", "Layer 1"]);
+    let folder = &f.records[4];
+    assert_eq!(&folder.block(b"lsct").unwrap()[..4], &[0, 0, 0, 2]);
+    let [filled, outlined] = [&f.records[2], &f.records[3]];
+    assert!(filled.channels.is_empty() && filled.rect == [0; 4]);
+    // the path: version 3, the fill rule records, a closed part of four points, at fractions of the
+    // canvas (x 7 of 20 = 0.35, y 2 of 10 = 0.2)
+    let mask = filled.block(b"vmsk").unwrap();
+    assert_eq!(&mask[..8], &[0, 0, 0, 3, 0, 0, 0, 0]);
+    let record = |k: usize| &mask[8 + 26 * k..8 + 26 * (k + 1)];
+    assert_eq!((&record(0)[..2], &record(1)[..2]), (&[0, 6][..], &[0, 8][..]));
+    assert_eq!(&record(2)[..4], &[0, 0, 0, 4]);
+    let anchor = record(3);
+    let fixed = |at: usize| i32::from_be_bytes(anchor[at..at + 4].try_into().unwrap()) as f64 / 16_777_216.0;
+    assert_eq!(&anchor[..2], &[0, 2]);
+    assert!((fixed(10) - 0.2).abs() < 1e-6 && (fixed(14) - 0.35).abs() < 1e-6);
+    // the fill's colour; the stroke style: no stroke for the filled, a half-blue stroke 3 wide for
+    // the outlined, its fill off
+    let soco = filled.block(b"SoCo").unwrap();
+    assert!(soco.windows(4).any(|w| w == b"RGBC"));
+    let vstk = |r: &crate::export::psd::tests::Rec| r.block(b"vstk").unwrap().to_vec();
+    let enabled = |d: &[u8], k: &str| {
+        let at = d.windows(k.len()).position(|w| w == k.as_bytes()).unwrap() + k.len();
+        assert_eq!(&d[at..at + 4], b"bool");
+        d[at + 4] == 1
+    };
+    let (a, b) = (vstk(filled), vstk(outlined));
+    assert_eq!((enabled(&a, "strokeEnabled"), enabled(&a, "fillEnabled")), (false, true));
+    assert_eq!((enabled(&b, "strokeEnabled"), enabled(&b, "fillEnabled")), (true, false));
+    let width = b.windows(20).position(|w| w == b"strokeStyleLineWidth").unwrap() + 20;
+    assert_eq!(&b[width..width + 8], b"UntF#Pxl");
+    assert_eq!(f64::from_be_bytes(b[width + 8..width + 16].try_into().unwrap()), 3.0);
+    // rasterized: one layer of pixels
+    let flat = export(&clip, PsdSettings { rasterize_vectors: true, ..PsdSettings::default() });
+    assert_eq!(flat.records.len(), 2);
+    assert_eq!(flat.records[1].pixel(9, 4), RED);
+}

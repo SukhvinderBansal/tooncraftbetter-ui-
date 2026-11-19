@@ -885,7 +885,11 @@ impl ExportJob {
             quality: p.jpeg_quality,
             output,
             project_file: s.project_file,
-            psd: PsdSettings { rasterize_effects: p.psd.rasterize_effects, rows_as_folders: p.psd.groups },
+            psd: PsdSettings {
+                rasterize_effects: p.psd.rasterize_effects,
+                rows_as_folders: p.psd.groups,
+                rasterize_vectors: p.psd.rasterize_vectors,
+            },
             result,
         };
         Ok((job, info))

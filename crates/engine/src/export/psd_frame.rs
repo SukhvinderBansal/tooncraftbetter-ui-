@@ -15,7 +15,7 @@
 //! only. A video timeline: each row a row of clips (an open folder) holding each of its drawings,
 //! each lasting its frames; a drawing of several layers laid together as one.
 
-use super::psd::{PsdKind, PsdLayer, PsdTimeline, Timing, psd};
+use super::psd::{PsdKind, PsdLayer, PsdShape, PsdStroke, PsdTimeline, Timing, psd};
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::group_loop::RowTime;
@@ -32,6 +32,8 @@ pub struct PsdSettings {
     pub rasterize_effects: bool,
     /// Every row as a folder of its own, its layers keeping their own names.
     pub rows_as_folders: bool,
+    /// Vector layers as pixels (else each a closed folder of its shapes, kept as paths).
+    pub rasterize_vectors: bool,
 }
 
 /// The word a frame animation's folders are named with, before their number.
@@ -41,6 +43,7 @@ pub const FRAME_FOLDER: &str = "Frame";
 enum Part {
     Pixels(Raster),
     Solid([u8; 3]),
+    Shape(PsdShape),
     Start { open: bool, scene: bool },
     End,
 }
@@ -86,6 +89,7 @@ fn write(entries: &[Entry], canvas: (u32, u32), app: &str, composite: &[u8], tim
             kind: match &e.part {
                 Part::Pixels(r) => PsdKind::Pixels(r),
                 Part::Solid(c) => PsdKind::Solid(*c),
+                Part::Shape(shape) => PsdKind::Shape(shape),
                 Part::Start { open, scene } => PsdKind::GroupStart { open: *open, scene: *scene },
                 Part::End => PsdKind::GroupEnd,
             },
@@ -319,6 +323,23 @@ impl Walk<'_> {
                         out.push(Entry::end());
                     }
                 }
+            } else if let Some(art) =
+                l.vector.as_ref().filter(|_| !self.settings.rasterize_vectors && effected.is_none())
+            {
+                // a vector layer kept as its shapes: a closed folder of them, the top one first
+                let m = row.world_at(l, time, local, self.clip.fps, true);
+                let blend = if l.blend.is_pass_through() { None } else { Some(l.blend.mode()) };
+                out.push(entry(Part::Start { open: false, scene: false }, blend));
+                for shape in art.shapes.iter().rev() {
+                    let record = Entry {
+                        opacity: 1.0,
+                        clipped: false,
+                        alpha_locked: false,
+                        ..entry(Part::Shape(psd_shape(shape, m)), Some(BlendMode::Normal))
+                    };
+                    out.push(record);
+                }
+                out.push(Entry::end());
             } else {
                 let m = row.world_at(l, time, local, self.clip.fps, true);
                 let pixels = self.placed(effected.unwrap_or(&l.pixels), m);
@@ -400,6 +421,42 @@ impl Walk<'_> {
             i = end.max(i + 1);
         }
     }
+}
+
+/// A vector shape as a PSD keeps it, where `m` puts it on the canvas: its path's points and
+/// controls, its fill's colour and its stroke (its width scaled with `m`).
+fn psd_shape(shape: &crate::vector::VectorShape, m: crate::geom::Affine) -> PsdShape {
+    let at = |p: crate::geom::Vec2| {
+        let q = m.apply(p);
+        [q.x, q.y]
+    };
+    let subpaths = shape
+        .subpaths
+        .iter()
+        .map(|sp| {
+            let points = sp
+                .points
+                .iter()
+                .map(|p| [at(p.inward.unwrap_or(p.at)), at(p.at), at(p.outward.unwrap_or(p.at))])
+                .collect();
+            (sp.closed, points)
+        })
+        .collect();
+    let rgb = |c: crate::colour::Rgba| [c.r, c.g, c.b].map(|v| v.clamp(0.0, 1.0) * 255.0);
+    let fill = (!shape.fill.is_none()).then(|| shape.fill.colour()).flatten().map(rgb);
+    let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
+    let stroke =
+        (!shape.stroke.is_none() && shape.stroke_width > 0.0).then(|| shape.stroke.colour()).flatten().map(|c| {
+            PsdStroke {
+                colour: rgb(c),
+                opacity: c.a.clamp(0.0, 1.0),
+                width: shape.stroke_width * if scale.is_finite() { scale } else { 1.0 },
+                cap: shape.cap,
+                join: shape.join,
+                align: shape.align,
+            }
+        });
+    PsdShape { subpaths, fill, stroke }
 }
 
 #[cfg(test)]

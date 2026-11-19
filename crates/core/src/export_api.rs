@@ -571,7 +571,9 @@ impl State {
             }
         }
         let height = cards.iter().map(|c| c.height).sum::<f32>() + CARD_GAP * cards.len().saturating_sub(1) as f32;
-        ExportPage { tab, cards, height, can_export: tab != ExportTab::Psd }
+        // of the PSD modes, Single Frame and PSD Sequence are made
+        let psd_made = matches!(p.psd.mode, PsdMode::SingleFrame | PsdMode::PsdSequence);
+        ExportPage { tab, cards, height, can_export: tab != ExportTab::Psd || psd_made }
     }
 
     /// The project file's size: as saved, else as it would be written.
@@ -1133,7 +1135,7 @@ pub fn export_overlay() -> ExportOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::ExportJobKind;
+    use crate::export::{ExportJobKind, PSD_MIME, psd_sequence_name};
 
     fn session() -> std::sync::Arc<Session> {
         let s = Session::with_canvas(200, 100, 24);
@@ -1177,8 +1179,13 @@ mod tests {
             row(&page, ExportControl::InfoResolution).unwrap().kind,
             ExportRowKind::Value { text: "200 x 100px".into() }
         );
+        // PSD: Single Frame and PSD Sequence export; the timelines not yet
         s.set_export_tab(ExportTab::Psd);
+        assert!(s.export_page(true).can_export);
+        s.export_choose(ExportControl::PsdMode, 1);
         assert!(!s.export_page(true).can_export);
+        s.export_choose(ExportControl::PsdMode, 3);
+        assert!(s.export_page(true).can_export);
     }
 
     #[test]
@@ -1278,6 +1285,52 @@ mod tests {
         s.export_cancel();
         assert_eq!(s.export_step(), Err(ExportError::Nothing));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_psd_is_one_frame_layered_and_a_psd_sequence_a_folder_of_them() {
+        // a drawing held over two frames
+        let s = Session::with_canvas(200, 100, 24);
+        s.extend_drawing();
+        s.export_open();
+        s.set_export_tab(ExportTab::Psd);
+        let dir = folder("psd");
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!((info.kind, info.steps, info.width, info.height), (ExportJobKind::Files, 1, 200, 100));
+        s.export_step().unwrap();
+        let r = s.export_finish().unwrap();
+        assert_eq!((r.file_name.as_str(), r.mime.as_str(), r.folder), ("Unnamed.psd", PSD_MIME, false));
+        let bytes = std::fs::read(&r.path).unwrap();
+        // EXPORT_KEEP=<file> keeps the PSD, to check with other programs
+        if let Some(keep) = std::env::var_os("EXPORT_KEEP") {
+            std::fs::copy(&r.path, keep).unwrap();
+        }
+        // the canvas's size, RGB; the row's one layer named after it, then the paper
+        assert_eq!(&bytes[..4], b"8BPS");
+        assert_eq!((&bytes[14..18], &bytes[18..22]), (&100u32.to_be_bytes()[..], &200u32.to_be_bytes()[..]));
+        for name in [&b"Layer 1"[..], b"Background"] {
+            assert!(bytes.windows(name.len()).any(|w| w == name));
+        }
+        // a sequence of the two frames: a folder of PSDs numbered with one more digit than the count
+        s.export_choose(ExportControl::PsdMode, 3);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(info.steps, 2);
+        for _ in 0..info.steps {
+            s.export_step().unwrap();
+        }
+        let r = s.export_finish().unwrap();
+        assert!(r.folder);
+        for n in ["Unnamed_01.psd", "Unnamed_02.psd"] {
+            assert!(std::fs::read(Path::new(&r.path).join(n)).unwrap().starts_with(b"8BPS"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn psd_sequences_number_their_files_with_one_more_digit_than_the_count() {
+        assert_eq!(psd_sequence_name("Walk", 1, 24), "Walk_001.psd");
+        assert_eq!(psd_sequence_name("Walk", 24, 24), "Walk_024.psd");
+        assert_eq!(psd_sequence_name("Walk", 3, 9), "Walk_03.psd");
     }
 
     #[test]

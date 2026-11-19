@@ -15,6 +15,7 @@ use tooncraft_engine::export::frames::{self, At, Range};
 use tooncraft_engine::export::gif::{GifOptions, GifWriter};
 use tooncraft_engine::export::image::{self, ImageFormat};
 use tooncraft_engine::export::movie::{Container, MovieWriter};
+use tooncraft_engine::export::psd_frame::{self, PsdSettings};
 use tooncraft_engine::export::render::{self, Resampling};
 use tooncraft_engine::export::yuv;
 use tooncraft_engine::project::{Drawing, Project};
@@ -497,6 +498,32 @@ enum Step {
     Drawing { scene: usize, row: usize, drawing: usize, folder: PathBuf, stem: String, n: usize, count: usize },
     /// The project file.
     ProjectFile,
+    /// A frame as a layered PSD.
+    Psd(At),
+    /// A frame of a sequence of PSDs, saved as file `n` of `count`.
+    PsdFrame { at: At, n: usize, count: usize },
+}
+
+/// The program named in the PSDs it writes.
+pub const APP_NAME: &str = "ToonCraft";
+/// A PSD's media type.
+pub const PSD_MIME: &str = "image/vnd.adobe.photoshop";
+
+/// The name of file `n` of a sequence of `count` PSDs: the number padded to one more digit than
+/// the count has.
+pub fn psd_sequence_name(stem: &str, n: usize, count: usize) -> String {
+    let digits = count.max(1).to_string().len() + 1;
+    format!("{stem}_{n:0digits$}.psd")
+}
+
+/// Frame `at` of `project` as a layered PSD, the project's canvas's size, its flattened picture
+/// drawn at that size.
+pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
+    let canvas = (project.width, project.height);
+    let Some(clip) = project.scenes.get(at.scene) else { return Vec::new() };
+    let shown = project.with_symbols_at(clip, at.frame, canvas);
+    let composite = render::frame(&shown, at.frame, canvas, canvas.0, canvas.1, Resampling::Standard, EFFECT_CAP);
+    psd_frame::frame_psd(&shown, at.frame, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 enum Output {
@@ -521,6 +548,8 @@ pub struct ExportJob {
     output: Output,
     /// The project file's bytes (a Project export), made as the job starts.
     project_file: Vec<u8>,
+    /// How frames go into PSDs.
+    psd: PsdSettings,
     result: ExportResult,
 }
 
@@ -723,7 +752,48 @@ impl ExportJob {
                     },
                 )
             }
-            ExportTab::Psd => return Err(ExportError::Nothing),
+            ExportTab::Psd => {
+                // a PSD is the canvas's size
+                (width, height) = (s.project.width, s.project.height);
+                match p.psd.mode {
+                    PsdMode::SingleFrame => {
+                        steps.extend(at(sheet.frame.clamp(1, total)).map(Step::Psd));
+                        let name = format!("{stem}.psd");
+                        (
+                            Output::Picture,
+                            ExportResult {
+                                path: folder.join(&name).to_string_lossy().into_owned(),
+                                file_name: name,
+                                mime: PSD_MIME.to_owned(),
+                                folder: false,
+                            },
+                        )
+                    }
+                    PsdMode::PsdSequence => {
+                        let dir = folder.join(&stem);
+                        if dir.exists() {
+                            std::fs::remove_dir_all(&dir)?;
+                        }
+                        std::fs::create_dir_all(&dir)?;
+                        let count = (first..=last).count();
+                        steps = (first..=last)
+                            .enumerate()
+                            .filter_map(|(i, n)| at(n).map(|at| Step::PsdFrame { at, n: i + 1, count }))
+                            .collect();
+                        (
+                            Output::Folder,
+                            ExportResult {
+                                path: dir.to_string_lossy().into_owned(),
+                                file_name: stem.clone(),
+                                mime: "inode/directory".to_owned(),
+                                folder: true,
+                            },
+                        )
+                    }
+                    // not made yet
+                    PsdMode::FrameTimeline | PsdMode::VideoTimeline => return Err(ExportError::Nothing),
+                }
+            }
         };
         if steps.is_empty() {
             return Err(ExportError::Nothing);
@@ -751,6 +821,7 @@ impl ExportJob {
             quality: p.jpeg_quality,
             output,
             project_file: s.project_file,
+            psd: PsdSettings { rasterize_effects: p.psd.rasterize_effects, rows_as_folders: p.psd.groups },
             result,
         };
         Ok((job, info))
@@ -805,6 +876,11 @@ impl ExportJob {
                 }
             }
             Step::ProjectFile => crate::write_whole(Path::new(&self.result.path), &self.project_file)?,
+            Step::Psd(at) => crate::write_whole(Path::new(&self.result.path), &psd_of(&self.project, *at, self.psd))?,
+            Step::PsdFrame { at, n, count } => {
+                let name = psd_sequence_name(&file_name(&self.result.file_name), *n, *count);
+                crate::write_whole(&Path::new(&self.result.path).join(name), &psd_of(&self.project, *at, self.psd))?;
+            }
         }
         self.done += 1;
         Ok(self.progress())

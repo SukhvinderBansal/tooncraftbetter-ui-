@@ -668,15 +668,18 @@ mod tests {
     }
 
     #[test]
-    fn tools_meant_for_pixels_leave_a_path_layer_alone() {
+    fn tools_meant_for_pixels_leave_a_path_layer_alone_and_the_fill_recolours_it() {
         let mut e = editor();
         e.select_drawing_layer(1);
         // Lock Transparency is a pixel layer's
         assert!(!e.toggle_layer_alpha_lock(1));
-        // the fill tool does nothing on it
+        // the fill tool recolours its path (the vector fill of path layers), no pixels
         e.tap_tool(Tool::Fill);
         let at = e.view().to_screen().apply(Vec2::new(40.0, 40.0));
-        assert!(!e.stroke_begin(at, 1.0));
+        assert!(e.stroke_begin(at, 1.0));
+        e.stroke_end();
+        let l = &e.current_drawing().unwrap().layers[1];
+        assert_eq!(l.path.as_ref().unwrap().shape.fill, Paint::Colour(e.colour));
         // a brush draws on a new layer above it, inside the group
         e.tap_tool(Tool::Brush);
         let v = e.view().to_screen();

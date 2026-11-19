@@ -7,8 +7,11 @@ use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::VectorFillMode;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
+use tooncraft_engine::project::Project;
 use tooncraft_engine::raster::Raster;
+use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path::Subpath;
+use tooncraft_engine::vector::path_layer::PathArt;
 use tooncraft_engine::vector::{Paint, VectorArt, VectorShape, tools};
 
 use super::Editor;
@@ -205,6 +208,109 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// The fill tool's tap on path layer or vector group `k` of the current drawing (canvas point
+    /// `on_canvas`), working on the path layers of the group it is (or is in; a path layer at the
+    /// top level alone): recolours the path under it (and its connected ones of its colour), or
+    /// fills the closed area round it with a new path layer of the colour, put where a vector
+    /// brush's stroke goes (with Settings' Vector Layer workflow, a new vector layer holding it, at
+    /// the group's top). The fill's press makes it one undo step.
+    /// False when it did nothing (an open area says so).
+    pub(super) fn path_fill(&mut self, k: usize, on_canvas: Vec2) -> bool {
+        let (colour, mode, local, fps) =
+            (self.colour, self.fill.vector_mode, self.local_frame().unwrap_or(0), self.fps());
+        let Some(d) = self.current_drawing() else { return false };
+        let group = if d.layers.get(k).is_some_and(|l| l.is_group()) {
+            Some(k)
+        } else {
+            tooncraft_engine::groups::parent(&d.layers, k)
+        };
+        let members: Vec<usize> = match group {
+            Some(g) => tooncraft_engine::groups::children(&d.layers, g)
+                .into_iter()
+                .filter(|&c| d.layers.get(c).is_some_and(|l| l.visible && l.is_path()))
+                .collect(),
+            None => vec![k],
+        };
+        // what they show, in the space they lie in; the tap brought there
+        let mut art = VectorArt::default();
+        for &c in members.iter().rev() {
+            let Some(l) = d.layers.get(c) else { continue };
+            let Some(path) = l.path.as_ref() else { continue };
+            let mut shape = path.shape_at(&l.keyframes, local).mapped(l.transform_at(local, fps, false).matrix());
+            // a clear fill or stroke is none: it neither takes a tap nor closes an area
+            for paint in [&mut shape.fill, &mut shape.stroke] {
+                if matches!(paint, Paint::Colour(c) if c.a <= 0.0) {
+                    *paint = Paint::None;
+                }
+            }
+            art.shapes.push(shape);
+        }
+        let space = members.first().and_then(|&c| d.layers.get(c)).map(|l| l.groups.clone()).unwrap_or_default();
+        let Some(at) = tooncraft_engine::transform::parents_at(&space, local).inverse().map(|b| b.apply(on_canvas))
+        else {
+            return false;
+        };
+        // shapes are listed bottom first: shape i is member (count - 1 - i)
+        let member_of = |i: usize| members.len().checked_sub(i + 1).and_then(|m| members.get(m)).copied();
+        let recolour = matches!(mode, VectorFillMode::RecolorConnected | VectorFillMode::RecolorTapped);
+        if recolour && let Some(hit) = art.hit(at, 0.0) {
+            let reach = tools::recolour_reach(&art, hit, mode == VectorFillMode::RecolorConnected);
+            let targets: Vec<usize> = reach.into_iter().filter_map(member_of).collect();
+            // (the fill's press makes it one undo step when it ends)
+            let Some(d) = self.current_drawing_mut() else { return false };
+            let mut any = false;
+            for c in &targets {
+                if let Some(l) = d.layers.get_mut(*c)
+                    && let Some(path) = l.path.as_mut()
+                    && tools::recolour(&mut path.shape, colour)
+                {
+                    l.redraw();
+                    any = true;
+                }
+            }
+            return any;
+        }
+        let Some((region, _)) = tools::enclosed(&art, at) else {
+            self.notice = Some(OPEN_AREA);
+            return false;
+        };
+        let shape = VectorShape::filled(&region, colour);
+        let into_groups = self.vector_groups;
+        let e = self;
+        {
+            if into_groups {
+                let Some(at) = e.place_path_stroke(k, false) else { return false };
+                let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(at)) else { return false };
+                l.path = Some(PathArt { shape, ..PathArt::default() });
+                l.redraw();
+                if let Some(c) = l.content_centre() {
+                    l.transform = Transform::still_at(c);
+                }
+                return true;
+            }
+            // a new vector layer at the top of the group (or above the path layer at the top level)
+            let name = {
+                let Some(d) = e.current_drawing() else { return false };
+                Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()))
+            };
+            let mut v = e.project.new_vector_layer(&name);
+            v.vector = Some(VectorArt { shapes: vec![shape] });
+            v.redraw();
+            let Some(d) = e.current_drawing_mut() else { return false };
+            let (at, depth) = match group {
+                Some(g) => (g + 1, d.layers.get(g).map_or(0, |l| l.depth + 1)),
+                None => (k, d.layers.get(k).map_or(0, |l| l.depth)),
+            };
+            v.depth = depth;
+            d.layers.insert(at.min(d.layers.len()), v);
+            d.settle_groups();
+            e.drawing_layer = at;
+            true
+        }
+    }
+}
+
 /// The notice an open area gives the fill tool.
 pub const OPEN_AREA: &str = "The area isn't closed";
 
@@ -331,6 +437,61 @@ mod tests {
         // the smudge leaves a vector layer alone
         e.tap_tool(Tool::Smudge);
         assert!(!drag(&mut e, &[(40.0, 50.0), (60.0, 50.0)]));
+    }
+
+    /// The current drawing's layers: name, depth, and whether each is a path layer.
+    fn tree(e: &Editor) -> Vec<(String, usize, bool)> {
+        e.current_drawing()
+            .map(|d| d.layers.iter().map(|l| (l.name.clone(), l.depth, l.is_path())).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_fill_on_path_layers_fills_a_closed_area_with_a_new_path_layer_or_recolours_a_path() {
+        let mut e = editor();
+        e.set_vector_groups(true);
+        with_mode(&mut e, BrushMode::VectorStroke);
+        e.set_brush_size(0.01);
+        // a closed box of lines: one path layer in a new group
+        drag(&mut e, &[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]);
+        let made = |n: &str, d: usize, p: bool| (n.to_owned(), d, p);
+        assert_eq!(tree(&e), [made("Layer 2", 0, false), made("Shape 1", 1, true), made("Layer 1", 0, false)]);
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        e.set_colour(red);
+        e.tap_tool(Tool::Fill);
+        // inside: a new path layer of the area, filled, right above the path layer chosen
+        let steps = e.history.len();
+        assert!(tap(&mut e, 80.0, 50.0));
+        assert_eq!(e.history.len(), steps + 1);
+        assert_eq!(
+            tree(&e),
+            [made("Layer 2", 0, false), made("Shape 2", 1, true), made("Shape 1", 1, true), made("Layer 1", 0, false)]
+        );
+        let fill = &e.current_drawing().unwrap().layers[1];
+        let shape = &fill.path.as_ref().unwrap().shape;
+        assert_eq!(
+            (shape.fill.clone(), shape.stroke.clone()),
+            (tooncraft_engine::vector::Paint::Colour(red), tooncraft_engine::vector::Paint::None)
+        );
+        assert!(fill.pixels.pixel(80, 50)[3] > 0 && fill.pixels.pixel(10, 50)[3] == 0);
+        // on the line: the path recoloured
+        let blue = Rgba::new(0.0, 0.0, 1.0, 1.0);
+        e.set_colour(blue);
+        e.select_drawing_layer(2);
+        assert!(tap(&mut e, 80.0, 20.0));
+        let line = &e.current_drawing().unwrap().layers[2];
+        assert_eq!(line.path.as_ref().unwrap().shape.stroke, tooncraft_engine::vector::Paint::Colour(blue));
+        // outside: an open area does nothing and says so
+        assert!(!tap(&mut e, 150.0, 50.0));
+        assert_eq!(e.take_notice(), Some(super::OPEN_AREA));
+        // with the Vector Layer workflow a vector layer holds the area, at the group's top
+        assert!(e.undo() && e.undo());
+        e.set_vector_groups(false);
+        e.set_colour(red);
+        e.select_drawing_layer(0);
+        assert!(tap(&mut e, 80.0, 50.0));
+        let d = e.current_drawing().unwrap();
+        assert!(d.layers[1].is_vector() && d.layers[1].depth == 1);
     }
 
     #[test]

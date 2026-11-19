@@ -1405,12 +1405,13 @@ impl Editor {
                 }
                 return true;
             }
-            Tool::Fill if self.group_chosen() || self.is_symbol_layer(self.selected_drawing_layer()) => return false,
+            // a group takes the fill only when it is a vector group (its path layers' fill)
             Tool::Fill
-                if self
-                    .current_drawing()
-                    .and_then(|d| d.layers.get(self.selected_drawing_layer()))
-                    .is_some_and(|l| l.is_path()) =>
+                if self.is_symbol_layer(self.selected_drawing_layer())
+                    || (self.group_chosen()
+                        && !self
+                            .current_drawing()
+                            .is_some_and(|d| d.is_vector_group(self.selected_drawing_layer()))) =>
             {
                 return false;
             }
@@ -1906,6 +1907,12 @@ impl Editor {
         if threshold == self.fill.threshold {
             return;
         }
+        // only pixel fills change with the threshold (a path fill has moved the selection)
+        let pixels = self
+            .current_drawing()
+            .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+            .is_some_and(|l| l.is_pixel());
+        let Some(press) = self.filling.as_mut().filter(|_| pixels) else { return };
         press.stale = true;
         // the previews come no closer than twice the time a fill takes (a tenth to a second)
         let due = press.poured + (2.0 * press.took).clamp(0.1, 1.0);
@@ -1948,6 +1955,14 @@ impl Editor {
             {
                 row.insert(drawing);
             }
+        }
+        // a path layer or a vector group: the vector fill's path layers
+        let k = self.selected_drawing_layer();
+        let paths = self.current_drawing().is_some_and(|d| {
+            d.layers.get(k).is_some_and(|l| l.visible && !l.locked && (l.is_path() || d.is_vector_group(k)))
+        });
+        if paths {
+            return !erasing && self.path_fill(k, on_canvas);
         }
         let target = self
             .current_drawing()

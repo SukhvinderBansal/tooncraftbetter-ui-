@@ -1,13 +1,22 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -27,10 +36,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -41,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +70,9 @@ import io.github.artcraftandroid.tooncraft.core.ClipAddItem
 import io.github.artcraftandroid.tooncraft.core.ClipLibraryItem
 import io.github.artcraftandroid.tooncraft.core.ClipLibraryView
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.ImportFile
+import io.github.artcraftandroid.tooncraft.core.LibraryDropTarget
+import io.github.artcraftandroid.tooncraft.core.LibraryItemKind
 import io.github.artcraftandroid.tooncraft.core.LibraryTab
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.Session
@@ -69,7 +86,9 @@ import io.github.artcraftandroid.tooncraft.core.gridLayout
 import io.github.artcraftandroid.tooncraft.core.librarySizes
 import io.github.artcraftandroid.tooncraft.core.librarySorts
 import io.github.artcraftandroid.tooncraft.core.libraryTabLabel
+import io.github.artcraftandroid.tooncraft.core.libraryImportTypes
 import io.github.artcraftandroid.tooncraft.core.libraryTabs
+import io.github.artcraftandroid.tooncraft.core.newFolderName
 import io.github.artcraftandroid.tooncraft.core.selectBarLayout
 import io.github.artcraftandroid.tooncraft.core.thumbFrame
 import java.nio.ByteBuffer
@@ -93,8 +112,70 @@ private class ClipThumbs {
 private val quiet = MutableInteractionSource()
 
 /**
- * The Library sheet over the editor: the header (Select, the view mode, add folder, "+"), the title,
- * the tabs, the search field, the clips as a grid or a list, select mode with its bar, the view
+ * Where the Library's "+" › Import from Photos ([photos]) and Import from Files get their files: the
+ * system's photo picker and document picker, or, through [LocalLibraryPicker], what a test hands in.
+ * [done] gets the files read and a line for each that couldn't be (off the main thread).
+ */
+fun interface LibraryPicker {
+    fun launch(photos: Boolean, done: (List<ImportFile>, List<String>) -> Unit)
+}
+
+/** A picker in place of the system's (for tests); none: the system's. */
+val LocalLibraryPicker = staticCompositionLocalOf<LibraryPicker?> { null }
+
+/** The files at [uris], each with its name; a line for each that couldn't be read. */
+private fun readPicked(context: Context, uris: List<Uri>): Pair<List<ImportFile>, List<String>> {
+    val resolver = context.contentResolver
+    val files = ArrayList<ImportFile>()
+    val failed = ArrayList<String>()
+    for (uri in uris) {
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment ?: uri.toString()
+        try {
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
+            files.add(ImportFile(name, bytes))
+        } catch (e: Exception) {
+            android.util.Log.e("ToonCraft", "reading $name", e)
+            failed.add("$name: ${e.message}")
+        }
+    }
+    return files to failed
+}
+
+/** The system's pickers: the photo picker (pictures, several) and the document picker (anything, several). */
+@Composable
+private fun rememberSystemLibraryPicker(): LibraryPicker {
+    val context = LocalContext.current.applicationContext
+    val pending = remember { arrayOfNulls<(List<ImportFile>, List<String>) -> Unit>(1) }
+    val deliver = { uris: List<Uri> ->
+        val done = pending[0]
+        pending[0] = null
+        if (done != null && uris.isNotEmpty()) {
+            Thread {
+                val (files, failed) = readPicked(context, uris)
+                done(files, failed)
+            }.start()
+        }
+    }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { deliver(it) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { deliver(it) }
+    return remember(photos, files) {
+        LibraryPicker { isPhotos, done ->
+            pending[0] = done
+            if (isPhotos) {
+                photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } else {
+                files.launch(libraryImportTypes(false).toTypedArray())
+            }
+        }
+    }
+}
+
+/**
+ * The Library sheet over the editor: the header (Select, the view mode, add folder, "+"), the title
+ * (or the open folder's name with its back chevron), the tabs, the search field, the folders and
+ * clips as a grid or a list, cells held and dragged into folders, select mode with its bar, the view
  * popover, the "+" menu and the New Animation Clip sheet. What each does, and the sizes, are the
  * core's (`editor::clip_library`, `clips_api`, the projects screen's `projects`).
  */
@@ -109,6 +190,25 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     var popover by remember { mutableStateOf<ClipPop?>(null) }
     var form by remember { mutableStateOf<ProjectConfig?>(null) }
     var renaming by remember { mutableStateOf<Pair<ULong, String>?>(null) }
+    val scroll = rememberScrollState()
+    // a drag of cells: where the pointer is (in units on the screen) and what is under it
+    var dragAt by remember { mutableStateOf<Offset?>(null) }
+    var dragTarget by remember { mutableStateOf<LibraryDropTarget>(LibraryDropTarget.Outside) }
+    // what the last import couldn't take in
+    var message by remember { mutableStateOf<String?>(null) }
+    val system = rememberSystemLibraryPicker()
+    val picker = LocalLibraryPicker.current ?: system
+    val main = remember { Handler(Looper.getMainLooper()) }
+    val startImport = { photos: Boolean ->
+        picker.launch(photos) { files, failed ->
+            val report = if (files.isEmpty()) null else s.importIntoLibrary(files)
+            val lines = failed + (report?.failed ?: emptyList())
+            main.post {
+                if (lines.isNotEmpty()) message = lines.joinToString("\n")
+                vm.changed()
+            }
+        }
+    }
     BackHandler {
         when {
             form != null -> form = null
@@ -136,7 +236,83 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
         }
         ViewMode.LIST -> view.items.size * z.listRow
     }
-    Box(Modifier.offset(0.dp, areaTop.dp).size(w.dp, (h - areaTop - barH).coerceAtLeast(0f).dp).verticalScroll(rememberScrollState())) {
+    val density = LocalDensity.current.density
+    // what lies under a point on the screen: a cell, the back button, the cells' ground or nothing
+    val targetAt = rememberUpdatedState { at: Offset ->
+        val areaBottom = h - barH
+        val cy = at.y - areaTop + scroll.value / density
+        when {
+            view.inFolder && at.y >= top && at.y <= top + z.header && at.x <= w / 2f -> LibraryDropTarget.Back
+            at.y < areaTop || at.y > areaBottom -> LibraryDropTarget.Outside
+            view.view == ViewMode.GRID -> {
+                val gy = cy - (z.gridTop - z.listTop)
+                val pitchX = grid.cellWidth + grid.gap
+                val col = kotlin.math.floor((at.x - z.inset) / pitchX).toInt()
+                val row = kotlin.math.floor(gy / grid.pitch).toInt()
+                val inside = gy >= 0f && col in 0 until columns && at.x - z.inset - col * pitchX <= grid.cellWidth &&
+                    gy - row * grid.pitch <= Projects.CELL_HEIGHT
+                val item = view.items.getOrNull(row * columns + col)
+                if (inside && item != null) LibraryDropTarget.Item(item.id) else LibraryDropTarget.Grid
+            }
+            else -> view.items.getOrNull(kotlin.math.floor(cy / z.listRow).toInt())?.let { LibraryDropTarget.Item(it.id) } ?: LibraryDropTarget.Grid
+        }
+    }
+    // while a drag goes on, the core hears what is under it every frame (resting on a folder opens it)
+    val dragging = dragAt != null
+    LaunchedEffect(dragging) {
+        while (dragging) {
+            withFrameNanos { t ->
+                val before = s.revision()
+                s.libraryDragOver(dragTarget, t / 1e9)
+                if (s.revision() != before) vm.changed()
+            }
+        }
+    }
+    Box(
+        Modifier.offset(0.dp, areaTop.dp).size(w.dp, (h - areaTop - barH).coerceAtLeast(0f).dp)
+            .pointerInput(blocked) {
+                if (blocked) return@pointerInput
+                // a cell held lifts it (select mode, it checked), then it follows the pointer
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { local ->
+                        val at = Offset(local.x / density, areaTop + local.y / density)
+                        val under = targetAt.value(at)
+                        if (under is LibraryDropTarget.Item) {
+                            renaming = null
+                            s.libraryLongPress(under.id)
+                            s.libraryDragStart(under.id)
+                            dragAt = at
+                            dragTarget = under
+                            vm.changed()
+                        }
+                    },
+                    onDrag = { change, delta ->
+                        val at = dragAt
+                        if (at != null) {
+                            change.consume()
+                            val next = at + Offset(delta.x / density, delta.y / density)
+                            dragAt = next
+                            dragTarget = targetAt.value(next)
+                        }
+                    },
+                    onDragEnd = {
+                        if (dragAt != null) {
+                            s.libraryDrop(dragTarget)?.let { renaming = it to newFolderName() }
+                            dragAt = null
+                            vm.changed()
+                        }
+                    },
+                    onDragCancel = {
+                        if (dragAt != null) {
+                            s.libraryDragCancel()
+                            dragAt = null
+                            vm.changed()
+                        }
+                    },
+                )
+            }
+            .verticalScroll(scroll),
+    ) {
         Box(Modifier.size(w.dp, contentH.coerceAtLeast(0f).dp)) {
             view.items.forEachIndexed { i, item ->
                 when (view.view) {
@@ -182,16 +358,32 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
             Canvas(Modifier.fillMaxSize().clickable(enabled = !blocked) {
                 when (i) {
                     0 -> popover = ClipPop.VIEW
-                    // folders aren't made yet
-                    1 -> {}
+                    1 -> {
+                        s.addLibraryFolder()?.let { renaming = it to newFolderName() }
+                        vm.changed()
+                    }
                     else -> popover = ClipPop.ADD
                 }
             }) { drawIcon(icon, rgb(k.headerText), rgb(k.background)) }
         }
     }
 
-    // the title and the tabs
-    TextAt(z.titleX, top + z.titleMid, "Library", z.titleSize, rgb(k.title), FontWeight.Bold, width = 170f)
+    // the title (or the open folder's name with its back chevron, which leads out) and the tabs
+    val titleMid = top + z.titleMid
+    val titleColour = if (view.dropBack) rgb(k.title).copy(alpha = view.dropAlpha) else rgb(k.title)
+    if (view.inFolder) {
+        At(z.backX + 10f - 25f, titleMid + 2.5f - 25f, 50f, 50f) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.BACK, titleColour, rgb(k.background)) }
+        }
+        Box(Modifier.offset(z.titleX.dp, (titleMid - 22f).dp).size((w / 2f - z.titleX).dp, 44.dp).clickable(enabled = !blocked) {
+            s.libraryBack()
+            renaming = null
+            vm.changed()
+        })
+        TextAt(z.backNameX, titleMid, view.title, z.titleSize, titleColour, FontWeight.Bold, width = 170f)
+    } else {
+        TextAt(z.titleX, titleMid, view.title, z.titleSize, titleColour, FontWeight.Bold, width = 170f)
+    }
     val segLeft = (w - lz.segmentsWidth) / 2f
     val segTop = top + lz.segmentsTop
     Box(Modifier.offset(segLeft.dp, segTop.dp).size(lz.segmentsWidth.dp, lz.segmentsHeight.dp).background(rgb(k.segments), RoundedCornerShape(z.segmentRadius.dp)))
@@ -228,11 +420,14 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
         ClipPop.VIEW -> ClipViewPopover(s, vm, view, w - gaps[0] - z.header / 2f, top + z.header) { popover = null }
         ClipPop.ADD -> ClipAddMenu(w, w - z.header / 2f, top + z.header, onClose = { popover = null }) { item ->
             popover = null
-            // importing pictures and films into the Library isn't made yet
-            if (item == ClipAddItem.CREATE_CLIP) {
-                s.setLibraryTab(LibraryTab.ANIMATION_CLIPS)
-                form = s.animationClipConfig()
-                vm.changed()
+            when (item) {
+                ClipAddItem.CREATE_CLIP -> {
+                    s.setLibraryTab(LibraryTab.ANIMATION_CLIPS)
+                    form = s.animationClipConfig()
+                    vm.changed()
+                }
+                ClipAddItem.IMPORT_PHOTOS -> startImport(true)
+                ClipAddItem.IMPORT_FILES -> startImport(false)
             }
         }
         null -> {}
@@ -243,6 +438,36 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
             if (s.createAnimationClip(config)) onClose() else vm.changed()
         }
     }
+
+    // the cells dragged, under the pointer, with their count when there are more than one
+    val at = dragAt
+    val first = view.dragging.firstOrNull()?.let { id -> view.items.firstOrNull { it.id == id } }
+    if (at != null && first != null) {
+        val side = z.listThumb * 1.5f
+        val (pw, ph) = if (first.kind == LibraryItemKind.FOLDER || first.width == 0u || first.height == 0u) {
+            side to side
+        } else {
+            val f = side / maxOf(first.width, first.height).toFloat()
+            first.width.toFloat() * f to first.height.toFloat() * f
+        }
+        ClipPicture(s, thumbs, first, at.x - pw / 2f, at.y - ph / 2f, pw, ph, false)
+        if (view.dragging.size > 1) {
+            Box(
+                Modifier.offset((at.x + pw / 2f - 11f).dp, (at.y - ph / 2f - 11f).dp).size(22.dp)
+                    .background(rgb(k.checkFill), RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(view.dragging.size.toString(), color = Color.White, fontSize = units(13f), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
+    view.notice?.let { notice ->
+        Alert(w, h, "Not Everything Was Copied", notice, listOf("OK" to false)) {
+            s.dismissLibraryNotice()
+            vm.changed()
+        }
+    }
+    message?.let { m -> Alert(w, h, "Not Everything Was Imported", m, listOf("OK" to false)) { message = null } }
 }
 
 @Composable
@@ -270,12 +495,39 @@ private fun ClipSearchField(s: Session, vm: CanvasViewModel, view: ClipLibraryVi
     }
 }
 
-/** A clip's picture in the box at ([x], [y]), [w] by [h], on white. */
+/**
+ * A clip's picture in the box at ([x], [y]), [w] by [h], on white, or a folder's; ringed and shown
+ * at the core's opacity when a drop would land on it ([dropAlpha]).
+ */
 @Composable
-private fun ClipPicture(s: Session, thumbs: ClipThumbs, item: ClipLibraryItem, x: Float, y: Float, w: Float, h: Float, selected: Boolean) {
+private fun ClipPicture(
+    s: Session,
+    thumbs: ClipThumbs,
+    item: ClipLibraryItem,
+    x: Float,
+    y: Float,
+    w: Float,
+    h: Float,
+    selected: Boolean,
+    dropAlpha: Float? = null,
+) {
     val k = Look.projects
     val z = Projects.sizes
     val shape = RoundedCornerShape(z.thumbRadius.dp)
+    if (item.kind == LibraryItemKind.FOLDER) {
+        // the folder's picture, drawn in a box of 50 units round it as the projects screen's
+        val folderBox = minOf(w, z.folderWidth)
+        val side = folderBox * 50f / 40f
+        val cy = y + h / 2f - folderBox / z.folderWidth * 1.75f
+        At(x + w / 2f - side / 2f, cy - side / 2f, side, side) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawIcon(Icon.FOLDER_BACK, rgb(k.folderBack), rgb(k.background))
+                drawIcon(Icon.FOLDER_FRONT, rgb(k.folderFront), rgb(k.background))
+            }
+        }
+        if (dropAlpha != null) DropMark(x, y, w, h, dropAlpha)
+        return
+    }
     val density = LocalDensity.current.density
     val (pw, ph) = (w * density).toInt() to (h * density).toInt()
     val image = remember(item.id, item.version, pw, ph) { thumbs.get(s, item, pw, ph) }
@@ -283,6 +535,17 @@ private fun ClipPicture(s: Session, thumbs: ClipThumbs, item: ClipLibraryItem, x
         image?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
     }
     if (selected) Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).border(z.checkBorder.dp, rgb(k.checkFill), shape))
+    if (dropAlpha != null) DropMark(x, y, w, h, dropAlpha)
+}
+
+/** The cell a drop would land on: ringed, faded to [alpha] (it flickers before a folder opens). */
+@Composable
+private fun DropMark(x: Float, y: Float, w: Float, h: Float, alpha: Float) {
+    val k = Look.projects
+    val z = Projects.sizes
+    val shape = RoundedCornerShape(z.thumbRadius.dp)
+    if (alpha < 1f) Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(k.background).copy(alpha = 1f - alpha), shape))
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).border(z.checkBorder.dp, rgb(k.checkFill), shape))
 }
 
 /** The name under a cell, or its field while it is renamed in place. */
@@ -300,6 +563,9 @@ private fun ClipName(
 ) {
     val k = Look.projects
     val z = Projects.sizes
+    val folder = item.kind == LibraryItemKind.FOLDER
+    val size = if (folder) z.folderNameSize else z.nameSize
+    val weight = if (folder) FontWeight.Normal else FontWeight.Medium
     if (renaming?.first == item.id) {
         val focus = remember { FocusRequester() }
         var text by remember { mutableStateOf(renaming.second) }
@@ -314,7 +580,7 @@ private fun ClipName(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,
-                textStyle = TextStyle(color = rgb(k.name), fontSize = units(z.nameSize), fontFamily = Look.family, fontWeight = FontWeight.Medium),
+                textStyle = TextStyle(color = rgb(k.name), fontSize = units(size), fontFamily = Look.family, fontWeight = weight),
                 cursorBrush = SolidColor(rgb(Look.theme.accent1)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { commit() }),
@@ -333,20 +599,17 @@ private fun ClipName(
         },
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text(item.name, color = rgb(k.name), fontSize = units(z.nameSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        Text(item.name, color = rgb(k.name), fontSize = units(size), fontFamily = Look.family, fontWeight = weight, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
+/** A tap on a cell's picture (a hold is the list's: it lifts the cell to drag it). */
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.clipPress(s: Session, vm: CanvasViewModel, item: ClipLibraryItem, blocked: Boolean, onClose: () -> Unit): Modifier =
     combinedClickable(
         enabled = !blocked,
         interactionSource = null,
         indication = null,
-        onLongClick = {
-            s.libraryLongPress(item.id)
-            vm.changed()
-        },
         onClick = { if (s.libraryTap(item.id)) onClose() else vm.changed() },
     )
 
@@ -368,13 +631,15 @@ private fun ClipCell(
 ) {
     val k = Look.projects
     val z = Projects.sizes
-    val frame = thumbFrame(cellW, item.width, item.height)
+    val folder = item.kind == LibraryItemKind.FOLDER
+    val frame = if (folder) listOf(0f, cellW) else thumbFrame(cellW, item.width, item.height)
     val tx = x + frame.getOrElse(0) { 0f }
     val tw = frame.getOrElse(1) { cellW }
     Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).clipPress(s, vm, item, blocked, onClose))
-    ClipPicture(s, thumbs, item, tx, y, tw, thumbH, view.selecting && item.selected)
+    val dropAlpha = if (view.dropTarget == item.id) view.dropAlpha else null
+    ClipPicture(s, thumbs, item, tx, y, tw, thumbH, view.selecting && item.selected && !folder, dropAlpha)
     if (view.selecting) CheckCircle(x + cellW / 2f, y + z.checkY, item.selected)
-    val desc = descriptionFrame(cellW, tw)
+    val desc = descriptionFrame(cellW, if (folder) z.folderWidth else tw)
     val dx = x + desc.getOrElse(0) { 0f }
     val dw = desc.getOrElse(1) { cellW }
     ClipName(s, vm, item, dx, y + thumbH + z.nameGap, dw, renaming, !blocked && !view.selecting, onRename)
@@ -400,7 +665,7 @@ private fun ClipRow(
     Box(Modifier.offset(0.dp, y.dp).size((z.listTextX - 4f).dp, z.listRow.dp).clipPress(s, vm, item, blocked, onClose))
     val tx = z.listThumbX
     val ty = y + z.listThumbY
-    ClipPicture(s, thumbs, item, tx, ty, z.listThumb, z.listThumb, false)
+    ClipPicture(s, thumbs, item, tx, ty, z.listThumb, z.listThumb, false, if (view.dropTarget == item.id) view.dropAlpha else null)
     if (view.selecting) CheckCircle(tx + z.listThumb / 2f, ty + z.listThumb / 2f, item.selected)
     ClipName(s, vm, item, z.listTextX, y + z.listNameMid - z.nameHeight / 2f, w - z.listTextX - z.inset, renaming, !blocked && !view.selecting, onRename)
     TextAt(z.listTextX, y + z.listDetailMid, item.detail, z.detailSize, rgb(k.detail), width = w - z.listTextX - z.inset)

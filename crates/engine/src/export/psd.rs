@@ -2,7 +2,8 @@
 //! alpha, straight (not premultiplied), cropped to what is painted and packed row by row
 //! (PackBits); folders are a start and an end record round what they hold; the flattened picture
 //! comes last. Every layer record carries its id, its name in full and a zero reference point;
-//! every block of extra information is padded with one to four zero bytes.
+//! every block of extra information is padded with one to four zero bytes. A frame animation or
+//! a video timeline adds its resources and each record's time (as Photoshop's descriptors).
 
 use crate::brush::BlendMode;
 use crate::raster::Raster;
@@ -26,6 +27,29 @@ pub struct PsdLayer<'a> {
     pub clipped: bool,
     /// Its transparency kept (only what is painted takes colour).
     pub alpha_locked: bool,
+    /// When it shows, in a frame animation or a video timeline.
+    pub timing: Option<Timing>,
+}
+
+/// When a record shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timing {
+    /// In a frame animation of `count` frames: on its own frame `own` (from 1) only, if `shown`.
+    Frame { own: u32, count: u32, shown: bool },
+    /// In a video timeline at `fps`: from frame `start` (from 0) for `length` frames.
+    Span { start: u32, length: u32, fps: u32 },
+}
+
+/// The time a file holds besides its layers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PsdTimeline {
+    /// A still picture.
+    #[default]
+    Still,
+    /// A frame animation of `count` frames at `fps`, the last one active.
+    Frames { count: u32, fps: u32 },
+    /// A video timeline of `total` frames at `fps`.
+    Video { total: u32, fps: u32 },
 }
 
 pub enum PsdKind<'a> {
@@ -33,17 +57,26 @@ pub enum PsdKind<'a> {
     Pixels(&'a Raster),
     /// One opaque colour over the whole canvas (the paper).
     Solid([u8; 3]),
-    /// The start of a folder: the layers after it, up to its [`PsdKind::GroupEnd`], are in it.
+    /// The start of a folder: the layers after it, up to its [`PsdKind::GroupEnd`], are in it;
+    /// `scene` a video timeline's row of clips.
     GroupStart {
         open: bool,
+        scene: bool,
     },
     GroupEnd,
 }
 
 /// A layered PSD of a canvas `width` × `height`: `layers` top first (a folder as its start, its
 /// layers, then its end) and the flattened picture `composite` (premultiplied RGBA, the canvas's
-/// size); `app` names the program that wrote it.
-pub fn psd(width: u32, height: u32, app: &str, layers: &[PsdLayer<'_>], composite: &[u8]) -> Vec<u8> {
+/// size); `app` names the program that wrote it, `timeline` the time it holds.
+pub fn psd(
+    width: u32,
+    height: u32,
+    app: &str,
+    layers: &[PsdLayer<'_>],
+    composite: &[u8],
+    timeline: PsdTimeline,
+) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"8BPS");
     put16(&mut out, 1);
@@ -73,6 +106,14 @@ pub fn psd(width: u32, height: u32, app: &str, layers: &[PsdLayer<'_>], composit
         put16(&mut resolution, 1);
     }
     resource(&mut resources, 1005, &resolution);
+    match timeline {
+        PsdTimeline::Still => {}
+        PsdTimeline::Frames { count, fps } => resource(&mut resources, 4000, &frame_animation(count, fps)),
+        PsdTimeline::Video { total, fps } => {
+            resource(&mut resources, 1075, &versioned(&video_timeline(total, fps)));
+            resource(&mut resources, 1078, &versioned(&onion_skins()));
+        }
+    }
     let count = layers.len().min(MAX_RECORDS);
     resource(&mut resources, 1044, &u32::try_from(count + 1).unwrap_or(u32::MAX).to_be_bytes());
     put32(&mut out, len32(&resources));
@@ -190,7 +231,7 @@ fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32
     if layer.alpha_locked && !end {
         flags |= 1;
     }
-    if !layer.visible && !end {
+    if !layer.visible {
         flags |= 2;
     }
     if folder {
@@ -216,7 +257,10 @@ fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32
         extra.push(0);
     }
     if end {
-        tagged(&mut extra, b"lsct", &divider(3, blend));
+        if let Some(t) = layer.timing {
+            tagged(&mut extra, b"shmd", &metadata(t, id));
+        }
+        tagged(&mut extra, b"lsct", &divider(3, blend, false));
     } else {
         tagged(&mut extra, b"lyid", &id.to_be_bytes());
         let mut luni = Vec::new();
@@ -224,8 +268,11 @@ fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32
         tagged(&mut extra, b"luni", &luni);
         // the reference point: none
         tagged(&mut extra, b"fxrp", &[0; 16]);
-        if let PsdKind::GroupStart { open } = layer.kind {
-            tagged(&mut extra, b"lsct", &divider(if open { 1 } else { 2 }, blend));
+        if let Some(t) = layer.timing {
+            tagged(&mut extra, b"shmd", &metadata(t, id));
+        }
+        if let PsdKind::GroupStart { open, scene } = layer.kind {
+            tagged(&mut extra, b"lsct", &divider(if open { 1 } else { 2 }, blend, scene));
         }
     }
     put32(records, len32(&extra));
@@ -235,11 +282,211 @@ fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32
     }
 }
 
-/// A folder divider's data: its kind (1 open, 2 closed, 3 the end) and its mode.
-fn divider(kind: u32, blend: Option<BlendMode>) -> Vec<u8> {
+/// A folder divider's data: its kind (1 open, 2 closed, 3 the end), its mode and, for a video
+/// timeline's row of clips, its sub-kind 1.
+fn divider(kind: u32, blend: Option<BlendMode>, scene: bool) -> Vec<u8> {
     let mut out = kind.to_be_bytes().to_vec();
     out.extend_from_slice(b"8BIM");
     out.extend_from_slice(blend_key(blend));
+    if scene {
+        out.extend_from_slice(&1u32.to_be_bytes());
+    }
+    out
+}
+
+/// A value in a descriptor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Long(i32),
+    Double(f64),
+    Bool(bool),
+    /// A nested descriptor (class `null`).
+    Object(Vec<(&'static str, Value)>),
+    List(Vec<Value>),
+}
+
+/// A key: a four-letter one as a zero length and its letters, a longer one as its length and
+/// letters.
+fn key(out: &mut Vec<u8>, k: &str) {
+    put32(out, if k.len() == 4 { 0 } else { u32::try_from(k.len()).unwrap_or(0) });
+    out.extend_from_slice(k.as_bytes());
+}
+
+/// A value's type and data.
+fn value(out: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::Long(n) => {
+            out.extend_from_slice(b"long");
+            out.extend_from_slice(&n.to_be_bytes());
+        }
+        Value::Double(d) => {
+            out.extend_from_slice(b"doub");
+            out.extend_from_slice(&d.to_be_bytes());
+        }
+        Value::Bool(b) => {
+            out.extend_from_slice(b"bool");
+            out.push(u8::from(*b));
+        }
+        Value::Object(items) => {
+            out.extend_from_slice(b"Objc");
+            out.extend_from_slice(&descriptor(items));
+        }
+        Value::List(items) => {
+            out.extend_from_slice(b"VlLs");
+            put32(out, u32::try_from(items.len()).unwrap_or(0));
+            for item in items {
+                value(out, item);
+            }
+        }
+    }
+}
+
+/// A descriptor: an empty name, the class `null`, and its items.
+pub fn descriptor(items: &[(&'static str, Value)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    unicode(&mut out, "", false);
+    key(&mut out, "null");
+    put32(&mut out, u32::try_from(items.len()).unwrap_or(0));
+    for (k, v) in items {
+        key(&mut out, k);
+        value(&mut out, v);
+    }
+    out
+}
+
+/// A descriptor with its version (16) first.
+fn versioned(descriptor: &[u8]) -> Vec<u8> {
+    let mut out = 16u32.to_be_bytes().to_vec();
+    out.extend_from_slice(descriptor);
+    out
+}
+
+/// A time as a fraction of `fps` x 100: `frames` frames.
+fn timecode(frames: i64, fps: u32) -> Value {
+    let n = i32::try_from(frames.saturating_mul(100)).unwrap_or(i32::MAX);
+    let d = i32::try_from(u64::from(fps.max(1)) * 100).unwrap_or(i32::MAX);
+    Value::Object(vec![("numerator", Value::Long(n)), ("denominator", Value::Long(d))])
+}
+
+/// A whole number as a long.
+fn long(v: u32) -> Value {
+    Value::Long(i32::try_from(v).unwrap_or(i32::MAX))
+}
+
+/// A frame animation's resource: its frames (each lasting a whole number of hundredths of a second
+/// at `fps`) and its one set of them, the last frame active.
+fn frame_animation(count: u32, fps: u32) -> Vec<u8> {
+    let delay = 100 / fps.max(1);
+    let frames = (1..=count)
+        .map(|k| Value::Object(vec![("FrID", long(k)), ("FrDl", long(delay)), ("FrGA", Value::Double(90.0))]))
+        .collect();
+    let set = Value::Object(vec![
+        ("FsID", Value::Long(0)),
+        ("AFrm", long(count.saturating_sub(1))),
+        ("FsFr", Value::List((1..=count).map(long).collect())),
+        ("LCnt", Value::Long(0)),
+    ]);
+    let anim = versioned(&descriptor(&[
+        ("AFSt", Value::Long(0)),
+        ("FrIn", Value::List(frames)),
+        ("FSts", Value::List(vec![set])),
+    ]));
+    let mut ands = Vec::new();
+    ands.extend_from_slice(b"8BIMAnDs");
+    put32(&mut ands, len32(&anim).next_multiple_of(4));
+    ands.extend_from_slice(&anim);
+    while ands.len() % 4 != 0 {
+        ands.push(0);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"maniIRFR");
+    put32(&mut out, len32(&ands));
+    out.extend_from_slice(&ands);
+    // the roll: eight bytes said, twenty written
+    out.extend_from_slice(b"8BIMRoll");
+    put32(&mut out, 8);
+    out.extend_from_slice(&[0; 20]);
+    out
+}
+
+/// A video timeline's resource: `total` frames at `fps`, one track.
+fn video_timeline(total: u32, fps: u32) -> Vec<u8> {
+    let total = i64::from(total);
+    let track = Value::Object(vec![
+        ("groupID", Value::Long(0)),
+        ("muted", Value::Bool(false)),
+        ("audioClipList", Value::List(Vec::new())),
+    ]);
+    descriptor(&[
+        ("Vrsn", Value::Long(1)),
+        ("enab", Value::Bool(true)),
+        ("frameStep", timecode(1, fps)),
+        ("frameRate", Value::Double(f64::from(fps))),
+        ("time", timecode(0, fps)),
+        ("duration", timecode(total, fps)),
+        ("workInTime", timecode(0, fps)),
+        ("workOutTime", timecode(total, fps)),
+        ("LCnt", Value::Long(0)),
+        ("globalTrackList", Value::List(vec![track])),
+        ("hasMotion", Value::Bool(false)),
+    ])
+}
+
+/// The onion skin's resource: off, five frames each way.
+fn onion_skins() -> Vec<u8> {
+    descriptor(&[
+        ("Vrsn", Value::Long(1)),
+        ("enab", Value::Bool(false)),
+        ("numBefore", Value::Long(5)),
+        ("numAfter", Value::Long(5)),
+        ("Spcn", Value::Long(1)),
+        ("minOpacity", Value::Long(25)),
+        ("maxOpacity", Value::Long(50)),
+        ("BlnM", Value::Long(7)),
+    ])
+}
+
+/// A record's time (`shmd`): one item, its frames shown and hidden in a frame animation, or its
+/// span in a video timeline; `id` the record's layer id.
+fn metadata(t: Timing, id: u32) -> Vec<u8> {
+    let (tag, d) = match t {
+        Timing::Frame { own, count, shown } => {
+            let own_state = Value::Object(vec![("enab", Value::Bool(shown)), ("FrLs", Value::List(vec![long(own)]))]);
+            let mut states = vec![own_state];
+            let others: Vec<Value> = (1..=count).filter(|k| *k != own).map(long).collect();
+            if !others.is_empty() {
+                states.push(Value::Object(vec![("enab", Value::Bool(false)), ("FrLs", Value::List(others))]));
+            }
+            (b"mlst", descriptor(&[("LaID", long(id)), ("LaSt", Value::List(states))]))
+        }
+        Timing::Span { start, length, fps } => {
+            let (start, length) = (i64::from(start), i64::from(length));
+            let scope = Value::Object(vec![
+                ("Vrsn", Value::Long(1)),
+                ("Strt", timecode(start, fps)),
+                ("duration", timecode(length, fps)),
+                ("inTime", timecode(0, fps)),
+                ("outTime", timecode(length, fps)),
+            ]);
+            let items = [
+                ("Vrsn", Value::Long(1)),
+                ("timeScope", scope),
+                ("autoScope", Value::Bool(true)),
+                ("audioLevel", Value::Double(1.0)),
+                ("LyrI", long(id)),
+            ];
+            (b"tmln", descriptor(&items))
+        }
+    };
+    let data = versioned(&d);
+    let mut out = Vec::new();
+    put32(&mut out, 1);
+    out.extend_from_slice(b"8BIM");
+    out.extend_from_slice(tag);
+    // not copied with the sheet, then padding
+    out.extend_from_slice(&[0; 4]);
+    put32(&mut out, len32(&data));
+    out.extend_from_slice(&data);
     out
 }
 

@@ -502,6 +502,11 @@ enum Step {
     Psd(At),
     /// A frame of a sequence of PSDs, saved as file `n` of `count`.
     PsdFrame { at: At, n: usize, count: usize },
+    /// Frames as a PSD's frame animation, its flattened picture frame `still`.
+    PsdFrames { frames: Vec<At>, still: At },
+    /// Scenes (each with its first frame on the timeline, from 0) as a PSD's video timeline of
+    /// `total` frames, its flattened picture frame `still`.
+    PsdVideo { scenes: Vec<(usize, u32)>, total: u32, still: At },
 }
 
 /// The program named in the PSDs it writes.
@@ -524,6 +529,39 @@ pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
     let shown = project.with_symbols_at(clip, at.frame, canvas);
     let composite = render::frame(&shown, at.frame, canvas, canvas.0, canvas.1, Resampling::Standard, EFFECT_CAP);
     psd_frame::frame_psd(&shown, at.frame, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+}
+
+/// `frames` of `project` as a PSD's frame animation (at the first frame's scene's rate), its
+/// flattened picture frame `still`.
+pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdSettings) -> Vec<u8> {
+    let canvas = (project.width, project.height);
+    let shown: Vec<_> = frames
+        .iter()
+        .filter_map(|a| project.scenes.get(a.scene).map(|c| (project.with_symbols_at(c, a.frame, canvas), a.frame)))
+        .collect();
+    let fps = frames.first().and_then(|a| project.scenes.get(a.scene)).map_or(24, |c| c.fps);
+    let composite = draw(project, still, canvas.0, canvas.1, Resampling::Standard);
+    psd_frame::frames_psd(&shown, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+}
+
+/// `scenes` of `project` (each with its first frame on the timeline) as a PSD's video timeline of
+/// `total` frames (at the first scene's rate), its flattened picture frame `still`; symbols shown
+/// as on each scene's first frame.
+pub fn psd_video_of(
+    project: &Project,
+    scenes: &[(usize, u32)],
+    total: u32,
+    still: At,
+    settings: PsdSettings,
+) -> Vec<u8> {
+    let canvas = (project.width, project.height);
+    let shown: Vec<_> = scenes
+        .iter()
+        .filter_map(|&(s, offset)| project.scenes.get(s).map(|c| (project.with_symbols_at(c, 1, canvas), offset)))
+        .collect();
+    let fps = scenes.first().and_then(|(s, _)| project.scenes.get(*s)).map_or(24, |c| c.fps);
+    let composite = draw(project, still, canvas.0, canvas.1, Resampling::Standard);
+    psd_frame::video_psd(&shown, total, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 enum Output {
@@ -790,8 +828,34 @@ impl ExportJob {
                             },
                         )
                     }
-                    // not made yet
-                    PsdMode::FrameTimeline | PsdMode::VideoTimeline => return Err(ExportError::Nothing),
+                    PsdMode::FrameTimeline | PsdMode::VideoTimeline => {
+                        let Some(still) = at(sheet.frame.clamp(1, total)) else { return Err(ExportError::Nothing) };
+                        steps.push(if p.psd.mode == PsdMode::FrameTimeline {
+                            Step::PsdFrames { frames: (first..=last).filter_map(at).collect(), still }
+                        } else {
+                            // every scene of the range end to end, whatever its first and last frames
+                            let mut offset = 0;
+                            let scenes = spans
+                                .iter()
+                                .map(|&(scene, len)| {
+                                    let at = (scene, offset);
+                                    offset += len;
+                                    at
+                                })
+                                .collect();
+                            Step::PsdVideo { scenes, total, still }
+                        });
+                        let name = format!("{stem}.psd");
+                        (
+                            Output::Picture,
+                            ExportResult {
+                                path: folder.join(&name).to_string_lossy().into_owned(),
+                                file_name: name,
+                                mime: PSD_MIME.to_owned(),
+                                folder: false,
+                            },
+                        )
+                    }
                 }
             }
         };
@@ -880,6 +944,14 @@ impl ExportJob {
             Step::PsdFrame { at, n, count } => {
                 let name = psd_sequence_name(&file_name(&self.result.file_name), *n, *count);
                 crate::write_whole(&Path::new(&self.result.path).join(name), &psd_of(&self.project, *at, self.psd))?;
+            }
+            Step::PsdFrames { frames, still } => {
+                let bytes = psd_frames_of(&self.project, frames, *still, self.psd);
+                crate::write_whole(Path::new(&self.result.path), &bytes)?;
+            }
+            Step::PsdVideo { scenes, total, still } => {
+                let bytes = psd_video_of(&self.project, scenes, *total, *still, self.psd);
+                crate::write_whole(Path::new(&self.result.path), &bytes)?;
             }
         }
         self.done += 1;

@@ -571,9 +571,7 @@ impl State {
             }
         }
         let height = cards.iter().map(|c| c.height).sum::<f32>() + CARD_GAP * cards.len().saturating_sub(1) as f32;
-        // of the PSD modes, Single Frame and PSD Sequence are made
-        let psd_made = matches!(p.psd.mode, PsdMode::SingleFrame | PsdMode::PsdSequence);
-        ExportPage { tab, cards, height, can_export: tab != ExportTab::Psd || psd_made }
+        ExportPage { tab, cards, height, can_export: true }
     }
 
     /// The project file's size: as saved, else as it would be written.
@@ -1179,13 +1177,12 @@ mod tests {
             row(&page, ExportControl::InfoResolution).unwrap().kind,
             ExportRowKind::Value { text: "200 x 100px".into() }
         );
-        // PSD: Single Frame and PSD Sequence export; the timelines not yet
+        // PSD: every mode exports
         s.set_export_tab(ExportTab::Psd);
-        assert!(s.export_page(true).can_export);
-        s.export_choose(ExportControl::PsdMode, 1);
-        assert!(!s.export_page(true).can_export);
-        s.export_choose(ExportControl::PsdMode, 3);
-        assert!(s.export_page(true).can_export);
+        for mode in 0..4 {
+            s.export_choose(ExportControl::PsdMode, mode);
+            assert!(s.export_page(true).can_export);
+        }
     }
 
     #[test]
@@ -1322,6 +1319,23 @@ mod tests {
         assert!(r.folder);
         for n in ["Unnamed_01.psd", "Unnamed_02.psd"] {
             assert!(std::fs::read(Path::new(&r.path).join(n)).unwrap().starts_with(b"8BPS"));
+        }
+        // the frame animation and the video timeline: one file each, with their resources
+        for (mode, resource) in [(1, 4000u16), (2, 1075)] {
+            s.export_choose(ExportControl::PsdMode, mode);
+            let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(info.steps, 1);
+            s.export_step().unwrap();
+            let r = s.export_finish().unwrap();
+            assert_eq!((r.file_name.as_str(), r.folder), ("Unnamed.psd", false));
+            let bytes = std::fs::read(&r.path).unwrap();
+            // EXPORT_KEEP_DIR=<folder> keeps them, to check with other programs
+            if let Some(keep) = std::env::var_os("EXPORT_KEEP_DIR") {
+                std::fs::copy(&r.path, Path::new(&keep).join(format!("mode{mode}.psd"))).unwrap();
+            }
+            let mut tag = b"8BIM".to_vec();
+            tag.extend_from_slice(&resource.to_be_bytes());
+            assert!(bytes.windows(6).any(|w| w == tag), "{resource}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

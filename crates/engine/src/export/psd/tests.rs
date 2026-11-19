@@ -211,6 +211,7 @@ fn layer<'a>(name: &'a str, kind: PsdKind<'a>) -> PsdLayer<'a> {
         blend: Some(BlendMode::Normal),
         clipped: false,
         alpha_locked: false,
+        timing: None,
     }
 }
 
@@ -235,7 +236,7 @@ fn a_psd_has_its_header_resources_layers_folders_and_picture() {
     let mut blue = Raster::new(w, h);
     blue.paste(0, 0, w, h, &[0, 0, 255, 255].repeat((w * h) as usize));
     let layers = [
-        PsdLayer { blend: None, ..layer("Group", PsdKind::GroupStart { open: false }) },
+        PsdLayer { blend: None, ..layer("Group", PsdKind::GroupStart { open: false, scene: false }) },
         PsdLayer {
             opacity: 0.5,
             visible: false,
@@ -249,7 +250,7 @@ fn a_psd_has_its_header_resources_layers_folders_and_picture() {
         layer("Background", PsdKind::Solid([255, 255, 255])),
     ];
     let composite = [100, 50, 0, 200].repeat((w * h) as usize);
-    let f = read(&psd(w, h, "Test", &layers, &composite));
+    let f = read(&psd(w, h, "Test", &layers, &composite, PsdTimeline::Still));
     assert_eq!((f.width, f.height), (w, h));
     // what wrote it, 72 an inch, the next id after the records
     assert_eq!(f.resources.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1057, 1005, 1044]);
@@ -293,7 +294,7 @@ fn a_psd_has_its_header_resources_layers_folders_and_picture() {
 fn an_empty_layer_has_no_pixels_and_a_long_name_is_cut_in_the_pascal_name_only() {
     let empty = Raster::new(8, 8);
     let long = "é".repeat(200);
-    let f = read(&psd(8, 8, "Test", &[layer(&long, PsdKind::Pixels(&empty))], &[0; 256]));
+    let f = read(&psd(8, 8, "Test", &[layer(&long, PsdKind::Pixels(&empty))], &[0; 256], PsdTimeline::Still));
     let r = &f.records[0];
     assert_eq!(r.rect, [0; 4]);
     assert!(r.channels.iter().all(|(_, p)| p.is_empty()));

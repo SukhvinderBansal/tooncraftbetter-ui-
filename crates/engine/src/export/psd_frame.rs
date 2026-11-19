@@ -1,24 +1,31 @@
-//! A frame of a scene as a layered PSD.
+//! A scene as a layered PSD: one frame, a frame animation, or a video timeline.
 //!
-//! The rows, top first, as the timeline lists them: a group of rows is a folder named after it
-//! (open unless folded); a row is a folder of its own only when it must be (a mode of its own
-//! besides Normal and Pass Through, below full opacity, hidden) or when every row is asked to be;
-//! otherwise its drawing's layers go straight into what holds it, and a drawing of one layer (or
-//! one group) names everything from it after the row. A drawing's groups are folders too. Every
-//! layer is its pixels where its transform puts them on the canvas, at its opacity there, with its
-//! mode, clipping and lock; hidden ones are kept, hidden. The paper is an opaque layer at the
-//! bottom. With effects rasterized, anything with effects is the picture they make of it: a row's
-//! or a group's as one layer; without, effects are left out.
+//! One frame: the rows, top first, as the timeline lists them: a group of rows is a folder named
+//! after it (open unless folded); a row is a folder of its own only when it must be (a mode of its
+//! own besides Normal and Pass Through, below full opacity, hidden) or when every row is asked to
+//! be; otherwise its drawing's layers go straight into what holds it, and a drawing of one layer
+//! (or one group) names everything from it after the row. A drawing's groups are folders too.
+//! Every layer is its pixels where its transform puts them on the canvas, at its opacity there,
+//! with its mode, clipping and lock; hidden ones are kept, hidden. The paper is an opaque layer at
+//! the bottom. With effects rasterized, anything with effects is the picture they make of it: a
+//! row's or a group's as one layer; without, effects are left out.
+//!
+//! A frame animation: every frame's records in a closed folder "Frame n" of their own, the last
+//! frame's on top; all but the last frame's written hidden, each record shown on its own frame
+//! only. A video timeline: each row a row of clips (an open folder) holding each of its drawings,
+//! each lasting its frames; a drawing of several layers laid together as one.
 
-use super::psd::{PsdKind, PsdLayer, psd};
+use super::psd::{PsdKind, PsdLayer, PsdTimeline, Timing, psd};
+use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::group_loop::RowTime;
 use crate::groups::block_end;
+use crate::layered::{Layered, composite, drawing_items, lay};
 use crate::project::{AnimationLayer, Clip, Drawing};
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
 
-/// How a frame goes into a PSD.
+/// How frames go into a PSD.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PsdSettings {
     /// Anything with effects as the picture its effects make (else the effects are left out).
@@ -27,11 +34,14 @@ pub struct PsdSettings {
     pub rows_as_folders: bool,
 }
 
+/// The word a frame animation's folders are named with, before their number.
+pub const FRAME_FOLDER: &str = "Frame";
+
 /// One record before it is written: its pixels owned.
 enum Part {
     Pixels(Raster),
     Solid([u8; 3]),
-    Start { open: bool },
+    Start { open: bool, scene: bool },
     End,
 }
 
@@ -40,9 +50,10 @@ struct Entry {
     part: Part,
     opacity: f32,
     visible: bool,
-    blend: Option<crate::brush::BlendMode>,
+    blend: Option<BlendMode>,
     clipped: bool,
     alpha_locked: bool,
+    timing: Option<Timing>,
 }
 
 impl Entry {
@@ -55,8 +66,38 @@ impl Entry {
             blend: None,
             clipped: false,
             alpha_locked: false,
+            timing: None,
         }
     }
+
+    /// A picture at full opacity in Normal.
+    fn plain(name: String, part: Part) -> Entry {
+        Entry { name, part, blend: Some(BlendMode::Normal), ..Entry::end() }
+    }
+}
+
+/// `entries` (top first) written as a PSD of a canvas `canvas` with the flattened picture
+/// `composite`.
+fn write(entries: &[Entry], canvas: (u32, u32), app: &str, composite: &[u8], timeline: PsdTimeline) -> Vec<u8> {
+    let layers: Vec<PsdLayer<'_>> = entries
+        .iter()
+        .map(|e| PsdLayer {
+            name: &e.name,
+            kind: match &e.part {
+                Part::Pixels(r) => PsdKind::Pixels(r),
+                Part::Solid(c) => PsdKind::Solid(*c),
+                Part::Start { open, scene } => PsdKind::GroupStart { open: *open, scene: *scene },
+                Part::End => PsdKind::GroupEnd,
+            },
+            opacity: e.opacity,
+            visible: e.visible,
+            blend: e.blend,
+            clipped: e.clipped,
+            alpha_locked: e.alpha_locked,
+            timing: e.timing,
+        })
+        .collect();
+    psd(canvas.0, canvas.1, app, &layers, composite, timeline)
 }
 
 /// Frame `frame` of `clip` (its symbols shown) on a canvas `canvas` as a PSD's bytes, its flattened
@@ -71,25 +112,74 @@ pub fn frame_psd(
     app: &str,
     cap: u32,
 ) -> Vec<u8> {
-    let entries = frame_entries(clip, frame, canvas, settings, cap);
-    let layers: Vec<PsdLayer<'_>> = entries
-        .iter()
-        .map(|e| PsdLayer {
-            name: &e.name,
-            kind: match &e.part {
-                Part::Pixels(r) => PsdKind::Pixels(r),
-                Part::Solid(c) => PsdKind::Solid(*c),
-                Part::Start { open } => PsdKind::GroupStart { open: *open },
-                Part::End => PsdKind::GroupEnd,
-            },
-            opacity: e.opacity,
-            visible: e.visible,
-            blend: e.blend,
-            clipped: e.clipped,
-            alpha_locked: e.alpha_locked,
-        })
-        .collect();
-    psd(canvas.0, canvas.1, app, &layers, composite)
+    write(&frame_entries(clip, frame, canvas, settings, cap), canvas, app, composite, PsdTimeline::Still)
+}
+
+/// A frame animation of `frames` (each frame's scene, its symbols shown, and the frame), at `fps`,
+/// as a PSD's bytes; the rest as for [`frame_psd`].
+pub fn frames_psd(
+    frames: &[(Clip, u32)],
+    fps: u32,
+    canvas: (u32, u32),
+    settings: PsdSettings,
+    composite: &[u8],
+    app: &str,
+    cap: u32,
+) -> Vec<u8> {
+    let count = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+    let mut all = Vec::new();
+    // the last frame on top
+    for (p, (clip, frame)) in frames.iter().enumerate().rev() {
+        let own = u32::try_from(p).unwrap_or(u32::MAX).saturating_add(1);
+        let mut entries =
+            vec![Entry::plain(format!("{FRAME_FOLDER} {own}"), Part::Start { open: false, scene: false })];
+        entries.extend(frame_entries(clip, *frame, canvas, settings, cap));
+        entries.push(Entry::end());
+        for e in &mut entries {
+            e.timing = Some(Timing::Frame { own, count, shown: e.visible });
+            e.visible &= own == count;
+        }
+        all.extend(entries);
+    }
+    write(&all, canvas, app, composite, PsdTimeline::Frames { count, fps })
+}
+
+/// A video timeline of `scenes` (each scene, its symbols shown, and its first frame on the
+/// timeline, from 0) laid end to end, `total` frames at `fps`, as a PSD's bytes; the rest as for
+/// [`frame_psd`].
+#[allow(clippy::too_many_arguments)]
+pub fn video_psd(
+    scenes: &[(Clip, u32)],
+    total: u32,
+    fps: u32,
+    canvas: (u32, u32),
+    settings: PsdSettings,
+    composite: &[u8],
+    app: &str,
+    cap: u32,
+) -> Vec<u8> {
+    let mut all = Vec::new();
+    // the later scenes on top
+    for (clip, offset) in scenes.iter().rev() {
+        let fx = EffectCache::default();
+        let times = clip.row_times(1);
+        let w = Walk { clip, times: &times, fx: &fx, canvas, settings };
+        w.video_rows(0..clip.layers.len(), *offset, cap, &mut all);
+    }
+    // the paper, all along
+    let mut paper = paper(scenes.first().map(|(c, _)| c));
+    paper.timing = Some(Timing::Span { start: 0, length: total, fps });
+    all.push(paper);
+    write(&all, canvas, app, composite, PsdTimeline::Video { total, fps })
+}
+
+/// The paper's record: an opaque layer of its colour, shown as it is.
+fn paper(clip: Option<&Clip>) -> Entry {
+    let (colour, shown) = clip.map_or(([255; 3], true), |c| {
+        let p = c.background.with_alpha(1.0).premultiplied_bytes();
+        ([p[0], p[1], p[2]], c.background_visible)
+    });
+    Entry { visible: shown, ..Entry::plain("Background".to_owned(), Part::Solid(colour)) }
 }
 
 /// The records of frame `frame` of `clip`, top first.
@@ -102,17 +192,7 @@ fn frame_entries(clip: &Clip, frame: u32, canvas: (u32, u32), settings: PsdSetti
     let mut out = Vec::new();
     let w = Walk { clip, times: &times, fx: &fx, canvas, settings };
     w.rows(0..clip.layers.len(), &mut out);
-    // the paper, at the bottom
-    let paper = clip.background.with_alpha(1.0).premultiplied_bytes();
-    out.push(Entry {
-        name: "Background".to_owned(),
-        part: Part::Solid([paper[0], paper[1], paper[2]]),
-        opacity: 1.0,
-        visible: clip.background_visible,
-        blend: Some(crate::brush::BlendMode::Normal),
-        clipped: false,
-        alpha_locked: false,
-    });
+    out.push(paper(Some(clip)));
     out
 }
 
@@ -142,19 +222,10 @@ impl Walk<'_> {
             let time = self.times.get(i).and_then(Option::as_ref);
             let frame = time.map_or(1, |t| t.frame);
             let opacity = row.opacity_at(frame);
-            let effected = self.fx.get(row.id);
-            if let Some(picture) = effected {
-                out.push(Entry {
-                    name: row.name.clone(),
-                    part: Part::Pixels(picture.clone()),
-                    opacity,
-                    visible: row.visible,
-                    blend: Some(row.blend.mode()),
-                    clipped: row.masking.clipped,
-                    alpha_locked: row.alpha_lock,
-                });
+            if let Some(picture) = self.fx.get(row.id) {
+                out.push(self.effected(row, picture, opacity));
             } else if row.is_group() {
-                out.push(self.folder(row, opacity, !row.group.is_some_and(|g| g.collapsed)));
+                out.push(self.folder(row, opacity, !row.group.is_some_and(|g| g.collapsed), false));
                 self.rows(i + 1..end, out);
                 out.push(Entry::end());
             } else {
@@ -164,26 +235,40 @@ impl Walk<'_> {
         }
     }
 
-    /// A folder's start for row `row` at `opacity`.
-    fn folder(&self, row: &AnimationLayer, opacity: f32, open: bool) -> Entry {
+    /// A row or group of rows as the picture its effects make, at `opacity`.
+    fn effected(&self, row: &AnimationLayer, picture: &Raster, opacity: f32) -> Entry {
         Entry {
             name: row.name.clone(),
-            part: Part::Start { open },
+            part: Part::Pixels(picture.clone()),
+            opacity,
+            visible: row.visible,
+            blend: Some(row.blend.mode()),
+            clipped: row.masking.clipped,
+            alpha_locked: row.alpha_lock,
+            timing: None,
+        }
+    }
+
+    /// A folder's start for row `row` at `opacity`; `scene` a video timeline's row of clips.
+    fn folder(&self, row: &AnimationLayer, opacity: f32, open: bool, scene: bool) -> Entry {
+        Entry {
+            name: row.name.clone(),
+            part: Part::Start { open, scene },
             opacity,
             visible: row.visible,
             blend: if row.blend.is_pass_through() { None } else { Some(row.blend.mode()) },
             clipped: row.masking.clipped,
             alpha_locked: row.alpha_lock,
+            timing: None,
         }
     }
 
     /// A row of drawings: a folder when it must be one, its drawing's layers.
     fn row(&self, row: &AnimationLayer, time: Option<&RowTime>, opacity: f32, out: &mut Vec<Entry>) {
-        let mode = row.blend.mode();
-        let plain = row.blend.is_pass_through() || mode == crate::brush::BlendMode::Normal;
+        let plain = row.blend.is_pass_through() || row.blend.mode() == BlendMode::Normal;
         let folder = self.settings.rows_as_folders || !plain || opacity < 1.0 || !row.visible;
         if folder {
-            out.push(self.folder(row, opacity, true));
+            out.push(self.folder(row, opacity, true, false));
         }
         let shown = time.and_then(|t| row.drawings.iter().find(|d| d.covers(t.frame)).map(|d| (t, d)));
         if let Some((t, d)) = shown {
@@ -219,6 +304,7 @@ impl Walk<'_> {
                 blend,
                 clipped: l.masking.clipped,
                 alpha_locked: l.alpha_lock,
+                timing: None,
             };
             let effected = self.fx.get(l.id);
             if l.is_group() {
@@ -228,7 +314,7 @@ impl Walk<'_> {
                     None => {
                         let open = !l.group.is_some_and(|g| g.collapsed);
                         let blend = if l.blend.is_pass_through() { None } else { Some(l.blend.mode()) };
-                        out.push(entry(Part::Start { open }, blend));
+                        out.push(entry(Part::Start { open, scene: false }, blend));
                         self.layers(row, d, time, i + 1..end, name, out);
                         out.push(Entry::end());
                     }
@@ -237,6 +323,79 @@ impl Walk<'_> {
                 let m = row.world_at(l, time, local, self.clip.fps, true);
                 let pixels = self.placed(effected.unwrap_or(&l.pixels), m);
                 out.push(entry(Part::Pixels(pixels), Some(l.blend.mode())));
+            }
+            i = end.max(i + 1);
+        }
+    }
+
+    /// Drawing `d` (shown by `row` at `time`) laid together on the canvas: its layers where they
+    /// show, at their opacity and mode, masks laid as they show.
+    fn drawing_picture(&self, row: &AnimationLayer, d: &Drawing, time: &RowTime) -> Raster {
+        let local = i64::from(time.frame) - i64::from(d.start);
+        let items = drawing_items(d, local, |l| {
+            let m = row.world_at(l, time, local, self.clip.fps, true);
+            vec![Layered::One((self.fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), m, l.blend.mode()))]
+        });
+        let mut out = Raster::new(self.canvas.0, self.canvas.1);
+        type Shown<'s> = (&'s Raster, f32, crate::geom::Affine, BlendMode);
+        composite(&items, &mut out, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
+            lay(dst, &self.placed(r, m), opacity, mode);
+        });
+        out
+    }
+
+    /// Rows `range` of the scene as a video timeline's, top first, its frame 1 at timeline frame
+    /// `offset` (from 0).
+    fn video_rows(&self, range: std::ops::Range<usize>, offset: u32, cap: u32, out: &mut Vec<Entry>) {
+        let fps = self.clip.fps;
+        let span = |start: u32, length: u32| Some(Timing::Span { start: offset.saturating_add(start), length, fps });
+        let all = span(0, self.clip.length());
+        let mut i = range.start;
+        while let Some(row) = self.clip.layers.get(i).filter(|_| i < range.end) {
+            let end = block_end(&self.clip.layers, i).min(range.end);
+            let opacity = row.opacity_at(1);
+            let first = row.drawings.iter().map(|d| d.start).min();
+            // a row with effects, rasterized: their picture where its first drawing starts, all along
+            let effected = (self.settings.rasterize_effects && !row.effects.is_empty())
+                .then(|| first.or(row.group.map(|_| 1)))
+                .flatten()
+                .and_then(|f| {
+                    let mut fx = EffectCache::default();
+                    fx.update(self.clip, f, cap);
+                    fx.get(row.id).cloned()
+                });
+            if let Some(picture) = effected {
+                out.push(Entry { timing: all, ..self.effected(row, &picture, opacity) });
+            } else if row.is_group() {
+                let open = !row.group.is_some_and(|g| g.collapsed);
+                out.push(Entry { timing: all, ..self.folder(row, opacity, open, false) });
+                self.video_rows(i + 1..end, offset, cap, out);
+                out.push(Entry { timing: all, ..Entry::end() });
+            } else {
+                out.push(Entry { timing: all, ..self.folder(row, opacity, true, true) });
+                // the later drawings on top
+                let mut drawings: Vec<&Drawing> = row.drawings.iter().collect();
+                drawings.sort_by_key(|d| std::cmp::Reverse(d.start));
+                for d in drawings {
+                    let time = self.clip.row_times(d.start).get(i).cloned().flatten();
+                    let time = time.unwrap_or(RowTime { frame: d.start, groups: Vec::new() });
+                    let mut fx = EffectCache::default();
+                    if self.settings.rasterize_effects && d.layers.iter().any(|l| !l.effects.is_empty()) {
+                        fx.update(self.clip, d.start, cap);
+                    }
+                    let w = Walk { fx: &fx, ..*self };
+                    let at = out.len();
+                    if d.layers.iter().filter(|l| l.depth == 0).count() == 1 {
+                        w.layers(row, d, &time, 0..d.layers.len(), None, out);
+                    } else {
+                        // several layers: laid together as one, unnamed
+                        out.push(Entry::plain(String::new(), Part::Pixels(w.drawing_picture(row, d, &time))));
+                    }
+                    for e in out.iter_mut().skip(at) {
+                        e.timing = span(d.start.saturating_sub(1), d.length);
+                    }
+                }
+                out.push(Entry { timing: all, ..Entry::end() });
             }
             i = end.max(i + 1);
         }

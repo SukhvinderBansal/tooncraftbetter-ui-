@@ -131,3 +131,98 @@ fn effects_rasterized_make_a_row_one_layer_and_left_out_keep_it_as_it_is() {
     // blurred past the block
     assert!(soft.rect[0] < 8 && soft.rect[2] > 10);
 }
+
+/// Whether `data` holds `key` as a descriptor's key (a zero length and four letters, or its length
+/// and letters).
+fn has_key(data: &[u8], key: &str) -> bool {
+    let mut k = if key.len() == 4 { vec![0; 4] } else { (key.len() as u32).to_be_bytes().to_vec() };
+    k.extend_from_slice(key.as_bytes());
+    data.windows(k.len()).any(|w| w == k)
+}
+
+#[test]
+fn a_frame_animation_has_a_closed_folder_a_frame_the_last_on_top_and_shown() {
+    // one row drawn on frames 1 and 2 (two drawings), exported as frames 1 to 3
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    clip.layers[0].drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &RED.repeat(4));
+    let mut second = p.new_drawing(2, 2);
+    second.layers[0].pixels.paste(12, 2, 2, 2, &RED.repeat(4));
+    clip.layers[0].drawings.push(second);
+    let frames: Vec<(Clip, u32)> = (1..=3).map(|f| (clip.clone(), f)).collect();
+    let bytes = frames_psd(&frames, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let f = read(&bytes);
+    // the frame animation's resource: three frames of 4 hundredths, the last active
+    let anim = &f.resources.iter().find(|(id, _)| *id == 4000).unwrap().1;
+    assert_eq!(&anim[..8], b"maniIRFR");
+    assert!(anim.windows(8).any(|w| w == b"8BIMAnDs") && anim.windows(8).any(|w| w == b"8BIMRoll"));
+    for k in ["FrIn", "FrID", "FrDl", "FrGA", "FSts", "AFrm", "FsFr"] {
+        assert!(has_key(anim, k), "{k}");
+    }
+    let delay = anim.windows(8).position(|w| w == [0, 0, 0, 0, b'F', b'r', b'D', b'l']).unwrap();
+    assert_eq!(&anim[delay + 8..delay + 16], b"long\0\0\0\x04");
+    // bottom first: frame 1's records (hidden), then frame 2's, then frame 3's on top (shown)
+    let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
+    let per_frame = ["</Group Layer>", "Background", "Layer 1"];
+    assert_eq!(names.len(), 3 * (per_frame.len() + 1));
+    for (k, frame) in names.chunks(per_frame.len() + 1).enumerate() {
+        assert_eq!(&frame[..3], per_frame);
+        assert_eq!(frame[3], format!("Frame {}", k + 1));
+    }
+    let last = f.records.len() - 1;
+    for (i, r) in f.records.iter().enumerate() {
+        assert_eq!(r.flags & 2 == 0, i > last - 4, "{} shown only on the last frame", r.name);
+        let shmd = r.block(b"shmd").unwrap();
+        assert_eq!(&shmd[4..12], b"8BIMmlst");
+        assert!(has_key(shmd, "LaID") && has_key(shmd, "LaSt") && has_key(shmd, "FrLs"));
+    }
+    // the frame folders closed, in Normal
+    let folder = f.records.last().unwrap();
+    assert_eq!((&folder.block(b"lsct").unwrap()[..12], &folder.blend), (&b"\0\0\0\x028BIMnorm"[..], b"norm"));
+    // each frame's own drawing: frame 1 the left block, frames 2 and 3 the right one
+    let layer = |k: usize| &f.records[k * 4 + 2];
+    assert_eq!((layer(0).rect, layer(1).rect, layer(2).rect), ([2, 2, 4, 4], [12, 2, 14, 4], [12, 2, 14, 4]));
+}
+
+#[test]
+fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
+    // one row: a drawing on frames 1 and 2, then one of two layers on frames 3 to 5
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    clip.layers[0].name = "Walk".to_owned();
+    clip.layers[0].drawings[0].length = 2;
+    clip.layers[0].drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &RED.repeat(4));
+    let mut second = p.new_drawing(3, 3);
+    let mut top = p.new_drawing_layer("Top");
+    top.pixels.paste(12, 2, 2, 2, &RED.repeat(4));
+    second.layers.insert(0, top);
+    second.layers[1].pixels.paste(6, 6, 1, 1, &RED);
+    clip.layers[0].drawings.push(second);
+    let bytes = video_psd(&[(clip, 0)], 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let f = read(&bytes);
+    let ids: Vec<u16> = f.resources.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [1057, 1005, 1075, 1078, 1044]);
+    let timeline = &f.resources[2].1;
+    assert_eq!(&timeline[..4], &16u32.to_be_bytes());
+    for k in ["frameStep", "frameRate", "duration", "workOutTime", "globalTrackList", "hasMotion"] {
+        assert!(has_key(timeline, k), "{k}");
+    }
+    // bottom first: the paper, the row's end, the first drawing, the second (laid together,
+    // unnamed), the row's start: a row of clips (sub-kind 1), open
+    let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Background", "</Group Layer>", "Layer 1", "", "Walk"]);
+    let row = &f.records[4];
+    assert_eq!(&row.block(b"lsct").unwrap()[..16], b"\0\0\0\x018BIMpass\0\0\0\x01");
+    // the second drawing: both its layers in one picture
+    assert_eq!(f.records[3].rect, [6, 2, 14, 7]);
+    // each lasting its frames: the second from frame 2 (from 0) for 3, as hundredths of 2400
+    let span = |r: &crate::export::psd::tests::Rec| {
+        let shmd = r.block(b"shmd").unwrap();
+        assert_eq!(&shmd[4..12], b"8BIMtmln");
+        let at = shmd.windows(8).position(|w| w == b"\0\0\0\0Strt").unwrap();
+        // Strt: an object (class null) of numerator and denominator
+        let num = shmd.windows(9).skip(at).position(|w| w == b"numerator").unwrap() + at + 9 + 4;
+        i32::from_be_bytes(shmd[num..num + 4].try_into().unwrap())
+    };
+    assert_eq!((span(&f.records[2]), span(&f.records[3]), span(&f.records[0])), (0, 200, 0));
+}

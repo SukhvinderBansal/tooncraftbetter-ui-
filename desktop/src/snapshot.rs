@@ -722,7 +722,8 @@ fn flatten_scene(session: &Session, state: &mut UiState, scene: &str) {
 /// `layers-lift` (the top layer held still: grown in its place) and `timeline-drag` (three rows,
 /// the top one dragged the same way in the timeline's layer column). Groups: `layers-group` (an open
 /// group holding a stroked layer and a folded group, over two layers) and `timeline-group` (a group
-/// of rows holding a stroked row, over the first row). Several selected: `layers-several` (two of
+/// of rows holding a stroked row, over the first row; `timeline-group-fx` with a drop shadow on the
+/// group). Several selected: `layers-several` (two of
 /// three layers stroked, the second swiped in beside the top one, the transform tool's box round
 /// both), `layers-swipe` (the second row swiped part way right), `layers-drag-several` (the two
 /// dragged together, the count on their picture) and `timeline-several` (a second row swiped in
@@ -759,10 +760,19 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
             stroke(0.25, 0.4, 0.75, 0.62);
             return;
         }
-        "timeline-group" => {
+        "timeline-group" | "timeline-group-fx" => {
             session.add_row_group();
             session.add_layer();
             stroke(0.3, 0.45, 0.7, 0.6);
+            if scene == "timeline-group-fx" {
+                // the group chosen, a drop shadow added to it: under what it holds, laid with it
+                session.select_layer(0);
+                let groups = session.effect_groups(true);
+                let shadow = groups.iter().flat_map(|g| &g.items).find(|i| i.name == "Drop Shadow");
+                if let Some(item) = shadow {
+                    session.add_effect(true, item.kind);
+                }
+            }
             return;
         }
         "layers-drag" | "layers-lift" => {
@@ -1337,6 +1347,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "timeline-move",
         "timeline-move-refused",
         "timeline-cells",
+        "timeline-group-fx",
     ]
     .contains(&scene)
         && !scene.starts_with("layers")

@@ -80,6 +80,25 @@ impl Session {
         self.edit(|e| e.edit_effect_colour(row, id))
     }
 
+    /// Opens the colour well of row `control` of a settings card (`id` the card's): an effect's,
+    /// or a selected path layer's Fill or Stroke. False when it has none.
+    pub fn edit_card_colour(&self, row: bool, id: u64, control: EffectControl) -> bool {
+        self.edit(|e| match control {
+            EffectControl::PathFill | EffectControl::PathStroke => {
+                e.edit_path_colour(control == EffectControl::PathStroke)
+            }
+            _ => e.edit_effect_colour(row, id),
+        })
+    }
+
+    /// The Properties panel's cards for a selected path layer, after its Transform card: an
+    /// untitled one with Corner Radius, Path Style and Trim; none for another layer. Their rows
+    /// change through the effects' calls (`set_effect_number`, `choose_effect_option`,
+    /// `edit_card_colour`).
+    pub fn path_cards(&self) -> Vec<EffectCard> {
+        self.edit(|e| e.path_cards())
+    }
+
     /// The colour picker closed: it goes back to the brush's colour.
     pub fn end_effect_colour(&self) {
         self.edit(|e| e.end_effect_colour());

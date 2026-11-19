@@ -347,6 +347,23 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 }
             }
         }
+        // a path layer: its Corner Radius, Path Style and Trim cards
+        if !alone {
+            let mut y = bottom;
+            for settings in session.path_cards() {
+                if y + 12.0 >= panel.bottom() {
+                    break;
+                }
+                y = crate::effects::settings_card(
+                    ui,
+                    session,
+                    state,
+                    (panel.left() + 7.0, y + 12.0, w),
+                    false,
+                    &settings,
+                );
+            }
+        }
         // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
         if let Some(symbol) = session.symbol_card().filter(|_| !alone) {
             let card_rect = Rect::from_min_size(pos2(panel.left() + 7.0, bottom + 12.0), vec2(w, 40.0 + 47.0 * 4.0));

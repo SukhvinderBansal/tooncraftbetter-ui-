@@ -7,6 +7,7 @@ use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::DrawingLayer;
 use tooncraft_engine::transform::Transform;
+use tooncraft_engine::vector::path_layer;
 
 use super::Editor;
 
@@ -18,6 +19,41 @@ pub const KEY_ROWS: [(&str, &[&str]); 4] = [
     ("Scale", &[keyframes::SCALE_X, keyframes::SCALE_Y]),
     ("Opacity", &[keyframes::OPACITY]),
 ];
+
+/// The property rows `layer` shows, top to bottom: their names and the channels each stands for.
+/// A path layer adds Control Points and Corner Radius (one row each for all its points; an older
+/// file's whole-path keys as Control Points alone), Fill Color, Stroke Color, Stroke Width, Start
+/// Trim and End Trim after Opacity.
+fn key_row_specs(layer: Option<&DrawingLayer>) -> Vec<(String, Vec<String>)> {
+    let own = |label: &str, ids: &[&str]| (label.to_owned(), ids.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
+    let mut rows: Vec<(String, Vec<String>)> = KEY_ROWS.iter().map(|(label, ids)| own(label, ids)).collect();
+    let Some(layer) = layer else { return rows };
+    if let Some(art) = &layer.path {
+        if layer.keyframes.channel(path_layer::LEGACY_PATH).is_some() {
+            rows.push(own("Control Points", &[path_layer::LEGACY_PATH]));
+        } else {
+            let points = art.points();
+            rows.push((
+                "Control Points".to_owned(),
+                points.iter().map(|&(s, p)| path_layer::point_channel(s, p)).collect(),
+            ));
+            rows.push((
+                "Corner Radius".to_owned(),
+                points.iter().map(|&(s, p)| path_layer::corner_channel(s, p)).collect(),
+            ));
+        }
+        for (label, id) in [
+            ("Fill Color", path_layer::FILL),
+            ("Stroke Color", path_layer::STROKE),
+            ("Stroke Width", path_layer::STROKE_WIDTH),
+            ("Start Trim", path_layer::START_TRIM),
+            ("End Trim", path_layer::END_TRIM),
+        ] {
+            rows.push(own(label, &[id]));
+        }
+    }
+    rows
+}
 
 /// One property row of keyframe mode.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -56,6 +92,9 @@ fn plain(t: &Transform, opacity: f32, channel: &str) -> Option<KeyValue> {
 /// The value of `channel` at `local`: its keys' there, else the plain value. A position keeps
 /// its motion path's handles where a key sits.
 pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
+    if let Some(v) = layer.path.as_ref().and_then(|art| art.value_at(&layer.keyframes, channel, local)) {
+        return Some(v);
+    }
     value_of(&layer.transform, layer.opacity, &layer.keyframes, channel, local)
 }
 
@@ -80,6 +119,9 @@ fn kind_of(channel: &str) -> u8 {
     match channel {
         keyframes::POSITION => keyframes::POINT,
         tooncraft_engine::symbol::TIME => keyframes::INT,
+        path_layer::FILL | path_layer::STROKE => keyframes::FILL,
+        path_layer::LEGACY_PATH => keyframes::LEGACY_PATH,
+        c if c.starts_with("cp,") => keyframes::POINT,
         _ => keyframes::FLOAT,
     }
 }
@@ -118,6 +160,12 @@ impl Editor {
         Some((d.layers.get(self.selected_drawing_layer())?, d.start))
     }
 
+    /// The property rows of the selected layer of the current drawing (the plain four on an empty
+    /// frame).
+    fn key_specs(&self) -> Vec<(String, Vec<String>)> {
+        key_row_specs(self.keyed_layer().map(|(l, _)| l))
+    }
+
     /// The current frame counted from the current drawing's first.
     pub(super) fn local_frame(&self) -> Option<i64> {
         self.current_drawing().map(|d| i64::from(self.frame) - i64::from(d.start))
@@ -128,8 +176,8 @@ impl Editor {
     pub fn key_rows(&self) -> Vec<KeyRowInfo> {
         let Some((layer, start)) = self.keyed_layer() else { return Vec::new() };
         let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
-        KEY_ROWS
-            .iter()
+        key_row_specs(Some(layer))
+            .into_iter()
             .enumerate()
             .map(|(i, (label, channels))| {
                 let mut keys: Vec<u32> = channels
@@ -141,7 +189,7 @@ impl Editor {
                 keys.dedup();
                 let selected = self.key_pick.row == Some(i);
                 KeyRowInfo {
-                    label: (*label).to_owned(),
+                    label,
                     keys,
                     selected,
                     picked: if selected { self.key_pick.key.and_then(clip_frame) } else { None },
@@ -152,7 +200,7 @@ impl Editor {
 
     /// Picks property row `row` (no key), or none.
     pub fn pick_key_row(&mut self, row: Option<usize>) {
-        let row = row.filter(|r| *r < KEY_ROWS.len());
+        let row = row.filter(|r| *r < self.key_specs().len());
         if self.key_pick.row != row || self.key_pick.key.is_some() {
             self.key_pick = KeyPick { row, key: None };
             self.changed();
@@ -163,7 +211,8 @@ impl Editor {
     pub fn pick_key(&mut self, row: usize, frame: u32) -> bool {
         let Some((layer, start)) = self.keyed_layer() else { return false };
         let local = i64::from(frame) - i64::from(start);
-        let Some((_, channels)) = KEY_ROWS.get(row) else { return false };
+        let specs = key_row_specs(Some(layer));
+        let Some((_, channels)) = specs.get(row) else { return false };
         let found = channels.iter().filter_map(|c| layer.keyframes.channel(c)).any(|c| c.key_at(local).is_some());
         if !found {
             return false;
@@ -183,19 +232,20 @@ impl Editor {
     /// there. One undo step.
     pub fn add_keyframe(&mut self) -> bool {
         let Some(row) = self.key_pick.row else { return false };
-        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let Some((_, channels)) = self.key_specs().into_iter().nth(row) else { return false };
         let Some(local) = self.local_frame() else { return false };
         let (easing, first) = (self.default_easing.clone(), self.first_frame_key);
         let index = self.selected_drawing_layer();
         let done = self.edit_drawing_layer(index, |l| {
             let mut changed = false;
-            for c in channels {
+            for c in &channels {
                 let Some(value) = value_at(l, c, local) else { continue };
                 let had = l.keyframes.channel(c).and_then(|ch| ch.key_at(local)).is_some();
                 let base = first.then(|| value_at(l, c, 0)).flatten();
                 key(&mut l.keyframes, c, local, value, &easing, base);
                 changed |= !had;
             }
+            redraw_path(l, changed);
             changed
         });
         if done {
@@ -207,16 +257,17 @@ impl Editor {
     /// Delete Keyframe: the picked key goes (from each channel of its row). One undo step.
     pub fn delete_keyframe(&mut self) -> bool {
         let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
-        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let Some((_, channels)) = self.key_specs().into_iter().nth(row) else { return false };
         let index = self.selected_drawing_layer();
         let done = self.edit_drawing_layer(index, |l| {
             let mut changed = false;
-            for c in channels {
+            for c in &channels {
                 if let Some(ch) = l.keyframes.channels.iter_mut().find(|ch| ch.id == *c) {
                     changed |= ch.remove(local);
                 }
             }
             l.keyframes.channels.retain(|c| !c.keys.is_empty());
+            redraw_path(l, changed);
             changed
         });
         if done {
@@ -228,7 +279,7 @@ impl Editor {
     /// Moves the picked key to scene frame `to` (a key there gives way). One undo step.
     pub fn move_picked_key(&mut self, to: u32) -> bool {
         let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
-        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let Some((_, channels)) = self.key_specs().into_iter().nth(row) else { return false };
         let Some(start) = self.current_drawing().map(|d| i64::from(d.start)) else { return false };
         let target = (i64::from(to) - start).max(0);
         if target == local {
@@ -237,11 +288,12 @@ impl Editor {
         let index = self.selected_drawing_layer();
         let done = self.edit_drawing_layer(index, |l| {
             let mut moved = false;
-            for c in channels {
+            for c in &channels {
                 if let Some(ch) = l.keyframes.channels.iter_mut().find(|ch| ch.id == *c) {
                     moved |= ch.move_key(local, target);
                 }
             }
+            redraw_path(l, moved);
             moved
         });
         if done {
@@ -254,7 +306,7 @@ impl Editor {
     pub fn picked_easing(&self) -> Option<Easing> {
         let (row, local) = (self.key_pick.row?, self.key_pick.key?);
         let (layer, _) = self.keyed_layer()?;
-        let (_, channels) = KEY_ROWS.get(row)?;
+        let (_, channels) = key_row_specs(Some(layer)).into_iter().nth(row)?;
         channels
             .iter()
             .filter_map(|c| layer.keyframes.channel(c))
@@ -266,13 +318,13 @@ impl Editor {
     /// step (a slider dragged).
     pub fn set_picked_easing(&mut self, easing: Easing) -> bool {
         let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
-        let Some(&(_, channels)) = KEY_ROWS.get(row) else { return false };
+        let Some((_, channels)) = self.key_specs().into_iter().nth(row) else { return false };
         let index = self.selected_drawing_layer();
         let Some(id) = self.keyed_layer().map(|(l, _)| l.id) else { return false };
         self.step_merging(("easing", id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
             let mut changed = false;
-            for c in channels {
+            for c in &channels {
                 let Some(ch) = l.keyframes.channels.iter_mut().find(|ch| ch.id == *c) else { continue };
                 if let Some(k) = ch.keys.iter_mut().find(|k| k.frame == local)
                     && k.easing != easing
@@ -281,6 +333,7 @@ impl Editor {
                     changed = true;
                 }
             }
+            redraw_path(l, changed);
             changed
         })
     }
@@ -295,6 +348,13 @@ impl Editor {
             first: self.first_frame_key,
             easing: self.default_easing.clone(),
         }
+    }
+}
+
+/// A path layer whose keys changed draws its picture again (for the frame it shows).
+fn redraw_path(l: &mut DrawingLayer, changed: bool) {
+    if changed && l.is_path() {
+        l.redraw();
     }
 }
 

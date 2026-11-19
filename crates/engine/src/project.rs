@@ -149,7 +149,12 @@ impl DrawingLayer {
     /// drawing's first); whether it was drawn again.
     pub fn show_at(&mut self, local: i64) -> bool {
         let Some(p) = self.path.as_mut() else { return false };
-        if p.drawn_at == local || !path_layer::keyed(&self.keyframes) {
+        if p.drawn_at == local {
+            return false;
+        }
+        // drawn the same on every frame: only the frame is kept, for a change to draw it there
+        if !path_layer::keyed(&self.keyframes) {
+            p.drawn_at = local;
             return false;
         }
         self.pixels = p.draw(&self.keyframes, local, self.pixels.width(), self.pixels.height());

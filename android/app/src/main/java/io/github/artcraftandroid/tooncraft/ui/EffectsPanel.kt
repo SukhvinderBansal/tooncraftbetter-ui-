@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.EffectCard
 import io.github.artcraftandroid.tooncraft.core.EffectRow
 import io.github.artcraftandroid.tooncraft.core.EffectRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
@@ -144,20 +145,35 @@ fun EffectsCards(
     }
     var bottom = y + height
     val card = remember(version, row) { s.effectCard(row) }
-    if (card != null) {
-        val top = bottom + 12f
-        val cardH = 40f + card.rows.sumOf { it.height.toDouble() }.toFloat() + 4f
-        Box(Modifier.offset(x.dp, top.dp).size(w.dp, cardH.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-            Label(card.title, 16.3f, rgb(0xB2B2B2u), semibold = true)
-        }
-        var ry = top + 40f
-        card.rows.forEach { spec ->
-            SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell)
-            ry += spec.height
-        }
-        bottom = top + cardH
-    }
+    if (card != null) bottom = SettingsCard(s, vm, x, bottom + 12f, w, row, card, onColourWell)
     return bottom
+}
+
+/** The height of a card of settings rows. */
+fun settingsCardHeight(card: EffectCard): Float = 40f + card.rows.sumOf { it.height.toDouble() }.toFloat() + 4f
+
+/** A card of settings rows at [x], [top], [w] wide (an effect's, or a path layer's): its title and rows. Returns its bottom. */
+@Composable
+fun SettingsCard(
+    s: Session,
+    vm: CanvasViewModel,
+    x: Float,
+    top: Float,
+    w: Float,
+    row: Boolean,
+    card: EffectCard,
+    onColourWell: (Float, Float) -> Unit,
+): Float {
+    val cardH = settingsCardHeight(card)
+    Box(Modifier.offset(x.dp, top.dp).size(w.dp, cardH.dp).background(rgb(0x242424u), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
+        Label(card.title, 16.3f, rgb(0xB2B2B2u), semibold = true)
+    }
+    var ry = top + 40f
+    card.rows.forEach { spec ->
+        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell)
+        ry += spec.height
+    }
+    return top + cardH
 }
 
 /** One row of an effect's settings card. */
@@ -233,7 +249,7 @@ private fun SettingRow(
             At(cx - 18f, cy - 18f, 36f, 36f) {
                 Canvas(
                     Modifier.fillMaxSize().clickable {
-                        if (s.editEffectColour(row, id)) onColourWell(cx, cy - 15f)
+                        if (s.editCardColour(row, id, spec.control)) onColourWell(cx, cy - 15f)
                         vm.changed()
                     },
                 ) {

@@ -433,7 +433,7 @@ pub struct Editor {
     /// The effect whose settings card shows; the effect colour the picker edits in place of the
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
-    colour_target: Option<(bool, Id, f32)>,
+    colour_target: Option<(effects::Well, f32)>,
     /// The transform tool's options and its press under way.
     xf: transform::TransformState,
     /// The selection and the pixels it lifted.

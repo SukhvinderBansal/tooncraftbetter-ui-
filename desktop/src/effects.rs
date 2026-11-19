@@ -100,18 +100,32 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
     }
     let mut bottom = card.bottom();
     if let Some(settings) = session.effect_card(row) {
-        let rows_height: f32 = settings.rows.iter().map(|r| r.height).sum();
-        let r = Rect::from_min_size(pos2(left, bottom + 12.0), vec2(width, 40.0 + rows_height + 4.0));
-        card_back(&p, r, &settings.title);
-        let mut y = r.top() + 40.0;
-        for spec in &settings.rows {
-            let line = Rect::from_min_size(pos2(left, y), vec2(width, spec.height));
-            setting_row(ui, session, state, line, row, settings.id, spec);
-            y += spec.height;
-        }
-        bottom = r.bottom();
+        bottom = settings_card(ui, session, state, (left, bottom + 12.0, width), row, &settings);
     }
     bottom
+}
+
+/// A card of settings rows at `left`, `top`, `width` (an effect's, or a path layer's): its title
+/// and rows. Returns its bottom.
+pub fn settings_card(
+    ui: &mut Ui,
+    session: &Session,
+    state: &mut UiState,
+    (left, top, width): (f32, f32, f32),
+    row: bool,
+    settings: &tooncraft_core::editor::EffectCard,
+) -> f32 {
+    let p = ui.painter().clone();
+    let rows_height: f32 = settings.rows.iter().map(|r| r.height).sum();
+    let r = Rect::from_min_size(pos2(left, top), vec2(width, 40.0 + rows_height + 4.0));
+    card_back(&p, r, &settings.title);
+    let mut y = r.top() + 40.0;
+    for spec in &settings.rows {
+        let line = Rect::from_min_size(pos2(left, y), vec2(width, spec.height));
+        setting_row(ui, session, state, line, row, settings.id, spec);
+        y += spec.height;
+    }
+    r.bottom()
 }
 
 /// One row of a settings card.
@@ -204,7 +218,7 @@ fn setting_row(
             p.circle_filled(well_at, 15.0, fill);
             p.circle_stroke(well_at, 15.0, Stroke::new(1.0, c(0x434343)));
             let well = Rect::from_center_size(well_at, vec2(36.0, 36.0));
-            if ui.interact(well, key, Sense::click()).clicked() && session.edit_effect_colour(row, id) {
+            if ui.interact(well, key, Sense::click()).clicked() && session.edit_card_colour(row, id, spec.control) {
                 state.popover = Some(crate::ui::Popover::Colour);
                 state.popover_anchor = pos2(well_at.x, well_at.y - 15.0);
             }

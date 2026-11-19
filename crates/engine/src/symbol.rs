@@ -304,10 +304,10 @@ fn bounds(l: &DrawingLayer) -> IRect {
     l.content_bounds()
 }
 
-/// Whether a layer's picture depends on the frame shown: a symbol's, or a path layer's whose keys
-/// change what it draws.
+/// Whether a layer is told the frame shown: a symbol (its picture is its clip's frame there), a
+/// path layer (keys may change what it draws; a change draws it for that frame).
 fn per_frame(l: &DrawingLayer) -> bool {
-    l.symbol.is_some() || (l.path.is_some() && crate::vector::path_layer::keyed(&l.keyframes))
+    l.symbol.is_some() || l.path.is_some()
 }
 
 /// Gives every symbol layer of the drawings `clip` shows at frame `frame` (from 1) the picture of

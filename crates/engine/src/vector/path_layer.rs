@@ -304,6 +304,36 @@ impl PathArt {
         (shape, corners, start, end)
     }
 
+    /// Its value of channel `id` at `local`: the keys' there, else its own; none for a channel not
+    /// its own, or a point it hasn't.
+    pub fn value_at(&self, keys: &Keyframes, id: &str, local: i64) -> Option<KeyValue> {
+        let (shape, corners, start, end) = self.keyed_at(keys, local);
+        Some(match id {
+            FILL => KeyValue::Other(fill_value(&shape.fill)),
+            STROKE => KeyValue::Other(fill_value(&shape.stroke)),
+            STROKE_WIDTH => KeyValue::Float(shape.stroke_width),
+            START_TRIM => KeyValue::Float(start),
+            END_TRIM => KeyValue::Float(end),
+            _ => {
+                if let Some((s, p)) = indexed(id, "cp") {
+                    let point = shape.subpaths.get(s)?.points.get(p)?;
+                    let rel = |h: Option<Vec2>| h.map_or(Vec2::ZERO, |h| h - point.at);
+                    KeyValue::Point { at: point.at, inward: rel(point.inward), outward: rel(point.outward) }
+                } else {
+                    let at = indexed(id, "cr")?;
+                    shape.subpaths.get(at.0)?.points.get(at.1)?;
+                    KeyValue::Float(corners.get(&at).copied().unwrap_or(0.0))
+                }
+            }
+        })
+    }
+
+    /// Every point's place, `(subpath, point)`, in order.
+    pub fn points(&self) -> Vec<(usize, usize)> {
+        let subpaths = self.shape.subpaths.iter().enumerate();
+        subpaths.flat_map(|(s, sub)| (0..sub.points.len()).map(move |p| (s, p))).collect()
+    }
+
     /// What it shows at `local` with keys `keys`: their values over its own, the corners rounded,
     /// each subpath trimmed.
     pub fn shape_at(&self, keys: &Keyframes, local: i64) -> VectorShape {
@@ -330,6 +360,20 @@ impl PathArt {
     pub fn bounds(&self) -> IRect {
         self.drawn.bounds()
     }
+}
+
+/// A fill as a key holds it (`{"c": colour}`, a clear colour for none, or the gradient).
+pub fn fill_value(p: &Paint) -> Value {
+    p.json().unwrap_or_else(|| {
+        let mut m = Map::new();
+        m.insert("c".into(), super::rgba_json(Rgba::new(0.0, 0.0, 0.0, 0.0)));
+        Value::Object(m)
+    })
+}
+
+/// The colour a fill value shows (clear for none), if it is one.
+pub fn fill_value_colour(v: &Value) -> Option<Rgba> {
+    fill_colour(v)
 }
 
 /// Whether the keys change what a path layer draws from one frame to another.
@@ -757,6 +801,35 @@ mod tests {
         assert_eq!(r.pixel(50, 30), [0, 0, 0, 0]);
         assert_eq!(art.bounds(), art.drawn.bounds());
         assert!(!art.bounds().is_empty());
+    }
+
+    #[test]
+    fn values_read_where_keys_are_and_else_its_own() {
+        let mut art = PathArt {
+            shape: VectorShape { subpaths: vec![square_path()], stroke_width: 3.0, ..VectorShape::default() },
+            ..PathArt::default()
+        };
+        art.corners.insert((0, 1), 5.0);
+        let mut keys = Keyframes::default();
+        let e = Easing::default();
+        let w = keys.channel_mut(STROKE_WIDTH, keyframes::FLOAT).unwrap();
+        w.set(0, KeyValue::Float(2.0), &e);
+        w.set(10, KeyValue::Float(12.0), &e);
+        assert_eq!(art.value_at(&keys, STROKE_WIDTH, 5), Some(KeyValue::Float(7.0)));
+        assert_eq!(art.value_at(&Keyframes::default(), STROKE_WIDTH, 5), Some(KeyValue::Float(3.0)));
+        assert_eq!(art.value_at(&keys, &corner_channel(0, 1), 0), Some(KeyValue::Float(5.0)));
+        assert_eq!(art.value_at(&keys, &corner_channel(0, 2), 0), Some(KeyValue::Float(0.0)));
+        assert_eq!(art.value_at(&keys, &corner_channel(0, 9), 0), None);
+        let at = Vec2::new(50.0, 10.0);
+        assert_eq!(
+            art.value_at(&keys, &point_channel(0, 1), 0),
+            Some(KeyValue::Point { at, inward: Vec2::ZERO, outward: Vec2::ZERO })
+        );
+        // no fill: a clear colour, as a key holds it
+        let Some(KeyValue::Other(fill)) = art.value_at(&keys, FILL, 0) else { panic!() };
+        assert_eq!(fill_value_colour(&fill), Some(Rgba::new(0.0, 0.0, 0.0, 0.0)));
+        assert_eq!(art.value_at(&keys, "op", 0), None);
+        assert_eq!(art.points(), [(0, 0), (0, 1), (0, 2), (0, 3)]);
     }
 
     #[test]

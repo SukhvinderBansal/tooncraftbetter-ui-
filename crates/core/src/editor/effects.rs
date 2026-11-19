@@ -90,6 +90,24 @@ pub enum EffectControl {
     MinValue,
     MaxValue,
     Seed,
+    /// A path layer's cards (see `paths`).
+    PathFill,
+    PathStroke,
+    PathStrokeWidth,
+    PathAlignment,
+    PathCap,
+    PathJoin,
+    PathStartTrim,
+    PathEndTrim,
+    PathCornerRadius,
+}
+
+/// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
+/// drawing layer), or a path layer's fill or stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Well {
+    Effect { row: bool, id: Id },
+    Path { id: Id, stroke: bool },
 }
 
 /// What a settings row shows.
@@ -147,7 +165,7 @@ pub struct EffectCard {
 
 /// How a slider's value is written.
 #[derive(Clone, Copy)]
-enum Format {
+pub(super) enum Format {
     /// Pixels with up to this many decimals.
     Px(usize),
     /// A share as a percentage, with up to this many decimals.
@@ -174,16 +192,16 @@ fn text(v: f32, f: Format) -> String {
     }
 }
 
-fn slider(control: EffectControl, label: &str, v: f32, (min, max): (f32, f32), f: Format) -> EffectRow {
+pub(super) fn slider(control: EffectControl, label: &str, v: f32, (min, max): (f32, f32), f: Format) -> EffectRow {
     let kind = EffectRowKind::Slider { value: v, min, max, text: text(v, f), bipolar: min < 0.0 };
     EffectRow { control, label: label.to_owned(), kind, height: 63.0 }
 }
 
-fn row(control: EffectControl, label: &str, kind: EffectRowKind) -> EffectRow {
+pub(super) fn row(control: EffectControl, label: &str, kind: EffectRowKind) -> EffectRow {
     EffectRow { control, label: label.to_owned(), kind, height: 47.0 }
 }
 
-fn colour(control: EffectControl, label: &str, c: Rgba, alpha: bool) -> EffectRow {
+pub(super) fn colour(control: EffectControl, label: &str, c: Rgba, alpha: bool) -> EffectRow {
     row(control, label, EffectRowKind::Colour { r: c.r, g: c.g, b: c.b, a: c.a, alpha })
 }
 
@@ -540,6 +558,9 @@ impl Editor {
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        if super::paths::is_path_control(control) {
+            return self.set_path_number(control, value);
+        }
         self.change_effect(row, id, "effect number", |e, local| {
             let mut now = e.at(local);
             if !set_number(&mut now, control, value) {
@@ -571,6 +592,9 @@ impl Editor {
     /// Picks option `index` of a list of effect `id`'s settings.
     pub fn choose_effect_option(&mut self, row: bool, id: Id, control: EffectControl, index: usize) -> bool {
         use EffectControl as C;
+        if super::paths::is_path_control(control) {
+            return self.choose_path_option(control, index);
+        }
         self.change_effect(row, id, "effect option", |e, _| {
             let before = e.kind.clone();
             match (&mut e.kind, control) {
@@ -636,8 +660,8 @@ impl Editor {
         let colour =
             self.effect_list(row).and_then(|l| l.iter().find(|e| e.id == id)).and_then(|e| colour_of(&e.at(local)));
         let Some(c) = colour else { return false };
-        let brush_hue = self.colour_target.map_or(self.hue, |(_, _, h)| h);
-        self.colour_target = Some((row, id, brush_hue));
+        let brush_hue = self.colour_target.map_or(self.hue, |(_, h)| h);
+        self.colour_target = Some((Well::Effect { row, id }, brush_hue));
         let (h, s, _) = c.to_hsv();
         if s > 0.0 {
             self.hue = h;
@@ -648,24 +672,35 @@ impl Editor {
 
     /// The colour picker goes back to the brush's colour (and hue).
     pub fn end_effect_colour(&mut self) {
-        if let Some((_, _, hue)) = self.colour_target.take() {
+        if let Some((_, hue)) = self.colour_target.take() {
             self.hue = hue;
             self.changed();
         }
     }
 
-    /// The colour of the effect whose well is open, at the current frame.
+    /// The colour of the well open (an effect's or a path layer's), at the current frame.
     pub(super) fn effect_colour(&self) -> Option<Rgba> {
-        let (row, id, _) = self.colour_target?;
-        let e = self.effect_list(row)?.iter().find(|e| e.id == id)?;
-        colour_of(&e.at(self.effect_frame(row)))
+        match self.colour_target?.0 {
+            Well::Effect { row, id } => {
+                let e = self.effect_list(row)?.iter().find(|e| e.id == id)?;
+                colour_of(&e.at(self.effect_frame(row)))
+            }
+            Well::Path { id, stroke } => self.path_colour(id, stroke),
+        }
     }
 
-    /// Sets the colour of the effect whose well is open (its alpha as it was).
+    /// Sets the colour of the well open (its alpha as it was).
     pub(super) fn set_target_colour(&mut self, c: Rgba) {
-        let Some((row, id, _)) = self.colour_target else { return };
-        let alpha = self.effect_colour().map_or(1.0, |was| was.a);
-        self.set_effect_colour(row, id, EffectControl::Colour, c.with_alpha(alpha));
+        let Some((well, _)) = self.colour_target else { return };
+        match well {
+            Well::Effect { row, id } => {
+                let alpha = self.effect_colour().map_or(1.0, |was| was.a);
+                self.set_effect_colour(row, id, EffectControl::Colour, c.with_alpha(alpha));
+            }
+            Well::Path { id, stroke } => {
+                self.set_path_colour(id, stroke, c);
+            }
+        }
     }
 
     // ---- the right bar's trash ----

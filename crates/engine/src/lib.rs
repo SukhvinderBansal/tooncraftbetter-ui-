@@ -3,6 +3,7 @@
 
 pub mod applz4;
 pub mod blending;
+pub mod bones;
 pub mod brush;
 pub mod camera;
 pub mod clips;

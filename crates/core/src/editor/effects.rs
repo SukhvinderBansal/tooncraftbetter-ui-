@@ -306,7 +306,8 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
                 slider(C::Seed, "Seed", *seed as f32, (0.0, 4_294_967_296.0), Format::Whole),
             ]
         }
-        EffectKind::Other { .. } => Vec::new(),
+        // a rig's rows come with the bone tool
+        EffectKind::Bones(_) | EffectKind::Other { .. } => Vec::new(),
     }
 }
 
@@ -419,7 +420,8 @@ fn key_value(k: &EffectKind, c: EffectControl) -> Option<KeyValue> {
 /// Whether an effect of `kind` can go on the layer shown (`row`: the row, else its drawing
 /// layer) holding `list`.
 fn addable(kind: i64, row: bool, list: &[Effect]) -> bool {
-    let made = matches!(EffectKind::new(kind), EffectKind::Other { .. });
+    // a rig is read, kept and written, but not offered until the bone tool can lay its bones
+    let made = matches!(EffectKind::new(kind), EffectKind::Other { .. } | EffectKind::Bones(_));
     let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
     let second_bones = kind == effects::BONES && list.iter().any(|e| e.kind.file_kind() == effects::BONES);
     !made && !(row && modifier_of_points) && !second_bones

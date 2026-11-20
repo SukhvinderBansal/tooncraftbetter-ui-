@@ -2520,6 +2520,74 @@ fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
 }
 
 #[test]
+fn a_rig_of_bones_is_read_written_back_as_it_was_and_changed_only_where_it_changed() {
+    use crate::bones::{self, Bones, VectorSkinning};
+    use crate::effects::{self, EffectKind};
+    let (p, state) = sample();
+    let host = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
+    let bytes = write(&p, &state, NOW).unwrap();
+    // a rig of a root and a child on its tail, the child's turn keyed, with a key we don't know
+    let rig = json!({"V": 3, "Id": "RIG-1", "LI": host, "Na": "Bones", "LD": "2026-01-01T00:00:00Z",
+        "K": ["brot,1", {"f": [0, 12], "e": [{"tp": 0}, {"tp": 0}], "t": 0, "v": [0, 1.25]}],
+        "b": [{"n": "B1", "p": [40, 30], "r": 0, "s": 50},
+              {"n": "B2", "pa": 0, "p": [1, 0], "r": 0.5, "s": 30, "cs": {"miR": -1, "maR": 1, "igIK": true}}],
+        "zz": 1});
+    let edited = with_layer_records(
+        &bytes,
+        |uuid, _, j| {
+            if uuid == host {
+                j["Ef"] = json!(["RIG-1"]);
+            }
+        },
+        vec![vec![t("RIG-1"), Cell::Int(122), b(&rig)]],
+    );
+    let opened = read(&edited).unwrap();
+    let l = &opened.project.scenes[0].layers[1].drawings[0].layers[1];
+    let EffectKind::Bones(read_rig) = &l.effects[0].kind else { panic!("{:?}", l.effects[0].kind) };
+    assert_eq!(read_rig.vector_skinning, VectorSkinning::SmoothLegacy);
+    assert_eq!(read_rig.bones.len(), 2);
+    assert_eq!((read_rig.bones[1].parent, read_rig.bones[1].constraints.limits), (0, Some((-1.0, 1.0))));
+    assert!(l.effects[0].keyframes.float_at(&bones::channel(bones::ROTATION, 1), 12).is_some());
+    // saved untouched: the record as it was
+    let again = all_layer_records(&write(&opened.project, &state, NOW).unwrap());
+    assert_eq!(again["RIG-1"], (effects::BONES, rig.clone()));
+    // a bone moved and the vector mode changed: those keys alone (and the date) written over it
+    let mut changed = opened.project.clone();
+    let list = &mut changed.scenes[0].layers[1].drawings[0].layers[1].effects;
+    if let EffectKind::Bones(Bones { bones, vector_skinning }) = &mut list[0].kind {
+        bones[0].position.x = 45.5;
+        *vector_skinning = VectorSkinning::Localized;
+    }
+    let after = all_layer_records(&write(&changed, &state, NOW + 60).unwrap());
+    let mut expected = rig.clone();
+    expected["b"][0]["p"] = json!([45.5, 30]);
+    expected["io"] = json!(1);
+    expected["LD"] = after["RIG-1"].1["LD"].clone();
+    assert_ne!(expected["LD"], rig["LD"]);
+    assert_eq!(after["RIG-1"].1, expected);
+    // back to the legacy mode: its key goes
+    let list = &mut changed.scenes[0].layers[1].drawings[0].layers[1].effects;
+    if let EffectKind::Bones(r) = &mut list[0].kind {
+        r.vector_skinning = VectorSkinning::SmoothLegacy;
+    }
+    let after = all_layer_records(&write(&changed, &state, NOW + 60).unwrap());
+    assert!(after["RIG-1"].1.get("io").is_none());
+    // a rig added here is written as a new one is
+    let mut fresh = opened.project.clone();
+    let id = fresh.new_id();
+    let mut new_rig = crate::effects::Effect::new(id, effects::BONES);
+    if let EffectKind::Bones(r) = &mut new_rig.kind {
+        r.bones.push(bones::Bone::new("B1", bones::NONE, crate::geom::Vec2::new(5.0, 6.0)));
+    }
+    fresh.scenes[0].layers[1].drawings[0].layers[0].effects.push(new_rig);
+    let after = all_layer_records(&write(&fresh, &state, NOW).unwrap());
+    let uuid = fresh.file.uuid(Kind::Object, id);
+    let (kind, j) = &after[&uuid];
+    assert_eq!(*kind, effects::BONES);
+    assert_eq!((j["b"].clone(), j["io"].clone()), (json!([{"n": "B1", "p": [5, 6], "r": 0, "s": 0}]), json!(2)));
+}
+
+#[test]
 fn a_symbol_made_here_is_written_as_its_own_clip_and_read_back() {
     use crate::symbol::TIME;
     let (mut p, state) = sample();

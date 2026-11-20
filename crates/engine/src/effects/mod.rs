@@ -15,6 +15,7 @@ pub use cache::EffectCache;
 
 use serde_json::{Map, Value, json};
 
+use crate::bones::Bones;
 use crate::colour::Rgba;
 use crate::geom::Vec2;
 use crate::keyframes::{FLOAT, INT, Keyframes, RGB, RGBA};
@@ -31,6 +32,7 @@ pub const SHARPNESS: i64 = 105;
 pub const HALFTONE: i64 = 106;
 pub const NOISE: i64 = 120;
 pub const PERSPECTIVE: i64 = 121;
+/// A rig of bones ([`crate::bones`]).
 pub const BONES: i64 = 122;
 pub const MESH: i64 = 123;
 pub const WARP: i64 = 124;
@@ -136,8 +138,10 @@ pub enum EffectKind {
     Spin { speed: f32, clockwise: bool },
     /// 0..1.
     Parallax { depth: f32 },
-    /// A kind whose settings we don't use (perspective, mesh, warp, bones, orient along the
-    /// motion path): it changes nothing, and its record is kept as it was read.
+    /// A rig of bones bending the layer (see [`crate::bones`]).
+    Bones(Bones),
+    /// A kind whose settings we don't use (perspective, mesh, warp, orient along the motion
+    /// path): it changes nothing, and its record is kept as it was read.
     Other { kind: i64 },
 }
 
@@ -170,6 +174,7 @@ impl EffectKind {
             }
             SPIN => EffectKind::Spin { speed: 1.0, clockwise: true },
             PARALLAX => EffectKind::Parallax { depth: 0.0 },
+            BONES => EffectKind::Bones(Bones::default()),
             k => EffectKind::Other { kind: k },
         }
     }
@@ -188,6 +193,7 @@ impl EffectKind {
             EffectKind::Stroke { .. } => STROKE,
             EffectKind::Spin { .. } => SPIN,
             EffectKind::Parallax { .. } => PARALLAX,
+            EffectKind::Bones(_) => BONES,
             EffectKind::Other { kind } => *kind,
         }
     }
@@ -237,7 +243,8 @@ impl EffectKind {
             EffectKind::Noise { .. } => &[("min", FLOAT), ("max", FLOAT)],
             EffectKind::Stroke { .. } => &[("sw", FLOAT), ("co", RGBA)],
             EffectKind::Spin { .. } => &[("sp", FLOAT)],
-            EffectKind::Parallax { .. } | EffectKind::Other { .. } => &[],
+            // a rig's channels are each bone's (`bones::channel`)
+            EffectKind::Parallax { .. } | EffectKind::Bones(_) | EffectKind::Other { .. } => &[],
         }
     }
 
@@ -301,6 +308,7 @@ impl EffectKind {
                 EffectKind::Spin { speed: f("s", speed), clockwise: b("c", clockwise) }
             }
             EffectKind::Parallax { depth } => EffectKind::Parallax { depth: f("d", depth) },
+            EffectKind::Bones(_) => EffectKind::Bones(Bones::read(v)),
             other => other,
         }
     }
@@ -353,6 +361,7 @@ impl EffectKind {
                 vec![("s", Some(num(*speed))), ("c", when(!*clockwise, json!(false)))]
             }
             EffectKind::Parallax { depth } => vec![("d", Some(num(*depth)))],
+            EffectKind::Bones(rig) => rig.keys(),
             EffectKind::Other { .. } => Vec::new(),
         }
     }

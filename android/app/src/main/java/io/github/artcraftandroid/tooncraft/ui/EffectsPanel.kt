@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.EffectCard
+import io.github.artcraftandroid.tooncraft.core.EffectControl
 import io.github.artcraftandroid.tooncraft.core.EffectRow
 import io.github.artcraftandroid.tooncraft.core.EffectRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
@@ -173,6 +174,7 @@ fun SettingsCard(
     row: Boolean,
     card: EffectCard,
     onColourWell: (Float, Float) -> Unit,
+    onTypeface: () -> Unit = {},
 ): Float {
     val t = Look.theme
     val cardH = settingsCardHeight(card)
@@ -181,7 +183,7 @@ fun SettingsCard(
     }
     var ry = top + settingsCardHead(card)
     card.rows.forEach { spec ->
-        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell)
+        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell, onTypeface)
         ry += spec.height
     }
     return top + cardH
@@ -199,6 +201,7 @@ private fun SettingRow(
     id: ULong,
     spec: EffectRow,
     onColourWell: (Float, Float) -> Unit,
+    onTypeface: () -> Unit,
 ) {
     val t = Look.theme
     when (val k = spec.kind) {
@@ -277,7 +280,9 @@ private fun SettingRow(
         is EffectRowKind.Choice -> {
             var open by remember { mutableStateOf(false) }
             At(x + 15f, y, w - 30f, spec.height) {
-                Row(Modifier.fillMaxSize().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+                // the Typeface row pushes its own page (its list long, each name in its own font)
+                val typeface = spec.control == EffectControl.TEXT_TYPEFACE
+                Row(Modifier.fillMaxSize().clickable { if (typeface) onTypeface() else open = !open }, verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Label(spec.label, 14f, rgb(t.label)) }
                     Label("${k.options.getOrElse(k.chosen.toInt()) { "" }} ›", 17f, rgb(t.foreground))
                 }

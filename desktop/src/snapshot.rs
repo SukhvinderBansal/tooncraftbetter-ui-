@@ -396,6 +396,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
+    typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
@@ -1161,6 +1162,30 @@ fn text_scene(session: &Session, scene: &str, size: (f32, f32)) -> Vec<egui::Eve
         ],
         _ => Vec::new(),
     }
+}
+
+/// `properties-typeface`: a new text layer's Typeface list pushed over the Properties panel, two
+/// sample families imported into a Fonts folder of the scene's own (our Inter's bold and medium
+/// faces under other names) beside Inter, "System Font" and the layer's own Helvetica, each row's
+/// name in its own font (the system's fonts left out, so the picture is the same everywhere).
+fn typeface_scene(session: &Session, state: &mut UiState, scene: &str, size: (f32, f32)) {
+    if scene != "properties-typeface" {
+        return;
+    }
+    text_scene(session, "properties-text", size);
+    // kept while the scene is drawn (the rows read the files), the same folder each time
+    let dir = std::env::temp_dir().join("tooncraft-snapshot-fonts");
+    let _ = std::fs::remove_dir_all(&dir);
+    session.set_font_folder(dir.to_string_lossy().into_owned());
+    let sample = |face: usize, family: &str, postscript: &str| tooncraft_core::ImportFile {
+        name: format!("{postscript}.ttf"),
+        bytes: tooncraft_core::sample_font(face, family, postscript).unwrap_or_default(),
+    };
+    session.import_fonts(vec![
+        sample(3, "Sample Heavy", "SampleHeavy-Regular"),
+        sample(1, "Sample Medium", "SampleMedium-Regular"),
+    ]);
+    state.typeface_page = true;
 }
 
 /// Two taps on the word "side" of the typed text, then a later one on it: the word selected and

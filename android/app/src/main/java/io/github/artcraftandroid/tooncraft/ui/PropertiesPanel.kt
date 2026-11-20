@@ -1,6 +1,20 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -40,6 +54,12 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.brushSizes
+import io.github.artcraftandroid.tooncraft.core.fontImportTypes
+import io.github.artcraftandroid.tooncraft.core.typefaceLabel
+import io.github.artcraftandroid.tooncraft.core.typefaceLooks
+import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** A card: the panel's lighter fill, round corners, its title at the top. */
 @Composable
@@ -171,6 +191,7 @@ fun PropertiesPanel(
     var looping by remember { mutableStateOf(false) }
     var symbolLooping by remember { mutableStateOf(false) }
     var clips by remember { mutableStateOf(false) }
+    var typefacing by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -214,6 +235,10 @@ fun PropertiesPanel(
         PickerPage(vm, left, top, z.panelWidth, bottom - top, "symbol clip", load = { s.symbolClipPicker() }, pick = { s.chooseSymbolClip(it) }) { clips = false }
         return
     }
+    if (typefacing) {
+        TypefacePage(s, vm, left, top, z.panelWidth, bottom - top, w, bottom) { typefacing = false }
+        return
+    }
     val cardsTop = if (alone) top + 50f else top + 94f
     var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
     if (y + 150f > bottom) return
@@ -248,7 +273,7 @@ fun PropertiesPanel(
     val pathCards = remember(version) { if (!row) s.pathCards() + s.textCards() else emptyList() }
     var py = y + 143f
     pathCards.forEach { card ->
-        if (py + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell)
+        if (py + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell) { typefacing = true }
         py += settingsCardHeight(card) + 12f
     }
     // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
@@ -371,4 +396,121 @@ private fun PickerPage(
             }
         }
     }
+}
+
+/** Typeface rows' names drawn in their own fonts by the core, kept by name and scale. */
+private object TypefaceLabels {
+    val kept = java.util.concurrent.ConcurrentHashMap<Pair<String, Float>, ImageBitmap>()
+
+    fun clear() = kept.clear()
+}
+
+/**
+ * The Typeface list pushed over the panel ([left], [top], [width] by [height]) by the Font card's
+ * Typeface row: back to Properties, the Import Font button (the system's document picker, several
+ * files, copied into the Fonts folder by the core), then every typeface, each name drawn in its
+ * own font (made off the main thread), the selected text's lit and scrolled to; a pick takes at
+ * once and the page stays. What an import couldn't take is told in an alert over the screen
+ * ([screenW] by [screenH]).
+ */
+@Composable
+private fun TypefacePage(
+    s: Session,
+    vm: CanvasViewModel,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    screenW: Float,
+    screenH: Float,
+    onBack: () -> Unit,
+) {
+    val t = Look.theme
+    val z = remember { brushSizes() }
+    val k = remember { typefaceLooks() }
+    val page = remember(vm.version) { s.typefacePage() }
+    if (page == null) {
+        androidx.compose.runtime.SideEffect { onBack() }
+        return
+    }
+    val context = LocalContext.current.applicationContext
+    var message by remember { mutableStateOf<String?>(null) }
+    var imported by remember { mutableStateOf(0) }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        Thread {
+            val (files, failed) = readPicked(context, uris)
+            val report = s.importFonts(files)
+            val lines = failed + report.failed
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                TypefaceLabels.clear()
+                imported++
+                if (lines.isNotEmpty()) message = lines.joinToString("\n")
+                vm.changed()
+            }
+        }.start()
+    }
+    val quiet = remember { MutableInteractionSource() }
+    val density = LocalDensity.current.density
+    val step = k.row + 1f
+    val room = height - k.listTop
+    val list = rememberLazyListState()
+    // the chosen row brought into view as the page opens
+    LaunchedEffect(Unit) {
+        val chosen = page.chosen?.toInt() ?: return@LaunchedEffect
+        val rows = (room / step).toInt().coerceAtLeast(1)
+        list.scrollToItem((chosen - rows + 1).coerceIn(0, (page.names.size - 1).coerceAtLeast(0)))
+    }
+    Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches()) {
+        Row(
+            Modifier.fillMaxWidth().height(z.editorHeader.dp).background(rgb(t.background3))
+                .clickable(interactionSource = quiet, indication = null, onClick = onBack),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
+            Label("Properties", z.pickerBackSize, rgb(t.secondaryLabel))
+        }
+        val fg = rgb(t.foreground)
+        Box(
+            Modifier.offset(k.buttonInset.dp, k.buttonTop.dp).size((width - 2f * k.buttonInset).dp, k.buttonHeight.dp)
+                .background(fg.copy(alpha = k.buttonFillAlpha), RoundedCornerShape(k.buttonRadius.dp))
+                .clickable(interactionSource = quiet, indication = null) { importer.launch(fontImportTypes().toTypedArray()) },
+            contentAlignment = Alignment.Center,
+        ) { Label("Import Font", k.buttonLabelSize, fg.copy(alpha = k.buttonLabelAlpha)) }
+        LazyColumn(Modifier.offset(0.dp, k.listTop.dp).size(width.dp, room.coerceAtLeast(0f).dp), state = list) {
+            itemsIndexed(page.names, key = { _, name -> name }) { i, name ->
+                val on = page.chosen == i.toUInt()
+                Box(
+                    Modifier.fillMaxWidth().height(k.row.dp).background(if (on) rgb(t.accent3) else rgb(t.background3))
+                        .clickable(interactionSource = quiet, indication = null) {
+                            s.chooseTypeface(i.toUInt())
+                            vm.changed()
+                        }.padding(start = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val label by produceState(TypefaceLabels.kept[name to density], name, density, imported) {
+                        if (value == null) {
+                            value = withContext(Dispatchers.Default) {
+                                typefaceLabel(name, density)?.let { p ->
+                                    val bitmap = Bitmap.createBitmap(p.width.toInt(), p.height.toInt(), Bitmap.Config.ARGB_8888)
+                                    bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(p.pixels))
+                                    bitmap.asImageBitmap().also { TypefaceLabels.kept[name to density] = it }
+                                }
+                            }
+                        }
+                    }
+                    label?.let { image ->
+                        Image(
+                            image,
+                            contentDescription = name,
+                            modifier = Modifier.size((image.width / density).dp, (image.height / density).dp),
+                            colorFilter = ColorFilter.tint(rgb(t.text)),
+                        )
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
+            }
+        }
+    }
+    message?.let { m -> Alert(screenW, screenH, "Not Everything Was Imported", m, listOf("OK" to false)) { message = null } }
 }

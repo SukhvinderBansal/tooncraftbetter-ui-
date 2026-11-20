@@ -48,7 +48,7 @@ mod select_tool;
 mod selection;
 mod shapes;
 mod symbols;
-mod text;
+pub(crate) mod text;
 pub mod text_edit;
 pub(crate) mod transform;
 mod vector;
@@ -2501,11 +2501,11 @@ impl Editor {
 
     // ---- the current drawing's own layers (the Layers panel) ----
 
-    fn current_drawing(&self) -> Option<&Drawing> {
+    pub(crate) fn current_drawing(&self) -> Option<&Drawing> {
         self.clip()?.layers.get(self.layer)?.drawings.get(self.current_drawing_index()?)
     }
 
-    fn current_drawing_mut(&mut self) -> Option<&mut Drawing> {
+    pub(crate) fn current_drawing_mut(&mut self) -> Option<&mut Drawing> {
         let i = self.current_drawing_index()?;
         let (scene, layer) = (self.scene, self.layer);
         open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))?

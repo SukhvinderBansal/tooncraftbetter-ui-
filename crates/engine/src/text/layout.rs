@@ -5,10 +5,10 @@
 //! font line high (ascent, descent and gap) and the next starts that times the line spacing lower;
 //! the box is the width set, or the widest line's; lines sit left, centred or right in it.
 
-use ttf_parser::{GlyphId, OutlineBuilder};
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 use super::TextAlign;
-use super::fonts::Font;
+use super::fonts::{self, FaceEntry, Font};
 use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
 use crate::raster::Raster;
@@ -526,6 +526,61 @@ pub fn draw(target: &mut Raster, layout: &TextLayout, font: &Font, fill: Rgba, s
     }
 }
 
+/// A name drawn in white on one line in face `entry` at `size` pixels, the characters it lacks in
+/// the first built-in face (as a list shows each typeface's name in its own): the picture
+/// (premultiplied RGBA, row by row) as wide as the line and as tall as the face's ascent and
+/// descent. Reads the face's file without keeping it.
+pub fn draw_name(entry: &FaceEntry, text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+    let size = if size.is_finite() { size.clamp(1.0, 512.0) } else { return None };
+    let spare = fonts::built_in().first()?;
+    entry.with_face(|face| spare.with_face(|spare| name_picture(face, spare, text, size)).flatten()).flatten()
+}
+
+fn name_picture(face: &Face, spare: &Face, text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+    let scale_of = |f: &Face| size / f32::from(f.units_per_em().max(1));
+    let scale = scale_of(face);
+    let ascent = f32::from(face.ascender()) * scale;
+    let descent = -f32::from(face.descender()) * scale;
+    let (ascent, descent) = if ascent + descent > size * 0.5 { (ascent, descent) } else { (size * 0.8, size * 0.2) };
+    let lookups = fonts::kern_lookups(face);
+    // each character's glyph and where it starts: the face's own, else the spare's
+    let mut placed: Vec<(bool, GlyphId, f32)> = Vec::new();
+    let mut x = 0.0f32;
+    let mut prev: Option<GlyphId> = None;
+    for c in text.chars().take(200) {
+        if let Some(g) = face.glyph_index(c).filter(|g| g.0 != 0) {
+            if let Some(p) = prev {
+                x += fonts::pair_kerning(face, &lookups, p, g) as f32 * scale;
+            }
+            placed.push((true, g, x));
+            x += face.glyph_hor_advance(g).map_or(0.0, f32::from) * scale;
+            prev = Some(g);
+        } else {
+            let g = spare.glyph_index(c).unwrap_or(GlyphId(0));
+            placed.push((false, g, x));
+            x += spare.glyph_hor_advance(g).map_or(0.0, f32::from) * scale_of(spare);
+            prev = None;
+        }
+    }
+    let width = x.ceil().clamp(1.0, 4096.0) as u32;
+    let height = (ascent + descent).ceil().clamp(1.0, 2048.0) as u32;
+    let mut r = Raster::new(width, height);
+    let clip = IRect::from_size(width, height);
+    for (own, g, gx) in placed {
+        let (f, s) = if own { (face, scale) } else { (spare, scale_of(spare)) };
+        let origin = Vec2::new(gx, ascent);
+        let mut o = Outline { origin, scale: s, slant: 0.0, subpaths: Vec::new(), run: Vec::new(), at: origin };
+        if f.outline_glyph(g, &mut o).is_some() {
+            o.close_run();
+        }
+        if !o.subpaths.is_empty() {
+            let cov = coverage(&flatten_all(&o.subpaths, FLATNESS), FillRule::NonZero, clip);
+            lay(&mut r, &cov, Rgba::WHITE, Lay::Over);
+        }
+    }
+    Some((width, height, r.read_rect(clip)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,5 +794,51 @@ mod tests {
         assert_eq!(two.len(), 2);
         assert_eq!(two[1][1], l.line_advance);
         assert_eq!(l.selection(7, 4), two, "either way round");
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    use crate::text::fonts::{BUILT_IN, built_in, register_file, renamed_copy};
+
+    /// The ink in a name picture: its alpha, summed.
+    fn ink(px: &[u8]) -> u64 {
+        px.as_chunks::<4>().0.iter().map(|p| u64::from(p[3])).sum()
+    }
+
+    #[test]
+    fn a_name_is_drawn_in_its_own_face_on_one_line() {
+        let (regular, bold) = (&built_in()[0], &built_in()[3]);
+        let (w, h, px) = draw_name(regular, "Typeface", 20.0).unwrap();
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        // as tall as the face's ascent and descent at 20 px, as wide as its advances
+        let face = regular.with_face(|f| (f.ascender(), f.descender(), f.units_per_em())).unwrap();
+        let tall = (f32::from(face.0) - f32::from(face.1)) * 20.0 / f32::from(face.2);
+        assert_eq!(h, tall.ceil() as u32);
+        assert!((60..120).contains(&w), "{w}");
+        // white, premultiplied: every channel its alpha
+        assert!(px.as_chunks::<4>().0.iter().all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3]));
+        // the bold face draws more ink and wider
+        let (wb, _, pb) = draw_name(bold, "Typeface", 20.0).unwrap();
+        assert!(ink(&pb) > ink(&px) * 11 / 10 && wb > w);
+        // twice the size, twice as tall
+        let (_, h2, _) = draw_name(regular, "Typeface", 40.0).unwrap();
+        assert!(h2.abs_diff(2 * h) <= 1);
+        assert!(draw_name(regular, "x", f32::NAN).is_none());
+    }
+
+    #[test]
+    fn a_name_in_a_registered_face_leaves_its_file_unread() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("TcName.ttf");
+        std::fs::write(&path, renamed_copy(BUILT_IN[3], "Tc Name", "Bold", "TcName-Bold").unwrap()).unwrap();
+        let entry = register_file(&path)[0];
+        let (_, _, px) = draw_name(entry, "Tc Name", 20.0).unwrap();
+        let (_, _, same) = draw_name(&built_in()[3], "Tc Name", 20.0).unwrap();
+        assert_eq!(px, same, "drawn by the face it names");
+        assert!(!entry.is_loaded());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

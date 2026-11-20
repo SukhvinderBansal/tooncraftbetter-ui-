@@ -173,16 +173,9 @@ fn loop_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
 }
 
-/// A list pushed over the panel: back to Properties, then the items in their groups (headings in
-/// capitals), the current one lit; a pick (its place, counted through the groups) takes at once
-/// and the page stays. Back closes every pushed page.
-fn picker_page(
-    ui: &mut Ui,
-    state: &mut UiState,
-    panel: Rect,
-    picker: &tooncraft_core::BlendPicker,
-    key: (&str, bool),
-) -> Option<u32> {
+/// A page pushed over the panel: its ground, and the header back to Properties (which closes every
+/// pushed page). The header's rectangle; none once it was tapped.
+fn page_head(ui: &mut Ui, state: &mut UiState, panel: Rect) -> Option<Rect> {
     let s = tooncraft_core::brush_sizes();
     let p = ui.painter().clone();
     p.rect_filled(panel, 0, c(theme().background2));
@@ -209,9 +202,138 @@ fn picker_page(
         state.loop_page = false;
         state.symbol_loop_page = false;
         state.clip_page = false;
+        state.typeface_page = false;
         state.blend_scroll = None;
         return None;
     }
+    Some(head)
+}
+
+/// The Typeface list pushed over the panel by the Font card's Typeface row: back to Properties,
+/// the Import Font button, then every typeface, each name drawn in its own font, the selected
+/// text's lit and scrolled to; a pick takes at once and the page stays.
+fn typeface_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    let Some(page) = session.typeface_page() else {
+        state.typeface_page = false;
+        return;
+    };
+    let k = tooncraft_core::typeface_looks();
+    let p = ui.painter().clone();
+    if page_head(ui, state, panel).is_none() {
+        return;
+    }
+    // Import Font: the system's file dialog, the files copied into the Fonts folder
+    let button = Rect::from_min_size(
+        pos2(panel.left() + k.button_inset, panel.top() + k.button_top),
+        vec2(panel.width() - 2.0 * k.button_inset, k.button_height),
+    );
+    let fg = theme().foreground;
+    p.rect_filled(button, k.button_radius, c(fg).gamma_multiply(k.button_fill_alpha));
+    p.text(
+        button.center(),
+        Align2::CENTER_CENTER,
+        "Import Font",
+        FontId::proportional(k.button_label_size),
+        c(fg).gamma_multiply(k.button_label_alpha),
+    );
+    if ui.interact(button, ui.scope_id().with("import font"), Sense::click()).clicked() {
+        import_fonts(session, state);
+    }
+    if let Some(message) = state.font_message.clone() {
+        let screen = ui.ctx().content_rect();
+        if crate::projects::top_alert(ui, screen, "Not Everything Was Imported", &message, &[("OK", false)]).is_some() {
+            state.font_message = None;
+        }
+    }
+    // the list, scrolled to the chosen row as it opens
+    let step = k.row + 1.0;
+    let top = panel.top() + k.list_top;
+    let room = (panel.bottom() - top).max(0.0);
+    let length = step * page.names.len() as f32;
+    let most = (length - room).max(0.0);
+    let chosen_end = page.chosen.map_or(0.0, |i| step * (i as f32 + 1.0));
+    let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
+    let wheel = if ui.rect_contains_pointer(panel) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    let scroll = (scroll - wheel).clamp(0.0, most);
+    state.blend_scroll = Some(scroll);
+    let list = Rect::from_min_max(pos2(panel.left(), top), panel.max);
+    let p = p.with_clip_rect(list);
+    let sep = c(theme().background4);
+    let (x0, x1) = (panel.left(), panel.right());
+    let scale = ui.ctx().pixels_per_point();
+    let first = (scroll / step).floor().max(0.0) as usize;
+    let shown = (room / step).ceil() as usize + 1;
+    for (index, name) in page.names.iter().enumerate().skip(first).take(shown) {
+        let y = top - scroll + step * index as f32;
+        let line = Rect::from_min_max(pos2(x0, y), pos2(x1, y + k.row));
+        let on = page.chosen == Some(index as u32);
+        p.rect_filled(line, 0, c(if on { theme().accent3 } else { theme().background3 }));
+        if let Some(texture) = typeface_label(ui.ctx(), state, name, scale) {
+            let size = texture.size_vec2() / scale;
+            let at = Rect::from_min_size(pos2(x0 + 16.0, line.center().y - size.y / 2.0), size);
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.image(texture.id(), at, uv, c(theme().text));
+        }
+        p.line_segment([pos2(x0, line.bottom() + 0.5), pos2(x1, line.bottom() + 0.5)], Stroke::new(1.0, sep));
+        if ui.interact(line, ui.scope_id().with(("typeface", index)), Sense::click()).clicked() {
+            session.choose_typeface(index as u32);
+        }
+    }
+}
+
+/// Typeface `name`'s row label: its name drawn in its own font by the core, made a texture once
+/// for the screen's scale.
+fn typeface_label(ctx: &egui::Context, state: &mut UiState, name: &str, scale: f32) -> Option<egui::TextureHandle> {
+    if let Some((at, texture)) = state.typeface_labels.get(name)
+        && *at == scale
+    {
+        return texture.clone();
+    }
+    let texture = tooncraft_core::typeface_label(name.to_owned(), scale).map(|t| {
+        let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+        ctx.load_texture(format!("typeface {name}"), image, egui::TextureOptions::LINEAR)
+    });
+    state.typeface_labels.insert(name.to_owned(), (scale, texture.clone()));
+    texture
+}
+
+/// Import Font: font files from the system's file dialog, copied into the Fonts folder; the
+/// labels drawn again (a family may now draw in its own font); what wasn't taken told.
+fn import_fonts(session: &Session, state: &mut UiState) {
+    let endings = tooncraft_core::font_import_endings();
+    let Some(paths) = rfd::FileDialog::new().set_title("Import Font").add_filter("Fonts", &endings).pick_files() else {
+        return;
+    };
+    let mut failed = Vec::new();
+    let mut files = Vec::new();
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match std::fs::read(&path) {
+            Ok(bytes) => files.push(tooncraft_core::ImportFile { name, bytes }),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    let report = session.import_fonts(files);
+    failed.extend(report.failed);
+    state.typeface_labels.clear();
+    if !failed.is_empty() {
+        state.font_message = Some(failed.join("\n"));
+    }
+}
+
+/// A list pushed over the panel: back to Properties, then the items in their groups (headings in
+/// capitals), the current one lit; a pick (its place, counted through the groups) takes at once
+/// and the page stays. Back closes every pushed page.
+fn picker_page(
+    ui: &mut Ui,
+    state: &mut UiState,
+    panel: Rect,
+    picker: &tooncraft_core::BlendPicker,
+    key: (&str, bool),
+) -> Option<u32> {
+    let s = tooncraft_core::brush_sizes();
+    let p = ui.painter().clone();
+    let head = page_head(ui, state, panel)?;
     // the list's height, and where the current mode's row ends in it
     let heading = 40.5;
     let step = s.picker_row + 1.0;
@@ -319,6 +441,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     if state.clip_page {
         clip_page(ui, session, state, panel);
+        return;
+    }
+    if state.typeface_page {
+        typeface_page(ui, session, state, panel);
         return;
     }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };

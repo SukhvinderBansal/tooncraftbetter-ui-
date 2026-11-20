@@ -94,6 +94,11 @@ fn palettes_folder() -> PathBuf {
     projects_folder().with_file_name("palettes")
 }
 
+/// The Fonts folder (the fonts the user imported), beside the brushes.
+fn fonts_folder() -> PathBuf {
+    projects_folder().with_file_name("Fonts")
+}
+
 struct App {
     /// The project open in the editor.
     session: Option<Arc<Session>>,
@@ -173,6 +178,10 @@ impl ApplicationHandler for App {
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
         session.set_palette_folder(palettes_folder().to_string_lossy().into_owned());
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
+        // the fonts text layers can name: those imported, then the system's (only their names
+        // are read now), before a project is opened
+        session.set_font_folder(fonts_folder().to_string_lossy().into_owned());
+        session.use_system_fonts();
         self.session = Some(session);
         // a project named on the command line, else the one open when the app last closed, else
         // the projects screen

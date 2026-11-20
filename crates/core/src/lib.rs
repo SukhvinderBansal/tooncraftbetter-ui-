@@ -22,6 +22,7 @@ pub mod editor;
 mod effects_api;
 pub mod export;
 mod export_api;
+mod fonts_api;
 mod grid_api;
 pub mod icons;
 mod keyframe_api;
@@ -88,6 +89,10 @@ pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,
     ExportPreviewFrame, ExportRowKind, ExportSizes, ExportTabInfo, export_layout, export_overlay, export_sizes,
     export_tabs, zip_folder,
+};
+pub use fonts_api::{
+    FontImport, TypefaceLooks, TypefacePage, font_import_endings, font_import_types, sample_font, system_font_folders,
+    typeface_label, typeface_looks,
 };
 pub use grid_api::{GridLooks, fit_picture, grid_looks};
 pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
@@ -667,6 +672,8 @@ pub(crate) struct State {
     saved: Option<(Project, EditState)>,
     /// The folder the brush library is kept in.
     pub(crate) brush_dir: Option<std::path::PathBuf>,
+    /// The folder imported fonts are kept in.
+    pub(crate) font_dir: Option<std::path::PathBuf>,
     /// The colour picker's palettes and page, and where they are kept.
     pub(crate) picker: colour_api::Picker,
     /// The folder the settings are kept in, and the settings as last kept there.
@@ -812,6 +819,7 @@ impl Session {
             file: None,
             saved: None,
             brush_dir: None,
+            font_dir: None,
             picker: colour_api::Picker::default(),
             settings_dir: None,
             kept_settings: None,

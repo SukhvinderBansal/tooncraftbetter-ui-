@@ -255,7 +255,12 @@ fn setting_row(
             p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
             p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
             let response = ui.interact(r, key, Sense::click());
-            if response.clicked() {
+            // the Typeface row pushes its own page (its list long, each name in its own font)
+            if response.clicked() && spec.control == EffectControl::TextTypeface {
+                state.typeface_page = true;
+                state.blend_scroll = None;
+                state.effect_choice = None;
+            } else if response.clicked() {
                 state.effect_choice = if state.effect_choice == Some(spec.control) { None } else { Some(spec.control) };
             }
             if state.effect_choice == Some(spec.control) {

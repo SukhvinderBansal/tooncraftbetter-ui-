@@ -132,6 +132,11 @@ pub struct UiState {
     pub blend_page: bool,
     /// The Group card's Loop Mode list is pushed over the Properties panel.
     pub loop_page: bool,
+    /// The Typeface list is pushed over the Properties panel; its rows' names drawn in their own
+    /// fonts (by name, with the scale they were drawn at); what the last Import Font couldn't take.
+    pub typeface_page: bool,
+    pub typeface_labels: std::collections::HashMap<String, (f32, Option<egui::TextureHandle>)>,
+    pub font_message: Option<String>,
     /// How far its list is scrolled (none: not yet, so it opens on the current mode).
     pub blend_scroll: Option<f32>,
     pub effect_search: String,

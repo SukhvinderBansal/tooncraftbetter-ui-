@@ -114,6 +114,12 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         session.setPaletteFolder(File(app.filesDir, "palettes").absolutePath)
         // the settings the core keeps (the fill tool's among them)
         session.setSettingsFolder(File(app.filesDir, "settings").absolutePath)
+        // the fonts text layers can name: those imported (kept in the app's Fonts folder), then the
+        // system's, read off the main thread (only their names; text in them drawn again after)
+        session.setFontFolder(File(app.filesDir, "Fonts").absolutePath)
+        Thread {
+            if (session.useSystemFonts() > 0u) android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
+        }.start()
         // the interface's colours: the theme those settings pick
         Look.follow(session)
         val last = library.reopen()

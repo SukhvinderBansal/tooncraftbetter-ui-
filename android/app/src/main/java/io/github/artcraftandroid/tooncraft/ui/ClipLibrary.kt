@@ -124,7 +124,7 @@ fun interface LibraryPicker {
 val LocalLibraryPicker = staticCompositionLocalOf<LibraryPicker?> { null }
 
 /** The files at [uris], each with its name; a line for each that couldn't be read. */
-private fun readPicked(context: Context, uris: List<Uri>): Pair<List<ImportFile>, List<String>> {
+internal fun readPicked(context: Context, uris: List<Uri>): Pair<List<ImportFile>, List<String>> {
     val resolver = context.contentResolver
     val files = ArrayList<ImportFile>()
     val failed = ArrayList<String>()

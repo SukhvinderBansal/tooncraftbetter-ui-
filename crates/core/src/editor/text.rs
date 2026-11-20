@@ -94,64 +94,88 @@ fn set_value(keying: &OpacityKeying, l: &mut DrawingLayer, channel: &str, value:
 }
 
 /// The typeface a font name shows: "System Font" for the interface font's names, the family of a
-/// face of ours, else the name up to its first hyphen (a PostScript name's family part).
+/// face we have (built in, imported or the system's), else the name up to its first hyphen (a
+/// PostScript name's family part).
 pub fn typeface_of(font: &str) -> String {
     if fonts::system_style(font).is_some() {
         return fonts::SYSTEM_FONT.to_owned();
     }
-    if let Some(f) = fonts::faces().iter().find(|f| f.postscript == font) {
+    if let Some(f) = fonts::find(font) {
         return f.family.clone();
     }
     font.split('-').next().unwrap_or(font).to_owned()
 }
 
-/// The style a font name shows: the interface font's label, the style of a face of ours, else the
+/// The style a font name shows: the interface font's label, the style of a face we have, else the
 /// part of the name after its first hyphen ("Regular" without one).
 pub fn style_of(font: &str) -> String {
     if let Some(i) = fonts::system_style(font) {
         return fonts::SYSTEM_STYLES.get(i).copied().unwrap_or("Regular").to_owned();
     }
-    if let Some(f) = fonts::faces().iter().find(|f| f.postscript == font) {
+    if let Some(f) = fonts::find(font) {
         return f.style.clone();
     }
     font.split_once('-').map_or("Regular", |(_, s)| s).to_owned()
 }
 
-/// The Typeface list for a layer naming `font`: the families of our faces and "System Font", with
-/// the layer's own typeface where it is another; sorted by their characters' codes.
+/// The Typeface list for a layer naming `font`: the family of every face we have (built in,
+/// imported, the system's) and "System Font", with the layer's own typeface where it is another;
+/// sorted by their characters' codes.
 pub fn typefaces(font: &str) -> Vec<String> {
-    let mut list: Vec<String> = fonts::faces().iter().map(|f| f.family.clone()).collect();
-    list.push(fonts::SYSTEM_FONT.to_owned());
-    list.push(typeface_of(font));
-    list.sort();
-    list.dedup();
+    let mut list = fonts::families();
+    for extra in [fonts::SYSTEM_FONT.to_owned(), typeface_of(font)] {
+        if let Err(at) = list.binary_search(&extra) {
+            list.insert(at, extra);
+        }
+    }
     list
 }
 
+/// The faces of family `typeface`, lightest first, each weight's upright one before its italic.
+fn faces_of(typeface: &str) -> Vec<&'static fonts::FaceEntry> {
+    let mut family = fonts::family_faces(typeface);
+    family.sort_by_key(|f| (f.weight, f.italic));
+    family
+}
+
 /// The Style list for a layer naming `font`, with the font name each style picks: the interface
-/// font's 18; each face of a family of ours; else the name's own style alone.
+/// font's 18; each face of a family we have (lightest first); else the name's own style alone.
 pub fn styles(font: &str) -> Vec<(String, String)> {
     let typeface = typeface_of(font);
     if typeface == fonts::SYSTEM_FONT {
         return fonts::SYSTEM_STYLES.iter().map(|s| ((*s).to_owned(), format!("{} {s}", fonts::SYSTEM_FONT))).collect();
     }
-    let ours: Vec<(String, String)> = fonts::faces()
-        .iter()
-        .filter(|f| f.family == typeface)
-        .map(|f| (f.style.clone(), f.postscript.clone()))
-        .collect();
+    let ours: Vec<(String, String)> =
+        faces_of(&typeface).into_iter().map(|f| (f.style.clone(), f.postscript.clone())).collect();
     if ours.is_empty() { vec![(style_of(font), font.to_owned())] } else { ours }
 }
 
+/// The face standing for family `typeface`: its upright face nearest the regular weight (else its
+/// first); none for a family we don't have.
+fn family_face(typeface: &str) -> Option<&'static fonts::FaceEntry> {
+    let family = faces_of(typeface);
+    let upright = family.iter().filter(|f| !f.italic).min_by_key(|f| (i32::from(f.weight) - 400).abs());
+    upright.or_else(|| family.first()).copied()
+}
+
 /// The font name picking typeface `typeface` gives: the interface font's Regular for "System
-/// Font", the upright regular face (else the first) of a family of ours; none for another.
+/// Font", the family's upright face nearest the regular weight (else its first) for a family we
+/// have; none for another.
 fn font_for_typeface(typeface: &str) -> Option<String> {
     if typeface == fonts::SYSTEM_FONT {
         return Some(format!("{} Regular", fonts::SYSTEM_FONT));
     }
-    let family: Vec<&fonts::FaceEntry> = fonts::faces().iter().filter(|f| f.family == typeface).collect();
-    let pick = family.iter().find(|f| f.weight == 400 && !f.italic).or_else(|| family.first())?;
-    Some(pick.postscript.clone())
+    family_face(typeface).map(|f| f.postscript.clone())
+}
+
+/// The face a Typeface row's name is drawn in: the interface font's for "System Font", the
+/// family's own face, else (a family we don't have) the interface font's.
+pub fn typeface_face(typeface: &str) -> Option<&'static fonts::FaceEntry> {
+    let interface = || fonts::built_in().first();
+    if typeface == fonts::SYSTEM_FONT {
+        return interface();
+    }
+    family_face(typeface).or_else(interface)
 }
 
 /// A new text layer's font size: this share of the canvas's shorter side, at most
@@ -377,6 +401,44 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// The Typeface list of the selected text layer (see [`typefaces`]) and its typeface's place
+    /// in it; none when no text layer is selected.
+    pub fn typeface_list(&self) -> Option<(Vec<String>, Option<usize>)> {
+        let font = self.current_drawing()?.layers.get(self.text_index()?)?.text.as_ref()?.font.clone();
+        let list = typefaces(&font);
+        let typeface = typeface_of(&font);
+        let chosen = list.iter().position(|t| *t == typeface);
+        Some((list, chosen))
+    }
+
+    /// Typeface `index` of the list picked for the selected text layer (its family's regular face;
+    /// "System Font" its Regular); one undo step. Whether it changed.
+    pub fn choose_typeface(&mut self, index: usize) -> bool {
+        self.choose_text_option(EffectControl::TextTypeface, index)
+    }
+
+    /// Draws every text layer of the project again: the faces their fonts name may have come
+    /// (fonts imported, or the system's read).
+    pub fn redraw_texts(&mut self) {
+        let p = &mut self.project;
+        let mut any = false;
+        for clip in p.scenes.iter_mut().chain(p.symbols.iter_mut().map(|s| &mut s.clip)) {
+            for row in &mut clip.layers {
+                for d in &mut row.drawings {
+                    for l in d.layers.iter_mut().filter(|l| l.is_text()) {
+                        l.redraw();
+                        any = true;
+                    }
+                }
+            }
+        }
+        if any {
+            self.changed();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tooncraft_engine::colour::Rgba;
@@ -591,7 +653,8 @@ mod tests {
         let mut e = editor();
         let pivot_before = layer(&e).transform.pivot;
         // System Font: its Regular, then its Bold from the 18 styles
-        assert!(e.choose_effect_option(false, 0, EffectControl::TextTypeface, 2));
+        let i = typefaces(&art(&e).font).iter().position(|t| t == "System Font").unwrap();
+        assert!(e.choose_effect_option(false, 0, EffectControl::TextTypeface, i));
         assert_eq!(art(&e).font, "System Font Regular");
         let EffectRowKind::Choice { options, chosen } = &e.text_cards()[0].rows[1].kind else { panic!() };
         assert_eq!((options.len(), *chosen, options[12].as_str()), (18, 0, "Bold"));

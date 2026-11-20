@@ -183,7 +183,19 @@ pub(crate) fn option_list(
     items: &[(Icon, String, bool, bool)],
     anchor: Pos2,
 ) -> (Rect, Option<usize>) {
-    let size = vec2(220.0, 50.0 + 44.0 * items.len() as f32 + 8.0);
+    option_list_sized(ui, title, items, anchor, 220.0, 44.0)
+}
+
+/// As [`option_list`], `width` wide with rows `row` tall.
+pub(crate) fn option_list_sized(
+    ui: &mut Ui,
+    title: &str,
+    items: &[(Icon, String, bool, bool)],
+    anchor: Pos2,
+    width: f32,
+    row_height: f32,
+) -> (Rect, Option<usize>) {
+    let size = vec2(width, 50.0 + row_height * items.len() as f32 + 8.0);
     let screen = ui.ctx().content_rect();
     let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
     let r = Rect::from_min_size(pos2(left, anchor.y + 8.0), size);
@@ -192,18 +204,28 @@ pub(crate) fn option_list(
     popover_card(&p, r);
     p.text(r.min + vec2(16.0, 25.0), Align2::LEFT_CENTER, title, semibold(19.0), c(theme().foreground));
     let mut picked = None;
+    // a narrow list draws its icons smaller and closer
+    let narrow = width < 200.0;
+    let (icon_x, icon, label_x, tick_x) = if narrow { (22.0, 30.0, 40.0, 14.0) } else { (29.0, 38.0, 53.0, 24.0) };
     for (i, (which, label, usable, current)) in items.iter().enumerate() {
-        let row = Rect::from_min_size(pos2(r.left(), r.top() + 50.0 + 44.0 * i as f32), vec2(r.width(), 44.0));
+        let row =
+            Rect::from_min_size(pos2(r.left(), r.top() + 50.0 + row_height * i as f32), vec2(r.width(), row_height));
         let colour = if *usable { c(theme().menu_label) } else { c(theme().menu_label).gamma_multiply(0.3) };
         icons::draw(
             &p,
-            Rect::from_center_size(pos2(row.left() + 29.0, row.center().y), vec2(38.0, 38.0)),
+            Rect::from_center_size(pos2(row.left() + icon_x, row.center().y), vec2(icon, icon)),
             *which,
             colour,
         );
-        p.text(pos2(row.left() + 53.0, row.center().y), Align2::LEFT_CENTER, label, FontId::proportional(17.0), colour);
+        p.text(
+            pos2(row.left() + label_x, row.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(17.0),
+            colour,
+        );
         if *current {
-            let t = pos2(row.right() - 24.0, row.center().y);
+            let t = pos2(row.right() - tick_x, row.center().y);
             p.add(Shape::line(
                 vec![t + vec2(-6.0, 0.0), t + vec2(-2.0, 4.0), t + vec2(6.0, -5.0)],
                 Stroke::new(2.0, c(theme().accent1)),

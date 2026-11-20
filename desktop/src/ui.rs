@@ -177,8 +177,9 @@ pub enum Popover {
     SelectionMode,
     SelectionMore,
     SoftEdge,
-    /// The path tool's Add Shape (its second tap).
+    /// The path tool's Add Shape (its second tap), and its modes.
     AddShape,
+    PathMode,
 }
 
 impl UiState {
@@ -307,6 +308,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
     crate::transform::gizmo(ui, session, canvas);
+    crate::paths::gizmo(ui, session, canvas);
     let t = state.now();
     crate::selection::overlay(ui, session, canvas, t);
     keyboard(ui, session, state);
@@ -491,6 +493,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     }
     if tools.tool == Tool::Selection {
         crate::selection::options(ui, session, state, bar);
+        return;
+    }
+    if tools.tool == Tool::Path {
+        crate::paths::options(ui, session, state, bar);
         return;
     }
     if !has_options(tools.tool) {
@@ -780,6 +786,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             r
         }
+        Popover::PathMode => match crate::paths::mode_list(ui, session, state.popover_anchor) {
+            (_, true) => {
+                state.popover = None;
+                return;
+            }
+            (r, false) => r,
+        },
         Popover::AddShape => {
             let (r, picked) =
                 crate::paths::add_shape(ui, session, &mut state.shape_pictures, state.popover_anchor, screen);

@@ -394,7 +394,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     settings_scene(&session, &mut state, scene);
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
-    path_scene(&session, &mut state, scene);
+    path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
@@ -1097,8 +1097,37 @@ fn selection_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, 
 
 /// The path tool's scenes: `path-add-shape` (the tool picked and tapped again: Add Shape open
 /// beside it) and `path-shape` (a red star put in, the transform tool's box round it).
-fn path_scene(session: &Session, state: &mut UiState, scene: &str) {
-    use tooncraft_core::{ShapePreset, Tool, chrome};
+/// `path-tool`, `path-menu`, `path-modes`: three points drawn freehand (a tap, a drag pulling the
+/// second's handles, a drag), the last selected with its knobs; then its menu open (a second tap
+/// on it), or the mode list open; `path-rect`: a rectangle dragged in Rectangle mode. `size`: the
+/// picture's pixels.
+fn path_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, size: (f32, f32)) {
+    use tooncraft_core::{PathMode, ShapePreset, Tool, chrome};
+    let (pw, ph) = size;
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    let drag = |points: &[(f32, f32)]| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i + 1 == points.len() => Phase::Up,
+                _ => Phase::Move,
+            };
+            pen(phase, x, y);
+        }
+    };
     match scene {
         "path-add-shape" => {
             session.tap_tool(Tool::Path);
@@ -1109,6 +1138,32 @@ fn path_scene(session: &Session, state: &mut UiState, scene: &str) {
         "path-shape" => {
             session.set_colour(0xE5_43_2B);
             session.add_shape(ShapePreset::Star);
+        }
+        "path-tool" | "path-menu" | "path-modes" => {
+            session.set_colour(0x2B_7B_E5);
+            session.tap_tool(Tool::Path);
+            // (the page sits lower while the scene is set up than in the picture)
+            pen(Phase::Down, 0.3, 0.52);
+            pen(Phase::Up, 0.3, 0.52);
+            drag(&[(0.5, 0.44), (0.55, 0.46), (0.6, 0.48)]);
+            drag(&[(0.68, 0.56), (0.7, 0.59), (0.72, 0.62)]);
+            if scene == "path-menu" {
+                pen(Phase::Down, 0.68, 0.56);
+                pen(Phase::Up, 0.68, 0.56);
+            }
+            if scene == "path-modes" {
+                let lefts = chrome::path_option_lefts(w);
+                if let Some(x) = lefts.get(1) {
+                    state.popover = Some(crate::ui::Popover::PathMode);
+                    state.popover_anchor = egui::pos2(x + 30.0, chrome::TOP_BAR / 2.0 + 20.0);
+                }
+            }
+        }
+        "path-rect" => {
+            session.set_colour(0xE5_43_2B);
+            session.tap_tool(Tool::Path);
+            session.set_path_mode(PathMode::Rectangle);
+            drag(&[(0.35, 0.44), (0.5, 0.5), (0.6, 0.56)]);
         }
         _ => {}
     }

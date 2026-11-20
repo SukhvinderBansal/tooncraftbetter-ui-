@@ -161,6 +161,66 @@ impl TextLayout {
     }
 }
 
+impl TextLayout {
+    /// The line a caret at byte `at` of the laid-out string sits on: the line holding it; a line's
+    /// end is its own where a hard break follows (or it is the last), else the next line's start.
+    pub fn caret_line(&self, at: usize) -> usize {
+        let n = self.lines.len();
+        for (i, l) in self.lines.iter().enumerate() {
+            if at < l.end || (at == l.end && (l.hard_break || i + 1 == n)) {
+                return i;
+            }
+        }
+        n.saturating_sub(1)
+    }
+
+    /// Where a caret at byte `at` stands in the box: its x, and its line's top and height.
+    pub fn caret(&self, at: usize) -> Option<(f32, f32, f32)> {
+        let l = self.lines.get(self.caret_line(at))?;
+        let x = l.glyphs.iter().find(|g| g.byte >= at).map_or(l.width, |g| g.x);
+        Some((l.x + x, l.top, self.line_height))
+    }
+
+    /// The caret place (a character's start, or a line's end) nearest box point `p`; `starts` are
+    /// where the characters start.
+    pub fn index_at(&self, p: Vec2, starts: &[usize]) -> usize {
+        let n = self.lines.len();
+        let row = if self.line_advance > 1e-3 { (p.y / self.line_advance).floor().max(0.0) as usize } else { 0 };
+        let row = row.min(n.saturating_sub(1));
+        let Some(l) = self.lines.get(row) else { return 0 };
+        let x = p.x - l.x;
+        let mut best: Option<(f32, usize)> = None;
+        let mut take = |at: usize, gx: f32| {
+            if best.is_none_or(|(d, _)| (gx - x).abs() < d) {
+                best = Some(((gx - x).abs(), at));
+            }
+        };
+        for g in l.glyphs.iter().filter(|g| starts.binary_search(&g.byte).is_ok()) {
+            take(g.byte, g.x);
+        }
+        // a wrapped line's end is the next line's start: not a place on this one
+        if l.hard_break || row + 1 == n {
+            take(l.end, l.width);
+        }
+        best.map_or(l.end, |(_, at)| at)
+    }
+
+    /// The rectangles (`[x0, y0, x1, y1]` in the box) behind the characters from byte `a` to byte
+    /// `b`, one a line.
+    pub fn selection(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
+        let (a, b) = (a.min(b), a.max(b));
+        let mut out = Vec::new();
+        for l in self.lines.iter().filter(|l| l.start < b && a < l.end.max(l.start + 1)) {
+            let x_of = |at: usize| l.glyphs.iter().find(|g| g.byte >= at).map_or(l.width, |g| g.x);
+            let (x0, x1) = (x_of(a.max(l.start)), x_of(b.min(l.end)));
+            if x1 > x0 {
+                out.push([l.x + x0, l.top, l.x + x1, l.top + self.line_height]);
+            }
+        }
+        out
+    }
+}
+
 /// What a string is laid out with (the values at the frame shown).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Setting {
@@ -633,5 +693,51 @@ mod tests {
         assert_eq!(r.pixel(cx, cy)[3], 0, "the O's middle is clear");
         let ring = (0..cx).any(|x| r.pixel(x, cy)[3] == 255);
         assert!(ring);
+    }
+
+    #[test]
+    fn carets_stand_on_their_lines_and_taps_find_the_nearest_place() {
+        let font = resolve("Inter-Regular").unwrap();
+        let text = "ab cd\nef";
+        let l = lay_out(text, &font, &setting(40.0));
+        let starts = characters(text);
+        // a line's end before a hard break is its own; the end of all on the last line
+        assert_eq!((l.caret_line(0), l.caret_line(5), l.caret_line(6), l.caret_line(8)), (0, 0, 1, 1));
+        let (x0, top0, h) = l.caret(0).unwrap();
+        assert_eq!((x0, top0), (0.0, 0.0));
+        assert!((h - l.line_height).abs() < 1e-4);
+        let (x5, _, _) = l.caret(5).unwrap();
+        assert!((x5 - l.lines[0].width).abs() < 1e-4);
+        let (_, top8, _) = l.caret(8).unwrap();
+        assert!((top8 - l.line_advance).abs() < 1e-4);
+        // a tap at a place finds it back; past a line's end, its end; below everything, the last line
+        let (x3, _, _) = l.caret(3).unwrap();
+        assert_eq!(l.index_at(Vec2::new(x3 + 1.0, 10.0), &starts), 3);
+        assert_eq!(l.index_at(Vec2::new(999.0, 10.0), &starts), 5);
+        assert_eq!(l.index_at(Vec2::new(-5.0, 999.0), &starts), 6);
+        // a wrapped line's end is the next line's start
+        let one = lay_out("ab", &font, &setting(40.0)).width;
+        let w = lay_out("ab cd", &font, &Setting { wrap: Some(one * 1.5), ..setting(40.0) });
+        assert_eq!(w.lines.len(), 2);
+        assert_eq!(w.caret_line(w.lines[0].end), 1);
+        assert_ne!(w.index_at(Vec2::new(999.0, 5.0), &characters("ab cd")), w.lines[0].end);
+    }
+
+    #[test]
+    fn a_selection_is_one_rectangle_a_line() {
+        let font = resolve("Inter-Regular").unwrap();
+        let text = "ab cd\nef";
+        let l = lay_out(text, &font, &setting(40.0));
+        assert!(l.selection(2, 2).is_empty());
+        let one = l.selection(1, 4);
+        assert_eq!(one.len(), 1);
+        let (x1, _, _) = l.caret(1).unwrap();
+        let (x4, _, _) = l.caret(4).unwrap();
+        assert_eq!(one[0], [x1, 0.0, x4, l.line_height]);
+        // across the break: the rest of the first line and the start of the second
+        let two = l.selection(4, 7);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[1][1], l.line_advance);
+        assert_eq!(l.selection(7, 4), two, "either way round");
     }
 }

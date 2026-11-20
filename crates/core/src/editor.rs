@@ -49,6 +49,7 @@ mod selection;
 mod shapes;
 mod symbols;
 mod text;
+pub mod text_edit;
 pub(crate) mod transform;
 mod vector;
 
@@ -66,6 +67,7 @@ pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use shapes::{ICON_BOX, ShapePreset, preset_picture};
 pub use symbols::{LOOP_MODES, SymbolCard, SymbolPath};
+pub use text_edit::{TextGizmo, TextMenuItem, TextMove, TextQuad};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
     TransformMenuItem, TransformValues,
@@ -458,8 +460,12 @@ pub struct Editor {
     sel: selection::SelectionState,
     /// The path tool's options, the points it has selected and its press under way.
     pt: path_tool::PathToolState,
-    /// The text tool's press under way.
-    text_press: Option<text::TextPress>,
+    /// The text tool's press under way, the text being edited, the last tap (to count taps in a
+    /// row) and Settings' Drag in Text Tool (a drag in a box selects).
+    text_press: Option<text_edit::TextPress>,
+    text_edit: Option<text_edit::TextEdit>,
+    last_text_tap: Option<text_edit::LastTap>,
+    text_drag_selects: bool,
     /// What Copy put by for Paste (kept while other projects are opened), and the project it came
     /// from (by its UUID).
     clipboard: Option<clipboard::Copied>,
@@ -570,6 +576,9 @@ impl Editor {
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
             text_press: None,
+            text_edit: None,
+            last_text_tap: None,
+            text_drag_selects: false,
             clipboard: None,
             clipboard_from: String::new(),
             drag: None,
@@ -786,6 +795,8 @@ impl Editor {
             self.commit_open_area();
             self.close_transform_menu();
             let leaving = self.tool == Tool::Pointer;
+            // the text being edited is let go
+            self.text_edit = None;
             self.tool = tool;
             if tool == Tool::Path {
                 self.path_tool_picked();

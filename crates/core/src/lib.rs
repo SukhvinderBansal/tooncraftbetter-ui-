@@ -35,6 +35,7 @@ mod reorder_api;
 mod selection_api;
 pub mod settings;
 mod settings_api;
+mod text_api;
 mod tool_api;
 pub mod touch;
 mod transform_api;
@@ -79,8 +80,8 @@ pub use editor::{
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
     KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, ListDragView, PathMode,
     PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, ShapePreset,
-    SymbolCard, SymbolPath, TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu,
-    TransformMenuItem, TransformValues, Viewport,
+    SymbolCard, SymbolPath, TextGizmo, TextMenuItem, TextMove, TextQuad, TimelineInfo, Tool, TransformAction,
+    TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -112,6 +113,7 @@ pub use settings_api::{
     SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
     settings_sizes, settings_tabs,
 };
+pub use text_api::{TextLooks, text_looks, text_menu_label};
 pub use tool_api::{FillBlendMode, FillControl, FillOptions};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};
@@ -985,6 +987,10 @@ impl Session {
                     st.keymap.set(waiting, Some(combo));
                     settings_api::keep_settings(st);
                 }
+                return None;
+            }
+            // while a text is being edited, keys are its own
+            if st.editor.text_editing() {
                 return None;
             }
             let shortcut = st.keymap.shortcut(&combo)?;

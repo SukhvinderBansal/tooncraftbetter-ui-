@@ -159,50 +159,7 @@ fn font_for_typeface(typeface: &str) -> Option<String> {
 pub const NEW_SIZE_SHARE: f32 = 0.12;
 pub const NEW_SIZE_MOST: f32 = 100.0;
 
-/// How far (interface units) a press goes before it is a drag, not a tap.
-const TAP_SLOP: f32 = 10.0;
-
-/// The text tool's press under way: where it went down and whether it has gone far enough to be a
-/// drag.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct TextPress {
-    pub from: Vec2,
-    pub dragged: bool,
-}
-
 impl Editor {
-    /// The text tool's press goes down at screen point `at`.
-    pub(super) fn text_begin(&mut self, at: Vec2) -> bool {
-        self.text_press = Some(TextPress { from: at, dragged: false });
-        true
-    }
-
-    /// The text tool's press moves to `at`.
-    pub(super) fn text_to(&mut self, at: Vec2) {
-        let density = self.viewport.density.max(1e-3);
-        if let Some(p) = self.text_press.as_mut()
-            && p.from.distance(at) > TAP_SLOP * density
-        {
-            p.dragged = true;
-        }
-    }
-
-    /// The text tool's press comes up: a tap puts in a new text layer there.
-    pub(super) fn text_end(&mut self) {
-        let Some(p) = self.text_press.take() else { return };
-        if !p.dragged {
-            self.add_text_layer(p.from);
-        }
-    }
-
-    pub(super) fn text_cancel(&mut self) {
-        self.text_press = None;
-    }
-
-    pub(super) fn text_pressing(&self) -> bool {
-        self.text_press.is_some()
-    }
-
     /// The text tool's tap at screen point `at`: a new text layer "Layer N" right above the
     /// selected layer, beside it (a selected group is not entered), empty, black, in the default
     /// font at [`NEW_SIZE_SHARE`] of the canvas's shorter side (at most [`NEW_SIZE_MOST`]), its box's
@@ -532,7 +489,7 @@ mod tests {
         e.select_drawing_layer(1);
         e.tap_tool(Tool::Text);
         let v = e.view().to_screen();
-        assert!(e.stroke_begin(v.apply(Vec2::new(50.0, 30.0)), 1.0));
+        assert!(e.stroke_begin(v.apply(Vec2::new(150.0, 70.0)), 1.0));
         e.stroke_end();
         let d = e.current_drawing().unwrap();
         let names: Vec<&str> = d.layers.iter().map(|l| l.name.as_str()).collect();
@@ -543,13 +500,13 @@ mod tests {
         // empty, black, the default font, 0.12 of the canvas's shorter side (100): 12 px
         assert_eq!((t.text.as_str(), t.colour, t.font.as_str(), t.size), ("", Rgba::BLACK, "Helvetica", 12.0));
         // its box's top left at the tap, the pivot there too
-        assert!(l.transform.position.distance(Vec2::new(50.0, 30.0)) < 1e-3, "{:?}", l.transform.position);
+        assert!(l.transform.position.distance(Vec2::new(150.0, 70.0)) < 1e-3, "{:?}", l.transform.position);
         assert_eq!(l.transform.pivot, Some(Vec2::ZERO));
         // one undo step
         assert!(e.undo());
         assert_eq!(e.current_drawing().unwrap().layers.len(), 2);
         // a drag is no tap
-        assert!(drag(&mut e, &[(50.0, 30.0), (90.0, 60.0)]));
+        assert!(drag(&mut e, &[(150.0, 70.0), (190.0, 90.0)]));
         assert_eq!(e.current_drawing().unwrap().layers.len(), 2);
         // a big canvas: at most 100 px
         let mut big = Editor::new(Project::new("t", 2000, 1000, 24));

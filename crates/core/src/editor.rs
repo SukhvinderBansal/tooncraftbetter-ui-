@@ -41,6 +41,7 @@ mod groups;
 mod keys;
 mod masks;
 mod multi;
+mod path_tool;
 mod paths;
 pub mod reorder;
 mod select_tool;
@@ -59,6 +60,7 @@ pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWin
 pub use groups::Refused;
 pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use masks::MaskMenu;
+pub use path_tool::{PathMode, PathStyle, PointGizmo};
 pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use shapes::{ICON_BOX, ShapePreset, preset_picture};
@@ -451,6 +453,8 @@ pub struct Editor {
     xf: transform::TransformState,
     /// The selection and the pixels it lifted.
     sel: selection::SelectionState,
+    /// The path tool's options, the points it has selected and its press under way.
+    pt: path_tool::PathToolState,
     /// What Copy put by for Paste (kept while other projects are opened), and the project it came
     /// from (by its UUID).
     clipboard: Option<clipboard::Copied>,
@@ -559,6 +563,7 @@ impl Editor {
             colour_target: None,
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
+            pt: path_tool::PathToolState::default(),
             clipboard: None,
             clipboard_from: String::new(),
             drag: None,
@@ -776,6 +781,9 @@ impl Editor {
             self.close_transform_menu();
             let leaving = self.tool == Tool::Pointer;
             self.tool = tool;
+            if tool == Tool::Path {
+                self.path_tool_picked();
+            }
             self.changed();
             if leaving {
                 self.merge_pasted_down();
@@ -1424,6 +1432,7 @@ impl Editor {
             Tool::Fill => return self.fill_begin(at),
             Tool::Pointer => return self.transform_begin(at),
             Tool::Selection => return self.selection_begin(at),
+            Tool::Path => return self.path_begin(at),
             _ => return false,
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
@@ -1596,6 +1605,10 @@ impl Editor {
             self.selection_to(at);
             return;
         }
+        if self.path_pressing() {
+            self.path_to(at);
+            return;
+        }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
         let Some((back, turn)) = self.stroke.as_ref().map(|s| (s.back, s.turn)) else { return };
         let p = back.apply(p);
@@ -1678,6 +1691,10 @@ impl Editor {
             self.selection_end();
             return;
         }
+        if self.path_pressing() {
+            self.path_end();
+            return;
+        }
         if std::mem::take(&mut self.picking) {
             self.remember_colour();
             self.changed();
@@ -1753,7 +1770,12 @@ impl Editor {
     }
 
     fn end_stroke(&mut self) {
-        if self.stroke.is_some() || self.filling.is_some() || self.transform_pressing() || self.selection_drawing() {
+        if self.stroke.is_some()
+            || self.filling.is_some()
+            || self.transform_pressing()
+            || self.selection_drawing()
+            || self.path_pressing()
+        {
             self.stroke_end();
         }
     }
@@ -1764,6 +1786,7 @@ impl Editor {
         self.picking = false;
         self.transform_cancel();
         self.selection_cancel();
+        self.path_cancel();
         if let Some(press) = self.filling.take() {
             let threshold = press.threshold_then;
             self.restore(press.before);
@@ -1776,7 +1799,11 @@ impl Editor {
     }
 
     pub fn stroking(&self) -> bool {
-        self.stroke.is_some() || self.filling.is_some() || self.transform_pressing() || self.selection_drawing()
+        self.stroke.is_some()
+            || self.filling.is_some()
+            || self.transform_pressing()
+            || self.selection_drawing()
+            || self.path_pressing()
     }
 
     // ---- the fill tool ----

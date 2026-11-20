@@ -430,6 +430,7 @@ impl State {
                 subtract: self.editor.selection_subtracts(),
                 mode: self.editor.selection_mode().raw(),
             },
+            path: self.editor.path_style().prefs(self.editor.path_mode()),
         }
     }
 
@@ -443,6 +444,7 @@ impl State {
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_vector_groups(p.index(Pref::VectorWorkflow) == 1);
         self.editor.set_create_vector_groups(p.on(Pref::CreateVectorGroups));
+        self.editor.set_add_subpaths(p.on(Pref::FreehandSubpaths));
         self.editor.set_merge_after_paste(p.on(Pref::MergeAfterPaste));
         self.editor.set_library_insert(p.index(Pref::NewDrawingStart) == 0, p.on(Pref::ImagesIntoDrawing));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
@@ -834,6 +836,8 @@ impl Session {
             st.export_prefs = kept.export;
             st.editor.set_selection_subtracts(kept.selection.subtract);
             st.editor.set_selection_mode(crate::editor::SelectionMode::from_raw(kept.selection.mode));
+            st.editor.set_path_mode(crate::editor::PathMode::from_raw(kept.path.mode));
+            st.editor.set_path_style(crate::editor::PathStyle::from_prefs(&kept.path));
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);

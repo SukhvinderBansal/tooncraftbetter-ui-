@@ -41,7 +41,7 @@ use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds, parents_at
 use super::keys::{key, value_of};
 use super::{Editor, Snapshot};
 
-mod path_keys;
+pub(crate) mod path_keys;
 mod several;
 
 // ---- the gizmo's looks (interface units, colours as 0xRRGGBB) ----
@@ -235,6 +235,9 @@ pub enum TransformAction {
     PathDelete,
     /// The tapped handle of the picked key taken away.
     KnobDelete,
+    /// The path tool's point menu: the point's closed run opened there, or its open run closed.
+    PathOpen,
+    PathClose,
 }
 
 /// The transform menu: where it points (interface units), how wide it is, and its groups of
@@ -566,9 +569,9 @@ fn places(full: Affine, b: [f32; 4], pivot: Vec2, density: f32) -> Places {
 
 /// The lines things snap to: x positions and y positions, each with the extent across.
 #[derive(Default)]
-struct Targets {
-    xs: Vec<(f32, f32, f32)>,
-    ys: Vec<(f32, f32, f32)>,
+pub(crate) struct Targets {
+    pub(crate) xs: Vec<(f32, f32, f32)>,
+    pub(crate) ys: Vec<(f32, f32, f32)>,
 }
 
 impl Targets {
@@ -586,7 +589,11 @@ impl Targets {
     }
 
     /// The nearest target to any of `values` within `reach`: (the shift, the target, which value).
-    fn nearest(list: &[(f32, f32, f32)], values: &[f32], reach: f32) -> Option<(f32, (f32, f32, f32), usize)> {
+    pub(crate) fn nearest(
+        list: &[(f32, f32, f32)],
+        values: &[f32],
+        reach: f32,
+    ) -> Option<(f32, (f32, f32, f32), usize)> {
         let mut best: Option<(f32, (f32, f32, f32), usize)> = None;
         for t in list {
             for (i, v) in values.iter().enumerate() {
@@ -602,11 +609,11 @@ impl Targets {
 
 /// The guide a snap draws: along the target from the snapped box's or point's extent to the
 /// target's.
-fn guide_x(x: f32, (_, t0, t1): (f32, f32, f32), (a0, a1): (f32, f32)) -> (Vec2, Vec2) {
+pub(crate) fn guide_x(x: f32, (_, t0, t1): (f32, f32, f32), (a0, a1): (f32, f32)) -> (Vec2, Vec2) {
     (Vec2::new(x, t0.min(a0)), Vec2::new(x, t1.max(a1)))
 }
 
-fn guide_y(y: f32, (_, t0, t1): (f32, f32, f32), (a0, a1): (f32, f32)) -> (Vec2, Vec2) {
+pub(crate) fn guide_y(y: f32, (_, t0, t1): (f32, f32, f32), (a0, a1): (f32, f32)) -> (Vec2, Vec2) {
     (Vec2::new(t0.min(a0), y), Vec2::new(t1.max(a1), y))
 }
 
@@ -1539,6 +1546,12 @@ impl Editor {
         }
     }
 
+    /// The boxes snapping pulls to beside the selected drawing layer: the canvas's and every other
+    /// layer's showing on the frame.
+    pub(crate) fn snap_targets_beside(&mut self) -> Targets {
+        self.snap_targets(None, &[])
+    }
+
     /// The boxes snapping pulls to (screen units): the canvas's, and those of every layer and group
     /// of layers showing on the frame but the target itself (what a group target holds stays; for
     /// lifted pixels, their layer is left out) and the layers `skip` names.
@@ -1748,6 +1761,10 @@ impl Editor {
     /// The transform menu while it is open: it points at the pivot (or the canvas area's middle
     /// when the pivot is off the screen).
     pub fn transform_menu(&mut self) -> Option<TransformMenu> {
+        // the path tool's point menus come the same way
+        if self.tool == super::Tool::Path {
+            return self.point_menu();
+        }
         if self.tool != super::Tool::Pointer || self.playing() {
             return None;
         }
@@ -1823,13 +1840,18 @@ impl Editor {
     }
 
     pub fn close_transform_menu(&mut self) {
-        if std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some() {
+        if std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some() | self.close_point_menu() {
             self.changed();
         }
     }
 
     /// Does what the transform menu's `action` says, and closes the menu.
     pub fn transform_action(&mut self, action: TransformAction) -> bool {
+        if self.tool == super::Tool::Path {
+            let done = self.point_action(action);
+            self.close_transform_menu();
+            return done;
+        }
         let path_menu = self.xf.path_menu;
         self.close_transform_menu();
         match action {
@@ -1875,6 +1897,7 @@ impl Editor {
                 let i = self.selected_drawing_layer();
                 self.edit_clip(i)
             }
+            TransformAction::PathOpen | TransformAction::PathClose => false,
         }
     }
 

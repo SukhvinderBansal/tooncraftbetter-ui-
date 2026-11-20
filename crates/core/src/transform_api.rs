@@ -127,6 +127,8 @@ pub fn transform_action_icon(action: TransformAction) -> Icon {
         TransformAction::PathAsymmetric => Icon::PointAsymmetric,
         TransformAction::PathDisconnected => Icon::PointDisconnected,
         TransformAction::PathDelete | TransformAction::KnobDelete => Icon::Trash,
+        TransformAction::PathOpen => Icon::OpenPath,
+        TransformAction::PathClose => Icon::ClosePath,
     }
 }
 

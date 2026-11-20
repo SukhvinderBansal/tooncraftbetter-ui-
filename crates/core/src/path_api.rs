@@ -1,8 +1,54 @@
-//! What the interfaces ask of the path tool: Add Shape's popover (its presets, their pictures and
-//! its sizes) and putting a preset in.
+//! What the interfaces ask of the path tool: its top bar (Snapping and the Path Mode with its
+//! list), the points it shows over the selected path layer, and Add Shape's popover (its presets,
+//! their pictures and its sizes) and putting a preset in. The point menus come as the transform
+//! tool's menu does.
 
-use crate::editor::{ICON_BOX, ShapePreset, preset_picture};
+use crate::editor::{ICON_BOX, PathMode, PointGizmo, ShapePreset, preset_picture};
+use crate::icons::Icon;
+use crate::settings_api::keep_settings;
 use crate::{Session, Thumbnail};
+
+/// The path tool's options as the top bar shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PathOptions {
+    /// Snapping is on (shared with the transform tool).
+    pub snapping: bool,
+    pub mode: PathMode,
+}
+
+/// The modes, in their list's order.
+#[uniffi::export]
+pub fn path_modes() -> Vec<PathMode> {
+    PathMode::ALL.to_vec()
+}
+
+#[uniffi::export]
+pub fn path_mode_label(mode: PathMode) -> String {
+    mode.label().to_owned()
+}
+
+#[uniffi::export]
+pub fn path_mode_icon(mode: PathMode) -> Icon {
+    match mode {
+        PathMode::Freehand => Icon::Path,
+        PathMode::Ellipse => Icon::ShapeEllipse,
+        PathMode::Rectangle => Icon::ShapeRectangle,
+        PathMode::Rounded => Icon::ShapeRounded,
+    }
+}
+
+/// The mode list's title, width and rows.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PathModeLooks {
+    pub title: String,
+    pub width: f32,
+    pub row: f32,
+}
+
+#[uniffi::export]
+pub fn path_mode_looks() -> PathModeLooks {
+    PathModeLooks { title: "Path Mode".to_owned(), width: 150.0, row: 38.0 }
+}
 
 /// The presets in the popover's order, two to a row.
 #[uniffi::export]
@@ -72,11 +118,78 @@ impl Session {
     pub fn add_shape(&self, preset: ShapePreset) -> bool {
         self.edit(|e| e.add_shape(preset))
     }
+
+    pub fn path_options(&self) -> PathOptions {
+        self.edit(|e| PathOptions { snapping: e.transform_snapping(), mode: e.path_mode() })
+    }
+
+    /// The top bar's Snapping tapped (the transform tool's too).
+    pub fn set_path_snapping(&self, on: bool) {
+        self.edit(|e| e.set_transform_snapping(on));
+    }
+
+    /// A mode picked from the Path Mode list; kept between runs.
+    pub fn set_path_mode(&self, mode: PathMode) {
+        self.with(|st| {
+            st.editor.set_path_mode(mode);
+            keep_settings(st);
+        });
+    }
+
+    /// What the path tool shows over the selected path layer (none with another tool, or on
+    /// another layer).
+    pub fn path_gizmo(&self) -> Option<PointGizmo> {
+        self.edit(|e| e.path_gizmo())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Phase, PointerEvent, PointerKind, Tool};
+
+    fn finger(s: &Session, phase: Phase, x: f32, y: f32) {
+        s.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Touch,
+            x,
+            y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    }
+
+    #[test]
+    fn the_mode_and_style_are_kept_and_a_finger_draws_points() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-path-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::with_canvas(400, 300, 12);
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        assert_eq!(s.path_options(), PathOptions { snapping: true, mode: PathMode::Freehand });
+        s.set_path_mode(PathMode::Ellipse);
+        s.set_path_snapping(false);
+        let again = Session::with_canvas(400, 300, 12);
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        assert_eq!(again.path_options().mode, PathMode::Ellipse);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(path_modes().iter().map(|m| path_mode_icon(*m)).collect::<Vec<_>>().len(), 4);
+        // two finger taps, two points, the gizmo on them, the last selected
+        let s = Session::with_canvas(400, 300, 12);
+        s.set_viewport(500.0, 400.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.fit();
+        s.tap_tool(Tool::Path);
+        for (x, y) in [(150.0, 150.0), (250.0, 150.0)] {
+            finger(&s, Phase::Down, x, y);
+            finger(&s, Phase::Up, x, y);
+        }
+        let g = s.path_gizmo().unwrap();
+        assert_eq!(g.points.len(), 2);
+        assert_eq!(g.selected, g.points.get(1).copied());
+    }
 
     #[test]
     fn the_popover_is_two_columns_of_five_cells_under_its_title() {

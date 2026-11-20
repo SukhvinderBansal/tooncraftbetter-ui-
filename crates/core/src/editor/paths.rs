@@ -13,10 +13,10 @@ use tooncraft_engine::groups::{self, Group};
 use tooncraft_engine::project::{Drawing, Project};
 use tooncraft_engine::vector::{VectorArt, VectorShape};
 
-use super::Editor;
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, colour, row, slider};
 use super::keys::OpacityKeying;
 use super::vector::{VectorKind, VectorStroke};
+use super::{Editor, PathStyle};
 
 /// The Path Style card's lists, in their order.
 const ALIGNMENTS: [&str; 3] = ["Inside", "Center", "Outside"];
@@ -424,8 +424,11 @@ impl Editor {
             _ => clear,
         };
         let most = self.path_size_most();
-        // every point takes a change (none can be picked yet): the first one's radius shows
-        let radius = art.points().first().map_or(0.0, |&(s, p)| float(&path_layer::corner_channel(s, p)));
+        // the first point selected shows its radius (with none selected, every point takes a
+        // change: the first one's shows)
+        let picked = self.path_index().map(|i| self.selected_on(i).to_vec()).unwrap_or_default();
+        let first = picked.first().copied().or_else(|| art.points().first().copied());
+        let radius = first.map_or(0.0, |(s, p)| float(&path_layer::corner_channel(s, p)));
         let s = &art.shape;
         let choice = |control, label: &str, options: &[&str], chosen: u32| {
             let options = options.iter().map(|o| (*o).to_owned()).collect();
@@ -494,9 +497,11 @@ impl Editor {
         let (most, keying) = (self.path_size_most(), self.opacity_keying());
         if control == EffectControl::PathCornerRadius {
             let r = value.clamp(0.0, most);
+            let picked = self.selected_on(i).to_vec();
             return self.step_merging(("path corner radius", id), |e| {
                 let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
-                let points = l.path.as_ref().map(PathArt::points).unwrap_or_default();
+                let all = l.path.as_ref().map(PathArt::points).unwrap_or_default();
+                let points = if picked.is_empty() { all } else { picked };
                 let mut changed = false;
                 for (s, p) in points {
                     changed |= set_value(&keying, l, &path_layer::corner_channel(s, p), KeyValue::Float(r));
@@ -510,6 +515,10 @@ impl Editor {
             return false;
         };
         let v = if control == EffectControl::PathStrokeWidth { value.clamp(0.0, most) } else { value.clamp(0.0, 1.0) };
+        // the path tool's new paths take the width last set
+        if control == EffectControl::PathStrokeWidth {
+            self.set_path_style(PathStyle { width: v, ..self.path_style() });
+        }
         self.step_merging((merge, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             set_value(&keying, l, channel, KeyValue::Float(v))
@@ -520,7 +529,7 @@ impl Editor {
     /// step.
     pub(super) fn choose_path_option(&mut self, control: EffectControl, index: usize) -> bool {
         let Some(i) = self.path_index() else { return false };
-        self.edit_drawing_layer(i, |l| {
+        let done = self.edit_drawing_layer(i, |l| {
             let Some(art) = l.path.as_mut() else { return false };
             let before = art.shape.clone();
             let s = &mut art.shape;
@@ -541,7 +550,13 @@ impl Editor {
                 l.redraw();
             }
             changed
-        })
+        });
+        // the path tool's new paths take the alignment, cap and join last picked
+        if let Some(s) = self.current_drawing().and_then(|d| d.layers.get(i)).and_then(|l| l.path.as_ref()) {
+            let (align, cap, join) = (s.shape.align, s.shape.cap, s.shape.join);
+            self.set_path_style(PathStyle { align, cap, join, ..self.path_style() });
+        }
+        done
     }
 
     /// Opens the selected path layer's Fill (or `stroke`: Stroke) well: the colour picker shows and
@@ -584,6 +599,14 @@ impl Editor {
         let keying = self.opacity_keying();
         let channel = if stroke { path_layer::STROKE } else { path_layer::FILL };
         let value = KeyValue::Other(path_layer::fill_value(&Paint::Colour(c)));
+        // the path tool's new paths are stroked (or filled) once a colour is set here
+        let style = self.path_style();
+        let shown = c.a > 0.0;
+        self.set_path_style(if stroke {
+            PathStyle { stroked: shown, ..style }
+        } else {
+            PathStyle { filled: shown, ..style }
+        });
         self.step_merging((if stroke { "path stroke" } else { "path fill" }, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             set_value(&keying, l, channel, value)

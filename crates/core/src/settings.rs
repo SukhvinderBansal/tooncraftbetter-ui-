@@ -500,6 +500,29 @@ pub struct AppSettings {
     pub export: crate::export::ExportPrefs,
     /// The selection tool's options.
     pub selection: SelectionToolPrefs,
+    /// The path tool's options.
+    pub path: PathToolPrefs,
+}
+
+/// The path tool's options kept between runs: how it draws (0 freehand, 1 ellipse, 2 rectangle,
+/// 3 rounded) and the style new paths take: stroked, filled, the stroke's width, alignment (0
+/// inside, 1 center, 2 outside), cap (0 butt, 1 round, 2 square) and join (0 miter, 1 round, 2
+/// bevel).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathToolPrefs {
+    pub mode: u32,
+    pub stroked: bool,
+    pub filled: bool,
+    pub width: f32,
+    pub align: u32,
+    pub cap: u32,
+    pub join: u32,
+}
+
+impl Default for PathToolPrefs {
+    fn default() -> PathToolPrefs {
+        PathToolPrefs { mode: 0, stroked: true, filled: false, width: 40.0, align: 1, cap: 0, join: 0 }
+    }
 }
 
 /// The selection tool's options kept between runs: new areas take away (else add); how areas are
@@ -578,6 +601,17 @@ impl AppSettings {
                 s.selection.mode = m.round().clamp(0.0, 2.0) as u32;
             }
         }
+        if let Some(p) = v.get("path") {
+            let code = |key: &str, most: f64| int(p.get(key)).map(|m| m.round().clamp(0.0, most) as u32);
+            let d = &mut s.path;
+            d.mode = code("drawMode", 3.0).unwrap_or(d.mode);
+            d.stroked = p.get("stroked").and_then(Value::as_bool).unwrap_or(d.stroked);
+            d.filled = p.get("filled").and_then(Value::as_bool).unwrap_or(d.filled);
+            d.width = int(p.get("strokeWidth")).map_or(d.width, |w| w.clamp(0.0, 1.0e5) as f32);
+            d.align = code("strokeAlignment", 2.0).unwrap_or(d.align);
+            d.cap = code("capStyle", 2.0).unwrap_or(d.cap);
+            d.join = code("joinStyle", 2.0).unwrap_or(d.join);
+        }
         s
     }
 
@@ -607,6 +641,15 @@ impl AppSettings {
             "selection": {
                 "subtractNewAreas": self.selection.subtract,
                 "selectionMode": self.selection.mode,
+            },
+            "path": {
+                "drawMode": self.path.mode,
+                "stroked": self.path.stroked,
+                "filled": self.path.filled,
+                "strokeWidth": self.path.width,
+                "strokeAlignment": self.path.align,
+                "capStyle": self.path.cap,
+                "joinStyle": self.path.join,
             },
         })
     }

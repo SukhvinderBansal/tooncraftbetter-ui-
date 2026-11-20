@@ -18,7 +18,7 @@ use super::{
 
 /// How a key's two handles go together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Joint {
+pub(crate) enum Joint {
     /// Each its own way (or one of them none).
     Apart,
     /// On one line through the key, each its own length.
@@ -39,7 +39,7 @@ const ASYMMETRIC_STRETCH: f32 = 1.03;
 const DISCONNECTED_TURN: f32 = 10.0 * std::f32::consts::PI / 180.0;
 
 /// How handles `inward` and `outward` go together.
-pub(super) fn joint(inward: Vec2, outward: Vec2) -> Joint {
+pub(crate) fn joint(inward: Vec2, outward: Vec2) -> Joint {
     let (li, lo) = (inward.length(), outward.length());
     if li == 0.0 || lo == 0.0 {
         return Joint::Apart;
@@ -56,7 +56,7 @@ pub(super) fn joint(inward: Vec2, outward: Vec2) -> Joint {
 
 /// The handles a knob dragged to `to` (the key at `at`, its handles `inward` and `outward`) leaves:
 /// the dragged one reaching the finger, the other following by `joint`.
-fn pulled(to: Vec2, at: Vec2, inward: Vec2, outward: Vec2, out: bool, joint: Joint) -> (Vec2, Vec2) {
+pub(crate) fn pulled(to: Vec2, at: Vec2, inward: Vec2, outward: Vec2, out: bool, joint: Joint) -> (Vec2, Vec2) {
     let reach = to - at;
     let other = if out { inward } else { outward };
     let follows = if reach == Vec2::ZERO {
@@ -95,7 +95,7 @@ fn auto_handles(keys: &[Vec2], k: usize) -> (Vec2, Vec2) {
 
 /// Symmetric: handles made where there are none, one mirroring the other where only it is, else
 /// the outward one mirroring the inward one.
-fn symmetric(inward: Vec2, outward: Vec2, auto: impl FnOnce() -> (Vec2, Vec2)) -> (Vec2, Vec2) {
+pub(crate) fn symmetric(inward: Vec2, outward: Vec2, auto: impl FnOnce() -> (Vec2, Vec2)) -> (Vec2, Vec2) {
     match (inward == Vec2::ZERO, outward == Vec2::ZERO) {
         (true, true) => auto(),
         (true, false) => (outward * -1.0, outward),
@@ -103,7 +103,7 @@ fn symmetric(inward: Vec2, outward: Vec2, auto: impl FnOnce() -> (Vec2, Vec2)) -
     }
 }
 
-fn turned(v: Vec2, angle: f32) -> Vec2 {
+pub(crate) fn turned(v: Vec2, angle: f32) -> Vec2 {
     let (s, c) = angle.sin_cos();
     Vec2::new(v.x * c - v.y * s, v.y * c + v.x * s)
 }
@@ -258,15 +258,18 @@ impl Editor {
         }
     }
 
-    /// Whether a knob of the motion path is being dragged.
+    /// Whether a knob of the motion path is being dragged, or the path tool's press is (a second
+    /// finger changes what either does instead of moving the canvas).
     pub(crate) fn dragging_knob(&self) -> bool {
         self.xf.drag.as_ref().is_some_and(|d| d.moved && matches!(d.grab, Grab::PathKnob { .. }))
+            || self.path_dragging()
     }
 
     /// A second finger is down (or up again) while a knob is dragged: the other handle stays put
-    /// meanwhile.
+    /// meanwhile (for the path tool, a shape keeps square too).
     pub(crate) fn set_knob_alone(&mut self, alone: bool) {
         self.xf.knob_alone = alone;
+        self.pt.alone = alone;
     }
 
     /// The menu the motion path opened: on the picked key (how its handles go, Delete) or on a

@@ -167,6 +167,14 @@ pub enum Icon {
     PointSymmetric,
     PointAsymmetric,
     PointDisconnected,
+    /// The path tool's modes: an ellipse, a square and a rounded square, drawn in outline.
+    ShapeEllipse,
+    ShapeRectangle,
+    ShapeRounded,
+    /// The point menu's Open Path (a curve broken at a point) and Close Path (a closed loop
+    /// through a point).
+    OpenPath,
+    ClosePath,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -944,6 +952,19 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
         Icon::PointSymmetric => point_handles((13.0, 26.0), (37.0, 26.0)),
         Icon::PointAsymmetric => point_handles((19.0, 26.0), (39.0, 26.0)),
         Icon::PointDisconnected => point_handles((15.0, 17.0), (36.0, 19.0)),
+        Icon::ShapeEllipse => vec![line(&arc(25.0, 25.0, 10.5, 10.5, 0.0, PI * 2.0, 32), 1.8)],
+        Icon::ShapeRectangle => {
+            vec![line(&[(14.5, 14.5), (35.5, 14.5), (35.5, 35.5), (14.5, 35.5), (14.5, 14.5)], 1.8)]
+        }
+        Icon::ShapeRounded => vec![line(&rounded_ring(14.5, 14.5, 35.5, 35.5, 5.0), 1.8)],
+        Icon::OpenPath => vec![
+            line(&arc(25.0, 27.0, 12.0, 12.0, PI * 0.75, PI * 2.25, 24), 2.0),
+            point_mark(25.0 + 12.0 * (PI * 0.75).cos(), 27.0 + 12.0 * (PI * 0.75).sin()),
+            point_mark(25.0 + 12.0 * (PI * 2.25).cos(), 27.0 + 12.0 * (PI * 2.25).sin()),
+        ],
+        Icon::ClosePath => {
+            vec![line(&arc(25.0, 27.0, 12.0, 12.0, 0.0, PI * 2.0, 32), 2.0), point_mark(25.0, 15.0)]
+        }
     }
 }
 
@@ -1083,6 +1104,11 @@ mod tests {
             Icon::PointSymmetric,
             Icon::PointAsymmetric,
             Icon::PointDisconnected,
+            Icon::ShapeEllipse,
+            Icon::ShapeRectangle,
+            Icon::ShapeRounded,
+            Icon::OpenPath,
+            Icon::ClosePath,
             Icon::ColourClassic,
             Icon::ColourWheel,
             Icon::ColourValues,

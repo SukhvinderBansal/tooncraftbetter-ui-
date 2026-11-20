@@ -387,6 +387,14 @@ pub fn selection_option_lefts(bar_right: f32) -> Vec<f32> {
     (0..5u8).rev().map(|k| last - f32::from(k) * (OPTION_GAP + OPTION_WIDTH)).collect()
 }
 
+/// The lefts of the path tool's options in a top bar whose right edge is at `bar_right`: Snapping
+/// and the Path Mode, a gap between them.
+#[uniffi::export]
+pub fn path_option_lefts(bar_right: f32) -> Vec<f32> {
+    let last = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0 - OPTION_WIDTH;
+    vec![last - (OPTION_GAP + OPTION_WIDTH), last]
+}
+
 /// The Soft Edge popover: its size, the title's place and size, the slider's place and height
 /// (inset each side by the title's left), the value's size.
 pub const SOFT_EDGE_WIDTH: f32 = 300.0;

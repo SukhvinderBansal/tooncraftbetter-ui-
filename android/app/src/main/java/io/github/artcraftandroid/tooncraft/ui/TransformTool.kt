@@ -210,12 +210,21 @@ fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
 /** One row of a drop-down list: its icon and label, whether it can be picked, whether it is the current one. */
 internal data class OptionItem(val icon: Icon, val label: String, val usable: Boolean, val current: Boolean)
 
-/** A drop-down list under its button: a title, each item (those not usable greyed), the current one ticked. */
+/** A drop-down list under its button, [w] wide with rows [row] tall: a title, each item (those not usable greyed), the current one ticked. */
 @Composable
-internal fun OptionList(title: String, items: List<OptionItem>, screenW: Float, anchorX: Float, anchorY: Float, onPick: (Int) -> Unit, onClose: () -> Unit) {
+internal fun OptionList(
+    title: String,
+    items: List<OptionItem>,
+    screenW: Float,
+    anchorX: Float,
+    anchorY: Float,
+    onPick: (Int) -> Unit,
+    onClose: () -> Unit,
+    w: Float = 220f,
+    row: Float = 44f,
+) {
     val t = Look.theme
-    val w = 220f
-    val h = 50f + 44f * items.size + 8f
+    val h = 50f + row * items.size + 8f
     val left = (anchorX - w / 2f).coerceIn(10f, (screenW - w - 10f).coerceAtLeast(10f))
     val top = anchorY + 8f
     Scrim(onClose)
@@ -223,19 +232,25 @@ internal fun OptionList(title: String, items: List<OptionItem>, screenW: Float, 
     At(left + 16f, top, w - 32f, 50f) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(title, 19f, rgb(t.foreground), semibold = true) }
     }
+    // a narrow list draws its icons smaller and closer
+    val narrow = w < 200f
+    val icon = if (narrow) 30f else 38f
+    val iconLeft = if (narrow) 22f - icon / 2f else 10f
+    val labelX = if (narrow) 40f else 53f
+    val tickEnd = if (narrow) 8f else 18f
     items.forEachIndexed { i, item ->
         val colour = rgb(t.menuLabel).copy(alpha = if (item.usable) 1f else 0.3f)
-        At(left, top + 50f + 44f * i, w, 44f) {
+        At(left, top + 50f + row * i, w, row) {
             Box(
                 Modifier.fillMaxSize().clickable(enabled = item.usable) {
                     onPick(i)
                     onClose()
                 },
             ) {
-                Canvas(Modifier.offset(10.dp, 3.dp).size(38.dp, 38.dp)) { drawIcon(item.icon, colour, rgb(t.background3)) }
-                Box(Modifier.fillMaxSize().padding(start = 53.dp), contentAlignment = Alignment.CenterStart) { Label(item.label, 17f, colour) }
+                Canvas(Modifier.offset(iconLeft.dp, ((row - icon) / 2f).dp).size(icon.dp, icon.dp)) { drawIcon(item.icon, colour, rgb(t.background3)) }
+                Box(Modifier.fillMaxSize().padding(start = labelX.dp), contentAlignment = Alignment.CenterStart) { Label(item.label, 17f, colour) }
                 if (item.current) {
-                    Canvas(Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(14.dp, 12.dp)) {
+                    Canvas(Modifier.align(Alignment.CenterEnd).padding(end = tickEnd.dp).size(14.dp, 12.dp)) {
                         val u = density
                         val p = Path().apply {
                             moveTo(1f * u, 6f * u)

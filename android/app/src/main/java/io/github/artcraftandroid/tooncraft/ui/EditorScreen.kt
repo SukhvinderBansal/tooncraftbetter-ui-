@@ -64,7 +64,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -139,6 +139,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
         // the outline of the area the selection tool is drawing
         SelectionOutlineOverlay(s, vm)
+        // the path tool's points over the selected path layer
+        PathGizmoOverlay(s, vm)
 
         if (fullscreen) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
@@ -171,6 +173,9 @@ fun EditorScreen(vm: CanvasViewModel) {
             anchor = Offset(x, y)
         }, onSelectionMore = { x, y ->
             popover = if (popover == Popover.SELECTION_MORE) null else Popover.SELECTION_MORE
+            anchor = Offset(x, y)
+        }, onPathModes = { x, y ->
+            popover = if (popover == Popover.PATH_MODES) null else Popover.PATH_MODES
             anchor = Offset(x, y)
         })
         // the tool bar
@@ -285,6 +290,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.SELECTION_MORE -> SelectionMoreMenu(s, vm, w, anchor.x, anchor.y, onSoftEdge = { popover = Popover.SOFT_EDGE }) { popover = null }
             Popover.SOFT_EDGE -> SoftEdgePopover(s, vm, w) { popover = null }
             Popover.ADD_SHAPE -> AddShapePopover(s, vm, h, anchor.y) { popover = null }
+            Popover.PATH_MODES -> PathModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> TransformMenuPopover(s, vm, w)
         }
         // Perspective or Warp picked on a layer without a selection: edit its whole content?
@@ -333,6 +339,7 @@ private fun TopBar(
     onResizingFilters: (Float, Float) -> Unit,
     onSelectionModes: (Float, Float) -> Unit,
     onSelectionMore: (Float, Float) -> Unit,
+    onPathModes: (Float, Float) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -365,6 +372,10 @@ private fun TopBar(
     }
     if (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.SELECTION) {
         SelectionOptions(s, vm, w, onSelectionModes, onSelectionMore)
+        return
+    }
+    if (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.PATH) {
+        PathOptions(s, vm, w, onPathModes)
         return
     }
     if (!tools.tool.hasOptions()) return

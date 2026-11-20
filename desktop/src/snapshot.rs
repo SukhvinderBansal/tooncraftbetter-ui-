@@ -1343,7 +1343,8 @@ fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw
 /// The bone tool's scenes over a thick blue stroke: `bones` (a rig added, B1 and B2 laid along the
 /// stroke in add mode, B2 on B1's tail, then B2 turned up in transform mode with keyframe mode on:
 /// the stroke bent with it, B2's rows on top of the layer's), `bones-menu` (the selected B2 tapped:
-/// its menu), `bones-rest` (effects hidden: the rig and the stroke at rest, the bar's back dimmed).
+/// its menu), `bones-rest` (effects hidden: the rig and the stroke at rest, the bar's back dimmed),
+/// `bones-vector` (the same on a vector layer's stroke, its points bent).
 fn bones_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
     if !scene.starts_with("bones") {
         return;
@@ -1373,8 +1374,24 @@ fn bones_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
         }
     };
     session.set_colour(0x2B_6C_E5);
+    // `bones-vector`: the stroke the vector pen's, on a vector layer of its own (bent point by point)
+    if scene == "bones-vector" {
+        session.show_brush_collection(3);
+        session.pick_brush(0);
+    }
     session.set_brush_size(0.5);
-    drag(&[(0.25, 0.42), (0.4, 0.42), (0.55, 0.42), (0.75, 0.42)]);
+    if scene == "bones-vector" {
+        // a wave, so the pen's line has points along it to bend
+        let wave: Vec<(f32, f32)> = (0..=16)
+            .map(|k| {
+                let t = k as f32 / 16.0;
+                (0.25 + 0.5 * t, 0.42 + 0.025 * (t * std::f32::consts::PI * 4.0).sin())
+            })
+            .collect();
+        drag(&wave);
+    } else {
+        drag(&[(0.25, 0.42), (0.4, 0.42), (0.55, 0.42), (0.75, 0.42)]);
+    }
     session.set_keyframe_mode(true);
     // the Bones effect
     session.add_effect(false, 122);

@@ -21,6 +21,7 @@ pub mod hierarchy;
 pub mod ik;
 pub mod pose;
 pub mod skin;
+pub mod vector;
 
 use pose::Pose;
 
@@ -315,10 +316,11 @@ pub fn rig_of(list: &[Effect]) -> Option<(&Bones, &Keyframes)> {
     })
 }
 
-/// The rig bending pixel layer `l` and its pose at the layer's frame `frame`, when it moves
-/// anything there (layers of other kinds are bent their own ways, or not yet).
+/// The rig bending layer `l` (a pixel layer's picture, a vector or path layer's points) and its
+/// pose at the layer's frame `frame`, when it moves anything there (layers of other kinds are bent
+/// their own ways, or not yet).
 pub fn bend_of(l: &DrawingLayer, frame: i64) -> Option<(Bones, Pose)> {
-    if !l.is_pixel() {
+    if !(l.is_pixel() || l.is_vector() || l.is_path()) {
         return None;
     }
     let (rig, keys) = rig_of(&l.effects)?;

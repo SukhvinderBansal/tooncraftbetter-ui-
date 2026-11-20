@@ -537,7 +537,7 @@ fn a_child_turned_bends_the_layer_at_the_joint_through_one_smooth_patch() {
 }
 
 #[test]
-fn a_hidden_rig_or_one_on_a_layer_not_of_pixels_bends_nothing() {
+fn a_hidden_rig_or_one_on_a_group_bends_nothing() {
     let mut k = Keyframes::default();
     key(&mut k, X, 0, 0, 40.0);
     let (mut p, id) = rigged(bar_rig(false), k.clone());
@@ -546,11 +546,15 @@ fn a_hidden_rig_or_one_on_a_layer_not_of_pixels_bends_nothing() {
     // a rig of no bones neither
     let (p, id) = rigged(Bones::default(), k.clone());
     assert!(shown(&p, id).is_none());
-    // a vector layer's shapes are bent point by point, not as a picture
+    // a group isn't bent itself (what it holds is, through its bindings: not yet); a vector layer
+    // is, point by point
     let (mut p, _) = rigged(bar_rig(false), k);
+    let mut g = p.new_layer_group("G");
+    g.effects = p.scenes[0].layers[0].drawings[0].layers[0].effects.clone();
+    assert!(super::bend_of(&g, 0).is_none());
     let mut v = p.new_vector_layer("V");
-    v.effects = p.scenes[0].layers[0].drawings[0].layers[0].effects.clone();
-    assert!(super::bend_of(&v, 0).is_none());
+    v.effects = g.effects.clone();
+    assert!(super::bend_of(&v, 0).is_some());
 }
 
 #[test]
@@ -898,5 +902,141 @@ fn a_reparented_bones_keys_keep_where_they_put_it_at_their_frames() {
     for (f, want) in [(0, at0), (10, at10)] {
         let got = was(&rig, &k, b2, f);
         assert!(near(got.head, want.head) && near(got.tail(), want.tail()), "frame {f}: {got:?} {want:?}");
+    }
+}
+
+use crate::vector::path::{PathPoint, Subpath};
+use crate::vector::{Paint, VectorArt, VectorShape};
+
+/// An open run (-10, 0), (0, 0), (10, 0) whose middle point has handles 4 long along it, and its
+/// ends none.
+fn run() -> Subpath {
+    let mut mid = PathPoint::corner(0.0, 0.0);
+    (mid.inward, mid.outward) = (Some(Vec2::new(-4.0, 0.0)), Some(Vec2::new(4.0, 0.0)));
+    Subpath { points: vec![PathPoint::corner(-10.0, 0.0), mid, PathPoint::corner(10.0, 0.0)], closed: false }
+}
+
+fn handles(s: &Subpath) -> (Vec2, Vec2) {
+    let p = &s.points[1];
+    (p.inward.unwrap() - p.at, p.outward.unwrap() - p.at)
+}
+
+#[test]
+fn localized_handles_bend_their_tips_as_points_of_their_own() {
+    // a bend pushing points down by the square of how far right they are
+    let bend = |p: Vec2| Some(Vec2::new(p.x, p.y + p.x * p.x * 0.1));
+    let s = vector::bent_subpath(&run(), VectorSkinning::Localized, &bend);
+    assert!(near(s.points[2].at, Vec2::new(10.0, 10.0)));
+    let mid = &s.points[1];
+    assert!(near(mid.inward.unwrap(), Vec2::new(-4.0, 1.6)) && near(mid.outward.unwrap(), Vec2::new(4.0, 1.6)));
+    // a point with no handles keeps none
+    assert_eq!((s.points[0].inward, s.points[0].outward), (None, None));
+}
+
+#[test]
+fn smooth_legacy_handles_turn_with_the_chords_keeping_their_length() {
+    // the whole run turned a quarter about its middle point: both chords turn a quarter
+    let quarter = |p: Vec2| Some(Vec2::new(-p.y, p.x));
+    let s = vector::bent_subpath(&run(), VectorSkinning::SmoothLegacy, &quarter);
+    let (i, o) = handles(&s);
+    assert!(near(i, Vec2::new(0.0, -4.0)) && near(o, Vec2::new(0.0, 4.0)), "{i:?} {o:?}");
+    // stretched two times across: the chords don't turn, the handles stay as they were
+    let wide = |p: Vec2| Some(Vec2::new(p.x * 2.0, p.y));
+    let s = vector::bent_subpath(&run(), VectorSkinning::SmoothLegacy, &wide);
+    assert_eq!(handles(&s), (Vec2::new(-4.0, 0.0), Vec2::new(4.0, 0.0)));
+    // only the next chord turning (the end point lifted): the handles turn by half its turn
+    let lift = |p: Vec2| Some(if p.x > 5.0 { Vec2::new(0.0, 10.0) } else { p });
+    let s = vector::bent_subpath(&run(), VectorSkinning::SmoothLegacy, &lift);
+    let (_, o) = handles(&s);
+    let half = std::f32::consts::FRAC_PI_4;
+    assert!(near(o, Vec2::new(4.0 * half.cos(), 4.0 * half.sin())), "{o:?}");
+}
+
+#[test]
+fn smooth_handles_also_stretch_with_their_chords_and_shrink_in_a_corner_bent_shut() {
+    let wide = |p: Vec2| Some(Vec2::new(p.x * 2.0, p.y));
+    let s = vector::bent_subpath(&run(), VectorSkinning::Smooth, &wide);
+    assert_eq!(handles(&s), (Vec2::new(-8.0, 0.0), Vec2::new(8.0, 0.0)));
+    // the turn is the mean across the corner: the end swung right round to just above the start
+    // turns the handles by nearly half a turn, not by nothing
+    let swing = |p: Vec2| Some(if p.x > 5.0 { Vec2::new(-10.0, 0.5) } else { p });
+    let s = vector::bent_subpath(&run(), VectorSkinning::Smooth, &swing);
+    let (i, o) = handles(&s);
+    // both turned nearly a quarter; the corner is now under 5°, so both shortened to its share of
+    // 5° (the outward one stretched a little with its chord first)
+    let corner = (0.5f32).atan2(-10.0) - PI;
+    let k = (corner.abs() / vector::FOLD).clamp(vector::FOLD_FLOOR, 1.0);
+    assert!(k < 1.0 && (i.length() - 4.0 * k).abs() < 1e-3, "{i:?} {k}");
+    assert!(o.y > 0.0 && o.length() < 4.0, "{o:?}");
+    // Smooth (Legacy) on the same bend: lengths kept
+    let s = vector::bent_subpath(&run(), VectorSkinning::SmoothLegacy, &swing);
+    let (i, _) = handles(&s);
+    assert!((i.length() - 4.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_closed_path_wraps_round_for_its_first_and_last_points_neighbours() {
+    let mut square =
+        Subpath::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]);
+    square.points[0].inward = Some(Vec2::new(0.0, 3.0));
+    square.points[0].outward = Some(Vec2::new(3.0, 0.0));
+    let quarter = |p: Vec2| Some(Vec2::new(-p.y, p.x));
+    let s = vector::bent_subpath(&square, VectorSkinning::SmoothLegacy, &quarter);
+    let p = &s.points[0];
+    assert!(near(p.inward.unwrap(), Vec2::new(-3.0, 0.0)) && near(p.outward.unwrap(), Vec2::new(0.0, 3.0)));
+}
+
+/// A vector layer holding a stroke along the bar (20, 100) to (140, 100), 10 wide, and `rig`
+/// keyed by `keys`.
+fn vector_rigged(rig: Bones, keys: Keyframes, path: bool) -> (Project, Id) {
+    let mut p = Project::new("t", 200, 200, 24);
+    let mut fx = Effect::new(p.new_id(), BONES);
+    fx.kind = EffectKind::Bones(rig);
+    fx.keyframes = keys;
+    let shape = VectorShape {
+        subpaths: vec![Subpath {
+            points: vec![
+                PathPoint::corner(20.0, 100.0),
+                PathPoint::corner(80.0, 100.0),
+                PathPoint::corner(140.0, 100.0),
+            ],
+            closed: false,
+        }],
+        stroke: Paint::Colour(crate::colour::Rgba::new(0.0, 0.0, 0.0, 1.0)),
+        stroke_width: 10.0,
+        ..VectorShape::default()
+    };
+    let mut l = if path {
+        p.new_path_layer("P", crate::vector::path_layer::PathArt { shape, ..Default::default() })
+    } else {
+        let mut l = p.new_vector_layer("V");
+        l.vector = Some(VectorArt { shapes: vec![shape] });
+        l.pixels = crate::raster::Raster::new(200, 200);
+        l.redraw();
+        l
+    };
+    l.effects.push(fx);
+    let id = l.id;
+    p.scenes[0].layers[0].drawings[0].layers = vec![l];
+    (p, id)
+}
+
+#[test]
+fn a_vector_layers_shapes_bend_with_its_bones_point_by_point() {
+    for path in [false, true] {
+        // at rest: as drawn
+        let (p, id) = vector_rigged(bar_rig(true), Keyframes::default(), path);
+        assert!(shown(&p, id).is_none());
+        // the forearm turned down: the line's end goes down with it, the joint stays
+        let mut k = Keyframes::default();
+        key(&mut k, ROTATION, 1, 0, FRAC_PI_2);
+        let (p, id) = vector_rigged(bar_rig(true), k, path);
+        let r = shown(&p, id).unwrap();
+        assert!(r.pixel(40, 100)[3] > 0, "path {path}");
+        assert_eq!(r.pixel(135, 100)[3], 0, "path {path}");
+        assert!((150..=165).any(|y| r.pixel(80, y)[3] > 0), "path {path}");
+        // the layer's own shapes are left as they were
+        let l = &p.scenes[0].layers[0].drawings[0].layers[0];
+        assert!(l.pixels.pixel(135, 100)[3] > 0);
     }
 }

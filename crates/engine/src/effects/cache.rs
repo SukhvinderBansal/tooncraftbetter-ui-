@@ -2,7 +2,8 @@
 //!
 //! A drawing layer with effects shows the picture its effects make of it, in its own coordinates
 //! (its transform places it after); a pixel layer carrying a rig of bones shows it bent as the
-//! bones are posed (see `bones::skin`). A row with effects shows its drawing's layers laid together
+//! bones are posed (see `bones::skin`), a vector or path layer its shapes bent point by point
+//! (`bones::vector`) under its effects. A row with effects shows its drawing's layers laid together
 //! where they show on the canvas (each with its own effects, transform and opacity, masks laid as
 //! they show) with the row's effects run over them, as one picture, at the row's opacity. A group
 //! (of layers or of rows) with effects shows what it holds laid together the same way, at full
@@ -249,7 +250,8 @@ impl EffectCache {
         let world = |l: &crate::project::DrawingLayer| row.world_at(l, time, local, fps, true);
         for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
             let effects = drawn_at(&l.effects, local);
-            // a pixel layer bent by its own bones (after its effects, as it is laid)
+            // a layer bent by its own bones: a pixel layer's picture after its effects (as it is
+            // laid), a vector or path layer's points before them
             let bend = bones::bend_of(l, local);
             if effects.is_empty() && bend.is_none() {
                 continue;
@@ -264,10 +266,16 @@ impl EffectCache {
             let place = (Masking::default(), 0, 0, false, true);
             let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap, bend };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
-                let made = render::apply(&l.pixels, &key.effects, cap, [m.a, m.b, m.c, m.d]);
+                let shaped = key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|(rig, pose)| {
+                    let art = bones::vector::bent_art(l.shapes()?, rig, pose)?;
+                    Some(art.render(l.pixels.width(), l.pixels.height()))
+                });
+                let made = render::apply(shaped.as_ref().unwrap_or(&l.pixels), &key.effects, cap, [m.a, m.b, m.c, m.d]);
                 let made = match &key.bend {
-                    Some((rig, pose)) => bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), rig, pose).or(made),
-                    None => made,
+                    Some((rig, pose)) if l.is_pixel() => {
+                        bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), rig, pose).or(made)
+                    }
+                    _ => made.or(shaped),
                 };
                 self.entries.insert(l.id, (key, made));
             }

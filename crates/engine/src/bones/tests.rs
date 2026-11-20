@@ -320,3 +320,255 @@ fn a_parent_listed_after_its_child_or_naming_no_bone_leaves_it_on_its_own() {
     rig.bones[1].length = 0.0;
     assert!(Pose::rest(&rig).skinning[1].is_none());
 }
+
+// ---- bending ----
+
+use super::skin::{MOST_WEIGHT, pixel_warp, pulling, segment_distance, skin, weight};
+use crate::geom::IRect;
+
+/// A bone laid from its head to its tail.
+type Stick = ((f32, f32), (f32, f32));
+
+/// A rig of bones laid as `list` says, none parented.
+fn sticks(list: &[Stick]) -> Bones {
+    let bones = list
+        .iter()
+        .enumerate()
+        .map(|(i, &((hx, hy), (tx, ty)))| {
+            let mut b = Bone::new(&format!("B{}", i + 1), NONE, Vec2::new(hx, hy));
+            (b.rotation, b.length) = ((ty - hy).atan2(tx - hx), (tx - hx).hypot(ty - hy));
+            b
+        })
+        .collect();
+    Bones { bones, vector_skinning: VectorSkinning::Smooth }
+}
+
+#[test]
+fn a_bones_pull_falls_with_the_fourth_power_of_the_distance_and_is_capped() {
+    // on the bone: the cap
+    assert_eq!(weight(1.0, 100.0, 100.0, 0.0), MOST_WEIGHT);
+    // one longest length away: 0.1
+    assert!((weight(1.0, 100.0, 100.0, 100.0) - 0.1).abs() < 1e-7);
+    // twice as strong, half as long, half a length away: 4 × 0.5 × 0.1 / 0.5⁴
+    assert!((weight(2.0, 50.0, 100.0, 50.0) - 3.2).abs() < 1e-5);
+    // two lengths away: sixteen times less
+    assert!((weight(1.0, 100.0, 100.0, 200.0) - 0.1 / 16.0).abs() < 1e-8);
+    // no strength, or no length: no pull; never below nothing
+    assert_eq!(weight(0.0, 100.0, 100.0, 10.0), 0.0);
+    assert_eq!(weight(1.0, 0.0, 100.0, 10.0), 0.0);
+    assert_eq!(weight(1.0, -50.0, 100.0, 10.0), 0.0);
+    // every bone without length: distances in pixels, each bone a full share
+    assert!((weight(1.0, 0.0, 0.0, 2.0) - 0.1 / 16.0).abs() < 1e-8);
+    // distances to a bone: along it, past its ends, from a bone of no length
+    let (a, b) = (Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0));
+    assert_eq!(segment_distance(Vec2::new(4.0, 3.0), a, b), 3.0);
+    assert_eq!(segment_distance(Vec2::new(13.0, 4.0), a, b), 5.0);
+    assert_eq!(segment_distance(Vec2::new(-3.0, -4.0), a, b), 5.0);
+    assert_eq!(segment_distance(Vec2::new(3.0, 4.0), a, a), 5.0);
+}
+
+#[test]
+fn at_rest_nothing_moves_and_a_point_on_a_bone_follows_it() {
+    let rig = sticks(&[((0.0, 0.0), (100.0, 0.0)), ((0.0, 300.0), (100.0, 300.0))]);
+    let all = |_: usize| true;
+    let rest = Pose::rest(&rig);
+    for p in [Vec2::new(50.0, 0.0), Vec2::new(-40.0, 120.0), Vec2::new(500.0, 900.0)] {
+        assert!(near(skin(&rig, &rest, &all, p).unwrap(), p));
+    }
+    // the second bone turned a quarter about its head: a point on it goes round with it,
+    // the first bone's pull hardly counting
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 1, 0, FRAC_PI_2);
+    let pose = Pose::at(&rig, &k, 0);
+    let p = skin(&rig, &pose, &all, Vec2::new(50.0, 300.0)).unwrap();
+    assert!(p.distance(Vec2::new(0.0, 350.0)) < 0.01, "{p:?}");
+    let q = skin(&rig, &pose, &all, Vec2::new(50.0, 0.0)).unwrap();
+    assert!(q.distance(Vec2::new(50.0, 0.0)) < 0.01, "{q:?}");
+    // halfway between them, each pulls as much: the mean of the two
+    let mid = skin(&rig, &pose, &all, Vec2::new(50.0, 150.0)).unwrap();
+    assert!(near(mid, Vec2::new(100.0, 250.0)), "{mid:?}");
+    // the weights as the formula gives them, mixed: a point 50 from the first bone, 250 from
+    // the second (shares 1 each, longest 100)
+    let at = Vec2::new(50.0, 50.0);
+    let (w1, w2) = (weight(1.0, 100.0, 100.0, 50.0), weight(1.0, 100.0, 100.0, 250.0));
+    let want = (at * w1 + pose.skinning[1].unwrap().apply(at) * w2) * (1.0 / (w1 + w2));
+    assert!(near(skin(&rig, &pose, &all, at).unwrap(), want));
+    // no bone allowed, or none strong: nothing to say
+    assert_eq!(skin(&rig, &pose, &|_| false, at), None);
+    let mut weak = rig.clone();
+    weak.bones.iter_mut().for_each(|b| b.strength = 0.0);
+    assert_eq!(skin(&weak, &Pose::at(&weak, &k, 0), &all, at), None);
+    // only the first allowed: the point stays
+    assert!(near(skin(&rig, &pose, &|j| j == 0, Vec2::new(50.0, 300.0)).unwrap(), Vec2::new(50.0, 300.0)));
+}
+
+#[test]
+fn bound_bones_bend_only_their_layers_and_the_others_bend_the_rest() {
+    let mut rig = sticks(&[((0.0, 0.0), (10.0, 0.0)), ((0.0, 5.0), (10.0, 5.0)), ((0.0, 9.0), (10.0, 9.0))]);
+    assert_eq!(pulling(&rig, &|_| false), vec![true, true, true]);
+    rig.bones[1].bound_layers = vec!["L".into()];
+    // the layer bound to B2: B2 alone; another: the bones bound to nothing
+    assert_eq!(pulling(&rig, &|j| rig.bones[j].bound_layers.iter().any(|l| l == "L")), vec![false, true, false]);
+    assert_eq!(pulling(&rig, &|_| false), vec![true, false, true]);
+}
+
+#[test]
+fn a_pixel_layers_warp_is_its_painted_parts_thirds_each_bent() {
+    let rig = sticks(&[((10.0, 20.0), (70.0, 20.0))]);
+    let all = |_: usize| true;
+    let area = IRect::new(10, 10, 70, 40);
+    // at rest: no warp
+    assert_eq!(pixel_warp(&rig, &Pose::rest(&rig), &all, area), None);
+    // the bone moved 30 right and 6 down: every point by as much, in fractions of the part
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 0, 40.0);
+    key(&mut k, Y, 0, 0, 26.0);
+    let w = pixel_warp(&rig, &Pose::at(&rig, &k, 0), &all, area).unwrap();
+    for o in w.offsets {
+        assert!(near(o, Vec2::new(0.5, 0.2)), "{o:?}");
+    }
+    // turned a quarter about its head: each point turned about it
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, FRAC_PI_2);
+    let w = pixel_warp(&rig, &Pose::at(&rig, &k, 0), &all, area).unwrap();
+    let corner = |k: usize| {
+        let p = w.point(k);
+        Vec2::new(10.0 + p.x * 60.0, 10.0 + p.y * 30.0)
+    };
+    // the top right corner (70, 10) about (10, 20): to (20, 80)
+    assert!(near(corner(3), Vec2::new(20.0, 80.0)), "{:?}", corner(3));
+    assert!(near(corner(12), Vec2::new(-10.0, 20.0)), "{:?}", corner(12));
+    // nothing painted: nothing to bend
+    assert_eq!(pixel_warp(&rig, &Pose::at(&rig, &k, 0), &all, IRect::EMPTY), None);
+}
+
+// ---- pixel layers bent ----
+
+use crate::effects::EffectCache;
+use crate::project::{Id, Project};
+
+/// A 200 × 200 project whose pixel layer holds a white bar (x 20 to 140, y 95 to 105) under the
+/// rig `rig` keyed by `keys`.
+fn rigged(rig: Bones, keys: Keyframes) -> (Project, Id) {
+    let mut p = Project::new("t", 200, 200, 24);
+    let mut fx = Effect::new(p.new_id(), BONES);
+    fx.kind = EffectKind::Bones(rig);
+    fx.keyframes = keys;
+    let l = &mut p.scenes[0].layers[0].drawings[0].layers[0];
+    l.pixels.paste(20, 95, 120, 10, &[255; 120 * 10 * 4]);
+    l.effects.push(fx);
+    let id = l.id;
+    (p, id)
+}
+
+fn shown(p: &Project, id: Id) -> Option<crate::raster::Raster> {
+    let mut cache = EffectCache::default();
+    cache.update(&p.scenes[0], 1, 2048);
+    cache.get(id).cloned()
+}
+
+/// One bone along the bar, from its left end, 120 long; a second on its tail when `elbow`.
+fn bar_rig(elbow: bool) -> Bones {
+    if elbow {
+        let mut rig = sticks(&[((20.0, 100.0), (80.0, 100.0))]);
+        let mut b2 = Bone::new("B2", 0, Vec2::new(1.0, 0.0));
+        b2.length = 60.0;
+        rig.bones.push(b2);
+        rig
+    } else {
+        sticks(&[((20.0, 100.0), (140.0, 100.0))])
+    }
+}
+
+#[test]
+fn a_rig_at_rest_leaves_the_layer_as_it_is() {
+    let (p, id) = rigged(bar_rig(false), Keyframes::default());
+    assert!(shown(&p, id).is_none());
+}
+
+#[test]
+fn a_bone_moved_carries_the_layer_with_it() {
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 0, 40.0);
+    let (p, id) = rigged(bar_rig(false), k);
+    let r = shown(&p, id).unwrap();
+    for x in [45, 100, 155] {
+        assert_eq!(r.pixel(x, 100)[3], 255, "{x}");
+    }
+    assert_eq!(r.pixel(30, 100)[3], 0);
+    assert_eq!(r.pixel(100, 90)[3], 0);
+    // the layer itself is left as painted
+    assert_eq!(p.scenes[0].layers[0].drawings[0].layers[0].pixels.pixel(30, 100)[3], 255);
+    // an export draws it bent too
+    let mut p = p;
+    p.scenes[0].background_visible = false;
+    let bytes = crate::export::render::frame(&p.scenes[0], 1, (200, 200), 200, 200, Default::default(), 2048);
+    let at = |x: usize, y: usize| bytes[(y * 200 + x) * 4 + 3];
+    assert_eq!((at(155, 100), at(30, 100)), (255, 0));
+}
+
+#[test]
+fn a_bone_turned_turns_the_layer_about_its_head() {
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, FRAC_PI_2);
+    let (p, id) = rigged(bar_rig(false), k);
+    let r = shown(&p, id).unwrap();
+    // the bar now runs down from (20, 100), 10 wide
+    for y in [110, 150, 190] {
+        assert_eq!(r.pixel(20, y)[3], 255, "{y}");
+    }
+    assert_eq!(r.pixel(80, 100)[3], 0);
+    assert_eq!(r.pixel(30, 150)[3], 0);
+}
+
+#[test]
+fn a_child_turned_bends_the_layer_at_the_joint_through_one_smooth_patch() {
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 1, 0, FRAC_PI_2);
+    let (p, id) = rigged(bar_rig(true), k);
+    let r = shown(&p, id).unwrap();
+    // the part on the first bone stays; the end goes down with the second
+    assert_eq!(r.pixel(30, 100)[3], 255);
+    assert_eq!(r.pixel(79, 150)[3], 255);
+    assert_eq!(r.pixel(135, 100)[3], 0);
+    // the patch's corners land where their bones take them: the bar's end below the joint
+    assert!((155..=165).any(|y| r.pixel(80, y)[3] > 0));
+    assert_eq!(r.pixel(80, 175)[3], 0);
+}
+
+#[test]
+fn a_hidden_rig_or_one_on_a_layer_not_of_pixels_bends_nothing() {
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 0, 40.0);
+    let (mut p, id) = rigged(bar_rig(false), k.clone());
+    p.scenes[0].layers[0].drawings[0].layers[0].effects[0].visible = false;
+    assert!(shown(&p, id).is_none());
+    // a rig of no bones neither
+    let (p, id) = rigged(Bones::default(), k.clone());
+    assert!(shown(&p, id).is_none());
+    // a vector layer's shapes are bent point by point, not as a picture
+    let (mut p, _) = rigged(bar_rig(false), k);
+    let mut v = p.new_vector_layer("V");
+    v.effects = p.scenes[0].layers[0].drawings[0].layers[0].effects.clone();
+    assert!(super::bend_of(&v, 0).is_none());
+}
+
+#[test]
+fn the_layers_effects_are_drawn_first_and_bent_with_it() {
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 0, 40.0);
+    let (mut p, id) = rigged(bar_rig(false), k);
+    let mut stroke = Effect::new(p.new_id(), crate::effects::STROKE);
+    stroke.kind = EffectKind::Stroke {
+        width: 2.0,
+        align: crate::effects::StrokeAlign::Outside,
+        colour: crate::colour::Rgba::new(1.0, 0.0, 0.0, 1.0),
+        anti_alias: false,
+    };
+    p.scenes[0].layers[0].drawings[0].layers[0].effects.insert(0, stroke);
+    let r = shown(&p, id).unwrap();
+    // the outline left of the bar (x 18, 19) moved with it
+    let red = r.pixel(38, 100);
+    assert!(red[0] > 200 && red[1] < 50 && red[3] > 200, "{red:?}");
+    assert_eq!(r.pixel(18, 100)[3], 0);
+}

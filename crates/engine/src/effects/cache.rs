@@ -1,7 +1,8 @@
 //! The pictures effects make for a frame, kept until what they were made from changes.
 //!
 //! A drawing layer with effects shows the picture its effects make of it, in its own coordinates
-//! (its transform places it after). A row with effects shows its drawing's layers laid together
+//! (its transform places it after); a pixel layer carrying a rig of bones shows it bent as the
+//! bones are posed (see `bones::skin`). A row with effects shows its drawing's layers laid together
 //! where they show on the canvas (each with its own effects, transform and opacity, masks laid as
 //! they show) with the row's effects run over them, as one picture, at the row's opacity. A group
 //! (of layers or of rows) with effects shows what it holds laid together the same way, at full
@@ -13,6 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::{EffectKind, drawn_at, render};
+use crate::bones::pose::Pose;
+use crate::bones::{self, Bones};
 use crate::brush::BlendMode;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
@@ -35,12 +38,14 @@ const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 type Source = (Vec<u64>, u32, [u32; 6], (Masking, i64, usize, bool, bool));
 
 /// What a picture of effects was made from: the pictures under them (by their tiles' versions,
-/// their opacities and where they show), the effects' settings and the working size.
+/// their opacities and where they show), the effects' settings and the working size; for a pixel
+/// layer bent by its bones, the rig and its pose.
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
     sources: Vec<Source>,
     effects: Vec<EffectKind>,
     cap: u32,
+    bend: Option<(Bones, Pose)>,
 }
 
 fn bits(m: Affine) -> [u32; 6] {
@@ -91,7 +96,7 @@ fn shape_of(items: &[Layered<Shown<'_>>], out: &mut Vec<u64>) {
 fn group_key(items: &[Layered<Shown<'_>>], effects: Vec<EffectKind>, cap: u32) -> Key {
     let mut shape = Vec::new();
     shape_of(items, &mut shape);
-    Key { sources: vec![(shape, 0, [0; 6], (Masking::default(), 0, 0, true, true))], effects, cap }
+    Key { sources: vec![(shape, 0, [0; 6], (Masking::default(), 0, 0, true, true))], effects, cap, bend: None }
 }
 
 /// A canvas the size of layer `l`'s picture.
@@ -244,7 +249,9 @@ impl EffectCache {
         let world = |l: &crate::project::DrawingLayer| row.world_at(l, time, local, fps, true);
         for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
             let effects = drawn_at(&l.effects, local);
-            if effects.is_empty() {
+            // a pixel layer bent by its own bones (after its effects, as it is laid)
+            let bend = bones::bend_of(l, local);
+            if effects.is_empty() && bend.is_none() {
                 continue;
             }
             live.insert(l.id);
@@ -255,9 +262,13 @@ impl EffectCache {
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
             let place = (Masking::default(), 0, 0, false, true);
-            let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap };
+            let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap, bend };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
                 let made = render::apply(&l.pixels, &key.effects, cap, [m.a, m.b, m.c, m.d]);
+                let made = match &key.bend {
+                    Some((rig, pose)) => bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), rig, pose).or(made),
+                    None => made,
+                };
                 self.entries.insert(l.id, (key, made));
             }
         }
@@ -302,7 +313,7 @@ impl EffectCache {
                 }
             })
             .collect();
-        let key = Key { sources, effects, cap };
+        let key = Key { sources, effects, cap, bend: None };
         if self.entries.get(&row.id).is_some_and(|(k, _)| *k == key) {
             return;
         }

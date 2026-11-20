@@ -11,10 +11,16 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::effects::{Effect, EffectKind};
 use crate::geom::Vec2;
+use crate::keyframes::Keyframes;
+use crate::project::DrawingLayer;
 use crate::projfile::json::{bool_at, f64_at, get, i64_at, num, number, str_at};
 
 pub mod pose;
+pub mod skin;
+
+use pose::Pose;
 
 /// How the handles of vector points follow the bones they are bent by, as the file numbers it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -297,6 +303,25 @@ impl Bones {
             n += 1;
         }
     }
+}
+
+/// The rig among effects `list` (a layer's): the first shown one holding bones, with its keys.
+pub fn rig_of(list: &[Effect]) -> Option<(&Bones, &Keyframes)> {
+    list.iter().filter(|e| e.visible).find_map(|e| match &e.kind {
+        EffectKind::Bones(rig) if !rig.bones.is_empty() => Some((rig, &e.keyframes)),
+        _ => None,
+    })
+}
+
+/// The rig bending pixel layer `l` and its pose at the layer's frame `frame`, when it moves
+/// anything there (layers of other kinds are bent their own ways, or not yet).
+pub fn bend_of(l: &DrawingLayer, frame: i64) -> Option<(Bones, Pose)> {
+    if !l.is_pixel() {
+        return None;
+    }
+    let (rig, keys) = rig_of(&l.effects)?;
+    let pose = Pose::at(rig, keys, frame);
+    (pose.posed != pose.rest).then(|| (rig.clone(), pose))
 }
 
 #[cfg(test)]

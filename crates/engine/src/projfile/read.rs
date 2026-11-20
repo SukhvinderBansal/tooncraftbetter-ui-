@@ -1590,7 +1590,7 @@ impl Reader {
             }
             let id = self.project.new_id();
             let effect = Effect::read(id, kind, json);
-            if matches!(effect.kind, EffectKind::Other { .. } | EffectKind::Bones(_)) {
+            if matches!(effect.kind, EffectKind::Other { .. }) {
                 self.skip(format!("{} effect (kept, not drawn)", effects::default_name(kind).to_lowercase()));
             }
             if self.name(Kind::Object, id, Some(uuid)) {

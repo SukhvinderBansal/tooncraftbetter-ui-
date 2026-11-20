@@ -19,7 +19,7 @@ impl Editor {
     /// Lock Transparency (or Unlock) on row `index`: a plain row's, not a group's.
     pub fn toggle_row_alpha_lock(&mut self, index: usize) -> bool {
         self.edit_row(index, |r| {
-            if r.is_group() {
+            if !r.holds_drawings() {
                 return false;
             }
             r.alpha_lock = !r.alpha_lock;

@@ -35,7 +35,7 @@ use tooncraft_engine::distort::{Distortion, square_to_quad};
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::groups;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
-use tooncraft_engine::project::{DrawingLayer, Id};
+use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id};
 use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds, parents_at};
 
 use super::keys::{key, value_of};
@@ -712,7 +712,7 @@ impl Editor {
         if !row.visible || row.locked {
             return None;
         }
-        if row.is_group() {
+        if row.is_group() || row.is_camera() {
             return Some(Target::Row(self.layer));
         }
         let i = self.selected_drawing_layer();
@@ -747,7 +747,7 @@ impl Editor {
             Target::Layer(i) => {
                 self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(DrawingLayer::is_group)
             }
-            Target::Row(_) => true,
+            Target::Row(i) => self.clip().and_then(|c| c.layers.get(i)).is_some_and(AnimationLayer::is_group),
         }
     }
 
@@ -802,6 +802,12 @@ impl Editor {
                     [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
                 };
                 (b, l.transform)
+            }
+            // the camera's box: its rectangle
+            Target::Row(i) if clip.layers.get(i).is_some_and(AnimationLayer::is_camera) => {
+                let r = clip.layers.get(i)?;
+                let s = r.camera?.size();
+                ([0.0, 0.0, s.x, s.y], r.transform)
             }
             Target::Row(i) => {
                 let b = clip.row_group_bounds(i, frame, fx, |_, l| content_bounds(cache, l))?;
@@ -1646,7 +1652,7 @@ impl Editor {
     /// rows, else the selected layer of the current drawing (none on an empty frame).
     fn card_target(&self) -> Option<Target> {
         let row = self.clip()?.layers.get(self.layer)?;
-        if row.is_group() {
+        if row.is_group() || row.is_camera() {
             return Some(Target::Row(self.layer));
         }
         self.current_drawing()?;
@@ -2080,6 +2086,28 @@ mod tests {
         e.stroke_to(from.lerp(to, 0.5), 1.0);
         e.stroke_to(to, 1.0);
         e.stroke_end();
+    }
+
+    #[test]
+    fn the_transform_tool_frames_and_moves_the_camera() {
+        let mut e = editor();
+        assert!(e.add_camera());
+        e.tap_tool(Tool::Pointer);
+        // the box is the camera's rectangle (the canvas, shown 1:1)
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.corners[0], g.corners[2]), (GizmoPoint { x: 0.0, y: 0.0 }, GizmoPoint { x: 200.0, y: 100.0 }));
+        // a drag inside moves it; the drawing stays
+        let before = layer_at(&e, 1).transform;
+        drag(&mut e, Vec2::new(100.0, 50.0), Vec2::new(130.0, 60.0));
+        let row = &e.clip().unwrap().layers[0];
+        assert_eq!(row.transform.position, Vec2::new(130.0, 60.0));
+        assert_eq!(layer_at(&e, 1).transform, before);
+        // the Transform card shows it
+        assert_eq!(e.transform_values().map(|v| (v.x, v.y)), Some((130.0, 60.0)));
+    }
+
+    fn layer_at(e: &Editor, row: usize) -> &DrawingLayer {
+        &e.clip().unwrap().layers[row].drawings[0].layers[0]
     }
 
     #[test]

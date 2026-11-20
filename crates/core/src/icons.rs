@@ -110,6 +110,9 @@ pub enum Icon {
     BadgeVector,
     /// A symbol layer's badge: two links of a chain.
     BadgeSymbol,
+    /// The camera's row, in every frame of its cell: a film camera (a body, two reels on top, a
+    /// lens to the right). The glyph spans 12.5..39 across and 13.5..38 down.
+    Camera,
     /// A vector group's badge: a folder holding a curve.
     BadgeVectorGroup,
     /// The easing popover's button: an S-curve over a grid; and a thin cross (a property row's
@@ -750,6 +753,13 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             line(&stadium(21.0, 29.0, 7.0, 5.0, -FRAC_PI_4), 2.4),
             line(&stadium(29.0, 21.0, 7.0, 5.0, -FRAC_PI_4), 2.4),
         ],
+        Icon::Camera => {
+            let mut body = vec![fill(&rounded(12.5, 25.0, 32.0, 38.0, 2.5))];
+            body.push(disc(18.0, 19.5, 5.5));
+            body.push(disc(28.0, 19.0, 5.5));
+            body.push(fill(&[(31.0, 30.0), (39.0, 25.0), (39.0, 38.0), (31.0, 33.0)]));
+            body
+        }
         Icon::BadgeVectorGroup => vec![
             line(
                 &[(11.0, 15.0), (20.0, 15.0), (22.5, 18.0), (39.0, 18.0), (39.0, 36.0), (11.0, 36.0), (11.0, 15.0)],
@@ -1133,6 +1143,7 @@ mod tests {
             Icon::AlphaLock,
             Icon::BadgeVector,
             Icon::BadgeSymbol,
+            Icon::Camera,
             Icon::BadgeVectorGroup,
             Icon::Curves,
             Icon::Cross,

@@ -395,6 +395,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
+    camera_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -1292,6 +1293,49 @@ fn path_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, size:
         }
         _ => {}
     }
+}
+
+/// The camera's scenes over a stroke: `camera` (Add Layer's Camera, scaled to 0.6 and turned by
+/// its Transform card, Always Enabled on so the outside shows darkened; the Properties panel open
+/// with its cards, keyframe mode showing its rows, the transform tool's box on it), `camera-menu`
+/// (the "+" menu, its Camera item gone once the scene has one: so shown before adding).
+fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, ph): (f32, f32)) {
+    if !scene.starts_with("camera") {
+        return;
+    }
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 0.8,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+        let t = i as f32 / 4.0;
+        pen(phase, 0.25 + 0.3 * t, 0.3 + 0.12 * (t * std::f32::consts::PI * 2.0).sin());
+    }
+    if scene == "camera-menu" {
+        state.popover = Some(crate::ui::Popover::AddRowMenu);
+        state.popover_anchor = egui::pos2(22.0, h - tooncraft_core::chrome::TIMELINE_BOTTOM);
+        return;
+    }
+    session.row_add(tooncraft_core::RowAddItem::Camera);
+    session.tap_tool(tooncraft_core::Tool::Pointer);
+    session.set_transform_field(tooncraft_core::TransformField::ScaleX, 0.6);
+    session.set_transform_field(tooncraft_core::TransformField::ScaleY, 0.6);
+    session.set_transform_field(tooncraft_core::TransformField::Rotation, 8.0);
+    if let Some(card) = session.camera_cards().get(1) {
+        session.set_effect_flag(true, card.id, tooncraft_core::editor::EffectControl::CameraAlwaysDarken, true);
+    }
+    session.set_keyframe_mode(true);
+    state.properties_open = true;
 }
 
 /// The Export page's scenes over a drawn project: `export` (Video), `export-mov`, `export-gif`,

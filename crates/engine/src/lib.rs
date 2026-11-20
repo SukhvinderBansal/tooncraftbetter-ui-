@@ -4,6 +4,7 @@
 pub mod applz4;
 pub mod blending;
 pub mod brush;
+pub mod camera;
 pub mod clips;
 pub mod colour;
 pub mod distort;

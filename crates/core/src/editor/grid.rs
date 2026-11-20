@@ -298,6 +298,10 @@ impl Editor {
             let (start, end) = group_span(clip, r);
             return (start..=end).contains(&frame);
         }
+        // the camera's one cell spans the scene
+        if r.is_camera() {
+            return (1..=clip.length()).contains(&frame);
+        }
         r.drawing_at(frame).is_some()
     }
 
@@ -961,7 +965,7 @@ impl Editor {
             if selected.is_some() {
                 second.push(A::AddDrawing);
             }
-            if selected.is_some_and(|r| !r.is_group() && !r.drawings.is_empty()) {
+            if selected.is_some_and(|r| r.holds_drawings() && !r.drawings.is_empty()) {
                 second.push(A::Duplicate);
             }
             let mut groups = vec![first, second];
@@ -985,7 +989,7 @@ impl Editor {
         first.push(A::SelectMultiple);
         let mut second = Vec::new();
         let start = clip.layers.get(row).and_then(|r| r.drawings.get(r.drawing_index(id)?)).map(|d| d.start);
-        let standard = clip.layers.get(self.layer).is_some_and(|r| !r.is_group());
+        let standard = clip.layers.get(self.layer).is_some_and(|r| r.holds_drawings());
         if standard && start != Some(self.frame) {
             second.extend([A::AddDrawing, A::SplitDrawing]);
         }

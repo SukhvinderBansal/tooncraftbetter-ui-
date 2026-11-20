@@ -532,7 +532,7 @@ impl Editor {
         self.pt.menu = None;
         self.pt.guides.clear();
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if row.locked || row.is_group() || self.playing() {
+        if row.locked || !row.holds_drawings() || self.playing() {
             return false;
         }
         let i = self.selected_drawing_layer();

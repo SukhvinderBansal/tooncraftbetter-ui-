@@ -42,6 +42,7 @@ const SCENE_DATABASE_VERSION: i64 = 1;
 pub(super) const CLIP_VERSION: i64 = 5;
 const DRAWING_VERSION: i64 = 3;
 const LAYER_VERSION: i64 = 3;
+pub(super) const CAMERA_VERSION: i64 = 2;
 pub(super) const VECTOR_VERSION: i64 = 3;
 pub(super) const SYMBOL_VERSION: i64 = 2;
 const EDIT_VERSION: i64 = 6;
@@ -656,6 +657,7 @@ impl Reader {
                 background,
                 background_visible,
                 thumbnail_frame,
+                camera: rows.iter().find(|r| r.is_camera()).map(|r| r.id),
             };
             self.record((Kind::Object, id), &raw.clip, 0, &[], Inherit::NONE, snap);
         }
@@ -761,6 +763,16 @@ impl Reader {
                 let row = self.row(cx, uuid, layer, inherit, path);
                 rows.push(row);
             }
+            // the scene's camera: the one its record names, at the top level
+            6 if path.is_empty() && str_at(&raw.clip, "cL") == Some(uuid) => {
+                if i64_at(layer, "v").is_some_and(|v| v > CAMERA_VERSION) {
+                    self.skip("camera from a newer version");
+                    self.keep_layer(cx, uuid, owner, path, 0);
+                } else {
+                    let row = self.camera(cx, uuid, layer);
+                    rows.push(row);
+                }
+            }
             5 => {
                 let inner = [path, &[uuid.to_owned()]].concat();
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
@@ -786,6 +798,7 @@ impl Reader {
                     depth: path.len(),
                     transform: g.transform,
                     keyframes: g.keyframes,
+                    camera: None,
                 });
             }
             k => {
@@ -793,6 +806,68 @@ impl Reader {
                 self.keep_layer(cx, uuid, owner, path, 0);
             }
         }
+    }
+
+    /// The scene's camera from its record `layer`: a row with no drawings.
+    fn camera(&mut self, cx: &mut Cx, uuid: &str, layer: &Value) -> AnimationLayer {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let owner = Owner::Row(id);
+        if named {
+            cx.owners.insert(uuid.to_owned(), owner);
+        }
+        let (transform, keyframes) = placed(layer, i64::MAX);
+        let effects = self.effects(cx, layer, owner, id);
+        let re = get(layer, "re");
+        let side =
+            |key| re.and_then(|r| i64_at(r, key)).map_or(1, |v| v.clamp(1, i64::from(crate::camera::MAX_SIDE)) as u32);
+        let darkening = f64_at(layer, "oD")
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .map_or(crate::camera::DEFAULT_DARKENING, |v| v.clamp(0.0, 1.0));
+        let origin = array_at(layer, "pO");
+        let at = |i: usize| origin.get(i).and_then(number).map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(0.0);
+        let camera = crate::camera::Camera {
+            width: side("w"),
+            height: side("h"),
+            darkening,
+            always_darken: bool_at(layer, "aD").unwrap_or(false),
+            parallax_origin: Vec2::new(at(0), at(1)),
+        };
+        let row = AnimationLayer {
+            id,
+            name: str_at(layer, "Na").unwrap_or(crate::camera::NAME).to_owned(),
+            visible: bool_at(layer, "Vi").unwrap_or(true),
+            locked: bool_at(layer, "Lo").unwrap_or(false),
+            onion_skin: false,
+            opacity: 1.0,
+            fill_reference: false,
+            alpha_lock: false,
+            drawings: Vec::new(),
+            effects,
+            groups: Vec::new(),
+            masking: Masking::default(),
+            blend: Blend::PassThrough,
+            group: None,
+            depth: 0,
+            transform,
+            keyframes,
+            camera: Some(camera),
+        };
+        if named {
+            let snap = Snap::Camera {
+                scene: cx.clip,
+                name: row.name.clone(),
+                visible: row.visible,
+                locked: row.locked,
+                keyframes: row.keyframes.clone(),
+                transform: row.transform,
+                effects: row.effects.iter().map(|e| e.id).collect(),
+                camera,
+            };
+            self.record((Kind::Object, id), layer, 6, &[], Inherit::NONE, snap);
+        }
+        row
     }
 
     /// Keeps layer `uuid`'s record as it is, for `owner`.
@@ -923,6 +998,7 @@ impl Reader {
             depth: path.len(),
             transform: Transform::default(),
             keyframes: Keyframes::default(),
+            camera: None,
         };
         if named {
             let snap = Snap::Row {

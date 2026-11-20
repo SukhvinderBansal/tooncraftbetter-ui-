@@ -360,6 +360,13 @@ impl ListDrag {
 }
 
 impl Editor {
+    /// Whether rows `moving` (ids) hold the camera and landing `on` would put them in a group.
+    fn camera_into_group(&self, moving: &[Id], on: Option<(Id, How)>) -> bool {
+        let Some(clip) = self.clip() else { return false };
+        let camera = moving.iter().any(|id| clip.layers.iter().any(|r| r.id == *id && r.is_camera()));
+        camera && on.is_some_and(|(id, how)| how == How::Into || clip.layers.iter().any(|r| r.id == id && r.depth > 0))
+    }
+
     /// The rows of `list` as they show (not those inside a collapsed group), in order; the
     /// timeline's paper row last.
     fn list_items(&self, list: LayerList) -> Items {
@@ -518,6 +525,12 @@ impl Editor {
                 };
                 let into = t.on.filter(|(_, how)| *how == How::Into).map(|(on, _)| on);
                 let moving = drag.moving.clone();
+                // the camera never goes into a group of rows
+                if list == LayerList::Rows && self.camera_into_group(&moving, t.on) {
+                    self.call_off(&items, now);
+                    self.changed();
+                    return false;
+                }
                 match self.move_entries(list, &moving, to) {
                     Err(group) => {
                         // a locked group: nothing moves, the alert asks to unlock it

@@ -317,6 +317,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         (panel, panel)
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
+    crate::camera::overlay(ui, session, canvas);
     crate::transform::gizmo(ui, session, canvas);
     crate::paths::gizmo(ui, session, canvas);
     crate::text::keyboard(ui, session, state, canvas);
@@ -816,15 +817,15 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::AddRowMenu => {
-            let groups = vec![vec![(true, "Group".to_owned()), (false, "Layer".to_owned())]];
+            let groups: Vec<Vec<_>> = session
+                .row_add_menu()
+                .into_iter()
+                .map(|g| g.into_iter().map(|item| (item, tooncraft_core::row_add_label(item))).collect())
+                .collect();
             let (picked, r) = crate::popovers::menu_above(ui, "add row menu", state.popover_anchor, 230.0, &groups);
-            if let Some(group) = picked {
+            if let Some(item) = picked {
                 state.popover = None;
-                if group {
-                    session.add_row_group();
-                } else {
-                    session.add_layer();
-                }
+                session.row_add(item);
                 return;
             }
             r

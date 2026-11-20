@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
 mod blend;
+pub mod camera;
 pub mod cell_strip;
 mod clip_library;
 mod clipboard;
@@ -283,6 +284,9 @@ pub struct RowInfo {
     pub group_selected: bool,
     /// A group of rows: changes whenever its cell's pictures would (0 for a row of drawings).
     pub group_version: u64,
+    /// The scene's camera: one cell over the whole scene (`span_start` 1, `span_end` 0), a camera
+    /// in every frame of it.
+    pub camera: bool,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -411,6 +415,8 @@ pub struct Editor {
     drawing_length: u32,
     min_smoothing: f32,
     reset_on_pause: bool,
+    /// Settings › General › Follow the Camera Layer During Playback.
+    follow_camera: bool,
     play_from: u32,
     keyframe_mode: bool,
     /// The export settings the project keeps.
@@ -552,6 +558,7 @@ impl Editor {
             drawing_length: DEFAULT_DRAWING_LENGTH,
             min_smoothing: 0.0,
             reset_on_pause: false,
+            follow_camera: true,
             play_from: 1,
             keyframe_mode: false,
             export: tooncraft_engine::projfile::ProjectExport::default(),
@@ -1532,7 +1539,7 @@ impl Editor {
             Tool::Text => return self.text_begin(at),
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if !row.visible || row.locked || row.is_group() {
+        if !row.visible || row.locked || !row.holds_drawings() {
             return false;
         }
         // with a group chosen, a brush paints on a new layer (at the top of an open group, above a
@@ -2079,7 +2086,7 @@ impl Editor {
         let Some(on_canvas) = self.view.screen_to_canvas(at) else { return false };
         let (w, h) = self.canvas_size();
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if !row.visible || row.locked {
+        if !row.visible || row.locked || !row.holds_drawings() {
             return false;
         }
         let erasing = self.fill.blend == FillBlend::Erase;
@@ -2371,7 +2378,7 @@ impl Editor {
         let beside = self.secondary_rows.iter().filter_map(|id| clip.layers.iter().position(|r| r.id == *id));
         let mut rows: Vec<usize> = std::iter::once(self.layer).chain(beside).collect();
         rows.dedup();
-        rows.retain(|&k| clip.layers.get(k).is_some_and(|r| !r.is_group()));
+        rows.retain(|&k| clip.layers.get(k).is_some_and(AnimationLayer::holds_drawings));
         rows
     }
 
@@ -2467,7 +2474,7 @@ impl Editor {
         else {
             return false;
         };
-        if row.is_group() {
+        if !row.holds_drawings() {
             return false;
         }
         let at = row.add_drawing(frame, drawing, split, magnet);
@@ -2602,7 +2609,8 @@ impl Editor {
     /// The Properties panel's segments: the selected drawing layer's kind and "Animation Layer";
     /// none for a group of rows (the panel shows the group alone, its Transform card included).
     pub fn property_tabs(&self) -> Vec<String> {
-        if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(AnimationLayer::is_group) {
+        // a group of rows and the camera show alone
+        if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| !r.holds_drawings()) {
             return Vec::new();
         }
         let kind = self
@@ -2845,7 +2853,13 @@ impl Editor {
         self.step(|e| {
             let Some(c) = e.clip() else { return false };
             let end = tooncraft_engine::groups::block_end(&c.layers, index);
-            let Some(block) = c.layers.get(index..end).map(<[_]>::to_vec).filter(|b| !b.is_empty()) else {
+            // the camera is never copied (a scene has one)
+            let Some(block) = c
+                .layers
+                .get(index..end)
+                .map(<[_]>::to_vec)
+                .filter(|b| !b.is_empty() && !b.iter().any(|r| r.is_camera()))
+            else {
                 return false;
             };
             let copies = groups::copy_rows(&mut e.project, &block);
@@ -3152,6 +3166,7 @@ impl Editor {
                     span_end: row.group.and_then(|g| g.end).unwrap_or(0),
                     group_selected: selected_group == Some(row.id),
                     group_version: if row.is_group() { tooncraft_engine::thumbnail::group_version(c, i) } else { 0 },
+                    camera: row.is_camera(),
                     name: row.name.clone(),
                     visible: row.visible,
                     locked: row.locked,

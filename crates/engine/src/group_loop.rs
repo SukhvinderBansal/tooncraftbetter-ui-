@@ -13,9 +13,13 @@ use crate::project::Clip;
 impl Clip {
     /// The last frame entry `i` (a row or a group of rows) counts as reaching: a row's last
     /// drawing's end (0 with none); a group's own last frame when it has one, else the latest its
-    /// entries reach (what a group repeats past its content isn't counted).
+    /// entries reach (what a group repeats past its content isn't counted); a camera's latest key
+    /// (see [`crate::camera::last_frame`]).
     pub fn last_frame(&self, i: usize) -> u32 {
         let Some(row) = self.layers.get(i) else { return 0 };
+        if row.is_camera() {
+            return crate::camera::last_frame(&row.keyframes);
+        }
         match row.group {
             Some(g) => g.end.unwrap_or_else(|| self.group_content_end(i)),
             None => row.drawings.iter().map(crate::project::Drawing::end).max().unwrap_or(0),

@@ -205,7 +205,14 @@ impl Editor {
     /// beside it (a group with what is in it, once), each copy above its original; the selected
     /// one's copy is selected. One undo step.
     pub fn duplicate_chosen(&mut self, list: LayerList, index: usize) -> bool {
-        let targets = self.acting_on(list, index);
+        let mut targets = self.acting_on(list, index);
+        if list == LayerList::Rows {
+            // the camera is never copied (a scene has one)
+            let rows = self.clip().map(|c| c.layers.as_slice()).unwrap_or_default();
+            if targets.len() > 1 {
+                targets.retain(|&k| !rows.get(k).is_some_and(|r| r.is_camera()));
+            }
+        }
         if targets.len() <= 1 {
             return match list {
                 LayerList::DrawingLayers => self.duplicate_drawing_layer(index),
@@ -316,7 +323,7 @@ impl Editor {
         self.step(|e| {
             let mut had = false;
             for i in targets {
-                let Some(r) = e.clip_mut().and_then(|c| c.layers.get_mut(i)).filter(|r| !r.is_group()) else {
+                let Some(r) = e.clip_mut().and_then(|c| c.layers.get_mut(i)).filter(|r| r.holds_drawings()) else {
                     continue;
                 };
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {

@@ -5,6 +5,7 @@
 //! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
 
 use crate::blending::{self, Blend};
+use crate::camera::Camera;
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::geom::{Affine, IRect, Vec2};
@@ -386,14 +387,30 @@ pub struct AnimationLayer {
     /// 0 at the scene's top level, one more inside each group.
     pub depth: usize,
     /// A group's transform and keys, which it passes on to the rows in it (at frames from the
-    /// scene's first, counted from 0).
+    /// scene's first, counted from 0); a camera's place.
     pub transform: Transform,
     pub keyframes: Keyframes,
+    /// The scene's camera (it has no drawings): its settings; its place is the row's transform.
+    pub camera: Option<Camera>,
 }
 
 impl AnimationLayer {
     pub fn is_group(&self) -> bool {
         self.group.is_some()
+    }
+
+    pub fn is_camera(&self) -> bool {
+        self.camera.is_some()
+    }
+
+    /// Whether drawings go on it (not a group of rows, not the camera).
+    pub fn holds_drawings(&self) -> bool {
+        self.group.is_none() && self.camera.is_none()
+    }
+
+    /// The camera's map from its own space to the canvas at scene frame `frame` (from 1).
+    pub fn camera_matrix_at(&self, frame: u32) -> Affine {
+        crate::camera::matrix_at(&self.transform, &self.keyframes, frame)
     }
 
     /// Whether it shows at scene frame `frame` (from 1): a group only within its frames.
@@ -501,6 +518,18 @@ impl Clip {
             }
         }
         b
+    }
+
+    /// The scene's camera's row (the first camera row; a scene has one at most), if any.
+    pub fn camera_row(&self) -> Option<usize> {
+        self.layers.iter().position(AnimationLayer::is_camera)
+    }
+
+    /// The scene's camera at frame `frame` (from 1): its settings and its map from its own space to
+    /// the canvas there.
+    pub fn camera_at(&self, frame: u32) -> Option<(Camera, Affine)> {
+        let row = self.layers.get(self.camera_row()?)?;
+        Some((row.camera?, row.camera_matrix_at(frame)))
     }
 
     /// Keeps each row's groups' transforms, and each drawing layer's, as the lists have them.
@@ -628,6 +657,7 @@ impl Project {
             depth: 0,
             transform: Transform::default(),
             keyframes: Keyframes::default(),
+            camera: None,
         }
     }
 
@@ -637,6 +667,17 @@ impl Project {
         g.drawings.clear();
         g.group = Some(Group::default());
         g
+    }
+
+    /// A new camera row framing a canvas of `canvas` pixels: its resolution, its middle on the
+    /// canvas's middle.
+    pub fn new_camera_row(&mut self, canvas: (u32, u32)) -> AnimationLayer {
+        let mut row = self.new_animation_layer(crate::camera::NAME);
+        row.drawings.clear();
+        let camera = Camera::new(canvas.0, canvas.1);
+        row.transform = camera.placed_on(canvas);
+        row.camera = Some(camera);
+        row
     }
 
     /// A new empty drawing with one pixel layer.

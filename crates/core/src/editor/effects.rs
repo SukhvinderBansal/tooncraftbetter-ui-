@@ -111,6 +111,11 @@ pub enum EffectControl {
     TextLineSpacing,
     TextLetterSpacing,
     TextEndTrim,
+    /// The camera's cards (see `camera`).
+    CameraWidth,
+    CameraHeight,
+    CameraDarkening,
+    CameraAlwaysDarken,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
@@ -154,6 +159,11 @@ pub enum EffectRowKind {
     Number {
         value: f32,
         text: String,
+    },
+    /// Numbers typed in side by side, each field labelled inside on its left (as the Transform
+    /// card's).
+    Fields {
+        fields: Vec<super::camera::FieldInfo>,
     },
 }
 
@@ -570,6 +580,9 @@ impl Editor {
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        if super::camera::is_camera_control(control) {
+            return self.set_camera_number(control, value);
+        }
         if super::paths::is_path_control(control) {
             return self.set_path_number(control, value);
         }
@@ -590,6 +603,9 @@ impl Editor {
     /// Sets a switch of effect `id`'s settings.
     pub fn set_effect_flag(&mut self, row: bool, id: Id, control: EffectControl, on: bool) -> bool {
         use EffectControl as C;
+        if super::camera::is_camera_control(control) {
+            return self.set_camera_flag(control, on);
+        }
         self.change_effect(row, id, "effect flag", |e, _| {
             let flag = match (&mut e.kind, control) {
                 (EffectKind::GaussianBlur { clip_to_bounds, .. }, C::ClipToBounds) => clip_to_bounds,

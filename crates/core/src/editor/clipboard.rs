@@ -104,7 +104,11 @@ impl Editor {
     pub fn copy_rows(&mut self, index: usize) -> bool {
         self.end_stroke();
         self.drop_lift();
-        let tops = self.acting_tops(LayerList::Rows, index);
+        let mut tops = self.acting_tops(LayerList::Rows, index);
+        // the camera is never copied (a scene has one)
+        if let Some(c) = self.clip() {
+            tops.retain(|&k| !c.layers.get(k).is_some_and(|r| r.is_camera()));
+        }
         let rows = self.clip().map(|c| blocks_of(&c.layers, &tops)).unwrap_or_default();
         if rows.is_empty() {
             return false;
@@ -188,7 +192,7 @@ impl Editor {
 
     /// The selected row takes drawings and layers pasted: a plain row (not a group), unlocked.
     fn row_takes_paste(&self) -> bool {
-        self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| !r.is_group() && !r.locked)
+        self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| r.holds_drawings() && !r.locked)
     }
 
     /// Paste would put copied drawings in.
@@ -382,7 +386,7 @@ impl Editor {
             let targets: Vec<Option<usize>> = (0..rows)
                 .map(|k| {
                     let place = if k == 0 { Some(e.layer) } else { base.and_then(|b| shown.get(b + k)).copied() };
-                    place.filter(|&i| clip.layers.get(i).is_some_and(|r| !r.is_group() && !r.locked))
+                    place.filter(|&i| clip.layers.get(i).is_some_and(|r| r.holds_drawings() && !r.locked))
                 })
                 .collect();
             let shift = i64::from(at) - i64::from(first);

@@ -186,6 +186,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
         // the cells
         match tl.rows.get(i) {
+            Some(r) if r.camera => camera_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y, fw),
             Some(r) if r.group => {
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 let end = if r.span_end == 0 { tl.length } else { r.span_end };
@@ -492,6 +493,23 @@ struct Grip {
 }
 
 /// A group of rows' one cell, from `x0` to `x1` at the row whose top is `y`.
+/// The camera's one cell from `x0` to `x1` at the row whose top is `y`, a camera in the middle of
+/// each frame (frames `fw` wide).
+fn camera_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32, fw: f32) {
+    let span = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
+    p.rect_filled(span, chrome::CELL_RADIUS, c(theme().camera_cell));
+    let glyph = c(theme().camera_glyph);
+    let shown = p.clip_rect();
+    let frames = ((x1 - x0 + 1.0) / fw).round().max(0.0) as u32;
+    for k in 0..frames {
+        let middle = pos2(x0 + (k as f32 + 0.5) * fw, span.center().y - chrome::CAMERA_GLYPH_RISE);
+        let rect = Rect::from_center_size(middle, vec2(chrome::CAMERA_GLYPH_BOX, chrome::CAMERA_GLYPH_BOX));
+        if rect.intersects(shown) {
+            crate::icons::draw_on(p, rect, Icon::Camera, glyph, c(theme().camera_cell));
+        }
+    }
+}
+
 fn group_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
     let span = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
     p.rect_filled(span, chrome::CELL_RADIUS, c(theme().foreground).gamma_multiply(chrome::GROUP_CELL_ALPHA));
@@ -833,7 +851,10 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         }
         return;
     }
-    // the text buttons sit at the right end
+    // the text buttons sit at the right end (none while the camera is selected: it has no drawings)
+    if session.camera_selected() {
+        return;
+    }
     for (text, x, w, size) in [
         ("Add Drawing", right - 349.0, 106.0, 17.5),
         ("Duplicate", right - 206.0, 82.0, 16.0),

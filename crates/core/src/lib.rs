@@ -75,6 +75,7 @@ pub use clips_api::{
 };
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
+pub use editor::camera::{CameraOverlay, FieldInfo, RowAddItem, row_add_label};
 pub use editor::cell_strip::StripPicture;
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
@@ -776,7 +777,7 @@ pub(crate) fn draw(
     size: (u32, u32),
     time: f32,
 ) -> wgpu::CommandBuffer {
-    let m = editor.view().to_screen();
+    let m = editor.shown_view();
     let surround = Rgba::from_rgb_hex(editor.surround());
     let mut frame = editor.render_frame();
     // the selection's hatching moves with the clock
@@ -860,7 +861,8 @@ impl Session {
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
     pub fn view_map(&self) -> Vec<f32> {
         self.edit(|e| {
-            let m = e.view().to_screen();
+            // while playing with the view following the camera, the camera's
+            let m = e.shown_view();
             vec![m.a, m.b, m.c, m.d, m.e, m.f]
         })
     }
@@ -1401,6 +1403,38 @@ impl Session {
 
     pub fn add_layer(&self) {
         self.edit(Editor::add_layer);
+    }
+
+    /// The timeline's "+" menu, in its groups: Camera while the scene has none, Group, Layer.
+    pub fn row_add_menu(&self) -> Vec<Vec<RowAddItem>> {
+        self.edit(|e| e.row_add_menu())
+    }
+
+    /// Runs the "+" menu's item.
+    pub fn row_add(&self, item: RowAddItem) -> bool {
+        self.edit(|e| match item {
+            RowAddItem::Camera => e.add_camera(),
+            RowAddItem::Group => e.add_row_group(),
+            RowAddItem::Layer => e.add_layer(),
+        })
+    }
+
+    /// Whether the selected row is the scene's camera (the Properties panel shows its cards).
+    pub fn camera_selected(&self) -> bool {
+        self.edit(|e| e.camera_selected())
+    }
+
+    /// The Properties panel's cards for the camera, after its Transform card: Resolution and
+    /// Outside Darkening; none for another row. Their rows change through the effects' calls
+    /// (`set_effect_number`, `set_effect_flag`).
+    pub fn camera_cards(&self) -> Vec<crate::editor::EffectCard> {
+        self.edit(|e| e.camera_cards())
+    }
+
+    /// What the canvas shows of the camera (its outline, and the outside darkened), in screen
+    /// units; none without a visible camera.
+    pub fn camera_overlay(&self) -> Option<CameraOverlay> {
+        self.edit(|e| e.camera_overlay())
     }
 
     pub fn add_drawing(&self) {

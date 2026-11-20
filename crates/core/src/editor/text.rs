@@ -192,7 +192,7 @@ impl Editor {
     pub(super) fn add_text_layer(&mut self, at: Vec2) -> bool {
         let Some(on_canvas) = self.view.screen_to_canvas(at) else { return false };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if row.locked || row.is_group() {
+        if row.locked || !row.holds_drawings() {
             return false;
         }
         let (w, h) = self.canvas_size();

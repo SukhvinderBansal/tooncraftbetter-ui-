@@ -657,6 +657,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         depth: 0,
         transform: Default::default(),
         keyframes: Default::default(),
+        camera: None,
     });
     let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
     render::frame(&clip, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)

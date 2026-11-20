@@ -112,6 +112,8 @@ pub enum Snap {
         background: Rgba,
         background_visible: bool,
         thumbnail_frame: u32,
+        /// Its camera's row as read, if `cL` named one we read.
+        camera: Option<Id>,
     },
     Background {
         colour: Rgba,
@@ -231,6 +233,19 @@ pub enum Snap {
         masking: crate::mask::Masking,
         blend: crate::blending::Blend,
         text: crate::text::TextArt,
+    },
+    /// The camera of scene `scene`.
+    Camera {
+        scene: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        /// Its keyframes and transform as read.
+        keyframes: crate::keyframes::Keyframes,
+        transform: crate::transform::Transform,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+        camera: crate::camera::Camera,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {

@@ -142,6 +142,9 @@ pub struct Theme {
     /// Black's alpha behind a sheet, and over the current frame's column outside the selected row.
     pub dim: u32,
     pub frame_shade: u32,
+    /// The camera row's cell and the camera drawn in each of its frames.
+    pub camera_cell: u32,
+    pub camera_glyph: u32,
 }
 
 pub const DARK: Theme = Theme {
@@ -230,6 +233,8 @@ pub const DARK: Theme = Theme {
     curve_reset: 0x43565B,
     dim: 150,
     frame_shade: 153,
+    camera_cell: 0x353535,
+    camera_glyph: 0x575757,
 };
 
 /// The light theme: the same frame in light greys, the foreground near black, and a chosen thing
@@ -320,6 +325,8 @@ pub const LIGHT: Theme = Theme {
     curve_reset: 0x4692F4,
     dim: 64,
     frame_shade: 26,
+    camera_cell: 0xCACACA,
+    camera_glyph: 0xA8A8A8,
 };
 
 /// The theme for Settings' Theme row: Light, or else Dark.
@@ -458,6 +465,10 @@ pub const GROUP_INDENT: f32 = 12.0;
 pub const GROUP_INDENT_KEEP: f32 = 190.0;
 /// A group of rows' cell in the frames grid: the foreground at this alpha.
 pub const GROUP_CELL_ALPHA: f32 = 0.15;
+/// The camera drawn in each frame of the camera row's cell: the side of the icon's box (its glyph
+/// about 23.5 × 21.5 of it) and how far above the row's middle its box sits.
+pub const CAMERA_GLYPH_BOX: f32 = 44.0;
+pub const CAMERA_GLYPH_RISE: f32 = 1.5;
 
 /// How far a row `depth` levels deep in groups moves right in a list `width` wide whose deepest row
 /// is `deepest` levels deep: each level as much as fits, at most [`GROUP_INDENT`].
@@ -699,6 +710,8 @@ pub struct ChromeSizes {
     pub disclosure_width: f32,
     pub group_shift: f32,
     pub group_cell_alpha: f32,
+    pub camera_glyph_box: f32,
+    pub camera_glyph_rise: f32,
     pub menu_width: f32,
     pub menu_row: f32,
     pub menu_gap: f32,
@@ -814,6 +827,8 @@ pub fn chrome_sizes() -> ChromeSizes {
         disclosure_width: DISCLOSURE_WIDTH,
         group_shift: GROUP_SHIFT,
         group_cell_alpha: GROUP_CELL_ALPHA,
+        camera_glyph_box: CAMERA_GLYPH_BOX,
+        camera_glyph_rise: CAMERA_GLYPH_RISE,
         menu_width: MENU_WIDTH,
         menu_row: MENU_ROW,
         menu_gap: MENU_GAP,

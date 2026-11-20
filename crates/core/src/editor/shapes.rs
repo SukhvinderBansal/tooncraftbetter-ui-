@@ -146,7 +146,7 @@ impl Editor {
     /// or the row is a group.
     pub(super) fn place_tool_path(&mut self, art: PathArt) -> Option<usize> {
         let row = self.clip()?.layers.get(self.layer)?;
-        if row.locked || row.is_group() {
+        if row.locked || !row.holds_drawings() {
             return None;
         }
         if self.current_drawing_index().is_none() {

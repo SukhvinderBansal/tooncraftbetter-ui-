@@ -308,6 +308,56 @@ fn setting_row(
                 }
             }
         }
+        EffectRowKind::Fields { fields } => {
+            // side by side as the Transform card's, each labelled inside on its left
+            let n = fields.len().max(1) as f32;
+            let w = (r.width() - 23.0 - 11.0 * (n - 1.0)) / n;
+            for (k, f) in fields.iter().enumerate() {
+                let field =
+                    Rect::from_min_size(pos2(r.left() + 11.5 + k as f32 * (w + 11.0), r.top() + 1.5), vec2(w, 30.0));
+                p.rect_filled(field, 8, c(theme().field));
+                p.rect_stroke(field, 8, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
+                p.text(
+                    pos2(field.left() + 10.0, field.center().y),
+                    Align2::LEFT_CENTER,
+                    &f.label,
+                    FontId::proportional(14.0),
+                    c(theme().label),
+                );
+                let editing = state.effect_number.as_ref().is_some_and(|(e, _)| *e == f.control);
+                if editing {
+                    let mut done = false;
+                    if let Some((_, typed)) = state.effect_number.as_mut() {
+                        let edit = ui.put(
+                            field.shrink2(vec2(10.0, 4.0)),
+                            egui::TextEdit::singleline(typed)
+                                .font(FontId::proportional(15.0))
+                                .align(Align2::RIGHT_CENTER)
+                                .frame(egui::Frame::NONE),
+                        );
+                        edit.request_focus();
+                        done = edit.lost_focus();
+                    }
+                    if done
+                        && let Some((control, typed)) = state.effect_number.take()
+                        && let Ok(v) = typed.trim().replace(',', ".").parse::<f32>()
+                    {
+                        session.set_effect_number(row, id, control, v);
+                    }
+                } else {
+                    p.text(
+                        pos2(field.right() - 10.0, field.center().y),
+                        Align2::RIGHT_CENTER,
+                        &f.text,
+                        FontId::proportional(15.0),
+                        c(theme().foreground),
+                    );
+                    if ui.interact(field, ui.scope_id().with(("effect field", id, k)), Sense::click()).clicked() {
+                        state.effect_number = Some((f.control, f.text.clone()));
+                    }
+                }
+            }
+        }
     }
 }
 

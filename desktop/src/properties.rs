@@ -448,6 +448,17 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         return;
     }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };
+    // the camera: its Transform card, then Resolution and Outside Darkening
+    if session.camera_selected() {
+        let mut y = crate::transform::card(ui, session, state, panel.left() + 7.0, top, w);
+        for settings in session.camera_cards() {
+            if y + 12.0 >= panel.bottom() {
+                break;
+            }
+            y = crate::effects::settings_card(ui, session, state, (panel.left() + 7.0, y + 12.0, w), true, &settings);
+        }
+        return;
+    }
     let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
     if blending.top() > panel.bottom() {

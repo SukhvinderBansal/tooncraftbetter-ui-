@@ -45,13 +45,14 @@ struct Part<'a> {
 }
 
 /// The pictures frame `frame` of `clip` shows, bottom first, with their masks and groups laid out
-/// (`fx` holding its effects' pictures: a layer's, a row's or a group's).
-fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Part<'a>>> {
+/// (`fx` holding its effects' pictures: a layer's, a row's or a group's), each carried from the
+/// canvas by `view` (the camera's, else none).
+fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> Vec<Layered<Part<'a>>> {
     // a row or a group with effects: their picture, on the canvas as it is
     let effected = |id, opacity: f32, blend| {
         fx.get(id).map(|pixels| {
             let opacity = opacity.clamp(0.0, 1.0);
-            vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: Affine::IDENTITY })]
+            vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: view })]
         })
     };
     let rows = |row: &'a AnimationLayer, time: &RowTime| {
@@ -62,7 +63,7 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Par
         let local = i64::from(time.frame) - i64::from(d.start);
         let layer = |layer: &'a DrawingLayer| {
             let opacity = layer.opacity_at(local);
-            let matrix = row.world_at(layer, time, local, clip.fps, true);
+            let matrix = row.world_at(layer, time, local, clip.fps, true).then(view);
             let blend = layer.blend.mode();
             let part = match fx.get(layer.id) {
                 _ if opacity <= 0.0 => None,
@@ -80,7 +81,8 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache) -> Vec<Layered<Par
 
 /// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`, effects
 /// worked on within `cap` pixels a side. A masked or isolated group is laid together on the canvas
-/// first and then brought to size as one picture.
+/// first and then brought to size as one picture. A scene with a camera is drawn through it: what
+/// the camera frames, at its resolution, brought to the size asked for.
 pub fn frame(
     clip: &Clip,
     frame: u32,
@@ -98,6 +100,11 @@ pub fn frame(
             *px = paper;
         }
     }
+    // through the camera: its picture in place of the canvas
+    let (canvas, view) = match clip.camera_at(frame).and_then(|(c, m)| Some(((c.width, c.height), m.inverse()?))) {
+        Some(through) => through,
+        None => (canvas, Affine::IDENTITY),
+    };
     let same = canvas == (w, h);
     let (sx, sy) = (w as f32 / canvas.0.max(1) as f32, h as f32 / canvas.1.max(1) as f32);
     let mut scratch = Vec::new();
@@ -136,7 +143,7 @@ pub fn frame(
         }
     };
     let like = Raster::new(cw, ch);
-    for item in parts(clip, frame, &fx) {
+    for item in parts(clip, frame, &fx, view) {
         match group_picture(&item, &like, &leaf) {
             Some((together, blend)) => {
                 let group = Part { pixels: &together, vector: None, opacity: 1.0, blend, matrix: Affine::IDENTITY };
@@ -282,6 +289,7 @@ mod tests {
     use super::*;
     use crate::colour::Rgba;
     use crate::project::Project;
+    use crate::transform::Transform;
     use crate::vector::{VectorArt, VectorShape};
 
     fn paint(r: &mut Raster, x0: u32, y0: u32, x1: u32, y1: u32, px: [u8; 4]) {
@@ -297,6 +305,38 @@ mod tests {
     fn at(p: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * w + x) * 4) as usize;
         [p[i], p[i + 1], p[i + 2], p[i + 3]]
+    }
+
+    #[test]
+    fn a_scene_with_a_camera_is_drawn_through_it() {
+        let mut p = Project::new("t", 100, 80, 24);
+        let mut cam = p.new_camera_row((100, 80));
+        let clip = &mut p.scenes[0];
+        clip.background = Rgba::from_rgb_hex(0x0000FF);
+        // red on the canvas's left half, green on its right
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 50, 80, [255, 0, 0, 255]);
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 50, 0, 100, 80, [0, 255, 0, 255]);
+        // framing the canvas: as without it
+        clip.layers.insert(0, cam.clone());
+        let plain = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!((at(&plain, 100, 10, 40), at(&plain, 100, 90, 40)), ([255, 0, 0, 255], [0, 255, 0, 255]));
+        // a camera half as wide over the right half: all green, at the export's size
+        if let Some(c) = cam.camera.as_mut() {
+            c.width = 50;
+        }
+        cam.transform = cam.camera.unwrap().placed_on((150, 80));
+        clip.layers[0] = cam.clone();
+        let f = frame(clip, 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        assert_eq!((at(&f, 50, 1, 40), at(&f, 50, 48, 40)), ([0, 255, 0, 255], [0, 255, 0, 255]));
+        // turned a half turn: the halves swap; moved off the page: the paper shows
+        cam.transform = Transform { rotation: std::f32::consts::PI, ..cam.camera.unwrap().placed_on((100, 80)) };
+        clip.layers[0] = cam.clone();
+        let f = frame(clip, 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 50, 10, 40), [0, 255, 0, 255]);
+        cam.transform.position = crate::geom::Vec2::new(500.0, 500.0);
+        clip.layers[0] = cam;
+        let f = frame(clip, 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 50, 25, 40), [0, 0, 255, 255]);
     }
 
     #[test]

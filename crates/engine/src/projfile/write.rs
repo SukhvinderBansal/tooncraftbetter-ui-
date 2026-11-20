@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::{SYMBOL_VERSION, VECTOR_VERSION};
+use super::read::{CAMERA_VERSION, SYMBOL_VERSION, VECTOR_VERSION};
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
@@ -24,7 +24,7 @@ use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::folders::FolderItem;
-use crate::geom::Vec2;
+use crate::geom::{Affine, Vec2};
 use crate::groups::{self, Nested};
 use crate::keyframes::Keyframes;
 use crate::mask::Masking;
@@ -741,6 +741,7 @@ impl<'a> Writer<'a> {
                     | Snap::Symbol { .. }
                     | Snap::Path { .. }
                     | Snap::Text { .. }
+                    | Snap::Camera { .. }
             ) {
                 w.ours.insert(uuid.clone());
             }
@@ -972,6 +973,81 @@ impl<'a> Writer<'a> {
         }
         let (mut json, mut changed) = patch.done(&["LD"], &self.now);
         changed |= self.place_in_group(&mut json, g.id, path);
+        (uuid, json, changed)
+    }
+
+    /// The scene's camera's record: its record as read with what changed written over it, or a new
+    /// one as the app writes it (the darkening only when not the usual, the switch only when on,
+    /// the parallax origin only when set).
+    fn camera_record(&self, row: &AnimationLayer, camera: &crate::camera::Camera) -> (String, Value, bool) {
+        let uuid = self.ids.uuid(Kind::Object, row.id);
+        let size = json!({"w": camera.width, "h": camera.height});
+        let origin = json!([num(camera.parallax_origin.x), num(camera.parallax_origin.y)]);
+        let Some(Record {
+            json: original,
+            snap: Snap::Camera { name, visible, locked, keyframes, transform, effects, camera: was, .. },
+            ..
+        }) = self.kept.records.get(&(Kind::Object, row.id))
+        else {
+            let mut json = with(
+                base(&uuid, None, &row.name, (row.visible, row.locked, false), Masking::default(), &self.now),
+                json!({"v": CAMERA_VERSION, "tf": row.transform.json(), "re": size}),
+            );
+            if let Some(m) = json.as_object_mut() {
+                if camera.darkening != crate::camera::DEFAULT_DARKENING {
+                    m.insert("oD".into(), num(camera.darkening));
+                }
+                if camera.always_darken {
+                    m.insert("aD".into(), json!(true));
+                }
+                if camera.parallax_origin != Vec2::ZERO {
+                    m.insert("pO".into(), origin);
+                }
+                if !row.keyframes.channels.is_empty() {
+                    m.insert("K".into(), row.keyframes.json());
+                }
+            }
+            self.list_effects(&mut json, &row.effects);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        if *name != row.name {
+            patch.set("Na", json!(row.name));
+        }
+        if *visible != row.visible {
+            patch.set("Vi", json!(row.visible));
+        }
+        if *locked != row.locked {
+            patch.set("Lo", json!(row.locked));
+        }
+        if (was.width, was.height) != (camera.width, camera.height) {
+            patch.set("re", size);
+        }
+        if was.darkening != camera.darkening {
+            if camera.darkening == crate::camera::DEFAULT_DARKENING {
+                patch.remove("oD");
+            } else {
+                patch.set("oD", num(camera.darkening));
+            }
+        }
+        if was.always_darken != camera.always_darken {
+            if camera.always_darken {
+                patch.set("aD", json!(true));
+            } else {
+                patch.remove("aD");
+            }
+        }
+        if was.parallax_origin != camera.parallax_origin {
+            if camera.parallax_origin == Vec2::ZERO {
+                patch.remove("pO");
+            } else {
+                patch.set("pO", origin);
+            }
+        }
+        let short = short_transform(original);
+        set_transform(&mut patch, (transform, keyframes), (&row.transform, &row.keyframes), short);
+        self.patch_effects(&mut patch, original, effects, &row.effects);
+        let (json, changed) = patch.done(&["LD"], &self.now);
         (uuid, json, changed)
     }
 
@@ -1846,6 +1922,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        let camera = clip.camera_row().and_then(|i| clip.layers.get(i)).map(|r| r.id);
         // the rows and groups, bottom first (ours are top first), each with the groups it is in
         // now and was in
         let paths = self.paths_in(&clip.layers, |r| r.id);
@@ -1860,6 +1937,15 @@ impl<'a> Writer<'a> {
         };
         let mut orders: HashMap<Id, (Placed, Placed)> = HashMap::new();
         for (row, path) in written {
+            if let Some(camera) = &row.camera {
+                let (uuid, json, ch) = self.camera_record(row, camera);
+                changed |= ch;
+                layer_rows.push(layer_row(&uuid, 6, &json));
+                let (fx, fx_changed) = self.effect_rows(row.id, &uuid, &row.effects);
+                changed |= fx_changed;
+                layer_rows.extend(fx);
+                continue;
+            }
             if row.is_group() {
                 let g = GroupOf::row(row);
                 let (uuid, json, ch) = self.group_record(&g, None, path, (&placed_then, &placed_now));
@@ -1971,6 +2057,13 @@ impl<'a> Writer<'a> {
                 if let Some(th) = r.json.get("tH") {
                     patch.set("tH", prune_hierarchy(th, &self.gone));
                 }
+                // the camera: named when it changed from the one read (a camera we didn't read is
+                // left named)
+                if let Snap::Clip { camera: was, .. } = &r.snap
+                    && *was != camera
+                {
+                    patch.set("cL", camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))));
+                }
                 patch.changed |= changed;
                 let (json, ch) = patch.done(&["lMD"], &self.now);
                 changed = ch;
@@ -1989,7 +2082,7 @@ impl<'a> Writer<'a> {
                     "re": resolution(size.0, size.1),
                     "fr": clip.fps,
                     "tH": {"v": 1, "r": [], "c": []},
-                    "cL": null,
+                    "cL": camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))),
                     "lO": order,
                     "tF": clip.thumbnail_frame.max(1),
                     "ma": [],
@@ -2441,11 +2534,27 @@ pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32
     render_frame_on(&shown, (p.width, p.height), frame, out_w, out_h)
 }
 
-/// As [`render_frame`], for a clip on a canvas of `canvas` pixels.
+/// As [`render_frame`], for a clip on a canvas of `canvas` pixels. A scene with a camera shows
+/// what the camera frames, scaled to fill the picture (cut at its sides where their shapes differ).
 pub(super) fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
-    let (cw, ch) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
-    let (sx, sy) = (cw / out_w.max(1) as f32, ch / out_h.max(1) as f32);
-    let n = sx.max(sy).ceil().clamp(1.0, 4.0) as u32;
+    let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
+    // the map from the picture's pixels to the canvas
+    let to_canvas = match clip.camera_at(frame) {
+        Some((c, m)) => {
+            let (cw, chh) = (c.width.max(1) as f32, c.height.max(1) as f32);
+            let fill = (ow / cw).max(oh / chh);
+            let (dx, dy) = ((ow - cw * fill) / 2.0, (oh - chh * fill) / 2.0);
+            let inv = 1.0 / fill;
+            let m = Affine { a: inv, b: 0.0, c: 0.0, d: inv, e: -dx * inv, f: -dy * inv }.then(m);
+            (m, m.scale_factor())
+        }
+        None => {
+            let (sx, sy) = (canvas.0.max(1) as f32 / ow, canvas.1.max(1) as f32 / oh);
+            (Affine { a: sx, b: 0.0, c: 0.0, d: sy, e: 0.0, f: 0.0 }, sx.max(sy))
+        }
+    };
+    let (to_canvas, step) = to_canvas;
+    let n = step.ceil().clamp(1.0, 4.0) as u32;
     // bottom first: each showing drawing's showing layers (or what their effects make), at their
     // strength, masks laid out
     let mut fx = crate::effects::EffectCache::default();
@@ -2458,10 +2567,9 @@ pub(super) fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w
         let mut sum = [0.0f32; 4];
         for j in 0..n {
             for k in 0..n {
-                let cx = (x + (k as f32 + 0.5) / n as f32) * sx;
-                let cy = (y + (j as f32 + 0.5) / n as f32) * sy;
+                let at = to_canvas.apply(Vec2::new(x + (k as f32 + 0.5) / n as f32, y + (j as f32 + 0.5) / n as f32));
                 let under = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
-                let c = crate::layered::colour_at(&stack, under, cx, cy);
+                let c = crate::layered::colour_at(&stack, under, at.x, at.y);
                 for (a, c) in sum.iter_mut().zip(c) {
                     *a += c;
                 }

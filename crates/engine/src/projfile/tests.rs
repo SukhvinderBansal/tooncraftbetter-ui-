@@ -1236,7 +1236,8 @@ pub(crate) fn rich_project() -> HashMap<String, Vec<u8>> {
         "SCN-1",
         "Opening",
         &["BG1", "G1", "SYM-L", "ROW-B", "CAM-1", "TRF-1", "SND-1"],
-        json!({"cL": "CAM-1", "tH": {"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A", "ROW-B"]]},
+        // a camera layer the scene doesn't name as its camera: kept as it is (see the camera tests)
+        json!({"cL": null, "tH": {"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A", "ROW-B"]]},
                "ma": [{"v": 1, "s": 1, "e": 2, "cm": "hi", "cl": 0, "l": false}], "zC": true}),
     );
     let extra =
@@ -1633,7 +1634,7 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     assert_eq!(after.clip["tH"], json!({"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A"]]}));
     assert_eq!(
         (&after.clip["ma"], &after.clip["zC"], &after.clip["cL"]),
-        (&before.clip["ma"], &json!(true), &json!("CAM-1"))
+        (&before.clip["ma"], &json!(true), &Value::Null)
     );
     assert_eq!(after.clip["lMD"], json!(super::json::date(NOW)));
     let scene = tables(&written["Animations/SCN-1.tsanim"]);
@@ -2899,4 +2900,148 @@ fn newer_text_records_are_kept_as_read() {
     let rec = kind_records(&write(&back.project, &back.state, NOW).unwrap(), 2);
     let kept = rec.iter().find(|r| r["Na"] == json!("Plain")).unwrap();
     assert_eq!((&kept["v"], &kept["zz"]), (&json!(6), &json!("future")));
+}
+
+/// The sample with a camera row on top of its first scene (keyed to move along), and its state.
+fn camera_sample() -> (Project, EditState) {
+    let (mut p, state) = sample();
+    let (w, h) = (p.width, p.height);
+    let mut cam = p.new_camera_row((w, h));
+    let mut pos = crate::keyframes::Channel::new(crate::keyframes::POSITION, crate::keyframes::POINT);
+    let point = |x: f32, y: f32| crate::keyframes::KeyValue::Point {
+        at: crate::geom::Vec2::new(x, y),
+        inward: crate::geom::Vec2::ZERO,
+        outward: crate::geom::Vec2::ZERO,
+    };
+    pos.set(0, point(80.0, 45.0), &crate::easing::Easing::default());
+    pos.set(9, point(88.0, 45.0), &crate::easing::Easing::default());
+    cam.keyframes.channels.push(pos);
+    p.scenes[0].layers.insert(0, cam);
+    (p, state)
+}
+
+/// The first scene's records in written project `bytes`.
+fn first_scene(p: &Project, bytes: &[u8]) -> SceneRecords {
+    let (_, files) = unpack(bytes);
+    records(&files[&format!("Animations/{}.tsanim", p.file.uuid(Kind::Object, p.scenes[0].id))])
+}
+
+#[test]
+fn a_camera_is_written_as_the_app_writes_one_and_read_back() {
+    let (p, state) = camera_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let cams = kind_records(&bytes, 6);
+    assert_eq!(cams.len(), 1);
+    let c = &cams[0];
+    // the current record: version 2, the short transform, the resolution, the defaults left out
+    assert_eq!((&c["v"], &c["re"], &c["Na"]), (&json!(2), &json!({"w": 160, "h": 90}), &json!("Camera")));
+    assert_eq!((&c["tf"]["p"], &c["tf"]["pv"]), (&json!([80, 45]), &json!([80, 45])));
+    assert!(c.get("oD").is_none() && c.get("aD").is_none() && c.get("pO").is_none(), "{c}");
+    assert!(c["K"].as_array().is_some_and(|k| k.iter().any(|v| v == "pos")), "{c}");
+    // the scene names it, and lists it on top
+    let scene = first_scene(&p, &bytes);
+    let id = c["Id"].as_str().unwrap();
+    assert_eq!(scene.clip["cL"], json!(id));
+    assert_eq!(scene.clip["lO"].as_array().and_then(|l| l.last()), Some(&json!(id)));
+    // read back: the same camera on the same row, its keys too; written again, untouched
+    let back = read(&bytes).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let row = &back.project.scenes[0].layers[0];
+    assert_eq!(row.camera, p.scenes[0].layers[0].camera);
+    assert_eq!((row.transform, &row.keyframes), (p.scenes[0].layers[0].transform, &p.scenes[0].layers[0].keyframes));
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(kind_records(&again, 6), cams);
+}
+
+#[test]
+fn a_cameras_changes_are_written_over_its_record_and_the_scene_forgets_a_deleted_one() {
+    let (p, state) = camera_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    // an older record as the bundled sample keeps it: version 1, the long transform, keys inside,
+    // a key the app adds that we don't use
+    let older = with_kind_records(&bytes, 6, |j| {
+        let m = j.as_object_mut().unwrap();
+        m.insert("v".into(), json!(1));
+        m.remove("K");
+        m.insert(
+            "tf".into(),
+            json!({"v": 1, "pi": [80, 45], "aU": true,
+                "pX": {"v": 1, "k": [{"v": 1, "f": 0, "vl": {"v": 1, "vl": 80, "i": 0, "o": 0}, "e": {"md": 2, "tp": 0}},
+                                     {"v": 1, "f": 19, "vl": {"v": 1, "vl": -100, "i": 0, "o": 0}, "e": {"md": 2, "tp": 0}}]},
+                "pY": {"v": 1, "k": [{"v": 1, "f": 0, "vl": {"v": 1, "vl": 45, "i": 0, "o": 0}, "e": {"md": 2, "tp": 0}}]},
+                "r": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 0, "e": {"md": 2, "tp": 0}}]},
+                "sX": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 1.5, "e": {"md": 2, "tp": 0}}]},
+                "sY": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 1.5, "e": {"md": 2, "tp": 0}}]}}),
+        );
+        m.insert("oD".into(), json!(0.75));
+        m.insert("aD".into(), json!(true));
+        m.insert("zQ".into(), json!(7));
+    });
+    let opened = read(&older).unwrap();
+    let mut p = opened.project.clone();
+    let clip = &p.scenes[0];
+    let row = &clip.layers[0];
+    let cam = row.camera.unwrap();
+    assert_eq!((cam.darkening, cam.always_darken, cam.width, cam.height), (0.75, true, 160, 90));
+    // the long transform's keys read: the camera scaled 1.5 and moving left until frame 20
+    let (_, m) = clip.camera_at(20).unwrap();
+    let corner = m.apply(crate::geom::Vec2::ZERO);
+    assert!((corner.x - (-100.0 - 120.0)).abs() < 1e-3 && (corner.y - (45.0 - 67.5)).abs() < 1e-3, "{corner:?}");
+    // the scene runs to the camera's latest key as kept (19), past the drawings
+    assert_eq!(clip.length(), 19);
+    // unchanged, the record comes back as it was
+    let same = write(&p, &opened.state, NOW + 60).unwrap();
+    assert_eq!(kind_records(&same, 6), kind_records(&older, 6));
+    // changed: the size and the darkening written over it, the rest kept
+    if let Some(c) = p.scenes[0].layers[0].camera.as_mut() {
+        c.width = 32;
+        c.darkening = 0.5;
+        c.always_darken = false;
+    }
+    let changed = write(&p, &opened.state, NOW + 60).unwrap();
+    let c = &kind_records(&changed, 6)[0];
+    assert_eq!((&c["v"], &c["re"], &c["zQ"]), (&json!(1), &json!({"w": 32, "h": 90}), &json!(7)));
+    assert!(c.get("oD").is_none() && c.get("aD").is_none(), "{c}");
+    assert_eq!(c["tf"]["pX"]["k"][1]["f"], json!(19));
+    // deleted: its record goes and the scene names no camera
+    p.scenes[0].layers.remove(0);
+    let gone = write(&p, &opened.state, NOW + 60).unwrap();
+    assert!(kind_records(&gone, 6).is_empty());
+    assert_eq!(first_scene(&p, &gone).clip["cL"], Value::Null);
+    // a newer camera is kept as it is and not shown
+    let newer = with_kind_records(&bytes, 6, |j| {
+        j.as_object_mut().unwrap().insert("v".into(), json!(3));
+    });
+    let o = read(&newer).unwrap();
+    assert!(o.project.scenes[0].camera_row().is_none());
+    assert!(o.skipped.iter().any(|(k, _)| k == "camera from a newer version"), "{:?}", o.skipped);
+    assert_eq!(kind_records(&write(&o.project, &o.state, NOW).unwrap(), 6), kind_records(&newer, 6));
+}
+
+#[test]
+fn a_scenes_thumbnail_shows_what_its_camera_frames_filling_the_picture() {
+    use super::write::render_frame;
+    let mut p = Project::new("t", 100, 80, 24);
+    let red = [255u8, 0, 0, 255].repeat(50 * 80);
+    let green = [0u8, 255, 0, 255].repeat(50 * 80);
+    let px = &mut p.scenes[0].layers[0].drawings[0].layers[0].pixels;
+    px.paste(0, 0, 50, 80, &red);
+    px.paste(50, 0, 50, 80, &green);
+    let at = |img: &[u8], w: u32, x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let without = render_frame(&p, &p.scenes[0], 1, 50, 40);
+    assert_eq!((at(&without, 50, 5, 20), at(&without, 50, 45, 20)), ([255, 0, 0], [0, 255, 0]));
+    // a square camera over the right half's middle: green everywhere, filling the wide picture
+    let mut cam = p.new_camera_row((100, 80));
+    if let Some(c) = cam.camera.as_mut() {
+        (c.width, c.height) = (40, 40);
+    }
+    cam.transform = cam.camera.unwrap().placed_on((150, 80));
+    p.scenes[0].layers.insert(0, cam);
+    let through = render_frame(&p, &p.scenes[0], 1, 50, 40);
+    for x in [0, 25, 49] {
+        assert_eq!(at(&through, 50, x, 20), [0, 255, 0], "{x}");
+    }
 }

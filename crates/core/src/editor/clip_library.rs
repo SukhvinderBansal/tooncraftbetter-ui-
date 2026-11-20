@@ -679,7 +679,7 @@ impl Editor {
     fn insert_clip_into_drawing(&mut self, id: Id) -> bool {
         self.step(|e| {
             let canvas = e.canvas_size();
-            let usable = e.clip().and_then(|c| c.layers.get(e.layer)).is_some_and(|r| !r.is_group() && !r.locked);
+            let usable = e.clip().and_then(|c| c.layers.get(e.layer)).is_some_and(|r| r.holds_drawings() && !r.locked);
             if !usable {
                 let name = {
                     let Some(clip) = e.clip() else { return false };

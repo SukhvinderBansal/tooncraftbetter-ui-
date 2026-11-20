@@ -23,6 +23,8 @@ pub struct Screen {
     /// The canvas's, made for the surface's format.
     canvas: Renderer,
     format: wgpu::TextureFormat,
+    /// The interface asked for a frame this much later (the text caret's blink).
+    pub repaint_after: Option<Duration>,
 }
 
 impl Screen {
@@ -58,7 +60,19 @@ impl Screen {
             window.theme(),
             usize::try_from(device.limits().max_texture_dimension_2d).ok(),
         );
-        Ok(Screen { window, surface, config, adapter, device, queue, egui, renderer, canvas, format })
+        Ok(Screen {
+            window,
+            surface,
+            config,
+            adapter,
+            device,
+            queue,
+            egui,
+            renderer,
+            canvas,
+            format,
+            repaint_after: None,
+        })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -83,6 +97,8 @@ impl Screen {
     fn draw(&mut self, output: egui::FullOutput, session: &Session, canvas: bool) {
         let egui::FullOutput { platform_output, mut textures_delta, shapes, pixels_per_point, viewport_output } =
             output;
+        let delay = viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+        self.repaint_after = delay.filter(|d| !d.is_zero() && *d < Duration::from_secs(3600));
         self.egui.handle_platform_output(&self.window, platform_output);
         let (device, queue) = (&self.device, &self.queue);
         for (id, deltas) in std::mem::take(&mut textures_delta.set) {

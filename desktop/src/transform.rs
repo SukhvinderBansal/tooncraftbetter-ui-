@@ -17,7 +17,7 @@ fn at(p: tooncraft_core::GizmoPoint) -> Pos2 {
 }
 
 /// One of the gizmo's handles: a grey ring round a dark one round a light middle.
-fn handle(p: &egui::Painter, centre: Pos2) {
+pub(crate) fn handle(p: &egui::Painter, centre: Pos2) {
     let l = transform_looks();
     let r = l.handle / 2.0;
     p.circle_filled(centre, r, c(l.handle_outer));

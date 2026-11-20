@@ -465,6 +465,7 @@ pub struct Editor {
     text_press: Option<text_edit::TextPress>,
     text_edit: Option<text_edit::TextEdit>,
     last_text_tap: Option<text_edit::LastTap>,
+    caret_blink: Option<text_edit::CaretBlink>,
     text_drag_selects: bool,
     /// What Copy put by for Paste (kept while other projects are opened), and the project it came
     /// from (by its UUID).
@@ -578,6 +579,7 @@ impl Editor {
             text_press: None,
             text_edit: None,
             last_text_tap: None,
+            caret_blink: None,
             text_drag_selects: false,
             clipboard: None,
             clipboard_from: String::new(),

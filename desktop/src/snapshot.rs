@@ -395,7 +395,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
-    text_scene(&session, scene, (pw as f32, ph as f32));
+    let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
     group_transform_scene(&session, scene, w, (pw as f32, ph as f32));
     clipboard_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
@@ -411,6 +411,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let x = if scene == "onion" { 173.5 } else { 223.5 };
         state.popover = Some(if scene == "onion" { crate::ui::Popover::Onion } else { crate::ui::Popover::Loop });
         state.popover_anchor = egui::pos2(x, header);
+    }
+    // the keyboard's events (a text typed) come with a frame of their own; then a tap on the
+    // typed text's selection opens the edit menu
+    if !typed.is_empty() {
+        let mut first = input();
+        first.events = typed;
+        textures.append(ctx.run_ui(first, |ui| ui::editor(ui, &session, &mut state)).textures_delta);
+        if scene == "text-select" {
+            tap_text_selection(&session, scale);
+        }
     }
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
@@ -1098,12 +1108,20 @@ fn selection_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, 
 
 /// Text layers' scenes: `properties-text` and `layers-text`, a tap with the text tool putting in
 /// a new text layer, its Properties (the Font, Style, Layout and Trim cards) or the Layers panel
-/// (its badge) open. `size`: the picture's pixels.
-fn text_scene(session: &Session, scene: &str, size: (f32, f32)) {
-    if scene != "properties-text" && scene != "layers-text" {
-        return;
+/// (its badge) open. `text-typed`: two lines typed into it through the keyboard's events (the
+/// box, its handles and the caret); `text-select`: the same, the word "side" selected by two taps
+/// and a later tap on it opening the edit menu; `text-compose`: an input method composing the
+/// second word (marked). Returns the keyboard's events for the next frame. `size`: the picture's
+/// pixels.
+fn text_scene(session: &Session, scene: &str, size: (f32, f32)) -> Vec<egui::Event> {
+    let typing = ["text-typed", "text-select", "text-compose"].contains(&scene);
+    if scene != "properties-text" && scene != "layers-text" && !typing {
+        return Vec::new();
     }
     session.tap_tool(tooncraft_core::Tool::Text);
+    if typing {
+        session.set_colour(0x2B_7B_E5);
+    }
     for phase in [Phase::Down, Phase::Up] {
         session.pointer(PointerEvent {
             id: 1,
@@ -1117,6 +1135,51 @@ fn text_scene(session: &Session, scene: &str, size: (f32, f32)) {
             orientation: 0.0,
             time: 0.0,
         });
+    }
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    match scene {
+        "text-typed" | "text-select" => vec![
+            egui::Event::Text("Sunny side".into()),
+            key(egui::Key::Enter),
+            egui::Event::Text("up!".into()),
+            key(egui::Key::Backspace),
+        ],
+        "text-compose" => vec![
+            egui::Event::Text("Sunny ".into()),
+            egui::Event::Ime(egui::ImeEvent::Preedit { text: "side".into(), active_range_chars: None }),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Two taps on the word "side" of the typed text, then a later one on it: the word selected and
+/// the edit menu opened over it. `scale`: pixels per interface unit.
+fn tap_text_selection(session: &Session, scale: f32) {
+    let Some(g) = session.text_gizmo(false) else { return };
+    let (Some(a), Some(c)) = (g.frame.first(), g.frame.get(2)) else { return };
+    // "Sunny side" is the wider line, on top: its last word near its right end
+    let (x, y) = ((a.x + 0.8 * (c.x - a.x)) * scale, (a.y + 0.25 * (c.y - a.y)) * scale);
+    for time in [10.0, 10.1, 11.0] {
+        for phase in [Phase::Down, Phase::Up] {
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x,
+                y,
+                pressure: 1.0,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time,
+            });
+        }
     }
 }
 

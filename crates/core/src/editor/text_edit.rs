@@ -10,6 +10,7 @@ use tooncraft_engine::text::layout::characters;
 
 use super::transform::GizmoPoint;
 use super::{Editor, Snapshot, Tool};
+use crate::icons::Icon;
 
 /// The width handles' discs (interface units) and how far round their middles a touch takes them.
 pub const HANDLE: f32 = 16.0;
@@ -28,6 +29,9 @@ pub const BAR_WIDTH: f32 = 2.5;
 pub const KNOB_RADIUS: f32 = 6.0;
 /// The caret's width, interface units.
 pub const CARET_WIDTH: f32 = 1.0;
+/// The edit menu: its width and its rows' height (interface units).
+pub const MENU_WIDTH: f32 = 160.0;
+pub const MENU_ROW: f32 = 33.0;
 /// Two taps this near in time (seconds) and place (interface units) are one double tap.
 const MULTI_TAP_TIME: f64 = 0.4;
 const MULTI_TAP_REACH: f32 = 20.0;
@@ -48,6 +52,18 @@ pub enum TextMenuItem {
 }
 
 impl TextMenuItem {
+    /// The item's icon: two sheets, scissors, a clipboard, a crossed-out dashed square (Deselect),
+    /// a dashed square (Select All).
+    pub fn icon(self) -> Icon {
+        match self {
+            TextMenuItem::Copy => Icon::ActionCopy,
+            TextMenuItem::Cut => Icon::ActionCut,
+            TextMenuItem::Paste => Icon::ActionPaste,
+            TextMenuItem::Deselect => Icon::ClearSelection,
+            TextMenuItem::SelectAll => Icon::SelectRectangle,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             TextMenuItem::Copy => "Copy",
@@ -87,28 +103,42 @@ pub struct TextGizmo {
     /// The width handles: the middles of the left and right edges.
     pub handles: Vec<GizmoPoint>,
     /// The caret's top and bottom (none while characters are selected), and its colour (the
-    /// text's; 0xAARRGGBB).
+    /// text's; 0xAARRGGBB); whether it shows now (it blinks) and how many seconds until it next
+    /// shows or hides.
     pub caret: Vec<GizmoPoint>,
     pub caret_colour: u32,
+    pub caret_on: bool,
+    pub caret_flip_in: f32,
     /// The selected characters' highlights, the composed ones', and the bars at the selection's
     /// ends (each a top and a bottom point).
     pub selection: Vec<TextQuad>,
     pub marked: Vec<TextQuad>,
     pub bars: Vec<GizmoPoint>,
-    /// The edit menu when it is open, and where it points.
+    /// The edit menu when it is open, and where it points: the caret's middle, or where a tap on
+    /// the selection was, on the top of the line it touched.
     pub menu: Vec<TextMenuItem>,
     pub menu_at: GizmoPoint,
 }
 
 /// The text being edited: its layer, the caret and the selection's other end (bytes of its
-/// text), the part being composed by an input method, and whether the edit menu is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// text), the part being composed by an input method, whether the edit menu is open and, when a
+/// tap on the selection opened it, the box point it points at.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TextEdit {
     pub layer: Id,
     pub caret: usize,
     pub anchor: usize,
     pub marked: Option<(usize, usize)>,
     pub menu: bool,
+    pub menu_at: Option<Vec2>,
+}
+
+/// When the caret last moved (or the text changed), to blink from: what it was then and the time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CaretBlink {
+    pub edit: TextEdit,
+    pub length: usize,
+    pub since: f64,
 }
 
 /// What the text tool's press does.
@@ -191,7 +221,8 @@ impl Editor {
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return };
         let Some(t) = l.text.as_ref() else { return };
         let at = at.min(t.text.len());
-        self.text_edit = Some(TextEdit { layer: l.id, caret: at, anchor: at, marked: None, menu: false });
+        self.text_edit =
+            Some(TextEdit { layer: l.id, caret: at, anchor: at, marked: None, menu: false, menu_at: None });
         self.select_drawing_layer(i);
         self.changed();
     }
@@ -378,7 +409,16 @@ impl Editor {
                     }
                     (Some(e), _) if e.caret == e.anchor && e.caret == at => {
                         if let Some(e) = self.text_edit.as_mut() {
-                            e.menu = !e.menu;
+                            (e.menu, e.menu_at) = (!e.menu, None);
+                        }
+                    }
+                    // a tap on the selection opens the menu there, over the line it touched
+                    (Some(e), _)
+                        if e.caret != e.anchor && (e.caret.min(e.anchor)..e.caret.max(e.anchor)).contains(&at) =>
+                    {
+                        let place = self.text_tap_place(i, press.from, at);
+                        if let Some(e) = self.text_edit.as_mut() {
+                            (e.menu, e.menu_at) = (!e.menu, place);
                         }
                     }
                     (Some(_), _) => {
@@ -437,6 +477,15 @@ impl Editor {
             return 0;
         };
         t.laid.index_at(back.apply(at), &characters(&t.text)).min(t.text.len())
+    }
+
+    /// Where a tap at screen point `at` (caret place `index`) on layer `i`'s box puts the menu:
+    /// the tap's place across, the top of the line holding `index` (box units).
+    fn text_tap_place(&self, i: usize, at: Vec2, index: usize) -> Option<Vec2> {
+        let (_, back) = self.box_to_screen(i)?;
+        let laid = &self.current_drawing()?.layers.get(i)?.text.as_ref()?.laid;
+        let top = laid.caret(index).map_or(0.0, |(_, top, _)| top);
+        Some(Vec2::new(back.apply(at).x, top))
     }
 
     /// The edited layer's text.
@@ -595,6 +644,48 @@ impl Editor {
         self.changed();
     }
 
+    /// A key pressed while a text is edited, by its name (lower case; "arrowleft" or "left"):
+    /// the arrows move the caret by characters and lines (⌘ ← → to the line's ends, ⌘ ↑ ↓ to the
+    /// text's), Home and End to the line's ends (⌘: the text's), ⇧ extending the selection;
+    /// Backspace and Delete delete back and forward, Return breaks the line, ⌘A selects
+    /// everything. Whether the key was one of these.
+    pub fn text_key(&mut self, key: &str, command: bool, shift: bool) -> bool {
+        if self.text_edit_index().is_none() {
+            return false;
+        }
+        let key = key.to_lowercase();
+        let key = key.strip_prefix("arrow").unwrap_or(&key);
+        let to = match (key, command) {
+            ("left", false) => Some(TextMove::Left),
+            ("right", false) => Some(TextMove::Right),
+            ("up", false) => Some(TextMove::Up),
+            ("down", false) => Some(TextMove::Down),
+            ("left", true) | ("home", false) => Some(TextMove::LineStart),
+            ("right", true) | ("end", false) => Some(TextMove::LineEnd),
+            ("up" | "home", true) => Some(TextMove::Start),
+            ("down" | "end", true) => Some(TextMove::End),
+            _ => None,
+        };
+        if let Some(to) = to {
+            self.text_move(to, shift);
+            return true;
+        }
+        match (key, command) {
+            ("backspace", _) => {
+                self.text_delete(false);
+            }
+            ("delete" | "forwarddelete", _) => {
+                self.text_delete(true);
+            }
+            ("enter" | "return", false) => {
+                self.text_insert("\n");
+            }
+            ("a", true) => self.text_select_all(),
+            _ => return false,
+        }
+        true
+    }
+
     /// The selected part of the edited text, if any.
     pub fn text_selected(&self) -> Option<String> {
         let (a, b) = self.text_selection().filter(|(a, b)| a != b)?;
@@ -658,6 +749,30 @@ impl Editor {
         }
     }
 
+    /// Whether the caret shows at time `now` (seconds) and how long until it next shows or hides:
+    /// on for [`CARET_BLINK`], off as long, from when it last moved or the text last changed;
+    /// held on while the text tool's press is down.
+    pub fn text_caret_blink(&mut self, now: f64) -> (bool, f32) {
+        let Some((edit, _)) = self.text_edit_index() else {
+            self.caret_blink = None;
+            return (true, CARET_BLINK);
+        };
+        let length = self.edited_text().map_or(0, |t| t.len());
+        let since = match self.caret_blink {
+            Some(b) if b.edit == edit && b.length == length && now >= b.since => b.since,
+            _ => now,
+        };
+        self.caret_blink = Some(CaretBlink { edit, length, since });
+        if self.text_pressing() {
+            return (true, CARET_BLINK);
+        }
+        let period = f64::from(CARET_BLINK);
+        let phase = (now - since) / period;
+        let on = (phase.floor() as i64) % 2 == 0;
+        let left = (phase.floor() + 1.0 - phase) * period;
+        (on, left as f32)
+    }
+
     /// The box over the layer being edited, its handles, caret and selection on the screen.
     pub fn text_gizmo(&self, can_paste: bool) -> Option<TextGizmo> {
         if self.playing() {
@@ -693,12 +808,17 @@ impl Editor {
         let colour = t.style_at(&l.keyframes, self.local_frame().unwrap_or(0)).colour.clamped();
         let byte = |v: f32| u32::from((v * 255.0).round() as u8);
         let caret_colour = 0xFF00_0000 | (byte(colour.r) << 16) | (byte(colour.g) << 8) | byte(colour.b);
-        let menu_at = laid.caret(e.caret).map_or(pt(0.0, 0.0), |(x, top, _)| pt(x, top));
+        let menu_at = match e.menu_at {
+            Some(p) => pt(p.x, p.y),
+            None => laid.caret(e.caret).map_or(pt(0.0, 0.0), |(x, top, lh)| pt(x, top + lh / 2.0)),
+        };
         Some(TextGizmo {
             frame: vec![pt(0.0, 0.0), pt(w, 0.0), pt(w, h), pt(0.0, h)],
             handles: vec![pt(0.0, h / 2.0), pt(w, h / 2.0)],
             caret,
             caret_colour,
+            caret_on: true,
+            caret_flip_in: CARET_BLINK,
             selection: laid.selection(lo, hi).into_iter().map(quad).collect(),
             marked: e.marked.map(|(a, b)| laid.selection(a, b).into_iter().map(quad).collect()).unwrap_or_default(),
             bars,
@@ -963,5 +1083,130 @@ mod editing {
         assert!(!e.text_insert("f"));
         assert_eq!(e.take_notice(), Some(TRIMMED));
         assert_eq!(art(&e).text, "abcde");
+    }
+
+    #[test]
+    fn the_menu_points_at_the_caret_or_at_a_tap_on_the_selection() {
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("Sunny side");
+        let laid = art(&e).laid.clone();
+        let screen_of = |e: &Editor, p: Vec2| e.view().to_screen().apply(on_canvas(e, p));
+        // a tap on the caret: the menu points at the caret's middle (the caret put after the
+        // first word, away from the width handles)
+        e.text_move(TextMove::Start, false);
+        for _ in 0..5 {
+            e.text_move(TextMove::Right, false);
+        }
+        let (x, top, h) = laid.caret(5).unwrap();
+        let c = on_canvas(&e, Vec2::new(x, top + h / 2.0));
+        tap(&mut e, c.x, c.y, 10.0);
+        let g = e.text_gizmo(true).unwrap();
+        assert_eq!(g.menu, [TextMenuItem::Paste, TextMenuItem::SelectAll]);
+        let mid = screen_of(&e, Vec2::new(x, top + h / 2.0));
+        assert!((g.menu_at.x - mid.x).abs() < 0.01 && (g.menu_at.y - mid.y).abs() < 0.01, "{g:?}");
+        tap(&mut e, c.x, c.y, 11.0);
+        assert!(e.text_gizmo(true).unwrap().menu.is_empty());
+        // a word selected, then a later tap inside it: the menu with Copy and Cut, pointing at the
+        // tap across and the line's top
+        let (x7, _, _) = laid.caret(7).unwrap();
+        let w = on_canvas(&e, Vec2::new(x7, h / 2.0));
+        tap(&mut e, w.x, w.y, 20.0);
+        tap(&mut e, w.x, w.y, 20.2);
+        assert_eq!(e.text_selected().as_deref(), Some("side"));
+        tap(&mut e, w.x, w.y, 21.0);
+        let g = e.text_gizmo(false).unwrap();
+        assert_eq!(g.menu, [TextMenuItem::Copy, TextMenuItem::Cut, TextMenuItem::Deselect, TextMenuItem::SelectAll]);
+        let at = screen_of(&e, Vec2::new(x7, 0.0));
+        assert!((g.menu_at.x - at.x).abs() < 0.01 && (g.menu_at.y - at.y).abs() < 0.01, "{g:?} vs {at:?}");
+        // the selection stays; a tap outside it puts the caret there
+        assert_eq!(e.text_selected().as_deref(), Some("side"));
+        let (x2, _, _) = laid.caret(2).unwrap();
+        let p = on_canvas(&e, Vec2::new(x2, h / 2.0));
+        tap(&mut e, p.x, p.y, 30.0);
+        assert!(e.text_selected().is_none());
+        assert_eq!(super::TextMenuItem::SelectAll.icon(), crate::icons::Icon::SelectRectangle);
+    }
+
+    #[test]
+    fn the_caret_blinks_from_its_last_move_and_holds_while_pressed() {
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        assert_eq!(e.text_caret_blink(100.0), (true, 0.7));
+        let (on, left) = e.text_caret_blink(100.5);
+        assert!(on && (left - 0.2).abs() < 1e-4);
+        let (on, left) = e.text_caret_blink(100.8);
+        assert!(!on && (left - 0.6).abs() < 1e-4);
+        assert!(e.text_caret_blink(101.5).0);
+        // typing starts it over, shown
+        e.text_insert("a");
+        assert_eq!(e.text_caret_blink(102.1), (true, 0.7));
+        assert!(!e.text_caret_blink(102.9).0);
+        // a press held on the box keeps it on
+        let at = screen(&e, 41.0, 35.0);
+        assert!(e.stroke_begin(at, 1.0));
+        assert!(e.text_caret_blink(103.6).0);
+        e.stroke_end();
+        // nothing edited: on, and nothing kept
+        e.end_text_edit();
+        assert!(e.text_caret_blink(110.0).0);
+        assert!(e.caret_blink.is_none());
+    }
+
+    #[test]
+    fn keys_move_the_caret_delete_and_break_lines() {
+        let mut e = editor();
+        assert!(!e.text_key("left", false, false), "nothing edited: not the text's");
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("abc");
+        assert!(e.text_key("ArrowLeft", false, false));
+        assert!(e.text_key("left", false, true));
+        assert_eq!(e.text_selected().as_deref(), Some("b"));
+        assert!(e.text_key("backspace", false, false));
+        assert_eq!(art(&e).text, "ac");
+        assert!(e.text_key("delete", false, false));
+        assert_eq!(art(&e).text, "a");
+        assert!(e.text_key("Enter", false, false));
+        e.text_insert("de");
+        assert_eq!(
+            art(&e).text,
+            "a
+de"
+        );
+        assert!(e.text_key("home", false, false));
+        e.text_insert(">");
+        assert!(e.text_key("up", true, false));
+        e.text_insert("<");
+        assert_eq!(
+            art(&e).text,
+            "<a
+>de"
+        );
+        assert!(e.text_key("end", true, true));
+        assert_eq!(
+            e.text_selected().as_deref(),
+            Some(
+                "a
+>de"
+            )
+        );
+        assert!(e.text_key("a", true, false));
+        assert_eq!(
+            e.text_selected().as_deref(),
+            Some(
+                "<a
+>de"
+            )
+        );
+        assert!(e.text_key("right", false, false));
+        assert!(e.text_key("left", true, false));
+        e.text_insert("|");
+        assert_eq!(
+            art(&e).text,
+            "<a
+|>de"
+        );
+        assert!(!e.text_key("b", false, false), "letters come as text, not keys");
+        assert!(!e.text_key("tab", false, false));
     }
 }

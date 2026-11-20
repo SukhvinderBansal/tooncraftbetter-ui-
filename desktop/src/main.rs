@@ -22,6 +22,7 @@ mod screen;
 mod selection;
 mod settings;
 mod snapshot;
+mod text;
 mod timeline;
 mod transform;
 mod ui;
@@ -33,7 +34,7 @@ use std::sync::Arc;
 use tooncraft_core::{ProjectLibrary, Session};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
@@ -141,6 +142,16 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// A frame asked for later (the text caret's next blink) is due.
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            if let Some(screen) = self.screen.as_ref() {
+                screen.window.request_redraw();
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.screen.is_some() {
             return;
@@ -225,7 +236,15 @@ impl ApplicationHandler for App {
                     session.tick();
                 }
                 let before = session.revision();
+                // the text tool's edit menu offers Paste while the clipboard holds text
+                let menu_open = session.text_gizmo(true).is_some_and(|g| !g.menu.is_empty());
+                self.ui.clipboard =
+                    if menu_open { screen.egui.clipboard_text().filter(|t| !t.is_empty()) } else { None };
                 screen.frame(&session, true, |ui| ui::editor(ui, &session, &mut self.ui));
+                // a frame asked for later: woken then
+                if let Some(after) = screen.repaint_after {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));
+                }
                 // the selection's hatching keeps moving
                 if session.is_playing() || session.revision() != before || session.has_selection() {
                     screen.window.request_redraw();

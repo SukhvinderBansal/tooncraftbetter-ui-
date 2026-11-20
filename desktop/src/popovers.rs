@@ -98,7 +98,7 @@ fn vslider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
 
 /// Runs `body` on a card of `size` placed above `anchor` (the button's top middle), its arrow
 /// pointing down at it; returns the card.
-fn card_above(ui: &Ui, id: &str, anchor: Pos2, size: egui::Vec2, body: impl FnOnce(&mut Ui, Rect)) -> Rect {
+pub(crate) fn card_above(ui: &Ui, id: &str, anchor: Pos2, size: egui::Vec2, body: impl FnOnce(&mut Ui, Rect)) -> Rect {
     let screen = ui.ctx().content_rect();
     let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
     let card = Rect::from_min_size(pos2(left, anchor.y - 15.0 - size.y), size);

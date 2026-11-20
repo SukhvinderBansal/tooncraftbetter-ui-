@@ -148,6 +148,10 @@ pub struct UiState {
     /// The Symbol card's Loop Mode list, or its Clip list, is pushed over the Properties panel.
     pub symbol_loop_page: bool,
     pub clip_page: bool,
+    /// The clipboard's text, read while the text tool's edit menu is open (for its Paste); the
+    /// menu's card as last shown (the canvas leaves its presses to it).
+    pub clipboard: Option<String>,
+    pub text_menu: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,6 +296,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         covered.push(panel);
     }
     covered.extend(state.transform_menu);
+    covered.extend(state.text_menu);
     // the breadcrumb while a symbol is open
     let crumb = if state.fullscreen { None } else { session.symbol_path().map(|path| crumb_rect(ui, screen, path)) };
     covered.extend(crumb.as_ref().map(|c| c.0));
@@ -309,6 +314,8 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     canvas_input(ui, session, state, canvas, ppp, &covered);
     crate::transform::gizmo(ui, session, canvas);
     crate::paths::gizmo(ui, session, canvas);
+    crate::text::keyboard(ui, session, state, canvas);
+    crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
     let t = state.now();
     crate::selection::overlay(ui, session, canvas, t);
     keyboard(ui, session, state);
@@ -363,6 +370,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
     state.transform_menu = crate::transform::menu(ui, session);
+    state.text_menu = crate::text::menu(ui, session, state.clipboard.as_deref());
     // Perspective or Warp picked on a layer without a selection: edit its whole content?
     if let Some(ask) = session.scaling_prompt() {
         let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];

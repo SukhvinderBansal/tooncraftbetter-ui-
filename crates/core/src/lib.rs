@@ -113,7 +113,7 @@ pub use settings_api::{
     SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
     settings_sizes, settings_tabs,
 };
-pub use text_api::{TextLooks, text_looks, text_menu_label};
+pub use text_api::{TextLooks, text_looks, text_menu_icon, text_menu_label};
 pub use tool_api::{FillBlendMode, FillControl, FillOptions};
 pub use tooncraft_gpu as gpu;
 pub use touch::{GestureSettings, Phase, PointerEvent, PointerKind, TouchOutcome};

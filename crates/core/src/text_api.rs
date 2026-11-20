@@ -20,6 +20,9 @@ pub struct TextLooks {
     pub bar: u32,
     pub bar_width: f32,
     pub knob_radius: f32,
+    /// The edit menu's width and rows.
+    pub menu_width: f32,
+    pub menu_row: f32,
 }
 
 #[uniffi::export]
@@ -35,7 +38,15 @@ pub fn text_looks() -> TextLooks {
         bar: text_edit::BAR,
         bar_width: text_edit::BAR_WIDTH,
         knob_radius: text_edit::KNOB_RADIUS,
+        menu_width: text_edit::MENU_WIDTH,
+        menu_row: text_edit::MENU_ROW,
     }
+}
+
+/// An edit menu item's icon.
+#[uniffi::export]
+pub fn text_menu_icon(item: TextMenuItem) -> crate::icons::Icon {
+    item.icon()
 }
 
 /// An edit menu item's words.
@@ -53,9 +64,22 @@ impl Session {
     }
 
     /// The box over the text being edited (`can_paste`: the clipboard holds text, for the edit
-    /// menu); none when none is.
+    /// menu), the caret blinking by the session's clock; none when none is.
     pub fn text_gizmo(&self, can_paste: bool) -> Option<TextGizmo> {
-        self.edit(|e| e.text_gizmo(can_paste))
+        let now = self.shared.now();
+        self.edit(|e| {
+            let (on, flip_in) = e.text_caret_blink(now);
+            let mut g = e.text_gizmo(can_paste)?;
+            (g.caret_on, g.caret_flip_in) = (on, flip_in);
+            Some(g)
+        })
+    }
+
+    /// A key pressed while a text is edited (its name, lower case, as for `key`): the arrows,
+    /// Home and End move the caret (⇧ extending the selection, ⌘ further), Backspace and Delete
+    /// delete, Return breaks the line, ⌘A selects all. Whether it was one of these.
+    pub fn text_key(&self, key: String, command: bool, shift: bool) -> bool {
+        self.edit(|e| e.text_key(&key, command, shift))
     }
 
     /// Types `text` at the caret in place of the selection (a line break for Return).

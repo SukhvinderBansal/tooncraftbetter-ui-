@@ -572,3 +572,208 @@ fn the_layers_effects_are_drawn_first_and_bent_with_it() {
     assert!(red[0] > 200 && red[1] < 50 && red[3] > 200, "{red:?}");
     assert_eq!(r.pixel(18, 100)[3], 0);
 }
+
+// ---- IK ----
+
+use super::ik::{self, chain as ik_chain, feedback_loops, ik_children};
+
+const CANVAS: (u32, u32) = (1920, 1080);
+
+/// An arm: B1 from the origin along x, B2 on its tail, both 100 long, B2 reaching for B3 (a
+/// loose bone of no strength) whose head is at `target`.
+fn arm(target: (f32, f32)) -> Bones {
+    let mut b1 = Bone::new("B1", NONE, Vec2::ZERO);
+    b1.length = 100.0;
+    let mut b2 = Bone::new("B2", 0, Vec2::new(1.0, 0.0));
+    b2.length = 100.0;
+    b2.constraints.ik_target = 2;
+    let mut b3 = Bone::new("B3", NONE, Vec2::new(target.0, target.1));
+    (b3.length, b3.strength) = (10.0, 0.0);
+    Bones { bones: vec![b1, b2, b3], vector_skinning: VectorSkinning::Smooth }
+}
+
+fn solved(rig: &Bones) -> Pose {
+    Pose::at_within(rig, &Keyframes::default(), 0, ik::tolerance(CANVAS))
+}
+
+#[test]
+fn a_two_bone_arm_reaches_a_target_in_reach_keeping_its_lengths() {
+    for target in [(120.0, 80.0), (60.0, -30.0), (-50.0, 120.0)] {
+        let rig = arm(target);
+        let pose = solved(&rig);
+        let (b1, b2) = (pose.posed[0], pose.posed[1]);
+        let goal = Vec2::new(target.0, target.1);
+        assert!(b2.tail().distance(goal) < ik::TOLERANCE, "{target:?}: {:?}", b2.tail());
+        // the top stays put, each bone keeps its length, the forearm on the arm's tail
+        assert!(near(b1.head, Vec2::ZERO));
+        assert_eq!((b1.length, b2.length), (100.0, 100.0));
+        assert!(near(b2.head, b1.tail()));
+        // the target bone isn't moved, and the rest pose isn't either
+        assert!(near(pose.posed[2].head, goal));
+        assert_eq!(pose.rest, Pose::rest(&rig).rest);
+    }
+    // all but straight, a quarter turn from where it lay: forty reaches come within a pixel but
+    // not within the tolerance (reaching back and out closes in slowly near full stretch)
+    let pose = solved(&arm((0.0, 199.0)));
+    let miss = pose.posed[1].tail().distance(Vec2::new(0.0, 199.0));
+    assert!(miss > ik::TOLERANCE && miss < 0.5, "{miss}");
+    // a small clip asks for nearer
+    assert_eq!((ik::tolerance((31, 900)), ik::tolerance((32, 32))), (ik::SMALL_TOLERANCE, ik::TOLERANCE));
+}
+
+#[test]
+fn a_target_out_of_reach_lays_the_chain_straight_toward_it() {
+    let rig = arm((300.0, 300.0));
+    let pose = solved(&rig);
+    for p in &pose.posed[..2] {
+        assert!((p.rotation - std::f32::consts::FRAC_PI_4).abs() < 1e-3, "{p:?}");
+        assert_eq!(p.length, 100.0);
+    }
+    assert!(pose.posed[1].tail().distance(Vec2::new(141.42, 141.42)) < 0.05);
+}
+
+#[test]
+fn stretching_shares_what_is_missing_by_how_much_each_bone_may_stretch() {
+    // the arm up to three times as long, the forearm not at all: 100 missing, all the arm's
+    let mut rig = arm((300.0, 0.0));
+    rig.bones[0].constraints.max_ik_stretching = 3.0;
+    let pose = solved(&rig);
+    assert!((pose.posed[0].length - 200.0).abs() < 1e-3, "{:?}", pose.posed[0]);
+    assert_eq!(pose.posed[1].length, 100.0);
+    assert!(pose.posed[1].tail().distance(Vec2::new(300.0, 0.0)) < ik::TOLERANCE);
+    // both twice as long, 100 missing: each half again as long
+    let mut rig = arm((300.0, 0.0));
+    rig.bones[0].constraints.max_ik_stretching = 2.0;
+    rig.bones[1].constraints.max_ik_stretching = 2.0;
+    let pose = solved(&rig);
+    assert!((pose.posed[0].length - 150.0).abs() < 1e-3 && (pose.posed[1].length - 150.0).abs() < 1e-3);
+    // one bone: turned straight at the target and stretched to it, never past its limit
+    let mut one = arm((0.0, 150.0));
+    one.bones.remove(1);
+    one.bones[0].constraints = Constraints { ik_target: 1, max_ik_stretching: 2.0, ..Constraints::default() };
+    let pose = solved(&one);
+    assert!((pose.posed[0].rotation - FRAC_PI_2).abs() < 1e-6 && (pose.posed[0].length - 150.0).abs() < 1e-3);
+    one.bones[1].position = Vec2::new(0.0, 500.0);
+    let pose = solved(&one);
+    assert!((pose.posed[0].rotation - FRAC_PI_2).abs() < 1e-6 && (pose.posed[0].length - 200.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_limited_chain_never_turns_past_its_limits() {
+    let mut rig = arm((40.0, 60.0));
+    rig.bones[0].constraints.limits = Some((-0.3, 0.3));
+    rig.bones[1].constraints.limits = Some((-0.5, 0.5));
+    for target in [(40.0, 60.0), (-80.0, 20.0), (150.0, -90.0), (10.0, 10.0)] {
+        rig.bones[2].position = Vec2::new(target.0, target.1);
+        let pose = solved(&rig);
+        let (b1, b2) = (pose.posed[0], pose.posed[1]);
+        assert!(b1.rotation.abs() <= 0.3 + 1e-4, "{target:?}: {b1:?}");
+        let elbow = super::pose::wrap(b2.rotation - b1.rotation);
+        assert!(elbow.abs() <= 0.5 + 1e-4, "{target:?}: {elbow}");
+        assert!(near(b2.head, b1.tail()));
+        // the same each time
+        assert_eq!(solved(&rig), pose);
+    }
+    // within the limits' reach: reached
+    // 196 out at 0.1 rad: an elbow of 0.4 and a top turned −0.1 reach it
+    let goal = Vec2::new(196.0 * 0.1f32.cos(), 196.0 * 0.1f32.sin());
+    rig.bones[2].position = goal;
+    assert!(solved(&rig).posed[1].tail().distance(goal) < 0.5, "{:?}", solved(&rig).posed[1].tail());
+}
+
+#[test]
+fn chains_stop_at_a_fork_or_a_bone_ik_leaves_alone_and_children_follow() {
+    // B1 → B2 → B3 reaching for B5; B4 a second child of B1; B6 on B3's tail
+    let mut rig = arm((0.0, 0.0));
+    rig.bones.truncate(2);
+    rig.bones[1].constraints.ik_target = NONE;
+    let mut b3 = Bone::new("B3", 1, Vec2::new(1.0, 0.0));
+    b3.length = 50.0;
+    b3.constraints.ik_target = 4;
+    let mut b4 = Bone::new("B4", 0, Vec2::new(0.5, 0.0));
+    b4.length = 20.0;
+    let mut b5 = Bone::new("B5", NONE, Vec2::new(120.0, 60.0));
+    (b5.length, b5.strength) = (5.0, 0.0);
+    let mut b6 = Bone::new("B6", 2, Vec2::new(1.0, 0.0));
+    b6.length = 30.0;
+    rig.bones.extend([b3, b4, b5, b6]);
+    assert_eq!(ik_children(&rig), vec![2, 1, 1, 0, 0, 0]);
+    assert_eq!(ik_chain(&rig, 2), vec![1, 2]);
+    // B4 left alone by IK: the chain goes up to B1
+    rig.bones[3].constraints.ignored_by_ik = true;
+    assert_eq!(ik_chain(&rig, 2), vec![0, 1, 2]);
+    // B2 left alone: the chain is B3 alone
+    rig.bones[1].constraints.ignored_by_ik = true;
+    assert_eq!(ik_chain(&rig, 2), vec![2]);
+    rig.bones[1].constraints.ignored_by_ik = false;
+    rig.bones[3].constraints.ignored_by_ik = false;
+    let pose = solved(&rig);
+    assert!(pose.posed[2].tail().distance(Vec2::new(120.0, 60.0)) < ik::TOLERANCE);
+    // B1 not in the chain stays; B6 rides on B3's tail; B4 on B1
+    assert_eq!(pose.posed[0], pose.rest[0]);
+    assert!(near(pose.posed[5].head, pose.posed[2].tail()));
+    assert_eq!(pose.posed[3], pose.rest[3]);
+    // no feedback loop; a target on its own chain is one
+    assert!(feedback_loops(&rig).is_empty());
+    rig.bones[2].constraints.ik_target = 5;
+    assert_eq!(feedback_loops(&rig), vec![2]);
+}
+
+// ---- deleting bones ----
+
+#[test]
+fn deleting_a_bone_frees_its_children_where_they_rest_and_moves_the_others_down() {
+    assert_eq!(channel_bone("brot,12"), Some((ROTATION, 12)));
+    assert_eq!((channel_bone("rot"), channel_bone("x,1"), channel_bone("bx,-1")), (None, None, None));
+    // the chain, with B4 (loose) reaching for B3 and B1 reaching for B4
+    let mut rig = chain();
+    let mut b4 = Bone::new("B4", NONE, Vec2::new(5.0, 5.0));
+    b4.length = 10.0;
+    b4.constraints.ik_target = 2;
+    rig.bones.push(b4);
+    rig.bones[0].constraints.ik_target = 3;
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, 0.5);
+    key(&mut k, ROTATION, 1, 0, 0.25);
+    key(&mut k, X, 2, 0, 3.0);
+    key(&mut k, Y, 3, 0, 7.0);
+    let before = Pose::rest(&rig).rest;
+    rig.delete(&mut k, 1);
+    let names: Vec<&str> = rig.bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["B1", "B3", "B4"]);
+    // B3 lost its parent: a bone of its own, resting where it rested
+    let b3 = &rig.bones[1];
+    assert_eq!(b3.parent, NONE);
+    assert!(near(b3.position, before[2].head));
+    assert!((b3.rotation - before[2].rotation).abs() < 1e-6 && b3.length == 20.0);
+    assert_eq!(Pose::rest(&rig).rest[1], before[2]);
+    // targets after it move down one
+    assert_eq!((rig.bones[0].constraints.ik_target, rig.bones[2].constraints.ik_target), (2, 1));
+    // the deleted bone's keys go, those after it move down one
+    let ids: Vec<&str> = k.channels.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["brot,0", "bx,1", "by,2"]);
+    assert_eq!(k.float_at("bx,1", 0), Some(3.0));
+    // a bone some other reaches for: the target cleared
+    rig.delete(&mut k, 1);
+    assert_eq!((rig.bones[0].constraints.ik_target, rig.bones[1].constraints.ik_target), (1, NONE));
+    // past the end: nothing
+    rig.delete(&mut k, 9);
+    assert_eq!(rig.bones.len(), 2);
+}
+
+#[test]
+fn a_layer_bends_as_its_ik_chain_reaches_for_a_target() {
+    // the elbow rig, its forearm reaching for a loose bone of no strength below the joint
+    let mut rig = bar_rig(true);
+    rig.bones[1].constraints.ik_target = 2;
+    let mut target = Bone::new("B3", NONE, Vec2::new(80.0, 160.0));
+    (target.length, target.strength) = (5.0, 0.0);
+    rig.bones.push(target);
+    let pose = Pose::at(&rig, &Keyframes::default(), 0);
+    assert!(pose.posed[1].tail().distance(Vec2::new(80.0, 160.0)) < ik::TOLERANCE);
+    let (p, id) = rigged(rig, Keyframes::default());
+    let r = shown(&p, id).unwrap();
+    // the bar's end has left where it was painted and come down to the target
+    assert_eq!(r.pixel(135, 100)[3], 0);
+    assert!((150..=160).any(|y| r.pixel(80, y)[3] > 0));
+}

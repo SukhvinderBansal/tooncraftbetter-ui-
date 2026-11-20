@@ -4,7 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use super::{Bone, Bones, LENGTH, ROTATION, X, Y, channel};
+use super::{Bone, Bones, LENGTH, ROTATION, X, Y, channel, ik};
 use crate::geom::{Affine, Vec2};
 use crate::keyframes::Keyframes;
 
@@ -116,16 +116,29 @@ impl Pose {
     }
 
     /// The rig at frame `frame` of the host layer, keyed by `keys` (the effect's): each bone's
-    /// keyed values, its rotation held in its limits, placed on its parent as posed.
+    /// keyed values, its rotation held in its limits, placed on its parent as posed, then its IK
+    /// chains solved (to the usual tolerance).
     pub fn at(rig: &Bones, keys: &Keyframes, frame: i64) -> Pose {
+        Pose::at_within(rig, keys, frame, ik::TOLERANCE)
+    }
+
+    /// [`Pose::at`] with IK reaching to within `tolerance` pixels.
+    pub fn at_within(rig: &Bones, keys: &Keyframes, frame: i64, tolerance: f32) -> Pose {
         let rest = placed_all(rig, |_, b| Local::rest(b));
-        let posed = placed_all(rig, |i, b| {
-            let mut local = Local::at(b, i, keys, frame);
-            if let Some(limits) = b.constraints.limits {
-                local.rotation = limited(local.rotation, b.rotation, limits);
-            }
-            local
-        });
+        let locals: Vec<Local> = rig
+            .bones
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let mut local = Local::at(b, i, keys, frame);
+                if let Some(limits) = b.constraints.limits {
+                    local.rotation = limited(local.rotation, b.rotation, limits);
+                }
+                local
+            })
+            .collect();
+        let mut posed = placed_all(rig, |i, b| locals.get(i).copied().unwrap_or_else(|| Local::rest(b)));
+        ik::solve(rig, &mut posed, &locals, tolerance);
         Pose::of(rig, rest, posed)
     }
 

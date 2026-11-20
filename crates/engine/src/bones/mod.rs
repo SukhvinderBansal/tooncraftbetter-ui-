@@ -17,6 +17,7 @@ use crate::keyframes::Keyframes;
 use crate::project::DrawingLayer;
 use crate::projfile::json::{bool_at, f64_at, get, i64_at, num, number, str_at};
 
+pub mod ik;
 pub mod pose;
 pub mod skin;
 
@@ -320,8 +321,53 @@ pub fn bend_of(l: &DrawingLayer, frame: i64) -> Option<(Bones, Pose)> {
         return None;
     }
     let (rig, keys) = rig_of(&l.effects)?;
-    let pose = Pose::at(rig, keys, frame);
+    // IK reaches nearer on a small clip (the layer's picture is the clip's size)
+    let pose = Pose::at_within(rig, keys, frame, ik::tolerance((l.pixels.width(), l.pixels.height())));
     (pose.posed != pose.rest).then(|| (rig.clone(), pose))
+}
+
+/// Bone `i`'s index from channel id `id` (`name,i` for one of a bone's channel names), and the
+/// name.
+pub fn channel_bone(id: &str) -> Option<(&str, usize)> {
+    let (name, i) = id.rsplit_once(',')?;
+    CHANNELS.contains(&name).then_some(())?;
+    Some((name, i.parse().ok()?))
+}
+
+impl Bones {
+    /// Deletes bone `i` and its keys (from `keys`, the rig's): its children become bones of their
+    /// own where they rest, IK targets on it are cleared, and the bones after it (their parents,
+    /// targets and keys) move down one.
+    pub fn delete(&mut self, keys: &mut Keyframes, i: usize) {
+        if i >= self.bones.len() {
+            return;
+        }
+        let rest = pose::Pose::rest(self).rest;
+        let gone = i as i64;
+        for (j, b) in self.bones.iter_mut().enumerate() {
+            if b.parent == gone {
+                if let Some(at) = rest.get(j) {
+                    (b.position, b.rotation, b.length) = (at.head, at.rotation, at.length);
+                }
+                b.parent = NONE;
+            } else if b.parent > gone {
+                b.parent -= 1;
+            }
+            let t = &mut b.constraints.ik_target;
+            if *t == gone {
+                *t = NONE;
+            } else if *t > gone {
+                *t -= 1;
+            }
+        }
+        self.bones.remove(i);
+        keys.channels.retain(|c| channel_bone(&c.id).is_none_or(|(_, j)| j != i));
+        for c in &mut keys.channels {
+            if let Some(id) = channel_bone(&c.id).filter(|(_, j)| *j > i).map(|(name, j)| channel(name, j - 1)) {
+                c.id = id;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

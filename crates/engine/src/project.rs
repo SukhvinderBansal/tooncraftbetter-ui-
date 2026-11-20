@@ -15,6 +15,7 @@ use crate::mask::Masking;
 use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::symbol::{Symbol, SymbolUse};
+use crate::text::{self, TextArt};
 use crate::transform::{Parent, Transform, parents_at};
 use crate::vector::VectorArt;
 use crate::vector::path_layer::{self, PathArt};
@@ -71,6 +72,9 @@ pub struct DrawingLayer {
     /// A path layer's path and style (its picture is them drawn for the frame shown); none for any
     /// other layer.
     pub path: Option<PathArt>,
+    /// A text layer's string and style (its picture is them laid out and drawn for the frame
+    /// shown); none for any other layer.
+    pub text: Option<TextArt>,
 }
 
 impl Nested for DrawingLayer {
@@ -127,9 +131,14 @@ impl DrawingLayer {
         self.path.is_some()
     }
 
-    /// A plain pixel layer: painted on, not drawn from shapes, a path or a clip, nor a group.
+    pub fn is_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// A plain pixel layer: painted on, not drawn from shapes, a path, a text or a clip, nor a
+    /// group.
     pub fn is_pixel(&self) -> bool {
-        !self.is_vector() && !self.is_group() && !self.is_symbol() && !self.is_path()
+        !self.is_vector() && !self.is_group() && !self.is_symbol() && !self.is_path() && !self.is_text()
     }
 
     /// The shapes its picture is drawn from: a vector layer's, or what a path layer drew last.
@@ -137,17 +146,32 @@ impl DrawingLayer {
         self.vector.as_ref().or_else(|| self.path.as_ref().map(|p| &p.drawn))
     }
 
-    /// The box round what it shows, in its own pixels (shapes past the canvas included).
+    /// The box round what it shows, in its own pixels (shapes past the canvas included; a text's
+    /// box with its stroke).
     pub fn content_bounds(&self) -> IRect {
+        if let Some(t) = &self.text {
+            return t.bounds();
+        }
         match self.shapes() {
             Some(art) => art.bounds(),
             None => self.pixels.painted_bounds(),
         }
     }
 
-    /// A path layer whose keys change what it draws gets its picture for `local` (frames from its
-    /// drawing's first); whether it was drawn again.
+    /// A path or text layer whose keys change what it draws gets its picture for `local` (frames
+    /// from its drawing's first); whether it was drawn again.
     pub fn show_at(&mut self, local: i64) -> bool {
+        if let Some(t) = self.text.as_mut() {
+            if t.drawn_at == local {
+                return false;
+            }
+            if !text::keyed(&self.keyframes) {
+                t.drawn_at = local;
+                return false;
+            }
+            self.pixels = t.draw(&self.keyframes, local, self.pixels.width(), self.pixels.height());
+            return true;
+        }
         let Some(p) = self.path.as_mut() else { return false };
         if p.drawn_at == local {
             return false;
@@ -186,8 +210,11 @@ impl DrawingLayer {
         self.transform_at(local, fps, modifiers).matrix().then(parents_at(&self.groups, local))
     }
 
-    /// The middle of what it shows (its own coordinates), none when it is empty.
+    /// The middle of what it shows (its own coordinates; a text's box's), none when it is empty.
     pub fn content_centre(&self) -> Option<Vec2> {
+        if let Some(t) = &self.text {
+            return (!t.bounds().is_empty()).then(|| t.centre());
+        }
         let r = self.content_bounds();
         (!r.is_empty()).then(|| Vec2::new((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0))
     }
@@ -206,14 +233,16 @@ impl DrawingLayer {
         true
     }
 
-    /// A vector layer's picture drawn again from its shapes, a path layer's from its path (for the
-    /// frame it was drawn for last).
+    /// A vector layer's picture drawn again from its shapes, a path layer's from its path, a text
+    /// layer's from its text (for the frame it was drawn for last).
     pub fn redraw(&mut self) {
         let (w, h) = (self.pixels.width(), self.pixels.height());
         if let Some(art) = &self.vector {
             self.pixels = art.render(w, h);
         } else if let Some(p) = self.path.as_mut() {
             self.pixels = p.draw(&self.keyframes, p.drawn_at, w, h);
+        } else if let Some(t) = self.text.as_mut() {
+            self.pixels = t.draw(&self.keyframes, t.drawn_at, w, h);
         }
     }
 
@@ -226,6 +255,7 @@ impl DrawingLayer {
         let mut px = Raster::new(width, height);
         if self.vector.is_none()
             && self.path.is_none()
+            && self.text.is_none()
             && let Some((r, bytes)) = self.pixels.cropped()
         {
             px.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
@@ -234,12 +264,13 @@ impl DrawingLayer {
         self.redraw();
     }
 
-    /// Whether nothing is drawn on it (a group: always).
+    /// Whether nothing is drawn on it (a group: always; a text layer: when its text is empty).
     pub fn is_clear(&self) -> bool {
-        match (&self.vector, &self.path) {
-            (Some(art), _) => art.is_empty(),
-            (None, Some(p)) => p.is_empty(),
-            (None, None) => self.pixels.is_clear(),
+        match (&self.vector, &self.path, &self.text) {
+            (Some(art), _, _) => art.is_empty(),
+            (None, Some(p), _) => p.is_empty(),
+            (None, None, Some(t)) => t.is_empty(),
+            (None, None, None) => self.pixels.is_clear(),
         }
     }
 
@@ -636,6 +667,7 @@ impl Project {
             depth: 0,
             symbol: None,
             path: None,
+            text: None,
         }
     }
 
@@ -659,6 +691,17 @@ impl Project {
     pub fn new_path_layer(&mut self, name: &str, art: PathArt) -> DrawingLayer {
         let mut l = DrawingLayer {
             path: Some(art),
+            transform: Transform { pivot: Some(Vec2::ZERO), ..Transform::default() },
+            ..self.new_drawing_layer(name)
+        };
+        l.redraw();
+        l
+    }
+
+    /// A new text layer of `art`, laid out and drawn, its pivot on its origin (the box's top left).
+    pub fn new_text_layer(&mut self, name: &str, art: TextArt) -> DrawingLayer {
+        let mut l = DrawingLayer {
+            text: Some(art),
             transform: Transform { pivot: Some(Vec2::ZERO), ..Transform::default() },
             ..self.new_drawing_layer(name)
         };

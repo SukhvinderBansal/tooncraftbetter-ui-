@@ -394,8 +394,8 @@ impl Editor {
             return self.delete_drawing_layer(i) || self.clear_drawing_layer(i);
         }
         // the selected part of a vector or path layer isn't cut out yet; a symbol's picture is its
-        // clip's
-        if l.is_vector() || l.is_symbol() || l.is_path() {
+        // clip's, a text's its text's
+        if l.is_vector() || l.is_symbol() || l.is_path() || l.is_text() {
             return false;
         }
         let Some(mask) = self.layer_mask(i) else { return false };

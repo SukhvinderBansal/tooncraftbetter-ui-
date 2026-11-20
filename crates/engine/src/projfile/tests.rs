@@ -527,7 +527,7 @@ fn a_zip64_archive_or_a_folder_reads_the_same() {
 }
 
 /// The files of a project in the older form, all JSON: a 64 × 48 scene with a background, a
-/// group holding a row, a row with a drawing of a moved pixel layer under a text layer, and a
+/// group holding a row, a row with a drawing of a moved pixel layer under a video layer, and a
 /// sound row.
 fn older_project() -> HashMap<String, Vec<u8>> {
     let (p, s, bg, group, row, inner, sound) = ("PROJ-1", "SCENE-1", "BG-1", "GRP-1", "ROW-1", "ROW-2", "ROW-3");
@@ -580,7 +580,7 @@ fn older_project() -> HashMap<String, Vec<u8>> {
                 json!({"v": 1, "iA": true, "mu": false, "op": 1, "bM": 200, "oS": false, "dr": []}))},
             {"v": 1, "t": 0, "l": merge(base(pix, "Paint", Some(d1)),
                 json!({"v": 2, "op": channel(json!(0.75)), "bM": 0, "tf": transform, "lMD": "2022-04-01T16:37:30Z"}))},
-            {"v": 1, "t": 2, "l": merge(base(txt, "Words", Some(d1)), json!({"v": 3, "t": "Hello"}))},
+            {"v": 1, "t": 12, "l": merge(base(txt, "Words", Some(d1)), json!({"v": 3, "t": "Hello"}))},
             {"v": 1, "t": 0, "l": merge(base(pix2, "Lost", Some(d2)), json!({"v": 2, "op": channel(json!(1)), "bM": 3}))},
         ],
         "dr": [
@@ -652,7 +652,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!(st.looping, Loop { enabled: true, start: None, end: None, mode: LoopMode::Normal });
     // what was left out
     let skipped: HashMap<&str, usize> = o.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(skipped.get("text layer"), Some(&1));
+    assert_eq!(skipped.get("video layer"), Some(&1));
     assert_eq!(skipped.get("sound row"), Some(&1));
     assert_eq!(skipped.get("missing picture"), Some(&1));
     assert_eq!(skipped.get("blend mode (drawn as normal)"), None);
@@ -1212,7 +1212,7 @@ pub(crate) fn rich_project() -> HashMap<String, Vec<u8>> {
         ),
         layer("ROW-A", 10, &row("ROW-A", "Body", &["DRW-1", "DRW-NEW", "DRW-2"], json!({"op": 0.8, "zR": 1}))),
         layer("PIX-1", 0, &pixel("PIX-1", "DRW-1", json!({"op": fading, "tf": tf, "zP": [1]}))),
-        layer("TXT-1", 2, &merge(base("TXT-1", "Words", Some("DRW-1")), json!({"v": 3, "t": "Hello"}))),
+        layer("TXT-1", 12, &merge(base("TXT-1", "Words", Some("DRW-1")), json!({"v": 3, "t": "Hello"}))),
         layer("PIX-K", 0, &pixel("PIX-K", "DRW-NEW", json!({}))),
         layer("PIX-2", 0, &pixel("PIX-2", "DRW-2", json!({}))),
         layer("SYM-L", 4, &merge(base("SYM-L", "Rock", None), symbol_layer)),
@@ -1251,7 +1251,7 @@ pub(crate) fn rich_project() -> HashMap<String, Vec<u8>> {
             layer("ROW-C", 10, &row("ROW-C", "Layer 1", &["DRW-4"], json!({}))),
             layer("GRP-C", 5, &merge(base("GRP-C", "Inked", Some("DRW-4")), inked)),
             layer("PIX-4", 0, &pixel("PIX-4", "DRW-4", json!({}))),
-            layer("TXT-C", 2, &merge(base("TXT-C", "Caption", Some("DRW-4")), json!({"v": 3, "t": "Hi"}))),
+            layer("TXT-C", 12, &merge(base("TXT-C", "Caption", Some("DRW-4")), json!({"v": 3, "t": "Hi"}))),
         ],
         vec![drawn(&drawing("DRW-4", "ROW-C", 1, 1, &["GRP-C"]))],
         Vec::new(),
@@ -1457,7 +1457,7 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     for what in ["symbol layer", "camera", "transform layer", "sound row", "drawing from a newer version"] {
         assert_eq!(skipped.get(what), Some(&1), "{what}");
     }
-    assert_eq!(skipped.get("text layer"), Some(&2));
+    assert_eq!(skipped.get("video layer"), Some(&2));
     assert!(!skipped.keys().any(|k| k.contains("group")));
     assert_eq!(skipped.get("scene from a newer version"), Some(&1));
     // written as it is, every part of the file is back
@@ -2703,4 +2703,200 @@ fn a_folder_row_that_cannot_be_read_holds_nothing_and_never_stops_the_project() 
     specs.retain(|(n, _, _)| n != "folders");
     files.insert("data".into(), rebuilt(&specs));
     assert!(read(&pack(&files)).unwrap().project.folders.is_empty());
+}
+
+/// The sample with two text layers on its second row's drawing: a red, white-stroked, centred
+/// title wrapping to 120 px in the interface font, its size and trim keyed, moved to (20, 10); and
+/// a plain one with every default.
+fn text_sample() -> (Project, EditState) {
+    use crate::easing::Easing;
+    use crate::keyframes::{self, KeyValue};
+    use crate::text::{self, TextAlign, TextArt};
+    let (mut p, state) = sample();
+    let title = TextArt {
+        text: "Hi\nyou".into(),
+        colour: Rgba::new(1.0, 0.0, 0.0, 1.0),
+        stroke_colour: Rgba::WHITE,
+        stroke_width: 0.05,
+        align: TextAlign::Center,
+        font: "System Font Bold".into(),
+        size: 30.0,
+        wrap: true,
+        width: 120.0,
+        ..TextArt::default()
+    };
+    let mut a = p.new_text_layer("Title", title);
+    a.transform.position = crate::geom::Vec2::new(20.0, 10.0);
+    let e = Easing::default();
+    let fs = a.keyframes.channel_mut(text::FONT_SIZE, keyframes::FLOAT).unwrap();
+    fs.set(0, KeyValue::Float(30.0), &e);
+    fs.set(4, KeyValue::Float(20.0), &e);
+    let et = a.keyframes.channel_mut(text::END_TRIM, keyframes::FLOAT).unwrap();
+    et.set(0, KeyValue::Float(0.5), &e);
+    et.set(4, KeyValue::Float(1.0), &e);
+    a.redraw();
+    let b = p.new_text_layer("Plain", TextArt { text: "ok".into(), ..TextArt::default() });
+    let layers = &mut p.scenes[0].layers[1].drawings[0].layers;
+    layers.insert(0, b);
+    layers.insert(0, a);
+    (p, state)
+}
+
+fn text_layers(p: &Project) -> Vec<&crate::project::DrawingLayer> {
+    let all = p.scenes.iter().flat_map(|c| &c.layers).flat_map(|r| &r.drawings).flat_map(|d| &d.layers);
+    all.filter(|l| l.is_text()).collect()
+}
+
+#[test]
+fn text_layers_round_trip() {
+    let (p, state) = text_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let (was, now) = (text_layers(&p), text_layers(&back.project));
+    assert_eq!(now.len(), 2);
+    for (a, b) in was.iter().zip(&now) {
+        assert_eq!((&a.name, &a.text, &a.keyframes, a.transform), (&b.name, &b.text, &b.keyframes, b.transform));
+        assert_eq!(a.pixels, b.pixels, "{}", a.name);
+        assert!(!b.pixels.is_clear(), "{} is drawn", b.name);
+    }
+    // the records: the current form, defaults left out, the keys under their own ids
+    let rec = kind_records(&bytes, 2);
+    let (plain, title) = (&rec[0], &rec[1]);
+    assert_eq!((&plain["v"], &plain["t"], &plain["fS"]), (&json!(5), &json!("ok"), &json!(100)));
+    for k in ["co", "sC", "sW", "al", "fN", "li", "le", "eT", "lBM", "lBW", "op", "bM", "K", "ty", "wg", "st"] {
+        assert!(plain.get(k).is_none(), "{k} in {plain}");
+    }
+    assert!(plain["tf"]["p"].is_array());
+    assert_eq!((&title["t"], &title["al"], &title["fN"]), (&json!("Hi\nyou"), &json!(1), &json!("System Font Bold")));
+    assert_eq!((&title["lBM"], &title["lBW"], &title["co"]["r"]), (&json!(1), &json!(120), &json!(1)));
+    assert_eq!(title["sC"], json!({"r": 1, "g": 1, "b": 1, "a": 1}));
+    assert_eq!(title["tf"]["p"], json!([20, 10]));
+    let ids: Vec<&str> = title["K"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(ids, ["fs", "et"]);
+    // saved again unchanged, the records are the same; a change writes only what changed
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(kind_records(&again, 2), rec);
+    let mut edited = back.project.clone();
+    let l = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.name == "Plain").unwrap();
+    if let Some(art) = l.text.as_mut() {
+        art.text = "okay".into();
+        art.align = crate::text::TextAlign::Right;
+    }
+    let changed = kind_records(&write(&edited, &back.state, NOW + 120).unwrap(), 2);
+    assert_eq!(changed[0]["Id"], plain["Id"]);
+    assert_eq!((&changed[0]["t"], &changed[0]["al"]), (&json!("okay"), &json!(2)));
+    assert_eq!(changed[1], rec[1]);
+}
+
+#[test]
+fn a_keyed_text_layer_shows_each_frame_as_its_keys_say() {
+    let (p, _) = text_sample();
+    let mut long = p.scenes[0].clone();
+    long.layers[1].drawings[0].length = 5;
+    let start = long.layers[1].drawings[0].start;
+    let at = |f: u32| {
+        let shown = p.with_symbols_at(&long, f, (p.width, p.height));
+        shown.layers[1].drawings[0].layers.iter().find(|l| l.name == "Title").unwrap().clone()
+    };
+    let (first, last) = (at(start), at(start + 4));
+    let laid = |l: &crate::project::DrawingLayer| l.text.as_ref().unwrap().laid.clone();
+    assert_eq!((laid(&first).size, laid(&last).size), (30.0, 20.0));
+    // half the characters at first ("Hi\n" of "Hi\nyou"): two lines, the second empty
+    let lines = |l: &crate::project::DrawingLayer| laid(l).lines.iter().map(|x| x.glyphs.len()).collect::<Vec<_>>();
+    assert_eq!(lines(&first), [2, 0]);
+    assert_eq!(lines(&last), [2, 3]);
+    assert_ne!(first.pixels, last.pixels);
+}
+
+#[test]
+fn older_text_layers_read_and_change_to_the_current_form() {
+    let (p, state) = text_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let key = |f: i64, vl: Value| json!({"v": 1, "f": f, "vl": vl, "e": {"md": 2, "tp": 0}});
+    let one = |vl: Value| json!({"v": 1, "k": [key(0, vl)]});
+    let older = with_kind_records(&bytes, 2, |j| {
+        if j["Na"] != json!("Plain") {
+            return;
+        }
+        let m = j.as_object_mut().unwrap();
+        for k in ["t", "fS", "tf", "op", "K"] {
+            m.remove(k);
+        }
+        let still = json!({"v": 1, "vl": 0, "i": 0, "o": 0});
+        let black = json!({"r": 0, "g": 0, "b": 0, "a": 1});
+        m.insert("v".into(), json!(3));
+        m.insert("op".into(), one(json!(1)));
+        m.insert("bM".into(), json!(0));
+        m.insert(
+            "tf".into(),
+            json!({"v": 1, "pX": one(still.clone()), "pY": one(still), "r": one(json!(0)), "sX": one(json!(1)),
+                "sY": one(json!(1)), "pi": [0, 0], "aU": false}),
+        );
+        m.insert("t".into(), json!("Go"));
+        m.insert("co".into(), one(black.clone()));
+        m.insert("sC".into(), one(black));
+        m.insert("sW".into(), one(json!(0)));
+        m.insert("al".into(), json!(1));
+        m.insert("ty".into(), json!("System Font"));
+        m.insert("wg".into(), json!(800));
+        m.insert("st".into(), json!(0));
+        m.insert("fS".into(), json!({"v": 1, "k": [key(0, json!(40)), key(10, json!(60))]}));
+        m.insert("li".into(), one(json!(1)));
+        m.insert("le".into(), one(json!(0)));
+        m.insert("eT".into(), one(json!(1)));
+        m.insert("lBM".into(), json!(0));
+        m.insert("lBW".into(), json!(0));
+    });
+    let back = read(&older).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let l = text_layers(&back.project).into_iter().find(|l| l.name == "Plain").unwrap();
+    let art = l.text.as_ref().unwrap();
+    assert_eq!((art.text.as_str(), art.font.as_str(), art.size), ("Go", "System Font ExtraBold", 40.0));
+    assert_eq!(art.align, crate::text::TextAlign::Center);
+    let ids: Vec<&str> = l.keyframes.channels.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["fs"]);
+    assert!(!l.pixels.is_clear());
+    // saved unchanged, the older record stays as it was
+    let rec = kind_records(&write(&back.project, &back.state, NOW).unwrap(), 2);
+    assert_eq!((&rec[0]["v"], &rec[0]["ty"]), (&json!(3), &json!("System Font")));
+    // changed, it is written in the current form with its keys
+    let mut edited = back.project.clone();
+    let l = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.name == "Plain").unwrap();
+    l.name = "Go".into();
+    l.text.as_mut().unwrap().letter_spacing = 0.25;
+    let written = write(&edited, &back.state, NOW).unwrap();
+    let rec = kind_records(&written, 2);
+    let r = rec.iter().find(|r| r["Na"] == json!("Go")).unwrap();
+    assert_eq!((&r["v"], &r["fN"], &r["fS"]), (&json!(5), &json!("System Font ExtraBold"), &json!(40)));
+    assert_eq!((&r["le"], &r["al"]), (&json!(0.25), &json!(1)));
+    for k in ["ty", "wg", "st", "co", "sC", "sW", "li", "eT", "lBM", "lBW", "op", "bM"] {
+        assert!(r.get(k).is_none(), "{k} in {r}");
+    }
+    assert!(r["tf"]["p"].is_array());
+    let ids: Vec<&str> = r["K"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(ids, ["fs"]);
+    let reread = read(&written).unwrap().project;
+    let of = |p: &Project| {
+        text_layers(p).into_iter().find(|l| l.name == "Go").map(|l| (l.text.clone(), l.keyframes.clone()))
+    };
+    assert_eq!(of(&reread), of(&edited));
+}
+
+#[test]
+fn newer_text_records_are_kept_as_read() {
+    let (p, state) = text_sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let newer = with_kind_records(&bytes, 2, |j| {
+        if j["Na"] == json!("Plain") {
+            j["v"] = json!(6);
+            j["zz"] = json!("future");
+        }
+    });
+    let back = read(&newer).unwrap();
+    assert_eq!(text_layers(&back.project).len(), 1);
+    assert!(back.skipped.iter().any(|s| s.0.contains("text layer")), "{:?}", back.skipped);
+    let rec = kind_records(&write(&back.project, &back.state, NOW).unwrap(), 2);
+    let kept = rec.iter().find(|r| r["Na"] == json!("Plain")).unwrap();
+    assert_eq!((&kept["v"], &kept["zz"]), (&json!(6), &json!("future")));
 }

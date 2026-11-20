@@ -245,7 +245,7 @@ impl Editor {
         let Some(l) = self
             .current_drawing()
             .and_then(|d| d.layers.get(i))
-            .filter(|l| !l.is_vector() && !l.is_symbol() && !l.is_path() && !l.locked)
+            .filter(|l| !l.is_vector() && !l.is_symbol() && !l.is_path() && !l.is_text() && !l.locked)
         else {
             return false;
         };

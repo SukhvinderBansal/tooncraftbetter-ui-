@@ -32,6 +32,7 @@ use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
 use crate::symbol::SymbolUse;
+use crate::text::{TEXT_VERSION, TextArt};
 use crate::texture::{self, Texture};
 use crate::transform::Transform;
 use crate::vector::VectorArt;
@@ -315,6 +316,27 @@ fn symbol_fields(m: &mut Map<String, Value>, l: &DrawingLayer, u: &SymbolUse, cl
 /// `opacity`.
 fn path_fields(m: &mut Map<String, Value>, l: &DrawingLayer, art: &PathArt, opacity: f32) {
     m.insert("v".into(), json!(PATH_VERSION));
+    if opacity != 1.0 {
+        m.insert("op".into(), num(opacity));
+    }
+    if l.blend != blending::NORMAL {
+        m.insert("bM".into(), json!(l.blend.raw()));
+    }
+    m.insert("tf".into(), l.transform.json());
+    for (key, v) in art.fields() {
+        if let Some(v) = v {
+            m.insert(key.into(), v);
+        }
+    }
+    if !l.keyframes.channels.is_empty() {
+        m.insert("K".into(), l.keyframes.json());
+    }
+}
+
+/// A text layer's own keys (the current form), each only where the file writes it, its opacity
+/// `opacity`.
+fn text_fields(m: &mut Map<String, Value>, l: &DrawingLayer, art: &TextArt, opacity: f32) {
+    m.insert("v".into(), json!(TEXT_VERSION));
     if opacity != 1.0 {
         m.insert("op".into(), num(opacity));
     }
@@ -718,6 +740,7 @@ impl<'a> Writer<'a> {
                     | Snap::Group { .. }
                     | Snap::Symbol { .. }
                     | Snap::Path { .. }
+                    | Snap::Text { .. }
             ) {
                 w.ours.insert(uuid.clone());
             }
@@ -1486,6 +1509,98 @@ impl<'a> Writer<'a> {
         (uuid, json, changed)
     }
 
+    /// A text layer's record: as read with what changed written over it (an older one written anew
+    /// in the current form once anything changed), or new.
+    fn text_layer(&self, l: &DrawingLayer, art: &TextArt, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, l.id);
+        let Some(Record {
+            json: original,
+            inherit,
+            snap:
+                Snap::Text {
+                    drawing,
+                    name,
+                    visible,
+                    locked,
+                    opacity,
+                    fill_reference,
+                    keyframes,
+                    transform,
+                    effects,
+                    masking,
+                    blend,
+                    text,
+                },
+            ..
+        }) = kept.records.get(&(Kind::Object, l.id))
+        else {
+            let mut json = Value::Object(base(
+                &uuid,
+                Some(d_uuid),
+                &l.name,
+                (l.visible, l.locked, l.fill_reference),
+                l.masking,
+                &self.now,
+            ));
+            if let Some(m) = json.as_object_mut() {
+                text_fields(m, l, art, l.opacity);
+            }
+            self.list_effects(&mut json, &l.effects);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        self.patch_effects(&mut patch, original, effects, &l.effects);
+        if *name != l.name {
+            patch.set("Na", json!(l.name));
+        }
+        if *visible != l.visible {
+            patch.set("Vi", json!(l.visible));
+        }
+        if *locked != l.locked {
+            patch.set("Lo", json!(l.locked));
+        }
+        if *fill_reference != l.fill_reference {
+            patch.set("Fr", json!(l.fill_reference));
+        }
+        set_masking(&mut patch, *masking, l.masking);
+        if *drawing != d.id {
+            patch.set("DI", json!(d_uuid));
+        }
+        if i64_at(original, "v").unwrap_or(TEXT_VERSION) >= TEXT_VERSION {
+            set_transform(&mut patch, (transform, keyframes), (&l.transform, &l.keyframes), true);
+            set_blend(&mut patch, *blend, l.blend, blending::NORMAL);
+            if *opacity != l.opacity {
+                let own = inherit.own_opacity(l.opacity);
+                if own == 1.0 {
+                    patch.remove("op");
+                } else {
+                    patch.set("op", num(own));
+                }
+            }
+            if text != art {
+                for (key, v) in art.fields() {
+                    match v {
+                        Some(v) => patch.set(key, v),
+                        None => patch.remove(key),
+                    }
+                }
+            }
+        } else if (transform, keyframes, *opacity, *blend, text)
+            != (&l.transform, &l.keyframes, l.opacity, l.blend, art)
+        {
+            // an older form, its values keyed inline, changes to the current one
+            let older = ["op", "bM", "tf", "t", "co", "sC", "sW", "al", "fN", "ty", "wg", "st", "fS", "li", "le"];
+            for key in older.into_iter().chain(["eT", "lBM", "lBW", "K"]) {
+                patch.remove(key);
+            }
+            text_fields(&mut patch.m, l, art, inherit.own_opacity(l.opacity));
+            patch.changed = true;
+        }
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        (uuid, json, changed)
+    }
+
     fn drawing(
         &mut self,
         row: &AnimationLayer,
@@ -1525,6 +1640,11 @@ impl<'a> Writer<'a> {
                     let art = l.path.clone().unwrap_or_default();
                     let (u, j, c) = self.path_layer(l, &art, d, &uuid);
                     (u, j, c, 3)
+                }
+                None if l.text.is_some() => {
+                    let art = l.text.clone().unwrap_or_default();
+                    let (u, j, c) = self.text_layer(l, &art, d, &uuid);
+                    (u, j, c, 2)
                 }
                 Some(art) => {
                     let (u, j, c) = self.vector_layer(l, art, d, &uuid);

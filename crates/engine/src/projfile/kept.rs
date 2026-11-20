@@ -215,6 +215,23 @@ pub enum Snap {
         blend: crate::blending::Blend,
         path: crate::vector::path_layer::PathArt,
     },
+    /// A text layer in drawing `drawing`.
+    Text {
+        drawing: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        opacity: f32,
+        fill_reference: bool,
+        /// Its keyframes and transform as read.
+        keyframes: crate::keyframes::Keyframes,
+        transform: crate::transform::Transform,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+        masking: crate::mask::Masking,
+        blend: crate::blending::Blend,
+        text: crate::text::TextArt,
+    },
     /// An effect, and the layer (row or drawing layer) carrying it.
     Effect {
         host: Id,

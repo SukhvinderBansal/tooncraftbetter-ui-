@@ -232,6 +232,7 @@ impl Editor {
                     Some(l) if l.is_vector() => "Vector Layer",
                     Some(l) if l.is_symbol() => "Symbol Layer",
                     Some(l) if l.is_path() => "Path Layer",
+                    Some(l) if l.is_text() => "Text Layer",
                     Some(l) if !l.is_group() => "Pixel Layer",
                     _ => "Group Layer",
                 }

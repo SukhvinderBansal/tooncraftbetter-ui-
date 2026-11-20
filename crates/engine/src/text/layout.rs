@@ -1,0 +1,637 @@
+//! Laying a text layer's string out in lines, and drawing the lines' glyphs.
+//!
+//! The box's top left is the layer's origin. Lines break at hard breaks, and (with a width set) at
+//! the last word that fits, a word too long for a line broken between characters. Each line is a
+//! font line high (ascent, descent and gap) and the next starts that times the line spacing lower;
+//! the box is the width set, or the widest line's; lines sit left, centred or right in it.
+
+use ttf_parser::{GlyphId, OutlineBuilder};
+
+use super::TextAlign;
+use super::fonts::Font;
+use crate::colour::Rgba;
+use crate::geom::{IRect, Vec2};
+use crate::raster::Raster;
+use crate::vector::path::{FLATNESS, PathPoint, Subpath, flatten_all};
+use crate::vector::render::{Lay, lay};
+use crate::vector::scan::{FillRule, coverage};
+use crate::vector::{Paint, StrokeAlign, VectorShape};
+
+/// The most characters laid out (the rest of a longer string is left out).
+pub const MOST_CHARACTERS: usize = 100_000;
+
+/// The smallest font size laid out.
+pub const SMALLEST_SIZE: f32 = 0.01;
+
+/// Whether `c` breaks the line wherever it is.
+pub fn is_hard_break(c: char) -> bool {
+    matches!(c, '\u{A}'..='\u{D}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Whether `c` joins the character before it into one (a mark, a variation, a modifier).
+fn extends(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x200C..=0x200D
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn is_regional(c: char) -> bool {
+    matches!(u32::from(c), 0x1F1E6..=0x1F1FF)
+}
+
+/// Where each character (as a reader counts them: a letter with its marks, a flag, a line end of
+/// two codes) starts in `s`, in bytes.
+pub fn characters(s: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut prev: Option<char> = None;
+    let mut regional_run = 0;
+    for (i, c) in s.char_indices() {
+        let joined = match prev {
+            None => false,
+            Some('\r') => c == '\n',
+            Some('\u{200D}') => true,
+            Some(p) if is_regional(p) && is_regional(c) => regional_run % 2 == 1,
+            Some(_) => extends(c),
+        };
+        regional_run = if is_regional(c) { regional_run + 1 } else { 0 };
+        if !joined {
+            out.push(i);
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+/// The first `trim` (0..1) of `s` by characters: ⌊trim × count⌋ of them (all of it at 1).
+pub fn trimmed(s: &str, trim: f32) -> &str {
+    if trim >= 1.0 || trim.is_nan() {
+        return s;
+    }
+    let starts = characters(s);
+    let keep = (trim.max(0.0) * starts.len() as f32).floor() as usize;
+    starts.get(keep).map_or(s, |&end| s.get(..end).unwrap_or(s))
+}
+
+/// Whether the line may break after `c` (spaces, hyphens, ideographs).
+fn breaks_after(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\u{3000}' | '-' | '\u{2010}' | '\u{2013}')
+        || matches!(u32::from(c), 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+/// Whether `c` hangs past a line's end (it doesn't count against the width).
+fn hangs(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\u{3000}')
+}
+
+/// One glyph placed on a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glyph {
+    pub id: u16,
+    /// Where it starts along its line, from the line's left.
+    pub x: f32,
+    /// How far on the next one starts (with the kerning and letter spacing).
+    pub advance: f32,
+    /// Where its character starts in the laid-out string, in bytes.
+    pub byte: usize,
+}
+
+/// One line of laid-out text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// Its characters' bytes in the laid-out string (a hard break after it left out).
+    pub start: usize,
+    pub end: usize,
+    pub glyphs: Vec<Glyph>,
+    /// Its width (its glyphs' advances) and where it starts across the box.
+    pub width: f32,
+    pub x: f32,
+    /// Its top and baseline down from the box's top.
+    pub top: f32,
+    pub baseline: f32,
+    /// It ends with a hard break.
+    pub hard_break: bool,
+}
+
+/// What laying a string out gives: its lines and the box round them.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TextLayout {
+    pub lines: Vec<Line>,
+    /// The box (from the origin): the width set, or the widest line's; the lines' height.
+    pub width: f32,
+    pub height: f32,
+    /// One line's height and the step from one line's top to the next.
+    pub line_height: f32,
+    pub line_advance: f32,
+    /// The widest line.
+    pub widest: f32,
+    /// The stroke's reach past the outlines on every side (half its width; 0 without one).
+    pub pad: f32,
+    /// The font size laid out with.
+    pub size: f32,
+}
+
+impl TextLayout {
+    /// The box round the text and its stroke, out to whole pixels; empty when it has no width.
+    pub fn bounds(&self) -> IRect {
+        if self.width <= 0.0 || !self.width.is_finite() || !self.height.is_finite() {
+            return IRect::EMPTY;
+        }
+        let whole = |v: f32| v.clamp(-1.0e7, 1.0e7);
+        IRect::new(
+            whole(-self.pad).floor() as i32,
+            whole(-self.pad).floor() as i32,
+            whole(self.width + self.pad).ceil() as i32,
+            whole(self.height + self.pad).ceil() as i32,
+        )
+    }
+
+    /// The middle of the box.
+    pub fn centre(&self) -> Vec2 {
+        Vec2::new(self.width / 2.0, self.height / 2.0)
+    }
+}
+
+/// What a string is laid out with (the values at the frame shown).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    pub size: f32,
+    /// In ems; under a thousandth of one counts as none.
+    pub letter_spacing: f32,
+    pub line_spacing: f32,
+    /// The box's width when lines wrap to it; none: only hard breaks end lines.
+    pub wrap: Option<f32>,
+    pub align: TextAlign,
+    /// The stroke's width (none at 0).
+    pub stroke: f32,
+}
+
+/// One character of a paragraph as shaped.
+struct Shaped {
+    id: GlyphId,
+    c: char,
+    byte: usize,
+    /// Its own advance and the letter spacing.
+    advance: f32,
+    /// The kerning toward the next one.
+    kern: f32,
+    /// A character (as counted by [`characters`]) starts here.
+    starts: bool,
+}
+
+fn shape(text: &str, from: usize, font: &Font, size: f32, tracking: f32, starts: &[usize]) -> Vec<Shaped> {
+    let Some(face) = font.face.face() else { return Vec::new() };
+    let scale = size / f32::from(face.units_per_em().max(1));
+    let mut out: Vec<Shaped> = text
+        .char_indices()
+        .map(|(i, c)| {
+            let id = face.glyph_index(c).unwrap_or(GlyphId(0));
+            let own = face.glyph_hor_advance(id).map_or(0.0, f32::from) * scale;
+            let byte = from + i;
+            Shaped { id, c, byte, advance: own + tracking, kern: 0.0, starts: starts.binary_search(&byte).is_ok() }
+        })
+        .collect();
+    for i in 1..out.len() {
+        let (Some(a), Some(b)) = (out.get(i - 1).map(|s| s.id), out.get(i).map(|s| s.id)) else { continue };
+        let k = font.face.kerning(&face, a, b) as f32 * scale;
+        if let Some(prev) = out.get_mut(i - 1) {
+            prev.kern = k;
+        }
+    }
+    out
+}
+
+/// Where the lines of a paragraph of `glyphs` end (indices past each line's last glyph): at the
+/// last break that fits `wrap` (spaces at a line's end hanging past it), else between the last
+/// characters that fit, one at least.
+fn breaks(glyphs: &[Shaped], wrap: f32) -> Vec<usize> {
+    let n = glyphs.len();
+    let mut ends = Vec::new();
+    let mut start = 0;
+    while start < n {
+        let mut width = 0.0;
+        // the width without the spaces hanging at its end, for each place it could end
+        let mut fit_word = None;
+        let mut fit_char = None;
+        let mut hanging = 0.0;
+        for i in start..n {
+            let Some(g) = glyphs.get(i) else { break };
+            width += g.advance;
+            hanging = if hangs(g.c) { hanging + g.advance } else { 0.0 };
+            let shown = width - hanging;
+            let next_starts = glyphs.get(i + 1).is_none_or(|n| n.starts);
+            if shown > wrap && !hangs(g.c) {
+                break;
+            }
+            if next_starts {
+                fit_char = Some(i + 1);
+                let word_end = breaks_after(g.c) && !glyphs.get(i + 1).is_some_and(|n| hangs(n.c));
+                if word_end || i + 1 == n {
+                    fit_word = Some(i + 1);
+                }
+            }
+            width += g.kern;
+        }
+        let end = fit_word
+            .or(fit_char)
+            .unwrap_or_else(|| {
+                // not even one character fits: it goes alone
+                (start + 1..=n).find(|&j| glyphs.get(j).is_none_or(|g| g.starts)).unwrap_or(n)
+            })
+            .max(start + 1);
+        ends.push(end);
+        start = end;
+    }
+    ends
+}
+
+/// Lays `text` out with `font` and `setting`.
+pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
+    let size = if setting.size.is_finite() { setting.size.clamp(SMALLEST_SIZE, 1.0e5) } else { 100.0 };
+    let tracking = if setting.letter_spacing.abs() >= 0.001 { setting.letter_spacing * size } else { 0.0 };
+    let tracking = if tracking.is_finite() { tracking } else { 0.0 };
+    let line_height = font.line_height() * size;
+    let spacing = if setting.line_spacing.is_finite() { setting.line_spacing } else { 1.0 };
+    let line_advance = line_height * spacing;
+    let wrap = setting.wrap.filter(|w| w.is_finite()).map(|w| w.max(0.0));
+    let text = match text.char_indices().nth(MOST_CHARACTERS) {
+        Some((cut, _)) => text.get(..cut).unwrap_or(text),
+        None => text,
+    };
+    let starts = characters(text);
+    // paragraphs: the runs between hard breaks (a CR LF one break), each but the last ending in one
+    let mut paragraphs: Vec<(usize, usize, bool)> = Vec::new();
+    let mut from = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if is_hard_break(c) {
+            paragraphs.push((from, i, true));
+            let mut next = i + c.len_utf8();
+            if c == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n') {
+                chars.next();
+                next += 1;
+            }
+            from = next;
+        }
+    }
+    paragraphs.push((from, text.len(), false));
+    let mut lines = Vec::new();
+    for (start, end, hard) in paragraphs {
+        let para = text.get(start..end).unwrap_or_default();
+        let shaped = shape(para, start, font, size, tracking, &starts);
+        let ends = match wrap {
+            Some(w) if !shaped.is_empty() => breaks(&shaped, w),
+            _ => vec![shaped.len()],
+        };
+        let mut first = 0;
+        let last = ends.len().saturating_sub(1);
+        for (k, &stop) in ends.iter().enumerate() {
+            let run = shaped.get(first..stop).unwrap_or_default();
+            let mut x = 0.0;
+            let glyphs: Vec<Glyph> = run
+                .iter()
+                .enumerate()
+                .map(|(j, s)| {
+                    // the kerning toward a character on the next line doesn't count
+                    let advance = s.advance + if j + 1 < run.len() { s.kern } else { 0.0 };
+                    let g = Glyph { id: s.id.0, x, advance, byte: s.byte };
+                    x += advance;
+                    g
+                })
+                .collect();
+            let line_start = run.first().map_or(start, |s| s.byte);
+            let line_end = shaped.get(stop).map_or(end, |s| s.byte);
+            lines.push(Line {
+                start: line_start,
+                end: line_end,
+                glyphs,
+                width: x,
+                x: 0.0,
+                top: 0.0,
+                baseline: 0.0,
+                hard_break: hard && k == last,
+            });
+            first = stop;
+        }
+    }
+    let widest = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+    let width = wrap.unwrap_or(widest);
+    let f = setting.align.factor();
+    let ascent = font.ascent * size;
+    let n = lines.len();
+    for (i, l) in lines.iter_mut().enumerate() {
+        let c = if (tracking > 0.0 && l.hard_break) || tracking < 0.0 { tracking } else { 0.0 };
+        l.x = (width - l.width + c) * f;
+        l.top = i as f32 * line_advance;
+        l.baseline = ascent + l.top;
+    }
+    // the last line, empty, for a caret after a final hard break: at the alignment's edge
+    if let Some(l) = lines.last_mut().filter(|l| l.glyphs.is_empty() && !l.hard_break) {
+        l.x = width * f;
+    }
+    let height = n.saturating_sub(1) as f32 * line_advance + line_height;
+    let pad = if setting.stroke > 0.0 && setting.stroke.is_finite() { setting.stroke / 2.0 } else { 0.0 };
+    TextLayout { lines, width, height, line_height, line_advance, widest, pad, size }
+}
+
+/// Collects a glyph's outline as closed subpaths, placed at `origin` (its baseline's start),
+/// `scale` pixels a font unit, slanted by `slant` (y down).
+struct Outline {
+    origin: Vec2,
+    scale: f32,
+    slant: f32,
+    subpaths: Vec<Subpath>,
+    run: Vec<PathPoint>,
+    at: Vec2,
+}
+
+impl Outline {
+    fn place(&self, x: f32, y: f32) -> Vec2 {
+        Vec2::new(self.origin.x + (x + self.slant * y) * self.scale, self.origin.y - y * self.scale)
+    }
+
+    fn close_run(&mut self) {
+        let mut points = std::mem::take(&mut self.run);
+        if points.len() > 1 {
+            // a run ending where it began: the end's handle goes to the start
+            if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
+                && first.at.distance(last.at) < 1e-4
+            {
+                points.pop();
+                if let Some(f) = points.first_mut() {
+                    f.inward = last.inward;
+                }
+            }
+        }
+        if points.len() >= 2 {
+            self.subpaths.push(Subpath { points, closed: true });
+        }
+    }
+}
+
+impl OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.close_run();
+        self.at = self.place(x, y);
+        self.run.push(PathPoint { at: self.at, inward: None, outward: None });
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.at = self.place(x, y);
+        self.run.push(PathPoint { at: self.at, inward: None, outward: None });
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        // a quadratic curve as the cubic drawing the same
+        let (q, end) = (self.place(x1, y1), self.place(x, y));
+        let c1 = self.at + (q - self.at) * (2.0 / 3.0);
+        let c2 = end + (q - end) * (2.0 / 3.0);
+        if let Some(p) = self.run.last_mut() {
+            p.outward = Some(c1);
+        }
+        self.run.push(PathPoint { at: end, inward: Some(c2), outward: None });
+        self.at = end;
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (c1, c2, end) = (self.place(x1, y1), self.place(x2, y2), self.place(x, y));
+        if let Some(p) = self.run.last_mut() {
+            p.outward = Some(c1);
+        }
+        self.run.push(PathPoint { at: end, inward: Some(c2), outward: None });
+        self.at = end;
+    }
+
+    fn close(&mut self) {
+        self.close_run();
+    }
+}
+
+/// Each glyph's outline of a laid-out text, placed in the box, in order.
+pub fn outlines(layout: &TextLayout, font: &Font) -> Vec<Vec<Subpath>> {
+    let Some(face) = font.face.face() else { return Vec::new() };
+    let scale = layout.size / f32::from(face.units_per_em().max(1));
+    let mut out = Vec::new();
+    for line in &layout.lines {
+        for g in &line.glyphs {
+            let origin = Vec2::new(line.x + g.x, line.baseline);
+            let mut o = Outline { origin, scale, slant: font.slant, subpaths: Vec::new(), run: Vec::new(), at: origin };
+            if face.outline_glyph(GlyphId(g.id), &mut o).is_some() {
+                o.close_run();
+                if !o.subpaths.is_empty() {
+                    out.push(o.subpaths);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a colour shows (its alpha above nothing in eight bits).
+pub fn shows(c: Rgba) -> bool {
+    (c.a.clamp(0.0, 1.0) * 255.0).round() > 0.0
+}
+
+/// Draws a laid-out text into `target`: each glyph filled with `fill` (none when it is clear) and
+/// then stroked with `stroke` along its outline, `layout.pad` × 2 wide, centred on it.
+pub fn draw(target: &mut Raster, layout: &TextLayout, font: &Font, fill: Rgba, stroke: Rgba) {
+    let clip = IRect::from_size(target.width(), target.height());
+    let width = layout.pad * 2.0;
+    let stroked = width > 0.0 && shows(stroke);
+    for subpaths in outlines(layout, font) {
+        if shows(fill) {
+            let cov = coverage(&flatten_all(&subpaths, FLATNESS), FillRule::NonZero, clip);
+            lay(target, &cov, fill, Lay::Over);
+        }
+        if stroked {
+            let shape = VectorShape {
+                subpaths,
+                stroke: Paint::Colour(stroke),
+                stroke_width: width,
+                align: StrokeAlign::Center,
+                ..VectorShape::default()
+            };
+            let cov = coverage(&shape.stroke_outlines(), FillRule::NonZero, clip);
+            lay(target, &cov, stroke, Lay::Over);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::fonts::resolve;
+
+    fn setting(size: f32) -> Setting {
+        Setting { size, letter_spacing: 0.0, line_spacing: 1.0, wrap: None, align: TextAlign::Left, stroke: 0.0 }
+    }
+
+    fn line_texts<'a>(text: &'a str, l: &TextLayout) -> Vec<&'a str> {
+        l.lines.iter().map(|line| text.get(line.start..line.end).unwrap()).collect()
+    }
+
+    #[test]
+    fn characters_are_counted_as_a_reader_counts_them() {
+        assert_eq!(characters("abc").len(), 3);
+        // an e with a mark, a flag of two codes, CR LF, a family joined by ZWJs
+        assert_eq!(characters("e\u{301}x").len(), 2);
+        assert_eq!(characters("\u{1F1E9}\u{1F1EA}\u{1F1EB}\u{1F1F7}").len(), 2);
+        assert_eq!(characters("a\r\nb").len(), 3);
+        assert_eq!(characters("\u{1F468}\u{200D}\u{1F469}").len(), 1);
+        assert_eq!(characters("").len(), 0);
+    }
+
+    #[test]
+    fn a_trim_keeps_the_first_part_of_the_characters() {
+        assert_eq!(trimmed("Hello", 1.0), "Hello");
+        assert_eq!(trimmed("Hello", 0.5), "He");
+        assert_eq!(trimmed("Hello", 0.0), "");
+        assert_eq!(trimmed("Hello", 0.99), "Hell");
+        // marks stay with their letter; the line's end counts as one
+        assert_eq!(trimmed("e\u{301}e\u{301}", 0.5), "e\u{301}");
+        assert_eq!(trimmed("ab\ncd", 0.6), "ab\n");
+    }
+
+    #[test]
+    fn one_line_is_a_font_line_high_and_as_wide_as_its_glyphs() {
+        let font = resolve("System Font Regular").unwrap();
+        let l = lay_out("HHHH", &font, &setting(100.0));
+        assert_eq!(l.lines.len(), 1);
+        assert!((l.height - 119.33).abs() < 0.01, "{}", l.height);
+        assert!((l.lines[0].baseline - font.ascent * 100.0).abs() < 1e-3);
+        assert!(l.width > 200.0 && l.width < 400.0, "{}", l.width);
+        assert_eq!(l.width, l.lines[0].width);
+        assert_eq!(l.bounds(), IRect::new(0, 0, l.width.ceil() as i32, 120));
+        // the stroke grows the box on every side by half its width
+        let stroked = lay_out("HHHH", &font, &Setting { stroke: 10.0, ..setting(100.0) });
+        assert_eq!(stroked.bounds(), IRect::new(-5, -5, (l.width + 5.0).ceil() as i32, 125));
+        // an empty text: one line, no width
+        let empty = lay_out("", &font, &setting(100.0));
+        assert_eq!((empty.lines.len(), empty.width), (1, 0.0));
+        assert!((empty.height - 119.33).abs() < 0.01);
+        assert!(empty.bounds().is_empty());
+    }
+
+    #[test]
+    fn hard_breaks_end_lines_and_spacing_steps_them_down() {
+        let font = resolve("Inter-Regular").unwrap();
+        let text = "One\nTwo\r\nThree\n";
+        let l = lay_out(text, &font, &Setting { line_spacing: 1.5, ..setting(50.0) });
+        assert_eq!(line_texts(text, &l), ["One", "Two", "Three", ""]);
+        assert_eq!(l.lines.iter().map(|l| l.hard_break).collect::<Vec<_>>(), [true, true, true, false]);
+        let h = font.line_height() * 50.0;
+        assert!((l.line_height - h).abs() < 1e-4);
+        assert!((l.lines[2].top - 2.0 * 1.5 * h).abs() < 1e-3);
+        // the last line keeps its own height: three steps and one line
+        assert!((l.height - (3.0 * 1.5 * h + h)).abs() < 1e-3);
+        // at no spacing the lines lie over each other
+        let flat = lay_out(text, &font, &Setting { line_spacing: 0.0, ..setting(50.0) });
+        assert!((flat.height - h).abs() < 1e-4);
+    }
+
+    #[test]
+    fn lines_wrap_at_words_and_long_words_between_characters() {
+        let font = resolve("Inter-Regular").unwrap();
+        let one = lay_out("Sunny", &font, &setting(40.0)).width;
+        let text = "Sunny side up";
+        let l = lay_out(text, &font, &Setting { wrap: Some(one * 1.4), ..setting(40.0) });
+        assert_eq!(line_texts(text, &l), ["Sunny ", "side up"]);
+        assert_eq!(l.width, one * 1.4, "the box is the width set");
+        assert!(!l.lines[0].hard_break);
+        // a word wider than the box breaks between its letters
+        let narrow = lay_out("Sunny", &font, &Setting { wrap: Some(one * 0.6), ..setting(40.0) });
+        assert!(narrow.lines.len() >= 2);
+        assert_eq!(narrow.lines.iter().map(|l| l.end - l.start).sum::<usize>(), 5);
+        // a box narrower than one letter still takes one a line
+        let tiny = lay_out("abc", &font, &Setting { wrap: Some(1.0), ..setting(40.0) });
+        assert_eq!(tiny.lines.len(), 3);
+        // without a width set, only hard breaks end lines
+        assert_eq!(lay_out(text, &font, &setting(40.0)).lines.len(), 1);
+    }
+
+    #[test]
+    fn lines_sit_left_centred_or_right_in_the_box() {
+        let font = resolve("Inter-Regular").unwrap();
+        let text = "Wide line\nab";
+        let left = lay_out(text, &font, &setting(30.0));
+        let (wide, short) = (left.lines[0].width, left.lines[1].width);
+        assert_eq!(left.width, wide);
+        assert_eq!(left.lines[1].x, 0.0);
+        let centre = lay_out(text, &font, &Setting { align: TextAlign::Center, ..setting(30.0) });
+        assert!((centre.lines[1].x - (wide - short) / 2.0).abs() < 1e-3);
+        let right = lay_out(text, &font, &Setting { align: TextAlign::Right, ..setting(30.0) });
+        assert!((right.lines[1].x - (wide - short)).abs() < 1e-3);
+        // the caret's empty last line sits at the alignment's edge
+        let after = lay_out("ab\n", &font, &Setting { align: TextAlign::Right, ..setting(30.0) });
+        assert_eq!(after.lines[1].x, after.width);
+    }
+
+    #[test]
+    fn letter_spacing_goes_after_each_glyph_and_kerning_between_pairs() {
+        let font = resolve("Inter-Regular").unwrap();
+        let plain = lay_out("AV", &font, &setting(100.0));
+        let spaced = lay_out("AV", &font, &Setting { letter_spacing: 0.5, ..setting(100.0) });
+        assert!((spaced.width - plain.width - 100.0).abs() < 1e-3, "50 px after each of two");
+        // under a thousandth of an em counts as none
+        let tiny = lay_out("AV", &font, &Setting { letter_spacing: 0.0005, ..setting(100.0) });
+        assert_eq!(tiny.width, plain.width);
+        // A and V pull together: narrower than the two apart
+        let a = lay_out("A", &font, &setting(100.0)).width;
+        let v = lay_out("V", &font, &setting(100.0)).width;
+        assert!(plain.width < a + v - 1.0, "{} vs {}", plain.width, a + v);
+        // centred, a spaced line ending in a hard break counts its last spacing out
+        let text = "AV\nA";
+        let c = lay_out(text, &font, &Setting { letter_spacing: 0.5, align: TextAlign::Center, ..setting(100.0) });
+        let expect = (c.width - c.lines[0].width + 50.0) * 0.5;
+        assert!((c.lines[0].x - expect).abs() < 1e-3);
+    }
+
+    #[test]
+    fn glyphs_are_filled_and_stroked_where_they_are_laid() {
+        let font = resolve("Inter-Bold").unwrap();
+        let l = lay_out("I", &font, &setting(100.0));
+        let mut r = Raster::new(120, 140);
+        draw(&mut r, &l, &font, Rgba::BLACK, Rgba::TRANSPARENT);
+        // the stem's middle is ink; above the cap height and right of the glyph are not
+        let (x, y) = ((l.width / 2.0) as u32, (l.lines[0].baseline - 30.0) as u32);
+        assert_eq!(r.pixel(x, y), [0, 0, 0, 255]);
+        assert_eq!(r.pixel(x, 2), [0, 0, 0, 0]);
+        assert_eq!(r.pixel(110, y), [0, 0, 0, 0]);
+        // a clear fill with a stroke: hollow, the outline drawn
+        let stroked = lay_out("I", &font, &Setting { stroke: 6.0, ..setting(100.0) });
+        let mut hollow = Raster::new(120, 140);
+        draw(&mut hollow, &stroked, &font, Rgba::TRANSPARENT, Rgba::new(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(hollow.pixel(x, y), [0, 0, 0, 0]);
+        let edge = (0..120).find(|&px| hollow.pixel(px, y)[0] > 200).unwrap();
+        assert!(edge > 0 && (edge as f32) < l.width / 2.0);
+        // an italic stand-in leans: its stem's top sits further right than its foot
+        let italic = resolve("System Font Bold Italic").unwrap();
+        let li = lay_out("I", &italic, &setting(100.0));
+        let mut ri = Raster::new(160, 140);
+        draw(&mut ri, &li, &italic, Rgba::BLACK, Rgba::TRANSPARENT);
+        let ink_left = |y: u32| (0..160).find(|&px| ri.pixel(px, y)[3] > 128).unwrap();
+        let base = li.lines[0].baseline as u32;
+        assert!(ink_left(base - 60) > ink_left(base - 5) + 5);
+    }
+
+    #[test]
+    fn counters_stay_open_by_the_non_zero_rule() {
+        let font = resolve("Inter-Bold").unwrap();
+        let l = lay_out("O", &font, &setting(100.0));
+        let mut r = Raster::new(120, 140);
+        draw(&mut r, &l, &font, Rgba::BLACK, Rgba::TRANSPARENT);
+        let (cx, cy) = ((l.width / 2.0) as u32, (l.lines[0].baseline - 36.0) as u32);
+        assert_eq!(r.pixel(cx, cy)[3], 0, "the O's middle is clear");
+        let ring = (0..cx).any(|x| r.pixel(x, cy)[3] == 255);
+        assert!(ring);
+    }
+}

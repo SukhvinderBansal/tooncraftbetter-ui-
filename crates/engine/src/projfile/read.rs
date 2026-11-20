@@ -26,6 +26,7 @@ use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use crate::raster::Raster;
 use crate::symbol::{Symbol, SymbolUse, TIME};
+use crate::text::{TEXT_VERSION, TextArt};
 use crate::texture;
 use crate::transform::Transform;
 use crate::vector::path::{PathPoint, Subpath};
@@ -1018,6 +1019,16 @@ impl Reader {
                 self.layer_effects(cx, layer, owner, &mut l);
                 out.push(l);
             }
+            2 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > TEXT_VERSION) => {
+                self.skip("text layer past the most read or from a newer version");
+                self.keep_layer(cx, uuid, owner, path, 0);
+            }
+            2 => {
+                self.layers_read += 1;
+                let mut l = self.text_layer(uuid, layer, inherit, path, drawing);
+                self.layer_effects(cx, layer, owner, &mut l);
+                out.push(l);
+            }
             3 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > PATH_VERSION) => {
                 self.skip("path layer past the most read or from a newer version");
                 self.keep_layer(cx, uuid, owner, path, 0);
@@ -1078,6 +1089,7 @@ impl Reader {
                     depth: path.len(),
                     symbol: None,
                     path: None,
+                    text: None,
                 });
             }
             k => {
@@ -1129,6 +1141,7 @@ impl Reader {
             depth: path.len(),
             symbol: None,
             path: None,
+            text: None,
         };
         if named {
             let snap = Snap::Pixel {
@@ -1191,6 +1204,7 @@ impl Reader {
             depth: path.len(),
             symbol: None,
             path: None,
+            text: None,
         };
         l.redraw();
         if named {
@@ -1260,6 +1274,7 @@ impl Reader {
             depth: path.len(),
             symbol: None,
             path: Some(art),
+            text: None,
         };
         l.redraw();
         if named {
@@ -1278,6 +1293,73 @@ impl Reader {
                 path: l.path.clone().unwrap_or_default(),
             };
             self.record((Kind::Object, id), layer, 3, path, inherit, snap);
+        }
+        l
+    }
+
+    /// A text layer: its text and style (an older record's first keys, its other keys made
+    /// channels), laid out and drawn at its drawing's first frame.
+    fn text_layer(
+        &mut self,
+        uuid: &str,
+        layer: &Value,
+        inherit: Inherit,
+        path: &[String],
+        drawing: Id,
+    ) -> DrawingLayer {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let (transform, mut keyframes) = placed(layer, TEXT_VERSION);
+        let art = if i64_at(layer, "v").unwrap_or(TEXT_VERSION) < TEXT_VERSION {
+            let (art, channels) = TextArt::read_legacy(layer);
+            for c in channels {
+                if keyframes.channels.iter().all(|k| k.id != c.id) {
+                    keyframes.channels.push(c);
+                }
+            }
+            art
+        } else {
+            TextArt::read(layer)
+        };
+        let mut l = DrawingLayer {
+            id,
+            name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
+            visible: inherit.visible && bool_at(layer, "Vi").unwrap_or(true),
+            locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
+            opacity: (inherit.opacity * opacity(get(layer, "op"))).clamp(0.0, 1.0),
+            fill_reference: bool_at(layer, "Fr").unwrap_or(false),
+            alpha_lock: false,
+            pixels: Raster::new(self.canvas.0, self.canvas.1),
+            vector: None,
+            keyframes,
+            effects: Vec::new(),
+            transform,
+            groups: Vec::new(),
+            masking: Masking::read(get(layer, "MD")),
+            blend: blend_of(layer, blending::NORMAL),
+            group: None,
+            depth: path.len(),
+            symbol: None,
+            path: None,
+            text: Some(art),
+        };
+        l.redraw();
+        if named {
+            let snap = Snap::Text {
+                drawing,
+                name: l.name.clone(),
+                visible: l.visible,
+                locked: l.locked,
+                opacity: l.opacity,
+                fill_reference: l.fill_reference,
+                keyframes: l.keyframes.clone(),
+                transform: l.transform,
+                effects: Vec::new(),
+                masking: l.masking,
+                blend: l.blend,
+                text: l.text.clone().unwrap_or_default(),
+            };
+            self.record((Kind::Object, id), layer, 2, path, inherit, snap);
         }
         l
     }
@@ -1342,6 +1424,7 @@ impl Reader {
             depth: path.len(),
             symbol: Some(symbol),
             path: None,
+            text: None,
         };
         if named {
             let snap = Snap::Symbol {
@@ -1510,7 +1593,11 @@ impl Reader {
     fn layer_effects(&mut self, cx: &mut Cx, layer: &Value, owner: Owner, l: &mut DrawingLayer) {
         l.effects = self.effects(cx, layer, owner, l.id);
         if let Some(Record {
-            snap: Snap::Pixel { effects, .. } | Snap::Symbol { effects, .. } | Snap::Path { effects, .. },
+            snap:
+                Snap::Pixel { effects, .. }
+                | Snap::Symbol { effects, .. }
+                | Snap::Path { effects, .. }
+                | Snap::Text { effects, .. },
             ..
         }) = self.kept.records.get_mut(&(Kind::Object, l.id))
         {

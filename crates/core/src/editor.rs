@@ -48,6 +48,7 @@ mod select_tool;
 mod selection;
 mod shapes;
 mod symbols;
+mod text;
 pub(crate) mod transform;
 mod vector;
 
@@ -315,6 +316,8 @@ pub struct DrawingLayerInfo {
     /// A path layer (its badge shows the path tool's nib), and a vector group (a group of path
     /// layers only: its badge shows a folder holding a curve).
     pub path: bool,
+    /// A text layer (its badge shows the text tool's letter).
+    pub text: bool,
     pub vector_group: bool,
     pub collapsed: bool,
     pub depth: u32,
@@ -1484,14 +1487,15 @@ impl Editor {
         let on_vector = target.is_vector();
         let on_path = target.is_path();
         let empty_path = target.path.as_ref().is_some_and(tooncraft_engine::vector::path_layer::PathArt::is_empty);
-        // a brush on a symbol or (but a vector brush's own) a path layer draws on a new layer
-        let on_symbol = target.is_symbol() || on_path;
-        // the smudge has nothing to smear on a vector or path layer; nothing erases a symbol's
+        // a brush on a symbol, a text or (but a vector brush's own) a path layer draws on a new layer
+        let on_symbol = target.is_symbol() || on_path || target.is_text();
+        // the smudge has nothing to smear on a vector, path or text layer; nothing erases a
+        // symbol's or a text's picture
         if self.tool == Tool::Smudge && (on_vector || on_symbol || target.is_group()) {
             self.project = before.project;
             return false;
         }
-        if self.tool == Tool::Eraser && target.is_symbol() {
+        if self.tool == Tool::Eraser && (target.is_symbol() || target.is_text()) {
             self.project = before.project;
             return false;
         }
@@ -2000,7 +2004,8 @@ impl Editor {
         let target = self
             .current_drawing()
             .and_then(|d| d.layers.get(self.drawing_layer.min(d.layers.len().saturating_sub(1))))
-            .filter(|l| l.visible && !l.locked)
+            // a text's picture is its text's
+            .filter(|l| l.visible && !l.locked && !l.is_text())
             .map(|l| (l.id, l.pixels.is_clear(), l.is_vector()));
         let Some((target, empty, vector)) = target else { return false };
         // the tap as it lies on the layer's own pixels (its transform undone)
@@ -2473,6 +2478,7 @@ impl Editor {
                     group: l.is_group(),
                     symbol: l.is_symbol(),
                     path: l.is_path(),
+                    text: l.is_text(),
                     vector_group: d.is_vector_group(i),
                     collapsed: l.group.is_some_and(|g| g.collapsed),
                     depth: l.depth as u32,
@@ -2481,6 +2487,7 @@ impl Editor {
                         _ if l.is_vector() => "Vector Layer",
                         _ if l.is_symbol() => "Symbol Layer",
                         _ if l.is_path() => "Path Layer",
+                        _ if l.is_text() => "Text Layer",
                         _ => "Pixel Layer",
                     }
                     .to_owned(),
@@ -2633,6 +2640,13 @@ impl Editor {
                 art.shape.subpaths.clear();
                 art.corners.clear();
                 l.keyframes.channels.retain(|c| !tooncraft_engine::vector::path_layer::shapes_path(&c.id));
+                l.redraw();
+                return true;
+            }
+            // a text layer loses its text
+            if let Some(l) = d.layers.get_mut(index).filter(|l| l.is_text()) {
+                let Some(art) = l.text.as_mut().filter(|a| !a.is_empty()) else { return false };
+                art.text.clear();
                 l.redraw();
                 return true;
             }

@@ -5,7 +5,9 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
-None bundled yet. Every asset added goes in ATTRIBUTION.md with its author, source and licence.
+The Inter typeface by The Inter Project Authors (SIL Open Font License 1.1, assets/fonts/Inter-OFL.txt)
+is bundled as the interface font and built into crates/engine as the font text layers are drawn in.
+Every asset added goes in ATTRIBUTION.md with its author, source and licence.
 
 Libraries
 
@@ -23,6 +25,9 @@ Apache-2.0), winit (Apache-2.0) and wgpu (MIT OR Apache-2.0).
 Both apps (crates/engine) use i_overlay (MIT OR Apache-2.0) with i_float, i_shape, i_tree and
 i_key_sort (MIT), all by Nail Sharipov (https://github.com/iShape-Rust), to join and cut vector
 shapes.
+
+Both apps (crates/engine) use ttf-parser (MIT OR Apache-2.0, https://github.com/harfbuzz/ttf-parser)
+to read the fonts text layers are drawn in: their glyphs, metrics, names and pair kerning.
 
 Both apps (crates/core) use image (MIT OR Apache-2.0, https://github.com/image-rs/image) with png,
 zune-jpeg, gif, image-webp, tiff, moxcms and their own dependencies (MIT, Apache-2.0, Zlib or BSD),

@@ -142,6 +142,10 @@ pub struct UiState {
     pub effect_search: String,
     pub effect_choice: Option<tooncraft_core::editor::EffectControl>,
     pub effect_number: Option<(tooncraft_core::editor::EffectControl, String)>,
+    /// The text row being typed into (a bone's name), with what is typed.
+    pub effect_text: Option<(tooncraft_core::editor::EffectControl, String)>,
+    /// The rig's Bone Hierarchy page is pushed over the Properties panel.
+    pub bone_hierarchy_page: bool,
     /// The Transform card's field being typed into, with what is typed; the transform menu's card
     /// as last shown (the canvas leaves its presses to it).
     pub transform_edit: Option<(tooncraft_core::TransformField, String)>,

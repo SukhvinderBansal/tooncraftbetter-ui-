@@ -17,6 +17,7 @@ use crate::keyframes::Keyframes;
 use crate::project::DrawingLayer;
 use crate::projfile::json::{bool_at, f64_at, get, i64_at, num, number, str_at};
 
+pub mod hierarchy;
 pub mod ik;
 pub mod pose;
 pub mod skin;

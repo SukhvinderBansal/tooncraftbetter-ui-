@@ -187,6 +187,8 @@ pub enum Icon {
     /// under a slanting arrow).
     BonePosition,
     BoneScale,
+    /// The Bone Hierarchy page's rows: an arrow going down and turning right.
+    HierarchyArrow,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -1023,6 +1025,12 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             out.extend(bone((27.0, 40.0), (38.0, 29.0), 2.6, 2.3));
             out
         }
+        Icon::HierarchyArrow => {
+            let mut path = vec![(16.0, 19.0)];
+            path.extend(arc(20.0, 27.0, 4.0, 4.0, PI, FRAC_PI_2, 6));
+            path.push((35.5, 31.0));
+            vec![line(&path, 2.2), line(&[(31.5, 27.0), (35.5, 31.0), (31.5, 35.0)], 2.2)]
+        }
     }
 }
 
@@ -1191,6 +1199,7 @@ mod tests {
             Icon::TransformBone,
             Icon::BonePosition,
             Icon::BoneScale,
+            Icon::HierarchyArrow,
             Icon::ColourClassic,
             Icon::ColourWheel,
             Icon::ColourValues,

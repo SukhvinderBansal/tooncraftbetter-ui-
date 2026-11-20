@@ -397,6 +397,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     camera_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     bones_scene(&session, scene, (pw as f32, ph as f32));
+    bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -1388,6 +1389,50 @@ fn bones_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
         }
         "bones-rest" => session.set_effects_enabled(false),
         _ => {}
+    }
+}
+
+/// The rig's cards and pages, the Properties panel open: `properties-bones` (B1 to B3 laid in a
+/// chain along a stroke, B3 selected, its rotation limits on and reaching for B2: the warning
+/// naming B2, the Bone and Constraints cards, the hierarchy's row, Vector Skinning Mode),
+/// `properties-bones-hierarchy` (the Bone Hierarchy page pushed: B1, B2 under it, B3 under B2 and
+/// lit). Taller than the default to show every card.
+fn bone_cards_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (f32, f32)) {
+    use tooncraft_core::editor::EffectControl;
+    let Some(rest) = scene.strip_prefix("properties-bones") else { return };
+    let drag = |points: &[(f32, f32)]| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i + 1 == points.len() => Phase::Up,
+                _ => Phase::Move,
+            };
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw * x,
+                y: ph * y,
+                pressure: 1.0,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+    };
+    session.set_colour(0x2B_6C_E5);
+    session.set_brush_size(0.5);
+    drag(&[(0.16, 0.44), (0.28, 0.44), (0.4, 0.44), (0.5, 0.44)]);
+    session.add_effect(false, 122);
+    drag(&[(0.18, 0.44), (0.22, 0.44), (0.27, 0.44)]);
+    drag(&[(0.272, 0.44), (0.32, 0.44), (0.36, 0.44)]);
+    drag(&[(0.362, 0.44), (0.41, 0.44), (0.46, 0.44)]);
+    let Some(id) = session.effects(false).first().map(|e| e.id) else { return };
+    session.set_effect_flag(false, id, EffectControl::BoneRotationLimits, true);
+    session.choose_effect_option(false, id, EffectControl::BoneIkTarget, 2);
+    if rest == "-hierarchy" {
+        state.bone_hierarchy_page = true;
     }
 }
 

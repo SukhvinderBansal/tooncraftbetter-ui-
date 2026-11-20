@@ -276,7 +276,7 @@ impl Editor {
     }
 
     /// Changes the rig and its keys by `f`; whether `f` changed something.
-    fn edit_rig(&mut self, host: RigHost, f: impl FnOnce(&mut Bones, &mut Keyframes) -> bool) -> bool {
+    pub(super) fn edit_rig(&mut self, host: RigHost, f: impl FnOnce(&mut Bones, &mut Keyframes) -> bool) -> bool {
         let Some(e) = self.effect_list_mut(host.row).and_then(|l| l.iter_mut().find(|e| e.id == host.effect)) else {
             return false;
         };
@@ -328,7 +328,7 @@ impl Editor {
         (id == host.effect && i < n).then_some(i)
     }
 
-    fn select_bone(&mut self, i: Option<usize>) {
+    pub(super) fn select_bone(&mut self, i: Option<usize>) {
         self.bt.selected = i.zip(self.effect_pick).map(|(i, id)| (id, i));
     }
 

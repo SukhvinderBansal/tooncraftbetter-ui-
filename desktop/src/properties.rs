@@ -203,10 +203,80 @@ fn page_head(ui: &mut Ui, state: &mut UiState, panel: Rect) -> Option<Rect> {
         state.symbol_loop_page = false;
         state.clip_page = false;
         state.typeface_page = false;
+        state.bone_hierarchy_page = false;
         state.blend_scroll = None;
         return None;
     }
     Some(head)
+}
+
+/// The rig's Bone Hierarchy page pushed over the panel by its Edit Bone Hierarchy row: back to
+/// Properties, then the bones as they nest (each moved right for the bones it sits under, a hook
+/// arrow and its name, the selected one lit). A tap selects a bone; one held and dragged goes under
+/// another bone or beside one, with the bones under it (where is the core's).
+fn bone_hierarchy_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    // the rig let go: the page goes with it
+    if session.bone_bar().is_none() {
+        state.bone_hierarchy_page = false;
+        return;
+    }
+    let Some(head) = page_head(ui, state, panel) else { return };
+    let rows = session.bone_hierarchy();
+    let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0);
+    let indent =
+        |r: &tooncraft_core::editor::bone_cards::BoneHierarchyRow| chrome::list_indent(r.depth, deepest, panel.width());
+    let area = crate::reorder::ListArea {
+        list: tooncraft_core::LayerList::Bones,
+        origin: pos2(panel.left(), head.bottom()),
+        width: panel.width(),
+        visible: panel.bottom() - head.bottom(),
+    };
+    let view = area.view(ui, session);
+    let row_at = |i: usize| {
+        let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
+        Rect::from_min_size(pos2(panel.left(), top), vec2(panel.width(), chrome::PANEL_ROW))
+    };
+    let rects: Vec<Option<Rect>> =
+        (0..rows.len()).map(|i| Some(row_at(i)).filter(|r| r.bottom() <= panel.bottom() + 0.5)).collect();
+    if let Some(i) = area.input(ui, session, state, &rects, &[])
+        && let Some(r) = rows.get(i)
+    {
+        session.select_hierarchy_bone(r.bone);
+    }
+    let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max));
+    for (i, r) in rows.iter().enumerate() {
+        let Some(rect) = rects.get(i).copied().flatten() else { continue };
+        if view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32))) {
+            continue;
+        }
+        match view.as_ref().filter(|v| v.index as usize == i) {
+            Some(v) if !v.in_place => {}
+            Some(v) if v.scale != 1.0 => bone_row(&area.lifted(ui, rect, v.scale), r, rect, indent(r)),
+            _ => bone_row(&p, r, rect, indent(r)),
+        }
+    }
+    if let Some(v) = &view
+        && let Some((rect, painter)) = area.preview(ui, v)
+        && let Some(r) = rows.get(v.index as usize)
+    {
+        bone_row(&painter, r, rect, indent(r));
+    }
+}
+
+/// A row of the Bone Hierarchy page in `row`, its ground starting `indent` in.
+fn bone_row(p: &egui::Painter, r: &tooncraft_core::editor::bone_cards::BoneHierarchyRow, row: Rect, indent: f32) {
+    let under = if r.selected { theme().row_selected } else { theme().row };
+    p.rect_filled(row.with_min_x(row.left() + indent), 2, c(under));
+    let ink = crate::ui::ink_on(under);
+    let arrow = Rect::from_center_size(pos2(row.left() + indent + 31.5, row.center().y - 3.5), vec2(38.0, 38.0));
+    crate::icons::draw_on(p, arrow, crate::icons::Icon::HierarchyArrow, c(ink), c(under));
+    p.text(
+        pos2(row.left() + indent + 68.5, row.center().y),
+        Align2::LEFT_CENTER,
+        &r.name,
+        FontId::proportional(15.0),
+        c(ink),
+    );
 }
 
 /// The Typeface list pushed over the panel by the Font card's Typeface row: back to Properties,
@@ -445,6 +515,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     if state.typeface_page {
         typeface_page(ui, session, state, panel);
+        return;
+    }
+    if state.bone_hierarchy_page {
+        bone_hierarchy_page(ui, session, state, panel);
         return;
     }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };

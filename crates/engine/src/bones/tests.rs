@@ -777,3 +777,126 @@ fn a_layer_bends_as_its_ik_chain_reaches_for_a_target() {
     assert_eq!(r.pixel(135, 100)[3], 0);
     assert!((150..=160).any(|y| r.pixel(80, y)[3] > 0));
 }
+
+#[test]
+fn the_hierarchy_lists_each_bone_followed_by_the_bones_under_it() {
+    // B1 root; B2 a root; B3 under B1; B4 under B3; B5 naming a parent after it (a root)
+    let mut rig = chain();
+    rig.bones[1].parent = NONE;
+    rig.bones[2].parent = 0;
+    let mut b4 = Bone::new("B4", 2, Vec2::new(1.0, 0.0));
+    b4.length = 5.0;
+    let mut b5 = Bone::new("B5", 9, Vec2::new(0.0, 0.0));
+    b5.length = 5.0;
+    rig.bones.extend([b4, b5]);
+    let t: Vec<(usize, usize)> = hierarchy::tree(&rig).iter().map(|n| (n.bone, n.depth)).collect();
+    assert_eq!(t, [(0, 0), (2, 1), (3, 2), (1, 0), (4, 0)]);
+}
+
+/// Names and parents' names of `rig`, in order.
+fn family(rig: &Bones) -> Vec<(String, Option<String>)> {
+    rig.bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.clone(), b.parent_index(i).map(|p| rig.bones[p].name.clone())))
+        .collect()
+}
+
+fn named(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+    list.iter().map(|(n, p)| ((*n).to_owned(), p.map(str::to_owned))).collect()
+}
+
+#[test]
+fn a_bone_moved_in_the_hierarchy_takes_the_bones_under_it_and_stays_where_it_rests() {
+    use hierarchy::Place;
+    // the chain and a loose B4 reaching for B3; B3 reaching for B4
+    let mut rig = chain();
+    let mut b4 = Bone::new("B4", NONE, Vec2::new(300.0, 300.0));
+    (b4.rotation, b4.length) = (0.5, 40.0);
+    b4.constraints.ik_target = 2;
+    rig.bones.push(b4);
+    rig.bones[2].constraints.ik_target = 3;
+    let mut k = Keyframes::default();
+    key(&mut k, LENGTH, 1, 0, 60.0);
+    key(&mut k, LENGTH, 3, 0, 45.0);
+    let before = Pose::rest(&rig).rest;
+    // B2 (with B3) into B4: B4 first, then B2 under it and B3 under B2
+    let map = rig.move_bone(&mut k, 1, Place::Into(3)).unwrap();
+    assert_eq!(map, [0, 2, 3, 1]);
+    assert_eq!(family(&rig), named(&[("B1", None), ("B4", None), ("B2", Some("B4")), ("B3", Some("B2"))]));
+    // each rests where it rested
+    let after = Pose::rest(&rig).rest;
+    for (old, new) in map.iter().enumerate() {
+        let (a, b) = (before[old], after[*new]);
+        assert!(near(a.head, b.head) && near(a.tail(), b.tail()), "{a:?} {b:?}");
+    }
+    // targets and keys follow the bones
+    assert_eq!(rig.bones[3].constraints.ik_target, 1);
+    assert_eq!(rig.bones[1].constraints.ik_target, 3);
+    assert_eq!(k.float_at("bs,2", 0), Some(60.0));
+    assert_eq!(k.float_at("bs,1", 0), Some(45.0));
+    assert!(k.channel("bs,3").is_none());
+    // dropped onto itself or a bone under it: nothing
+    let copy = rig.clone();
+    assert!(rig.move_bone(&mut k, 2, Place::Into(3)).is_none());
+    assert!(rig.move_bone(&mut k, 2, Place::Above(2)).is_none());
+    assert_eq!(rig, copy);
+    // B3 out to the top level, last: a root resting where it was
+    let map = rig.move_bone(&mut k, 3, Place::End).unwrap();
+    assert_eq!(map, [0, 1, 2, 3]);
+    assert_eq!(rig.bones[3].parent, NONE);
+    assert!(near(rig.bones[3].position, before[2].head));
+    // above B1: first of all
+    rig.move_bone(&mut k, 3, Place::Above(0)).unwrap();
+    assert_eq!(rig.bones[0].name, "B3");
+    assert_eq!(Pose::rest(&rig).rest[0].head, Pose::rest(&copy).rest[3].head);
+}
+
+#[test]
+fn siblings_reordered_keep_their_values_and_their_keys_follow() {
+    use hierarchy::Place;
+    // B1 with two children, B2 and B3
+    let mut rig = chain();
+    rig.bones[2].parent = 0;
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 1, 4, 1.0);
+    key(&mut k, ROTATION, 2, 4, 2.0);
+    let before = rig.bones.clone();
+    // B3 above B2: B3 then B2, both under B1 as they were
+    let map = rig.move_bone(&mut k, 2, Place::Above(1)).unwrap();
+    assert_eq!(map, [0, 2, 1]);
+    assert_eq!((rig.bones[1].name.as_str(), rig.bones[2].name.as_str()), ("B3", "B2"));
+    assert_eq!((rig.bones[1].position, rig.bones[1].rotation), (before[2].position, before[2].rotation));
+    assert_eq!((rig.bones[2].parent, rig.bones[1].parent), (0, 0));
+    assert_eq!((k.float_at("brot,1", 4), k.float_at("brot,2", 4)), (Some(2.0), Some(1.0)));
+}
+
+#[test]
+fn a_reparented_bones_keys_keep_where_they_put_it_at_their_frames() {
+    use hierarchy::Place;
+    // B1 turned by its keys; B2 on its tail keyed to turn; a loose B4 elsewhere, turned
+    let mut rig = chain();
+    rig.bones.truncate(2);
+    let mut b4 = Bone::new("B4", NONE, Vec2::new(0.0, 300.0));
+    (b4.rotation, b4.length) = (0.3, 80.0);
+    rig.bones.push(b4);
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, 0.0);
+    key(&mut k, ROTATION, 0, 10, 0.8);
+    key(&mut k, ROTATION, 1, 0, 0.5);
+    key(&mut k, ROTATION, 1, 10, 1.5);
+    key(&mut k, X, 1, 0, 1.0);
+    key(&mut k, X, 1, 10, 0.5);
+    key(&mut k, Y, 1, 0, 0.0);
+    key(&mut k, Y, 1, 10, 12.0);
+    let was = |rig: &Bones, k: &Keyframes, bone: usize, f: i64| pose::keyed(rig, k, f)[bone];
+    let (at0, at10) = (was(&rig, &k, 1, 0), was(&rig, &k, 1, 10));
+    // B2 under B4
+    let map = rig.move_bone(&mut k, 1, Place::Into(2)).unwrap();
+    let b2 = map[1];
+    assert_eq!(rig.bones[b2].parent, map[2] as i64);
+    for (f, want) in [(0, at0), (10, at10)] {
+        let got = was(&rig, &k, b2, f);
+        assert!(near(got.head, want.head) && near(got.tail(), want.tail()), "frame {f}: {got:?} {want:?}");
+    }
+}

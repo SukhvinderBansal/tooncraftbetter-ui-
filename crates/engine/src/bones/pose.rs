@@ -86,6 +86,28 @@ pub fn place(b: &Bone, i: usize, local: Local, placed: &[Placed]) -> Placed {
     }
 }
 
+/// Each bone's values at frame `frame` of the host layer, its rotation held in its limits.
+fn limited_locals(rig: &Bones, keys: &Keyframes, frame: i64) -> Vec<Local> {
+    rig.bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let mut local = Local::at(b, i, keys, frame);
+            if let Some(limits) = b.constraints.limits {
+                local.rotation = limited(local.rotation, b.rotation, limits);
+            }
+            local
+        })
+        .collect()
+}
+
+/// Every bone placed as its keys put it at frame `frame` (held in by its limits, each on its
+/// parent so placed), before IK reaches for anything.
+pub fn keyed(rig: &Bones, keys: &Keyframes, frame: i64) -> Vec<Placed> {
+    let locals = limited_locals(rig, keys, frame);
+    placed_all(rig, |i, b| locals.get(i).copied().unwrap_or_else(|| Local::rest(b)))
+}
+
 /// Every bone of `rig` placed from the values `local` gives it, in order.
 fn placed_all(rig: &Bones, local: impl Fn(usize, &Bone) -> Local) -> Vec<Placed> {
     let mut placed = Vec::with_capacity(rig.bones.len());
@@ -125,18 +147,7 @@ impl Pose {
     /// [`Pose::at`] with IK reaching to within `tolerance` pixels.
     pub fn at_within(rig: &Bones, keys: &Keyframes, frame: i64, tolerance: f32) -> Pose {
         let rest = placed_all(rig, |_, b| Local::rest(b));
-        let locals: Vec<Local> = rig
-            .bones
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let mut local = Local::at(b, i, keys, frame);
-                if let Some(limits) = b.constraints.limits {
-                    local.rotation = limited(local.rotation, b.rotation, limits);
-                }
-                local
-            })
-            .collect();
+        let locals = limited_locals(rig, keys, frame);
         let mut posed = placed_all(rig, |i, b| locals.get(i).copied().unwrap_or_else(|| Local::rest(b)));
         ik::solve(rig, &mut posed, &locals, tolerance);
         Pose::of(rig, rest, posed)

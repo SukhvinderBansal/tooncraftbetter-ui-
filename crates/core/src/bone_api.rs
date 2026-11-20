@@ -1,8 +1,9 @@
 //! What the interfaces ask of the bone tool: the left bar it brings while a rig is selected (back,
-//! the transform tool, add, transform), and what it shows over the canvas. Its menu comes as the
-//! transform tool's does.
+//! the transform tool, add, transform), what it shows over the canvas, and the rig's Bone
+//! Hierarchy page. Its menu comes as the transform tool's does; the rig's cards as the effects'.
 
 use crate::Session;
+use crate::editor::bone_cards::BoneHierarchyRow;
 use crate::editor::{BoneBar, BoneGizmo, BoneMode};
 use crate::settings_api::keep_settings;
 
@@ -30,6 +31,18 @@ impl Session {
     /// What the bone tool shows over the canvas.
     pub fn bone_gizmo(&self) -> Option<BoneGizmo> {
         self.edit(|e| e.bone_gizmo())
+    }
+
+    /// The Bone Hierarchy page's rows (pushed by the rig's Edit Bone Hierarchy row), top first:
+    /// each bone followed by those under it. They are dragged as the lists' rows are
+    /// (`list_press` with `LayerList::Bones`).
+    pub fn bone_hierarchy(&self) -> Vec<BoneHierarchyRow> {
+        self.edit(|e| e.bone_hierarchy())
+    }
+
+    /// A row of the Bone Hierarchy page tapped: its bone (`BoneHierarchyRow::bone`) selected.
+    pub fn select_hierarchy_bone(&self, bone: u32) {
+        self.edit(|e| e.select_hierarchy_bone(bone as usize));
     }
 }
 

@@ -103,7 +103,7 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
         session.move_effect(row, from as u32, to as u32);
     }
     let mut bottom = card.bottom();
-    if let Some(settings) = session.effect_card(row) {
+    for settings in session.effect_cards(row) {
         bottom = settings_card(ui, session, state, (left, bottom + 12.0, width), row, &settings);
     }
     bottom
@@ -306,6 +306,72 @@ fn setting_row(
                 if ui.interact(field, key, Sense::click()).clicked() {
                     state.effect_number = Some((spec.control, format!("{value}")));
                 }
+            }
+        }
+        EffectRowKind::Text { text, editable } => {
+            p.text(
+                label_at(r.center().y),
+                Align2::LEFT_CENTER,
+                &spec.label,
+                FontId::proportional(14.0),
+                c(theme().label),
+            );
+            let value = Rect::from_min_max(pos2(r.center().x, r.top() + 8.0), pos2(r.right() - 15.0, r.bottom() - 8.0));
+            let editing = state.effect_text.as_ref().is_some_and(|(k, _)| *k == spec.control);
+            if editing {
+                let mut done = false;
+                if let Some((_, typed)) = state.effect_text.as_mut() {
+                    let edit = ui.put(
+                        value,
+                        egui::TextEdit::singleline(typed)
+                            .font(FontId::proportional(15.0))
+                            .align(Align2::RIGHT_CENTER)
+                            .frame(egui::Frame::NONE),
+                    );
+                    edit.request_focus();
+                    done = edit.lost_focus();
+                }
+                if done && let Some((control, typed)) = state.effect_text.take() {
+                    session.set_effect_text(row, id, control, typed);
+                }
+            } else {
+                p.text(
+                    pos2(value.right(), r.center().y),
+                    Align2::RIGHT_CENTER,
+                    text,
+                    FontId::proportional(15.0),
+                    c(theme().foreground),
+                );
+                if *editable && ui.interact(value, key, Sense::click()).clicked() {
+                    state.effect_text = Some((spec.control, text.clone()));
+                }
+            }
+        }
+        EffectRowKind::Link => {
+            p.text(
+                label_at(r.center().y),
+                Align2::LEFT_CENTER,
+                &spec.label,
+                FontId::proportional(14.0),
+                c(theme().label),
+            );
+            let m = pos2(r.right() - 18.0, r.center().y);
+            p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
+            p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
+            // the one page a link pushes today: the rig's hierarchy
+            if ui.interact(r, key, Sense::click()).clicked() && spec.control == EffectControl::BoneHierarchy {
+                state.bone_hierarchy_page = true;
+                state.effect_choice = None;
+            }
+        }
+        EffectRowKind::Button { fill, ink } => {
+            let b = Rect::from_min_max(pos2(r.left() + 18.0, r.top() + 3.0), pos2(r.right() - 18.0, r.bottom() - 3.0));
+            let response = ui.interact(b, key, Sense::click());
+            let colour = if response.is_pointer_button_down_on() { c(*fill).gamma_multiply(0.8) } else { c(*fill) };
+            p.rect_filled(b, 8, colour);
+            p.text(b.center(), Align2::CENTER_CENTER, &spec.label, semibold(16.0), c(*ink));
+            if response.clicked() {
+                session.press_effect_button(row, id, spec.control);
             }
         }
         EffectRowKind::Fields { fields } => {

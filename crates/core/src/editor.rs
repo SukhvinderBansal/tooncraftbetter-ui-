@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
 mod blend;
+pub mod bone_cards;
 pub mod bone_tool;
 pub mod camera;
 pub mod cell_strip;

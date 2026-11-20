@@ -47,6 +47,23 @@ impl Session {
         self.edit(|e| e.effect_card(row))
     }
 
+    /// The selected effect's settings cards, if it is on the layer shown: its one card, or a
+    /// rig's (while the bone tool is in hand: a warning, the selected bone's Bone and Constraints,
+    /// the row pushing the Bone Hierarchy page, Vector Skinning Mode).
+    pub fn effect_cards(&self, row: bool) -> Vec<EffectCard> {
+        self.edit(|e| e.effect_cards(row))
+    }
+
+    /// Text typed into a row of a settings card (a bone's name).
+    pub fn set_effect_text(&self, row: bool, id: u64, control: EffectControl, text: String) -> bool {
+        self.edit(|e| e.set_effect_text(row, id, control, &text))
+    }
+
+    /// A settings card's button tapped (the rig's warning: a notice says what it means).
+    pub fn press_effect_button(&self, row: bool, id: u64, control: EffectControl) -> bool {
+        self.edit(|e| e.press_effect_button(row, id, control))
+    }
+
     /// A slider moved or a number typed (in the setting's own units).
     pub fn set_effect_number(&self, row: bool, id: u64, control: EffectControl, value: f32) -> bool {
         self.edit(|e| e.set_effect_number(row, id, control, value))

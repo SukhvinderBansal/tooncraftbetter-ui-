@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 
+use tooncraft_engine::bones::hierarchy::Place;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::groups;
 use tooncraft_engine::project::Id;
@@ -96,6 +97,9 @@ pub enum LayerList {
     DrawingLayers,
     /// The timeline's rows (the paper's row stays last).
     Rows,
+    /// The rig's bones on the Bone Hierarchy page (each able to take others under it; never
+    /// swiped).
+    Bones,
 }
 
 /// The picture of a dragged row: its middle, its size and how much it shows.
@@ -290,6 +294,15 @@ pub(super) fn jitter(seed: f64) -> (f32, f32) {
 }
 
 impl ListDrag {
+    /// Its rows' ids made over by `new` (a list whose entries took new ids as they moved).
+    fn renumber(&mut self, new: impl Fn(Id) -> Id) {
+        self.id = new(self.id);
+        for r in self.riding.iter_mut().chain(self.moving.iter_mut()) {
+            *r = new(*r);
+        }
+        self.slides = self.slides.drain().map(|(id, s)| (new(id), s)).collect();
+    }
+
     fn lift_time(&self) -> f64 {
         self.pressed + HOLD_SECONDS
     }
@@ -376,7 +389,7 @@ impl Editor {
         for i in shown {
             let Some(e) = nest.get(i) else { continue };
             let height = match list {
-                LayerList::DrawingLayers => chrome::PANEL_ROW,
+                LayerList::DrawingLayers | LayerList::Bones => chrome::PANEL_ROW,
                 LayerList::Rows => {
                     let keys = if self.keyframe_mode && i == self.layer { self.key_rows().len() } else { 0 };
                     chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW
@@ -457,8 +470,9 @@ impl Editor {
         match drag.phase {
             // moved off before the lift: a swipe when level enough, else nothing
             Phase::Holding if d.length() > HOLD_SLOP => {
+                let swipes = drag.list != LayerList::Bones && level(d);
                 drag.phase =
-                    if level(d) { Phase::Swiping { offset: swipe_offset(d.x), checks: 0 } } else { Phase::Failed };
+                    if swipes { Phase::Swiping { offset: swipe_offset(d.x), checks: 0 } } else { Phase::Failed };
             }
             Phase::Swiping { offset, checks } => {
                 drag.phase = if checks < SWIPE_CHECKS && !level(d) {
@@ -523,8 +537,41 @@ impl Editor {
                     Some((on, How::Below)) => DropOn::Below(on),
                     Some((on, How::Into)) => DropOn::Into(on),
                 };
-                let into = t.on.filter(|(_, how)| *how == How::Into).map(|(on, _)| on);
+                let mut into = t.on.filter(|(_, how)| *how == How::Into).map(|(on, _)| on);
                 let moving = drag.moving.clone();
+                // a bone: moved on the page, the drag following each bone to its new place
+                if list == LayerList::Bones {
+                    let place = match t.on {
+                        None => Place::End,
+                        Some((on, How::Above)) => Place::Above(on as usize),
+                        Some((on, How::Below)) => Place::Below(on as usize),
+                        Some((on, How::Into)) => Place::Into(on as usize),
+                    };
+                    match self.drop_bone(id as usize, place) {
+                        Some(map) => {
+                            let renumber = |old: Id| map.get(old as usize).map_or(old, |&n| n as Id);
+                            into = into.map(renumber);
+                            if let Some(drag) = self.drag.as_mut() {
+                                drag.renumber(renumber);
+                            }
+                        }
+                        None => {
+                            self.call_off(&items, now);
+                            self.changed();
+                            return false;
+                        }
+                    }
+                    let natural = lay(&self.list_items(list), None);
+                    if let Some(drag) = self.drag.as_mut() {
+                        for (rid, top) in natural.iter().filter(|(rid, _)| drag.riding.contains(rid)) {
+                            drag.slides.insert(*rid, Slide::still(*top));
+                        }
+                        drag.retarget(&natural, now, SLIDE_SECONDS);
+                        drag.phase = Phase::Dropping { since: now, from: at, into };
+                    }
+                    self.changed();
+                    return false;
+                }
                 // the camera never goes into a group of rows
                 if list == LayerList::Rows && self.camera_into_group(&moving, t.on) {
                     self.call_off(&items, now);

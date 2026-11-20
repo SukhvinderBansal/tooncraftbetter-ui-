@@ -61,20 +61,24 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => self.selected_drawing_layer(),
             LayerList::Rows => self.layer,
+            LayerList::Bones => self.bone_place(),
         }
     }
 
-    fn secondary_of(&self, list: LayerList) -> &Vec<Id> {
+    /// Those selected beside the selected one (bones never are).
+    fn secondary_of(&self, list: LayerList) -> &[Id] {
         match list {
             LayerList::DrawingLayers => &self.secondary_layers,
             LayerList::Rows => &self.secondary_rows,
+            LayerList::Bones => &[],
         }
     }
 
-    fn secondary_of_mut(&mut self, list: LayerList) -> &mut Vec<Id> {
+    fn secondary_of_mut(&mut self, list: LayerList) -> Option<&mut Vec<Id>> {
         match list {
-            LayerList::DrawingLayers => &mut self.secondary_layers,
-            LayerList::Rows => &mut self.secondary_rows,
+            LayerList::DrawingLayers => Some(&mut self.secondary_layers),
+            LayerList::Rows => Some(&mut self.secondary_rows),
+            LayerList::Bones => None,
         }
     }
 
@@ -160,7 +164,7 @@ impl Editor {
         let nest = self.nest_of(list);
         let Some(at) = nest.iter().position(|e| e.id == id) else { return };
         if at != self.primary_of(list) {
-            let set = self.secondary_of_mut(list);
+            let Some(set) = self.secondary_of_mut(list) else { return };
             match set.iter().position(|s| *s == id) {
                 Some(k) => {
                     set.remove(k);
@@ -170,11 +174,12 @@ impl Editor {
             self.changed();
             return;
         }
-        let set = self.secondary_of(list).clone();
+        let set = self.secondary_of(list).to_vec();
         let Some(next) = nest.iter().position(|e| set.contains(&e.id)) else { return };
         match list {
             LayerList::DrawingLayers => self.select_drawing_layer(next),
             LayerList::Rows => self.select_layer(next),
+            LayerList::Bones => {}
         }
     }
 
@@ -192,6 +197,7 @@ impl Editor {
                         e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)).map(|l| &mut l.locked)
                     }
                     LayerList::Rows => e.clip_mut().and_then(|c| c.layers.get_mut(i)).map(|r| &mut r.locked),
+                    LayerList::Bones => None,
                 };
                 if let Some(l) = slot {
                     changed |= std::mem::replace(l, locked) != locked;
@@ -217,6 +223,7 @@ impl Editor {
             return match list {
                 LayerList::DrawingLayers => self.duplicate_drawing_layer(index),
                 LayerList::Rows => self.duplicate_layer(index),
+                LayerList::Bones => false,
             };
         }
         let nest = self.nest_of(list);
@@ -261,6 +268,7 @@ impl Editor {
                             found
                         })
                     }
+                    LayerList::Bones => None,
                 };
                 if let Some(id) = copied.and_then(|c| c.first().copied()) {
                     chosen = Some(id);
@@ -282,6 +290,7 @@ impl Editor {
             return match list {
                 LayerList::DrawingLayers => self.delete_drawing_layer(index),
                 LayerList::Rows => self.delete_layer(index),
+                LayerList::Bones => false,
             };
         }
         let nest = self.nest_of(list);
@@ -304,6 +313,7 @@ impl Editor {
                             c.layers.remove(i);
                         }
                     }
+                    LayerList::Bones => {}
                 }
             }
             let last = e.nest_of(list).len().saturating_sub(1);
@@ -345,6 +355,7 @@ impl Editor {
                 }
                 self.layer = k;
             }
+            LayerList::Bones => {}
         }
     }
 
@@ -353,6 +364,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => groups::move_block(&mut self.current_drawing_mut()?.layers, from, to),
             LayerList::Rows => groups::move_block(&mut self.clip_mut()?.layers, from, to),
+            LayerList::Bones => None,
         }
     }
 
@@ -388,6 +400,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => self.recentre_layer_groups(&gs),
             LayerList::Rows => self.recentre_row_groups(&gs),
+            LayerList::Bones => false,
         };
     }
 

@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,6 +51,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.BlendPicker
+import io.github.artcraftandroid.tooncraft.core.BoneHierarchyRow
+import io.github.artcraftandroid.tooncraft.core.EffectControl
+import io.github.artcraftandroid.tooncraft.core.LayerList
+import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.Session
@@ -192,6 +197,7 @@ fun PropertiesPanel(
     var symbolLooping by remember { mutableStateOf(false) }
     var clips by remember { mutableStateOf(false) }
     var typefacing by remember { mutableStateOf(false) }
+    var hierarchy by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -239,6 +245,10 @@ fun PropertiesPanel(
         TypefacePage(s, vm, left, top, z.panelWidth, bottom - top, w, bottom) { typefacing = false }
         return
     }
+    if (hierarchy) {
+        BoneHierarchyPage(s, vm, left, top, z.panelWidth, bottom - top) { hierarchy = false }
+        return
+    }
     // the camera: its Transform card, then Resolution and Outside Darkening
     val camera = remember(version) { s.cameraSelected() }
     if (camera) {
@@ -253,7 +263,8 @@ fun PropertiesPanel(
         return
     }
     val cardsTop = if (alone) top + 50f else top + 94f
-    var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
+    val onLink = { c: EffectControl -> if (c == EffectControl.BONE_HIERARCHY) hierarchy = true }
+    var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink) + 12f
     if (y + 150f > bottom) return
     Card(left + 7f, y, cw, 150f, "Blending")
     if (row) {
@@ -408,6 +419,92 @@ private fun PickerPage(
                 }
             }
         }
+    }
+}
+
+/**
+ * The rig's Bone Hierarchy page pushed over the panel ([left], [top], [width] by [height]) by its
+ * Edit Bone Hierarchy row: back to Properties, then the bones as they nest (each moved right for
+ * the bones it sits under, a hook arrow and its name, the selected one lit). A tap selects a bone;
+ * one held and dragged goes under another bone or beside one, with the bones under it (where is
+ * the core's).
+ */
+@Composable
+private fun BoneHierarchyPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, width: Float, height: Float, onBack: () -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    val head = remember { brushSizes() }.editorHeader
+    val version = vm.version
+    // the rig let go: the page goes with it
+    val rig = remember(version) { s.boneBar() != null }
+    if (!rig) {
+        androidx.compose.runtime.SideEffect { onBack() }
+        return
+    }
+    val rows = remember(version) { s.boneHierarchy() }
+    val deepest = rows.maxOfOrNull { it.depth } ?: 0u
+    val indentOf = { r: BoneHierarchyRow -> listIndent(r.depth, deepest, width) }
+    val quiet = remember { MutableInteractionSource() }
+    Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches())
+    Row(
+        Modifier.offset(left.dp, top.dp).size(width.dp, head.dp).background(rgb(t.background3))
+            .clickable(interactionSource = quiet, indication = null, onClick = onBack),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
+        Label("Properties", remember { brushSizes() }.pickerBackSize, rgb(t.secondaryLabel))
+    }
+    val listTop = top + head
+    val drag = rememberListDrag(s, LayerList.BONES)
+    val view = drag.view()
+    val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
+    val latestTops by rememberUpdatedState(List(rows.size) { rowTop(it) })
+    val latestRows by rememberUpdatedState(rows)
+    Box(
+        Modifier.offset(left.dp, listTop.dp).size(width.dp, (height - head).coerceAtLeast(0f).dp).pointerInput(Unit) {
+            listGestures(
+                s,
+                drag,
+                width,
+                visible = { height - head },
+                pick = { _, y -> latestTops.indexOfFirst { y >= it && y < it + z.panelRow }.takeIf { it >= 0 } },
+                onChange = { vm.changed() },
+            ) { i ->
+                latestRows.getOrNull(i)?.let { s.selectHierarchyBone(it.bone) }
+                vm.changed()
+            }
+        },
+    )
+    rows.forEachIndexed { i, r ->
+        val y = listTop + rowTop(i)
+        if (y + z.panelRow > top + height + 0.5f) return@forEachIndexed
+        if (view?.riding?.contains(i.toUInt()) == true) return@forEachIndexed
+        val held = view?.takeIf { it.index.toInt() == i }
+        if (held != null && !held.inPlace) return@forEachIndexed
+        key(r.bone) {
+            MovedRow(left, y, width, z.panelRow, held?.scale ?: 1f, 1f) { BoneRow(r, indentOf(r)) }
+        }
+    }
+    view?.preview?.let { p ->
+        val r = rows.getOrNull(view.index.toInt()) ?: return@let
+        val k = (p.width / width).coerceIn(0.001f, 1f)
+        MovedRow(left + p.x - width / 2f, listTop + p.y - p.height / k / 2f, width, p.height / k, k, p.alpha) { BoneRow(r, indentOf(r)) }
+    }
+}
+
+/** A row of the Bone Hierarchy page, inside a box the row's size, its ground starting [indent] in. */
+@Composable
+private fun BoneRow(r: BoneHierarchyRow, indent: Float) {
+    val t = Look.theme
+    val z = Look.sizes
+    val ground = if (r.selected) t.rowSelected else t.row
+    val ink = rgb(inkOn(ground))
+    Box(Modifier.fillMaxSize().padding(start = indent.dp).background(rgb(ground), RoundedCornerShape(2.dp)))
+    Canvas(Modifier.offset((indent + 31.5f - 19f).dp, (z.panelRow / 2f - 3.5f - 19f).dp).size(38.dp)) {
+        drawIcon(Icon.HIERARCHY_ARROW, ink, rgb(ground))
+    }
+    At(indent + 68.5f, 0f, 200f, z.panelRow) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink) }
     }
 }
 

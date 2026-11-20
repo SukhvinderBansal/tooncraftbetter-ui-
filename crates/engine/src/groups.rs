@@ -135,6 +135,11 @@ pub fn drop_parent<T: Nested>(list: &[T], to: Drop) -> Option<(Option<usize>, us
 /// Moves entry `from` (with what is in it) to `to`; its new place, or none when it can't go there
 /// (inside itself, too deep, outside the list) or would stay where it is.
 pub fn move_block<T: Nested>(list: &mut Vec<T>, from: usize, to: Drop) -> Option<usize> {
+    move_block_within(list, from, to, MOST_DEPTH)
+}
+
+/// [`move_block`] in a list whose entries may nest `most` deep.
+pub fn move_block_within<T: Nested>(list: &mut Vec<T>, from: usize, to: Drop, most: usize) -> Option<usize> {
     let end = block_end(list, from);
     if from >= list.len() {
         return None;
@@ -156,7 +161,7 @@ pub fn move_block<T: Nested>(list: &mut Vec<T>, from: usize, to: Drop) -> Option
     }
     let shift = depth as isize - list.get(from)?.depth() as isize;
     let deepest = list.get(from..end)?.iter().map(Nested::depth).max().unwrap_or(0);
-    if deepest as isize + shift > MOST_DEPTH as isize {
+    if deepest as isize + shift > most as isize {
         return None;
     }
     let landing = if at > from { at - (end - from) } else { at };

@@ -116,6 +116,21 @@ pub enum EffectControl {
     CameraHeight,
     CameraDarkening,
     CameraAlwaysDarken,
+    /// A rig's cards (see `bone_cards`): the warning's button and the targets it names, the Bone
+    /// card's, the Constraints card's, the hierarchy page's row and the vector handles' mode.
+    BoneFeedbackLoop,
+    BoneAffectedTargets,
+    BoneName,
+    BoneStrength,
+    BoneRotationLimits,
+    BoneMinRotation,
+    BoneMaxRotation,
+    BoneIndependentRotation,
+    BoneIkTarget,
+    BoneIgnoredByIk,
+    BoneMaxIkStretching,
+    BoneHierarchy,
+    BoneVectorSkinning,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
@@ -165,6 +180,18 @@ pub enum EffectRowKind {
     Fields {
         fields: Vec<super::camera::FieldInfo>,
     },
+    /// Text typed in, shown plainly at the row's right (`editable` false: only shown).
+    Text {
+        text: String,
+        editable: bool,
+    },
+    /// A row that pushes a page of its own over the panel: its label and a chevron.
+    Link,
+    /// A button across the row, filled with `fill`, its label in `ink` (`0xRRGGBB`).
+    Button {
+        fill: u32,
+        ink: u32,
+    },
 }
 
 /// One row of an effect's settings card.
@@ -173,7 +200,7 @@ pub struct EffectRow {
     pub control: EffectControl,
     pub label: String,
     pub kind: EffectRowKind,
-    /// Its height: 63 for a slider, 47 for the others.
+    /// Its height: 63 for a slider, 50 for a button, 47 for the others.
     pub height: f32,
 }
 
@@ -197,6 +224,8 @@ pub(super) enum Format {
     /// Turns a second.
     Turns,
     Whole,
+    /// A plain number with up to this many decimals.
+    Plain(usize),
 }
 
 fn decimals(v: f32, most: usize) -> String {
@@ -204,13 +233,14 @@ fn decimals(v: f32, most: usize) -> String {
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_owned() } else { s }
 }
 
-fn text(v: f32, f: Format) -> String {
+pub(super) fn text(v: f32, f: Format) -> String {
     match f {
         Format::Px(d) => format!("{}px", decimals(v, d)),
         Format::Percent(d) => format!("{}%", decimals(v * 100.0, d)),
         Format::Angle => format!("{}°", decimals(v.to_degrees(), 0)),
         Format::Turns => format!("{} turns per second", decimals(v, 1)),
         Format::Whole => format!("{}", v.round() as i64),
+        Format::Plain(d) => decimals(v, d),
     }
 }
 
@@ -221,6 +251,10 @@ pub(super) fn slider(control: EffectControl, label: &str, v: f32, (min, max): (f
 
 pub(super) fn row(control: EffectControl, label: &str, kind: EffectRowKind) -> EffectRow {
     EffectRow { control, label: label.to_owned(), kind, height: 47.0 }
+}
+
+pub(super) fn button(control: EffectControl, label: &str, fill: u32, ink: u32) -> EffectRow {
+    EffectRow { control, label: label.to_owned(), kind: EffectRowKind::Button { fill, ink }, height: 50.0 }
 }
 
 pub(super) fn colour(control: EffectControl, label: &str, c: Rgba, alpha: bool) -> EffectRow {
@@ -586,9 +620,22 @@ impl Editor {
         Some(EffectCard { id, title: e.name.clone(), rows: rows(&e.at(self.effect_frame(row))) })
     }
 
+    /// The selected effect's settings cards, if it is on the layer shown: its card, or a rig's
+    /// cards (see `bone_cards`).
+    pub fn effect_cards(&self, row: bool) -> Vec<EffectCard> {
+        let rig = self.effect_pick.and_then(|id| self.effect_list(row)?.iter().find(|x| x.id == id));
+        match rig {
+            Some(e) if matches!(e.kind, EffectKind::Bones(_)) => self.bone_cards(),
+            _ => self.effect_card(row).into_iter().collect(),
+        }
+    }
+
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        if super::bone_cards::is_bone_control(control) {
+            return self.set_bone_number(control, value);
+        }
         if super::camera::is_camera_control(control) {
             return self.set_camera_number(control, value);
         }
@@ -612,6 +659,9 @@ impl Editor {
     /// Sets a switch of effect `id`'s settings.
     pub fn set_effect_flag(&mut self, row: bool, id: Id, control: EffectControl, on: bool) -> bool {
         use EffectControl as C;
+        if super::bone_cards::is_bone_control(control) {
+            return self.set_bone_flag(control, on);
+        }
         if super::camera::is_camera_control(control) {
             return self.set_camera_flag(control, on);
         }
@@ -632,6 +682,9 @@ impl Editor {
     /// Picks option `index` of a list of effect `id`'s settings.
     pub fn choose_effect_option(&mut self, row: bool, id: Id, control: EffectControl, index: usize) -> bool {
         use EffectControl as C;
+        if super::bone_cards::is_bone_control(control) {
+            return self.choose_bone_option(control, index);
+        }
         if super::paths::is_path_control(control) {
             return self.choose_path_option(control, index);
         }
@@ -659,6 +712,16 @@ impl Editor {
             }
             e.kind != before
         })
+    }
+
+    /// Sets the text of a row of effect `id`'s settings (a bone's name).
+    pub fn set_effect_text(&mut self, _row: bool, _id: Id, control: EffectControl, text: &str) -> bool {
+        super::bone_cards::is_bone_control(control) && self.set_bone_text(control, text)
+    }
+
+    /// A button of effect `id`'s settings tapped (the rig's warning).
+    pub fn press_effect_button(&mut self, _row: bool, _id: Id, control: EffectControl) -> bool {
+        super::bone_cards::is_bone_control(control) && self.press_bone_button(control)
     }
 
     /// Sets a colour of effect `id`'s settings (straight alpha); a drop shadow's alpha is its

@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -98,6 +99,7 @@ fun EffectsCards(
     row: Boolean,
     onAdd: () -> Unit,
     onColourWell: (Float, Float) -> Unit,
+    onLink: (EffectControl) -> Unit = {},
 ): Float {
     val t = Look.theme
     val version = vm.version
@@ -153,8 +155,8 @@ fun EffectsCards(
         Box(Modifier.offset((x + 10f).dp, (ly - 1f).dp).size((w - 20f).dp, 2.dp).background(rgb(t.accent1)))
     }
     var bottom = y + height
-    val card = remember(version, row) { s.effectCard(row) }
-    if (card != null) bottom = SettingsCard(s, vm, x, bottom + 12f, w, row, card, onColourWell)
+    val cards = remember(version, row) { s.effectCards(row) }
+    cards.forEach { card -> bottom = SettingsCard(s, vm, x, bottom + 12f, w, row, card, onColourWell, onLink = onLink) }
     return bottom
 }
 
@@ -176,6 +178,7 @@ fun SettingsCard(
     card: EffectCard,
     onColourWell: (Float, Float) -> Unit,
     onTypeface: () -> Unit = {},
+    onLink: (EffectControl) -> Unit = {},
 ): Float {
     val t = Look.theme
     val cardH = settingsCardHeight(card)
@@ -184,7 +187,7 @@ fun SettingsCard(
     }
     var ry = top + settingsCardHead(card)
     card.rows.forEach { spec ->
-        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell, onTypeface)
+        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell, onTypeface, onLink)
         ry += spec.height
     }
     return top + cardH
@@ -203,6 +206,7 @@ private fun SettingRow(
     spec: EffectRow,
     onColourWell: (Float, Float) -> Unit,
     onTypeface: () -> Unit,
+    onLink: (EffectControl) -> Unit,
 ) {
     val t = Look.theme
     when (val k = spec.kind) {
@@ -341,7 +345,8 @@ private fun SettingRow(
             k.fields.forEachIndexed { i, f ->
                 var typed by remember(f.text) { mutableStateOf(f.text) }
                 val commit = {
-                    typed.trim().replace(',', '.').toFloatOrNull()?.let { s.setEffectNumber(row, id, f.control, it) }
+                    // an angle's field shows its degree sign
+                    typed.trim().replace(',', '.').removeSuffix("°").toFloatOrNull()?.let { s.setEffectNumber(row, id, f.control, it) }
                     vm.changed()
                 }
                 Box(
@@ -363,6 +368,53 @@ private fun SettingRow(
                     )
                 }
             }
+        }
+        is EffectRowKind.Text -> {
+            CaptionRow(x, y, w, spec.label, 14f, rgb(t.label))
+            val valueX = x + w / 2f
+            val valueW = w / 2f - 15f
+            if (k.editable) {
+                var typed by remember(k.text) { mutableStateOf(k.text) }
+                val commit = {
+                    if (typed != k.text) s.setEffectText(row, id, spec.control, typed)
+                    vm.changed()
+                }
+                Box(Modifier.offset(valueX.dp, y.dp).size(valueW.dp, spec.height.dp), contentAlignment = Alignment.CenterEnd) {
+                    BasicTextField(
+                        typed,
+                        { typed = it },
+                        Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() },
+                        singleLine = true,
+                        textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commit() }),
+                        cursorBrush = SolidColor(rgb(t.foreground)),
+                    )
+                }
+            } else {
+                At(valueX, y, valueW, spec.height) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) { Label(k.text, 15f, rgb(t.foreground)) }
+                }
+            }
+        }
+        is EffectRowKind.Link -> {
+            At(x + 15f, y, w - 30f, spec.height) {
+                Row(Modifier.fillMaxSize().clickable { onLink(spec.control) }, verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Label(spec.label, 14f, rgb(t.label)) }
+                    Label("›", 17f, rgb(t.icon))
+                }
+            }
+        }
+        is EffectRowKind.Button -> {
+            Box(
+                Modifier.offset((x + 18f).dp, (y + 3f).dp).size((w - 36f).dp, (spec.height - 6f).dp)
+                    .background(rgb(k.fill), RoundedCornerShape(8.dp))
+                    .clickable {
+                        s.pressEffectButton(row, id, spec.control)
+                        vm.changed()
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Label(spec.label, 16f, rgb(k.ink), semibold = true) }
         }
     }
 }

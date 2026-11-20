@@ -717,10 +717,10 @@ impl Editor {
                 self.set_effect_colour(row, id, EffectControl::Colour, c.with_alpha(alpha));
             }
             Well::Path { id, stroke } => {
-                self.set_path_colour(id, stroke, c);
+                self.set_path_colour(id, stroke, c, false);
             }
             Well::Text { id, stroke } => {
-                self.set_text_colour(id, stroke, c);
+                self.set_text_colour(id, stroke, c, false);
             }
         }
     }

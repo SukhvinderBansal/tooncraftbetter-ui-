@@ -137,6 +137,17 @@ pub const UNDO_STEPS: usize = 100;
 /// The gap kept around the canvas when it is fitted to the screen, interface units.
 pub const FIT_MARGIN: f32 = 50.0;
 
+/// A layer the colour button is bound to instead of the brush's colours (the front swatch the
+/// colour the picker edits, the back one the other).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// A text layer: its Color in front, its Stroke Color behind.
+    Text(Id),
+    /// A path layer: its stroke in front and its fill behind, or (`fill_first`: the stroke clear,
+    /// the fill not) the fill in front, the slot the picker starts on going by what shows.
+    Path { id: Id, fill_first: bool },
+}
+
 /// What an undo step puts back: the project and where the editor was in it.
 #[derive(Clone, Debug)]
 struct Snapshot {
@@ -1147,22 +1158,48 @@ impl Editor {
     }
 
     /// The colour the picker and the colour button show: an effect's while one of its wells is
-    /// open, the text's while the colour button is bound to a text layer, else the brush's.
+    /// open, the bound layer's front colour while the colour button is bound to a text or path
+    /// layer, else the brush's.
     pub fn colour(&self) -> Rgba {
         self.effect_colour()
-            .or_else(|| self.colour_bound_text().and_then(|id| self.text_colour(id, false)))
+            .or_else(|| self.colour_bound().and_then(|b| self.bound_colour(b, true)))
             .unwrap_or(self.colour)
     }
 
-    /// The text layer the colour button is bound to: the selected layer while the text tool is in
-    /// hand, when it is a text layer (its Color the first colour, its Stroke Color the second);
-    /// none while a Properties well has the picker.
-    pub(super) fn colour_bound_text(&self) -> Option<Id> {
-        if self.tool != Tool::Text || self.colour_target.is_some() {
+    /// What the colour button is bound to instead of the brush's colours: the selected layer,
+    /// while the text tool is in hand and it is a text layer, or while the transform tool is and
+    /// it is a text or a path layer; none while a Properties well has the picker.
+    pub(super) fn colour_bound(&self) -> Option<Bound> {
+        if self.colour_target.is_some() {
             return None;
         }
-        let i = self.text_index()?;
-        self.current_drawing()?.layers.get(i).map(|l| l.id)
+        let l = self.current_drawing()?.layers.get(self.selected_drawing_layer())?;
+        match self.tool {
+            Tool::Text | Tool::Pointer if l.is_text() => Some(Bound::Text(l.id)),
+            Tool::Pointer if l.is_path() => {
+                let clear = |c: Option<Rgba>| c.is_none_or(|c| (c.a.clamp(0.0, 1.0) * 255.0).round() <= 0.0);
+                let fill_first = clear(self.path_colour(l.id, true)) && !clear(self.path_colour(l.id, false));
+                Some(Bound::Path { id: l.id, fill_first })
+            }
+            _ => None,
+        }
+    }
+
+    /// A bound layer's front (`front`) or back colour at the current frame (see [`Bound`]).
+    fn bound_colour(&self, b: Bound, front: bool) -> Option<Rgba> {
+        match b {
+            Bound::Text(id) => self.text_colour(id, !front),
+            Bound::Path { id, fill_first } => self.path_colour(id, front != fill_first),
+        }
+    }
+
+    /// Sets a bound layer's front or back colour to `c`: as its well does (`exact`: alpha and all,
+    /// for a swap).
+    fn set_bound_colour(&mut self, b: Bound, front: bool, c: Rgba, exact: bool) -> bool {
+        match b {
+            Bound::Text(id) => self.set_text_colour(id, !front, c, exact),
+            Bound::Path { id, fill_first } => self.set_path_colour(id, front != fill_first, c, exact),
+        }
     }
 
     pub fn set_colour(&mut self, c: Rgba) {
@@ -1170,12 +1207,12 @@ impl Editor {
             self.set_target_colour(c);
             return;
         }
-        if let Some(id) = self.colour_bound_text() {
+        if let Some(b) = self.colour_bound() {
             let (h, s, _) = c.to_hsv();
             if s > 0.0 {
                 self.hue = h;
             }
-            self.set_text_colour(id, false, c);
+            self.set_bound_colour(b, true, c, false);
             self.changed();
             return;
         }
@@ -1197,11 +1234,11 @@ impl Editor {
             self.set_target_colour(Rgba::from_hsv(h, s, v));
             return;
         }
-        if let Some(id) = self.colour_bound_text() {
+        if let Some(b) = self.colour_bound() {
             if h.is_finite() {
                 self.hue = h.clamp(0.0, 360.0);
             }
-            self.set_text_colour(id, false, Rgba::from_hsv(h, s, v));
+            self.set_bound_colour(b, true, Rgba::from_hsv(h, s, v), false);
             self.changed();
             return;
         }
@@ -1218,18 +1255,18 @@ impl Editor {
         (self.hue, s, v)
     }
 
-    /// The second colour: the bound text's Stroke Color, else the brush's second colour.
+    /// The second colour: the bound layer's back colour, else the brush's second colour.
     pub fn secondary(&self) -> Rgba {
-        self.colour_bound_text().and_then(|id| self.text_colour(id, true)).unwrap_or(self.secondary)
+        self.colour_bound().and_then(|b| self.bound_colour(b, false)).unwrap_or(self.secondary)
     }
 
-    /// Swaps the two swatches (a bound text's Color and Stroke Color).
+    /// Swaps the two swatches (a bound layer's two colours, alpha and all).
     pub fn swap_colours(&mut self) {
-        if let Some(id) = self.colour_bound_text()
-            && let (Some(fill), Some(stroke)) = (self.text_colour(id, false), self.text_colour(id, true))
+        if let Some(b) = self.colour_bound()
+            && let (Some(front), Some(back)) = (self.bound_colour(b, true), self.bound_colour(b, false))
         {
-            self.set_text_colour(id, false, stroke);
-            self.set_text_colour(id, true, fill);
+            self.set_bound_colour(b, true, back, true);
+            self.set_bound_colour(b, false, front, true);
             self.changed();
             return;
         }

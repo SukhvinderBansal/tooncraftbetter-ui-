@@ -1390,6 +1390,12 @@ de"
         // closing the picker keeps the text's colour among the recent ones
         e.colour_picker_closed();
         assert_eq!(e.recent().first().map(|c| c.rgb_hex()), Some(0x000000));
+        // the transform tool binds it to the text too
+        e.tap_tool(Tool::Pointer);
+        assert_eq!((e.colour().rgb_hex(), e.secondary().rgb_hex()), (0x000000, 0xFF0000));
+        e.set_colour(blue);
+        assert_eq!(art(&e).colour.rgb_hex(), 0x0000FF);
+        e.set_colour(Rgba::BLACK);
         // another tool: the brush's colour again, as it was
         e.tap_tool(Tool::Brush);
         assert_eq!(e.colour().rgb_hex(), 0x0000FF);

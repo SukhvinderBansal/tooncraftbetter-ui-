@@ -1257,6 +1257,13 @@ fn path_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, size:
             session.set_colour(0xE5_43_2B);
             session.add_shape(ShapePreset::Star);
         }
+        // the star put in red (Add Shape picks the transform tool), then a blue picked: the colour
+        // button bound to the star, its fill blue (its stroke clear), the brush's red kept
+        "transform-path-colour" => {
+            session.set_colour(0xE5_43_2B);
+            session.add_shape(ShapePreset::Star);
+            session.set_colour(0x2B_7B_E5);
+        }
         "path-tool" | "path-menu" | "path-modes" => {
             session.set_colour(0x2B_7B_E5);
             session.tap_tool(Tool::Path);

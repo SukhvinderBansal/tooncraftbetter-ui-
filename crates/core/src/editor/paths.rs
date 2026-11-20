@@ -589,13 +589,20 @@ impl Editor {
     }
 
     /// Sets a path layer's fill or stroke colour (straight alpha; a clear one made opaque, so
-    /// what is picked shows), keyed as its sliders are. Changes in a row make one undo step.
-    pub(super) fn set_path_colour(&mut self, id: tooncraft_engine::project::Id, stroke: bool, c: Rgba) -> bool {
+    /// what is picked shows; `exact`: `c` as it is, alpha and all), keyed as its sliders are.
+    /// Changes in a row make one undo step.
+    pub(super) fn set_path_colour(
+        &mut self,
+        id: tooncraft_engine::project::Id,
+        stroke: bool,
+        c: Rgba,
+        exact: bool,
+    ) -> bool {
         let Some(i) = self.current_drawing().and_then(|d| d.layers.iter().position(|l| l.id == id)) else {
             return false;
         };
         let was = self.path_colour(id, stroke).map_or(0.0, |w| w.a);
-        let c = c.clamped().with_alpha(if was > 0.0 { was } else { 1.0 });
+        let c = if exact { c.clamped() } else { c.clamped().with_alpha(if was > 0.0 { was } else { 1.0 }) };
         let keying = self.opacity_keying();
         let channel = if stroke { path_layer::STROKE } else { path_layer::FILL };
         let value = KeyValue::Other(path_layer::fill_value(&Paint::Colour(c)));
@@ -660,6 +667,58 @@ mod tests {
         let mut e = Editor::new(p);
         e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
         e
+    }
+
+    #[test]
+    fn the_transform_tool_binds_the_colour_button_to_a_path_layer() {
+        let green = Rgba::new(0.0, 1.0, 0.0, 1.0);
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let mut e = editor();
+        e.set_colour(green);
+        e.select_drawing_layer(1);
+        let id = e.current_drawing().unwrap().layers[1].id;
+        let stroke = |e: &Editor| e.path_colour(id, true).unwrap();
+        let fill = |e: &Editor| e.path_colour(id, false).unwrap();
+        // another tool: the brush's colours
+        e.tap_tool(Tool::Brush);
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        // the transform tool: the stroke is clear and the fill blue, so the fill is in front
+        e.tap_tool(Tool::Pointer);
+        assert_eq!((e.colour().rgb_hex(), e.colour().a), (0x0000FF, 1.0));
+        assert_eq!(e.secondary().a, 0.0, "the clear stroke behind");
+        // picked: the fill, one undo step for the picking in a row
+        let steps = e.history.len();
+        e.set_colour(red);
+        e.set_colour_hsv(60.0, 1.0, 1.0);
+        assert_eq!((fill(&e).rgb_hex(), stroke(&e).a), (0xFFFF00, 0.0));
+        assert_eq!(e.history.len(), steps + 1);
+        // swapped, alpha and all: the stroke yellow, the fill clear; the stroke in front now
+        e.swap_colours();
+        assert_eq!((stroke(&e).rgb_hex(), stroke(&e).a, fill(&e).a), (0xFFFF00, 1.0, 0.0));
+        assert_eq!(e.colour().rgb_hex(), 0xFFFF00);
+        e.set_colour(red);
+        assert_eq!(stroke(&e).rgb_hex(), 0xFF0000);
+        // both shown: the stroke in front, the fill behind
+        e.swap_colours();
+        e.set_colour(green);
+        assert_eq!((stroke(&e).a, fill(&e).rgb_hex()), (0.0, 0x00FF00));
+        e.swap_colours();
+        assert!(e.edit_path_colour(false));
+        e.set_colour(Rgba::new(0.0, 0.0, 1.0, 1.0));
+        e.end_effect_colour();
+        assert_eq!((e.colour().rgb_hex(), e.secondary().rgb_hex()), (0x00FF00, 0x0000FF));
+        // a Properties well open has the picker first
+        assert!(e.edit_path_colour(false));
+        e.set_colour(red);
+        assert_eq!((fill(&e).rgb_hex(), stroke(&e).rgb_hex()), (0xFF0000, 0x00FF00));
+        e.end_effect_colour();
+        // a group or a pixel layer selected: the brush's colour
+        e.select_drawing_layer(0);
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        e.select_drawing_layer(3);
+        e.set_colour(Rgba::BLACK);
+        e.select_drawing_layer(1);
+        assert_eq!(stroke(&e).rgb_hex(), 0x00FF00, "the path left alone");
     }
 
     fn names(e: &Editor) -> Vec<(String, bool)> {

@@ -383,14 +383,15 @@ impl Editor {
     }
 
     /// Sets a text layer's colour or stroke colour (straight alpha, kept as it was; a clear one
-    /// made opaque, so what is picked shows), keyed as its sliders are. Changes in a row make one
-    /// undo step.
-    pub(super) fn set_text_colour(&mut self, id: Id, stroke: bool, c: Rgba) -> bool {
+    /// made opaque, so what is picked shows; `exact`: `c` as it is, alpha and all), keyed as its
+    /// sliders are. Changes in a row make one undo step.
+    pub(super) fn set_text_colour(&mut self, id: Id, stroke: bool, c: Rgba, exact: bool) -> bool {
         let Some(i) = self.current_drawing().and_then(|d| d.layers.iter().position(|l| l.id == id)) else {
             return false;
         };
         let was = self.text_colour(id, stroke).map_or(0.0, |w| w.a);
-        let value = colour_value(c.clamped().with_alpha(if was > 0.0 { was } else { 1.0 }));
+        let value =
+            colour_value(if exact { c.clamped() } else { c.clamped().with_alpha(if was > 0.0 { was } else { 1.0 }) });
         let keying = self.opacity_keying();
         let (channel, merge) =
             if stroke { (text::STROKE_COLOUR, "stroke color change") } else { (text::COLOUR, "fill color change") };

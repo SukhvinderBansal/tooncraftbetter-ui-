@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 use crate::geom::Vec2;
 use crate::projfile::json::{bool_at, f64_at, get, i64_at, num, number, str_at};
 
+pub mod pose;
+
 /// How the handles of vector points follow the bones they are bent by, as the file numbers it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VectorSkinning {

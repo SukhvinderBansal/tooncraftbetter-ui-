@@ -171,3 +171,152 @@ fn a_rig_effect_reads_and_writes_with_its_bones_channels() {
     let fresh = Effect::new(1, BONES).json("FX", "HOST", "2026-11-20T00:00:00Z");
     assert_eq!((fresh["b"].clone(), fresh["io"].clone(), fresh["Na"].clone()), (json!([]), json!(2), json!("Bones")));
 }
+
+// ---- the pose ----
+
+use super::pose::{Local, Placed, Pose, limited, wrap};
+use crate::easing::Easing;
+use crate::keyframes::{FLOAT, KeyValue};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, PI};
+
+fn near(a: Vec2, b: Vec2) -> bool {
+    a.distance(b) < 1e-3
+}
+
+/// A three-bone chain: B1 from (100, 100) along x, 100 long; B2 on its tail turned down, 50
+/// long; B3 on B2's tail turned back, 20 long.
+fn chain() -> Bones {
+    let mut b1 = Bone::new("B1", NONE, Vec2::new(100.0, 100.0));
+    b1.length = 100.0;
+    let mut b2 = Bone::new("B2", 0, Vec2::new(1.0, 0.0));
+    (b2.rotation, b2.length) = (FRAC_PI_2, 50.0);
+    let mut b3 = Bone::new("B3", 1, Vec2::new(1.0, 0.0));
+    (b3.rotation, b3.length) = (-FRAC_PI_2, 20.0);
+    Bones { bones: vec![b1, b2, b3], vector_skinning: VectorSkinning::Smooth }
+}
+
+fn key(k: &mut Keyframes, name: &str, bone: usize, frame: i64, v: f32) {
+    k.channel_mut(&channel(name, bone), FLOAT).unwrap().set(frame, KeyValue::Float(v), &Easing::default());
+}
+
+#[test]
+fn a_chain_rests_each_bone_on_its_parents_frame() {
+    let pose = Pose::rest(&chain());
+    let heads: Vec<Vec2> = pose.rest.iter().map(|p| p.head).collect();
+    let tails: Vec<Vec2> = pose.rest.iter().map(Placed::tail).collect();
+    for (got, want) in heads.iter().zip([(100.0, 100.0), (200.0, 100.0), (200.0, 150.0)]) {
+        assert!(near(*got, Vec2::new(want.0, want.1)), "{got:?}");
+    }
+    for (got, want) in tails.iter().zip([(200.0, 100.0), (200.0, 150.0), (220.0, 150.0)]) {
+        assert!(near(*got, Vec2::new(want.0, want.1)), "{got:?}");
+    }
+    assert!((pose.rest[2].rotation - 0.0).abs() < 1e-6);
+    // at rest it is posed where it rests: each bone's pull moves nothing
+    assert_eq!(pose.posed, pose.rest);
+    for m in pose.skinning.iter().map(|m| m.unwrap()) {
+        let p = m.apply(Vec2::new(123.0, -45.0));
+        assert!(near(p, Vec2::new(123.0, -45.0)), "{m:?}");
+    }
+    assert_eq!(pose.longest, 100.0);
+    // a child off its parent's axis: x in parent lengths, y in pixels
+    let mut rig = chain();
+    rig.bones[1].position = Vec2::new(0.5, 10.0);
+    rig.bones[0].rotation = FRAC_PI_2;
+    let p = Pose::rest(&rig);
+    assert!(near(p.rest[1].head, Vec2::new(90.0, 150.0)), "{:?}", p.rest[1].head);
+}
+
+#[test]
+fn keys_pose_the_bones_and_children_follow_their_parents() {
+    let rig = chain();
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, FRAC_PI_2);
+    let pose = Pose::at(&rig, &k, 0);
+    let want = [((100.0, 100.0), (100.0, 200.0)), ((100.0, 200.0), (50.0, 200.0)), ((50.0, 200.0), (50.0, 220.0))];
+    for (p, (h, t)) in pose.posed.iter().zip(want) {
+        assert!(near(p.head, Vec2::new(h.0, h.1)) && near(p.tail(), Vec2::new(t.0, t.1)), "{p:?}");
+    }
+    // the rest pose stays where it was laid
+    assert_eq!(pose.rest, Pose::rest(&rig).rest);
+    // each bone's pull takes its rest frame onto its posed one
+    for j in 0..3 {
+        let m = pose.skinning[j].unwrap();
+        assert!(near(m.apply(pose.rest[j].head), pose.posed[j].head));
+        assert!(near(m.apply(pose.rest[j].tail()), pose.posed[j].tail()));
+    }
+    // a parent made longer carries the child on its tail; the child keeps its own length
+    let mut k = Keyframes::default();
+    key(&mut k, LENGTH, 0, 0, 200.0);
+    let pose = Pose::at(&rig, &k, 3);
+    assert!(near(pose.posed[1].head, Vec2::new(300.0, 100.0)));
+    assert_eq!(pose.posed[1].length, 50.0);
+    // the longest length is the rest one's
+    assert_eq!(pose.longest, 100.0);
+    // keys between keys: eased between them, at the host's own frame
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 0, 100.0);
+    key(&mut k, X, 0, 10, 200.0);
+    key(&mut k, Y, 0, 0, 40.0);
+    assert!(near(Pose::at(&rig, &k, 5).posed[0].head, Vec2::new(150.0, 40.0)));
+    assert!(near(Pose::at(&rig, &k, 20).posed[0].head, Vec2::new(200.0, 40.0)));
+    assert_eq!(Local::at(&rig.bones[1], 1, &k, 5), Local::rest(&rig.bones[1]));
+}
+
+#[test]
+fn an_independent_rotation_keeps_its_own_turn_while_riding_on_its_parent() {
+    let mut rig = chain();
+    rig.bones[1].constraints.independent_rotation = true;
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, FRAC_PI_2);
+    let pose = Pose::at(&rig, &k, 0);
+    assert!(near(pose.posed[1].head, Vec2::new(100.0, 200.0)));
+    assert!((pose.posed[1].rotation - FRAC_PI_2).abs() < 1e-6);
+    // its child still turns with it
+    assert!((pose.posed[2].rotation - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn rotation_limits_hold_the_keyed_turn_to_the_nearer_end() {
+    let lim = (-FRAC_PI_3, FRAC_PI_3);
+    assert_eq!(limited(0.5, 0.0, lim), 0.5);
+    assert_eq!(limited(2.0, 0.0, lim), FRAC_PI_3);
+    assert_eq!(limited(-2.0, 0.0, lim), -FRAC_PI_3);
+    // nearer by the way round: past π the lower end is nearer
+    assert_eq!(limited(3.0, 0.0, lim), FRAC_PI_3);
+    assert_eq!(limited(-3.0, 0.0, lim), -FRAC_PI_3);
+    // limits round a rest turn near π: a turn on the arc a whole turn round stays as it is
+    assert_eq!(limited(-3.0, 3.0, (-0.5, 0.5)), -3.0);
+    assert_eq!(limited(-2.0, 3.0, (-0.5, 0.5)), 3.5);
+    assert_eq!(limited(2.0, 3.0, (-0.5, 0.5)), 2.5);
+    // the ends the wrong way round: the upper is the lower then
+    assert_eq!(limited(1.0, 0.0, (0.25, -0.5)), 0.25);
+    assert_eq!(limited(-1.0, 0.0, (0.25, -0.5)), 0.25);
+    assert!((wrap(4.0) - (4.0 - 2.0 * PI)).abs() < 1e-5 && (wrap(-0.5) - -0.5).abs() < 1e-6);
+    // in a pose, only the keyed turn is held in, from the rest turn
+    let mut rig = chain();
+    rig.bones[1].constraints.limits = Some(lim);
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 1, 0, FRAC_PI_2 + 1.5);
+    let pose = Pose::at(&rig, &k, 0);
+    assert!((pose.posed[1].rotation - (FRAC_PI_2 + FRAC_PI_3)).abs() < 1e-6);
+    // the rest pose is never held in
+    rig.bones[1].constraints.limits = Some((0.2, 0.4));
+    assert!((Pose::rest(&rig).posed[1].rotation - FRAC_PI_2).abs() < 1e-6);
+    assert!((Pose::at(&rig, &Keyframes::default(), 0).posed[1].rotation - (FRAC_PI_2 + 0.2)).abs() < 1e-6);
+}
+
+#[test]
+fn a_parent_listed_after_its_child_or_naming_no_bone_leaves_it_on_its_own() {
+    let mut rig = chain();
+    rig.bones[0].parent = 2;
+    rig.bones[1].parent = 1;
+    rig.bones[2].parent = 7;
+    let pose = Pose::rest(&rig);
+    assert!(near(pose.rest[0].head, Vec2::new(100.0, 100.0)));
+    assert!(near(pose.rest[1].head, Vec2::new(1.0, 0.0)));
+    assert!(near(pose.rest[2].head, Vec2::new(1.0, 0.0)));
+    assert!((pose.rest[2].rotation - -FRAC_PI_2).abs() < 1e-6);
+    // a bone resting with no length pulls nothing
+    rig.bones[1].length = 0.0;
+    assert!(Pose::rest(&rig).skinning[1].is_none());
+}

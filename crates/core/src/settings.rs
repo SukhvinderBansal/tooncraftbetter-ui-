@@ -502,6 +502,23 @@ pub struct AppSettings {
     pub selection: SelectionToolPrefs,
     /// The path tool's options.
     pub path: PathToolPrefs,
+    /// The bone tool's options.
+    pub bones: BoneToolPrefs,
+}
+
+/// The bone tool's options kept between runs: its mode (0 add, 1 transform), and whether dragging
+/// a bone's head moves it and dragging its tail stretches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoneToolPrefs {
+    pub mode: u32,
+    pub position: bool,
+    pub scale: bool,
+}
+
+impl Default for BoneToolPrefs {
+    fn default() -> BoneToolPrefs {
+        BoneToolPrefs { mode: 0, position: true, scale: false }
+    }
 }
 
 /// The path tool's options kept between runs: how it draws (0 freehand, 1 ellipse, 2 rectangle,
@@ -612,6 +629,12 @@ impl AppSettings {
             d.cap = code("capStyle", 2.0).unwrap_or(d.cap);
             d.join = code("joinStyle", 2.0).unwrap_or(d.join);
         }
+        if let Some(b) = v.get("bones") {
+            let d = &mut s.bones;
+            d.mode = int(b.get("editMode")).map_or(d.mode, |m| m.round().clamp(0.0, 1.0) as u32);
+            d.position = b.get("positionEditing").and_then(Value::as_bool).unwrap_or(d.position);
+            d.scale = b.get("scaleEditing").and_then(Value::as_bool).unwrap_or(d.scale);
+        }
         s
     }
 
@@ -650,6 +673,11 @@ impl AppSettings {
                 "strokeAlignment": self.path.align,
                 "capStyle": self.path.cap,
                 "joinStyle": self.path.join,
+            },
+            "bones": {
+                "editMode": self.bones.mode,
+                "positionEditing": self.bones.position,
+                "scaleEditing": self.bones.scale,
             },
         })
     }

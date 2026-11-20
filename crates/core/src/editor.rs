@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
 mod blend;
+pub mod bone_tool;
 pub mod camera;
 pub mod cell_strip;
 mod clip_library;
@@ -54,6 +55,7 @@ pub mod text_edit;
 pub(crate) mod transform;
 mod vector;
 
+pub use bone_tool::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use clip_library::{
     ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, LIBRARY_SORTS, LibraryDropTarget, LibraryItemKind,
     LibraryTab,
@@ -88,6 +90,8 @@ pub enum Tool {
     Pipette,
     Text,
     Path,
+    /// The bone tool, in the left bar while a rig is selected (not one of the usual tools).
+    Bone,
 }
 
 impl Tool {
@@ -477,6 +481,8 @@ pub struct Editor {
     sel: selection::SelectionState,
     /// The path tool's options, the points it has selected and its press under way.
     pt: path_tool::PathToolState,
+    /// The bone tool's options, the bone selected and its press under way.
+    bt: bone_tool::BoneToolState,
     /// The text tool's press under way, the text being edited, the last tap (to count taps in a
     /// row) and Settings' Drag in Text Tool (a drag in a box selects).
     text_press: Option<text_edit::TextPress>,
@@ -594,6 +600,7 @@ impl Editor {
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
+            bt: bone_tool::BoneToolState::default(),
             text_press: None,
             text_edit: None,
             last_text_tap: None,
@@ -616,6 +623,11 @@ impl Editor {
     }
 
     pub(crate) fn changed(&mut self) {
+        // the bone tool works on the rig the Effects card has selected: without one it gives way
+        // to the transform tool
+        if self.tool == Tool::Bone && self.rig_host().is_none() {
+            self.tool = Tool::Pointer;
+        }
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -817,6 +829,14 @@ impl Editor {
             let leaving = self.tool == Tool::Pointer;
             // the text being edited is let go
             self.text_edit = None;
+            // the bone rows come and go with the bone tool
+            if (tool == Tool::Bone) != (self.tool == Tool::Bone) {
+                self.key_pick = keys::KeyPick::default();
+            }
+            // a tool of the usual bar lets a selected rig go (its bar holds only the transform tool)
+            if !matches!(tool, Tool::Pointer | Tool::Bone) && self.rig_host().is_some() {
+                self.effect_pick = None;
+            }
             self.tool = tool;
             if tool == Tool::Path {
                 self.path_tool_picked();
@@ -1537,6 +1557,7 @@ impl Editor {
             Tool::Selection => return self.selection_begin(at),
             Tool::Path => return self.path_begin(at),
             Tool::Text => return self.text_begin(at),
+            Tool::Bone => return self.bone_begin(at),
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         if !row.visible || row.locked || !row.holds_drawings() {
@@ -1713,6 +1734,10 @@ impl Editor {
             self.path_to(at);
             return;
         }
+        if self.bone_pressing() {
+            self.bone_to(at);
+            return;
+        }
         if self.text_pressing() {
             self.text_to(at);
             return;
@@ -1803,6 +1828,10 @@ impl Editor {
             self.path_end();
             return;
         }
+        if self.bone_pressing() {
+            self.bone_end();
+            return;
+        }
         if self.text_pressing() {
             self.text_end();
             return;
@@ -1887,6 +1916,7 @@ impl Editor {
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
+            || self.bone_pressing()
             || self.text_pressing()
         {
             self.stroke_end();
@@ -1900,6 +1930,7 @@ impl Editor {
         self.transform_cancel();
         self.selection_cancel();
         self.path_cancel();
+        self.bone_cancel();
         self.text_cancel();
         if let Some(press) = self.filling.take() {
             let threshold = press.threshold_then;
@@ -1918,6 +1949,7 @@ impl Editor {
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
+            || self.bone_pressing()
     }
 
     // ---- the fill tool ----

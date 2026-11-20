@@ -27,8 +27,8 @@ pub struct EffectInfo {
 pub struct EffectChoice {
     pub kind: i64,
     pub name: String,
-    /// Whether it can be added to the layer shown (some layers take only some effects; the
-    /// rigging effects aren't made yet).
+    /// Whether it can be added to the layer shown (some layers take only some effects, one rig
+    /// at most; Mesh, Perspective and Warp aren't made yet).
     pub available: bool,
 }
 
@@ -306,7 +306,7 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
                 slider(C::Seed, "Seed", *seed as f32, (0.0, 4_294_967_296.0), Format::Whole),
             ]
         }
-        // a rig's rows come with the bone tool
+        // a rig's cards are its bones'
         EffectKind::Bones(_) | EffectKind::Other { .. } => Vec::new(),
     }
 }
@@ -418,24 +418,25 @@ fn key_value(k: &EffectKind, c: EffectControl) -> Option<KeyValue> {
 }
 
 /// Whether an effect of `kind` can go on the layer shown (`row`: the row, else its drawing
-/// layer) holding `list`.
-fn addable(kind: i64, row: bool, list: &[Effect]) -> bool {
-    // a rig is read, kept and written, but not offered until the bone tool can lay its bones
-    let made = matches!(EffectKind::new(kind), EffectKind::Other { .. } | EffectKind::Bones(_));
+/// layer; `camera`: the row is the camera) holding `list`.
+fn addable(kind: i64, row: bool, camera: bool, list: &[Effect]) -> bool {
+    let unmade = matches!(EffectKind::new(kind), EffectKind::Other { .. });
     let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
-    let second_bones = kind == effects::BONES && list.iter().any(|e| e.kind.file_kind() == effects::BONES);
-    !made && !(row && modifier_of_points) && !second_bones
+    // one rig a layer, none on the camera
+    let bones = kind == effects::BONES;
+    let second_bones = bones && list.iter().any(|e| e.kind.file_kind() == effects::BONES);
+    !unmade && !(row && modifier_of_points) && !second_bones && !(bones && row && camera)
 }
 
 impl Editor {
     /// The frame of the layer shown that its effects' keys count in: from 0 at its drawing's
     /// first frame, or at the scene's for a row.
-    fn effect_frame(&self, row: bool) -> i64 {
+    pub(super) fn effect_frame(&self, row: bool) -> i64 {
         let start = if row { 1 } else { self.current_drawing().map_or(1, |d| d.start) };
         i64::from(self.frame) - i64::from(start)
     }
 
-    fn effect_list(&self, row: bool) -> Option<&Vec<Effect>> {
+    pub(super) fn effect_list(&self, row: bool) -> Option<&Vec<Effect>> {
         if row {
             self.clip()?.layers.get(self.layer).map(|r| &r.effects)
         } else {
@@ -444,7 +445,7 @@ impl Editor {
         }
     }
 
-    fn effect_list_mut(&mut self, row: bool) -> Option<&mut Vec<Effect>> {
+    pub(super) fn effect_list_mut(&mut self, row: bool) -> Option<&mut Vec<Effect>> {
         if row {
             let layer = self.layer;
             self.clip_mut()?.layers.get_mut(layer).map(|r| &mut r.effects)
@@ -475,6 +476,7 @@ impl Editor {
         let none = Vec::new();
         let list = self.effect_list(row).unwrap_or(&none);
         let has_layer = self.effect_list(row).is_some();
+        let camera = self.camera_selected();
         GROUPS
             .iter()
             .map(|(title, kinds)| EffectGroup {
@@ -484,16 +486,18 @@ impl Editor {
                     .map(|&kind| EffectChoice {
                         kind,
                         name: effects::default_name(kind).to_owned(),
-                        available: has_layer && addable(kind, row, list),
+                        available: has_layer && addable(kind, row, camera, list),
                     })
                     .collect(),
             })
             .collect()
     }
 
-    /// Adds an effect of `kind` after the layer's others and selects it: one undo step.
+    /// Adds an effect of `kind` after the layer's others and selects it: one undo step. A rig
+    /// picks the bone tool to lay its bones.
     pub fn add_effect(&mut self, row: bool, kind: i64) -> bool {
-        let ok = self.effect_list(row).is_some_and(|list| addable(kind, row, list));
+        let camera = self.camera_selected();
+        let ok = self.effect_list(row).is_some_and(|list| addable(kind, row, camera, list));
         if !ok {
             return false;
         }
@@ -507,14 +511,17 @@ impl Editor {
         });
         if done {
             self.effect_pick = Some(id);
+            self.rig_picked();
         }
         done
     }
 
-    /// Selects effect `id` (its settings card shows), or none.
+    /// Selects effect `id` (its settings card shows), or none. A rig picks the bone tool (which
+    /// gives way to the transform tool once no rig is selected).
     pub fn select_effect(&mut self, id: Option<Id>) {
         if self.effect_pick != id {
             self.effect_pick = id;
+            self.rig_picked();
             self.changed();
         }
     }

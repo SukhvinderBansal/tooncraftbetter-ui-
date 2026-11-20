@@ -265,6 +265,7 @@ pub fn label(s: Shortcut) -> &'static str {
             Tool::Pipette => "Pipette",
             Tool::Text => "Text",
             Tool::Path => "Path",
+            Tool::Bone => "Bones",
         },
         S::SmallerBrush => "Decrease Brush Size",
         S::LargerBrush => "Increase Brush Size",
@@ -340,6 +341,8 @@ fn default_combo(s: Shortcut) -> Option<KeyCombo> {
                 Tool::Pipette => "i",
                 Tool::Text => "t",
                 Tool::Path => "p",
+                // the bone tool has no key: it is picked from its own bar
+                Tool::Bone => "",
             },
             false,
             false,

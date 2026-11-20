@@ -320,6 +320,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     crate::camera::overlay(ui, session, canvas);
     crate::transform::gizmo(ui, session, canvas);
     crate::paths::gizmo(ui, session, canvas);
+    crate::bones::gizmo(ui, session, canvas);
     crate::text::keyboard(ui, session, state, canvas);
     crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
     let t = state.now();
@@ -345,7 +346,10 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         );
         p.rect_filled(right, 0, c(theme().background2));
         top_bar(ui, session, state, top, &tools);
-        tool_bar(ui, session, state, left, tools.tool);
+        // while a rig is selected the bone tools take the bar
+        if !crate::bones::bar(ui, session, state, left) {
+            tool_bar(ui, session, state, left, tools.tool);
+        }
         right_bar(ui, session, state, right, &tools);
         if state.layers_open {
             crate::layers::show(ui, session, state, layers_part);

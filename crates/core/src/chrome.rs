@@ -42,6 +42,8 @@ pub struct Theme {
     pub tick_strong: u32,
     /// A disabled button's icon.
     pub disabled: u32,
+    /// The bone bar's back button (the foreground at 35 % over the bars).
+    pub tool_back: u32,
     /// A popover's edge, a menu's separators.
     pub popover_border: u32,
     pub separator: u32,
@@ -168,6 +170,7 @@ pub const DARK: Theme = Theme {
     tick: 0x696969,
     tick_strong: 0xD9D9D9,
     disabled: 0x4A4A4A,
+    tool_back: 0x676767,
     popover_border: 0x373737,
     separator: 0x3C3C3E,
     menu_label: 0xC5C5C5,
@@ -260,6 +263,7 @@ pub const LIGHT: Theme = Theme {
     tick: 0x7C7C7C,
     tick_strong: 0x313131,
     disabled: 0xB2B2B2,
+    tool_back: 0x8D8D8D,
     popover_border: 0xC0C0C0,
     separator: 0xC0C0C2,
     menu_label: 0x444444,

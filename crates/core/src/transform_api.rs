@@ -129,6 +129,11 @@ pub fn transform_action_icon(action: TransformAction) -> Icon {
         TransformAction::PathDelete | TransformAction::KnobDelete => Icon::Trash,
         TransformAction::PathOpen => Icon::OpenPath,
         TransformAction::PathClose => Icon::ClosePath,
+        TransformAction::EditBones => Icon::TransformBone,
+        TransformAction::BonePositionEditing => Icon::BonePosition,
+        TransformAction::BoneScaleEditing => Icon::BoneScale,
+        TransformAction::BoneResetBinding => Icon::ResetTransform,
+        TransformAction::BoneDelete => Icon::Trash,
     }
 }
 

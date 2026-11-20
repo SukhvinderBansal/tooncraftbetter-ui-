@@ -396,6 +396,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     camera_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
+    bones_scene(&session, scene, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -1336,6 +1337,58 @@ fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw
     }
     session.set_keyframe_mode(true);
     state.properties_open = true;
+}
+
+/// The bone tool's scenes over a thick blue stroke: `bones` (a rig added, B1 and B2 laid along the
+/// stroke in add mode, B2 on B1's tail, then B2 turned up in transform mode with keyframe mode on:
+/// the stroke bent with it, B2's rows on top of the layer's), `bones-menu` (the selected B2 tapped:
+/// its menu), `bones-rest` (effects hidden: the rig and the stroke at rest, the bar's back dimmed).
+fn bones_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
+    if !scene.starts_with("bones") {
+        return;
+    }
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    let drag = |points: &[(f32, f32)]| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i + 1 == points.len() => Phase::Up,
+                _ => Phase::Move,
+            };
+            pen(phase, x, y);
+        }
+    };
+    session.set_colour(0x2B_6C_E5);
+    session.set_brush_size(0.5);
+    drag(&[(0.25, 0.42), (0.4, 0.42), (0.55, 0.42), (0.75, 0.42)]);
+    session.set_keyframe_mode(true);
+    // the Bones effect
+    session.add_effect(false, 122);
+    drag(&[(0.3, 0.42), (0.4, 0.42), (0.5, 0.42)]);
+    drag(&[(0.505, 0.425), (0.6, 0.42), (0.7, 0.42)]);
+    session.pick_bone_mode(tooncraft_core::BoneMode::Transform);
+    drag(&[(0.68, 0.42), (0.65, 0.36), (0.62, 0.3)]);
+    match scene {
+        "bones-menu" => {
+            pen(Phase::Down, 0.555, 0.365);
+            pen(Phase::Up, 0.555, 0.365);
+        }
+        "bones-rest" => session.set_effects_enabled(false),
+        _ => {}
+    }
 }
 
 /// The Export page's scenes over a drawn project: `export` (Video), `export-mov`, `export-gif`,

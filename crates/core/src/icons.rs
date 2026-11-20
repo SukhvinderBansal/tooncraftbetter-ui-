@@ -178,6 +178,15 @@ pub enum Icon {
     /// through a point).
     OpenPath,
     ClosePath,
+    /// The bone bar: back (an arrow pointing left), add (a bone and a plus), transform (a bone and
+    /// a pointer).
+    ToolBack,
+    AddBone,
+    TransformBone,
+    /// The bone menu: position editing (a bone under a cross of arrows), scale editing (a bone
+    /// under a slanting arrow).
+    BonePosition,
+    BoneScale,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -975,7 +984,64 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
         Icon::ClosePath => {
             vec![line(&arc(25.0, 27.0, 12.0, 12.0, 0.0, PI * 2.0, 32), 2.0), point_mark(25.0, 15.0)]
         }
+        Icon::ToolBack => {
+            vec![line(&[(36.0, 25.0), (14.5, 25.0)], 2.5), line(&[(23.0, 16.5), (14.5, 25.0), (23.0, 33.5)], 2.5)]
+        }
+        Icon::AddBone => {
+            let mut out = bone((14.0, 33.0), (31.0, 16.0), 3.5, 3.2);
+            out.push(line(&[(33.5, 37.0), (42.5, 37.0)], 2.4));
+            out.push(line(&[(38.0, 32.5), (38.0, 41.5)], 2.4));
+            out
+        }
+        Icon::TransformBone => {
+            let mut out = bone((14.0, 33.0), (31.0, 16.0), 3.5, 3.2);
+            out.push(fill(&[
+                (32.0, 28.0),
+                (41.0, 37.0),
+                (37.1, 37.3),
+                (39.5, 41.8),
+                (37.7, 42.7),
+                (35.3, 38.2),
+                (32.0, 41.2),
+            ]));
+            out
+        }
+        Icon::BonePosition => {
+            let mut out = vec![line(&[(11.0, 18.0), (29.0, 18.0)], 1.8), line(&[(20.0, 9.0), (20.0, 27.0)], 1.8)];
+            out.extend([
+                fill(&[(8.0, 18.0), (12.5, 15.0), (12.5, 21.0)]),
+                fill(&[(32.0, 18.0), (27.5, 15.0), (27.5, 21.0)]),
+                fill(&[(20.0, 6.0), (17.0, 10.5), (23.0, 10.5)]),
+                fill(&[(20.0, 30.0), (17.0, 25.5), (23.0, 25.5)]),
+            ]);
+            out.extend(bone((27.0, 40.0), (38.0, 29.0), 2.6, 2.3));
+            out
+        }
+        Icon::BoneScale => {
+            let mut out =
+                vec![line(&[(12.0, 12.0), (26.0, 26.0)], 1.8), fill(&[(9.0, 9.0), (16.5, 10.5), (10.5, 16.5)])];
+            out.extend(bone((27.0, 40.0), (38.0, 29.0), 2.6, 2.3));
+            out
+        }
     }
+}
+
+/// A bone from `a` to `b`: a shaft `width` wide with two knobs of radius `knob` at each end.
+fn bone(a: (f32, f32), b: (f32, f32), width: f32, knob: f32) -> Vec<IconShape> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy).max(1e-3);
+    let (ux, uy) = (dx / len, dy / len);
+    let (nx, ny) = (-uy, ux);
+    let spread = knob * 0.85;
+    let mut out = vec![line(&[a, b], width)];
+    for (end, outward) in [(a, -1.0f32), (b, 1.0)] {
+        for side in [-1.0f32, 1.0] {
+            let x = end.0 + ux * outward * knob * 0.3 + nx * side * spread;
+            let y = end.1 + uy * outward * knob * 0.3 + ny * side * spread;
+            out.push(disc(x, y, knob));
+        }
+    }
+    out
 }
 
 /// A small diamond marking a path's point at (`x`, `y`).
@@ -1009,6 +1075,7 @@ pub fn tool_icon(tool: crate::Tool) -> Icon {
         crate::Tool::Pipette => Icon::Pipette,
         crate::Tool::Text => Icon::Text,
         crate::Tool::Path => Icon::Path,
+        crate::Tool::Bone => Icon::TransformBone,
     }
 }
 
@@ -1119,6 +1186,11 @@ mod tests {
             Icon::ShapeRounded,
             Icon::OpenPath,
             Icon::ClosePath,
+            Icon::ToolBack,
+            Icon::AddBone,
+            Icon::TransformBone,
+            Icon::BonePosition,
+            Icon::BoneScale,
             Icon::ColourClassic,
             Icon::ColourWheel,
             Icon::ColourValues,
@@ -1168,5 +1240,6 @@ mod tests {
         }
         assert_eq!(tools().len(), 9);
         assert_eq!(tool_icon(crate::Tool::Path), Icon::Path);
+        assert_eq!(tool_icon(crate::Tool::Bone), Icon::TransformBone);
     }
 }

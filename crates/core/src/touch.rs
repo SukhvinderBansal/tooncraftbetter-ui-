@@ -207,7 +207,10 @@ impl Touches {
                     let takes = self.settings.finger_drawing
                         || matches!(
                             e.tool(),
-                            crate::editor::Tool::Pointer | crate::editor::Tool::Path | crate::editor::Tool::Text
+                            crate::editor::Tool::Pointer
+                                | crate::editor::Tool::Path
+                                | crate::editor::Tool::Text
+                                | crate::editor::Tool::Bone
                         );
                     if takes && self.drawing.is_none() && !self.held {
                         self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));

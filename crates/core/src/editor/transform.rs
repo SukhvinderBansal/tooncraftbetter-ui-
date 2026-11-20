@@ -238,6 +238,14 @@ pub enum TransformAction {
     /// The path tool's point menu: the point's closed run opened there, or its open run closed.
     PathOpen,
     PathClose,
+    /// With a layer whose rig has bones: the rig selected, the bone tool picked.
+    EditBones,
+    /// The bone menu: dragging a bone's head moves it (or not), dragging its tail stretches it (or
+    /// not); the bone's bound layers let go; the bone deleted.
+    BonePositionEditing,
+    BoneScaleEditing,
+    BoneResetBinding,
+    BoneDelete,
 }
 
 /// The transform menu: where it points (interface units), how wide it is, and its groups of
@@ -352,7 +360,7 @@ pub(super) struct TransformState {
     pub pivot_editing: bool,
     pub motion_path: bool,
     drag: Option<Drag>,
-    menu: bool,
+    pub(super) menu: bool,
     /// The motion path's picked key (by its place among the position keys; kept whatever the
     /// target), the menu a tap on it or on a knob opened, and whether a
     /// second finger is down while a knob is dragged (the other handle then stays).
@@ -1771,6 +1779,10 @@ impl Editor {
         if self.tool == super::Tool::Path {
             return self.point_menu();
         }
+        // and so does the bone tool's
+        if self.tool == super::Tool::Bone {
+            return self.bone_menu();
+        }
         if self.tool != super::Tool::Pointer || self.playing() {
             return None;
         }
@@ -1842,11 +1854,18 @@ impl Editor {
         if matches!(target, Target::Layer(i) if self.is_symbol_layer(i)) {
             groups.push(vec![item(TransformAction::EditClip, "Edit Clip")]);
         }
+        if matches!(target, Target::Layer(_) | Target::Row(_)) && self.bones_to_edit().is_some() {
+            groups.push(vec![item(TransformAction::EditBones, "Edit Bones")]);
+        }
         Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups })
     }
 
     pub fn close_transform_menu(&mut self) {
-        if std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some() | self.close_point_menu() {
+        if std::mem::replace(&mut self.xf.menu, false)
+            | self.xf.path_menu.take().is_some()
+            | self.close_point_menu()
+            | self.close_bone_menu()
+        {
             self.changed();
         }
     }
@@ -1855,6 +1874,11 @@ impl Editor {
     pub fn transform_action(&mut self, action: TransformAction) -> bool {
         if self.tool == super::Tool::Path {
             let done = self.point_action(action);
+            self.close_transform_menu();
+            return done;
+        }
+        if self.tool == super::Tool::Bone {
+            let done = self.bone_action(action);
             self.close_transform_menu();
             return done;
         }
@@ -1903,7 +1927,13 @@ impl Editor {
                 let i = self.selected_drawing_layer();
                 self.edit_clip(i)
             }
-            TransformAction::PathOpen | TransformAction::PathClose => false,
+            TransformAction::EditBones => self.edit_bones(),
+            TransformAction::PathOpen
+            | TransformAction::PathClose
+            | TransformAction::BonePositionEditing
+            | TransformAction::BoneScaleEditing
+            | TransformAction::BoneResetBinding
+            | TransformAction::BoneDelete => false,
         }
     }
 

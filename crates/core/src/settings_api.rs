@@ -431,6 +431,7 @@ impl State {
                 mode: self.editor.selection_mode().raw(),
             },
             path: self.editor.path_style().prefs(self.editor.path_mode()),
+            bones: self.editor.bone_prefs(),
         }
     }
 
@@ -460,6 +461,11 @@ impl State {
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
         self.editor.set_symbol_context(p.on(Pref::SymbolContext), p.number(Pref::SymbolContextOpacity));
         self.editor.set_light_theme(p.index(Pref::Theme) == 1);
+        self.editor.set_bone_settings(
+            p.on(Pref::ClosestBone),
+            p.get(Pref::BoneColour) as u32,
+            p.get(Pref::SelectedBoneColour) as u32,
+        );
         self.touches.settings = GestureSettings {
             finger_drawing: p.on(Pref::FingerDrawing),
             rotate_with_two_fingers: p.on(Pref::RotateWithFingers),
@@ -840,6 +846,7 @@ impl Session {
             st.editor.set_selection_mode(crate::editor::SelectionMode::from_raw(kept.selection.mode));
             st.editor.set_path_mode(crate::editor::PathMode::from_raw(kept.path.mode));
             st.editor.set_path_style(crate::editor::PathStyle::from_prefs(&kept.path));
+            st.editor.set_bone_prefs(&kept.bones);
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);

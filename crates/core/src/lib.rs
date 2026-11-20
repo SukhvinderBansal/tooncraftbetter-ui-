@@ -11,6 +11,7 @@
 uniffi::setup_scaffolding!();
 
 mod blend_api;
+mod bone_api;
 mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
@@ -77,6 +78,7 @@ pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::camera::{CameraOverlay, FieldInfo, RowAddItem, row_add_label};
 pub use editor::cell_strip::StripPicture;
+pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,

@@ -1146,14 +1146,37 @@ impl Editor {
         dx.atan2(-dy)
     }
 
-    /// The colour the picker shows: an effect's while one of its wells is open, else the brush's.
+    /// The colour the picker and the colour button show: an effect's while one of its wells is
+    /// open, the text's while the colour button is bound to a text layer, else the brush's.
     pub fn colour(&self) -> Rgba {
-        self.effect_colour().unwrap_or(self.colour)
+        self.effect_colour()
+            .or_else(|| self.colour_bound_text().and_then(|id| self.text_colour(id, false)))
+            .unwrap_or(self.colour)
+    }
+
+    /// The text layer the colour button is bound to: the selected layer while the text tool is in
+    /// hand, when it is a text layer (its Color the first colour, its Stroke Color the second);
+    /// none while a Properties well has the picker.
+    pub(super) fn colour_bound_text(&self) -> Option<Id> {
+        if self.tool != Tool::Text || self.colour_target.is_some() {
+            return None;
+        }
+        let i = self.text_index()?;
+        self.current_drawing()?.layers.get(i).map(|l| l.id)
     }
 
     pub fn set_colour(&mut self, c: Rgba) {
         if self.colour_target.is_some() {
             self.set_target_colour(c);
+            return;
+        }
+        if let Some(id) = self.colour_bound_text() {
+            let (h, s, _) = c.to_hsv();
+            if s > 0.0 {
+                self.hue = h;
+            }
+            self.set_text_colour(id, false, c);
+            self.changed();
             return;
         }
         self.colour = c.clamped();
@@ -1174,6 +1197,14 @@ impl Editor {
             self.set_target_colour(Rgba::from_hsv(h, s, v));
             return;
         }
+        if let Some(id) = self.colour_bound_text() {
+            if h.is_finite() {
+                self.hue = h.clamp(0.0, 360.0);
+            }
+            self.set_text_colour(id, false, Rgba::from_hsv(h, s, v));
+            self.changed();
+            return;
+        }
         self.colour = Rgba::from_hsv(h, s, v);
         if h.is_finite() {
             self.hue = h.clamp(0.0, 360.0);
@@ -1187,12 +1218,21 @@ impl Editor {
         (self.hue, s, v)
     }
 
+    /// The second colour: the bound text's Stroke Color, else the brush's second colour.
     pub fn secondary(&self) -> Rgba {
-        self.secondary
+        self.colour_bound_text().and_then(|id| self.text_colour(id, true)).unwrap_or(self.secondary)
     }
 
-    /// Swaps the two swatches.
+    /// Swaps the two swatches (a bound text's Color and Stroke Color).
     pub fn swap_colours(&mut self) {
+        if let Some(id) = self.colour_bound_text()
+            && let (Some(fill), Some(stroke)) = (self.text_colour(id, false), self.text_colour(id, true))
+        {
+            self.set_text_colour(id, false, stroke);
+            self.set_text_colour(id, true, fill);
+            self.changed();
+            return;
+        }
         let primary = self.colour;
         self.set_colour(self.secondary);
         self.secondary = primary;
@@ -1218,7 +1258,7 @@ impl Editor {
     /// The colour goes to the front of the recent ones (taken out first if it was there: the
     /// same at 8 bits a part).
     fn remember_colour(&mut self) {
-        let c = self.colour;
+        let c = self.colour();
         self.recent.retain(|r| r.rgb_hex() != c.rgb_hex());
         self.recent.insert(0, c);
         self.recent.truncate(RECENT_KEPT);

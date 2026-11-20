@@ -1111,10 +1111,11 @@ fn selection_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, 
 /// (its badge) open. `text-typed`: two lines typed into it through the keyboard's events (the
 /// box, its handles and the caret); `text-select`: the same, the word "side" selected by two taps
 /// and a later tap on it opening the edit menu; `text-compose`: an input method composing the
-/// second word (marked). Returns the keyboard's events for the next frame. `size`: the picture's
-/// pixels.
+/// second word (marked); `text-colour`: the colour picked while the text tool is in hand colouring
+/// the text (and the colour button) red before it is typed. Returns the keyboard's events for the
+/// next frame. `size`: the picture's pixels.
 fn text_scene(session: &Session, scene: &str, size: (f32, f32)) -> Vec<egui::Event> {
-    let typing = ["text-typed", "text-select", "text-compose"].contains(&scene);
+    let typing = ["text-typed", "text-select", "text-compose", "text-colour"].contains(&scene);
     if scene != "properties-text" && scene != "layers-text" && !typing {
         return Vec::new();
     }
@@ -1136,6 +1137,10 @@ fn text_scene(session: &Session, scene: &str, size: (f32, f32)) -> Vec<egui::Eve
             time: 0.0,
         });
     }
+    // the colour button now the new text's
+    if scene == "text-colour" {
+        session.set_colour(0xE5_43_2B);
+    }
     let key = |key| egui::Event::Key {
         key,
         physical_key: None,
@@ -1144,7 +1149,7 @@ fn text_scene(session: &Session, scene: &str, size: (f32, f32)) -> Vec<egui::Eve
         modifiers: egui::Modifiers::NONE,
     };
     match scene {
-        "text-typed" | "text-select" => vec![
+        "text-typed" | "text-select" | "text-colour" => vec![
             egui::Event::Text("Sunny side".into()),
             key(egui::Key::Enter),
             egui::Event::Text("up!".into()),

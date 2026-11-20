@@ -1359,4 +1359,49 @@ de"
         assert!(e.undo());
         assert_eq!(art(&e).text, "");
     }
+
+    #[test]
+    fn the_colour_button_is_bound_to_the_text_while_the_text_tool_is_in_hand() {
+        use tooncraft_engine::colour::Rgba;
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let blue = Rgba::new(0.0, 0.0, 1.0, 1.0);
+        let mut e = editor();
+        e.set_colour(blue);
+        // no text layer selected: the brush's colour
+        assert_eq!(e.colour().rgb_hex(), 0x0000FF);
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("Hi");
+        e.end_text_edit();
+        // the new text is black, and so is the button now; the second colour its stroke's
+        assert_eq!(e.colour().rgb_hex(), 0x000000);
+        assert_eq!(e.secondary().rgb_hex(), 0x000000);
+        e.set_colour(red);
+        assert_eq!(art(&e).colour.rgb_hex(), 0xFF0000);
+        e.set_colour_hsv(120.0, 1.0, 1.0);
+        assert_eq!(art(&e).colour.rgb_hex(), 0x00FF00);
+        // one undo step for the picking in a row
+        let steps_before = e.history.len();
+        e.set_colour(red);
+        assert_eq!(e.history.len(), steps_before);
+        // the swatches swapped: Color and Stroke Color
+        e.swap_colours();
+        assert_eq!((art(&e).colour.rgb_hex(), art(&e).stroke_colour.rgb_hex()), (0x000000, 0xFF0000));
+        assert_eq!(e.secondary().rgb_hex(), 0xFF0000);
+        // closing the picker keeps the text's colour among the recent ones
+        e.colour_picker_closed();
+        assert_eq!(e.recent().first().map(|c| c.rgb_hex()), Some(0x000000));
+        // another tool: the brush's colour again, as it was
+        e.tap_tool(Tool::Brush);
+        assert_eq!(e.colour().rgb_hex(), 0x0000FF);
+        e.set_colour(red);
+        assert_eq!(art(&e).colour.rgb_hex(), 0x000000, "the text left alone");
+        // a Properties well open has the picker first
+        e.tap_tool(Tool::Text);
+        assert!(e.edit_text_colour(true));
+        e.set_colour(blue);
+        assert_eq!(art(&e).stroke_colour.rgb_hex(), 0x0000FF);
+        assert_eq!(art(&e).colour.rgb_hex(), 0x000000);
+        e.end_effect_colour();
+        assert_eq!(e.colour().rgb_hex(), 0x000000);
+    }
 }

@@ -2,25 +2,132 @@ package io.github.artcraftandroid.tooncraft.canvas
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.text.InputType
 import android.util.Log
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import androidx.core.view.inputmethod.EditorInfoCompat
 import io.github.artcraftandroid.tooncraft.core.Phase
 import io.github.artcraftandroid.tooncraft.core.PointerKind
 import io.github.artcraftandroid.tooncraft.core.SessionException
+import io.github.artcraftandroid.tooncraft.core.TextInputState
+import io.github.artcraftandroid.tooncraft.core.TextMenuItem
+import io.github.artcraftandroid.tooncraft.ui.clipboardText
+import io.github.artcraftandroid.tooncraft.ui.copyToClipboard
 
 /**
  * The canvas: a surface the core's renderer draws into on its own thread, and the pointers as the
  * system gives them, handed to the core as they come. What they mean (a stroke, a gesture, a tap
- * to undo) is the core's to decide.
+ * to undo) is the core's to decide. While the text tool edits a text, the canvas takes the
+ * keyboard: the soft keyboard types through [TextInput], a hardware keyboard's keys come here.
  */
 @SuppressLint("ViewConstructor")
 class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : SurfaceView(context), SurfaceHolder.Callback {
     private var attached = false
 
+    /** The keyboard shows for a text being edited; what the input method last heard of it. */
+    private var keyboard = false
+    private var told: TextInputState? = null
+
+    /** The input method is in the middle of a batch of changes: it hears of them when the batch ends. */
+    var inputBatch = 0
+
     init {
         holder.addCallback(this)
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    private val inputMethods get() = context.getSystemService(InputMethodManager::class.java)
+
+    override fun onCheckIsTextEditor(): Boolean = vm.session.textEditing()
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val st = vm.session.textInputState() ?: return null
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
+        outAttrs.initialSelStart = st.selectionStart.toInt()
+        outAttrs.initialSelEnd = st.selectionEnd.toInt()
+        EditorInfoCompat.setInitialSurroundingText(outAttrs, st.text)
+        told = st
+        return TextInput(this, vm)
+    }
+
+    /**
+     * The text being edited changed (or editing began or ended): the keyboard shows or goes, and
+     * the input method hears of a new selection, or starts over on a text changed elsewhere (a
+     * tap, the edit menu). [fromInput]: the input method made the change itself.
+     */
+    fun inputChanged(fromInput: Boolean = false) {
+        val imm = inputMethods ?: return
+        if (inputBatch > 0 && !fromInput) return
+        val st = vm.session.textInputState()
+        if (st == null) {
+            if (keyboard) {
+                keyboard = false
+                told = null
+                imm.hideSoftInputFromWindow(windowToken, 0)
+                clearFocus()
+            }
+            return
+        }
+        if (!keyboard) {
+            keyboard = true
+            requestFocus()
+            imm.restartInput(this)
+            imm.showSoftInput(this, 0)
+            return
+        }
+        val before = told
+        told = st
+        if (before == st) return
+        if (!fromInput && before != null && before.text != st.text) {
+            imm.restartInput(this)
+        } else {
+            imm.updateSelection(this, st.selectionStart.toInt(), st.selectionEnd.toInt(), st.composingStart, st.composingEnd)
+        }
+    }
+
+    /** A hardware keyboard's key while a text is edited: typing, the caret's keys, Copy, Cut and Paste. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!vm.session.textEditing() || !textKey(event)) return super.onKeyDown(keyCode, event)
+        return true
+    }
+
+    /** Hands key [event] to the text being edited; whether it was the text's. */
+    fun textKey(event: KeyEvent): Boolean {
+        val s = vm.session
+        val command = event.isCtrlPressed || event.isMetaPressed
+        val name = when (event.keyCode) {
+            KeyEvent.KEYCODE_DEL -> "backspace"
+            KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+            KeyEvent.KEYCODE_DPAD_UP -> "up"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+            KeyEvent.KEYCODE_MOVE_HOME -> "home"
+            KeyEvent.KEYCODE_MOVE_END -> "end"
+            KeyEvent.KEYCODE_A -> if (command) "a" else null
+            else -> null
+        }
+        when {
+            name != null -> s.textKey(name, command, event.isShiftPressed)
+            command && event.keyCode == KeyEvent.KEYCODE_C -> s.textSelected()?.let { copyToClipboard(context, it) }
+            command && event.keyCode == KeyEvent.KEYCODE_X -> s.textMenuPick(TextMenuItem.CUT, null)?.let { copyToClipboard(context, it) }
+            command && event.keyCode == KeyEvent.KEYCODE_V -> clipboardText(context)?.let { s.textInsert(it) }
+            !command && event.unicodeChar >= 0x20 -> s.textInsert(String(Character.toChars(event.unicodeChar)))
+            else -> return false
+        }
+        vm.changed()
+        inputChanged()
+        return true
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
@@ -77,6 +184,12 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         }
         // the bars show what a stroke or tap changed once it ends (undo, the drawing's thumbnail)
         if (e.actionMasked != MotionEvent.ACTION_MOVE) vm.changed() else vm.moved()
+        // a tap with the text tool may start or end editing a text: the keyboard follows
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            inputChanged()
+            // (a keyboard put away by hand comes back with a tap on the text)
+            if (keyboard && e.actionMasked == MotionEvent.ACTION_UP) inputMethods?.showSoftInput(this, 0)
+        }
         return true
     }
 

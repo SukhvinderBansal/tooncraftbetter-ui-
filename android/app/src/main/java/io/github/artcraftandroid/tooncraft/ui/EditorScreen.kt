@@ -134,13 +134,18 @@ fun EditorScreen(vm: CanvasViewModel) {
         val side = if (fullscreen) 0f else z.sideBar
         SideEffect { s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density) }
 
-        AndroidView(factory = { CanvasSurfaceView(it, vm) }, modifier = Modifier.fillMaxSize())
+        val canvasView = remember { mutableStateOf<CanvasSurfaceView?>(null) }
+        AndroidView(factory = { CanvasSurfaceView(it, vm).also { v -> canvasView.value = v } }, modifier = Modifier.fillMaxSize())
+        // the keyboard follows the text being edited (shown, told of changes, gone with the editing)
+        LaunchedEffect(version) { canvasView.value?.inputChanged() }
         // the transform tool's gizmo over the canvas, under the bars
         TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
         // the outline of the area the selection tool is drawing
         SelectionOutlineOverlay(s, vm)
         // the path tool's points over the selected path layer
         PathGizmoOverlay(s, vm)
+        // the text tool's box over the text being edited
+        TextGizmoOverlay(s, vm)
 
         if (fullscreen) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
@@ -291,7 +296,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.SOFT_EDGE -> SoftEdgePopover(s, vm, w) { popover = null }
             Popover.ADD_SHAPE -> AddShapePopover(s, vm, h, anchor.y) { popover = null }
             Popover.PATH_MODES -> PathModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
-            null -> TransformMenuPopover(s, vm, w)
+            null -> {
+                TransformMenuPopover(s, vm, w)
+                TextMenuPopover(s, vm, w)
+            }
         }
         // Perspective or Warp picked on a layer without a selection: edit its whole content?
         val scalingAsk = remember(version) { s.scalingPrompt() }

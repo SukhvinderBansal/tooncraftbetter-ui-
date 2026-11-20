@@ -67,7 +67,7 @@ pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use shapes::{ICON_BOX, ShapePreset, preset_picture};
 pub use symbols::{LOOP_MODES, SymbolCard, SymbolPath};
-pub use text_edit::{TextGizmo, TextMenuItem, TextMove, TextQuad};
+pub use text_edit::{TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad};
 pub use transform::{
     GizmoLine, GizmoPoint, GizmoPolyline, ScalingMode, TransformAction, TransformField, TransformGizmo, TransformMenu,
     TransformMenuItem, TransformValues,

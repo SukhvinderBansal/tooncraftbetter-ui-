@@ -53,6 +53,8 @@ import io.github.artcraftandroid.tooncraft.core.transformOptionLefts
 private val looks = transformLooks()
 
 /** One of the gizmo's handles: a grey ring round a dark one round a light middle. */
+fun DrawScope.gizmoHandle(p: GizmoPoint) = handle(p)
+
 private fun DrawScope.handle(p: GizmoPoint) {
     val u = density
     val c = Offset(p.x * u, p.y * u)

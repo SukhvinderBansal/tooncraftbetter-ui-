@@ -3,7 +3,7 @@
 //! caret moves, composition and the menu's items.
 
 use crate::Session;
-use crate::editor::{TextGizmo, TextMenuItem, TextMove, text_edit};
+use crate::editor::{TextGizmo, TextInputState, TextMenuItem, TextMove, text_edit};
 
 /// The text box's sizes and colours (colours 0xAARRGGBB; sizes in interface units).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -121,6 +121,27 @@ impl Session {
     /// clipboard for Copy and Cut.
     pub fn text_menu_pick(&self, item: TextMenuItem, paste: Option<String>) -> Option<String> {
         self.edit(|e| e.text_menu_pick(item, paste))
+    }
+
+    /// What an input method sees of the text being edited: the text, the selection and the part
+    /// being composed, in UTF-16 units (as Android counts text); none while none is edited.
+    pub fn text_input_state(&self) -> Option<TextInputState> {
+        self.edit(|e| e.text_input_state())
+    }
+
+    /// An input method sets the selection from `start` to `end` (the caret), UTF-16 units.
+    pub fn text_select_range(&self, start: u32, end: u32) -> bool {
+        self.edit(|e| e.text_select_range(start, end))
+    }
+
+    /// An input method marks characters `start..end` (UTF-16 units) as being composed.
+    pub fn text_compose_region(&self, start: u32, end: u32) -> bool {
+        self.edit(|e| e.text_compose_region(start, end))
+    }
+
+    /// An input method deletes `before` UTF-16 units before the selection and `after` after it.
+    pub fn text_delete_around(&self, before: u32, after: u32) -> bool {
+        self.edit(|e| e.text_delete_around(before, after))
     }
 
     /// Stops editing (the keyboard goes).

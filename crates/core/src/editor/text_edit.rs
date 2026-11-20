@@ -177,6 +177,38 @@ fn stops(s: &str) -> Vec<usize> {
     v
 }
 
+/// Byte `at` of `s` counted in UTF-16 units (as Android's text counts).
+pub(crate) fn utf16_at(s: &str, at: usize) -> u32 {
+    let at = at.min(s.len());
+    s.char_indices().take_while(|(i, _)| *i < at).map(|(_, c)| c.len_utf16() as u32).sum()
+}
+
+/// The byte of `s` at `units` UTF-16 units from its start (inside a character: that character's
+/// start; past the end: the end).
+pub(crate) fn byte_at_utf16(s: &str, units: u32) -> usize {
+    let mut counted = 0u32;
+    for (i, c) in s.char_indices() {
+        let next = counted + c.len_utf16() as u32;
+        if next > units {
+            return i;
+        }
+        counted = next;
+    }
+    s.len()
+}
+
+/// What an input method sees of the text being edited, counted in UTF-16 units: the text, the
+/// selection (its start may be after its end: the caret is the end) and the part being composed
+/// (both -1 when none).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TextInputState {
+    pub text: String,
+    pub selection_start: u32,
+    pub selection_end: u32,
+    pub composing_start: i32,
+    pub composing_end: i32,
+}
+
 /// The word round byte `at` of `s` (letters and digits), or the character there.
 fn word_at(s: &str, at: usize) -> (usize, usize) {
     let is_word = |c: char| c.is_alphanumeric() || c == '\'' || c == '_';
@@ -686,6 +718,66 @@ impl Editor {
         true
     }
 
+    /// What an input method sees of the text being edited (UTF-16 units).
+    pub fn text_input_state(&self) -> Option<TextInputState> {
+        let (e, _) = self.text_edit_index()?;
+        let text = self.edited_text()?;
+        let (composing_start, composing_end) = match e.marked {
+            Some((a, b)) => (utf16_at(&text, a) as i32, utf16_at(&text, b) as i32),
+            None => (-1, -1),
+        };
+        Some(TextInputState {
+            selection_start: utf16_at(&text, e.anchor),
+            selection_end: utf16_at(&text, e.caret),
+            composing_start,
+            composing_end,
+            text,
+        })
+    }
+
+    /// An input method sets the selection, from `start` to `end` (the caret), UTF-16 units; what
+    /// is being composed stays marked.
+    pub fn text_select_range(&mut self, start: u32, end: u32) -> bool {
+        let Some(text) = self.edited_text() else { return false };
+        let (anchor, caret) = (byte_at_utf16(&text, start), byte_at_utf16(&text, end));
+        let Some(e) = self.text_edit.as_mut() else { return false };
+        (e.anchor, e.caret, e.menu) = (anchor, caret, false);
+        self.changed();
+        true
+    }
+
+    /// An input method marks characters `start..end` (UTF-16 units) as being composed (none when
+    /// the range is empty).
+    pub fn text_compose_region(&mut self, start: u32, end: u32) -> bool {
+        let Some(text) = self.edited_text() else { return false };
+        let (a, b) = (byte_at_utf16(&text, start.min(end)), byte_at_utf16(&text, start.max(end)));
+        let Some(e) = self.text_edit.as_mut() else { return false };
+        e.marked = (a < b).then_some((a, b));
+        self.changed();
+        true
+    }
+
+    /// An input method deletes `before` UTF-16 units before the selection and `after` after it,
+    /// the selection kept (as one change of the text with the typing round it).
+    pub fn text_delete_around(&mut self, before: u32, after: u32) -> bool {
+        let (Some((e, _)), Some(text)) = (self.text_edit_index(), self.edited_text()) else { return false };
+        let (lo, hi) = (e.caret.min(e.anchor), e.caret.max(e.anchor));
+        let from = byte_at_utf16(&text, utf16_at(&text, lo).saturating_sub(before));
+        let to = byte_at_utf16(&text, utf16_at(&text, hi).saturating_add(after));
+        let mut done = false;
+        if to > hi {
+            done |= self.replace_text(hi, to, "", false);
+        }
+        if from < lo {
+            done |= self.replace_text(from, lo, "", false);
+        }
+        if done && let Some(edit) = self.text_edit.as_mut() {
+            let (anchor, caret) = if e.caret >= e.anchor { (from, from + hi - lo) } else { (from + hi - lo, from) };
+            (edit.anchor, edit.caret) = (anchor, caret);
+        }
+        done
+    }
+
     /// The selected part of the edited text, if any.
     pub fn text_selected(&self) -> Option<String> {
         let (a, b) = self.text_selection().filter(|(a, b)| a != b)?;
@@ -830,7 +922,23 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::word_at;
+    use super::{byte_at_utf16, utf16_at, word_at};
+
+    #[test]
+    fn utf16_units_and_bytes_count_each_other() {
+        // "a", an e acute (2 bytes, 1 unit), a flag of two symbols (8 bytes, 4 units), "b"
+        let s = "a\u{e9}\u{1f1eb}\u{1f1f7}b";
+        assert_eq!(utf16_at(s, 0), 0);
+        assert_eq!(utf16_at(s, 1), 1);
+        assert_eq!(utf16_at(s, 3), 2);
+        assert_eq!(utf16_at(s, 7), 4);
+        assert_eq!(utf16_at(s, s.len()), 7);
+        assert_eq!(byte_at_utf16(s, 2), 3);
+        assert_eq!(byte_at_utf16(s, 4), 7);
+        // inside a symbol's pair: its start; past the end: the end
+        assert_eq!(byte_at_utf16(s, 3), 3);
+        assert_eq!(byte_at_utf16(s, 99), s.len());
+    }
 
     #[test]
     fn a_word_is_its_letters_or_else_the_character_there() {
@@ -1208,5 +1316,47 @@ de"
         );
         assert!(!e.text_key("b", false, false), "letters come as text, not keys");
         assert!(!e.text_key("tab", false, false));
+    }
+
+    #[test]
+    fn an_input_method_reads_selects_marks_and_deletes_in_utf16_units() {
+        let mut e = editor();
+        assert!(e.text_input_state().is_none());
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("ca\u{e9} \u{1f600}x");
+        // "cae" with an acute e, a space, a face, "x": the e one unit, the face two
+        let st = e.text_input_state().unwrap();
+        assert_eq!((st.selection_start, st.selection_end, st.composing_start), (7, 7, -1));
+        assert_eq!(st.text.encode_utf16().count(), 7);
+        // composing "yz" in place of a selection of the face
+        assert!(e.text_select_range(4, 6));
+        assert_eq!(e.text_selected().as_deref(), Some("\u{1f600}"));
+        assert!(e.text_compose("yz"));
+        let st = e.text_input_state().unwrap();
+        assert_eq!((st.selection_start, st.selection_end, st.composing_start, st.composing_end), (6, 6, 4, 6));
+        assert_eq!(art(&e).text, "ca\u{e9} yzx");
+        e.text_finish_compose();
+        // an existing word marked as being composed, then replaced
+        assert!(e.text_compose_region(0, 3));
+        assert_eq!(e.text_input_state().unwrap().composing_end, 3);
+        assert!(e.text_compose("cafe"));
+        assert_eq!(art(&e).text, "cafe yzx");
+        e.text_finish_compose();
+        assert!(e.text_compose_region(2, 2));
+        assert_eq!(e.text_input_state().unwrap().composing_start, -1);
+        // deleting round the caret (after "cafe y"), the caret kept between what stays
+        assert!(e.text_select_range(6, 6));
+        assert!(e.text_delete_around(2, 1));
+        assert_eq!(art(&e).text, "cafex");
+        let st = e.text_input_state().unwrap();
+        assert_eq!((st.selection_start, st.selection_end), (4, 4));
+        // round a selection: it stays selected
+        assert!(e.text_select_range(1, 3));
+        assert!(e.text_delete_around(1, 1));
+        assert_eq!(art(&e).text, "afx");
+        assert_eq!(e.text_selected().as_deref(), Some("af"));
+        // one undo step for all the typing
+        assert!(e.undo());
+        assert_eq!(art(&e).text, "");
     }
 }

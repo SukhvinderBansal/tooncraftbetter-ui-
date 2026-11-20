@@ -80,8 +80,8 @@ pub use editor::{
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
     KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, ListDragView, PathMode,
     PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, ShapePreset,
-    SymbolCard, SymbolPath, TextGizmo, TextMenuItem, TextMove, TextQuad, TimelineInfo, Tool, TransformAction,
-    TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad, TimelineInfo, Tool,
+    TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{

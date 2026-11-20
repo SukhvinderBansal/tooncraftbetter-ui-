@@ -243,8 +243,9 @@ fun PropertiesPanel(
         Card(left + 7f, y + 143f, cw, 87f, "Group")
         ChoiceRow(left + 7f, y + 183f, cw, "Loop Mode", loop.label) { looping = true }
     }
-    // a path layer: its Corner Radius, Path Style and Trim cards
-    val pathCards = remember(version) { if (!row) s.pathCards() else emptyList() }
+    // a path layer: its Corner Radius, Path Style and Trim cards; a text layer: its Font, Style,
+    // Layout and Trim cards
+    val pathCards = remember(version) { if (!row) s.pathCards() + s.textCards() else emptyList() }
     var py = y + 143f
     pathCards.forEach { card ->
         if (py + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell)

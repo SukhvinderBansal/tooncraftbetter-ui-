@@ -87,6 +87,9 @@ impl Session {
             EffectControl::PathFill | EffectControl::PathStroke => {
                 e.edit_path_colour(control == EffectControl::PathStroke)
             }
+            EffectControl::TextColor | EffectControl::TextStrokeColor => {
+                e.edit_text_colour(control == EffectControl::TextStrokeColor)
+            }
             _ => e.edit_effect_colour(row, id),
         })
     }
@@ -97,6 +100,13 @@ impl Session {
     /// `edit_card_colour`).
     pub fn path_cards(&self) -> Vec<EffectCard> {
         self.edit(|e| e.path_cards())
+    }
+
+    /// The Properties panel's cards for a selected text layer, after its Transform card: Font,
+    /// Style, Layout and Trim; none for another layer. Their rows change through the effects'
+    /// calls (`set_effect_number`, `choose_effect_option`, `edit_card_colour`).
+    pub fn text_cards(&self) -> Vec<EffectCard> {
+        self.edit(|e| e.text_cards())
     }
 
     /// The colour picker closed: it goes back to the brush's colour.

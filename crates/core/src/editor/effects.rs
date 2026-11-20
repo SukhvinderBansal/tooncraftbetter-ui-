@@ -100,14 +100,26 @@ pub enum EffectControl {
     PathStartTrim,
     PathEndTrim,
     PathCornerRadius,
+    /// A text layer's cards (see `text`).
+    TextTypeface,
+    TextStyle,
+    TextFontSize,
+    TextColor,
+    TextStrokeColor,
+    TextStrokeWidth,
+    TextAlignment,
+    TextLineSpacing,
+    TextLetterSpacing,
+    TextEndTrim,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
-/// drawing layer), or a path layer's fill or stroke.
+/// drawing layer), a path layer's fill or stroke, or a text layer's colour or stroke colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Well {
     Effect { row: bool, id: Id },
     Path { id: Id, stroke: bool },
+    Text { id: Id, stroke: bool },
 }
 
 /// What a settings row shows.
@@ -561,6 +573,9 @@ impl Editor {
         if super::paths::is_path_control(control) {
             return self.set_path_number(control, value);
         }
+        if super::text::is_text_control(control) {
+            return self.set_text_number(control, value);
+        }
         self.change_effect(row, id, "effect number", |e, local| {
             let mut now = e.at(local);
             if !set_number(&mut now, control, value) {
@@ -594,6 +609,9 @@ impl Editor {
         use EffectControl as C;
         if super::paths::is_path_control(control) {
             return self.choose_path_option(control, index);
+        }
+        if super::text::is_text_control(control) {
+            return self.choose_text_option(control, index);
         }
         self.change_effect(row, id, "effect option", |e, _| {
             let before = e.kind.clone();
@@ -686,6 +704,7 @@ impl Editor {
                 colour_of(&e.at(self.effect_frame(row)))
             }
             Well::Path { id, stroke } => self.path_colour(id, stroke),
+            Well::Text { id, stroke } => self.text_colour(id, stroke),
         }
     }
 
@@ -699,6 +718,9 @@ impl Editor {
             }
             Well::Path { id, stroke } => {
                 self.set_path_colour(id, stroke, c);
+            }
+            Well::Text { id, stroke } => {
+                self.set_text_colour(id, stroke, c);
             }
         }
     }

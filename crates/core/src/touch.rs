@@ -202,9 +202,13 @@ impl Touches {
                     None => self.tap = Some(Tap { started: ev.time, fingers: n, moved: false }),
                 }
                 if n == 1 {
-                    // the transform and path tools take a finger whatever the drawing setting says
+                    // the transform, path and text tools take a finger whatever the drawing setting
+                    // says
                     let takes = self.settings.finger_drawing
-                        || matches!(e.tool(), crate::editor::Tool::Pointer | crate::editor::Tool::Path);
+                        || matches!(
+                            e.tool(),
+                            crate::editor::Tool::Pointer | crate::editor::Tool::Path | crate::editor::Tool::Text
+                        );
                     if takes && self.drawing.is_none() && !self.held {
                         self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));
                     }

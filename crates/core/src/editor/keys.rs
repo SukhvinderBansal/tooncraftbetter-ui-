@@ -6,6 +6,7 @@ use tooncraft_engine::easing::Easing;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::DrawingLayer;
+use tooncraft_engine::text;
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path_layer;
 
@@ -23,7 +24,8 @@ pub const KEY_ROWS: [(&str, &[&str]); 4] = [
 /// The property rows `layer` shows, top to bottom: their names and the channels each stands for.
 /// A path layer adds Control Points and Corner Radius (one row each for all its points; an older
 /// file's whole-path keys as Control Points alone), Fill Color, Stroke Color, Stroke Width, Start
-/// Trim and End Trim after Opacity.
+/// Trim and End Trim after Opacity; a text layer Font Size, Line Spacing, Letter Spacing, Color,
+/// Stroke Color, Stroke Width and Trim.
 fn key_row_specs(layer: Option<&DrawingLayer>) -> Vec<(String, Vec<String>)> {
     let own = |label: &str, ids: &[&str]| (label.to_owned(), ids.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
     let mut rows: Vec<(String, Vec<String>)> = KEY_ROWS.iter().map(|(label, ids)| own(label, ids)).collect();
@@ -48,6 +50,19 @@ fn key_row_specs(layer: Option<&DrawingLayer>) -> Vec<(String, Vec<String>)> {
             ("Stroke Width", path_layer::STROKE_WIDTH),
             ("Start Trim", path_layer::START_TRIM),
             ("End Trim", path_layer::END_TRIM),
+        ] {
+            rows.push(own(label, &[id]));
+        }
+    }
+    if layer.text.is_some() {
+        for (label, id) in [
+            ("Font Size", text::FONT_SIZE),
+            ("Line Spacing", text::LINE_SPACING),
+            ("Letter Spacing", text::LETTER_SPACING),
+            ("Color", text::COLOUR),
+            ("Stroke Color", text::STROKE_COLOUR),
+            ("Stroke Width", text::STROKE_WIDTH),
+            ("Trim", text::END_TRIM),
         ] {
             rows.push(own(label, &[id]));
         }
@@ -95,6 +110,9 @@ pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Optio
     if let Some(v) = layer.path.as_ref().and_then(|art| art.value_at(&layer.keyframes, channel, local)) {
         return Some(v);
     }
+    if let Some(v) = layer.text.as_ref().and_then(|art| art.value_at(&layer.keyframes, channel, local)) {
+        return Some(v);
+    }
     value_of(&layer.transform, layer.opacity, &layer.keyframes, channel, local)
 }
 
@@ -136,7 +154,12 @@ pub(super) fn key(
     easing: &Easing,
     first: Option<KeyValue>,
 ) {
-    let Some(c) = k.channel_mut(channel, kind_of(channel)) else { return };
+    // a colour (`{"r", "g", "b", "a"}`: a text layer's) is kept as one, whatever its channel's id
+    let kind = match &value {
+        KeyValue::Other(v) if v.get("r").is_some() => keyframes::RGBA,
+        _ => kind_of(channel),
+    };
+    let Some(c) = k.channel_mut(channel, kind) else { return };
     if c.keys.is_empty()
         && local != 0
         && let Some(base) = first
@@ -353,7 +376,7 @@ impl Editor {
 
 /// A path layer whose keys changed draws its picture again (for the frame it shows).
 fn redraw_path(l: &mut DrawingLayer, changed: bool) {
-    if changed && l.is_path() {
+    if changed && (l.is_path() || l.is_text()) {
         l.redraw();
     }
 }

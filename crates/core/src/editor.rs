@@ -458,6 +458,8 @@ pub struct Editor {
     sel: selection::SelectionState,
     /// The path tool's options, the points it has selected and its press under way.
     pt: path_tool::PathToolState,
+    /// The text tool's press under way.
+    text_press: Option<text::TextPress>,
     /// What Copy put by for Paste (kept while other projects are opened), and the project it came
     /// from (by its UUID).
     clipboard: Option<clipboard::Copied>,
@@ -567,6 +569,7 @@ impl Editor {
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
+            text_press: None,
             clipboard: None,
             clipboard_from: String::new(),
             drag: None,
@@ -1436,7 +1439,7 @@ impl Editor {
             Tool::Pointer => return self.transform_begin(at),
             Tool::Selection => return self.selection_begin(at),
             Tool::Path => return self.path_begin(at),
-            _ => return false,
+            Tool::Text => return self.text_begin(at),
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         if !row.visible || row.locked || row.is_group() {
@@ -1613,6 +1616,10 @@ impl Editor {
             self.path_to(at);
             return;
         }
+        if self.text_pressing() {
+            self.text_to(at);
+            return;
+        }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
         let Some((back, turn)) = self.stroke.as_ref().map(|s| (s.back, s.turn)) else { return };
         let p = back.apply(p);
@@ -1699,6 +1706,10 @@ impl Editor {
             self.path_end();
             return;
         }
+        if self.text_pressing() {
+            self.text_end();
+            return;
+        }
         if std::mem::take(&mut self.picking) {
             self.remember_colour();
             self.changed();
@@ -1779,6 +1790,7 @@ impl Editor {
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
+            || self.text_pressing()
         {
             self.stroke_end();
         }
@@ -1791,6 +1803,7 @@ impl Editor {
         self.transform_cancel();
         self.selection_cancel();
         self.path_cancel();
+        self.text_cancel();
         if let Some(press) = self.filling.take() {
             let threshold = press.threshold_then;
             self.restore(press.before);

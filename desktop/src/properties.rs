@@ -361,10 +361,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 }
             }
         }
-        // a path layer: its Corner Radius, Path Style and Trim cards
+        // a path layer: its Corner Radius, Path Style and Trim cards; a text layer: its Font,
+        // Style, Layout and Trim cards
         if !alone {
             let mut y = bottom;
-            for settings in session.path_cards() {
+            for settings in session.path_cards().into_iter().chain(session.text_cards()) {
                 if y + 12.0 >= panel.bottom() {
                     break;
                 }

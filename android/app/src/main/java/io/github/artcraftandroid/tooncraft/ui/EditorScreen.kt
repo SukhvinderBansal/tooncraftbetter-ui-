@@ -147,6 +147,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         SelectionOutlineOverlay(s, vm)
         // the path tool's points over the selected path layer
         PathGizmoOverlay(s, vm)
+        // the bone tool's bones over the rig's layer
+        BoneGizmoOverlay(s, vm)
         // the text tool's box over the text being edited
         TextGizmoOverlay(s, vm)
 
@@ -186,8 +188,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             popover = if (popover == Popover.PATH_MODES) null else Popover.PATH_MODES
             anchor = Offset(x, y)
         })
-        // the tool bar
-        tools().forEachIndexed { i, tool ->
+        // the tool bar: the bone tools while a rig is selected
+        val boneBar = remember(version) { s.boneBar() }
+        if (boneBar != null) BoneToolBar(s, vm, boneBar) { popover = null }
+        if (boneBar == null) tools().forEachIndexed { i, tool ->
             At(0f, z.topBar + i * z.button, z.button, z.button) {
                 IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
                     // a second tap on a brush tool opens the brush library, on the path tool Add Shape

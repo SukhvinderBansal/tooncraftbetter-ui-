@@ -52,6 +52,7 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
+import io.github.artcraftandroid.tooncraft.core.rowAddLabel
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SymbolPath
 import io.github.artcraftandroid.tooncraft.core.crumbLayout
@@ -138,7 +139,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         AndroidView(factory = { CanvasSurfaceView(it, vm).also { v -> canvasView.value = v } }, modifier = Modifier.fillMaxSize())
         // the keyboard follows the text being edited (shown, told of changes, gone with the editing)
         LaunchedEffect(version) { canvasView.value?.inputChanged() }
-        // the transform tool's gizmo over the canvas, under the bars
+        // the camera's outline (and its darkened outside), then the transform tool's gizmo over the
+        // canvas, under the bars
+        CameraOverlayView(s, vm)
         TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
         // the outline of the area the selection tool is drawing
         SelectionOutlineOverlay(s, vm)
@@ -260,9 +263,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
             Popover.ADD_ROW_MENU -> {
-                MenuAbove(w, anchor.x, anchor.y, 230f, listOf(listOf(true to "Group", false to "Layer")), onClose = { popover = null }) { group ->
+                val groups = s.rowAddMenu().map { g -> g.map { it to rowAddLabel(it) } }
+                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { item ->
                     popover = null
-                    if (group) s.addRowGroup() else s.addLayer()
+                    s.rowAdd(item)
                     vm.changed()
                 }
             }

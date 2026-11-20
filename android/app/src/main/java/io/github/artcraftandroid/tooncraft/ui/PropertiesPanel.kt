@@ -239,6 +239,19 @@ fun PropertiesPanel(
         TypefacePage(s, vm, left, top, z.panelWidth, bottom - top, w, bottom) { typefacing = false }
         return
     }
+    // the camera: its Transform card, then Resolution and Outside Darkening
+    val camera = remember(version) { s.cameraSelected() }
+    if (camera) {
+        var cy = top + 50f
+        if (cy + 131f <= bottom) TransformCard(s, vm, left + 7f, cy, cw)
+        cy += 143f
+        val cards = remember(version) { s.cameraCards() }
+        cards.forEach { card ->
+            if (cy + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell)
+            cy += settingsCardHeight(card) + 12f
+        }
+        return
+    }
     val cardsTop = if (alone) top + 50f else top + 94f
     var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
     if (y + 150f > bottom) return

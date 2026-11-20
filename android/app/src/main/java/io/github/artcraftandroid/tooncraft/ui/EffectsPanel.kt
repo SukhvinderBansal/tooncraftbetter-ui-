@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -331,6 +332,36 @@ private fun SettingRow(
                     keyboardActions = KeyboardActions(onDone = { commit() }),
                     cursorBrush = SolidColor(rgb(t.foreground)),
                 )
+            }
+        }
+        is EffectRowKind.Fields -> {
+            // side by side as the Transform card's, each labelled inside on its left
+            val n = k.fields.size.coerceAtLeast(1)
+            val fieldW = (w - 23f - 11f * (n - 1)) / n
+            k.fields.forEachIndexed { i, f ->
+                var typed by remember(f.text) { mutableStateOf(f.text) }
+                val commit = {
+                    typed.trim().replace(',', '.').toFloatOrNull()?.let { s.setEffectNumber(row, id, f.control, it) }
+                    vm.changed()
+                }
+                Box(
+                    Modifier.offset((x + 11.5f + i * (fieldW + 11f)).dp, (y + 1.5f).dp).size(fieldW.dp, 30.dp)
+                        .background(rgb(t.field), RoundedCornerShape(8.dp))
+                        .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(f.label, 14f, rgb(t.label)) }
+                    BasicTextField(
+                        typed,
+                        { typed = it },
+                        Modifier.fillMaxWidth().align(Alignment.CenterEnd),
+                        singleLine = true,
+                        textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commit() }),
+                        cursorBrush = SolidColor(rgb(t.foreground)),
+                    )
+                }
             }
         }
     }

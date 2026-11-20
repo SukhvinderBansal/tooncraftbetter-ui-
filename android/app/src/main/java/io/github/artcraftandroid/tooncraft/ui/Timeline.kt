@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextMeasurer
@@ -505,6 +506,21 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the rows' cells (not those a drag shows elsewhere)
         tl.rows.forEachIndexed { i, row ->
             val y = rowY(i)
+            if (row.camera) {
+                // the camera's one cell over the scene, a camera in the middle of each frame
+                val gx = x(1u)
+                val gw = x(tl.length + 1u) - u - gx
+                drawRoundRect(rgb(t.cameraCell), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
+                val box = z.cameraGlyphBox * u
+                for (f in 0 until tl.length.toInt()) {
+                    val cx = gx + (f + 0.5f) * fw * u
+                    if (cx < -box || cx > size.width + box) continue
+                    val cy = y + (rowH - u) / 2f - z.cameraGlyphRise * u
+                    inset(cx - box / 2f, cy - box / 2f, size.width - cx - box / 2f, size.height - cy - box / 2f) {
+                        drawIcon(Icon.CAMERA, rgb(t.cameraGlyph), rgb(t.cameraCell))
+                    }
+                }
+            }
             if (row.group && row.id !in hidden) {
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 val end = if (row.spanEnd == 0u) tl.length else row.spanEnd
@@ -795,6 +811,8 @@ private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl:
         }
         return
     }
+    // none while the camera is selected: it has no drawings
+    if (tl.rows.any { it.selected && it.camera }) return
     val texts = listOf(
         Triple("Add Drawing", w - 349f, 106f) to { s.addDrawing() },
         Triple("Duplicate", w - 206f, 82f) to { s.duplicateDrawing() },

@@ -146,7 +146,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         val w = maxWidth.value
         val h = maxHeight.value
         val density = LocalDensity.current.density
-        val keyRows = remember(version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows().size else 0 }
+        val keyRows = remember(version, tl.keyframeMode) { if (tl.keyframeMode) s.keyLines().toInt() else 0 }
         val timelineH = if (fullscreen) 0f else timelineHeightWithKeys((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.expanded)
         val bar = if (fullscreen) 0f else z.topBar
         val side = if (fullscreen) 0f else z.sideBar

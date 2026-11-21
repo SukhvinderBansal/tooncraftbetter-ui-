@@ -154,7 +154,7 @@ fun Timeline(
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     val keys = remember(vm.version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows() else emptyList() }
     val selRow = tl.rows.indexOfFirst { it.selected }
-    val below = keys.size * z.keyRow
+    val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow
     val rowTop = { i: Int -> i * z.timelineRow + if (selRow in 0 until i) below else 0f }
 
     // the layer column: the rows' headers where a drag puts them; a press held on one lifts it to
@@ -437,9 +437,16 @@ private fun RowCell(
         }
     }
     if (!selected) return
-    // the property rows' labels: a tap picks the row
+    // the property rows' labels (a tap picks the row), each group's header on the line above its first
     keys.forEachIndexed { k, key ->
-        val y = z.timelineRow + k * z.keyRow
+        val y = z.timelineRow + key.line.toInt() * z.keyRow
+        key.header?.let { header ->
+            val top = y - z.keyRow
+            Box(Modifier.offset(0.dp, top.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
+            At(z.keyLabelX, top, z.layerColumn - z.keyLabelX, z.keyRow) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(header, 13f, rgb(t.keyLabel), semibold = true) }
+            }
+        }
         Box(Modifier.offset(0.dp, y.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
         Box(
             Modifier.offset(z.keyInset.dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
@@ -471,7 +478,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     val rulerH = z.timelineRuler * u
     val rowH = z.timelineRow * u
     val selRow = tl.rows.indexOfFirst { it.selected }
-    val below = keys.size * z.keyRow * u
+    val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow * u
     fun rowY(i: Int) = rulerH + i * rowH + if (selRow in 0 until i) below else 0f
     drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
     fun x(frame: UInt) = frameX(frame, fw, scroll) * u
@@ -539,8 +546,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the property rows: the picked one's band over the drawing, and the keys' diamonds
         if (selRow >= 0) {
             val drawing = tl.rows[selRow].cells.firstOrNull { it.selected }
-            keys.forEachIndexed { k, row ->
-                val y = rowY(selRow) + rowH + k * z.keyRow * u
+            keys.forEach { row ->
+                val y = rowY(selRow) + rowH + row.line.toInt() * z.keyRow * u
                 if (row.selected && drawing != null) {
                     drawRoundRect(rgb(t.accent3), Offset(x(drawing.start), y), Size(cellWidth(drawing.length, fw) * u, (z.keyRow - 1) * u), CornerRadius(4 * u))
                 }

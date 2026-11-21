@@ -542,6 +542,10 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                     }
                 }
             }
+            if (row.video) {
+                // a video row's one cell over its clip
+                videoCell(x(1u), x(tl.length + 1u) - u, y, rowH - u, z.cellRadius * u, u, rgb(t.cameraCell), rgb(t.cameraGlyph))
+            }
             if (row.group && row.id !in hidden) {
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 val end = if (row.spanEnd == 0u) tl.length else row.spanEnd
@@ -842,8 +846,8 @@ private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl:
         }
         return
     }
-    // none while the camera is selected: it has no drawings
-    if (tl.rows.any { it.selected && it.camera }) return
+    // none while the camera or a video row is selected: they have no drawings
+    if (tl.rows.any { it.selected && (it.camera || it.video) }) return
     // a sound row: Split Audio Clip where Duplicate is, and Extend
     val sound = tl.rows.any { it.selected && it.sound }
     val texts = if (sound) {

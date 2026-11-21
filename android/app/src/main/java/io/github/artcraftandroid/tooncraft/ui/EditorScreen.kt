@@ -98,6 +98,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     var popover by remember { mutableStateOf<Popover?>(null) }
     // the Add Audio alert (Add Layer › Audio)
     var addAudio by remember { mutableStateOf(false) }
+    var addMedia by remember { mutableStateOf<io.github.artcraftandroid.tooncraft.core.RowAddItem?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var menuRow by remember { mutableStateOf(0) }
     var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -312,7 +313,14 @@ fun EditorScreen(vm: CanvasViewModel) {
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { item ->
                     popover = null
                     // Audio asks how: the Add Audio alert
-                    if (item == io.github.artcraftandroid.tooncraft.core.RowAddItem.AUDIO) addAudio = true else s.rowAdd(item)
+                    when (item) {
+                        io.github.artcraftandroid.tooncraft.core.RowAddItem.AUDIO -> addAudio = true
+                        io.github.artcraftandroid.tooncraft.core.RowAddItem.VIDEO,
+                        io.github.artcraftandroid.tooncraft.core.RowAddItem.IMAGE,
+                        io.github.artcraftandroid.tooncraft.core.RowAddItem.IMAGE_SEQUENCE,
+                        -> addMedia = item
+                        else -> s.rowAdd(item)
+                    }
                     vm.changed()
                 }
             }
@@ -374,6 +382,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         // sound: the speaker, the Add Audio alert, the recording sheet
         SoundLayer(s, vm, version, w, h, addAudio) { addAudio = false }
+        MediaLayer(s, vm, w, h, addMedia) { addMedia = null }
         // Warp mode picked on a layer without a selection or a Warp effect: add one?
         val warpAsk = remember(version) { s.warpPrompt() }
         if (warpAsk != null) {

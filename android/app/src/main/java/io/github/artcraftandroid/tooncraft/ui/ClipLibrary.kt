@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -526,6 +527,20 @@ private fun ClipPicture(
             }
         }
         if (dropAlpha != null) DropMark(x, y, w, h, dropAlpha)
+        return
+    }
+    // a video or a sound: its icon on white
+    val icon = when (item.kind) {
+        LibraryItemKind.VIDEO -> Icon.EXPORT_VIDEO
+        LibraryItemKind.SOUND -> Icon.AUDIO
+        else -> null
+    }
+    if (icon != null) {
+        Canvas(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).clip(shape).background(Color.White)) {
+            val side = minOf(size.width, size.height) * 0.5f
+            inset((size.width - side) / 2f, (size.height - side) / 2f) { drawIcon(icon, Color(0xFF8E8E8E), Color.White) }
+        }
+        if (selected) Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).border(z.checkBorder.dp, rgb(k.checkFill), shape))
         return
     }
     val density = LocalDensity.current.density

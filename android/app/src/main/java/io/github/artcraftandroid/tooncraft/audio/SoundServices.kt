@@ -32,6 +32,27 @@ object SoundServices {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
+        } catch (e: Exception) {
+            extractor.release()
+            throw e
+        }
+        return decodeFrom(extractor)
+    }
+
+    /** The sound of the file at [path] (a sound file or a movie), as [decode]. */
+    fun decodeFile(path: String): SoundSamples {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(path)
+        } catch (e: Exception) {
+            extractor.release()
+            throw e
+        }
+        return decodeFrom(extractor)
+    }
+
+    private fun decodeFrom(extractor: MediaExtractor): SoundSamples {
+        try {
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: error("no sound in the file")

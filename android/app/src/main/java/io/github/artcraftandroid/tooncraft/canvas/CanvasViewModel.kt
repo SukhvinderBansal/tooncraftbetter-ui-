@@ -116,6 +116,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         session.setSettingsFolder(File(app.filesDir, "settings").absolutePath)
         // the fonts text layers can name: those imported (kept in the app's Fonts folder), then the
         // system's, read off the main thread (only their names; text in them drawn again after)
+        // the system's movie decoder, its movies written beside the app's other passing files
+        session.setVideoDecoder(io.github.artcraftandroid.tooncraft.video.VideoServices(), File(app.cacheDir, "videos").absolutePath)
         session.setFontFolder(File(app.filesDir, "Fonts").absolutePath)
         Thread {
             if (session.useSystemFonts() > 0u) android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }

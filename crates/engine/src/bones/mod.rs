@@ -17,13 +17,12 @@ use crate::keyframes::Keyframes;
 use crate::project::DrawingLayer;
 use crate::projfile::json::{bool_at, f64_at, get, i64_at, num, number, str_at};
 
+pub mod bind;
 pub mod hierarchy;
 pub mod ik;
 pub mod pose;
 pub mod skin;
 pub mod vector;
-
-use pose::Pose;
 
 /// How the handles of vector points follow the bones they are bent by, as the file numbers it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,17 +315,28 @@ pub fn rig_of(list: &[Effect]) -> Option<(&Bones, &Keyframes)> {
     })
 }
 
-/// The rig bending layer `l` (a pixel layer's picture, a vector or path layer's points) and its
-/// pose at the layer's frame `frame`, when it moves anything there (layers of other kinds are bent
-/// their own ways, or not yet).
-pub fn bend_of(l: &DrawingLayer, frame: i64) -> Option<(Bones, Pose)> {
-    if !(l.is_pixel() || l.is_vector() || l.is_path()) {
-        return None;
+/// How a layer of this kind follows its bones: pixel layers through their warp, vector and path
+/// layers point by point, text and symbol layers rigidly; none for groups (what they hold is bent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follows {
+    Warp,
+    Points,
+    Rigidly,
+}
+
+/// How layer `l` follows the bones reaching it.
+pub fn follows(l: &DrawingLayer) -> Option<Follows> {
+    if l.is_group() {
+        None
+    } else if l.is_vector() || l.is_path() {
+        Some(Follows::Points)
+    } else if l.is_text() || l.is_symbol() {
+        Some(Follows::Rigidly)
+    } else if l.is_pixel() {
+        Some(Follows::Warp)
+    } else {
+        None
     }
-    let (rig, keys) = rig_of(&l.effects)?;
-    // IK reaches nearer on a small clip (the layer's picture is the clip's size)
-    let pose = Pose::at_within(rig, keys, frame, ik::tolerance((l.pixels.width(), l.pixels.height())));
-    (pose.posed != pose.rest).then(|| (rig.clone(), pose))
 }
 
 /// Bone `i`'s index from channel id `id` (`name,i` for one of a bone's channel names), and the

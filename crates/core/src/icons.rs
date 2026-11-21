@@ -187,6 +187,8 @@ pub enum Icon {
     /// under a slanting arrow).
     BonePosition,
     BoneScale,
+    /// The bone menu's and the binding menu's binding rows: a bone under two links of a chain.
+    BoneBinding,
     /// The Bone Hierarchy page's rows: an arrow going down and turning right.
     HierarchyArrow,
 }
@@ -1025,6 +1027,14 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             out.extend(bone((27.0, 40.0), (38.0, 29.0), 2.6, 2.3));
             out
         }
+        Icon::BoneBinding => {
+            let mut out = vec![
+                line(&arc(13.5, 17.0, 6.0, 4.0, 0.0, 2.0 * PI, 16), 1.8),
+                line(&arc(23.0, 17.0, 6.0, 4.0, 0.0, 2.0 * PI, 16), 1.8),
+            ];
+            out.extend(bone((27.0, 40.0), (38.0, 29.0), 2.6, 2.3));
+            out
+        }
         Icon::HierarchyArrow => {
             let mut path = vec![(16.0, 19.0)];
             path.extend(arc(20.0, 27.0, 4.0, 4.0, PI, FRAC_PI_2, 6));
@@ -1199,6 +1209,7 @@ mod tests {
             Icon::TransformBone,
             Icon::BonePosition,
             Icon::BoneScale,
+            Icon::BoneBinding,
             Icon::HierarchyArrow,
             Icon::ColourClassic,
             Icon::ColourWheel,

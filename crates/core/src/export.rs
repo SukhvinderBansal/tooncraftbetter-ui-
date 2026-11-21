@@ -527,8 +527,9 @@ pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
     let canvas = (project.width, project.height);
     let Some(clip) = project.scenes.get(at.scene) else { return Vec::new() };
     let shown = project.with_symbols_at(clip, at.frame, canvas);
-    let composite = render::frame(&shown, at.frame, canvas, canvas.0, canvas.1, Resampling::Standard, EFFECT_CAP);
-    psd_frame::frame_psd(&shown, at.frame, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+    let composite =
+        render::frame(&shown, &project.file, at.frame, canvas, canvas.0, canvas.1, Resampling::Standard, EFFECT_CAP);
+    psd_frame::frame_psd(&shown, &project.file, at.frame, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 /// `frames` of `project` as a PSD's frame animation (at the first frame's scene's rate), its
@@ -541,7 +542,7 @@ pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdS
         .collect();
     let fps = frames.first().and_then(|a| project.scenes.get(a.scene)).map_or(24, |c| c.fps);
     let composite = draw(project, still, canvas.0, canvas.1, Resampling::Standard);
-    psd_frame::frames_psd(&shown, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+    psd_frame::frames_psd(&shown, &project.file, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 /// `scenes` of `project` (each with its first frame on the timeline) as a PSD's video timeline of
@@ -561,7 +562,7 @@ pub fn psd_video_of(
         .collect();
     let fps = scenes.first().and_then(|(s, _)| project.scenes.get(*s)).map_or(24, |c| c.fps);
     let composite = draw(project, still, canvas.0, canvas.1, Resampling::Standard);
-    psd_frame::video_psd(&shown, total, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+    psd_frame::video_psd(&shown, &project.file, total, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 enum Output {
@@ -620,7 +621,7 @@ pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resa
         Some(clip) => {
             let canvas = (project.width, project.height);
             let shown = project.with_symbols_at(clip, at.frame, canvas);
-            render::frame(&shown, at.frame, canvas, width, height, resampling, EFFECT_CAP)
+            render::frame(&shown, &project.file, at.frame, canvas, width, height, resampling, EFFECT_CAP)
         }
         None => vec![0; width as usize * height as usize * 4],
     }
@@ -660,7 +661,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         camera: None,
     });
     let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
-    render::frame(&clip, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
+    render::frame(&clip, &project.file, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
 }
 
 /// `name` made unique among `taken` ("Name", "Name 2", ...), and taken.

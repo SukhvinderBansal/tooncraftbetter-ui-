@@ -10,10 +10,11 @@
 
 use std::f32::consts::PI;
 
-use super::pose::{Pose, wrap};
-use super::skin::{pulling, skin};
-use super::{Bones, VectorSkinning};
-use crate::geom::Vec2;
+use super::VectorSkinning;
+use super::bind::Bend;
+use super::pose::wrap;
+use super::skin::skin;
+use crate::geom::{Affine, Vec2};
 use crate::vector::path::{PathPoint, Subpath};
 use crate::vector::{VectorArt, VectorShape};
 
@@ -119,21 +120,44 @@ pub fn bent_shape(shape: &VectorShape, mode: VectorSkinning, bend: &dyn Fn(Vec2)
     VectorShape { subpaths: shape.subpaths.iter().map(|s| bent_subpath(s, mode, bend)).collect(), ..shape.clone() }
 }
 
-/// Shapes `art` (a vector or path layer's, in the host layer's space) bent as `rig` is posed
-/// (`pose`) by the bones that pull them; none when no point moves.
-pub fn bent_art(art: &VectorArt, rig: &Bones, pose: &Pose) -> Option<VectorArt> {
-    // the host itself isn't looked up among the bones' bound layers yet: the bones bound to none
-    let pulls = pulling(rig, &|_| false);
-    let bend = |p: Vec2| skin(rig, pose, &|j| pulls.get(j).copied().unwrap_or(false), p);
+/// Shapes `art` (a vector or path layer's, in the space `bent` works in) bent by it point by
+/// point, their handles as its rig's Vector Skinning Mode says (worked out in the rig's space);
+/// none when no point moves.
+pub fn bent_art(art: &VectorArt, bent: &Bend) -> Option<VectorArt> {
     let moves = art
         .shapes
         .iter()
         .flat_map(|s| &s.subpaths)
         .flat_map(|s| &s.points)
-        .any(|p| bend(p.at).is_some_and(|q| q.distance(p.at) >= STILL));
+        .any(|p| bent.point(p.at).is_some_and(|q| q.distance(p.at) >= STILL));
     if !moves {
         return None;
     }
-    let mode = rig.vector_skinning;
-    Some(VectorArt { shapes: art.shapes.iter().map(|s| bent_shape(s, mode, &bend)).collect() })
+    // the handles' turns are worked out in the rig's space: each path taken there, bent, brought back
+    let pulls = |j: usize| bent.pulls.get(j).copied().unwrap_or(false);
+    let in_rig = |p: Vec2| skin(&bent.rig, &bent.pose, &pulls, p);
+    let mode = bent.rig.vector_skinning;
+    let shape = |s: &VectorShape| VectorShape {
+        subpaths: s
+            .subpaths
+            .iter()
+            .map(|sub| mapped(&bent_subpath(&mapped(sub, bent.to_rig), mode, &in_rig), bent.from_rig))
+            .collect(),
+        ..s.clone()
+    };
+    Some(VectorArt { shapes: art.shapes.iter().map(shape).collect() })
+}
+
+/// Subpath `s` carried by `m` (its points and handles).
+fn mapped(s: &Subpath, m: Affine) -> Subpath {
+    let points = s
+        .points
+        .iter()
+        .map(|p| PathPoint {
+            at: m.apply(p.at),
+            inward: p.inward.map(|h| m.apply(h)),
+            outward: p.outward.map(|h| m.apply(h)),
+        })
+        .collect();
+    Subpath { points, closed: s.closed }
 }

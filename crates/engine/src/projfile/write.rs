@@ -2467,7 +2467,9 @@ impl<'a> Writer<'a> {
                     let (tw, th) = if symbol { thumbnail_size(size.0, size.1) } else { (tw, th) };
                     let frame = clip.thumbnail_frame.max(1);
                     let shown = p.with_symbols_at(clip, frame, size);
-                    Cow::Owned(png::encode(tw, th, &render_frame_on(&shown, size, frame, tw, th)).unwrap_or_default())
+                    Cow::Owned(
+                        png::encode(tw, th, &render_frame_on(&shown, &p.file, size, frame, tw, th)).unwrap_or_default(),
+                    )
                 }
             };
             files.insert(format!("Thumbnails/{uuid}.png"), Some(png));
@@ -2531,12 +2533,19 @@ pub fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
 /// samples of the canvas under it.
 pub fn render_frame(p: &Project, clip: &Clip, frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
     let shown = p.with_symbols_at(clip, frame, (p.width, p.height));
-    render_frame_on(&shown, (p.width, p.height), frame, out_w, out_h)
+    render_frame_on(&shown, &p.file, (p.width, p.height), frame, out_w, out_h)
 }
 
 /// As [`render_frame`], for a clip on a canvas of `canvas` pixels. A scene with a camera shows
 /// what the camera frames, scaled to fill the picture (cut at its sides where their shapes differ).
-pub(super) fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w: u32, out_h: u32) -> Vec<u8> {
+pub(super) fn render_frame_on(
+    clip: &Clip,
+    ids: &FileIds,
+    canvas: (u32, u32),
+    frame: u32,
+    out_w: u32,
+    out_h: u32,
+) -> Vec<u8> {
     let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
     // the map from the picture's pixels to the canvas
     let to_canvas = match clip.camera_at(frame) {
@@ -2558,7 +2567,7 @@ pub(super) fn render_frame_on(clip: &Clip, canvas: (u32, u32), frame: u32, out_w
     // bottom first: each showing drawing's showing layers (or what their effects make), at their
     // strength, masks laid out
     let mut fx = crate::effects::EffectCache::default();
-    fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY));
+    fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY), ids);
     let stack = crate::layered::frame_stack(clip, frame, Some(&fx), true);
     let paper = clip.background_visible.then(|| clip.background.clamped());
     let mut out = vec![0u8; out_w as usize * out_h as usize * 4];

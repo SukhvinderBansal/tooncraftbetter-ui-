@@ -16,6 +16,10 @@ fn at(p: &tooncraft_core::GizmoPoint) -> Pos2 {
 pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     let Some(g) = session.bone_gizmo() else { return };
     let p = ui.painter().with_clip_rect(canvas);
+    // the layers being bound: the one picked and those bound, outlined under the bones
+    for o in &g.outlines {
+        p.add(egui::Shape::line(o.points.iter().map(at).collect(), Stroke::new(o.width, c(o.colour))));
+    }
     let (plain, chosen) = (c(g.colour), c(g.selected_colour));
     for k in &g.bones {
         let mut ring: Vec<Pos2> = k.points.iter().map(at).collect();

@@ -381,7 +381,11 @@ pub fn frame_stack_of<'a>(
         }
         let local = i64::from(time.frame) - i64::from(d.start);
         let layer = |l: &'a DrawingLayer| {
-            let back = back_map(row.world_at(l, time, local, clip.fps, modifiers));
+            let world = match fx {
+                Some(fx) => fx.world(row, l, time, local, clip.fps, modifiers),
+                None => row.world_at(l, time, local, clip.fps, modifiers),
+            };
+            let back = back_map(world);
             let pixels = fx.and_then(|fx| fx.get(l.id)).unwrap_or(&l.pixels);
             vec![Layered::One((pixels, l.opacity_at(local), back, l.blend.mode()))]
         };

@@ -168,7 +168,7 @@ fn transform_mode_moves_by_the_head_stretches_by_the_tail_and_turns_elsewhere_at
     // the position spot a tenth in from the head: the head follows
     drag(&mut e, &[(112.0, 104.0), (130.0, 114.0), (142.0, 124.0)]);
     assert!(near(rig(&e).bones[0].position, 130.0, 120.0), "{:?}", rig(&e).bones[0].position);
-    assert_eq!(e.take_notice(), Some(REST_NOTICE));
+    assert_eq!(e.take_notice().as_deref(), Some(REST_NOTICE));
     assert!(e.undo());
     // near the tail with scale editing off: the bone turns about its head as the point taken sweeps
     drag(&mut e, &[(188.0, 100.0), (150.0, 150.0), (100.0, 188.0)]);

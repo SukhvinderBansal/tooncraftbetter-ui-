@@ -20,6 +20,7 @@ use crate::geom::{IRect, Vec2};
 use crate::keyframes::{KeyValue, Keyframes};
 use crate::playback::LoopMode;
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project, take_in};
+use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::transform::Transform;
 
@@ -126,6 +127,8 @@ const MOST_FRAMES_KEPT: usize = 64;
 /// The pictures of symbol clips' frames made so far, and what each symbol layer was last given.
 #[derive(Clone, Debug, Default)]
 pub struct SymbolPictures {
+    /// The file's UUIDs of the project's objects (bones bound to layers inside clips name them).
+    pub ids: FileIds,
     /// Each clip's frames drawn, in its own pixels, by the clip's id and frame.
     frames: HashMap<(Id, u32), Raster>,
     /// The clip, frame and canvas each symbol layer's picture shows, by the layer's id.
@@ -133,6 +136,11 @@ pub struct SymbolPictures {
 }
 
 impl SymbolPictures {
+    /// None drawn yet, for a project whose objects `ids` names.
+    pub fn of(ids: &FileIds) -> SymbolPictures {
+        SymbolPictures { ids: ids.clone(), ..SymbolPictures::default() }
+    }
+
     /// Forgets every picture (what symbols hold has changed, or the layers' pictures were put
     /// back as they were).
     pub fn forget(&mut self) {
@@ -206,7 +214,7 @@ impl Project {
         let (fps, outer) = (clip.fps, clip.id);
         let slot = clip.layers.get_mut(row)?.drawings.get_mut(index)?;
         *slot = replacement;
-        let mut pictures = SymbolPictures::default();
+        let mut pictures = SymbolPictures::of(&self.file);
         show_drawing(&self.symbols, fps, size, slot, 0, &mut pictures, &mut vec![outer]);
         Some(id)
     }
@@ -261,7 +269,7 @@ impl Project {
         let at = first.min(clip.layers.len());
         clip.layers.insert(at, row);
         clip.settle_groups();
-        let mut pictures = SymbolPictures::default();
+        let mut pictures = SymbolPictures::of(&self.file);
         let (fps, outer) = (clip.fps, clip.id);
         if let Some(d) = clip.layers.get_mut(at).and_then(|r| r.drawings.first_mut()) {
             let local = i64::from(frame) - 1;
@@ -404,7 +412,7 @@ fn clip_frame(
     show_in(symbols, &mut clip, frame, (w, h), pictures, chain);
     chain.pop();
     let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-    let bytes = render::frame(&clip, frame, (w, h), w, h, Resampling::Standard, cap);
+    let bytes = render::frame(&clip, &pictures.ids, frame, (w, h), w, h, Resampling::Standard, cap);
     let mut r = Raster::new(w, h);
     r.paste(0, 0, w, h, &bytes);
     r.drop_clear_tiles();
@@ -432,6 +440,9 @@ impl Project {
     /// Gives every symbol layer showing at frame `frame` of scene `scene` (or, with `symbol`, of
     /// that symbol clip) the picture of its clip's frame there.
     pub fn show_symbols(&mut self, scene: usize, symbol: Option<Id>, frame: u32, pictures: &mut SymbolPictures) {
+        if pictures.ids != self.file {
+            pictures.ids = self.file.clone();
+        }
         match symbol {
             None => {
                 let canvas = (self.width, self.height);
@@ -457,7 +468,7 @@ impl Project {
     /// Gives every symbol layer of every drawing in the project the picture of its drawing's first
     /// frame (as a project is read).
     pub fn show_every_symbol(&mut self) {
-        let mut pictures = SymbolPictures::default();
+        let mut pictures = SymbolPictures::of(&self.file);
         let canvas = (self.width, self.height);
         let Project { scenes, symbols, .. } = self;
         for clip in scenes.iter_mut() {
@@ -478,14 +489,14 @@ impl Project {
     /// A copy of `clip` (on `canvas`) with its symbol layers showing frame `frame`, to draw.
     pub fn with_symbols_at(&self, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Clip {
         let mut c = clip.clone();
-        show_symbols(&self.symbols, &mut c, frame, canvas, &mut SymbolPictures::default());
+        show_symbols(&self.symbols, &mut c, frame, canvas, &mut SymbolPictures::of(&self.file));
         c
     }
 
     /// Symbol clip `id`'s frame `frame` drawn over nothing in its own pixels.
     pub fn symbol_picture(&self, id: Id, frame: u32) -> Option<Raster> {
         let s = self.symbol(id)?;
-        Some(clip_frame(&self.symbols, s, frame, &mut SymbolPictures::default(), &mut Vec::new()))
+        Some(clip_frame(&self.symbols, s, frame, &mut SymbolPictures::of(&self.file), &mut Vec::new()))
     }
 
     /// Every symbol clip `clip` holds symbol layers of, and those they hold, in turn (each once).

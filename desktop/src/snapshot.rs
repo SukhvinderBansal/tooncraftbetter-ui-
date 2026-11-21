@@ -398,6 +398,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     camera_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     bones_scene(&session, scene, (pw as f32, ph as f32));
     bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
+    bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -1450,6 +1451,82 @@ fn bone_cards_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph
     session.choose_effect_option(false, id, EffectControl::BoneIkTarget, 2);
     if rest == "-hierarchy" {
         state.bone_hierarchy_page = true;
+    }
+}
+
+/// Binding layers to bones, a rig on the row over two strokes (one on Layer 1, one on Layer 2 above
+/// it), B1 laid along the upper and B2 along the lower, B2 bound to Layer 2 and turned down (keyframe
+/// mode on: only the lower stroke bends): `bindings` (the Properties panel's Bone Bindings page
+/// pushed, B2 selected: the row and Layer 1 left alone, Layer 2 bound; the canvas outlining Layer
+/// 2), `bindings-canvas` (B2's menu's Edit Bone Binding, then a tap on the upper stroke: only B2
+/// shows, Layer 1 outlined as picked, Layer 2 as bound), `bindings-menu` (the upper stroke tapped
+/// again: the binding menu).
+fn bone_bindings_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (f32, f32)) {
+    if !scene.starts_with("bindings") {
+        return;
+    }
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    let drag = |points: &[(f32, f32)]| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i + 1 == points.len() => Phase::Up,
+                _ => Phase::Move,
+            };
+            pen(phase, x, y);
+        }
+    };
+    let tap = |x: f32, y: f32| {
+        pen(Phase::Down, x, y);
+        pen(Phase::Up, x, y);
+    };
+    session.set_colour(0x2B_6C_E5);
+    session.set_brush_size(0.5);
+    drag(&[(0.25, 0.42), (0.4, 0.42), (0.55, 0.42), (0.7, 0.42)]);
+    session.add_drawing_layer();
+    session.set_colour(0xE5_6C_2B);
+    drag(&[(0.25, 0.56), (0.4, 0.56), (0.55, 0.56), (0.7, 0.56)]);
+    session.set_keyframe_mode(true);
+    // the rig on the row: B1 along the upper stroke, B2 along the lower
+    session.add_effect(true, 122);
+    drag(&[(0.28, 0.42), (0.45, 0.42), (0.66, 0.42)]);
+    drag(&[(0.28, 0.56), (0.45, 0.56), (0.66, 0.56)]);
+    // B2 bound to Layer 2 (through the page), then turned down
+    session.open_bone_bindings();
+    if let Some(row) = session.bone_bindings_page().and_then(|p| p.rows.into_iter().find(|r| r.name == "Layer 2")) {
+        session.toggle_bone_binding(row.id);
+    }
+    session.close_bone_bindings();
+    session.pick_bone_mode(tooncraft_core::BoneMode::Transform);
+    drag(&[(0.64, 0.56), (0.62, 0.6), (0.6, 0.64)]);
+    match scene {
+        "bindings" => {
+            state.properties_open = true;
+            state.bone_bindings_page = true;
+            session.open_bone_bindings();
+        }
+        _ => {
+            // B2's menu, Edit Bone Binding, then the upper stroke picked
+            tap(0.29, 0.56);
+            session.transform_action(tooncraft_core::TransformAction::BoneEditBinding);
+            tap(0.5, 0.42);
+            if scene == "bindings-menu" {
+                tap(0.5, 0.42);
+            }
+        }
     }
 }
 

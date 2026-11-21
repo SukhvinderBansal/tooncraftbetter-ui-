@@ -24,7 +24,7 @@ use tooncraft_engine::keyframes::{KeyValue, Keyframes};
 use tooncraft_engine::project::Id;
 use tooncraft_engine::transform::parents_at;
 
-use super::transform::{GizmoLine, GizmoPoint, TransformAction, TransformMenu, TransformMenuItem};
+use super::transform::{GizmoLine, GizmoPoint, GizmoPolyline, TransformAction, TransformMenu, TransformMenuItem};
 use super::{Editor, Snapshot, Tool};
 use crate::settings::{BONE_COLOUR, BoneToolPrefs, SELECTED_BONE_COLOUR};
 
@@ -83,6 +83,9 @@ pub struct BoneGizmo {
     pub selected_colour: u32,
     pub line_width: f32,
     pub spot: f32,
+    /// Outlines round layers while binding them to the selected bone: the layer picked on the
+    /// canvas (#4D9DBF) and those the bone is bound to (#E3BA29).
+    pub outlines: Vec<GizmoPolyline>,
 }
 
 /// A new bone's head goes on the selected bone's tail when the drag starts this near it.
@@ -290,7 +293,11 @@ impl Editor {
     fn rig_to_screen(&self, host: RigHost) -> Option<Affine> {
         let world = if host.row {
             let row = self.clip()?.layers.get(self.layer)?;
-            parents_at(&row.groups, i64::from(self.frame) - 1)
+            if row.is_group() {
+                row.group_matrix_at(self.frame)
+            } else {
+                parents_at(&row.groups, i64::from(self.frame) - 1)
+            }
         } else {
             self.drawing_layer_world(self.selected_drawing_layer())?
         };
@@ -438,10 +445,12 @@ impl Editor {
         let ui = |p: Vec2| to.apply(p) * (1.0 / density);
         let pt = |p: Vec2| GizmoPoint { x: p.x, y: p.y };
         let selected = self.selected_bone();
+        let only = self.binding_bone_only();
         let mut kites: Vec<BoneKite> = pose
             .posed
             .iter()
             .enumerate()
+            .filter(|(i, _)| only.is_none_or(|o| o == *i))
             .filter_map(|(i, p)| {
                 let k = kite(ui(p.head), ui(p.tail()))?;
                 Some(BoneKite { points: k.iter().map(|q| pt(*q)).collect(), selected: Some(i) == selected })
@@ -481,6 +490,7 @@ impl Editor {
             selected_colour: self.bt.selected_colour,
             line_width: LINE_WIDTH,
             spot: SPOT,
+            outlines: self.binding_outlines(),
         })
     }
 
@@ -548,6 +558,7 @@ impl Editor {
         }
         let Some(back) = self.rig_to_screen(host).and_then(Affine::inverse) else { return false };
         let grab = match self.bt.mode {
+            _ if self.binding_on_canvas() => None,
             BoneMode::Transform => self.bone_grab(host, at),
             BoneMode::Add => None,
         };
@@ -616,7 +627,7 @@ impl Editor {
                     .and_then(|q| pose.posed.get(q).copied());
                 self.select_bone(Some(i));
                 if !self.effects_enabled {
-                    self.notice = Some(REST_NOTICE);
+                    self.notice = Some(REST_NOTICE.into());
                 }
                 if let Some(p) = self.bt.press.as_mut() {
                     p.bone = Some(i);
@@ -638,6 +649,10 @@ impl Editor {
                 return;
             }
             press.moved = true;
+        }
+        // binding on the canvas: only taps count
+        if self.binding_on_canvas() {
+            return;
         }
         let Some(host) = self.rig_host() else { return };
         let Some(to) = self.rig_to_screen(host) else { return };
@@ -718,7 +733,9 @@ impl Editor {
     /// from every bone, lets the selected one go); anything it changed becomes one undo step.
     pub(super) fn bone_end(&mut self) {
         let Some(press) = self.bt.press.take() else { return };
-        if !press.moved
+        if !press.moved && self.binding_on_canvas() {
+            self.binding_tap(press.at);
+        } else if !press.moved
             && let Some(host) = self.rig_host()
         {
             let reach = TAP_REACH * self.viewport.density.max(1e-3);
@@ -756,10 +773,13 @@ impl Editor {
 
     /// The menu a tap on the selected bone opened, pointing where it was tapped.
     pub(super) fn bone_menu(&self) -> Option<TransformMenu> {
-        let (i, at) = self.bt.menu?;
         if self.tool != Tool::Bone || self.playing() {
             return None;
         }
+        if let Some(menu) = self.binding_menu() {
+            return Some(menu);
+        }
+        let (i, at) = self.bt.menu?;
         let host = self.rig_host()?;
         let b = self.rig_of_host(host)?.0.bones.get(i)?;
         let item = |action, label: &str| TransformMenuItem { action, label: label.to_owned() };
@@ -774,13 +794,11 @@ impl Editor {
             ),
         ];
         // a rig on a row or a group binds layers to its bones
-        let binds = host.row
-            || self
-                .current_drawing()
-                .and_then(|d| d.layers.get(self.selected_drawing_layer()))
-                .is_some_and(|l| l.is_group());
-        if binds && !b.bound_layers.is_empty() {
-            items.push(item(TransformAction::BoneResetBinding, "Reset Bone Binding"));
+        if self.rig_binds() {
+            items.push(item(TransformAction::BoneEditBinding, "Edit Bone Binding"));
+            if !b.bound_layers.is_empty() {
+                items.push(item(TransformAction::BoneResetBinding, "Reset Bone Binding"));
+            }
         }
         items.push(item(TransformAction::BoneDelete, "Delete"));
         let at = self.rig_to_screen(host)?.apply(at) * (1.0 / self.viewport.density.max(1e-3));
@@ -789,11 +807,14 @@ impl Editor {
 
     /// Closes the bone menu; whether one was open.
     pub(super) fn close_bone_menu(&mut self) -> bool {
-        self.bt.menu.take().is_some()
+        self.bt.menu.take().is_some() | self.close_binding_menu()
     }
 
     /// Does what the bone menu's `action` says (deleting the bone or its bindings one undo step).
     pub(super) fn bone_action(&mut self, action: TransformAction) -> bool {
+        if let Some(done) = self.binding_action(action) {
+            return done;
+        }
         let Some((i, _)) = self.bt.menu.take() else { return false };
         let Some(host) = self.rig_host() else { return false };
         match action {
@@ -807,11 +828,11 @@ impl Editor {
                 self.changed();
                 true
             }
-            TransformAction::BoneResetBinding => self.step(|e| {
-                e.edit_rig(host, |rig, _| {
-                    rig.bones.get_mut(i).is_some_and(|b| !std::mem::take(&mut b.bound_layers).is_empty())
-                })
-            }),
+            TransformAction::BoneEditBinding => self.edit_bone_binding(i),
+            TransformAction::BoneResetBinding => {
+                self.select_bone(Some(i));
+                self.reset_bone_bindings()
+            }
             TransformAction::BoneDelete => {
                 let done = self.step(|e| {
                     e.edit_rig(host, |rig, keys| {

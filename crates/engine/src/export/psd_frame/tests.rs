@@ -27,7 +27,7 @@ fn scene() -> Clip {
 }
 
 fn export(clip: &Clip, settings: PsdSettings) -> File {
-    let bytes = frame_psd(clip, 1, (20, 10), settings, &[0; 20 * 10 * 4], "Test", 2048);
+    let bytes = frame_psd(clip, &FileIds::default(), 1, (20, 10), settings, &[0; 20 * 10 * 4], "Test", 2048);
     // EXPORT_KEEP=<file> keeps the scene's PSD, to check with other programs
     if let Some(keep) = std::env::var_os("EXPORT_KEEP").filter(|_| settings == PsdSettings::default()) {
         std::fs::write(keep, &bytes).unwrap();
@@ -150,7 +150,7 @@ fn a_frame_animation_has_a_closed_folder_a_frame_the_last_on_top_and_shown() {
     second.layers[0].pixels.paste(12, 2, 2, 2, &RED.repeat(4));
     clip.layers[0].drawings.push(second);
     let frames: Vec<(Clip, u32)> = (1..=3).map(|f| (clip.clone(), f)).collect();
-    let bytes = frames_psd(&frames, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes = frames_psd(&frames, &FileIds::default(), 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
     let f = read(&bytes);
     // the frame animation's resource: three frames of 4 hundredths, the last active
     let anim = &f.resources.iter().find(|(id, _)| *id == 4000).unwrap().1;
@@ -198,7 +198,8 @@ fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
     second.layers.insert(0, top);
     second.layers[1].pixels.paste(6, 6, 1, 1, &RED);
     clip.layers[0].drawings.push(second);
-    let bytes = video_psd(&[(clip, 0)], 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes =
+        video_psd(&[(clip, 0)], &FileIds::default(), 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
     let f = read(&bytes);
     let ids: Vec<u16> = f.resources.iter().map(|(id, _)| *id).collect();
     assert_eq!(ids, [1057, 1005, 1075, 1078, 1044]);

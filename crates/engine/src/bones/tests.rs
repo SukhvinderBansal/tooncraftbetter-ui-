@@ -463,7 +463,7 @@ fn rigged(rig: Bones, keys: Keyframes) -> (Project, Id) {
 
 fn shown(p: &Project, id: Id) -> Option<crate::raster::Raster> {
     let mut cache = EffectCache::default();
-    cache.update(&p.scenes[0], 1, 2048);
+    cache.update(&p.scenes[0], 1, 2048, &p.file);
     cache.get(id).cloned()
 }
 
@@ -502,7 +502,7 @@ fn a_bone_moved_carries_the_layer_with_it() {
     // an export draws it bent too
     let mut p = p;
     p.scenes[0].background_visible = false;
-    let bytes = crate::export::render::frame(&p.scenes[0], 1, (200, 200), 200, 200, Default::default(), 2048);
+    let bytes = crate::export::render::frame(&p.scenes[0], &p.file, 1, (200, 200), 200, 200, Default::default(), 2048);
     let at = |x: usize, y: usize| bytes[(y * 200 + x) * 4 + 3];
     assert_eq!((at(155, 100), at(30, 100)), (255, 0));
 }
@@ -546,15 +546,13 @@ fn a_hidden_rig_or_one_on_a_group_bends_nothing() {
     // a rig of no bones neither
     let (p, id) = rigged(Bones::default(), k.clone());
     assert!(shown(&p, id).is_none());
-    // a group isn't bent itself (what it holds is, through its bindings: not yet); a vector layer
-    // is, point by point
+    // a group isn't bent itself (what it holds is); a vector layer is, point by point, a text or
+    // symbol layer rigidly
     let (mut p, _) = rigged(bar_rig(false), k);
-    let mut g = p.new_layer_group("G");
-    g.effects = p.scenes[0].layers[0].drawings[0].layers[0].effects.clone();
-    assert!(super::bend_of(&g, 0).is_none());
-    let mut v = p.new_vector_layer("V");
-    v.effects = g.effects.clone();
-    assert!(super::bend_of(&v, 0).is_some());
+    let g = p.new_layer_group("G");
+    assert_eq!(super::follows(&g), None);
+    assert_eq!(super::follows(&p.new_vector_layer("V")), Some(super::Follows::Points));
+    assert_eq!(super::follows(&p.scenes[0].layers[0].drawings[0].layers[0]), Some(super::Follows::Warp));
 }
 
 #[test]

@@ -30,6 +30,7 @@ use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
 mod blend;
+pub mod bone_bind;
 pub mod bone_cards;
 pub mod bone_tool;
 pub mod camera;
@@ -56,6 +57,7 @@ pub mod text_edit;
 pub(crate) mod transform;
 mod vector;
 
+pub use bone_bind::{BindingState, BoneBindingRow, BoneBindingsPage};
 pub use bone_tool::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use clip_library::{
     ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, LIBRARY_SORTS, LibraryDropTarget, LibraryItemKind,
@@ -458,7 +460,7 @@ pub struct Editor {
     merge_after_paste: bool,
     merge_pasted: Option<Id>,
     /// A notice for the interface to show once.
-    notice: Option<&'static str>,
+    notice: Option<std::borrow::Cow<'static, str>>,
     /// Keyframe mode's picked property row and key; Settings' keyframe options and the easing new
     /// keys take.
     key_pick: keys::KeyPick,
@@ -484,6 +486,8 @@ pub struct Editor {
     pt: path_tool::PathToolState,
     /// The bone tool's options, the bone selected and its press under way.
     bt: bone_tool::BoneToolState,
+    /// The Bone Bindings page and Edit Bone Binding.
+    bb: bone_bind::BindState,
     /// The text tool's press under way, the text being edited, the last tap (to count taps in a
     /// row) and Settings' Drag in Text Tool (a drag in a box selects).
     text_press: Option<text_edit::TextPress>,
@@ -602,6 +606,7 @@ impl Editor {
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
             bt: bone_tool::BoneToolState::default(),
+            bb: bone_bind::BindState::default(),
             text_press: None,
             text_edit: None,
             last_text_tap: None,
@@ -3258,7 +3263,7 @@ impl Editor {
         self.show_symbols();
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
         match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
-            Some(clip) if self.effects_enabled => self.effects.update(clip, self.frame, cap),
+            Some(clip) if self.effects_enabled => self.effects.update(clip, self.frame, cap, &self.project.file),
             _ => self.effects = tooncraft_engine::effects::EffectCache::default(),
         }
         let this = &*self;
@@ -3341,7 +3346,7 @@ impl Editor {
                         local,
                         shown,
                         |l| {
-                            let m = row.world_at(l, time, local, fps, fx);
+                            let m = self.effects.world(row, l, time, local, fps, fx);
                             let (opacity, blend) = (l.opacity_at(local), l.blend.mode());
                             let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
                             let layer = |id, pixels, transform, nearest| {

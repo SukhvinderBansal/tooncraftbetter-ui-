@@ -22,6 +22,7 @@ use crate::group_loop::RowTime;
 use crate::groups::block_end;
 use crate::layered::{Layered, composite, drawing_items, lay};
 use crate::project::{AnimationLayer, Clip, Drawing};
+use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
 
@@ -107,8 +108,10 @@ fn write(entries: &[Entry], canvas: (u32, u32), app: &str, composite: &[u8], tim
 /// Frame `frame` of `clip` (its symbols shown) on a canvas `canvas` as a PSD's bytes, its flattened
 /// picture `composite` (premultiplied RGBA, the canvas's size), `app` naming the program; effects
 /// worked on within `cap` pixels a side.
+#[allow(clippy::too_many_arguments)]
 pub fn frame_psd(
     clip: &Clip,
+    ids: &FileIds,
     frame: u32,
     canvas: (u32, u32),
     settings: PsdSettings,
@@ -116,13 +119,15 @@ pub fn frame_psd(
     app: &str,
     cap: u32,
 ) -> Vec<u8> {
-    write(&frame_entries(clip, frame, canvas, settings, cap), canvas, app, composite, PsdTimeline::Still)
+    write(&frame_entries(clip, ids, frame, canvas, settings, cap), canvas, app, composite, PsdTimeline::Still)
 }
 
 /// A frame animation of `frames` (each frame's scene, its symbols shown, and the frame), at `fps`,
 /// as a PSD's bytes; the rest as for [`frame_psd`].
+#[allow(clippy::too_many_arguments)]
 pub fn frames_psd(
     frames: &[(Clip, u32)],
+    ids: &FileIds,
     fps: u32,
     canvas: (u32, u32),
     settings: PsdSettings,
@@ -137,7 +142,7 @@ pub fn frames_psd(
         let own = u32::try_from(p).unwrap_or(u32::MAX).saturating_add(1);
         let mut entries =
             vec![Entry::plain(format!("{FRAME_FOLDER} {own}"), Part::Start { open: false, scene: false })];
-        entries.extend(frame_entries(clip, *frame, canvas, settings, cap));
+        entries.extend(frame_entries(clip, ids, *frame, canvas, settings, cap));
         entries.push(Entry::end());
         for e in &mut entries {
             e.timing = Some(Timing::Frame { own, count, shown: e.visible });
@@ -154,6 +159,7 @@ pub fn frames_psd(
 #[allow(clippy::too_many_arguments)]
 pub fn video_psd(
     scenes: &[(Clip, u32)],
+    ids: &FileIds,
     total: u32,
     fps: u32,
     canvas: (u32, u32),
@@ -167,7 +173,7 @@ pub fn video_psd(
     for (clip, offset) in scenes.iter().rev() {
         let fx = EffectCache::default();
         let times = clip.row_times(1);
-        let w = Walk { clip, times: &times, fx: &fx, canvas, settings };
+        let w = Walk { clip, ids, times: &times, fx: &fx, canvas, settings };
         w.video_rows(0..clip.layers.len(), *offset, cap, &mut all);
     }
     // the paper, all along
@@ -187,14 +193,21 @@ fn paper(clip: Option<&Clip>) -> Entry {
 }
 
 /// The records of frame `frame` of `clip`, top first.
-fn frame_entries(clip: &Clip, frame: u32, canvas: (u32, u32), settings: PsdSettings, cap: u32) -> Vec<Entry> {
+fn frame_entries(
+    clip: &Clip,
+    ids: &FileIds,
+    frame: u32,
+    canvas: (u32, u32),
+    settings: PsdSettings,
+    cap: u32,
+) -> Vec<Entry> {
     let mut fx = EffectCache::default();
     if settings.rasterize_effects {
-        fx.update(clip, frame, cap);
+        fx.update(clip, frame, cap, ids);
     }
     let times = clip.row_times(frame);
     let mut out = Vec::new();
-    let w = Walk { clip, times: &times, fx: &fx, canvas, settings };
+    let w = Walk { clip, ids, times: &times, fx: &fx, canvas, settings };
     w.rows(0..clip.layers.len(), &mut out);
     out.push(paper(Some(clip)));
     out
@@ -202,6 +215,7 @@ fn frame_entries(clip: &Clip, frame: u32, canvas: (u32, u32), settings: PsdSetti
 
 struct Walk<'a> {
     clip: &'a Clip,
+    ids: &'a FileIds,
     times: &'a [Option<RowTime>],
     fx: &'a EffectCache,
     canvas: (u32, u32),
@@ -327,7 +341,7 @@ impl Walk<'_> {
                 l.vector.as_ref().filter(|_| !self.settings.rasterize_vectors && effected.is_none())
             {
                 // a vector layer kept as its shapes: a closed folder of them, the top one first
-                let m = row.world_at(l, time, local, self.clip.fps, true);
+                let m = self.fx.world(row, l, time, local, self.clip.fps, true);
                 let blend = if l.blend.is_pass_through() { None } else { Some(l.blend.mode()) };
                 out.push(entry(Part::Start { open: false, scene: false }, blend));
                 for shape in art.shapes.iter().rev() {
@@ -341,7 +355,7 @@ impl Walk<'_> {
                 }
                 out.push(Entry::end());
             } else {
-                let m = row.world_at(l, time, local, self.clip.fps, true);
+                let m = self.fx.world(row, l, time, local, self.clip.fps, true);
                 let pixels = self.placed(effected.unwrap_or(&l.pixels), m);
                 out.push(entry(Part::Pixels(pixels), Some(l.blend.mode())));
             }
@@ -354,7 +368,7 @@ impl Walk<'_> {
     fn drawing_picture(&self, row: &AnimationLayer, d: &Drawing, time: &RowTime) -> Raster {
         let local = i64::from(time.frame) - i64::from(d.start);
         let items = drawing_items(d, local, |l| {
-            let m = row.world_at(l, time, local, self.clip.fps, true);
+            let m = self.fx.world(row, l, time, local, self.clip.fps, true);
             vec![Layered::One((self.fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), m, l.blend.mode()))]
         });
         let mut out = Raster::new(self.canvas.0, self.canvas.1);
@@ -382,7 +396,7 @@ impl Walk<'_> {
                 .flatten()
                 .and_then(|f| {
                     let mut fx = EffectCache::default();
-                    fx.update(self.clip, f, cap);
+                    fx.update(self.clip, f, cap, self.ids);
                     fx.get(row.id).cloned()
                 });
             if let Some(picture) = effected {
@@ -402,7 +416,7 @@ impl Walk<'_> {
                     let time = time.unwrap_or(RowTime { frame: d.start, groups: Vec::new() });
                     let mut fx = EffectCache::default();
                     if self.settings.rasterize_effects && d.layers.iter().any(|l| !l.effects.is_empty()) {
-                        fx.update(self.clip, d.start, cap);
+                        fx.update(self.clip, d.start, cap, self.ids);
                     }
                     let w = Walk { fx: &fx, ..*self };
                     let at = out.len();

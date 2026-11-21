@@ -21,6 +21,7 @@ use crate::geom::Affine;
 use crate::group_loop::RowTime;
 use crate::layered::{Layered, clip_part, drawing_part, group_picture, lay, row_items};
 use crate::project::{AnimationLayer, Clip, DrawingLayer};
+use crate::projfile::FileIds;
 use crate::raster::{Raster, TILE};
 use crate::transform::{is_identity, place};
 use crate::vector::VectorArt;
@@ -63,7 +64,7 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
         let local = i64::from(time.frame) - i64::from(d.start);
         let layer = |layer: &'a DrawingLayer| {
             let opacity = layer.opacity_at(local);
-            let matrix = row.world_at(layer, time, local, clip.fps, true).then(view);
+            let matrix = fx.world(row, layer, time, local, clip.fps, true).then(view);
             let blend = layer.blend.mode();
             let part = match fx.get(layer.id) {
                 _ if opacity <= 0.0 => None,
@@ -82,9 +83,12 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
 /// Frame `frame` of `clip` (a canvas of `canvas` pixels) drawn `width` × `height`, effects
 /// worked on within `cap` pixels a side. A masked or isolated group is laid together on the canvas
 /// first and then brought to size as one picture. A scene with a camera is drawn through it: what
-/// the camera frames, at its resolution, brought to the size asked for.
+/// the camera frames, at its resolution, brought to the size asked for. Bones bound to layers are
+/// matched by the UUIDs `ids` gives them.
+#[allow(clippy::too_many_arguments)]
 pub fn frame(
     clip: &Clip,
+    ids: &FileIds,
     frame: u32,
     canvas: (u32, u32),
     width: u32,
@@ -109,7 +113,7 @@ pub fn frame(
     let (sx, sy) = (w as f32 / canvas.0.max(1) as f32, h as f32 / canvas.1.max(1) as f32);
     let mut scratch = Vec::new();
     let mut fx = EffectCache::default();
-    fx.update(clip, frame, cap);
+    fx.update(clip, frame, cap, ids);
     let nearest = resampling != Resampling::Standard;
     let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));
     let mut put = |part: &Part<'_>, out: &mut Vec<u8>| {
@@ -318,7 +322,7 @@ mod tests {
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 50, 0, 100, 80, [0, 255, 0, 255]);
         // framing the canvas: as without it
         clip.layers.insert(0, cam.clone());
-        let plain = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let plain = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!((at(&plain, 100, 10, 40), at(&plain, 100, 90, 40)), ([255, 0, 0, 255], [0, 255, 0, 255]));
         // a camera half as wide over the right half: all green, at the export's size
         if let Some(c) = cam.camera.as_mut() {
@@ -326,16 +330,16 @@ mod tests {
         }
         cam.transform = cam.camera.unwrap().placed_on((150, 80));
         clip.layers[0] = cam.clone();
-        let f = frame(clip, 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
         assert_eq!((at(&f, 50, 1, 40), at(&f, 50, 48, 40)), ([0, 255, 0, 255], [0, 255, 0, 255]));
         // turned a half turn: the halves swap; moved off the page: the paper shows
         cam.transform = Transform { rotation: std::f32::consts::PI, ..cam.camera.unwrap().placed_on((100, 80)) };
         clip.layers[0] = cam.clone();
-        let f = frame(clip, 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 50, 10, 40), [0, 255, 0, 255]);
         cam.transform.position = crate::geom::Vec2::new(500.0, 500.0);
         clip.layers[0] = cam;
-        let f = frame(clip, 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 50, 25, 40), [0, 0, 255, 255]);
     }
 
@@ -345,23 +349,27 @@ mod tests {
         let clip = &mut p.scenes[0];
         clip.background = Rgba::from_rgb_hex(0x0000FF);
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 10, 10, 30, 30, [255, 0, 0, 255]);
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [255, 0, 0, 255]);
         assert_eq!(at(&f, 100, 50, 50), [0, 0, 255, 255]);
         // half the row's opacity: half red over blue (laid as one group, eight bits a channel)
         clip.layers[0].opacity = 0.5;
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [128, 0, 127, 255]);
         // the paper hidden: clear where nothing is drawn
         clip.background_visible = false;
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 50, 50), [0, 0, 0, 0]);
         assert_eq!(at(&f, 100, 15, 15), [128, 0, 0, 128]);
         // a hidden row and a frame without a drawing show nothing
         clip.layers[0].visible = false;
-        assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
+        assert!(
+            frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0)
+        );
         clip.layers[0].visible = true;
-        assert!(frame(clip, 2, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
+        assert!(
+            frame(clip, &FileIds::default(), 2, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0)
+        );
     }
 
     #[test]
@@ -378,19 +386,21 @@ mod tests {
         paint(&mut d.layers[1].pixels, 10, 10, 30, 30, [255, 0, 0, 255]);
         paint(&mut d.layers[0].pixels, 0, 0, 100, 80, [0, 0, 255, 255]);
         d.layers[0].masking.clipped = true;
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [0, 0, 255, 255]);
         assert_eq!(at(&f, 100, 50, 50), [0; 4]);
         // the base hiding itself, inside out: blue round the square only
         clip.layers[0].drawings[0].layers[1].masking = Masking { hidden: true, inverted: true, ..Masking::default() };
-        let f = frame(clip, 1, (100, 80), 50, 40, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 40, Resampling::Standard, 2048);
         assert_eq!(at(&f, 50, 7, 7), [0; 4]);
         assert_eq!(at(&f, 50, 25, 25), [0, 0, 255, 255]);
         // a hidden base masks everything away (not inside out)
         let d = &mut clip.layers[0].drawings[0];
         d.layers[1].masking.inverted = false;
         d.layers[1].visible = false;
-        assert!(frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0));
+        assert!(
+            frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048).iter().all(|v| *v == 0)
+        );
         // rows: green all over on a row above, clipped to the row under it (now the square)
         let d = &mut clip.layers[0].drawings[0];
         d.layers[1].visible = true;
@@ -399,7 +409,7 @@ mod tests {
         clip.layers.insert(0, row);
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 100, 80, [0, 255, 0, 255]);
         clip.layers[0].masking.clipped = true;
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 15, 15), [0, 255, 0, 255]);
         assert_eq!(at(&f, 100, 50, 50), [0; 4]);
     }
@@ -417,16 +427,16 @@ mod tests {
         clip.layers.insert(0, row);
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 100, 80, [128, 128, 128, 255]);
         clip.layers[0].drawings[0].layers[0].blend = Blend::Mode(BlendMode::Multiply);
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 20, 20), [128, 0, 0, 255]);
         assert_eq!(at(&f, 100, 80, 20), [0, 0, 128, 255]);
         // the row in Normal of its own: its layer multiplies nothing under it, the grey lies over all
         clip.layers[0].blend = Blend::Mode(BlendMode::Normal);
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 20, 20), [128, 128, 128, 255]);
         // the row in Screen: the grey screened onto the red and the blue
         clip.layers[0].blend = Blend::Mode(BlendMode::Screen);
-        let f = frame(clip, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 100, 20, 20), [255, 128, 128, 255]);
         assert_eq!(at(&f, 100, 80, 20), [128, 128, 255, 255]);
     }
@@ -439,19 +449,19 @@ mod tests {
         // white on the left half
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 0, 0, 2, 2, [255, 255, 255, 255]);
         // halved: two pixels, each the average of two by two
-        let f = frame(clip, 1, (4, 2), 2, 1, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (4, 2), 2, 1, Resampling::Standard, 2048);
         assert_eq!(at(&f, 2, 0, 0), [255; 4]);
         assert_eq!(at(&f, 2, 1, 0), [0; 4]);
         // to three across: the middle one half covered
-        let f = frame(clip, 1, (4, 2), 3, 2, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (4, 2), 3, 2, Resampling::Standard, 2048);
         assert!((127..=128).contains(&at(&f, 3, 1, 0)[3]));
         // doubled: the edge blends, the far pixels stay as they were
-        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Standard, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (4, 2), 8, 4, Resampling::Standard, 2048);
         assert_eq!(at(&f, 8, 0, 0), [255; 4]);
         assert_eq!(at(&f, 8, 7, 0), [0; 4]);
         assert!((1..255).contains(&at(&f, 8, 4, 0)[3]));
         // nearest: no blend
-        let f = frame(clip, 1, (4, 2), 8, 4, Resampling::Nearest, 2048);
+        let f = frame(clip, &FileIds::default(), 1, (4, 2), 8, 4, Resampling::Nearest, 2048);
         assert_eq!((at(&f, 8, 3, 0)[3], at(&f, 8, 4, 0)[3]), (255, 0));
     }
 
@@ -471,12 +481,15 @@ mod tests {
         clip.background_visible = false;
         clip.layers[0].drawings[0].layers = vec![layer];
         // four times as big: the square's edge at 20 (drawn again, hard on the pixel grid)
-        let sharp = frame(clip, 1, (20, 20), 80, 80, Resampling::Standard, 2048);
+        let sharp = frame(clip, &FileIds::default(), 1, (20, 20), 80, 80, Resampling::Standard, 2048);
         assert_eq!(at(&sharp, 80, 19, 40)[3], 0);
         assert_eq!(at(&sharp, 80, 20, 40)[3], 255);
-        assert_eq!(sharp, frame(clip, 1, (20, 20), 80, 80, Resampling::NearestWithSharpVectors, 2048));
+        assert_eq!(
+            sharp,
+            frame(clip, &FileIds::default(), 1, (20, 20), 80, 80, Resampling::NearestWithSharpVectors, 2048)
+        );
         // nearest takes the canvas's picture: the same, in blocks of four
-        let blocky = frame(clip, 1, (20, 20), 80, 80, Resampling::Nearest, 2048);
+        let blocky = frame(clip, &FileIds::default(), 1, (20, 20), 80, 80, Resampling::Nearest, 2048);
         assert_eq!(at(&blocky, 80, 20, 40), at(&blocky, 80, 23, 40));
     }
 
@@ -489,16 +502,16 @@ mod tests {
         let clip = &mut p.scenes[0];
         clip.background_visible = false;
         paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 10, 10, 20, 20, [255, 255, 255, 255]);
-        let plain = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        let plain = frame(clip, &FileIds::default(), 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert_eq!(at(&plain, 40, 8, 15)[3], 0);
         clip.layers[0].drawings[0].layers[0].effects.push(blur);
-        let blurred = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        let blurred = frame(clip, &FileIds::default(), 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert!(at(&blurred, 40, 8, 15)[3] > 0);
         // a row's shadow, under its layers, at the row's opacity
         clip.layers[0].drawings[0].layers[0].effects.clear();
         clip.layers[0].effects.push(shadow);
         clip.layers[0].opacity = 0.5;
-        let shadowed = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        let shadowed = frame(clip, &FileIds::default(), 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert_eq!(at(&shadowed, 40, 15, 15), [128, 128, 128, 128]);
         assert!(at(&shadowed, 40, 32, 32)[3] > 0);
     }
@@ -518,12 +531,12 @@ mod tests {
         paint(&mut clip.layers[1].drawings[0].layers[0].pixels, 10, 10, 20, 20, [255, 255, 255, 255]);
         // the group's shadow under what it holds, all of it at the group's opacity
         clip.layers[0].opacity = 0.5;
-        let half = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        let half = frame(clip, &FileIds::default(), 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert_eq!(at(&half, 40, 15, 15), [128, 128, 128, 128]);
         assert!(at(&half, 40, 32, 32)[3] > 0);
         // its effects hidden: as it is, at its opacity
         clip.layers[0].effects[0].visible = false;
-        let hidden = frame(clip, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        let hidden = frame(clip, &FileIds::default(), 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert_eq!(at(&hidden, 40, 32, 32)[3], 0);
         assert_eq!(at(&hidden, 40, 15, 15), [128, 128, 128, 128]);
     }

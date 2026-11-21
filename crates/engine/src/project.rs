@@ -452,6 +452,12 @@ impl AnimationLayer {
         own.then(self.parents_matrix(time))
     }
 
+    /// The map from its own space (its drawings' layers' parent space) to the canvas with it at
+    /// `time`: its groups' maps (rows themselves aren't moved).
+    pub fn space_at(&self, time: &RowTime) -> Affine {
+        self.parents_matrix(time)
+    }
+
     /// Its groups' maps, the innermost first, each at the frame it sees in `time`.
     fn parents_matrix(&self, time: &RowTime) -> Affine {
         let n = self.groups.len();

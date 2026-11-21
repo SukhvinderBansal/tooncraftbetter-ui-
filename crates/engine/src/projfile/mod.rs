@@ -192,7 +192,7 @@ pub fn symbol_thumbnail(project: &Project, id: crate::project::Id) -> Option<(u3
     let (w, h) = write::thumbnail_size(size.0, size.1);
     let frame = s.clip.thumbnail_frame.max(1);
     let shown = project.with_symbols_at(&s.clip, frame, size);
-    Some((w, h, write::render_frame_on(&shown, size, frame, w, h)))
+    Some((w, h, write::render_frame_on(&shown, &project.file, size, frame, w, h)))
 }
 
 /// Reads an unpacked project folder.

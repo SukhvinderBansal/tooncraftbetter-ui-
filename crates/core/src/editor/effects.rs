@@ -130,6 +130,7 @@ pub enum EffectControl {
     BoneIgnoredByIk,
     BoneMaxIkStretching,
     BoneHierarchy,
+    BoneBindings,
     BoneVectorSkinning,
 }
 

@@ -241,11 +241,18 @@ pub enum TransformAction {
     /// With a layer whose rig has bones: the rig selected, the bone tool picked.
     EditBones,
     /// The bone menu: dragging a bone's head moves it (or not), dragging its tail stretches it (or
-    /// not); the bone's bound layers let go; the bone deleted.
+    /// not); layers bound to the bone on the canvas; the bone's bound layers let go; the bone
+    /// deleted.
     BonePositionEditing,
     BoneScaleEditing,
+    BoneEditBinding,
     BoneResetBinding,
     BoneDelete,
+    /// The binding menu (Edit Bone Binding): the picked layer's row, or the layer, bound to the
+    /// bone or let go; called off.
+    BoneBindRow,
+    BoneBindLayer,
+    BoneBindCancel,
 }
 
 /// The transform menu: where it points (interface units), how wide it is, and its groups of
@@ -1932,8 +1939,12 @@ impl Editor {
             | TransformAction::PathClose
             | TransformAction::BonePositionEditing
             | TransformAction::BoneScaleEditing
+            | TransformAction::BoneEditBinding
             | TransformAction::BoneResetBinding
-            | TransformAction::BoneDelete => false,
+            | TransformAction::BoneDelete
+            | TransformAction::BoneBindRow
+            | TransformAction::BoneBindLayer
+            | TransformAction::BoneBindCancel => false,
         }
     }
 

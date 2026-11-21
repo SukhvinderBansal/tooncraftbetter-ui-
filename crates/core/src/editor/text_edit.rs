@@ -537,7 +537,7 @@ impl Editor {
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
         let Some(t) = l.text.as_ref() else { return false };
         if t.style_at(&l.keyframes, local).end_trim < 1.0 {
-            self.notice = Some(TRIMMED);
+            self.notice = Some(TRIMMED.into());
             self.changed();
             return false;
         }
@@ -1189,7 +1189,7 @@ mod editing {
             t.end_trim = 0.5;
         }
         assert!(!e.text_insert("f"));
-        assert_eq!(e.take_notice(), Some(TRIMMED));
+        assert_eq!(e.take_notice().as_deref(), Some(TRIMMED));
         assert_eq!(art(&e).text, "abcde");
     }
 

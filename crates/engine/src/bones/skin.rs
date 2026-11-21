@@ -101,13 +101,11 @@ pub fn pixel_warp(rig: &Bones, pose: &Pose, pulls: &dyn Fn(usize) -> bool, area:
 /// The cells of the mesh a bent picture is drawn through, across and down.
 pub const MESH: u32 = 20;
 
-/// Picture `src` (a pixel layer's, in the host layer's space) bent as `rig` is posed (`pose`)
-/// by the bones that pull it, drawn on a picture of its size; none when nothing moves.
-pub fn bent(src: &Raster, rig: &Bones, pose: &Pose) -> Option<Raster> {
-    // the host itself isn't looked up among the bones' bound layers yet: the bones bound to none
-    let pulls = pulling(rig, &|_| false);
+/// Picture `src` (a pixel layer's, in the space `bend` works in) bent through its warp, drawn on a
+/// picture of its size; none when nothing moves.
+pub fn bent(src: &Raster, bend: &super::bind::Bend) -> Option<Raster> {
     let area = src.painted_bounds();
-    let warp = pixel_warp(rig, pose, &|j| pulls.get(j).copied().unwrap_or(false), area)?;
+    let warp = bend.warp(area)?;
     let bounds = [area.x0 as f32, area.y0 as f32, area.x1 as f32, area.y1 as f32];
     let d = Distortion { warp, ..Distortion::default() };
     let size = (src.width(), src.height());

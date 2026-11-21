@@ -4,8 +4,9 @@
 //! The cards: a warning when a bone's IK target sits under the top of the chain reaching for it
 //! (with the targets it names), the selected bone's Bone card (its name, its strength) and its
 //! Constraints card (Rotation Limits with their least and most turn, Independent Rotation, the IK
-//! target, Ignored by IK, Max IK Stretching), then a row pushing the hierarchy page and the
-//! vector handles' mode. Each change is one undo step (a slider's moves merging).
+//! target, Ignored by IK, Max IK Stretching), then a row pushing the hierarchy page, for a rig on
+//! a group or a row one pushing the Bone Bindings page (see `bone_bind`), and the vector handles'
+//! mode. Each change is one undo step (a slider's moves merging).
 //!
 //! The page lists the bones as they nest, each followed by those under it; a tap selects one, and
 //! one held and dragged (the lists' drag, `reorder`) goes under another bone or beside one with
@@ -63,6 +64,7 @@ pub(super) fn is_bone_control(c: EffectControl) -> bool {
             | C::BoneIgnoredByIk
             | C::BoneMaxIkStretching
             | C::BoneHierarchy
+            | C::BoneBindings
             | C::BoneVectorSkinning
     )
 }
@@ -163,6 +165,10 @@ impl Editor {
             cards.push(card("Constraints", rows));
         }
         cards.push(card("", vec![row(C::BoneHierarchy, "Edit Bone Hierarchy", EffectRowKind::Link)]));
+        // a rig on a group or a row binds layers to its bones
+        if self.rig_binds() {
+            cards.push(card("", vec![row(C::BoneBindings, "Edit Bone Bindings", EffectRowKind::Link)]));
+        }
         let chosen = SKINNING.iter().position(|(_, m)| *m == rig.vector_skinning).unwrap_or(0) as u32;
         let options = SKINNING.iter().map(|(label, _)| (*label).to_owned()).collect();
         cards.push(card(
@@ -272,7 +278,7 @@ impl Editor {
         if control != EffectControl::BoneFeedbackLoop || self.tool != Tool::Bone || self.rig_host().is_none() {
             return false;
         }
-        self.notice = Some(FEEDBACK_NOTICE);
+        self.notice = Some(FEEDBACK_NOTICE.into());
         self.changed();
         true
     }

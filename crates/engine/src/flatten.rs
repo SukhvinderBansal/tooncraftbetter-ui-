@@ -19,6 +19,7 @@ use crate::groups::block_end;
 use crate::keyframes::{Keyframes, OPACITY};
 use crate::mask::Masking;
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
+use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::transform::{Transform, parents_at};
 use crate::vector::VectorArt;
@@ -26,9 +27,9 @@ use crate::vector::path_layer::PathArt;
 
 /// Frame `at` of `clip` drawn over nothing on a picture `size` (the canvas's), effects worked on
 /// within `cap` pixels a side.
-fn drawn(clip: &Clip, at: u32, size: (u32, u32), cap: u32) -> Raster {
+fn drawn(clip: &Clip, ids: &FileIds, at: u32, size: (u32, u32), cap: u32) -> Raster {
     let (w, h) = (size.0.max(1), size.1.max(1));
-    let bytes = frame(clip, at, (w, h), w, h, Resampling::Standard, cap);
+    let bytes = frame(clip, ids, at, (w, h), w, h, Resampling::Standard, cap);
     let mut r = Raster::new(w, h);
     r.paste(0, 0, w, h, &bytes);
     r
@@ -83,7 +84,14 @@ pub fn in_run(l: &DrawingLayer, base: usize, local: i64, fps: u32) -> Affine {
 /// drawing (`fps` the scene's rate), laid together over nothing on a picture `size` (the canvas's),
 /// in the space of the group round it. Effects are drawn worked on within `cap` pixels a side, or
 /// left out with none (their Noise and Spin too).
-pub fn layers_picture(run: &[DrawingLayer], local: u32, fps: u32, size: (u32, u32), cap: Option<u32>) -> Raster {
+pub fn layers_picture(
+    run: &[DrawingLayer],
+    ids: &FileIds,
+    local: u32,
+    fps: u32,
+    size: (u32, u32),
+    cap: Option<u32>,
+) -> Raster {
     let base = run.iter().map(|l| l.depth).min().unwrap_or(0);
     let layers = run
         .iter()
@@ -99,13 +107,20 @@ pub fn layers_picture(run: &[DrawingLayer], local: u32, fps: u32, size: (u32, u3
         .collect();
     let at = local.saturating_add(1);
     let d = Drawing { id: 0, start: 1, length: at, layers };
-    drawn(&bare_clip(fps, vec![bare_row(0, vec![d])]), at, size, cap.unwrap_or(1))
+    drawn(&bare_clip(fps, vec![bare_row(0, vec![d])]), ids, at, size, cap.unwrap_or(1))
 }
 
 /// What `blocks` (rows of one scene, each block a row or a group of rows with what is in it, top
 /// first) show at scene frame `at` (`fps` the scene's rate), laid together over nothing on a picture
 /// `size` (the canvas's), where they show on the canvas. Effects as [`layers_picture`] draws them.
-pub fn rows_picture(blocks: &[&[AnimationLayer]], at: u32, fps: u32, size: (u32, u32), cap: Option<u32>) -> Raster {
+pub fn rows_picture(
+    blocks: &[&[AnimationLayer]],
+    ids: &FileIds,
+    at: u32,
+    fps: u32,
+    size: (u32, u32),
+    cap: Option<u32>,
+) -> Raster {
     let mut rows = Vec::new();
     for block in blocks {
         let base = block.first().map_or(0, |r| r.depth);
@@ -121,7 +136,7 @@ pub fn rows_picture(blocks: &[&[AnimationLayer]], at: u32, fps: u32, size: (u32,
             r
         }));
     }
-    drawn(&bare_clip(fps, rows), at, size, cap.unwrap_or(1))
+    drawn(&bare_clip(fps, rows), ids, at, size, cap.unwrap_or(1))
 }
 
 /// Whether a layer or group is laid as it is, nothing of its own over it: fully opaque without
@@ -281,7 +296,7 @@ mod tests {
         l.blend = Blend::Mode(BlendMode::Multiply);
         l.transform.position = Vec2::new(20.0, 0.0);
         l.transform.pivot = Some(Vec2::ZERO);
-        let pic = layers_picture(&[l], 0, 24, (40, 20), Some(1));
+        let pic = layers_picture(&[l], &FileIds::default(), 0, 24, (40, 20), Some(1));
         // moved 20 to the right, at half strength; a mode over nothing lays as Normal
         assert_eq!(pic.pixel(5, 10), [0; 4]);
         let px = pic.pixel(25, 10);
@@ -301,14 +316,14 @@ mod tests {
         d.layers[1].depth = 1;
         d.layers[2].depth = 1;
         d.settle_groups();
-        let pic = layers_picture(&d.layers, 0, 24, (40, 20), None);
+        let pic = layers_picture(&d.layers, &FileIds::default(), 0, 24, (40, 20), None);
         // the group's move drawn in; the masked square kept where the base covers
         assert_eq!(pic.pixel(12, 10), RED);
         assert_eq!(pic.pixel(18, 10), RED);
         assert_eq!(pic.pixel(22, 10), [0; 4]);
         assert_eq!(pic.pixel(5, 10), [0; 4]);
         // the run inside the group: drawn in the group's own space
-        let inner = layers_picture(&d.layers[1..], 0, 24, (40, 20), None);
+        let inner = layers_picture(&d.layers[1..], &FileIds::default(), 0, 24, (40, 20), None);
         assert_eq!(inner.pixel(2, 10), RED);
         assert_eq!(inner.pixel(12, 10), [0; 4]);
     }
@@ -325,13 +340,13 @@ mod tests {
         row.drawings[0].length = 3;
         let mut clip = bare_clip(24, vec![group, row]);
         clip.settle_groups();
-        let at1 = rows_picture(&[&clip.layers[..]], 1, 24, (40, 20), None);
+        let at1 = rows_picture(&[&clip.layers[..]], &p.file, 1, 24, (40, 20), None);
         assert_eq!(at1.pixel(12, 10), RED);
         assert_eq!(at1.pixel(2, 10), [0; 4]);
         // past the group's last frame nothing shows
-        assert!(rows_picture(&[&clip.layers[..]], 3, 24, (40, 20), None).is_clear());
+        assert!(rows_picture(&[&clip.layers[..]], &p.file, 3, 24, (40, 20), None).is_clear());
         // the row alone still carries its group's move
-        assert_eq!(rows_picture(&[&clip.layers[1..]], 3, 24, (40, 20), None).pixel(12, 10), RED);
+        assert_eq!(rows_picture(&[&clip.layers[1..]], &p.file, 3, 24, (40, 20), None).pixel(12, 10), RED);
     }
 
     #[test]

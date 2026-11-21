@@ -1042,7 +1042,7 @@ impl Session {
     /// A notice to show over the canvas for [`chrome::NOTICE_SECONDS`] (each given once), such as
     /// a fill that found no closed area.
     pub fn take_notice(&self) -> Option<String> {
-        self.edit(|e| e.take_notice().map(str::to_owned))
+        self.edit(|e| e.take_notice().map(std::borrow::Cow::into_owned))
     }
 
     /// Layer `index`'s thumbnail, `width` x `height` pixels.

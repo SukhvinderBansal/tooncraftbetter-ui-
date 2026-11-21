@@ -174,7 +174,7 @@ impl Project {
             return;
         };
         let local = i64::from(frame) - i64::from(d.start);
-        let mut pictures = SymbolPictures::default();
+        let mut pictures = SymbolPictures::of(&self.file);
         crate::symbol::show_drawing(&self.symbols, fps, canvas, d, local, &mut pictures, &mut vec![outer]);
     }
 

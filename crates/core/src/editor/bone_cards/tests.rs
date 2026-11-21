@@ -210,7 +210,7 @@ fn a_target_under_its_own_chain_brings_the_warning_naming_it() {
     assert_eq!(titles(&e), ["Warning ⚠️", "", ""]);
     // its button says what it means over the canvas
     assert!(e.press_effect_button(false, id, EffectControl::BoneFeedbackLoop));
-    assert_eq!(e.take_notice(), Some(FEEDBACK_NOTICE));
+    assert_eq!(e.take_notice().as_deref(), Some(FEEDBACK_NOTICE));
     // a loose target: no warning
     e.select_bone(Some(2));
     assert!(e.choose_effect_option(false, id, EffectControl::BoneIkTarget, 0));

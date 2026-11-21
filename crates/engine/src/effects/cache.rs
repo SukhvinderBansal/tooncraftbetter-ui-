@@ -1,11 +1,13 @@
 //! The pictures effects make for a frame, kept until what they were made from changes.
 //!
 //! A drawing layer with effects shows the picture its effects make of it, in its own coordinates
-//! (its transform places it after); a pixel layer carrying a rig of bones shows it bent as the
-//! bones are posed (see `bones::skin`), a vector or path layer its shapes bent point by point
-//! (`bones::vector`) under its effects. A row with effects shows its drawing's layers laid together
-//! where they show on the canvas (each with its own effects, transform and opacity, masks laid as
-//! they show) with the row's effects run over them, as one picture, at the row's opacity. A group
+//! (its transform places it after); a pixel layer reached by a rig of bones (its own, or one on a
+//! group, row or group of rows round it: see `bones::bind`) shows it bent as the bones are posed
+//! (see `bones::skin`), a vector or path layer its shapes bent point by point (`bones::vector`)
+//! under its effects, and a text or symbol layer is placed where the bones carry it rigidly. A row
+//! with effects shows its drawing's layers laid together where they show on the canvas (each with
+//! its own effects, transform and opacity, masks laid as they show) with the row's effects run over
+//! them, as one picture, at the row's opacity. A group
 //! (of layers or of rows) with effects shows what it holds laid together the same way, at full
 //! opacity in Normal, with its effects run over that, as one picture laid at its own opacity and
 //! mode (Pass Through as Normal); groups inside groups first.
@@ -15,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::{EffectKind, drawn_at, render};
-use crate::bones::pose::Pose;
-use crate::bones::{self, Bones};
+use crate::bones::bind::{Bend, InScene};
+use crate::bones::{self, Follows};
 use crate::brush::BlendMode;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
@@ -24,6 +26,7 @@ use crate::groups::{block_end, hidden_by};
 use crate::layered::{Layered, clip_part, composite, drawing_part, lay, row_items};
 use crate::mask::Masking;
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
+use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::transform::{is_identity, place};
 
@@ -39,14 +42,14 @@ const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 type Source = (Vec<u64>, u32, [u32; 6], (Masking, i64, usize, bool, bool));
 
 /// What a picture of effects was made from: the pictures under them (by their tiles' versions,
-/// their opacities and where they show), the effects' settings and the working size; for a pixel
-/// layer bent by its bones, the rig and its pose.
+/// their opacities and where they show), the effects' settings and the working size; for a layer
+/// bent by bones, the rig, its pose, its pull and where the layer lies in its space.
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
     sources: Vec<Source>,
     effects: Vec<EffectKind>,
     cap: u32,
-    bend: Option<(Bones, Pose)>,
+    bend: Option<Bend>,
 }
 
 fn bits(m: Affine) -> [u32; 6] {
@@ -118,10 +121,20 @@ fn laid_out(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> Raster {
     together
 }
 
-/// The pictures effects made, by the drawing layer's, row's or group's id.
+/// The pictures effects made, by the drawing layer's, row's or group's id; and where bones carry
+/// text and symbol layers.
 #[derive(Clone, Debug, Default)]
 pub struct EffectCache {
     entries: HashMap<Id, (Key, Option<Raster>)>,
+    placed: HashMap<Id, Affine>,
+}
+
+/// The scene being brought up to date: its rows' times, and the file's UUIDs (bones bound to layers
+/// name them).
+struct Scene<'a> {
+    clip: &'a Clip,
+    times: &'a [Option<RowTime>],
+    ids: &'a FileIds,
 }
 
 impl EffectCache {
@@ -131,17 +144,38 @@ impl EffectCache {
         self.entries.get(&id).and_then(|(_, r)| r.as_ref())
     }
 
+    /// Where layer `l` of `row` lies on the canvas with the row at `time`, `local` frames into its
+    /// drawing: where bones carry it (a text or symbol layer reached by a posed rig, at the frame
+    /// last updated), else where its transform puts it (with its Noise and Spin, `modifiers`).
+    pub fn world(
+        &self,
+        row: &AnimationLayer,
+        l: &DrawingLayer,
+        time: &RowTime,
+        local: i64,
+        fps: u32,
+        modifiers: bool,
+    ) -> Affine {
+        match self.placed.get(&l.id) {
+            Some(m) => *m,
+            None => row.world_at(l, time, local, fps, modifiers),
+        }
+    }
+
     /// Brings the pictures up to date for frame `frame` of `clip`, effects working within `cap`
     /// pixels a side: every visible drawing layer, group of layers, row and group of rows with
-    /// effects drawing there (at the frame it shows, its looping groups' applied) gets its picture
-    /// (made again only when what it comes from changed); the others are let go.
-    pub fn update(&mut self, clip: &Clip, frame: u32, cap: u32) {
+    /// effects drawing there (at the frame it shows, its looping groups' applied), or bent by bones,
+    /// gets its picture (made again only when what it comes from changed); the others are let go.
+    /// Bones bound to layers are matched by the UUIDs `ids` gives them.
+    pub fn update(&mut self, clip: &Clip, frame: u32, cap: u32, ids: &FileIds) {
         let mut live = HashSet::new();
+        self.placed.clear();
         let times = clip.row_times(frame);
-        for (row, time) in clip.layers.iter().zip(&times) {
+        let scene = Scene { clip, times: &times, ids };
+        for (r, (row, time)) in clip.layers.iter().zip(&times).enumerate() {
             let Some(time) = time.as_ref().filter(|_| row.visible) else { continue };
             let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
-            self.update_row(row, d, (time, clip.fps), cap, &mut live);
+            self.update_row(&scene, r, d, cap, &mut live);
         }
         // groups of rows, those inside others first
         let mut groups: Vec<usize> =
@@ -172,7 +206,7 @@ impl EffectCache {
             let shown: Shown<'a> = (
                 self.get(l.id).unwrap_or(&l.pixels),
                 l.opacity_at(local),
-                row.world_at(l, time, local, fps, true),
+                self.world(row, l, time, local, fps, true),
                 l.blend.mode(),
             );
             vec![Layered::One(shown)]
@@ -237,44 +271,52 @@ impl EffectCache {
         }
     }
 
-    fn update_row(
-        &mut self,
-        row: &AnimationLayer,
-        d: &Drawing,
-        (time, fps): (&RowTime, u32),
-        cap: u32,
-        live: &mut HashSet<Id>,
-    ) {
+    /// Where the bones reaching layer `l` (at `at`) carry it: a text or symbol layer placed (kept
+    /// in `placed`); for a pixel, vector or path layer, its bend in its own space.
+    fn bones_of(&mut self, scene: &Scene<'_>, at: &InScene<'_>, l: &DrawingLayer) -> Option<Bend> {
+        let how = bones::follows(l)?;
+        let (_, bend) = at.bend(scene.ids)?;
+        if how == Follows::Rigidly {
+            let parent = at.parent_space()?;
+            let t = bend.in_space(parent)?.rigid(l.transform_at(at.local(), scene.clip.fps, true))?;
+            self.placed.insert(l.id, t.matrix().then(parent));
+            return None;
+        }
+        let (row, time) = (scene.clip.layers.get(at.row)?, scene.times.get(at.row)?.as_ref()?);
+        bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true))
+    }
+
+    fn update_row(&mut self, scene: &Scene<'_>, r: usize, d: &Drawing, cap: u32, live: &mut HashSet<Id>) {
+        let (Some(row), Some(Some(time))) = (scene.clip.layers.get(r), scene.times.get(r)) else { return };
+        let fps = scene.clip.fps;
         let frame = time.frame;
         let local = i64::from(frame) - i64::from(d.start);
-        let world = |l: &crate::project::DrawingLayer| row.world_at(l, time, local, fps, true);
-        for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
+        for (i, l) in d.layers.iter().enumerate().filter(|(_, l)| l.visible && !l.is_group()) {
             let effects = drawn_at(&l.effects, local);
-            // a layer bent by its own bones: a pixel layer's picture after its effects (as it is
-            // laid), a vector or path layer's points before them
-            let bend = bones::bend_of(l, local);
+            // a layer bent by bones: a pixel layer's picture after its effects (as it is laid), a
+            // vector or path layer's points before them; a text or symbol layer carried whole
+            let at = InScene { clip: scene.clip, times: scene.times, row: r, drawing: d, layer: i };
+            let bend = self.bones_of(scene, &at, l);
             if effects.is_empty() && bend.is_none() {
                 continue;
             }
             live.insert(l.id);
             // the effects work in the layer's own space; a shadow in global space reads its turn
             // and scale
-            let m = world(l);
+            let m = self.world(row, l, time, local, fps, true);
             // only a shadow in global space reads the turn and scale: the others are made once
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
             let place = (Masking::default(), 0, 0, false, true);
             let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap, bend };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
-                let shaped = key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|(rig, pose)| {
-                    let art = bones::vector::bent_art(l.shapes()?, rig, pose)?;
+                let shaped = key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|bend| {
+                    let art = bones::vector::bent_art(l.shapes()?, bend)?;
                     Some(art.render(l.pixels.width(), l.pixels.height()))
                 });
                 let made = render::apply(shaped.as_ref().unwrap_or(&l.pixels), &key.effects, cap, [m.a, m.b, m.c, m.d]);
                 let made = match &key.bend {
-                    Some((rig, pose)) if l.is_pixel() => {
-                        bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), rig, pose).or(made)
-                    }
+                    Some(bend) if l.is_pixel() => bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), bend).or(made),
                     _ => made.or(shaped),
                 };
                 self.entries.insert(l.id, (key, made));
@@ -314,9 +356,12 @@ impl EffectCache {
                 let opacity = l.opacity_at(local).to_bits();
                 match self.get(l.id) {
                     Some(made) if l.is_group() => (fingerprint(made), opacity, [0; 6], place),
-                    _ if l.visible && !l.is_group() => {
-                        (fingerprint(self.get(l.id).unwrap_or(&l.pixels)), opacity, bits(world(l)), place)
-                    }
+                    _ if l.visible && !l.is_group() => (
+                        fingerprint(self.get(l.id).unwrap_or(&l.pixels)),
+                        opacity,
+                        bits(self.world(row, l, time, local, fps, true)),
+                        place,
+                    ),
                     _ => (Vec::new(), opacity, [0; 6], place),
                 }
             })
@@ -347,18 +392,18 @@ mod tests {
         l.effects.push(blur);
         let id = l.id;
         let mut cache = EffectCache::default();
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         let first = cache.get(id).unwrap().clone();
         assert!(first.pixel(15, 21)[3] > 0);
         // the same sources: the same picture (its tiles not made again)
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert_eq!(fingerprint(cache.get(id).unwrap()), fingerprint(&first));
         // painted again: made again
         clip.layers[0].drawings[0].layers[0].pixels.paste(40, 40, 2, 2, &[255; 16]);
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert_ne!(fingerprint(cache.get(id).unwrap()), fingerprint(&first));
         // a frame with no drawing there: let go
-        cache.update(clip, 5, 2048);
+        cache.update(clip, 5, 2048, &FileIds::default());
         assert!(cache.get(id).is_none());
     }
 
@@ -380,7 +425,7 @@ mod tests {
         clip.layers[0].effects.push(stroke);
         let row = clip.layers[0].id;
         let mut cache = EffectCache::default();
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         let shown = cache.get(row).unwrap();
         // both layers in it, each outlined
         assert_eq!(shown.pixel(11, 11), [255, 255, 255, 255]);
@@ -389,7 +434,7 @@ mod tests {
         assert_eq!(shown.pixel(28, 31), [255, 0, 0, 255]);
         // hidden effects: nothing kept
         clip.layers[0].effects[0].visible = false;
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(row).is_none());
     }
 
@@ -426,7 +471,7 @@ mod tests {
         clip.settle_groups();
         let g = clip.layers[0].id;
         let mut cache = EffectCache::default();
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         let shown = cache.get(g).unwrap();
         // both rows in it, each outlined; the row outside it not in it
         assert_eq!(shown.pixel(11, 11), [255, 255, 255, 255]);
@@ -443,29 +488,29 @@ mod tests {
         }
         clip.layers[0].opacity = 1.0;
         // made once: the same picture while nothing in it changes
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert_eq!(fingerprint(cache.get(g).unwrap()), first);
         // painted again inside it: made again; beside it: not
         clip.layers[1].drawings[0].layers[0].pixels.paste(20, 40, 2, 2, &[255; 16]);
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         let second = fingerprint(cache.get(g).unwrap());
         assert_ne!(second, first);
         clip.layers[3].drawings[0].layers[0].pixels.paste(40, 50, 2, 2, &[255; 16]);
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert_eq!(fingerprint(cache.get(g).unwrap()), second);
         // past its last frame, or hidden: let go
-        cache.update(clip, 5, 2048);
+        cache.update(clip, 5, 2048, &FileIds::default());
         assert!(cache.get(g).is_none());
         clip.layers[0].visible = false;
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(g).is_none());
         // shown again: made; then holding no drawings: let go, not kept from before
         clip.layers[0].visible = true;
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(g).is_some());
         clip.layers[1].drawings.clear();
         clip.layers[2].drawings.clear();
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(g).is_none());
     }
 
@@ -486,7 +531,7 @@ mod tests {
         clip.layers = vec![outer, inner, a];
         clip.settle_groups();
         let mut cache = EffectCache::default();
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         let (o, i) = (clip.layers[0].id, clip.layers[1].id);
         assert_eq!(cache.get(i).unwrap().pixel(18, 21), [255, 0, 0, 255]);
         assert_eq!(cache.get(i).unwrap().pixel(16, 21), [0, 0, 0, 0]);
@@ -513,14 +558,14 @@ mod tests {
         d.settle_groups();
         let g = d.layers[0].id;
         let mut cache = EffectCache::default();
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         let shown = cache.get(g).unwrap();
         assert_eq!(shown.pixel(8, 11), [255, 0, 0, 255]);
         assert_eq!(shown.pixel(28, 31), [255, 0, 0, 255]);
         assert_eq!(shown.pixel(51, 51), [0, 0, 0, 0]);
         // hidden: let go
         clip.layers[0].drawings[0].layers[0].visible = false;
-        cache.update(clip, 1, 2048);
+        cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(g).is_none());
     }
 }

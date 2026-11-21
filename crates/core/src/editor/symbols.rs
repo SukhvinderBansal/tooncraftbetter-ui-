@@ -88,7 +88,7 @@ fn without(clip: &Clip, id: Id) -> Clip {
 fn clip_picture(p: &Project, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Raster {
     let shown = p.with_symbols_at(clip, frame, canvas);
     let cap = tooncraft_engine::effects::render::cap(tooncraft_engine::effects::render::DEFAULT_QUALITY);
-    let bytes = render::frame(&shown, frame, canvas, canvas.0, canvas.1, Resampling::Standard, cap);
+    let bytes = render::frame(&shown, &p.file, frame, canvas, canvas.0, canvas.1, Resampling::Standard, cap);
     let mut r = Raster::new(canvas.0, canvas.1);
     r.paste(0, 0, canvas.0, canvas.1, &bytes);
     r.drop_clear_tiles();

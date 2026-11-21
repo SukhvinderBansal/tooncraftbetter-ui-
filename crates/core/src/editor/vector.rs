@@ -159,7 +159,7 @@ impl Editor {
     }
 
     /// A notice to show for a moment (once), such as a fill that found no closed area.
-    pub fn take_notice(&mut self) -> Option<&'static str> {
+    pub fn take_notice(&mut self) -> Option<std::borrow::Cow<'static, str>> {
         self.notice.take()
     }
 
@@ -202,7 +202,7 @@ impl Editor {
             layer.redraw();
         }
         if open {
-            self.notice = Some(OPEN_AREA);
+            self.notice = Some(OPEN_AREA.into());
         }
         changed
     }
@@ -272,7 +272,7 @@ impl Editor {
             return any;
         }
         let Some((region, _)) = tools::enclosed(&art, at) else {
-            self.notice = Some(OPEN_AREA);
+            self.notice = Some(OPEN_AREA.into());
             return false;
         };
         let shape = VectorShape::filled(&region, colour);
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(line.path.as_ref().unwrap().shape.stroke, tooncraft_engine::vector::Paint::Colour(blue));
         // outside: an open area does nothing and says so
         assert!(!tap(&mut e, 150.0, 50.0));
-        assert_eq!(e.take_notice(), Some(super::OPEN_AREA));
+        assert_eq!(e.take_notice().as_deref(), Some(super::OPEN_AREA));
         // with the Vector Layer workflow a vector layer holds the area, at the group's top
         assert!(e.undo() && e.undo());
         e.set_vector_groups(false);
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(art(&e).shapes[1].stroke, tooncraft_engine::vector::Paint::Colour(Rgba::new(0.0, 0.0, 1.0, 1.0)));
         // outside: nothing, and a notice
         assert!(!tap(&mut e, 180.0, 50.0));
-        assert_eq!(e.take_notice(), Some(super::OPEN_AREA));
+        assert_eq!(e.take_notice().as_deref(), Some(super::OPEN_AREA));
         assert_eq!(e.take_notice(), None);
         // adding shapes only: a tap on the fill adds no recolouring
         e.set_fill_settings(FillSettings { vector_mode: VectorFillMode::AddShapes, ..e.fill_settings() });

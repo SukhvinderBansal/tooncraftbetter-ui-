@@ -192,7 +192,7 @@ impl Editor {
             // its own effects go on working on the new layer, not drawn into it
             let mut effects = std::mem::take(&mut old.effects);
             let like = old.clone();
-            let pixels = layers_picture(&run, local, fps, size, cap);
+            let pixels = layers_picture(&run, &e.project.file, local, fps, size, cap);
             let mut made = made_like(&mut e.project, &like, None, pixels);
             e.project.renew_effects(&mut effects);
             made.effects = effects;
@@ -273,7 +273,8 @@ impl Editor {
                     group_like(&mut e.project, &like, paths)
                 }
                 _ => {
-                    let pixels = into_space(layers_picture(&d.layers, local as u32, fps, size, cap), parent);
+                    let pixels =
+                        into_space(layers_picture(&d.layers, &e.project.file, local as u32, fps, size, cap), parent);
                     vec![made_like(&mut e.project, &like, None, pixels)]
                 }
             };
@@ -329,7 +330,8 @@ impl Editor {
             } else if plain_shapes(&upper) && plain_shapes(&like) {
                 vec![made_like(&mut e.project, &like, Some(merged_shapes(&run, local_i, fps)), Raster::new(1, 1))]
             } else {
-                vec![made_like(&mut e.project, &like, None, layers_picture(&run, local, fps, size, cap))]
+                let pixels = layers_picture(&run, &e.project.file, local, fps, size, cap);
+                vec![made_like(&mut e.project, &like, None, pixels)]
             };
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.splice(index..end, made);
@@ -370,9 +372,9 @@ impl Editor {
                         let c = e.project.with_symbols_at(clip, f, size);
                         let blocks: Vec<&[AnimationLayer]> =
                             tops.iter().filter_map(|&k| c.layers.get(k..block_end(&c.layers, k))).collect();
-                        rows_picture(&blocks, f, fps, size, cap)
+                        rows_picture(&blocks, &e.project.file, f, fps, size, cap)
                     } else {
-                        rows_picture(&blocks, f, fps, size, cap)
+                        rows_picture(&blocks, &e.project.file, f, fps, size, cap)
                     };
                     (f, into_space(shown, parents_at(&parents, i64::from(f) - 1)))
                 })

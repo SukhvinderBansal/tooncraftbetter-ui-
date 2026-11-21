@@ -358,9 +358,16 @@ fn setting_row(
             let m = pos2(r.right() - 18.0, r.center().y);
             p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
             p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
-            // the one page a link pushes today: the rig's hierarchy
-            if ui.interact(r, key, Sense::click()).clicked() && spec.control == EffectControl::BoneHierarchy {
-                state.bone_hierarchy_page = true;
+            // the pages links push: the rig's hierarchy and its bindings
+            if ui.interact(r, key, Sense::click()).clicked() {
+                match spec.control {
+                    EffectControl::BoneHierarchy => state.bone_hierarchy_page = true,
+                    EffectControl::BoneBindings => {
+                        state.bone_bindings_page = true;
+                        session.open_bone_bindings();
+                    }
+                    _ => {}
+                }
                 state.effect_choice = None;
             }
         }

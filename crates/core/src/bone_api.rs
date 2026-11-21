@@ -1,8 +1,9 @@
 //! What the interfaces ask of the bone tool: the left bar it brings while a rig is selected (back,
 //! the transform tool, add, transform), what it shows over the canvas, and the rig's Bone
-//! Hierarchy page. Its menu comes as the transform tool's does; the rig's cards as the effects'.
+//! Hierarchy and Bone Bindings pages. Its menu comes as the transform tool's does; the rig's cards as the effects'.
 
 use crate::Session;
+use crate::editor::BoneBindingsPage;
 use crate::editor::bone_cards::BoneHierarchyRow;
 use crate::editor::{BoneBar, BoneGizmo, BoneMode};
 use crate::settings_api::keep_settings;
@@ -43,6 +44,39 @@ impl Session {
     /// A row of the Bone Hierarchy page tapped: its bone (`BoneHierarchyRow::bone`) selected.
     pub fn select_hierarchy_bone(&self, bone: u32) {
         self.edit(|e| e.select_hierarchy_bone(bone as usize));
+    }
+
+    /// The rig's Edit Bone Bindings row pushed the Bone Bindings page: the canvas outlines the
+    /// selected bone's bound layers while it is open.
+    pub fn open_bone_bindings(&self) {
+        self.edit(|e| e.open_bone_bindings());
+    }
+
+    /// The Bone Bindings page went away (its back button, or the panel changed).
+    pub fn close_bone_bindings(&self) {
+        self.edit(|e| e.close_bone_bindings());
+    }
+
+    /// The Bone Bindings page while it is open: the selected bone's name (or the words asking for
+    /// one), whether Reset works, and its rows.
+    pub fn bone_bindings_page(&self) -> Option<BoneBindingsPage> {
+        self.edit(|e| e.bone_bindings_page())
+    }
+
+    /// A row of the page tapped: its layer (`BoneBindingRow::id`) bound to the selected bone, or let
+    /// go (one undo step).
+    pub fn toggle_bone_binding(&self, id: u64) -> bool {
+        self.edit(|e| e.toggle_bone_binding(id))
+    }
+
+    /// The page's Reset: every layer the selected bone is bound to let go (one undo step).
+    pub fn reset_bone_bindings(&self) -> bool {
+        self.edit(|e| e.reset_bone_bindings())
+    }
+
+    /// A row's triangle on the page: what it holds folded away or shown (on the page alone).
+    pub fn fold_bone_binding_row(&self, id: u64, folded: bool) {
+        self.edit(|e| e.fold_bone_binding_row(id, folded));
     }
 }
 

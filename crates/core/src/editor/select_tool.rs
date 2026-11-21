@@ -400,7 +400,7 @@ impl Editor {
         }
         let Some(mask) = self.layer_mask(i) else { return false };
         let Some(part) = Lift::take(l.id, &l.pixels, Some(&mask)) else {
-            self.notice = Some(NOTHING_SELECTED);
+            self.notice = Some(NOTHING_SELECTED.into());
             self.changed();
             return false;
         };
@@ -696,7 +696,7 @@ mod tests {
         e.set_selection_mode(SelectionMode::Rectangle);
         stroke(&mut e, &[(100.0, 10.0), (150.0, 50.0)]);
         assert!(!e.copy_selection(false));
-        assert_eq!(e.take_notice(), Some(NOTHING_SELECTED));
+        assert_eq!(e.take_notice().as_deref(), Some(NOTHING_SELECTED));
         assert!(e.has_selection() && !e.can_paste());
         e.clear_selection();
         assert!(e.copy_selection(false));

@@ -204,6 +204,7 @@ fn page_head(ui: &mut Ui, state: &mut UiState, panel: Rect) -> Option<Rect> {
         state.clip_page = false;
         state.typeface_page = false;
         state.bone_hierarchy_page = false;
+        state.bone_bindings_page = false;
         state.blend_scroll = None;
         return None;
     }
@@ -260,6 +261,84 @@ fn bone_hierarchy_page(ui: &mut Ui, session: &Session, state: &mut UiState, pane
         && let Some(r) = rows.get(v.index as usize)
     {
         bone_row(&painter, r, rect, indent(r));
+    }
+}
+
+/// The rig's Bone Bindings page pushed over the panel by its Edit Bone Bindings row: back to
+/// Properties, the title and Reset on one line, the selected bone's name (or the words asking for
+/// one), then the rig's layer and what it holds, each lit by how the bone stands with it (bound: the
+/// selected colour; bent through a layer round it: the colour of rows selected beside); a tap binds
+/// or lets go, a triangle folds on the page alone. While it is open the canvas outlines the bone's
+/// bound layers (the core's).
+fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    // the rig let go (or the tool put down): the page goes with it
+    let Some(page) = session.bone_bindings_page() else {
+        state.bone_bindings_page = false;
+        session.close_bone_bindings();
+        return;
+    };
+    let Some(head) = page_head(ui, state, panel) else {
+        session.close_bone_bindings();
+        return;
+    };
+    let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max));
+    let fg = c(theme().foreground);
+    let top = head.bottom();
+    p.text(pos2(panel.left() + 16.0, top + 16.0 + 10.0), Align2::LEFT_CENTER, "Bone Bindings", semibold(20.0), fg);
+    // Reset: 120 × 50, its label at its right, centred on the title's line
+    let reset = Rect::from_center_size(pos2(panel.right() - 16.0 - 60.0, top + 26.0), vec2(120.0, 50.0));
+    let ink = if page.reset { fg } else { fg.gamma_multiply(0.35) };
+    p.text(pos2(reset.right(), reset.center().y), Align2::RIGHT_CENTER, "Reset", FontId::proportional(17.0), ink);
+    if page.reset && ui.interact(reset, ui.scope_id().with("bindings reset"), Sense::click()).clicked() {
+        session.reset_bone_bindings();
+    }
+    let title_bottom = top + 16.0 + 20.0;
+    let Some(bone) = page.bone else {
+        // no bone: the words asking for one, wrapped across the page
+        let galley = ui.painter().layout(page.prompt.clone(), FontId::proportional(16.0), fg, panel.width() - 32.0);
+        p.galley(pos2(panel.left() + 16.0, title_bottom + 14.0), galley, fg);
+        return;
+    };
+    p.text(pos2(panel.left() + 16.0, title_bottom + 12.0 + 12.0), Align2::LEFT_CENTER, &bone, semibold(20.0), fg);
+    let mut y = title_bottom + 12.0 + 24.0 + 16.0;
+    let deepest = page.rows.iter().map(|r| r.depth).max().unwrap_or(0);
+    for r in &page.rows {
+        let row = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), chrome::PANEL_ROW));
+        y += chrome::PANEL_ROW;
+        if row.top() >= panel.bottom() {
+            break;
+        }
+        let indent = chrome::list_indent(r.depth, deepest, panel.width());
+        let under = match r.state {
+            tooncraft_core::editor::BindingState::Bound => theme().row_selected,
+            tooncraft_core::editor::BindingState::Pulled => theme().row_secondary,
+            tooncraft_core::editor::BindingState::Free => theme().row,
+        };
+        p.rect_filled(row.with_min_x(row.left() + indent), 2, c(under));
+        let inner = row.translate(vec2(indent, 0.0));
+        let triangle = r.holds.then(|| crate::layers::disclosure_rect(inner, 0.0));
+        if let Some(rect) = triangle {
+            crate::layers::disclosure(&p, rect, r.folded, under);
+        }
+        let shift = if r.holds { chrome::GROUP_SHIFT } else { 0.0 };
+        p.text(
+            pos2(inner.left() + chrome::DISCLOSURE_X + shift + 8.0, row.center().y),
+            Align2::LEFT_CENTER,
+            &r.name,
+            FontId::proportional(15.0),
+            c(crate::ui::ink_on(under)),
+        );
+        // a tap on the triangle folds, anywhere else on the row binds or lets go
+        let response = ui.interact(row, ui.scope_id().with(("binding row", r.id)), Sense::click());
+        if response.clicked() {
+            let at = response.interact_pointer_pos();
+            match triangle {
+                Some(t) if at.is_some_and(|q| t.contains(q)) => session.fold_bone_binding_row(r.id, !r.folded),
+                _ => {
+                    session.toggle_bone_binding(r.id);
+                }
+            }
+        }
     }
 }
 
@@ -519,6 +598,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     if state.bone_hierarchy_page {
         bone_hierarchy_page(ui, session, state, panel);
+        return;
+    }
+    if state.bone_bindings_page {
+        bone_bindings_page(ui, session, state, panel);
         return;
     }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };

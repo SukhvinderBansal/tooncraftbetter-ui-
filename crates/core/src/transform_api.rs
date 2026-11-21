@@ -132,8 +132,12 @@ pub fn transform_action_icon(action: TransformAction) -> Icon {
         TransformAction::EditBones => Icon::TransformBone,
         TransformAction::BonePositionEditing => Icon::BonePosition,
         TransformAction::BoneScaleEditing => Icon::BoneScale,
+        TransformAction::BoneEditBinding | TransformAction::BoneBindRow | TransformAction::BoneBindLayer => {
+            Icon::BoneBinding
+        }
         TransformAction::BoneResetBinding => Icon::ResetTransform,
         TransformAction::BoneDelete => Icon::Trash,
+        TransformAction::BoneBindCancel => Icon::Cross,
     }
 }
 

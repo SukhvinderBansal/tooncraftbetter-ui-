@@ -15,10 +15,10 @@ use crate::easing::Easing;
 use crate::keyframes::{Channel, FLOAT, KeyValue};
 use crate::project::Project;
 
-const NOW: i64 = 1_763_028_000;
+pub(super) const NOW: i64 = 1_763_028_000;
 
 /// A project file's files by their path in its folder.
-fn unpack(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
+pub(super) fn unpack(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
     let zip = ZipReader::new(bytes).unwrap();
     let names: Vec<String> = zip.names().map(str::to_owned).collect();
     let folder = names[0].trim_end_matches('/').to_owned();
@@ -30,7 +30,7 @@ fn unpack(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
 }
 
 /// A scene database's layer records (kind and JSON) and drawing records, by UUID.
-fn records(bytes: &[u8]) -> (HashMap<String, (i64, Value)>, HashMap<String, Value>) {
+pub(super) fn records(bytes: &[u8]) -> (HashMap<String, (i64, Value)>, HashMap<String, Value>) {
     let db = sqlite::open(bytes).unwrap();
     let json = |c: &Cell| serde_json::from_slice::<Value>(c.as_bytes()?).ok();
     let layers = db
@@ -50,7 +50,7 @@ fn records(bytes: &[u8]) -> (HashMap<String, (i64, Value)>, HashMap<String, Valu
     (layers, drawings)
 }
 
-fn table(bytes: &[u8], name: &str) -> Vec<Vec<Cell>> {
+pub(super) fn table(bytes: &[u8], name: &str) -> Vec<Vec<Cell>> {
     sqlite::open(bytes).unwrap().table(name).unwrap().rows
 }
 

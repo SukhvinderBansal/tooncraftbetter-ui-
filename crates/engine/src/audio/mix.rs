@@ -12,12 +12,14 @@ use super::{Pcm, to_i16};
 pub struct Volume {
     pub fps: u32,
     pub values: Vec<f32>,
+    /// Seconds into these values the piece starts (a piece cut from a longer one).
+    pub skip: f64,
 }
 
 impl Volume {
     /// One volume throughout.
     pub fn plain(v: f32) -> Volume {
-        Volume { fps: 1, values: vec![v] }
+        Volume { fps: 1, values: vec![v], skip: 0.0 }
     }
 
     /// The volume `t` seconds into the piece.
@@ -26,7 +28,7 @@ impl Volume {
         if last == 0 {
             return self.values.first().copied().unwrap_or(1.0);
         }
-        let x = (t * f64::from(self.fps.max(1))).max(0.0);
+        let x = ((t + self.skip) * f64::from(self.fps.max(1))).max(0.0);
         let i = x.floor() as usize;
         if i >= last {
             return self.values.get(last).copied().unwrap_or(1.0);

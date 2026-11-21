@@ -123,6 +123,7 @@ pub struct UiState {
     pub clip_library: crate::clip_library::ClipLibraryUi,
     /// Sound: the speakers, the microphone, the Add Audio alert.
     pub sound: SoundUi,
+    pub media: crate::media::MediaUi,
     /// The Export page's own state.
     pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
@@ -411,6 +412,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
     // sound: the speakers, the Add Audio alert, the recording sheet
     crate::audio_ui::frame(ui, session, state, screen);
+    crate::media::frame(ui, session, state, screen);
     // Warp mode picked on a layer without a selection or a Warp effect: add one?
     if let Some(ask) = session.warp_prompt() {
         use tooncraft_core::WarpAnswer;
@@ -893,10 +895,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             let (picked, r) = crate::popovers::menu_above(ui, "add row menu", state.popover_anchor, 230.0, &groups);
             if let Some(item) = picked {
                 state.popover = None;
-                // Audio asks how: the Add Audio alert
+                // Audio asks how: the Add Audio alert; Video, Image and Image Sequence pick files
                 if item == tooncraft_core::RowAddItem::Audio {
                     state.sound.add_alert = true;
-                } else {
+                } else if !crate::media::add(session, state, item) {
                     session.row_add(item);
                 }
                 return;

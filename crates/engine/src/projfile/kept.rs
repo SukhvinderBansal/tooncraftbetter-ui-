@@ -250,6 +250,19 @@ pub enum Snap {
     Sound {
         name: String,
     },
+    /// A video's facts (`Videos/<id>`).
+    Video {
+        name: String,
+    },
+    /// A video row.
+    VideoRow {
+        name: String,
+        visible: bool,
+        locked: bool,
+        masking: crate::mask::Masking,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+    },
     /// The camera of scene `scene`.
     Camera {
         scene: Id,

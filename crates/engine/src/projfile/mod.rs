@@ -25,7 +25,7 @@ pub mod zip;
 
 use std::path::Path;
 
-pub use ids::{FileIds, Kind, random_uuid};
+pub use ids::{FileIds, Kind, is_clip_name, random_uuid};
 pub use zip::{ZipReader, ZipWriter};
 
 use crate::onion::OnionSkin;
@@ -319,3 +319,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod sound_tests;
+
+#[cfg(test)]
+mod video_tests;

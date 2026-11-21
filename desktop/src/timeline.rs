@@ -188,6 +188,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         // the cells
         match tl.rows.get(i) {
             Some(r) if r.camera => camera_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y, fw),
+            Some(r) if r.video => crate::media::video_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y),
             Some(r) if r.sound => {
                 for cell in r.cells.iter().filter(|c| !hidden(c.id)) {
                     let w = chrome::cell_width(cell.length, fw);
@@ -896,7 +897,7 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         return;
     }
     // the text buttons sit at the right end (none while the camera is selected: it has no drawings)
-    if session.camera_selected() {
+    if session.camera_selected() || session.video_selected() {
         return;
     }
     // a sound row: Split Audio Clip where Duplicate is, and Extend

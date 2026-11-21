@@ -417,6 +417,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     library_scene(&session, &mut state, scene);
     cells_scene(&session, scene, (pw as f32, ph as f32));
     sound_scene(&session, &mut state, scene);
+    video_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -2364,4 +2365,88 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     } else if !scene.starts_with("library") {
         session.set_onion_skin(true);
     }
+}
+
+/// A movie painted here (no file read): a sky over a ground, a disc crossing it over the seconds,
+/// a bar along the bottom growing with them.
+struct PaintedMovie;
+
+impl tooncraft_core::VideoDecoder for PaintedMovie {
+    fn probe(&self, _path: String) -> Option<tooncraft_core::VideoFacts> {
+        Some(tooncraft_core::VideoFacts { width: 320, height: 180, fps: 30.0, duration: 4.0, has_sound: true })
+    }
+
+    fn picture(&self, _path: String, seconds: f64) -> Option<tooncraft_core::VideoPicture> {
+        let (w, h) = (320u32, 180u32);
+        let t = (seconds / 4.0).clamp(0.0, 1.0) as f32;
+        let (cx, cy, r) = (40.0 + 240.0 * t, 80.0, 26.0);
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (fx, fy) = (x as f32, y as f32);
+                let px = if (fx - cx).hypot(fy - cy) < r {
+                    [0xF2, 0xB1, 0x34]
+                } else if y >= 168 && fx < 320.0 * t {
+                    [0xE5, 0x43, 0x2B]
+                } else if y > 120 {
+                    [0x4E, 0x8B, 0x3A]
+                } else {
+                    let k = fy / 120.0;
+                    [(0x5A as f32 + 60.0 * k) as u8, (0x9B as f32 + 40.0 * k) as u8, 0xE0]
+                };
+                pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        Some(tooncraft_core::VideoPicture { width: w, height: h, pixels })
+    }
+
+    fn sound(&self, _path: String) -> Option<tooncraft_core::SoundSamples> {
+        None
+    }
+}
+
+/// `video`: a painted 4 s movie at 30 fps taken in by Add Layer › Video on frame 1, shown at frame
+/// 49 (two seconds in: the disc half way); `video-clip`: its own clip opened from the Library (the
+/// video row's one cell over its 120 frames, the movie's sound row under it); `library-videos`: the
+/// Library on its Videos tab; `library-audio`: on Audio Clips with a sound taken in.
+fn video_scene(session: &Session, state: &mut UiState, scene: &str) {
+    if !matches!(scene, "video" | "video-clip" | "library-videos" | "library-audio") {
+        return;
+    }
+    let folder = std::env::temp_dir().join("tooncraft-snapshot-videos");
+    let movie = folder.join("beach.mov");
+    if std::fs::create_dir_all(&folder).is_err() || std::fs::write(&movie, b"painted").is_err() {
+        return;
+    }
+    session.set_video_decoder(std::sync::Arc::new(PaintedMovie), folder.to_string_lossy().into_owned());
+    session.import_video("beach.mov".to_owned(), movie.to_string_lossy().into_owned());
+    session.go_to_frame(49);
+    session.set_timeline_expanded(true);
+    match scene {
+        "video-clip" => {
+            session.open_clip_library();
+            session.set_library_tab(tooncraft_core::LibraryTab::AnimationClips);
+            if let Some(id) = session.clip_library().items.first().map(|i| i.id) {
+                session.library_long_press(id);
+                session.library_action(tooncraft_core::ClipAction::Edit);
+            }
+            session.go_to_frame(61);
+            session.select_layer(0);
+        }
+        "library-videos" | "library-audio" => {
+            if scene == "library-audio" {
+                session.import_sound("Wind.wav".to_owned(), tone_wav(2.0, 330.0, false), None);
+            }
+            state.clip_library.open(session);
+            state.popover = Some(crate::ui::Popover::Library);
+            let tab = if scene == "library-videos" {
+                tooncraft_core::LibraryTab::Videos
+            } else {
+                tooncraft_core::LibraryTab::AudioClips
+            };
+            session.set_library_tab(tab);
+        }
+        _ => {}
+    }
+    session.settle_videos(5000);
 }

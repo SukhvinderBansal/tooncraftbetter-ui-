@@ -13,7 +13,8 @@ use parking_lot::Mutex;
 use tooncraft_engine::audio::mix::{Piece, Volume, mix};
 use tooncraft_engine::audio::{self, VOLUME};
 use tooncraft_engine::playback::LoopMode;
-use tooncraft_engine::project::{Clip, Project};
+use tooncraft_engine::project::{Clip, Id, Project};
+use tooncraft_engine::symbol::TIME;
 
 /// The output's channels.
 pub const CHANNELS: u16 = 2;
@@ -21,10 +22,22 @@ pub const CHANNELS: u16 = 2;
 pub const DEFAULT_RATE: u32 = audio::RATE;
 
 /// The pieces of sound scene `clip` of `project` plays: those of its sound rows that aren't muted,
-/// whose sounds are decoded, each from its drawing's first frame for its length.
+/// whose sounds are decoded, each from its drawing's first frame for its length; and those the
+/// symbols its drawings show play (see [`symbol_pieces`]).
 pub fn pieces(project: &Project, clip: &Clip) -> Vec<Piece> {
-    let fps = f64::from(clip.fps.max(1));
     let mut out = Vec::new();
+    clip_pieces(project, clip, &mut vec![clip.id], &mut out);
+    out
+}
+
+/// How deep symbols inside symbols are heard.
+const MOST_NESTED: usize = 8;
+
+fn clip_pieces(project: &Project, clip: &Clip, chain: &mut Vec<Id>, out: &mut Vec<Piece>) {
+    let fps = f64::from(clip.fps.max(1));
+    if chain.len() <= MOST_NESTED {
+        symbol_pieces(project, clip, chain, out);
+    }
     for row in clip.layers.iter().filter(|r| r.sound && !r.muted) {
         for d in &row.drawings {
             for l in &d.layers {
@@ -39,6 +52,7 @@ pub fn pieces(project: &Project, clip: &Clip) -> Vec<Piece> {
                         values: (0..=i64::from(d.length.max(1)))
                             .map(|f| audio::gain(c.float_at(f).unwrap_or(a.volume)))
                             .collect(),
+                        skip: 0.0,
                     },
                     None => Volume::plain(audio::gain(a.volume)),
                 };
@@ -50,6 +64,69 @@ pub fn pieces(project: &Project, clip: &Clip) -> Vec<Piece> {
                     volume,
                 });
             }
+        }
+    }
+}
+
+/// The sound inside the symbols `clip`'s drawings show: for each symbol layer that isn't muted
+/// and plays its clip at the clip's own rate (no Time keys), what its clip plays (sound rows and
+/// symbols in turn), from its Time on, over its drawing's frames, round and round while it loops
+/// (once while it goes back and forth).
+fn symbol_pieces(project: &Project, clip: &Clip, chain: &mut Vec<Id>, out: &mut Vec<Piece>) {
+    let fps = f64::from(clip.fps.max(1));
+    for row in clip.layers.iter().filter(|r| !r.sound) {
+        for d in &row.drawings {
+            for l in &d.layers {
+                let Some(u) = &l.symbol else { continue };
+                let keyed = l.keyframes.channel(TIME).is_some_and(|c| !c.keys.is_empty());
+                if u.muted || !u.own_rate || keyed || chain.contains(&u.clip) {
+                    continue;
+                }
+                let Some(s) = project.symbol(u.clip) else { continue };
+                chain.push(u.clip);
+                let mut inner = Vec::new();
+                clip_pieces(project, &s.clip, chain, &mut inner);
+                chain.pop();
+                if inner.is_empty() {
+                    continue;
+                }
+                let clip_fps = f64::from(s.clip.fps.max(1));
+                let span = f64::from(s.clip.length().max(1)) / clip_fps;
+                let from = f64::from(u.time.max(1) - 1) / clip_fps;
+                let (start, length) = (f64::from(d.start.max(1) - 1) / fps, f64::from(d.length.max(1)) / fps);
+                out.extend(placed(&inner, span, from, (start, length), u.looping && u.mode == LoopMode::Normal));
+            }
+        }
+    }
+}
+
+/// The pieces a clip `span` seconds long plays, heard from `from` seconds into it for the
+/// `(start, length)` seconds of a drawing: once, or round and round with `looping`.
+fn placed(inner: &[Piece], span: f64, from: f64, (start, length): (f64, f64), looping: bool) -> Vec<Piece> {
+    let mut out = Vec::new();
+    if !(span > 0.0 && span.is_finite() && from.is_finite() && length.is_finite()) {
+        return out;
+    }
+    let turns = if looping { ((from + length) / span).ceil().clamp(1.0, 10_000.0) as u32 } else { 1 };
+    for k in 0..turns {
+        let base = f64::from(k) * span;
+        for p in inner {
+            // the piece within this turn of the clip and within the drawing, in the clip's time
+            let first = (base + p.at).max(base).max(from);
+            let last = (base + p.at + p.length).min(base + span).min(from + length);
+            if last <= first {
+                continue;
+            }
+            let skip = first - (base + p.at);
+            let mut volume = p.volume.clone();
+            volume.skip += skip;
+            out.push(Piece {
+                pcm: p.pcm.clone(),
+                at: start + first - from,
+                from: p.from + skip,
+                length: last - first,
+                volume,
+            });
         }
     }
     out

@@ -249,6 +249,8 @@ pub struct Sound {
     /// hands them in), and their loudness summary.
     pub pcm: Option<Arc<Pcm>>,
     pub peaks: Option<Arc<peaks::Peaks>>,
+    /// A video's own sound (read from its movie, never kept as a sound file of its own): the video.
+    pub video: Option<crate::project::Id>,
 }
 
 impl Sound {
@@ -264,6 +266,7 @@ impl Sound {
             bytes: Arc::new(bytes),
             pcm: None,
             peaks: None,
+            video: None,
         };
         if kind.read_here()
             && let Some(pcm) = decode(&s.bytes)

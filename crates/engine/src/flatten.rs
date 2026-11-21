@@ -58,6 +58,7 @@ fn bare_row(id: Id, drawings: Vec<Drawing>) -> AnimationLayer {
         camera: None,
         sound: false,
         muted: false,
+        video: None,
     }
 }
 

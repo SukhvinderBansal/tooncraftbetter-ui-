@@ -6,7 +6,9 @@
 //!
 //! Opening a clip from the Library is no undo step; the breadcrumb leads back to where the editor
 //! was, with nothing drawn behind it. Renaming a clip is no undo step either; the rest are one each.
-//! The Videos and Audio Clips tabs list the project's videos and sounds, which it has none of yet.
+//! The Videos and Audio Clips tabs list the project's videos and sounds (an icon each; a video's size and
+//! rate under its name): a tap puts a video's clip in as a symbol, a sound on a new sound row from the
+//! current frame; select mode inserts, renames and deletes them (never copies them).
 //!
 //! Folders: one tree for all three tabs. The sheet shows what the open folder holds (a tap on a
 //! folder opens it, its name with the back chevron leads out); the header's add folder button
@@ -19,6 +21,7 @@
 use tooncraft_engine::clips::InsertAt;
 use tooncraft_engine::folders::{FolderItem, NEW_FOLDER_NAME};
 use tooncraft_engine::project::{Id, Project};
+use tooncraft_engine::projfile::Kind;
 
 use super::{Editor, open_clip};
 use crate::Thumbnail;
@@ -38,6 +41,9 @@ pub const FOLDER_COPY_NOTICE: &str = "Videos and sounds can't be duplicated: the
 pub enum LibraryItemKind {
     Clip,
     Folder,
+    /// A video (the Videos tab) or a sound (Audio Clips): an icon for its picture.
+    Video,
+    Sound,
 }
 
 /// What a dragged cell is over.
@@ -246,15 +252,50 @@ impl Editor {
         self.changed();
     }
 
-    /// What `id` names in the Library: a folder or a symbol clip.
+    /// What `id` names in the Library: a folder, a symbol clip, or a video or sound (as folders
+    /// hold them, by their file names).
     fn library_item(&self, id: Id) -> Option<FolderItem> {
         if self.project.folder(id).is_some() {
             Some(FolderItem::Folder(id))
         } else if self.project.symbol(id).is_some() {
             Some(FolderItem::Clip(id))
+        } else if self.project.video(id).is_some() || self.library_sounds().any(|s| s.id == id) {
+            Some(FolderItem::Kept(self.project.file.uuid(Kind::Object, id)))
         } else {
             None
         }
+    }
+
+    /// The video (on the Videos tab) or sound (on Audio Clips) file name `uuid` names: its id,
+    /// name and when it was made (its place among them).
+    fn media_named(&self, uuid: &str) -> Option<(Id, String, i64)> {
+        let named = |id: Id| self.project.file.uuid(Kind::Object, id) == uuid;
+        match self.clip_library.tab {
+            LibraryTab::Videos => self
+                .library_videos()
+                .enumerate()
+                .find(|(_, v)| named(v.id))
+                .map(|(i, v)| (v.id, v.name.clone(), i as i64)),
+            LibraryTab::AudioClips => self
+                .library_sounds()
+                .enumerate()
+                .find(|(_, s)| named(s.id))
+                .map(|(i, s)| (s.id, s.name.clone(), i as i64)),
+            LibraryTab::AnimationClips => None,
+        }
+    }
+
+    /// The videos or sounds of the tab no folder holds, as folders would hold them.
+    fn loose_media(&self) -> Vec<FolderItem> {
+        let ids: Vec<Id> = match self.clip_library.tab {
+            LibraryTab::Videos => self.library_videos().map(|v| v.id).collect(),
+            LibraryTab::AudioClips => self.library_sounds().map(|s| s.id).collect(),
+            LibraryTab::AnimationClips => Vec::new(),
+        };
+        ids.into_iter()
+            .map(|id| FolderItem::Kept(self.project.file.uuid(Kind::Object, id)))
+            .filter(|item| self.project.parent_folder(item).is_none())
+            .collect()
     }
 
     /// The folder open in the Library: the last one opened, while it is there (else the root).
@@ -270,9 +311,12 @@ impl Editor {
         let st = &self.clip_library;
         let clips_tab = st.tab == LibraryTab::AnimationClips;
         let made = |id: Id| self.project.symbols.iter().position(|s| s.clip.id == id).unwrap_or(0);
-        let mut items: Vec<(usize, FolderItem, String, i64)> = self
-            .project
-            .folder_items(self.open_folder())
+        let open = self.open_folder();
+        let mut listed = self.project.folder_items(open);
+        if open.is_none() {
+            listed.extend(self.loose_media());
+        }
+        let mut items: Vec<(usize, FolderItem, String, i64)> = listed
             .into_iter()
             .enumerate()
             .filter_map(|(i, item)| {
@@ -282,7 +326,11 @@ impl Editor {
                         (f.name.clone(), f.modified)
                     }
                     FolderItem::Clip(c) if clips_tab => (self.project.symbol(*c)?.clip.name.clone(), made(*c) as i64),
-                    _ => return None,
+                    FolderItem::Kept(u) => {
+                        let (_, name, at) = self.media_named(u)?;
+                        (name, at)
+                    }
+                    FolderItem::Clip(_) => return None,
                 };
                 found(&name, &st.search).then(|| (i, item, folded(&name), date))
             })
@@ -327,7 +375,19 @@ impl Editor {
                     selected: st.checked.contains(&c),
                     version: self.revision,
                 }),
-                FolderItem::Kept(_) => None,
+                FolderItem::Kept(u) => self.media_named(&u).map(|(id, name, _)| {
+                    let video = self.project.video(id);
+                    ClipLibraryItem {
+                        id,
+                        kind: if video.is_some() { LibraryItemKind::Video } else { LibraryItemKind::Sound },
+                        name,
+                        detail: video.map(tooncraft_engine::video::Video::info).unwrap_or_default(),
+                        width: video.map_or(0, |v| v.width),
+                        height: video.map_or(0, |v| v.height),
+                        selected: st.checked.contains(&id),
+                        version: self.revision,
+                    }
+                }),
             })
             .collect();
         let open = self.open_folder();
@@ -359,14 +419,19 @@ impl Editor {
         let st = &self.clip_library;
         let checked: Vec<FolderItem> = st.checked.iter().filter_map(|id| self.library_item(*id)).collect();
         let one_clip = matches!(checked.as_slice(), [FolderItem::Clip(_)]);
+        // a video or a sound: put in and renamed, never copied
+        let one = one_clip || matches!(checked.as_slice(), [FolderItem::Kept(_)]);
+        let copied = checked.iter().any(|c| !matches!(c, FolderItem::Kept(_)));
         ClipAction::ALL
             .iter()
             .map(|&action| ClipActionState {
                 action,
                 shown: action != ClipAction::Edit || st.tab == LibraryTab::AnimationClips,
                 enabled: match action {
-                    ClipAction::Insert | ClipAction::Edit | ClipAction::Rename => one_clip,
-                    ClipAction::Duplicate | ClipAction::Delete => !checked.is_empty(),
+                    ClipAction::Edit => one_clip,
+                    ClipAction::Insert | ClipAction::Rename => one,
+                    ClipAction::Duplicate => copied,
+                    ClipAction::Delete => !checked.is_empty(),
                     ClipAction::Export => false,
                 },
             })
@@ -435,7 +500,18 @@ impl Editor {
             self.open_library_folder(id, true);
             return false;
         }
-        self.insert_clip(id)
+        self.insert_item(id)
+    }
+
+    /// Clip, video or sound `id` put into the open clip.
+    fn insert_item(&mut self, id: Id) -> bool {
+        if self.project.video(id).is_some() {
+            self.insert_video(id)
+        } else if self.project.symbol(id).is_some() {
+            self.insert_clip(id)
+        } else {
+            self.insert_sound(id)
+        }
     }
 
     /// Folder `id` opened (one already on the way there: back to it), the search cleared, and
@@ -611,7 +687,9 @@ impl Editor {
     /// The one clip checked, if exactly one cell is and it is a clip.
     pub fn library_checked_one(&self) -> Option<Id> {
         match self.clip_library.checked.as_slice() {
-            [id] => Some(*id).filter(|id| self.project.symbol(*id).is_some()),
+            [id] => Some(*id).filter(|id| {
+                self.project.symbol(*id).is_some() || matches!(self.library_item(*id), Some(FolderItem::Kept(_)))
+            }),
             _ => None,
         }
     }
@@ -629,7 +707,7 @@ impl Editor {
         self.clip_library.selecting = false;
         self.changed();
         match action {
-            ClipAction::Insert => one.is_some_and(|id| self.insert_clip(id)),
+            ClipAction::Insert => one.is_some_and(|id| self.insert_item(id)),
             ClipAction::Edit => one.is_some_and(|id| self.edit_library_clip(id)),
             ClipAction::Duplicate => {
                 self.duplicate_items(&checked);
@@ -772,6 +850,12 @@ impl Editor {
         if self.project.folder(id).is_some() {
             return self.step(|e| e.project.rename_folder(id, name));
         }
+        if self.project.video(id).is_some() {
+            return self.rename_video(id, name);
+        }
+        if self.library_sounds().any(|s| s.id == id) {
+            return self.rename_sound(id, name);
+        }
         let name = name.trim();
         let Some(s) = self.project.symbol_mut(id).filter(|_| !name.is_empty()) else { return false };
         if s.clip.name == name {
@@ -821,6 +905,12 @@ impl Editor {
     /// showing a clip deleted show nothing. A clip open closes: the first scene opens. One undo
     /// step.
     fn delete_items(&mut self, ids: &[Id]) -> bool {
+        // videos and sounds: their own step
+        let media: Vec<Id> =
+            ids.iter().copied().filter(|id| matches!(self.library_item(*id), Some(FolderItem::Kept(_)))).collect();
+        if !media.is_empty() {
+            self.delete_media(&media);
+        }
         let now = crate::unix_now_ms();
         let mut clips: Vec<Id> = Vec::new();
         let mut folders: Vec<Id> = Vec::new();
@@ -1179,6 +1269,8 @@ mod tests {
         assert!(!enabled(&e, ClipAction::Insert) && !enabled(&e, ClipAction::Rename));
         assert!(enabled(&e, ClipAction::Duplicate) && enabled(&e, ClipAction::Delete));
         assert!(!e.library_action(ClipAction::Duplicate));
+        // by name: the copy's change may fall in the same millisecond as the original's or not
+        e.set_library_sort(SortOrder::Name);
         assert_eq!(listed(&e), named(&[("Unnamed", FOLDER), ("Unnamed Copy", FOLDER)]));
         let names: Vec<&str> = e.project.symbols.iter().map(|s| s.clip.name.as_str()).collect();
         assert_eq!(names, ["Symbol 1", "Symbol 1 Copy"]);

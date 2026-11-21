@@ -449,6 +449,18 @@ fn picture(
         return;
     }
     p.rect_filled(rect, pj::THUMB_RADIUS, Color32::WHITE);
+    // a video or a sound: its icon on white
+    let icon = match item.kind {
+        LibraryItemKind::Video => Some(Icon::ExportVideo),
+        LibraryItemKind::Sound => Some(Icon::Audio),
+        _ => None,
+    };
+    if let Some(icon) = icon {
+        let side = rect.width().min(rect.height()) * 0.5;
+        let at = Rect::from_center_size(rect.center(), vec2(side, side));
+        icons::draw_on(p, at, icon, Color32::from_gray(0x8E), Color32::WHITE);
+        return;
+    }
     if let Some(tex) = thumbnail(ui, session, st, item, rect, ppp) {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let shape = egui::epaint::RectShape::filled(rect, pj::THUMB_RADIUS, Color32::WHITE).with_texture(tex.id(), uv);

@@ -290,7 +290,8 @@ impl Editor {
 
     /// The drawing at `frame` on row `row`, if any.
     fn drawing_on(&self, row: usize, frame: u32) -> Option<Id> {
-        let r = self.clip()?.layers.get(row)?;
+        // a video row's one drawing is its pictures': no drawing of its own to act on
+        let r = self.clip()?.layers.get(row).filter(|r| !r.is_video())?;
         r.drawings.get(r.drawing_at(frame)?).map(|d| d.id)
     }
 
@@ -302,8 +303,8 @@ impl Editor {
             let (start, end) = group_span(clip, r);
             return (start..=end).contains(&frame);
         }
-        // the camera's one cell spans the scene
-        if r.is_camera() {
+        // the camera's and a video row's one cell spans the clip
+        if r.is_camera() || r.is_video() {
             return (1..=clip.length()).contains(&frame);
         }
         r.drawing_at(frame).is_some()

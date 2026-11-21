@@ -756,7 +756,8 @@ impl Editor {
     /// or locked (the groups they are in, and what a group holds, aren't looked at).
     pub(super) fn transform_target(&self) -> Option<Target> {
         let row = self.clip()?.layers.get(self.layer)?;
-        if !row.visible || row.locked {
+        // a video row has no transform of its own
+        if !row.visible || row.locked || row.is_video() {
             return None;
         }
         if row.is_group() || row.is_camera() {

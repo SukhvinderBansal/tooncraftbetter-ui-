@@ -409,6 +409,9 @@ pub struct AnimationLayer {
     /// it is muted.
     pub sound: bool,
     pub muted: bool,
+    /// A video row: the video it shows (one drawing over its frames, holding one layer that is
+    /// given the video's picture at each frame; nothing of it is kept in files but the row).
+    pub video: Option<Id>,
 }
 
 impl AnimationLayer {
@@ -420,9 +423,13 @@ impl AnimationLayer {
         self.camera.is_some()
     }
 
-    /// Whether drawings go on it (not a group of rows, not the camera).
+    /// Whether drawings go on it (not a group of rows, not the camera, not a video).
     pub fn holds_drawings(&self) -> bool {
-        self.group.is_none() && self.camera.is_none()
+        self.group.is_none() && self.camera.is_none() && self.video.is_none()
+    }
+
+    pub fn is_video(&self) -> bool {
+        self.video.is_some()
     }
 
     /// The camera's map from its own space to the canvas at scene frame `frame` (from 1).
@@ -609,6 +616,8 @@ pub struct Project {
     pub symbols: Vec<Symbol>,
     /// Its sound files, placed along the frames by sound rows.
     pub sounds: Vec<Sound>,
+    /// Its videos, shown by video rows in their own clips.
+    pub videos: Vec<crate::video::Video>,
     /// The Library's folders over its clips.
     pub folders: Vec<crate::folders::Folder>,
     /// Its drawing guides and ruler, once read from its file or first changed (none: as a new
@@ -638,6 +647,7 @@ impl Project {
             scenes: Vec::new(),
             symbols: Vec::new(),
             sounds: Vec::new(),
+            videos: Vec::new(),
             folders: Vec::new(),
             guides: None,
             file: FileIds::new(),
@@ -690,6 +700,7 @@ impl Project {
             camera: None,
             sound: false,
             muted: false,
+            video: None,
         }
     }
 

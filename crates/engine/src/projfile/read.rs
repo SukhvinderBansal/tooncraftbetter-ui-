@@ -3,10 +3,11 @@
 //! the object of ours it belongs to, for saving to put back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::ids::{FileIds, Kind, is_plain};
+use super::ids::{FileIds, Kind, is_clip_name, is_plain};
 use super::json::{array_at, bool_at, f64_at, first_key, get, i64_at, int, number, str_at};
 use super::kept::{
     self, Extra, Inherit, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneKept, SceneTable, Snap, opacity,
@@ -49,6 +50,8 @@ pub(super) const CAMERA_VERSION: i64 = 2;
 pub(super) const VECTOR_VERSION: i64 = 3;
 pub(super) const SYMBOL_VERSION: i64 = 2;
 pub(super) const AUDIO_VERSION: i64 = 2;
+/// The newest video row and video record read (and the form written).
+pub(super) const VIDEO_VERSION: i64 = 1;
 const EDIT_VERSION: i64 = 6;
 
 /// The most JSON read from one file or row.
@@ -601,6 +604,9 @@ struct Reader {
     symbol_uuids: HashSet<String>,
     /// Each sound read, by its UUID.
     sound_ids: HashMap<String, Id>,
+    /// Each video read, by its UUID, and the sound its clip plays of it (once one does).
+    video_ids: HashMap<String, Id>,
+    video_sounds: HashMap<Id, Id>,
 }
 
 impl Reader {
@@ -781,6 +787,16 @@ impl Reader {
                 let row = self.row(cx, uuid, layer, inherit, path);
                 rows.push(row);
             }
+            // a video row showing a video read
+            12 if i64_at(layer, "v").is_none_or(|v| v <= VIDEO_VERSION)
+                && get(layer, "cl").and_then(handle_id).is_some_and(|v| self.video_ids.contains_key(v)) =>
+            {
+                let video = get(layer, "cl").and_then(handle_id).and_then(|v| self.video_ids.get(v)).copied();
+                if let Some(video) = video {
+                    let row = self.video_row(cx, uuid, layer, video, path);
+                    rows.push(row);
+                }
+            }
             // the scene's camera: the one its record names, at the top level
             6 if path.is_empty() && str_at(&raw.clip, "cL") == Some(uuid) => {
                 if i64_at(layer, "v").is_some_and(|v| v > CAMERA_VERSION) {
@@ -819,6 +835,7 @@ impl Reader {
                     camera: None,
                     sound: false,
                     muted: false,
+                    video: None,
                 });
             }
             k => {
@@ -839,7 +856,8 @@ impl Reader {
                     kind == 9
                         && i64_at(l, "V").is_none_or(|v| v <= LAYER_VERSION)
                         && i64_at(l, "v").is_none_or(|v| v <= AUDIO_VERSION)
-                        && get(l, "aC").and_then(handle_id).is_some_and(|a| self.sound_ids.contains_key(a))
+                        && (get(l, "aC").and_then(handle_id).is_some_and(|a| self.sound_ids.contains_key(a))
+                            || get(l, "vC").and_then(handle_id).is_some_and(|v| self.video_ids.contains_key(v)))
                 })
         })
     }
@@ -947,6 +965,7 @@ impl Reader {
             camera: Some(camera),
             sound: false,
             muted: false,
+            video: None,
         };
         if named {
             let snap = Snap::Camera {
@@ -1095,6 +1114,7 @@ impl Reader {
             camera: None,
             sound: bool_at(layer, "iA").unwrap_or(false),
             muted: bool_at(layer, "mu").unwrap_or(false),
+            video: None,
         };
         if named {
             let snap = Snap::Row {
@@ -1236,7 +1256,7 @@ impl Reader {
                 }
             }
             9 => {
-                let sound = get(layer, "aC").and_then(handle_id).and_then(|a| self.sound_ids.get(a)).copied();
+                let sound = self.layer_sound(layer);
                 match sound.filter(|_| path.is_empty() && i64_at(layer, "v").is_none_or(|v| v <= AUDIO_VERSION)) {
                     Some(sound) => {
                         let l = self.audio_layer(uuid, layer, inherit, drawing, sound);
@@ -1937,6 +1957,106 @@ impl Reader {
         files
     }
 
+    /// Reads the videos listed (`res_video_clips`' rows): each one's facts (`Videos/<id>`) and movie
+    /// (`Videos/<id>.mov`); the paths of the movies read.
+    fn videos(&mut self, src: &dyn Source, listed: &[Vec<Cell>]) -> HashSet<String> {
+        let mut files = HashSet::new();
+        for row in listed {
+            let Some(uuid) = text_of(row, 0).filter(|u| is_plain(u)) else { continue };
+            if self.video_ids.contains_key(uuid) {
+                continue;
+            }
+            let Some(meta) = src.file(&format!("Videos/{uuid}")).and_then(|b| parse(&b)) else {
+                self.skip("video without its facts");
+                continue;
+            };
+            if i64_at(&meta, "v").is_some_and(|v| v > VIDEO_VERSION) {
+                self.skip("video from a newer version");
+                continue;
+            }
+            let data_path = format!("Videos/{uuid}.mov");
+            let Some(bytes) = src.file(&data_path) else {
+                self.skip("missing video file");
+                continue;
+            };
+            let id = self.project.new_id();
+            if !self.name(Kind::Object, id, Some(uuid)) {
+                continue;
+            }
+            let re = get(&meta, "re");
+            let side = |key| re.and_then(|r| i64_at(r, key)).map_or(1, |v| v.clamp(1, i64::from(u32::MAX)) as u32);
+            let fps = f64_at(&meta, "fr").map_or(crate::video::DEFAULT_FPS, |f| f as f32);
+            let duration = f64_at(&meta, "du").unwrap_or(0.0);
+            let name = str_at(&meta, "na").unwrap_or(crate::video::UNNAMED);
+            let video = crate::video::Video::new(id, name, Arc::new(bytes), (side("w"), side("h")), fps, duration);
+            // its facts' file stays among the files kept (written back as it was unless renamed)
+            self.record((Kind::Object, id), &meta, 0, &[], Inherit::NONE, Snap::Video { name: video.name.clone() });
+            files.insert(data_path);
+            self.video_ids.insert(uuid.to_owned(), id);
+            self.project.videos.push(video);
+        }
+        files
+    }
+
+    /// The sound a clip plays of video `video`'s movie: one for every row playing it.
+    fn video_sound(&mut self, video: Id) -> Id {
+        if let Some(&s) = self.video_sounds.get(&video) {
+            return s;
+        }
+        let id = self.project.new_id();
+        let mut sound = Sound::new(id, "", SoundType::M4a, Vec::new());
+        if let Some(v) = self.project.videos.iter_mut().find(|v| v.id == video) {
+            v.sound = true;
+            sound.name.clone_from(&v.name);
+            sound.bytes = v.bytes.clone();
+            sound.duration = v.duration;
+        }
+        sound.video = Some(video);
+        self.project.sounds.push(sound);
+        self.video_sounds.insert(video, id);
+        id
+    }
+
+    /// The sound an audio clip layer's record plays: a sound file read (`aC`), or a video's own
+    /// sound (`vC`).
+    fn layer_sound(&mut self, layer: &Value) -> Option<Id> {
+        if let Some(&s) = get(layer, "aC").and_then(handle_id).and_then(|a| self.sound_ids.get(a)) {
+            return Some(s);
+        }
+        let video = get(layer, "vC").and_then(handle_id).and_then(|v| self.video_ids.get(v)).copied()?;
+        Some(self.video_sound(video))
+    }
+
+    /// A video row from its record `layer` (showing a video read): its one drawing over the video's
+    /// frames, given its pictures as frames are drawn.
+    fn video_row(&mut self, cx: &mut Cx, uuid: &str, layer: &Value, video: Id, path: &[String]) -> AnimationLayer {
+        let mut row = self.project.new_video_row(video, self.canvas);
+        let id = self.project.new_id();
+        row.id = id;
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let owner = Owner::Row(id);
+        if named {
+            cx.owners.insert(uuid.to_owned(), owner);
+        }
+        row.effects = self.effects(cx, layer, owner, id);
+        row.name = str_at(layer, "Na").unwrap_or(crate::video::ROW_NAME).to_owned();
+        row.visible = bool_at(layer, "Vi").unwrap_or(true);
+        row.locked = bool_at(layer, "Lo").unwrap_or(false);
+        row.masking = Masking::read(get(layer, "MD"));
+        row.depth = path.len();
+        if named {
+            let snap = Snap::VideoRow {
+                name: row.name.clone(),
+                visible: row.visible,
+                locked: row.locked,
+                masking: row.masking,
+                effects: row.effects.iter().map(|e| e.id).collect(),
+            };
+            self.record((Kind::Object, id), layer, 12, path, Inherit::NONE, snap);
+        }
+        row
+    }
+
     fn edit_state(&self, e: &Value, scenes: &[String]) -> EditState {
         let mut st = EditState::default();
         if i64_at(e, "v").is_some_and(|v| v > EDIT_VERSION) {
@@ -2278,12 +2398,15 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         clip_ids: HashMap::new(),
         symbol_uuids: HashSet::new(),
         sound_ids: HashMap::new(),
+        video_ids: HashMap::new(),
+        video_sounds: HashMap::new(),
     };
-    // the sounds, before the rows placing them
-    let sound_files = r.sounds(src, &head.kept.audio_clips);
+    // the sounds and videos, before the rows placing them
+    let mut sound_files = r.sounds(src, &head.kept.audio_clips);
+    sound_files.extend(r.videos(src, &head.kept.video_clips));
     // every clip's id first: symbol layers name clips read after them
     for uuid in head.scenes.iter().chain(&head.clips) {
-        if is_plain(uuid) && !r.clip_ids.contains_key(uuid) {
+        if is_clip_name(uuid) && !r.clip_ids.contains_key(uuid) {
             let id = r.project.new_id();
             if r.name(Kind::Object, id, Some(uuid)) {
                 r.clip_ids.insert(uuid.clone(), id);

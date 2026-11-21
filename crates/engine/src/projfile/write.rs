@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::{AUDIO_VERSION, CAMERA_VERSION, SYMBOL_VERSION, VECTOR_VERSION};
+use super::read::{AUDIO_VERSION, CAMERA_VERSION, SYMBOL_VERSION, VECTOR_VERSION, VIDEO_VERSION};
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
@@ -436,6 +436,7 @@ struct Alive {
     drawings: HashSet<Id>,
     layers: HashSet<Id>,
     sounds: HashSet<Id>,
+    videos: HashSet<Id>,
 }
 
 impl Alive {
@@ -454,6 +455,7 @@ impl Alive {
             || self.drawings.contains(&id)
             || self.layers.contains(&id)
             || self.sounds.contains(&id)
+            || self.videos.contains(&id)
     }
 }
 
@@ -709,6 +711,7 @@ impl<'a> Writer<'a> {
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
         w.alive.sounds.extend(p.sounds.iter().map(|s| s.id));
+        w.alive.videos.extend(p.videos.iter().map(|v| v.id));
         for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
             w.alive.scenes.insert(clip.id);
             for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
@@ -750,6 +753,7 @@ impl<'a> Writer<'a> {
                     | Snap::Text { .. }
                     | Snap::Audio { .. }
                     | Snap::Camera { .. }
+                    | Snap::VideoRow { .. }
             ) {
                 w.ours.insert(uuid.clone());
             }
@@ -981,6 +985,40 @@ impl<'a> Writer<'a> {
         }
         let (mut json, mut changed) = patch.done(&["LD"], &self.now);
         changed |= self.place_in_group(&mut json, g.id, path);
+        (uuid, json, changed)
+    }
+
+    /// A video row's record: its record as read with what changed written over it, or a new one as
+    /// the app writes it (the base keys, `v` and the video's handle).
+    fn video_record(&self, row: &AnimationLayer, video: Id) -> (String, Value, bool) {
+        let uuid = self.ids.uuid(Kind::Object, row.id);
+        let handle = json!({"v": 1, "id": self.ids.uuid(Kind::Object, video)});
+        let Some(Record { json: original, snap: Snap::VideoRow { name, visible, locked, masking, effects }, .. }) =
+            self.kept.records.get(&(Kind::Object, row.id))
+        else {
+            let mut json = with(
+                base(&uuid, None, &row.name, (row.visible, row.locked, false), row.masking, &self.now),
+                json!({"v": VIDEO_VERSION, "cl": handle}),
+            );
+            self.list_effects(&mut json, &row.effects);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        if *name != row.name {
+            patch.set("Na", json!(row.name));
+        }
+        if *visible != row.visible {
+            patch.set("Vi", json!(row.visible));
+        }
+        if *locked != row.locked {
+            patch.set("Lo", json!(row.locked));
+        }
+        if original.get("cl") != Some(&handle) {
+            patch.set("cl", handle);
+        }
+        set_masking(&mut patch, *masking, row.masking);
+        self.patch_effects(&mut patch, original, effects, &row.effects);
+        let (json, changed) = patch.done(&["LD"], &self.now);
         (uuid, json, changed)
     }
 
@@ -1511,6 +1549,9 @@ impl<'a> Writer<'a> {
             let kind = self.p.sounds.iter().find(|s| s.id == a.sound).map_or(SoundType::Wav, |s| s.kind);
             json!({"v": 1, "id": ids.uuid(Kind::Object, a.sound), "fT": kind.extension()})
         };
+        // a video's own sound names the video (`vC`), not a sound file
+        let video = |a: &AudioUse| self.p.sounds.iter().find(|s| s.id == a.sound).and_then(|s| s.video);
+        let video_handle = |v: Id| json!({"v": 1, "id": ids.uuid(Kind::Object, v)});
         let Some(Record {
             json: original,
             snap: Snap::Audio { drawing, name, visible, locked, keyframes, audio: was },
@@ -1528,7 +1569,10 @@ impl<'a> Writer<'a> {
             if let Some(m) = json.as_object_mut() {
                 // the volume and offset only where not 0
                 m.insert("v".into(), json!(AUDIO_VERSION));
-                m.insert("aC".into(), handle(a));
+                match video(a) {
+                    Some(v) => m.insert("vC".into(), video_handle(v)),
+                    None => m.insert("aC".into(), handle(a)),
+                };
                 if a.volume != 0.0 {
                     m.insert("vo".into(), num(a.volume));
                 }
@@ -1555,7 +1599,16 @@ impl<'a> Writer<'a> {
             patch.set("DI", json!(d_uuid));
         }
         if was.sound != a.sound {
-            patch.set("aC", handle(a));
+            match video(a) {
+                Some(v) => {
+                    patch.set("vC", video_handle(v));
+                    patch.remove("aC");
+                }
+                None => {
+                    patch.set("aC", handle(a));
+                    patch.remove("vC");
+                }
+            }
         }
         if was.offset != a.offset {
             if a.offset == 0 { patch.remove("sO") } else { patch.set("sO", json!(a.offset)) }
@@ -1605,6 +1658,32 @@ impl<'a> Writer<'a> {
                 "cC": sound.channels,
                 "sR": sound.rate,
                 "du": sound.duration,
+            }),
+        };
+        serde_json::to_vec(&json).ok()
+    }
+
+    /// A video's facts as the file keeps them (`Videos/<id>`, every key always): written anew when
+    /// new or renamed (else the file read stays).
+    fn video_meta(&self, video: &crate::video::Video) -> Option<Vec<u8>> {
+        let uuid = self.ids.uuid(Kind::Object, video.id);
+        let json = match self.kept.records.get(&(Kind::Object, video.id)) {
+            Some(Record { json: original, snap: Snap::Video { name }, .. }) => {
+                if *name == video.name {
+                    return None;
+                }
+                let mut patch = Patch::of(original);
+                patch.set("na", json!(video.name));
+                patch.done(&["lMD"], &self.now).0
+            }
+            _ => json!({
+                "v": VIDEO_VERSION,
+                "lMD": self.now,
+                "id": uuid,
+                "na": video.name,
+                "re": {"w": video.width, "h": video.height},
+                "fr": f64::from(video.fps),
+                "du": video.duration,
             }),
         };
         serde_json::to_vec(&json).ok()
@@ -2062,6 +2141,16 @@ impl<'a> Writer<'a> {
         };
         let mut orders: HashMap<Id, (Placed, Placed)> = HashMap::new();
         for (row, path) in written {
+            if let Some(video) = row.video {
+                let (uuid, mut json, ch) = self.video_record(row, video);
+                changed |= ch;
+                changed |= self.place_in_group(&mut json, row.id, path);
+                layer_rows.push(layer_row(&uuid, 12, &json));
+                let (fx, fx_changed) = self.effect_rows(row.id, &uuid, &row.effects);
+                changed |= fx_changed;
+                layer_rows.extend(fx);
+                continue;
+            }
             if let Some(camera) = &row.camera {
                 let (uuid, json, ch) = self.camera_record(row, camera);
                 changed |= ch;
@@ -2205,7 +2294,8 @@ impl<'a> Writer<'a> {
                     "na": clip.name,
                     "cD": self.created,
                     "re": resolution(size.0, size.1),
-                    "fr": clip.fps,
+                    // a video's clip runs at the video's own rate, whole or not
+                    "fr": self.p.video_of_clip(clip.id).and_then(|v| self.p.video(v)).map_or(json!(clip.fps), |v| json!(f64::from(v.fps))),
                     "tH": {"v": 1, "r": [], "c": []},
                     "cL": camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))),
                     "lO": order,
@@ -2456,12 +2546,29 @@ impl<'a> Writer<'a> {
                 &[0],
                 scenes.iter().chain(symbols).map(|s| vec![text(s)]).collect(),
             ),
-            NewTable::new("res_video_clips", &kept::CLIPS, &[0], Vec::new()),
+            NewTable::new("res_video_clips", &kept::CLIPS, &[0], self.video_rows(&[])),
             NewTable::new("res_audio_clips", &kept::AUDIO, &[0], self.sound_rows(&[])),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], Vec::new()),
             self.folders_table(),
         ])
+    }
+
+    /// The rows of `res_video_clips`: those `listed` but for the videos deleted, then a row for
+    /// each new video.
+    fn video_rows(&self, listed: &[Vec<Cell>]) -> Vec<Vec<Cell>> {
+        let mut rows: Vec<Vec<Cell>> = listed
+            .iter()
+            .filter(|r| !r.first().and_then(Cell::as_text).is_some_and(|id| self.gone.contains(id)))
+            .cloned()
+            .collect();
+        for video in &self.p.videos {
+            let uuid = self.ids.uuid(Kind::Object, video.id);
+            if !rows.iter().any(|r| r.first().and_then(Cell::as_text) == Some(uuid.as_str())) {
+                rows.push(vec![text(&uuid)]);
+            }
+        }
+        rows
     }
 
     /// The rows of `res_audio_clips`: those `listed` but for the sounds deleted, then a row for
@@ -2472,7 +2579,7 @@ impl<'a> Writer<'a> {
             .filter(|r| !r.first().and_then(Cell::as_text).is_some_and(|id| self.gone.contains(id)))
             .cloned()
             .collect();
-        for sound in &self.p.sounds {
+        for sound in self.p.sounds.iter().filter(|s| s.video.is_none()) {
             let uuid = self.ids.uuid(Kind::Object, sound.id);
             if !rows.iter().any(|r| r.first().and_then(Cell::as_text) == Some(uuid.as_str())) {
                 rows.push(vec![text(&uuid), text(sound.kind.extension())]);
@@ -2589,7 +2696,7 @@ impl<'a> Writer<'a> {
             NewTable::new("meta_d", &kept::META_D, &[0], meta_d),
             NewTable::new("scenes", &kept::SCENES, &[0], scene_rows),
             NewTable::new("res_anim_clips", &kept::CLIPS, &[0], clips),
-            NewTable::new("res_video_clips", &kept::CLIPS, &[0], pk.video_clips.clone()),
+            NewTable::new("res_video_clips", &kept::CLIPS, &[0], self.video_rows(&pk.video_clips)),
             NewTable::new("res_audio_clips", &kept::AUDIO, &[0], self.sound_rows(&pk.audio_clips)),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], owners),
@@ -2633,7 +2740,7 @@ impl<'a> Writer<'a> {
         for (uuid, bytes) in std::mem::take(&mut self.textures) {
             files.insert(format!("Textures/{uuid}"), Some(bytes));
         }
-        for sound in &p.sounds {
+        for sound in p.sounds.iter().filter(|s| s.video.is_none()) {
             let uuid = ids.uuid(Kind::Object, sound.id);
             files.insert(
                 format!("Audio/{uuid}.{}", sound.kind.extension()),
@@ -2643,6 +2750,13 @@ impl<'a> Writer<'a> {
                 files.insert(format!("Audio/{uuid}"), Some(Cow::Owned(meta)));
             }
         }
+        for video in &p.videos {
+            let uuid = ids.uuid(Kind::Object, video.id);
+            files.insert(format!("Videos/{uuid}.mov"), Some(Cow::Borrowed(video.bytes.as_slice())));
+            if let Some(meta) = self.video_meta(video) {
+                files.insert(format!("Videos/{uuid}"), Some(Cow::Owned(meta)));
+            }
+        }
         if let Some(pk) = pk {
             for (uuid, clip) in &pk.legacy_clips {
                 files
@@ -2650,8 +2764,9 @@ impl<'a> Writer<'a> {
                     .or_insert_with(|| Some(Cow::Owned(legacy_database(uuid, clip))));
             }
             for (path, bytes) in &pk.files {
-                // a deleted sound's facts go with it
-                if path.strip_prefix("Audio/").is_some_and(|id| self.gone.contains(id)) {
+                // a deleted sound's or video's facts go with it
+                let resource = path.strip_prefix("Audio/").or_else(|| path.strip_prefix("Videos/"));
+                if resource.is_some_and(|id| self.gone.contains(id)) {
                     continue;
                 }
                 files.entry(path.clone()).or_insert(Some(Cow::Borrowed(bytes.as_slice())));

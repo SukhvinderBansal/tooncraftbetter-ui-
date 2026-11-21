@@ -61,6 +61,7 @@ pub(crate) mod text;
 pub mod text_edit;
 pub(crate) mod transform;
 mod vector;
+pub mod video;
 pub mod warp_effect;
 
 pub use bone_bind::{BindingState, BoneBindingRow, BoneBindingsPage};
@@ -311,6 +312,9 @@ pub struct RowInfo {
     /// The scene's camera: one cell over the whole scene (`span_start` 1, `span_end` 0), a camera
     /// in every frame of it.
     pub camera: bool,
+    /// A video row: one cell over its clip (`span_start` 1, `span_end` 0), the video's pattern in
+    /// it; no drawings shown.
+    pub video: bool,
     /// A sound row (its cells show waveforms: see `Session::cell_wave`), and whether it is muted.
     pub sound: bool,
     pub muted: bool,
@@ -1613,7 +1617,8 @@ impl Editor {
 
     /// The animation layer's drawing on the current frame, by index.
     fn current_drawing_index(&self) -> Option<usize> {
-        self.clip()?.layers.get(self.layer)?.drawing_at(self.frame)
+        // a video row's one drawing is its pictures', never drawn on
+        self.clip()?.layers.get(self.layer).filter(|r| !r.is_video())?.drawing_at(self.frame)
     }
 
     /// A stroke starts at screen point `at`, `pressure` 0..1. False when the tool doesn't paint
@@ -3379,6 +3384,7 @@ impl Editor {
                     group_selected: selected_group == Some(row.id),
                     group_version: if row.is_group() { tooncraft_engine::thumbnail::group_version(c, i) } else { 0 },
                     camera: row.is_camera(),
+                    video: row.is_video(),
                     sound: row.sound,
                     muted: row.muted,
                     name: row.name.clone(),
@@ -3392,6 +3398,7 @@ impl Editor {
                     cells: row
                         .drawings
                         .iter()
+                        .filter(|_| !row.is_video())
                         .enumerate()
                         .map(|(j, d)| CellInfo {
                             id: d.id,

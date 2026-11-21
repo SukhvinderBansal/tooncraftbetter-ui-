@@ -90,6 +90,12 @@ impl FileIds {
         }
     }
 
+    /// Names object `id` `uuid` in the file from now on (a name the app gives in a form of its own,
+    /// as a video's clip's).
+    pub fn assign(&mut self, kind: Kind, id: Id, uuid: String) {
+        Arc::make_mut(&mut self.read).insert((kind, id), uuid);
+    }
+
     /// A UUID for the `kind` of thing belonging to object `id` worked out afresh, whatever was read.
     pub fn worked_out(&self, kind: Kind, id: Id) -> String {
         let tag = match kind {
@@ -146,9 +152,27 @@ pub fn is_plain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// Whether `s` can name a clip: a plain name, or a video's clip's (its video's name, a slash, a
+/// plain name of its own).
+pub fn is_clip_name(s: &str) -> bool {
+    match s.split_once('/') {
+        Some((video, own)) => is_plain(video) && is_plain(own),
+        None => is_plain(s),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_clip_is_named_after_its_video() {
+        assert!(is_clip_name("3F2C9A10-7B41-4E0D-9C55-0A1B2C3D4E5F"));
+        assert!(is_clip_name("3F2C9A10-7B41/4E0D-9C55"));
+        assert!(!is_clip_name("a/b/c"));
+        assert!(!is_clip_name("../data"));
+        assert!(!is_clip_name("/a"));
+    }
 
     #[test]
     fn uuids_are_version_4_upper_case_and_stable_for_one_project() {

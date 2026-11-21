@@ -18,6 +18,7 @@ mod guides;
 mod icons;
 mod layers;
 mod liquify;
+mod media;
 mod mesh;
 mod paths;
 mod popovers;
@@ -34,6 +35,7 @@ mod timeline;
 mod transform;
 mod ui;
 mod video;
+mod video_decode;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,6 +66,7 @@ fn main() {
     };
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
+        video_busy: false,
         session: None,
         library: None,
         showing_projects: false,
@@ -106,7 +109,14 @@ fn fonts_folder() -> PathBuf {
     projects_folder().with_file_name("Fonts")
 }
 
+/// Where movies are written for the system's decoder to read.
+fn video_cache_folder() -> PathBuf {
+    std::env::temp_dir().join("tooncraft-videos")
+}
+
 struct App {
+    /// Videos' pictures were being decoded at the last frame (one more frame shows the last).
+    video_busy: bool,
     /// The project open in the editor.
     session: Option<Arc<Session>>,
     library: Option<Arc<ProjectLibrary>>,
@@ -189,6 +199,10 @@ impl ApplicationHandler for App {
         // are read now), before a project is opened
         session.set_font_folder(fonts_folder().to_string_lossy().into_owned());
         session.use_system_fonts();
+        session.set_video_decoder(
+            Arc::new(video_decode::Decoder::default()),
+            video_cache_folder().to_string_lossy().into_owned(),
+        );
         self.session = Some(session);
         // a project named on the command line, else the one open when the app last closed, else
         // the projects screen
@@ -264,7 +278,15 @@ impl ApplicationHandler for App {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));
                 }
                 // the selection's hatching keeps moving
-                if session.is_playing() || liquifying || session.revision() != before || session.has_selection() {
+                // videos' pictures being decoded: drawn again until the last one shows
+                let busy = session.videos_busy();
+                let videos = busy || std::mem::replace(&mut self.video_busy, busy);
+                if session.is_playing()
+                    || liquifying
+                    || session.revision() != before
+                    || session.has_selection()
+                    || videos
+                {
                     screen.window.request_redraw();
                 }
                 if std::mem::take(&mut self.ui.to_projects) {

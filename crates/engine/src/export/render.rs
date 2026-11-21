@@ -254,7 +254,7 @@ fn taps(size: u32, out: u32, nearest: bool) -> Vec<Vec<(u32, f32)>> {
 }
 
 /// `src` brought to `width` × `height` into `out`.
-fn resample(src: &Raster, width: u32, height: u32, nearest: bool, out: &mut Vec<u8>) {
+pub(crate) fn resample(src: &Raster, width: u32, height: u32, nearest: bool, out: &mut Vec<u8>) {
     out.clear();
     out.resize(width as usize * height as usize * 4, 0);
     let across = taps(src.width(), width, nearest);

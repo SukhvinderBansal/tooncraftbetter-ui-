@@ -133,6 +133,14 @@ pub struct SymbolPictures {
     frames: HashMap<(Id, u32), Raster>,
     /// The clip, frame and canvas each symbol layer's picture shows, by the layer's id.
     shown: HashMap<Id, (Id, u32, (u32, u32))>,
+    /// The project's videos, for the video rows inside clips.
+    pub videos: Vec<crate::video::Video>,
+    /// Videos' pictures are decoded at once where they aren't ready (else a neighbour shows for
+    /// now).
+    pub wait: bool,
+    /// A video's picture shown wasn't the one wanted (it is being decoded): what was drawn with it
+    /// isn't kept.
+    pub pending: bool,
 }
 
 impl SymbolPictures {
@@ -340,17 +348,33 @@ fn show_in(
     pictures: &mut SymbolPictures,
     chain: &mut Vec<Id>,
 ) {
-    if !clip.layers.iter().any(|r| r.drawings.iter().any(|d| d.layers.iter().any(per_frame))) {
+    if !clip.layers.iter().any(|r| r.video.is_some() || r.drawings.iter().any(|d| d.layers.iter().any(per_frame))) {
         return;
     }
     let times = clip.row_times(frame);
     let fps = clip.fps;
     for (row, time) in clip.layers.iter_mut().zip(times) {
         let Some(time) = time else { continue };
+        if let Some(video) = row.video {
+            show_video(video, row, time.frame, canvas, pictures);
+            continue;
+        }
         let Some(d) = row.drawings.iter_mut().find(|d| d.covers(time.frame)) else { continue };
         let local = i64::from(time.frame) - i64::from(d.start);
         show_drawing(symbols, fps, canvas, d, local, pictures, chain);
     }
+}
+
+/// Gives video row `row` (showing video `video`) the picture of its clip's frame `frame` on
+/// `canvas`: the movie's picture filling it, nothing past its frames or without the video.
+fn show_video(video: Id, row: &mut AnimationLayer, frame: u32, canvas: (u32, u32), pictures: &mut SymbolPictures) {
+    let Some(layer) = row.drawings.first_mut().and_then(|d| d.layers.first_mut()) else { return };
+    let (picture, exact) = match pictures.videos.iter().find(|v| v.id == video) {
+        Some(v) => v.picture_at(frame, canvas, pictures.wait),
+        None => (Raster::new(canvas.0.max(1), canvas.1.max(1)), true),
+    };
+    layer.pixels = picture;
+    pictures.pending |= !exact;
 }
 
 /// Gives the symbol layers of drawing `d`, `local` frames into it in a clip at `fps` on `canvas`,
@@ -373,19 +397,31 @@ pub(crate) fn show_drawing(
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
             continue;
         }
+        let was = std::mem::replace(&mut pictures.pending, false);
         let picture = match found {
             Some(s) if !chain.contains(&u.clip) => clip_frame(symbols, s, at, pictures, chain),
             _ => Raster::new(canvas.0, canvas.1),
         };
         l.pixels = fitted(picture, canvas);
-        pictures.shown.insert(l.id, want);
+        // a picture drawn with a video's picture still coming is drawn again next time
+        if pictures.pending {
+            pictures.shown.remove(&l.id);
+        } else {
+            pictures.shown.insert(l.id, want);
+        }
+        pictures.pending |= was;
     }
 }
 
 /// Gives the symbol layers of every drawing of `clip` the picture of their drawing's first frame.
 fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pictures: &mut SymbolPictures) {
     let (fps, id) = (clip.fps, clip.id);
-    for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()) {
+    for row in clip.layers.iter_mut().filter(|r| r.video.is_some()) {
+        if let Some(video) = row.video {
+            show_video(video, row, 1, canvas, pictures);
+        }
+    }
+    for d in clip.layers.iter_mut().filter(|r| r.video.is_none()).flat_map(|r| r.drawings.iter_mut()) {
         if d.layers.iter().any(per_frame) {
             show_drawing(symbols, fps, canvas, d, 0, pictures, &mut vec![id]);
         }
@@ -409,13 +445,19 @@ fn clip_frame(
     let mut clip = s.clip.clone();
     clip.background_visible = false;
     chain.push(s.clip.id);
+    let was = std::mem::replace(&mut pictures.pending, false);
     show_in(symbols, &mut clip, frame, (w, h), pictures, chain);
     chain.pop();
+    let pending = pictures.pending;
+    pictures.pending |= was;
     let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
     let bytes = render::frame(&clip, &pictures.ids, frame, (w, h), w, h, Resampling::Standard, cap);
     let mut r = Raster::new(w, h);
     r.paste(0, 0, w, h, &bytes);
     r.drop_clear_tiles();
+    if pending {
+        return r;
+    }
     // a long symbol played through keeps its latest frames only
     if pictures.frames.len() >= MOST_FRAMES_KEPT {
         pictures.frames.clear();
@@ -443,6 +485,9 @@ impl Project {
         if pictures.ids != self.file {
             pictures.ids = self.file.clone();
         }
+        pictures.videos.clone_from(&self.videos);
+        pictures.wait = false;
+        pictures.pending = false;
         match symbol {
             None => {
                 let canvas = (self.width, self.height);
@@ -486,17 +531,23 @@ impl Project {
         }
     }
 
+    /// No pictures made yet, videos' pictures decoded at once where they aren't ready (to draw a
+    /// frame that must show everything: exports, thumbnails).
+    pub fn waiting_pictures(&self) -> SymbolPictures {
+        SymbolPictures { videos: self.videos.clone(), wait: true, ..SymbolPictures::of(&self.file) }
+    }
+
     /// A copy of `clip` (on `canvas`) with its symbol layers showing frame `frame`, to draw.
     pub fn with_symbols_at(&self, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Clip {
         let mut c = clip.clone();
-        show_symbols(&self.symbols, &mut c, frame, canvas, &mut SymbolPictures::of(&self.file));
+        show_symbols(&self.symbols, &mut c, frame, canvas, &mut self.waiting_pictures());
         c
     }
 
     /// Symbol clip `id`'s frame `frame` drawn over nothing in its own pixels.
     pub fn symbol_picture(&self, id: Id, frame: u32) -> Option<Raster> {
         let s = self.symbol(id)?;
-        Some(clip_frame(&self.symbols, s, frame, &mut SymbolPictures::of(&self.file), &mut Vec::new()))
+        Some(clip_frame(&self.symbols, s, frame, &mut self.waiting_pictures(), &mut Vec::new()))
     }
 
     /// Every symbol clip `clip` holds symbol layers of, and those they hold, in turn (each once).

@@ -46,6 +46,8 @@ mod text_api;
 mod tool_api;
 pub mod touch;
 mod transform_api;
+pub mod video;
+mod video_api;
 
 #[cfg(target_os = "android")]
 mod render;
@@ -87,6 +89,7 @@ pub use editor::guides::{
     GuideFill, GuideHandle, GuideMenu, GuideOverlay, GuidePageLooks, GuidePath, guide_page_looks,
 };
 pub use editor::sound::SoundCard;
+pub use editor::video::VideoRefusal;
 pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
@@ -146,6 +149,8 @@ pub use transform_api::{
     ResizeFilter, TransformLooks, TransformOptions, resize_filter_icon, resize_filter_label, resize_filters,
     scaling_mode_icon, scaling_mode_label, scaling_modes, transform_action_icon, transform_looks,
 };
+pub use video::{VideoDecoder, VideoFacts, VideoPicture};
+pub use video_api::{image_add_text, video_import_endings, video_import_types, video_refusal_text};
 
 /// A canvas's size in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
@@ -710,6 +715,8 @@ pub(crate) struct State {
     pub(crate) export: export_api::ExportState,
     /// What the speakers play, kept in step with playback.
     pub(crate) sound: sound::SoundSync,
+    /// The movie decoder and what it keeps coming.
+    pub(crate) media: video_api::Media,
 }
 
 pub(crate) struct Shared {
@@ -745,6 +752,7 @@ impl Session {
         let scrub = st.prefs.on(settings::Pref::ScrubbingAudio);
         let State { sound, editor, .. } = &mut *st;
         sound.sync(editor, scrub);
+        video_api::Media::keep(&mut st, &Arc::downgrade(&self.shared));
         self.shared.wake.notify_all();
         out
     }
@@ -855,6 +863,7 @@ impl Session {
             export_prefs: export::ExportPrefs::default(),
             export: export_api::ExportState::default(),
             sound: sound::SoundSync::default(),
+            media: video_api::Media::default(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -1441,7 +1450,7 @@ impl Session {
     pub fn row_add(&self, item: RowAddItem) -> bool {
         self.edit(|e| match item {
             // the interface opens the Add Audio alert
-            RowAddItem::Audio => false,
+            RowAddItem::Audio | RowAddItem::Video | RowAddItem::Image | RowAddItem::ImageSequence => false,
             RowAddItem::Camera => e.add_camera(),
             RowAddItem::Group => e.add_row_group(),
             RowAddItem::Layer => e.add_layer(),

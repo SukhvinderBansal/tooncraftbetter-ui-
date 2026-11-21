@@ -16,6 +16,13 @@ use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, row, slid
 pub enum RowAddItem {
     /// Opens the Add Audio alert (`sound_add_menu`).
     Audio,
+    /// Opens the system's file picker for one movie (`video_import_types`), then
+    /// `Session::import_video`.
+    Video,
+    /// Opens the Import Image alert (`image_add_text`), then `Session::import_image`.
+    Image,
+    /// Opens the file picker for several pictures, then `Session::import_image_sequence`.
+    ImageSequence,
     Camera,
     Group,
     Layer,
@@ -26,6 +33,9 @@ pub enum RowAddItem {
 pub fn row_add_label(item: RowAddItem) -> String {
     match item {
         RowAddItem::Audio => "Audio",
+        RowAddItem::Video => "Video",
+        RowAddItem::Image => "Image",
+        RowAddItem::ImageSequence => "Image Sequence",
         RowAddItem::Camera => "Camera",
         RowAddItem::Group => "Group",
         RowAddItem::Layer => "Layer",
@@ -61,7 +71,8 @@ impl Editor {
         self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(AnimationLayer::is_camera)
     }
 
-    /// The timeline's "+" menu: Camera while the scene has none, Group, Layer.
+    /// The timeline's "+" menu: Audio, Video, Image, Image Sequence; Camera while the scene has
+    /// none, Group, Layer.
     pub fn row_add_menu(&self) -> Vec<Vec<RowAddItem>> {
         let camera = self.clip().is_some_and(|c| c.camera_row().is_none());
         let mut items = Vec::with_capacity(3);
@@ -69,7 +80,7 @@ impl Editor {
             items.push(RowAddItem::Camera);
         }
         items.extend([RowAddItem::Group, RowAddItem::Layer]);
-        vec![vec![RowAddItem::Audio], items]
+        vec![vec![RowAddItem::Audio, RowAddItem::Video, RowAddItem::Image, RowAddItem::ImageSequence], items]
     }
 
     /// Add Layer › Camera: a camera framing the canvas, its resolution the canvas's, on top of the
@@ -284,7 +295,10 @@ mod tests {
         let mut e = editor();
         assert_eq!(
             e.row_add_menu(),
-            vec![vec![RowAddItem::Audio], vec![RowAddItem::Camera, RowAddItem::Group, RowAddItem::Layer]]
+            vec![
+                vec![RowAddItem::Audio, RowAddItem::Video, RowAddItem::Image, RowAddItem::ImageSequence],
+                vec![RowAddItem::Camera, RowAddItem::Group, RowAddItem::Layer]
+            ]
         );
         assert!(e.add_camera());
         let clip = e.clip().unwrap();
@@ -297,7 +311,7 @@ mod tests {
         assert_eq!((cam.width, cam.height), (200, 100));
         assert_eq!(row.transform.position, Vec2::new(100.0, 50.0));
         // one camera only
-        assert_eq!(e.row_add_menu(), vec![vec![RowAddItem::Audio], vec![RowAddItem::Group, RowAddItem::Layer]]);
+        assert_eq!(e.row_add_menu()[1], vec![RowAddItem::Group, RowAddItem::Layer]);
         assert!(!e.add_camera());
         // one undo step
         assert!(e.undo());

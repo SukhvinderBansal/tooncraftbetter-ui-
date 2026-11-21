@@ -163,6 +163,8 @@ pub struct UiState {
     /// menu's card as last shown (the canvas leaves its presses to it).
     pub clipboard: Option<String>,
     pub text_menu: Option<Rect>,
+    /// How far the Liquify popover's rows are scrolled.
+    pub liquify_scroll: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +197,8 @@ pub enum Popover {
     /// The path tool's Add Shape (its second tap), and its modes.
     AddShape,
     PathMode,
+    /// The smudge tool's second tap while it liquifies: Liquify's modes and settings.
+    Liquify,
 }
 
 impl UiState {
@@ -300,7 +304,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let mut covered: Vec<Rect> = Vec::new();
     let tab_open = state.labels && has_options(tools.tool) && !state.fullscreen;
     if tab_open {
-        covered.push(labels_tab(top, tools.tool));
+        let first = option_rects(top, tools.tool).0.left();
+        let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, top) } else { None };
+        covered.push(labels_tab(top, liquify.map_or(first, |r| r.left())));
     }
     let panel = crate::layers::panel_rect(screen, timeline_h, if tab_open { chrome::LABELS_TAB } else { 0.0 });
     if (state.layers_open || state.properties_open) && !state.fullscreen {
@@ -547,9 +553,12 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     let fill = tools.tool == Tool::Fill;
     let (size, strength) = option_rects(bar, tools.tool);
     let names = if fill { ["Threshold", "More"] } else { ["Size", "Strength"] };
+    // the smudge tool's Liquify button before them, on a pixel layer
+    let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, bar) } else { None };
+    let first_left = liquify.map_or(size.left(), |r| r.left());
     // with their labels, the options drop into a tab under the bar
     let (size, strength) = if state.labels {
-        let tab = labels_tab(bar, tools.tool);
+        let tab = labels_tab(bar, first_left);
         ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(theme().background2));
         fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(theme().background2));
         let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
@@ -584,8 +593,16 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         if let Some(v) = slider(ui, strength, tools.strength, "strength") {
             session.set_brush_strength(v);
         }
+        if let Some(r) = liquify {
+            let (r, label) = if state.labels {
+                (r.translate(vec2(0.0, chrome::LABELS_SLIDER_DROP)), Some(bar.top() + chrome::LABELS_TEXT_Y))
+            } else {
+                (r, None)
+            };
+            crate::liquify::button(ui, session, state, r, label);
+        }
     }
-    let arrow = Rect::from_center_size(pos2(size.left() - 21.0, bar.center().y), vec2(25.0, 38.0));
+    let arrow = Rect::from_center_size(pos2(first_left - 21.0, bar.center().y), vec2(25.0, 38.0));
     let response = ui.interact(arrow, ui.scope_id().with("labels"), Sense::click());
     let p = ui.painter();
     if state.labels {
@@ -625,12 +642,11 @@ fn option_rects(bar: Rect, tool: Tool) -> (Rect, Rect) {
     (strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0)), strength)
 }
 
-/// The tab the options and their labels drop into: from before the arrow to the right bar, a bar
-/// deeper.
-fn labels_tab(bar: Rect, tool: Tool) -> Rect {
-    let (size, _) = option_rects(bar, tool);
+/// The tab the options (the first at `first_left`) and their labels drop into: from before the
+/// arrow to the right bar, a bar deeper.
+fn labels_tab(bar: Rect, first_left: f32) -> Rect {
     Rect::from_min_max(
-        pos2(size.left() - 30.0, bar.top()),
+        pos2(first_left - 30.0, bar.top()),
         pos2(bar.right() - chrome::SIDE_BAR, bar.bottom() + chrome::LABELS_TAB),
     )
 }
@@ -685,7 +701,11 @@ fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, curr
         if icon_button(ui, r, *icon, *tool == current, true, &format!("tool {i}")).clicked() {
             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
             let again = session.tap_tool(*tool);
-            if again && tool.has_brush() {
+            if again && *tool == Tool::Smudge && session.liquify_active() {
+                state.popover = toggle(state.popover, Popover::Liquify);
+                state.popover_anchor = r.center();
+                state.liquify_scroll = 0.0;
+            } else if again && tool.has_brush() {
                 if state.popover == Some(Popover::Brushes) {
                     state.popover = None;
                 } else {
@@ -696,7 +716,7 @@ fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, curr
             } else if again && *tool == Tool::Path {
                 state.popover = toggle(state.popover, Popover::AddShape);
                 state.popover_anchor = r.center();
-            } else if matches!(state.popover, Some(Popover::Brushes | Popover::AddShape)) {
+            } else if matches!(state.popover, Some(Popover::Brushes | Popover::AddShape | Popover::Liquify)) {
                 state.popover = None;
             }
         }
@@ -827,6 +847,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 return;
             }
         },
+        Popover::Liquify => {
+            let anchor = state.popover_anchor;
+            crate::liquify::popover(ui, session, state, anchor, screen)
+        }
         Popover::Brushes => {
             let (r, edit) = crate::brushes::library(ui, session, &mut state.brushes, state.popover_anchor, screen);
             if edit {

@@ -56,6 +56,28 @@ impl<T> History<T> {
         !self.redo.is_empty()
     }
 
+    /// The step undone last (how things were before it was undone), to change in place.
+    pub fn last_redo_mut(&mut self) -> Option<&mut T> {
+        self.redo.last_mut()
+    }
+
+    /// The step taken last (how things were before it), to change in place.
+    pub fn last_undo_mut(&mut self) -> Option<&mut T> {
+        self.undo.last_mut()
+    }
+
+    /// Keeps only the steps `keep` says to, undone and redone alike.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.undo.retain(&mut keep);
+        self.redo.retain(keep);
+    }
+
+    /// Changes every step kept, undone and redone alike.
+    pub fn for_each_mut(&mut self, mut f: impl FnMut(&mut T)) {
+        self.undo.iter_mut().for_each(&mut f);
+        self.redo.iter_mut().for_each(f);
+    }
+
     /// Forgets every step.
     pub fn clear(&mut self) {
         self.undo.clear();
@@ -86,5 +108,31 @@ mod tests {
         assert!(!h.redo(&mut doc));
         h.clear();
         assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn steps_can_be_marked_and_dropped_from_both_ends() {
+        let mut h = History::new(10);
+        let mut doc = 0;
+        for next in 1..=5 {
+            h.record(doc);
+            doc = next;
+        }
+        assert!(h.undo(&mut doc) && doc == 4);
+        if let Some(r) = h.last_redo_mut() {
+            *r += 101;
+        }
+        // the odd steps go, from the undone ones too
+        h.retain(|v| v % 2 == 0);
+        h.for_each_mut(|v| *v *= 10);
+        assert_eq!(h.len(), 2);
+        assert!(h.redo(&mut doc) && doc == 1060);
+        assert!(h.undo(&mut doc) && doc == 4);
+        assert!(h.undo(&mut doc) && doc == 20);
+        assert!(h.undo(&mut doc) && doc == 0);
+        assert!(!h.undo(&mut doc));
+        if let Some(u) = h.last_undo_mut() {
+            *u = 7;
+        }
     }
 }

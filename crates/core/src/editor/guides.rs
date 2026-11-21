@@ -997,6 +997,29 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// The hold a Liquify stroke starting now gets: the ruler's, or a guide's whatever Drawing
+    /// Assist says (Liquify keeps to the guides always).
+    pub(super) fn liquify_assist(&self, back: Affine) -> Option<Assist> {
+        let g = self.project.guides.as_ref().filter(|g| g.ruler_enabled || g.enabled)?;
+        if !self.entered.is_empty() {
+            return None;
+        }
+        let mut guides = g.clone();
+        guides.assist = true;
+        Some(Assist {
+            guides,
+            scale: back.scale_factor(),
+            reach: self.on_screen().units(assist::RULER_REACH),
+            first: None,
+            last: Vec2::ZERO,
+            gone: 0.0,
+            waiting: Vec::new(),
+            held: None,
+        })
+    }
+}
+
 impl Assist {
     fn put(&self, s: Sample) -> Sample {
         match self.held {

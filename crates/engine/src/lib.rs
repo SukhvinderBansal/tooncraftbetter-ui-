@@ -23,6 +23,7 @@ pub mod history;
 pub mod keyframes;
 pub mod layered;
 pub mod lift;
+pub mod liquify;
 pub mod mask;
 pub mod moves;
 pub mod onion;

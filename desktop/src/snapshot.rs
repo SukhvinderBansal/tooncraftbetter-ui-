@@ -397,6 +397,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     camera_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     guides_scene(&session, &mut state, scene, (pw as f32, ph as f32));
+    liquify_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bones_scene(&session, scene, (pw as f32, ph as f32));
     bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
@@ -1347,6 +1348,84 @@ fn guides_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (
         let (x, y) = (300.0 + 500.0 * t, 90.0 + 40.0 * (t * std::f32::consts::PI * 2.0).sin());
         pen(phase, (a * x + c * y + e) / pw, (b * x + d * y + f) / ph);
     }
+}
+
+/// Liquify's scenes over a grid of brush strokes: `liquify` (the smudge tool liquifying, its
+/// button lit and labelled; a push across the middle, a twirl held to the right, a pinch held at
+/// the left), `liquify-popover` (the same with its popover open on Twirl Right), `liquify-off`
+/// (the smudge tool on the grid, its button shown and not lit).
+fn liquify_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (f32, f32)) {
+    if !scene.starts_with("liquify") {
+        return;
+    }
+    let size = session.canvas_size();
+    let (cw, ch) = (size.width as f32, size.height as f32);
+    let clock = std::cell::Cell::new(0.0f64);
+    // a pen at canvas point (x, y), a frame of the display after the last
+    let pen = |phase, x: f32, y: f32| {
+        let m = session.view_map();
+        let [a, b, c, d, e, f] = m.as_slice() else { return };
+        clock.set(clock.get() + 0.02);
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: a * x + c * y + e,
+            y: b * x + d * y + f,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: clock.get(),
+        });
+    };
+    let line = |from: (f32, f32), to: (f32, f32), steps: usize| {
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let phase = if i == 0 {
+                Phase::Down
+            } else if i == steps {
+                Phase::Up
+            } else {
+                Phase::Move
+            };
+            pen(phase, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        }
+    };
+    // the grid: seven lines each way
+    session.tap_tool(tooncraft_core::Tool::Brush);
+    session.set_brush_size(0.02);
+    for k in 1..8 {
+        let t = k as f32 / 8.0;
+        line((cw * 0.05, ch * t), (cw * 0.95, ch * t), 8);
+        line((cw * t, ch * 0.05), (cw * t, ch * 0.95), 8);
+    }
+    session.tap_tool(tooncraft_core::Tool::Smudge);
+    state.labels = true;
+    if scene == "liquify-off" {
+        return;
+    }
+    session.toggle_liquify();
+    // a brush 308 pixels across
+    session.set_brush_size(0.6);
+    // a push across the middle
+    line((cw * 0.2, ch * 0.5), (cw * 0.5, ch * 0.45), 12);
+    // a twirl and a pinch, each held still for half a second
+    for (mode, at) in [(1, (cw * 0.72, ch * 0.4)), (3, (cw * 0.3, ch * 0.72))] {
+        session.set_liquify_mode(mode);
+        pen(Phase::Down, at.0, at.1);
+        for _ in 0..40 {
+            pen(Phase::Move, at.0, at.1);
+        }
+        pen(Phase::Up, at.0, at.1);
+    }
+    session.set_liquify_mode(1);
+    if scene == "liquify-popover" {
+        state.popover = Some(crate::ui::Popover::Liquify);
+        // the smudge tool's button: the fifth in the tool bar
+        state.popover_anchor = egui::pos2(25.0, tooncraft_core::chrome::TOP_BAR + 4.5 * 50.0);
+    }
+    let _ = (pw, ph);
 }
 
 /// The camera's scenes over a stroke: `camera` (Add Layer's Camera, scaled to 0.6 and turned by

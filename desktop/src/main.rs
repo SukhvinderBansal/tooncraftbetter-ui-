@@ -16,6 +16,7 @@ mod export;
 mod guides;
 mod icons;
 mod layers;
+mod liquify;
 mod mesh;
 mod paths;
 mod popovers;
@@ -244,8 +245,10 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                // playback steps on every frame it shows
-                if session.is_playing() {
+                // playback steps on every frame it shows, and so does a Liquify stroke (which goes on
+                // while the pen rests)
+                let liquifying = session.liquify_wants_frames();
+                if session.is_playing() || liquifying {
                     session.tick();
                 }
                 let before = session.revision();
@@ -259,7 +262,7 @@ impl ApplicationHandler for App {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));
                 }
                 // the selection's hatching keeps moving
-                if session.is_playing() || session.revision() != before || session.has_selection() {
+                if session.is_playing() || liquifying || session.revision() != before || session.has_selection() {
                     screen.window.request_redraw();
                 }
                 if std::mem::take(&mut self.ui.to_projects) {

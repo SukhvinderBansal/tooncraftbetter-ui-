@@ -44,6 +44,7 @@ mod group_loop;
 mod groups;
 pub mod guides;
 mod keys;
+pub mod liquify;
 mod masks;
 pub mod mesh_tool;
 mod multi;
@@ -70,6 +71,7 @@ pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectIn
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
 pub use groups::Refused;
 pub use keys::{KEY_ROWS, KeyRowInfo};
+pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
 pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
 pub use path_tool::{PathMode, PathStyle, PointGizmo};
@@ -176,6 +178,10 @@ struct Snapshot {
     selection: Option<tooncraft_engine::selection::Selection>,
     /// The rows, layers and drawings selected beside the selected ones.
     secondary: (Vec<Id>, Vec<Id>, Vec<Id>),
+    /// A Liquify session's map then, and whether this step is one of its strokes (gone from
+    /// undo and redo when the session ends).
+    liquify: liquify::LiquifySnapshot,
+    liquify_step: bool,
 }
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
@@ -529,6 +535,8 @@ pub struct Editor {
     context_picture: Option<Raster>,
     /// The Library sheet's tab, select mode and search.
     clip_library: clip_library::LibraryState,
+    /// The smudge tool's Liquify: its settings, its session and its stroke.
+    lq: liquify::LiquifyState,
     revision: u64,
 }
 
@@ -639,6 +647,7 @@ impl Editor {
             symbol_context: (true, 0.5),
             context_picture: None,
             clip_library: clip_library::LibraryState::default(),
+            lq: liquify::LiquifyState::default(),
             revision: 1,
         };
         e.fit();
@@ -702,6 +711,8 @@ impl Editor {
             layer: self.layer,
             selection: self.sel.area.clone(),
             secondary: (self.secondary_rows.clone(), self.secondary_layers.clone(), self.secondary_drawings.clone()),
+            liquify: self.liquify_snapshot(),
+            liquify_step: false,
         }
     }
 
@@ -732,6 +743,8 @@ impl Editor {
         // the rows and layers selected beside them come back as they were
         (self.secondary_rows, self.secondary_layers, self.secondary_drawings) = s.secondary;
         self.tidy_secondary();
+        // a Liquify session's map comes back with its steps
+        self.liquify_restore(s.liquify);
         self.changed();
     }
 
@@ -804,6 +817,12 @@ impl Editor {
         }
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
+            // a Liquify stroke undone is one to redo
+            if current.liquify_step
+                && let Some(after) = self.history.last_redo_mut()
+            {
+                after.liquify_step = true;
+            }
             self.restore(current);
             true
         } else {
@@ -815,6 +834,11 @@ impl Editor {
         self.cancel_stroke();
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
+            if current.liquify_step
+                && let Some(before) = self.history.last_undo_mut()
+            {
+                before.liquify_step = true;
+            }
             self.restore(current);
             true
         } else {
@@ -870,6 +894,8 @@ impl Editor {
                 self.effect_pick = None;
             }
             self.tool = tool;
+            // a Liquify session ends with the smudge tool (and one starts with it)
+            self.liquify_settle();
             if tool == Tool::Path {
                 self.path_tool_picked();
             }
@@ -909,34 +935,49 @@ impl Editor {
         self.library.find(id).and_then(|(c, b)| self.library.get(c, b)).unwrap_or(&self.fallback)
     }
 
-    /// The size slider (0..1).
+    /// The size slider (0..1); while the smudge tool liquifies, Liquify's own.
     pub fn brush_size(&self) -> f32 {
+        if self.liquify_active() {
+            return self.lq.size;
+        }
         self.tool_brush().size
     }
 
-    /// The size the slider gives in pixels, by the brush's range.
+    /// The size the slider gives in pixels, by the brush's range (Liquify's 1 … 512).
     pub fn brush_size_px(&self) -> f32 {
+        if self.liquify_active() {
+            return self.liquify_size_px();
+        }
         self.brush().size_px(self.brush_size())
     }
 
     pub fn brush_strength(&self) -> f32 {
+        if self.liquify_active() {
+            return self.lq.strength;
+        }
         self.tool_brush().strength
     }
 
     /// The size slider, 0..1.
     pub fn set_brush_size(&mut self, v: f32) {
-        if v.is_finite()
-            && let Some(t) = self.tool_brush_mut()
-        {
+        if !v.is_finite() {
+            return;
+        }
+        if self.liquify_active() {
+            self.lq.size = v.clamp(0.0, 1.0);
+        } else if let Some(t) = self.tool_brush_mut() {
             t.size = v.clamp(0.0, 1.0);
         }
     }
 
     /// The strength slider, 0..1.
     pub fn set_brush_strength(&mut self, v: f32) {
-        if v.is_finite()
-            && let Some(t) = self.tool_brush_mut()
-        {
+        if !v.is_finite() {
+            return;
+        }
+        if self.liquify_active() {
+            self.lq.strength = v.clamp(0.0, 1.0);
+        } else if let Some(t) = self.tool_brush_mut() {
             t.strength = v.clamp(0.0, 1.0);
         }
     }
@@ -1567,6 +1608,11 @@ impl Editor {
         if self.guide_press_begin(at) {
             return true;
         }
+        // while it liquifies, the smudge tool's strokes are Liquify's
+        self.liquify_settle();
+        if self.tool == Tool::Smudge && self.liquify_active() {
+            return self.liquify_begin(at, pressure);
+        }
         let mode = match self.tool {
             Tool::Brush => PaintMode::Paint,
             Tool::Eraser | Tool::Smudge => PaintMode::Erase,
@@ -1770,6 +1816,10 @@ impl Editor {
             self.guide_press_to(at);
             return;
         }
+        if self.liquify_pressing() {
+            self.liquify_to(at, pressure);
+            return;
+        }
         if self.transform_pressing() {
             self.transform_to(at);
             return;
@@ -1891,6 +1941,10 @@ impl Editor {
             self.guide_press_end();
             return;
         }
+        if self.liquify_pressing() {
+            self.liquify_stroke_end();
+            return;
+        }
         if self.transform_pressing() {
             self.transform_end();
             return;
@@ -1998,6 +2052,7 @@ impl Editor {
         if self.stroke.is_some()
             || self.filling.is_some()
             || self.guide_pressing()
+            || self.liquify_pressing()
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
@@ -2014,6 +2069,7 @@ impl Editor {
         self.picking = false;
         self.ge.assist = None;
         self.guide_press_cancel();
+        self.liquify_cancel();
         self.transform_cancel();
         self.selection_cancel();
         self.path_cancel();
@@ -2034,6 +2090,7 @@ impl Editor {
     pub fn stroking(&self) -> bool {
         self.stroke.is_some()
             || self.filling.is_some()
+            || self.liquify_pressing()
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
@@ -2331,6 +2388,8 @@ impl Editor {
             self.drop_lift();
             self.frame = f;
             self.changed();
+            // a Liquify session ends with its drawing
+            self.liquify_settle();
         }
     }
 
@@ -2488,6 +2547,7 @@ impl Editor {
             self.layer = index;
             self.drawing_layer = 0;
             self.changed();
+            self.liquify_settle();
         }
     }
 
@@ -2791,6 +2851,7 @@ impl Editor {
             self.drop_lift();
             self.drawing_layer = index;
             self.changed();
+            self.liquify_settle();
         }
     }
 
@@ -3068,6 +3129,7 @@ impl Editor {
             self.layer = 0;
             self.drawing_layer = 0;
             self.changed();
+            self.liquify_settle();
         }
     }
 
@@ -3077,6 +3139,8 @@ impl Editor {
     /// undo history, playback stopped, the canvas fitted unflipped.
     pub fn open(&mut self, project: Project, state: &EditState) {
         self.stroke = None;
+        // a Liquify session belongs to the project it was on
+        self.liquify_drop();
         self.picking = false;
         self.retime = None;
         self.merging = None;
@@ -3240,10 +3304,12 @@ impl Editor {
         self.changed();
     }
 
-    /// Steps playback to time `now`; true when the frame changed.
+    /// Steps playback to time `now` (and a Liquify stroke under way); true when the frame
+    /// changed.
     pub fn tick(&mut self, now: f64) -> bool {
+        let liquified = self.liquify_tick(now);
         if !self.player.is_playing() {
-            return false;
+            return liquified;
         }
         let (fps, len, lp) = (self.fps(), self.length(), self.looping);
         let was_playing = self.player.is_playing();
@@ -3350,6 +3416,7 @@ impl Editor {
     /// effects make of them (while effects are shown).
     pub fn render_frame(&mut self) -> Frame<'_> {
         self.update_lift_preview();
+        self.liquify_update_preview();
         self.show_symbols();
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
         match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
@@ -3443,12 +3510,9 @@ impl Editor {
                                 Layered::One(FrameLayer { id, pixels, opacity, tint: None, transform, nearest, blend })
                             };
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
-                                return vec![layer(
-                                    l.id,
-                                    self.effects.get(l.id).unwrap_or(&l.pixels),
-                                    transform,
-                                    false,
-                                )];
+                                // a layer Liquify works on shows through its map
+                                let pixels = self.liquify_preview(l.id).unwrap_or(&l.pixels);
+                                return vec![layer(l.id, self.effects.get(l.id).unwrap_or(pixels), transform, false)];
                             };
                             // what the layer keeps, and the lifted pixels where they go (bent: as drawn where
                             // they show on the layer)

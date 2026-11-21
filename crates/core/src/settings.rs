@@ -504,6 +504,25 @@ pub struct AppSettings {
     pub path: PathToolPrefs,
     /// The bone tool's options.
     pub bones: BoneToolPrefs,
+    /// The smudge tool's Liquify.
+    pub liquify: LiquifyPrefs,
+}
+
+/// The smudge tool's Liquify kept between runs: whether it is on, its mode (0 Push … 5
+/// Reconstruct), its filter (0 nearest, 1 bilinear) and its own size and strength sliders (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiquifyPrefs {
+    pub on: bool,
+    pub mode: u32,
+    pub filter: u32,
+    pub size: f32,
+    pub strength: f32,
+}
+
+impl Default for LiquifyPrefs {
+    fn default() -> LiquifyPrefs {
+        LiquifyPrefs { on: false, mode: 0, filter: 1, size: crate::editor::liquify::DEFAULT_SIZE_SLIDER, strength: 1.0 }
+    }
 }
 
 /// The bone tool's options kept between runs: its mode (0 add, 1 transform), and whether dragging
@@ -635,6 +654,15 @@ impl AppSettings {
             d.position = b.get("positionEditing").and_then(Value::as_bool).unwrap_or(d.position);
             d.scale = b.get("scaleEditing").and_then(Value::as_bool).unwrap_or(d.scale);
         }
+        if let Some(l) = v.get("liquify") {
+            let d = &mut s.liquify;
+            d.on = l.get("liquify").and_then(Value::as_bool).unwrap_or(d.on);
+            d.mode = int(l.get("liquifyMode"))
+                .map_or(d.mode, |m| if (0.0..=5.0).contains(&m) { m.round() as u32 } else { 0 });
+            d.filter = int(l.get("liquifyFilter")).map_or(d.filter, |f| u32::from(f.round() as i64 != 0));
+            d.size = int(l.get("size")).map_or(d.size, |x| x.clamp(0.0, 1.0) as f32);
+            d.strength = int(l.get("strength")).map_or(d.strength, |x| x.clamp(0.0, 1.0) as f32);
+        }
         s
     }
 
@@ -678,6 +706,13 @@ impl AppSettings {
                 "editMode": self.bones.mode,
                 "positionEditing": self.bones.position,
                 "scaleEditing": self.bones.scale,
+            },
+            "liquify": {
+                "liquify": self.liquify.on,
+                "liquifyMode": self.liquify.mode,
+                "liquifyFilter": self.liquify.filter,
+                "size": self.liquify.size,
+                "strength": self.liquify.strength,
             },
         })
     }

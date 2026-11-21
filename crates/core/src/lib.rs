@@ -31,6 +31,7 @@ mod keyframe_api;
 pub mod keys;
 pub mod library;
 mod library_import;
+mod liquify_api;
 mod mesh_api;
 pub mod palettes;
 mod path_api;
@@ -87,10 +88,10 @@ pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
-    KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, ListDragView, PathMode,
-    PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay, ShapePreset,
-    SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad, TimelineInfo, Tool,
-    TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, LiquifyModeRow, ListDragView,
+    PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay,
+    ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad, TimelineInfo,
+    Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
@@ -111,6 +112,7 @@ pub use library::{
     TapOutcome, ViewMode,
 };
 pub use library_import::{ImportFile, ImportReport, library_import_endings, library_import_types};
+pub use liquify_api::{LiquifyButton, LiquifyLooks, liquify_looks, liquify_popover_height};
 pub use palettes::{PaletteAction, PaletteError};
 pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
@@ -888,7 +890,9 @@ impl Session {
 
     /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
+        let now = self.shared.now();
         self.with(|st| {
+            st.editor.set_now(now);
             let outcome = st.touches.handle(&mut st.editor, event);
             // a pipette pick adds a recent colour; a held fill's threshold is kept
             colour_api::keep_recent(st);
@@ -1611,6 +1615,8 @@ impl Session {
     /// then lets go of its file, so that nothing saves over it any more. If it can't be saved, it
     /// stays tied to its file and the reason is returned.
     pub fn close_project(&self) -> Result<(), FileError> {
+        // a Liquify session's work is kept before the project goes
+        self.edit(Editor::liquify_finish);
         self.save()?;
         self.with(|st| {
             st.file = None;

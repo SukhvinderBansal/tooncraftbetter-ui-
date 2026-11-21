@@ -398,6 +398,38 @@ pub fn selection_option_lefts(bar_right: f32) -> Vec<f32> {
     (0..5u8).rev().map(|k| last - f32::from(k) * (OPTION_GAP + OPTION_WIDTH)).collect()
 }
 
+/// The smudge tool's Liquify popover: its width, the room it leaves of the screen's height and
+/// the most it grows to, its corners; its bar and the title on it; the rows' ground inset from
+/// its sides; the mode rows, their highlight's inset and corners, the mode's icon box and label.
+pub const LIQUIFY_WIDTH: f32 = 200.0;
+pub const LIQUIFY_MARGIN: f32 = 140.0;
+pub const LIQUIFY_MAX_HEIGHT: f32 = 530.0;
+pub const LIQUIFY_RADIUS: f32 = 14.0;
+pub const LIQUIFY_BAR: f32 = 50.0;
+pub const LIQUIFY_TITLE: f32 = 20.0;
+pub const LIQUIFY_TITLE_X: f32 = 16.0;
+pub const LIQUIFY_SECTION_INSET: f32 = 7.0;
+pub const LIQUIFY_MODE_ROW: f32 = 50.0;
+pub const LIQUIFY_MODE_INSET: f32 = 18.0;
+pub const LIQUIFY_MODE_RADIUS: f32 = 8.0;
+pub const LIQUIFY_MODE_ICON: f32 = 50.0;
+pub const LIQUIFY_MODE_LABEL: f32 = 16.0;
+
+/// The Liquify popover's height on a screen `screen_height` tall: the screen less its margin, at
+/// most its greatest, never shorter than its bar.
+pub fn liquify_height(screen_height: f32) -> f32 {
+    (screen_height - LIQUIFY_MARGIN).clamp(LIQUIFY_BAR, LIQUIFY_MAX_HEIGHT)
+}
+
+/// The left of the smudge tool's Liquify button in a top bar whose right edge is at `bar_right`,
+/// on a screen `width` wide: before the Size slider, a gap between.
+#[uniffi::export]
+pub fn liquify_option_left(bar_right: f32, width: f32) -> f32 {
+    let strength_right = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0;
+    let size_left = strength_right - 2.0 * slider_width(width) - SLIDER_GAP;
+    size_left - MORE_GAP - more_width(width)
+}
+
 /// The lefts of the path tool's options in a top bar whose right edge is at `bar_right`: Snapping
 /// and the Path Mode, a gap between them.
 #[uniffi::export]

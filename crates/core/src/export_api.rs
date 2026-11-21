@@ -842,6 +842,8 @@ impl Session {
     /// Opens the Export sheet on the project as it is now.
     pub fn export_open(&self) {
         self.with(|st| {
+            // a Liquify session's work goes into what is exported
+            st.editor.liquify_finish();
             let (frame, scene) = (st.editor.frame(), st.editor.scene_index());
             st.export.sheet = Some(ExportSheet::open(&st.editor.project, scene, frame));
         });

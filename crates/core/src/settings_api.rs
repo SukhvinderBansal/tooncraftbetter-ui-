@@ -432,6 +432,7 @@ impl State {
             },
             path: self.editor.path_style().prefs(self.editor.path_mode()),
             bones: self.editor.bone_prefs(),
+            liquify: self.editor.liquify_prefs(),
         }
     }
 
@@ -847,6 +848,7 @@ impl Session {
             st.editor.set_path_mode(crate::editor::PathMode::from_raw(kept.path.mode));
             st.editor.set_path_style(crate::editor::PathStyle::from_prefs(&kept.path));
             st.editor.set_bone_prefs(&kept.bones);
+            st.editor.set_liquify_prefs(&kept.liquify);
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);

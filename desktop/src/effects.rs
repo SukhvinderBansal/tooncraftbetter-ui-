@@ -135,7 +135,7 @@ pub fn settings_card(
 }
 
 /// One row of a settings card.
-fn setting_row(
+pub(crate) fn setting_row(
     ui: &mut Ui,
     session: &Session,
     state: &mut UiState,

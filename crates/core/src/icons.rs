@@ -196,6 +196,17 @@ pub enum Icon {
     MeshAdd,
     MeshCut,
     MeshTransform,
+    /// The smudge tool's Liquify button: a square grid bulging out in the middle.
+    Liquify,
+    /// Liquify's modes: an arrow pushing on with smears behind it; a spiral winding out
+    /// clockwise, and the other way; four arrows pointing in to a dot, and out from it; an arrow
+    /// curling back round a straight grid.
+    LiquifyPush,
+    LiquifyTwirlRight,
+    LiquifyTwirlLeft,
+    LiquifyPinch,
+    LiquifyExpand,
+    LiquifyReconstruct,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -1071,6 +1082,43 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             ]));
             out
         }
+        Icon::Liquify => {
+            // a square grid whose middle lines wave, as if pushed about
+            let wave = |i: u32| {
+                let t = i as f32 / 12.0;
+                (16.0 + 18.0 * t, 3.0 * (2.0 * PI * t).sin())
+            };
+            let across: Vec<(f32, f32)> = (0..=12).map(|i| (wave(i).0, 25.0 + wave(i).1)).collect();
+            let down: Vec<(f32, f32)> = (0..=12).map(|i| (25.0 - wave(i).1, wave(i).0)).collect();
+            vec![
+                line(&[(16.0, 16.0), (34.0, 16.0), (34.0, 34.0), (16.0, 34.0), (16.0, 16.0)], 1.5),
+                line(&across, 1.5),
+                line(&down, 1.5),
+            ]
+        }
+        Icon::LiquifyPush => vec![
+            line(&[(13.0, 25.0), (33.0, 25.0)], 2.2),
+            fill(&[(31.0, 19.0), (38.0, 25.0), (31.0, 31.0)]),
+            line(&[(15.0, 18.5), (19.5, 17.5), (24.0, 18.5)], 1.6),
+            line(&[(15.0, 31.5), (19.5, 32.5), (24.0, 31.5)], 1.6),
+        ],
+        Icon::LiquifyTwirlRight => spiral(true),
+        Icon::LiquifyTwirlLeft => spiral(false),
+        Icon::LiquifyPinch => burst(true),
+        Icon::LiquifyExpand => burst(false),
+        Icon::LiquifyReconstruct => {
+            // a straight grid, an arrow curling round it from the top right back to the top
+            let mut out = vec![
+                line(&[(20.0, 25.0), (30.0, 25.0)], 1.4),
+                line(&[(25.0, 20.0), (25.0, 30.0)], 1.4),
+                line(&[(20.0, 20.0), (30.0, 20.0), (30.0, 30.0), (20.0, 30.0), (20.0, 20.0)], 1.4),
+            ];
+            let ring = arc(25.0, 25.0, 11.5, 11.5, -PI * 0.35, PI * 1.35, 24);
+            out.push(line(&ring, 2.0));
+            let (ex, ey) = ((PI * 1.35).cos() * 11.5 + 25.0, (PI * 1.35).sin() * 11.5 + 25.0);
+            out.push(head((ex, ey), PI * 1.35 + FRAC_PI_2, 6.0, 3.5));
+            out
+        }
     }
 }
 
@@ -1079,6 +1127,56 @@ fn mesh_glyph() -> Vec<IconShape> {
     let (a, b, c, d) = ((9.0, 27.0), (20.0, 10.0), (32.0, 18.0), (21.0, 33.0));
     let mut out = vec![line(&[a, b, c, d, a], 1.8), line(&[b, d], 1.8)];
     out.extend([a, b, c, d].map(|(x, y)| disc(x, y, 2.6)));
+    out
+}
+/// A filled arrow head with its tip at `tip`, pointing `angle` (radians, y down), `len` long and
+/// `half` wide each side.
+fn head(tip: (f32, f32), angle: f32, len: f32, half: f32) -> IconShape {
+    let (s, c) = angle.sin_cos();
+    let back = (tip.0 - c * len, tip.1 - s * len);
+    fill(&[tip, (back.0 - s * half, back.1 + c * half), (back.0 + s * half, back.1 - c * half)])
+}
+
+/// A spiral winding out from the middle, clockwise on the screen (else the other way), with an
+/// arrow head at its outer end.
+fn spiral(clockwise: bool) -> Vec<IconShape> {
+    let turn = if clockwise { 1.0 } else { -1.0 };
+    let steps = 40;
+    let end = 2.3 * PI;
+    let points: Vec<(f32, f32)> = (0..=steps)
+        .map(|i| {
+            let t = end * i as f32 / steps as f32;
+            let r = 2.0 + 9.0 * t / end;
+            (25.0 + r * t.cos(), 25.0 + turn * r * t.sin())
+        })
+        .collect();
+    let mut out = vec![line(&points, 2.0)];
+    if let Some(&tip) = points.last() {
+        // along the spiral at its end
+        let way = turn * (end + FRAC_PI_2);
+        out.push(head(tip, way, 5.5, 3.5));
+    }
+    out
+}
+
+/// Four arrows on the diagonals round a dot: pointing in to it, or out from it.
+fn burst(inward: bool) -> Vec<IconShape> {
+    let mut out = vec![disc(25.0, 25.0, 2.2)];
+    for k in 0..4 {
+        let a = FRAC_PI_4 + FRAC_PI_2 * k as f32;
+        let (c, s) = (a.cos(), a.sin());
+        let (near, far) = (7.0, 15.5);
+        let (from, to) = if inward { (far, near) } else { (near, far) };
+        out.push(line(
+            &[
+                (25.0 + c * from, 25.0 + s * from),
+                (25.0 + c * (to + if inward { 2.5 } else { -2.5 }), 25.0 + s * (to + if inward { 2.5 } else { -2.5 })),
+            ],
+            2.0,
+        ));
+        let tip = (25.0 + c * to, 25.0 + s * to);
+        out.push(head(tip, if inward { a + PI } else { a }, 5.0, 3.2));
+    }
     out
 }
 
@@ -1287,6 +1385,13 @@ mod tests {
             Icon::ExportSequence,
             Icon::ExportPsd,
             Icon::ExportProject,
+            Icon::Liquify,
+            Icon::LiquifyPush,
+            Icon::LiquifyTwirlRight,
+            Icon::LiquifyTwirlLeft,
+            Icon::LiquifyPinch,
+            Icon::LiquifyExpand,
+            Icon::LiquifyReconstruct,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

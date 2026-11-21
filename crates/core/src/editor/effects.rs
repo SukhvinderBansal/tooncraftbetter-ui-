@@ -150,6 +150,10 @@ pub enum EffectControl {
     RulerColour,
     GuideHandleSnapping,
     GuideReset,
+    /// The Liquify popover's (see `liquify`): its filter, the session's intensity and Reset.
+    LiquifyFilter,
+    LiquifyIntensity,
+    LiquifyReset,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
@@ -669,6 +673,9 @@ impl Editor {
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        if super::liquify::is_liquify_control(control) {
+            return self.set_liquify_number(control, value);
+        }
         if super::guides::is_guide_control(control) {
             return self.set_guide_number(control, value);
         }
@@ -724,6 +731,9 @@ impl Editor {
     /// Picks option `index` of a list of effect `id`'s settings.
     pub fn choose_effect_option(&mut self, row: bool, id: Id, control: EffectControl, index: usize) -> bool {
         use EffectControl as C;
+        if super::liquify::is_liquify_control(control) {
+            return self.choose_liquify_option(control, index);
+        }
         if super::guides::is_guide_control(control) {
             return self.choose_guide_option(control, index);
         }
@@ -766,6 +776,9 @@ impl Editor {
 
     /// A button of effect `id`'s settings tapped (the rig's warning).
     pub fn press_effect_button(&mut self, _row: bool, _id: Id, control: EffectControl) -> bool {
+        if super::liquify::is_liquify_control(control) {
+            return self.press_liquify_button(control);
+        }
         if super::guides::is_guide_control(control) {
             return self.press_guide_button(control);
         }

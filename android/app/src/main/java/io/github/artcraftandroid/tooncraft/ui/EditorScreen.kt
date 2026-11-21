@@ -95,6 +95,8 @@ fun EditorScreen(vm: CanvasViewModel) {
     // the Edit Guides page (opened by the menu or its key) shows in the Properties column
     LaunchedEffect(vm.version) { if (s.editingGuides()) propertiesOpen = true }
     var popover by remember { mutableStateOf<Popover?>(null) }
+    // the Add Audio alert (Add Layer › Audio)
+    var addAudio by remember { mutableStateOf(false) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var menuRow by remember { mutableStateOf(0) }
     var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -305,7 +307,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 val groups = s.rowAddMenu().map { g -> g.map { it to rowAddLabel(it) } }
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { item ->
                     popover = null
-                    s.rowAdd(item)
+                    // Audio asks how: the Add Audio alert
+                    if (item == io.github.artcraftandroid.tooncraft.core.RowAddItem.AUDIO) addAudio = true else s.rowAdd(item)
                     vm.changed()
                 }
             }
@@ -353,6 +356,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 vm.changed()
             }
         }
+        // sound: the speaker, the Add Audio alert, the recording sheet
+        SoundLayer(s, vm, version, w, h, addAudio) { addAudio = false }
         // Warp mode picked on a layer without a selection or a Warp effect: add one?
         val warpAsk = remember(version) { s.warpPrompt() }
         if (warpAsk != null) {

@@ -79,13 +79,13 @@ private fun Card(x: Float, y: Float, w: Float, h: Float, title: String) {
 
 /** The opacity row: caption and percentage, and a slider under them. */
 @Composable
-private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Float) -> Unit) {
+private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, label: String = "Opacity", text: String? = null, onValue: (Float) -> Unit) {
     val t = Look.theme
     val change by rememberUpdatedState(onValue)
     At(x + 15f, y + 4f, w - 30f, 20f) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label("Opacity", 14f, rgb(t.label)) }
-            Label("${(value * 100f).toInt()}%", 15f, rgb(t.foreground))
+            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(t.label)) }
+            Label(text ?: "${(value * 100f).toInt()}%", 15f, rgb(t.foreground))
         }
     }
     At(x + 15f, y + 28f, w - 30f, 24f) {
@@ -276,6 +276,23 @@ fun PropertiesPanel(
         return
     }
     val cardsTop = if (alone) top + 50f else top + 94f
+    // a sound row's piece: its Audio card alone (Volume −30 "Muted" … +10 dB, Offset in frames)
+    val sound = remember(version) { s.soundCard() }
+    if (sound != null) {
+        if (cardsTop + 166f > bottom) return
+        Card(left + 7f, cardsTop, cw, 166f, "Audio")
+        val span = sound.volumeMax - sound.volumeMin
+        OpacityRow(left + 7f, cardsTop + 40f, cw, (sound.volume - sound.volumeMin) / span, "Volume", sound.volumeLabel) {
+            s.setSoundVolume(sound.volumeMin + it * span)
+            vm.changed()
+        }
+        val most = sound.offsetMax.toFloat().coerceAtLeast(1f)
+        OpacityRow(left + 7f, cardsTop + 103f, cw, sound.offset.toFloat() / most, "Offset", sound.offset.toString()) {
+            s.setSoundOffset(it * most)
+            vm.changed()
+        }
+        return
+    }
     val onLink = { c: EffectControl ->
         when (c) {
             EffectControl.BONE_HIERARCHY -> hierarchy = true

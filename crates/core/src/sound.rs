@@ -266,6 +266,7 @@ pub const METER_RED: u32 = 0xF46767;
 pub const METER_UNLIT_ALPHA: f32 = 0.2;
 
 /// Cell `i`'s colour (0xRRGGBB) of a meter.
+#[uniffi::export]
 pub fn meter_colour(i: u32) -> u32 {
     if i >= METER_RED_FROM {
         METER_RED

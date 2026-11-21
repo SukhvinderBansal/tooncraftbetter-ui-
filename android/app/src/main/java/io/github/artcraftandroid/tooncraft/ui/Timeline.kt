@@ -424,12 +424,23 @@ private fun RowCell(
     if (row != null) {
         RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, z.rowEyeX, row.visible, ground)
     }
-    val eye = if (visible) Icon.EYE else Icon.EYE_CLOSED
+    // a sound row's speaker stands where the eye is
+    val sound = row?.sound == true
+    val eye = when {
+        row != null && sound && row.muted -> Icon.SOUND_OFF
+        sound -> Icon.SOUND_ON
+        visible -> Icon.EYE
+        else -> Icon.EYE_CLOSED
+    }
     val eyeColour = rgb(iconOn(ground))
     At(z.rowEyeX, (z.timelineRow - 38f) / 2f, 38f, 38f) {
         if (live) {
             RowIconButton(eye, eyeColour, under, Modifier.fillMaxSize().background(under)) {
-                if (row != null) s.setLayerVisible(index, !visible) else s.setBackgroundVisible(!visible)
+                when {
+                    row != null && sound -> s.setRowMuted(index, !row.muted)
+                    row != null -> s.setLayerVisible(index, !visible)
+                    else -> s.setBackgroundVisible(!visible)
+                }
                 vm.changed()
             }
         } else {
@@ -537,7 +548,12 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 stripPictures(s.groupStrip(row.index, fw), gx, y, gw, rowH - u, 1f) { thumbs.group(s, row, it) }
             }
             for (cell in row.cells) {
-                if (cell.id !in hidden) drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, fw, 1f)
+                if (cell.id in hidden) continue
+                if (row.sound) {
+                    soundCell(s, cell.id, x(cell.start), y, cellWidth(cell.length, fw) * u, rowH - u)
+                } else {
+                    drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, fw, 1f)
+                }
             }
         }
         // a drag's cells: the dragged ones where they would land, those they push where they would go
@@ -687,7 +703,12 @@ private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs,
         stripPictures(s.groupStrip(row.index, fw), x, y, w, h, cell.alpha) { thumbs.group(s, row, it) }
         return
     }
-    val info = tl.rows.firstOrNull { it.index == cell.row }?.cells?.firstOrNull { it.id == cell.id } ?: return
+    val row = tl.rows.firstOrNull { it.index == cell.row }
+    if (row?.sound == true) {
+        soundCell(s, cell.id, x, y, cellWidth(cell.length, fw) * u, (Look.sizes.timelineRow - 1) * u, cell.alpha)
+        return
+    }
+    val info = row?.cells?.firstOrNull { it.id == cell.id } ?: return
     drawingCell(s, thumbs, cell.row.toInt(), info.copy(length = cell.length), x, y, fw, cell.alpha)
 }
 
@@ -820,11 +841,20 @@ private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl:
     }
     // none while the camera is selected: it has no drawings
     if (tl.rows.any { it.selected && it.camera }) return
-    val texts = listOf(
-        Triple("Add Drawing", w - 349f, 106f) to { s.addDrawing() },
-        Triple("Duplicate", w - 206f, 82f) to { s.duplicateDrawing() },
-        Triple("Extend", w - 87f, 63f) to { s.extendDrawing() },
-    )
+    // a sound row: Split Audio Clip where Duplicate is, and Extend
+    val sound = tl.rows.any { it.selected && it.sound }
+    val texts = if (sound) {
+        listOfNotNull(
+            if (s.canSplitSound()) Triple("Split Audio Clip", w - 246f, 130f) to { s.splitSound() } else null,
+            Triple("Extend", w - 87f, 63f) to { s.extendDrawing() },
+        )
+    } else {
+        listOf(
+            Triple("Add Drawing", w - 349f, 106f) to { s.addDrawing() },
+            Triple("Duplicate", w - 206f, 82f) to { s.duplicateDrawing() },
+            Triple("Extend", w - 87f, 63f) to { s.extendDrawing() },
+        )
+    }
     for ((place, action) in texts) {
         val (text, x, width) = place
         At(x, top, width, 44f) {

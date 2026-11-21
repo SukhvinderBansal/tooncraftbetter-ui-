@@ -269,6 +269,10 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             val outcome: Result<ExportResult> = runCatching {
                 if (info.kind == ExportJobKind.VIDEO) {
                     VideoEncoder(s, info).run(progress = { done = it.toFloat() / running.steps.coerceAtLeast(1) }, cancelled = { running.cancelled })
+                    // the movie's sound, through the system's AAC encoder
+                    if (info.audio && !running.cancelled) {
+                        io.github.artcraftandroid.tooncraft.audio.SoundServices.encodeMovieSound(s) { running.cancelled }
+                    }
                 } else {
                     while (!running.cancelled) {
                         val p = s.exportStep()

@@ -440,7 +440,7 @@ private fun <T> LibraryMenu(w: Float, h: Float, at: LibraryMenuAt, items: List<T
 }
 
 /** A file's name as the system's picker gives it. */
-private fun displayName(context: android.content.Context, uri: android.net.Uri): String =
+internal fun displayName(context: android.content.Context, uri: android.net.Uri): String =
     context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) c.getString(0) else null
     } ?: (uri.lastPathSegment ?: "Brushes")

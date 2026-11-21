@@ -52,6 +52,7 @@ import io.github.artcraftandroid.tooncraft.core.GuideMenu
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
+import io.github.artcraftandroid.tooncraft.core.keyRowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowAddLabel
 import io.github.artcraftandroid.tooncraft.core.Session
@@ -67,7 +68,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -271,6 +272,9 @@ fun EditorScreen(vm: CanvasViewModel) {
             menuRow = row
             popover = Popover.ROW_MENU
             anchor = Offset(x, y)
+        }, onKeyRowMenu = { x, y ->
+            popover = Popover.KEY_ROW_MENU
+            anchor = Offset(x, y)
         })
 
         // the breadcrumb while a symbol is open
@@ -321,6 +325,18 @@ fun EditorScreen(vm: CanvasViewModel) {
                         if (row != null) renamingRow = menuRow to row.name
                     } else {
                         s.rowAction(menuRow.toUInt(), action)
+                        vm.changed()
+                    }
+                }
+            }
+            Popover.KEY_ROW_MENU -> {
+                val groups = s.keyRowMenu().map { g -> g.map { it to keyRowActionLabel(it) } }
+                if (groups.isEmpty()) {
+                    popover = null
+                } else {
+                    MenuAbove(w, anchor.x, anchor.y, 250f, groups, onClose = { popover = null }) { action ->
+                        popover = null
+                        s.keyRowAction(action)
                         vm.changed()
                     }
                 }

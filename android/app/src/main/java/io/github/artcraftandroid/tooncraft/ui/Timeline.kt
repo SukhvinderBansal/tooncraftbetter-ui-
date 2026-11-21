@@ -136,6 +136,7 @@ fun Timeline(
     onFps: () -> Unit,
     onSettings: (Popover, Float, Float) -> Unit,
     onRowMenu: (Int, Float, Float) -> Unit,
+    onKeyRowMenu: (Float, Float) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -203,7 +204,7 @@ fun Timeline(
         val swipe = held?.swipe ?: 0f
         if (swipe > 0f) SwipeStrip(indent(i), y, swipe, z.timelineRow)
         MovedRow(swipe, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
-            RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed)
+            RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed, onKeyMenu = { ky -> onKeyRowMenu(z.keyInset + 110f, y + ky) })
         }
     }
     view?.preview?.let { p ->
@@ -366,6 +367,7 @@ private fun RowCell(
     live: Boolean,
     renamingRow: Pair<Int, String>?,
     onRenamed: () -> Unit,
+    onKeyMenu: (Float) -> Unit = {},
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -448,7 +450,8 @@ private fun RowCell(
         }
     }
     if (!selected) return
-    // the property rows' labels (a tap picks the row), each group's header on the line above its first
+    // the property rows' labels (a tap picks the row, a second its menu), each group's header on the
+    // line above its first
     keys.forEachIndexed { k, key ->
         val y = z.timelineRow + key.line.toInt() * z.keyRow
         key.header?.let { header ->
@@ -465,7 +468,7 @@ private fun RowCell(
                 .then(
                     if (live) {
                         Modifier.clickable {
-                            s.pickKeyRow(k.toUInt())
+                            if (s.tapKeyRow(k.toUInt())) onKeyMenu(y)
                             vm.changed()
                         }
                     } else {

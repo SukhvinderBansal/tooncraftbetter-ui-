@@ -376,8 +376,12 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
                 slider(C::Seed, "Seed", *seed as f32, (0.0, 4_294_967_296.0), Format::Whole),
             ]
         }
-        // a rig's cards are its bones'; a mesh and a warp have none
-        EffectKind::Bones(_) | EffectKind::Mesh(_) | EffectKind::Warp(_) | EffectKind::Other { .. } => Vec::new(),
+        // a rig's cards are its bones'; a mesh, a warp and a perspective have none
+        EffectKind::Bones(_)
+        | EffectKind::Mesh(_)
+        | EffectKind::Warp(_)
+        | EffectKind::Perspective(_)
+        | EffectKind::Other { .. } => Vec::new(),
     }
 }
 
@@ -653,8 +657,8 @@ impl Editor {
     pub fn effect_card(&self, row: bool) -> Option<EffectCard> {
         let id = self.effect_pick?;
         let e = self.effect_list(row)?.iter().find(|x| x.id == id)?;
-        // a mesh and a warp have no settings card: they are edited on the canvas
-        if matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_)) {
+        // a mesh, a warp and a perspective have no settings card: they are edited on the canvas
+        if matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_) | EffectKind::Perspective(_)) {
             return None;
         }
         Some(EffectCard { id, title: e.name.clone(), rows: rows(&e.at(self.effect_frame(row))) })
@@ -998,7 +1002,7 @@ mod tests {
         assert_eq!(available(&groups, "Parallax"), Some(true));
         assert_eq!(available(&groups, "Mesh"), Some(true));
         assert_eq!(available(&groups, "Warp"), Some(true));
-        assert_eq!(available(&groups, "Perspective"), Some(false));
+        assert_eq!(available(&groups, "Perspective"), Some(true));
         let layer = e.effect_groups(false);
         assert_eq!(available(&layer, "Spin"), Some(true));
         assert_eq!(available(&layer, "Gaussian Blur"), Some(true));

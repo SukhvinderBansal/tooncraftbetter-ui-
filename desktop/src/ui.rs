@@ -277,7 +277,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let ppp = ui.ctx().pixels_per_point();
     let tools = session.tool_state();
     let tl = session.timeline();
-    let key_rows = if tl.keyframe_mode { session.key_rows().len() as u32 } else { 0 };
+    let key_rows = if tl.keyframe_mode { session.key_lines() } else { 0 };
     let timeline_h = if state.fullscreen {
         0.0
     } else {

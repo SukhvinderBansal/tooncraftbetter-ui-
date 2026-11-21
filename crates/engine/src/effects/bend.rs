@@ -3,7 +3,7 @@
 //! patch, a mesh through its own.
 
 use super::render::Img;
-use crate::distort::Warp;
+use crate::distort::{Perspective, Warp};
 use crate::geom::Vec2;
 
 /// A triangle of a picture: its corners' numbers (shared corners share a number, so a pixel on a
@@ -120,6 +120,37 @@ pub fn warp_tris(warp: &Warp, b: [f32; 4]) -> Vec<Tri> {
                     from: k.map(|c| from.get(c).copied().unwrap_or(Vec2::ZERO)),
                     to: k.map(|c| to.get(c).copied().unwrap_or(Vec2::ZERO)),
                     depth,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Box `b` (`[x0, y0, x1, y1]`) cut into a 20 × 20 grid of triangles carried where perspective `p`
+/// puts them (none when its corners don't make a quad it can map onto).
+pub fn perspective_tris(p: &Perspective, b: [f32; 4]) -> Vec<Tri> {
+    let [x0, y0, x1, y1] = b;
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    if !(bw > 0.0 && bh > 0.0) || !b.iter().all(|v| v.is_finite()) || !p.is_valid() {
+        return Vec::new();
+    }
+    let n = WARP_CELLS;
+    let uv = |i: u32, j: u32| Vec2::new(i as f32 / n as f32, j as f32 / n as f32);
+    let place = |q: Vec2| Vec2::new(x0 + q.x * bw, y0 + q.y * bh);
+    let mut out = Vec::with_capacity((n * n * 2) as usize);
+    for j in 0..n {
+        for i in 0..n {
+            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let ids = corners.map(|(a, b)| b * (n + 1) + a);
+            let from = corners.map(|(a, b)| place(uv(a, b)));
+            let to = corners.map(|(a, b)| place(p.at(uv(a, b))));
+            for k in [[0, 1, 2], [0, 2, 3]] {
+                out.push(Tri {
+                    ids: k.map(|c| ids.get(c).copied().unwrap_or(0)),
+                    from: k.map(|c| from.get(c).copied().unwrap_or(Vec2::ZERO)),
+                    to: k.map(|c| to.get(c).copied().unwrap_or(Vec2::ZERO)),
+                    depth: 0.0,
                 });
             }
         }

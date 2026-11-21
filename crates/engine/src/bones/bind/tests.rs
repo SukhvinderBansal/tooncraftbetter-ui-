@@ -329,3 +329,58 @@ fn a_warps_and_a_meshs_points_follow_the_bones() {
     assert_eq!(none.mesh_points(&[Vec2::new(80.0, 300.0)]), vec![Vec2::new(80.0, 300.0)]);
     assert_eq!(none.warp_points(area, &rest), rest);
 }
+
+/// A one-drawing project (the bar A at 100 on the row's drawing) whose row carries a Mesh over the
+/// band y 80 to 120 across the canvas; the mesh's id.
+fn row_with_mesh() -> (Project, Id) {
+    let mut p = Project::new("t", 200, 200, 24);
+    let a = bar(&mut p, "A", 100);
+    p.scenes[0].layers[0].drawings[0].layers = vec![a];
+    let mut fx = Effect::new(p.new_id(), crate::effects::MESH);
+    if let EffectKind::Mesh(m) = &mut fx.kind {
+        m.points = vec![Vec2::new(0.0, 80.0), Vec2::new(200.0, 80.0), Vec2::new(200.0, 120.0), Vec2::new(0.0, 120.0)];
+        m.triangulate();
+    }
+    let id = fx.id;
+    p.scenes[0].layers[0].effects.push(fx);
+    (p, id)
+}
+
+#[test]
+fn bones_on_a_row_move_its_own_meshs_points() {
+    // at rest: the row's picture is its bar where it was
+    let (mut p, mesh) = row_with_mesh();
+    let row = p.scenes[0].layers[0].id;
+    let shown = |_: &Project, c: &EffectCache, x: u32| c.get(row).is_some_and(|r| r.pixel(x, 100)[3] > 0);
+    let cache = updated(&p);
+    assert!(shown(&p, &cache, 30) && !shown(&p, &cache, 175));
+    // a rig on the row, its one bone bound to the mesh alone, moved 40 right: the mesh's points go
+    // with it (the bar now 60 to 180), the bar's own layer left as it is
+    let mut bones = vec![stick("B1", (20.0, 100.0), (140.0, 100.0))];
+    bones[0].bound_layers = vec![p.file.uuid(Kind::Object, mesh)];
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 60.0);
+    let fx = rig_effect(&mut p, bones, k);
+    p.scenes[0].layers[0].effects.push(fx);
+    let cache = updated(&p);
+    assert!(shown(&p, &cache, 175) && shown(&p, &cache, 62), "the bar carried 40 right");
+    assert!(!shown(&p, &cache, 45), "nothing left where its start was");
+    assert!(cache.get(layer(&p, 0).id).is_none(), "the layer itself isn't bent (its bone is bound elsewhere)");
+    let EffectKind::Mesh(m) = &p.scenes[0].layers[0].effects[0].kind else { panic!("not a mesh") };
+    assert_eq!(m.points[0], Vec2::new(0.0, 80.0), "the record's points stay");
+    // the same rig on a group of rows round the row: the same
+    let (mut p, mesh) = row_with_mesh();
+    let mut bones = vec![stick("B1", (20.0, 100.0), (140.0, 100.0))];
+    bones[0].bound_layers = vec![p.file.uuid(Kind::Object, mesh)];
+    let mut g = p.new_row_group("Rows");
+    let mut k = Keyframes::default();
+    key(&mut k, X, 0, 60.0);
+    g.effects.push(rig_effect(&mut p, bones, k));
+    let clip = &mut p.scenes[0];
+    clip.layers[0].depth = 1;
+    clip.layers.insert(0, g);
+    clip.settle_groups();
+    let row = p.scenes[0].layers[1].id;
+    let cache = updated(&p);
+    assert!(cache.get(row).is_some_and(|r| r.pixel(175, 100)[3] > 0 && r.pixel(45, 100)[3] == 0));
+}

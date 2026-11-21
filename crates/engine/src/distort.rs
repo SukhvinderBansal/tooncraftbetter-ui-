@@ -77,6 +77,9 @@ pub struct Perspective {
     pub offsets: [Vec2; 4],
 }
 
+/// How far each turn round a perspective's corners must go clockwise for it to be taken.
+pub const VALID_TURN: f32 = 0.01;
+
 /// The box's corners in fractions of it, in the order a perspective's offsets go.
 pub const CORNERS: [Vec2; 4] = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0)];
 
@@ -93,6 +96,15 @@ impl Perspective {
 
     fn matrix(&self) -> Option<[f64; 9]> {
         square_to_quad([self.corner(0), self.corner(1), self.corner(3), self.corner(2)])
+    }
+
+    /// Whether its corners make a quad it can map the box onto: going round them (top left, top
+    /// right, bottom right, bottom left) every turn is clockwise on the screen by more than a
+    /// hundredth (twice the area of each corner's triangle, in fractions of the box squared).
+    pub fn is_valid(&self) -> bool {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|k| self.corner(k));
+        let turns = [(a, b, d), (b, d, c), (d, c, a), (c, a, b)];
+        turns.iter().all(|&(p, q, r)| (q - p).cross(r - p) > VALID_TURN)
     }
 
     /// Where the box's point `p` (fractions of it) goes, in fractions of the box.

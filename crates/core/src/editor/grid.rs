@@ -251,9 +251,10 @@ impl Editor {
     }
 
     /// The grid's rows laid out: each shown row's place and top (keyframe mode's property rows under
-    /// the selected one), where the paper's row starts, and how many property rows there are.
+    /// the selected one), where the paper's row starts, and how many lines the property rows take
+    /// (their headers counted).
     pub(crate) fn grid_rows(&self) -> (Vec<GridRow>, f32, usize) {
-        let keys = if self.keyframe_mode { self.key_rows().len() } else { 0 };
+        let keys = if self.keyframe_mode { self.key_lines() as usize } else { 0 };
         let shown = self.clip().map(|c| tooncraft_engine::groups::shown(&c.layers)).unwrap_or_default();
         let mut y = 0.0;
         let mut rows = Vec::with_capacity(shown.len());
@@ -277,8 +278,11 @@ impl Editor {
             }
             let band = r.top + chrome::TIMELINE_ROW;
             if r.index == self.layer && keys > 0 && at.y >= band && at.y < band + keys as f32 * chrome::KEY_ROW {
-                let key = ((at.y - band) / chrome::KEY_ROW) as usize;
-                return Spot::Key { key: key.min(keys - 1), frame };
+                // the property row on that line (a header's line: the row under it)
+                let line = ((at.y - band) / chrome::KEY_ROW) as u32;
+                let rows = self.key_rows();
+                let key = rows.iter().position(|k| k.line >= line).unwrap_or(rows.len().saturating_sub(1));
+                return Spot::Key { key, frame };
             }
         }
         Spot::Paper

@@ -247,27 +247,92 @@ impl<'a> InScene<'a> {
         }
         // IK reaches nearer on a small clip (a layer's picture is the clip's size)
         let size = (l.pixels.width(), l.pixels.height());
-        let mut chain = None;
-        for h in self.hosts() {
-            let Some((rig, keys)) = self.effects_of(h).and_then(rig_of) else { continue };
-            let Some((world, frame)) = self.host_space(h) else { continue };
-            let pose = Pose::at_within(rig, keys, frame, ik::tolerance(size));
-            if pose.posed == pose.rest {
-                return None;
-            }
-            let pulls = if binds(rig) {
-                let chain = chain.get_or_insert_with(|| {
-                    let mine = self.chain(ids);
-                    effect.map_or_else(|| mine.clone(), |e| effect_chain(e, &mine, ids))
-                });
-                pulls(rig, chain)
-            } else {
-                vec![true; rig.bones.len()]
-            };
-            let bend = Bend::new(rig.clone(), pose, pulls, world.inverse()?)?;
-            return bend.pulls_any().then_some((h, bend));
+        let chain = || {
+            let mine = self.chain(ids);
+            effect.map_or_else(|| mine.clone(), |e| effect_chain(e, &mine, ids))
+        };
+        nearest_bend(&self.hosts(), |h| self.effects_of(h), |h| self.host_space(h), chain, size)
+    }
+}
+
+/// The nearest of `hosts` carrying a rig (its effects by `effects_of`, its space and frame by
+/// `space`) that moves anything there: the host and its bend of points in the canvas's space; none
+/// when that rig rests or pulls nothing. Bound bones are matched against `chain`'s UUIDs; `size` is
+/// the clip's (IK reaches nearer on a small one).
+fn nearest_bend<'e>(
+    hosts: &[Host],
+    effects_of: impl Fn(Host) -> Option<&'e [Effect]>,
+    space: impl Fn(Host) -> Option<(Affine, i64)>,
+    chain: impl FnOnce() -> Vec<String>,
+    size: (u32, u32),
+) -> Option<(Host, Bend)> {
+    for &h in hosts {
+        let Some((rig, keys)) = effects_of(h).and_then(rig_of) else { continue };
+        let Some((world, frame)) = space(h) else { continue };
+        let pose = Pose::at_within(rig, keys, frame, ik::tolerance(size));
+        if pose.posed == pose.rest {
+            return None;
         }
-        None
+        let pulls = if binds(rig) { pulls(rig, &chain()) } else { vec![true; rig.bones.len()] };
+        let bend = Bend::new(rig.clone(), pose, pulls, world.inverse()?)?;
+        return bend.pulls_any().then_some((h, bend));
+    }
+    None
+}
+
+/// A row of a scene as it shows: the scene, its rows' times and the row's index.
+#[derive(Clone, Copy)]
+pub struct RowInScene<'a> {
+    pub clip: &'a Clip,
+    pub times: &'a [Option<RowTime>],
+    pub row: usize,
+}
+
+impl<'a> RowInScene<'a> {
+    /// The hosts that can reach the row's own effects, nearest first: the row, then the groups of
+    /// rows round it, inside out.
+    pub fn hosts(&self) -> Vec<Host> {
+        let mut out = vec![Host::Row];
+        out.extend(groups::ancestors(&self.clip.layers, self.row).into_iter().rev().map(Host::RowGroup));
+        out
+    }
+
+    /// The UUIDs of the row and of the groups of rows round it, nearest first.
+    pub fn chain(&self, ids: &FileIds) -> Vec<String> {
+        let rows = &self.clip.layers;
+        std::iter::once(self.row)
+            .chain(groups::ancestors(rows, self.row).into_iter().rev())
+            .filter_map(|r| rows.get(r).map(|r| ids.uuid(Kind::Object, r.id)))
+            .collect()
+    }
+
+    /// The nearest rig reaching the points of the row's own Mesh or Warp effect `effect` (bones
+    /// bound to the effect, the row or a group round it bend them): its host, and its bend of points
+    /// in the canvas's space. `size` is the clip's.
+    pub fn effect_bend(&self, ids: &FileIds, effect: Id, size: (u32, u32)) -> Option<(Host, Bend)> {
+        let rows = &self.clip.layers;
+        let effects_of = |h: Host| -> Option<&'a [Effect]> {
+            match h {
+                Host::Row => Some(&rows.get(self.row)?.effects),
+                Host::RowGroup(g) => Some(&rows.get(g)?.effects),
+                Host::Layer(_) => None,
+            }
+        };
+        let space = |h: Host| -> Option<(Affine, i64)> {
+            match h {
+                Host::Row => {
+                    let (row, time) = (rows.get(self.row)?, self.times.get(self.row)?.as_ref()?);
+                    Some((row.space_at(time), i64::from(time.frame) - 1))
+                }
+                Host::RowGroup(g) => {
+                    let (group, at) = (rows.get(g)?, self.times.get(g)?.as_ref()?);
+                    Some((group.group_matrix_in(at), i64::from(at.frame) - 1))
+                }
+                Host::Layer(_) => None,
+            }
+        };
+        let chain = || effect_chain(effect, &self.chain(ids), ids);
+        nearest_bend(&self.hosts(), effects_of, space, chain, size)
     }
 }
 

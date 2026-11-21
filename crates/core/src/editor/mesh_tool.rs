@@ -241,11 +241,12 @@ impl Editor {
     }
 
     /// An effect was selected (or added): a rig picks the bone tool, a mesh the mesh tool, a warp
-    /// the transform tool in Warp mode.
+    /// the transform tool in Warp mode, a perspective in Perspective mode.
     pub(super) fn effect_tool_picked(&mut self) {
         self.rig_picked();
         self.mesh_picked();
         self.warp_picked();
+        self.perspective_picked();
     }
 
     /// A mesh was selected: the mesh tool picked, in add mode while it has under three points, else

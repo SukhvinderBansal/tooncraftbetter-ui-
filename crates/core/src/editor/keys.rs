@@ -1,9 +1,12 @@
 //! The editor's keyframes: the property rows keyframe mode shows under the selected row (the
-//! selected bone's first while the bone tool is in hand), picking a row or a key, Add Keyframe and
-//! Delete Keyframe, the easing of the keys picked, and the opacity slider keying where keys are
-//! kept.
+//! selected bone's first while the bone tool is in hand, then a Control Points row for each Warp,
+//! Mesh and Perspective effect of the layer and of its row, each effect's rows under a header with
+//! its name, the layer's own under one with its kind while there are any), picking a row or a key,
+//! Add Keyframe and Delete Keyframe, the easing of the keys picked, and the opacity slider keying
+//! where keys are kept.
 
 use tooncraft_engine::easing::Easing;
+use tooncraft_engine::effects::EffectKind;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::DrawingLayer;
@@ -14,12 +17,33 @@ use tooncraft_engine::vector::path_layer;
 use super::Editor;
 use super::bone_tool::{RigHost, bone_value};
 
-/// A property row: its label, the channels it stands for, and the rig whose keys they are (none:
-/// the layer's own, or the camera's).
+/// A property row: its label, the channels it stands for, the effect whose keys they are (none: the
+/// layer's own, or the camera's), and the header shown above it (on a group's first row).
 struct KeySpec {
     label: String,
     channels: Vec<String>,
     rig: Option<RigHost>,
+    header: Option<String>,
+}
+
+/// The label of an effect's row standing for all its points' channels.
+pub const CONTROL_POINTS: &str = "Control Points";
+
+/// The header over a layer's own rows (shown when effects' rows are above them).
+fn kind_name(l: &DrawingLayer) -> &'static str {
+    if l.is_text() {
+        "Text Layer"
+    } else if l.is_path() {
+        "Path Layer"
+    } else if l.is_vector() {
+        "Vector Layer"
+    } else if l.is_symbol() {
+        "Symbol Layer"
+    } else if l.is_group() {
+        "Group"
+    } else {
+        "Pixel Layer"
+    }
 }
 
 /// The property rows a pixel or vector layer shows, top to bottom: their names and the channels
@@ -98,6 +122,11 @@ pub struct KeyRowInfo {
     pub selected: bool,
     /// The frame of its picked key, if one is.
     pub picked: Option<u32>,
+    /// The header on the line above it (the first row of an effect's rows: the effect's name; of
+    /// the layer's own while effects' rows are shown: its kind).
+    pub header: Option<String>,
+    /// The line it is on under the selected row, headers counted (a row is a line tall).
+    pub line: u32,
 }
 
 /// The row and key picked in keyframe mode.
@@ -221,29 +250,53 @@ impl Editor {
     }
 
     /// The property rows of the selected layer of the current drawing (the plain four on an empty
-    /// frame), the selected bone's before them while the bone tool is in hand; the camera's
-    /// Position, Rotation and Scale.
+    /// frame): the selected bone's while the bone tool is in hand, then a Control Points row for
+    /// each Warp, Mesh and Perspective effect of the layer and of its row, then the layer's own
+    /// (each group headed while effects' rows are shown); the camera's Position, Rotation and Scale.
     fn key_specs(&self) -> Vec<KeySpec> {
-        let own = if self.keyed_camera().is_some() {
-            camera_key_rows()
-        } else {
-            key_row_specs(self.keyed_layer().map(|(l, _)| l))
+        let mut out = Vec::new();
+        let name_of = |host: RigHost| {
+            self.effect_list(host.row).and_then(|l| l.iter().find(|e| e.id == host.effect)).map(|e| e.name.clone())
         };
-        let bones = self.bone_key_specs().map(|(host, rows)| rows.into_iter().map(move |r| (r, Some(host))));
-        bones
-            .into_iter()
-            .flatten()
-            .chain(own.into_iter().map(|r| (r, None)))
-            .map(|((label, channels), rig)| KeySpec { label, channels, rig })
-            .collect()
+        if let Some((host, rows)) = self.bone_key_specs() {
+            for (k, (label, channels)) in rows.into_iter().enumerate() {
+                let header = if k == 0 { name_of(host) } else { None };
+                out.push(KeySpec { label, channels, rig: Some(host), header });
+            }
+        }
+        let camera = self.keyed_camera().is_some();
+        for row in [false, true].into_iter().filter(|_| !camera) {
+            for e in self.effect_list(row).into_iter().flatten() {
+                let Some(channels) = e.kind.point_channels() else { continue };
+                let rig = Some(RigHost { row, effect: e.id });
+                out.push(KeySpec { label: CONTROL_POINTS.to_owned(), channels, rig, header: Some(e.name.clone()) });
+            }
+        }
+        let (own, kind) = if camera {
+            (camera_key_rows(), "Camera")
+        } else {
+            let l = self.keyed_layer().map(|(l, _)| l);
+            (key_row_specs(l), l.map_or("Pixel Layer", kind_name))
+        };
+        let headed = !out.is_empty();
+        for (k, (label, channels)) in own.into_iter().enumerate() {
+            let header = (headed && k == 0).then(|| kind.to_owned());
+            out.push(KeySpec { label, channels, rig: None, header });
+        }
+        out
     }
 
-    /// The keys of a row's channels (the rig's, else those keyframe mode shows) and the scene
+    /// The effect `host` names.
+    fn effect_of(&self, host: RigHost) -> Option<&tooncraft_engine::effects::Effect> {
+        self.effect_list(host.row)?.iter().find(|e| e.id == host.effect)
+    }
+
+    /// The keys of a row's channels (the effect's, else those keyframe mode shows) and the scene
     /// frame their 0 is.
     fn keys_of(&self, rig: Option<RigHost>) -> Option<(&Keyframes, u32)> {
         let Some(host) = rig else { return self.keyed() };
         let start = if host.row { 1 } else { self.current_drawing()?.start };
-        Some((self.rig_of_host(host)?.1, start))
+        Some((&self.effect_of(host)?.keyframes, start))
     }
 
     /// The current frame as a row's keys count it.
@@ -254,20 +307,24 @@ impl Editor {
         }
     }
 
-    /// As [`Editor::edit_keyed`], on a row's keys: the rig's (a bone's value where a channel has
-    /// no keys its rest value), else those keyframe mode shows.
+    /// As [`Editor::edit_keyed`], on a row's keys: the effect's (a bone's value where a channel has
+    /// no keys its rest value, a point's its plain place), else those keyframe mode shows.
     fn edit_keys_of(
         &mut self,
         rig: Option<RigHost>,
         mut f: impl FnMut(&mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
     ) -> bool {
         let Some(host) = rig else { return self.edit_keyed(f) };
-        let Some(bones) = self.rig_of_host(host).map(|(r, _)| r.clone()) else { return false };
+        let Some(kind) = self.effect_of(host).map(|e| e.kind.clone()) else { return false };
+        let value = move |k: &Keyframes, c: &str, local: i64| match &kind {
+            EffectKind::Bones(bones) => bone_value(bones, k, c, local),
+            other => k.float_at(c, local).or_else(|| other.point_value(c)).map(KeyValue::Float),
+        };
         self.step(|e| {
             let Some(x) = e.effect_list_mut(host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect)) else {
                 return false;
             };
-            f(&mut x.keyframes, &|k: &Keyframes, c: &str, local: i64| bone_value(&bones, k, c, local))
+            f(&mut x.keyframes, &value)
         })
     }
 
@@ -318,10 +375,14 @@ impl Editor {
         if self.keyed().is_none() {
             return Vec::new();
         }
+        let mut line = 0;
         self.key_specs()
             .into_iter()
             .enumerate()
-            .map(|(i, KeySpec { label, channels, rig })| {
+            .map(|(i, KeySpec { label, channels, rig, header })| {
+                line += u32::from(header.is_some());
+                let at = line;
+                line += 1;
                 let shown = self.keys_of(rig);
                 let start = shown.map_or(1, |(_, s)| s);
                 let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
@@ -338,9 +399,16 @@ impl Editor {
                     keys,
                     selected,
                     picked: if selected { self.key_pick.key.and_then(clip_frame) } else { None },
+                    header,
+                    line: at,
                 }
             })
             .collect()
+    }
+
+    /// How many lines keyframe mode's rows take under the selected row, their headers counted.
+    pub fn key_lines(&self) -> u32 {
+        self.key_rows().last().map_or(0, |r| r.line + 1)
     }
 
     /// Picks property row `row` (no key), or none.

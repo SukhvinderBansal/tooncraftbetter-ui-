@@ -629,14 +629,14 @@ mod tests {
         let mut e = editor();
         assert!(e.scaling_mode_usable(ScalingMode::Warp));
         assert!(!e.set_scaling_mode(ScalingMode::Perspective));
-        assert_eq!(e.scaling_prompt(), Some(ScalingMode::Perspective));
+        assert!(e.warp_prompt().is_some_and(|p| p.edit_contents));
         // no: nothing changes
-        assert!(!e.answer_scaling_prompt(false));
-        assert_eq!(e.scaling_prompt(), None);
+        assert!(!e.answer_warp_prompt(crate::editor::WarpAnswer::Cancel));
+        assert!(e.warp_prompt().is_none());
         assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
-        // yes: the content selected (as the second tap would), the corners framing it
+        // Edit Layer Contents: the content selected (as the second tap would), the corners framing it
         e.set_scaling_mode(ScalingMode::Perspective);
-        assert!(e.answer_scaling_prompt(true));
+        assert!(e.answer_warp_prompt(crate::editor::WarpAnswer::EditLayerContents));
         assert_eq!(e.scaling_mode(), ScalingMode::Perspective);
         assert!(e.has_selection());
         let g = e.transform_gizmo().unwrap();

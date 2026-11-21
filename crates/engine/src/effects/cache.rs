@@ -17,11 +17,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::{EffectKind, drawn_at, render};
-use crate::bones::bind::{Bend, InScene};
+use crate::bones::bind::{Bend, InScene, RowInScene};
 use crate::bones::{self, Follows};
 use crate::brush::BlendMode;
 use crate::effects::Effect;
-use crate::geom::Affine;
+use crate::geom::{Affine, IRect};
 use crate::group_loop::RowTime;
 use crate::groups::{block_end, hidden_by};
 use crate::layered::{Layered, clip_part, composite, drawing_part, lay, row_items};
@@ -359,14 +359,25 @@ impl EffectCache {
             let place = (Masking::default(), 0, 0, false, true);
             let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap, bend };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
-                let shaped = key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|bend| {
-                    let art = bones::vector::bent_art(l.shapes()?, bend)?;
-                    Some(art.render(l.pixels.width(), l.pixels.height()))
-                });
-                let made = render::apply(shaped.as_ref().unwrap_or(&l.pixels), &key.effects, cap, [m.a, m.b, m.c, m.d]);
-                let made = match &key.bend {
-                    Some(bend) if l.is_pixel() => bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), bend).or(made),
-                    _ => made.or(shaped),
+                let size = (l.pixels.width(), l.pixels.height());
+                let bent =
+                    key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|b| bones::vector::bent_art(l.shapes()?, b));
+                let linear = [m.a, m.b, m.c, m.d];
+                // shapes under a pixelate, halftone, perspective, mesh or warp are worked on at the
+                // quality's full size
+                let art = bent.as_ref().or_else(|| l.shapes()).filter(|_| render::needs_full_size(&key.effects));
+                let made = match art {
+                    Some(art) => render::apply_art(art, size, &key.effects, cap, linear),
+                    None => {
+                        let shaped = bent.as_ref().map(|art| art.render(size.0, size.1));
+                        let made = render::apply(shaped.as_ref().unwrap_or(&l.pixels), &key.effects, cap, linear);
+                        match &key.bend {
+                            Some(bend) if l.is_pixel() => {
+                                bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), bend).or(made)
+                            }
+                            _ => made.or(shaped),
+                        }
+                    }
                 };
                 self.entries.insert(l.id, (key, made));
             }
@@ -390,7 +401,7 @@ impl EffectCache {
                 self.keep_group(g.id, key, together);
             }
         }
-        let effects = drawn_at(&row.effects, i64::from(frame) - 1);
+        let effects = self.row_effects(scene, r, d, time);
         if effects.is_empty() {
             return;
         }
@@ -422,6 +433,71 @@ impl EffectCache {
         let together = laid_out(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), size);
         let made = render::apply(&together, &key.effects, cap, IDENTITY).or(Some(together));
         self.entries.insert(row.id, (key, made));
+    }
+}
+
+impl EffectCache {
+    /// Row `r`'s effects drawing at its frame (`time`; `d` the drawing it shows): the first shown
+    /// Mesh or Warp effect's points moved by the bones reaching the row (its own rig, or one on a
+    /// group of rows round it), the warp's box round what the drawing's layers show.
+    fn row_effects(&self, scene: &Scene<'_>, r: usize, d: &Drawing, time: &RowTime) -> Vec<EffectKind> {
+        let Some(row) = scene.clip.layers.get(r) else { return Vec::new() };
+        let frame = i64::from(time.frame) - 1;
+        let Some(target) = row.effects.iter().find(|e| e.visible && bends_points(e)) else {
+            return drawn_at(&row.effects, frame);
+        };
+        let size = d.layers.first().map_or((1, 1), canvas);
+        let at = RowInScene { clip: scene.clip, times: scene.times, row: r };
+        let Some((_, bend)) = at.effect_bend(scene.ids, target.id, size) else {
+            return drawn_at(&row.effects, frame);
+        };
+        let area = self.row_area(row, d, time, scene.clip.fps);
+        row.effects
+            .iter()
+            .filter(|e| e.visible && e.kind.draws())
+            .map(|e| {
+                let mut k = e.at(frame);
+                if e.id == target.id {
+                    match &mut k {
+                        EffectKind::Warp(w) => *w = bend.warp_points(area, w),
+                        EffectKind::Mesh(m) => m.shown = bend.mesh_points(m.shown_points()),
+                        _ => {}
+                    }
+                }
+                k
+            })
+            .filter(|k| !k.is_identity())
+            .collect()
+    }
+
+    /// The box round what drawing `d`'s shown layers show on the canvas (row `row` at `time`), out to
+    /// whole pixels.
+    fn row_area(&self, row: &AnimationLayer, d: &Drawing, time: &RowTime, fps: u32) -> IRect {
+        let local = i64::from(time.frame) - i64::from(d.start);
+        let mut b: Option<[f32; 4]> = None;
+        for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
+            let c = l.content_bounds();
+            if c.is_empty() {
+                continue;
+            }
+            let m = self.world(row, l, time, local, fps, true);
+            for (x, y) in [(c.x0, c.y0), (c.x1, c.y0), (c.x0, c.y1), (c.x1, c.y1)] {
+                let p = m.apply(crate::geom::Vec2::new(x as f32, y as f32));
+                b = Some(match b {
+                    None => [p.x, p.y, p.x, p.y],
+                    Some([x0, y0, x1, y1]) => [x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)],
+                });
+            }
+        }
+        let whole = |v: f32| v.clamp(-1.0e7, 1.0e7);
+        b.map_or(IRect::EMPTY, |[x0, y0, x1, y1]| {
+            IRect::new(
+                whole(x0).floor() as i32,
+                whole(y0).floor() as i32,
+                whole(x1).ceil() as i32,
+                whole(y1).ceil() as i32,
+            )
+        })
     }
 }
 

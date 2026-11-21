@@ -8,8 +8,9 @@
 use std::f32::consts::SQRT_2;
 
 use super::{EffectKind, StrokeAlign};
-use crate::geom::Vec2;
+use crate::geom::{Affine, IRect, Vec2};
 use crate::raster::Raster;
+use crate::vector::VectorArt;
 
 /// The longest side of the picture effects work on, by render quality (low, medium, high, ultra).
 pub const QUALITY_CAPS: [u32; 4] = [512, 1024, 2048, 4096];
@@ -257,6 +258,7 @@ fn growth(
     };
     match kind {
         EffectKind::Warp(warp) => past(warp_rect(warp, (w, h))),
+        EffectKind::Perspective(p) => past(perspective_rect(p, (w, h))),
         EffectKind::Mesh(m) => mesh_rect(m, scale, origin).map_or((0, 0, 0, 0), past),
         EffectKind::GaussianBlur { radius, clip_to_bounds: false } => {
             let g = (radius * scale).floor().max(0.0) as usize;
@@ -307,6 +309,54 @@ fn stroke_pad(w: f32, align: StrokeAlign, anti_alias: bool, scale: f32) -> usize
     p.floor().clamp(0.0, 1.0e6) as usize
 }
 
+/// Whether `effects` need a layer drawn from shapes worked on at the quality's full size rather
+/// than at its pixels' (pixelate, halftone, perspective, mesh and warp).
+pub fn needs_full_size(effects: &[EffectKind]) -> bool {
+    effects.iter().any(|k| {
+        matches!(
+            k,
+            EffectKind::Pixelate { .. }
+                | EffectKind::Halftone { .. }
+                | EffectKind::Perspective(_)
+                | EffectKind::Mesh(_)
+                | EffectKind::Warp(_)
+        )
+    })
+}
+
+/// The working pixels per layer pixel for shapes whose box is `bounds`: the box fitted into a
+/// square `cap` a side (its longer side made `cap` long); none for an empty box.
+pub fn full_size_scale(bounds: IRect, cap: u32) -> Option<f32> {
+    let longest = bounds.width().max(bounds.height());
+    (longest > 0 && !bounds.is_empty()).then(|| cap.max(4) as f32 / longest as f32)
+}
+
+/// Runs `effects` on the shapes `art` (in a layer `width` × `height`), drawn at the quality's full
+/// size (see [`full_size_scale`]) rather than at the layer's pixels, the result brought back to them.
+/// None when there is nothing to draw differently.
+pub fn apply_art(
+    art: &VectorArt,
+    (width, height): (u32, u32),
+    effects: &[EffectKind],
+    cap: u32,
+    linear: [f32; 4],
+) -> Option<Raster> {
+    if effects.is_empty() {
+        return None;
+    }
+    let bounds = art.bounds();
+    let s = full_size_scale(bounds, cap)?;
+    let (w, h) =
+        ((bounds.width() as f32 * s).ceil().max(1.0) as u32, (bounds.height() as f32 * s).ceil().max(1.0) as u32);
+    let origin = Vec2::new(bounds.x0 as f32, bounds.y0 as f32);
+    let m = Affine { a: s, b: 0.0, c: 0.0, d: s, e: -origin.x * s, f: -origin.y * s };
+    let drawn = art.mapped(m).render(w, h);
+    let bytes = drawn.read_rect(IRect::new(0, 0, w as i32, h as i32));
+    let px = bytes.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect();
+    let work = Work { img: Img { w: w as usize, h: h as usize, px }, origin, scale: s };
+    Some(run_all(work, effects, cap, linear, (width, height)))
+}
+
 /// Runs `effects` (in order; see [`super::drawn_at`]) on `layer`'s painted part. `linear` is the
 /// layer's 2 × 2 map onto the canvas (for shadows in global space), `cap` the longest working
 /// side. None when there is nothing to draw differently: no effects, or nothing painted.
@@ -321,7 +371,13 @@ pub fn apply(layer: &Raster, effects: &[EffectKind], cap: u32, linear: [f32; 4])
     let bytes = layer.read_rect(rect);
     let px = bytes.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect();
     let img = Img { w: rect.width() as usize, h: rect.height() as usize, px };
-    let mut work = Work { img, origin: Vec2::new(rect.x0 as f32, rect.y0 as f32), scale: 1.0 };
+    let work = Work { img, origin: Vec2::new(rect.x0 as f32, rect.y0 as f32), scale: 1.0 };
+    Some(run_all(work, effects, cap, linear, (layer.width(), layer.height())))
+}
+
+/// Runs `effects` on the working picture within `cap` pixels a side, then puts it back on a picture
+/// `size` big.
+fn run_all(mut work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], (width, height): (u32, u32)) -> Raster {
     let cap = cap.max(4) as usize;
     let longest = work.img.w.max(work.img.h);
     if longest > cap {
@@ -336,11 +392,15 @@ pub fn apply(layer: &Raster, effects: &[EffectKind], cap: u32, linear: [f32; 4])
         let shift = run(kind, &mut work, linear);
         work.origin = work.origin - shift * (1.0 / work.scale);
     }
-    Some(place(&work, layer.width(), layer.height()))
+    place(work, width, height)
 }
 
-/// The working picture put back on a picture of the layer's size.
-fn place(work: &Work, width: u32, height: u32) -> Raster {
+/// The working picture put back on a picture of the layer's size (first brought down to about the
+/// layer's pixels, each one the average of what it covers, when it was worked on larger).
+fn place(mut work: Work, width: u32, height: u32) -> Raster {
+    if work.scale > 1.0 {
+        work.shrink(1.0 / work.scale);
+    }
     let mut out = Raster::new(width, height);
     let s = work.scale;
     let (ox, oy) = (work.origin.x, work.origin.y);
@@ -379,6 +439,13 @@ fn warp_rect(warp: &crate::distort::Warp, (w, h): (usize, usize)) -> [f32; 4] {
     [r[0].floor(), r[1].floor(), r[2].ceil(), r[3].ceil()]
 }
 
+/// The rectangle (working pixels, whole) a perspective's picture covers over a working picture of
+/// `w` x `h`: round its corners.
+fn perspective_rect(p: &crate::distort::Perspective, (w, h): (usize, usize)) -> [f32; 4] {
+    let r = super::perspective::reach(p, [0.0, 0.0, w as f32, h as f32]);
+    [r[0].floor(), r[1].floor(), r[2].ceil(), r[3].ceil()]
+}
+
 /// The rectangle (working pixels, whole) a mesh's picture covers, its points shown in the layer's
 /// pixels and the working picture lying at `origin` at `scale`: round where its points show; none
 /// when it draws nothing.
@@ -410,14 +477,18 @@ fn run(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Vec2 {
     run_in_place(kind, work, linear).map_or_else(|| bend_pass(kind, work), |(l, t)| shift(l, t))
 }
 
-/// A warp or a mesh carrying the working picture (the warp's box: the whole of it; the mesh's
-/// points in the layer's pixels); how far its corner moved.
+/// A warp, a perspective or a mesh carrying the working picture (the warp's and the perspective's
+/// box: the whole of it; the mesh's points in the layer's pixels); how far its corner moved.
 fn bend_pass(kind: &EffectKind, work: &mut Work) -> Vec2 {
     let (w, h) = (work.img.w, work.img.h);
     match kind {
         EffectKind::Warp(warp) => {
             let tris = super::bend::warp_tris(warp, [0.0, 0.0, w as f32, h as f32]);
             redrawn(work, &tris, warp_rect(warp, (w, h)), true)
+        }
+        EffectKind::Perspective(p) => {
+            let tris = super::bend::perspective_tris(p, [0.0, 0.0, w as f32, h as f32]);
+            redrawn(work, &tris, perspective_rect(p, (w, h)), true)
         }
         EffectKind::Mesh(m) => {
             let Some(rect) = mesh_rect(m, work.scale, work.origin) else { return Vec2::ZERO };
@@ -491,7 +562,7 @@ fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Option<
             super::stroke::stroke(&mut work.img, width * s, *align, *colour, *anti_alias);
             (p, p)
         }
-        EffectKind::Warp(_) | EffectKind::Mesh(_) => return None,
+        EffectKind::Warp(_) | EffectKind::Mesh(_) | EffectKind::Perspective(_) => return None,
         _ => (0, 0),
     })
 }

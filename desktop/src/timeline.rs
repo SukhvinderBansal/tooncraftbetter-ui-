@@ -37,7 +37,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
     let sel_row = tl.rows.iter().position(|r| r.selected);
-    let below = keys.len() as f32 * chrome::KEY_ROW;
+    let lines = keys.last().map_or(0, |k| k.line + 1);
+    let below = lines as f32 * chrome::KEY_ROW;
     let y_of = |i: usize| {
         rows.top() + i as f32 * chrome::TIMELINE_ROW + if sel_row.is_some_and(|s| i > s) { below } else { 0.0 }
     };
@@ -79,7 +80,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         Rect::from_min_size(pos2(rect.left(), top), vec2(chrome::LAYER_COLUMN, chrome::TIMELINE_ROW))
     };
     // a row's cell: its header, and in keyframe mode the selected row's property labels under it
-    let below = |i: usize| if sel_row == Some(i) { keys.len() as f32 * chrome::KEY_ROW } else { 0.0 };
+    let below = |i: usize| if sel_row == Some(i) { lines as f32 * chrome::KEY_ROW } else { 0.0 };
     let headers: Vec<Option<Rect>> = (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom())).collect();
     let deepest = tl.rows.iter().map(|r| r.depth).max().unwrap_or(0);
     let indent = |i: usize| tl.rows.get(i).map_or(0.0, |r| chrome::list_indent(r.depth, deepest, chrome::LAYER_COLUMN));
@@ -405,9 +406,25 @@ fn row_cell(
     if !selected {
         return;
     }
-    // keyframe mode's property labels (a tap picks the row)
+    // keyframe mode's property labels (a tap picks the row), each group's header on the line above
+    // its first
     for (k, key) in keys.iter().enumerate() {
-        let y = row_rect.bottom() + k as f32 * chrome::KEY_ROW;
+        let y = row_rect.bottom() + key.line as f32 * chrome::KEY_ROW;
+        if let Some(header) = &key.header {
+            let top = y - chrome::KEY_ROW;
+            p.rect_filled(
+                Rect::from_min_size(pos2(cell.left(), top), vec2(chrome::KEY_INSET, chrome::KEY_ROW)),
+                0,
+                c(theme().key_strip),
+            );
+            p.text(
+                pos2(cell.left() + chrome::KEY_LABEL_X, top + chrome::KEY_ROW / 2.0),
+                Align2::LEFT_CENTER,
+                header,
+                crate::ui::semibold(13.0),
+                c(theme().key_label),
+            );
+        }
         p.rect_filled(
             Rect::from_min_size(pos2(cell.left(), y), vec2(chrome::KEY_INSET, chrome::KEY_ROW)),
             0,
@@ -453,8 +470,8 @@ fn key_rows(
 ) {
     let fw = chrome::FRAME_WIDTH;
     let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
-    for (k, row) in keys.iter().enumerate() {
-        let y = top + k as f32 * chrome::KEY_ROW;
+    for row in keys {
+        let y = top + row.line as f32 * chrome::KEY_ROW;
         // the picked row's band over the drawing's frames
         if row.selected
             && let Some(d) = drawing

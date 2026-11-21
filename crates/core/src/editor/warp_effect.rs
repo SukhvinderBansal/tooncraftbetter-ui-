@@ -59,7 +59,8 @@ pub enum WarpAnswer {
     Cancel,
 }
 
-/// Where the Warp effect being edited is: on the selected drawing layer, or (`row`) its row.
+/// Where the Warp (or Perspective) effect being edited is: on the selected drawing layer, or
+/// (`row`) its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WarpHost {
     pub row: bool,
@@ -88,12 +89,12 @@ struct WarpDrag {
 }
 
 /// The Warp effect's editing: the press under way, the depth menu (its point and where it was
-/// tapped, screen pixels) and whether the alert is up.
+/// tapped, screen pixels) and the mode whose alert is up (Warp or Perspective).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WarpEffectState {
     drag: Option<WarpDrag>,
     menu: Option<(usize, Vec2)>,
-    pub asking: bool,
+    pub asking: Option<ScalingMode>,
 }
 
 impl Editor {
@@ -115,14 +116,15 @@ impl Editor {
             && self.lift_target().is_none()
     }
 
-    /// Warp mode left on with nothing to warp (no Warp effect selected, nothing lifted) gives way to
-    /// Uniform.
+    /// Warp or Perspective mode left on with nothing to bend (no such effect selected, nothing
+    /// lifted) gives way to Uniform.
     pub(super) fn settle_warp_mode(&mut self) {
-        if self.xf.scaling == ScalingMode::Warp
-            && self.warp_host().is_none()
-            && self.lift_target().is_none()
-            && self.sel.lift.is_none()
-        {
+        let host = match self.xf.scaling {
+            ScalingMode::Warp => self.warp_host(),
+            ScalingMode::Perspective => self.perspective_host(),
+            _ => return,
+        };
+        if host.is_none() && self.lift_target().is_none() && self.sel.lift.is_none() {
             self.xf.scaling = ScalingMode::Uniform;
         }
     }
@@ -142,7 +144,7 @@ impl Editor {
     }
 
     /// The map from the warp's layer's own space to the screen.
-    fn warp_to_screen(&self, host: WarpHost) -> Option<Affine> {
+    pub(super) fn warp_to_screen(&self, host: WarpHost) -> Option<Affine> {
         let world = if host.row {
             let row = self.clip()?.layers.get(self.layer)?;
             if row.is_group() {
@@ -158,7 +160,7 @@ impl Editor {
 
     /// The box the warp spans (its layer's own space): what the layer shows, or for a row what
     /// its drawing's layers show.
-    fn warp_box(&self, host: WarpHost) -> Option<[f32; 4]> {
+    pub(super) fn warp_box(&self, host: WarpHost) -> Option<[f32; 4]> {
         let d = self.current_drawing()?;
         let r = if host.row {
             let (local, fps) = (i64::from(self.frame) - i64::from(d.start), self.clip()?.fps);
@@ -210,7 +212,7 @@ impl Editor {
     }
 
     /// Screen point `at` on the warp's box, in fractions of it.
-    fn on_warp_box(&self, host: WarpHost, at: Vec2) -> Option<Vec2> {
+    pub(super) fn on_warp_box(&self, host: WarpHost, at: Vec2) -> Option<Vec2> {
         let [x0, y0, x1, y1] = self.warp_box(host)?;
         let q = self.warp_to_screen(host)?.inverse()?.apply(at);
         let fr = Vec2::new((q.x - x0) / (x1 - x0), (q.y - y0) / (y1 - y0));
@@ -493,47 +495,55 @@ impl Editor {
                 true
             }
             None => {
-                self.wf.asking = true;
+                self.wf.asking = Some(ScalingMode::Warp);
                 self.changed();
                 false
             }
         }
     }
 
-    /// The alert asking what Warp mode should do, while it is up.
+    /// The alert asking what Warp (or Perspective) mode should do, while it is up.
     pub fn warp_prompt(&self) -> Option<WarpPrompt> {
-        if !self.wf.asking {
-            return None;
-        }
+        let mode = self.wf.asking?;
         let pixel = self
             .current_drawing()
             .and_then(|d| d.layers.get(self.selected_drawing_layer()))
             .is_some_and(|l| l.is_pixel());
-        let message = if pixel {
-            "Nothing is selected. Add a warp effect to this layer, which can be animated, or bend its pixels once?"
+        let (title, word) = if mode == ScalingMode::Perspective {
+            ("Perspective Effect", "perspective")
         } else {
-            "Add a warp effect to this layer? It can be animated."
+            ("Warp Effect", "warp")
         };
-        Some(WarpPrompt { title: "Warp Effect".to_owned(), message: message.to_owned(), edit_contents: pixel })
+        let message = if pixel {
+            format!(
+                "Nothing is selected. Add a {word} effect to this layer, which can be animated, or bend its pixels once?"
+            )
+        } else {
+            format!("Add a {word} effect to this layer? It can be animated.")
+        };
+        Some(WarpPrompt { title: title.to_owned(), message, edit_contents: pixel })
     }
 
-    /// The alert's answer: a Warp effect added (and selected, a notice saying so), the layer's
-    /// pixels lifted to bend once, or nothing.
+    /// The alert's answer: a Warp (or Perspective) effect added (and selected, a notice saying so),
+    /// the layer's pixels lifted to bend once, or nothing.
     pub fn answer_warp_prompt(&mut self, answer: WarpAnswer) -> bool {
-        if !std::mem::replace(&mut self.wf.asking, false) {
-            return false;
-        }
+        let Some(mode) = self.wf.asking.take() else { return false };
         self.changed();
         match answer {
             WarpAnswer::AddEffect => {
-                if !self.add_effect(false, effects::WARP) {
+                let (kind, notice) = if mode == ScalingMode::Perspective {
+                    (effects::PERSPECTIVE, super::perspective_effect::ADDED_NOTICE)
+                } else {
+                    (effects::WARP, ADDED_NOTICE)
+                };
+                if !self.add_effect(false, kind) {
                     return false;
                 }
-                self.notice = Some(ADDED_NOTICE.into());
+                self.notice = Some(notice.into());
                 true
             }
             WarpAnswer::EditLayerContents => {
-                self.sel.asking = Some(ScalingMode::Warp);
+                self.sel.asking = Some(mode);
                 self.answer_scaling_prompt(true)
             }
             WarpAnswer::Cancel => false,

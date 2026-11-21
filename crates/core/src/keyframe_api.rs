@@ -94,6 +94,11 @@ impl Session {
         self.edit(|e| e.key_rows())
     }
 
+    /// How many lines keyframe mode's rows take, their headers counted.
+    pub fn key_lines(&self) -> u32 {
+        self.edit(|e| e.key_lines())
+    }
+
     /// Picks property row `row`, or none.
     pub fn pick_key_row(&self, row: Option<u32>) {
         self.edit(|e| e.pick_key_row(row.map(|r| r as usize)));

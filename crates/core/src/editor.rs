@@ -50,6 +50,7 @@ pub mod mesh_tool;
 mod multi;
 mod path_tool;
 mod paths;
+pub mod perspective_effect;
 pub mod reorder;
 mod select_tool;
 mod selection;
@@ -506,6 +507,7 @@ pub struct Editor {
     bt: bone_tool::BoneToolState,
     mt: mesh_tool::MeshToolState,
     wf: warp_effect::WarpEffectState,
+    pf: perspective_effect::PerspectiveEffectState,
     /// The Bone Bindings page and Edit Bone Binding.
     bb: bone_bind::BindState,
     /// The text tool's press under way, the text being edited, the last tap (to count taps in a
@@ -631,6 +633,7 @@ impl Editor {
             bt: bone_tool::BoneToolState::default(),
             mt: mesh_tool::MeshToolState::default(),
             wf: warp_effect::WarpEffectState::default(),
+            pf: perspective_effect::PerspectiveEffectState::default(),
             bb: bone_bind::BindState::default(),
             text_press: None,
             text_edit: None,

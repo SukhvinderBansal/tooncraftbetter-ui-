@@ -2522,10 +2522,11 @@ fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
     let host = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
     let bytes = write(&p, &state, NOW).unwrap();
     let blur_uuid = all_layer_records(&bytes)[&host].1["Ef"][0].as_str().unwrap().to_owned();
-    // a perspective effect with its own keys, and an id naming nothing, put before the blur
+    // an effect we don't draw (orient along the motion path) with its own keys, and an id naming
+    // nothing, put before the blur
     let warp = json!({"V": 3, "Id": "WARP-1", "LI": host, "Na": "Bend", "LD": "2026-01-01T00:00:00Z",
         "w": 4, "h": 4, "o": [1, 2, 3], "z": [], "cZ": false});
-    let more = vec![vec![t("WARP-1"), Cell::Int(121), b(&warp)]];
+    let more = vec![vec![t("WARP-1"), Cell::Int(125), b(&warp)]];
     let listed = json!(["WARP-1", "MISSING", blur_uuid]);
     let edited = with_layer_records(
         &bytes,
@@ -2539,12 +2540,12 @@ fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
     let opened = read(&edited).unwrap();
     let l = &opened.project.scenes[0].layers[1].drawings[0].layers[1];
     assert_eq!(l.effects.len(), 2);
-    assert_eq!(l.effects[0].kind, EffectKind::Other { kind: 121 });
+    assert_eq!(l.effects[0].kind, EffectKind::Other { kind: 125 });
     assert_eq!(l.effects[0].name, "Bend");
-    assert!(opened.skipped.iter().any(|(w, _)| w.contains("perspective")));
+    assert!(opened.skipped.iter().any(|(w, _)| w.contains("orient")));
     // saved: its record as it was, the list with its unknown entry in place
     let again = all_layer_records(&write(&opened.project, &state, NOW).unwrap());
-    assert_eq!(again["WARP-1"], (121, warp.clone()));
+    assert_eq!(again["WARP-1"], (125, warp.clone()));
     assert_eq!(again[&host].1["Ef"], listed);
     // the blur deleted: the others stay where they were
     let mut p2 = opened.project.clone();
@@ -2637,6 +2638,63 @@ fn warp_and_mesh_effects_are_read_written_back_as_they_were_and_changed_only_whe
         keys.sort_unstable();
         assert_eq!(keys, vec!["Id", "LD", "LI", "Na", "V"], "{rec}");
     }
+}
+
+#[test]
+fn a_perspective_effect_is_read_written_back_as_it_was_and_changed_only_where_it_changed() {
+    use crate::effects::{self, EffectKind, perspective};
+    use crate::geom::Vec2;
+    let (p, state) = sample();
+    let host = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
+    let bytes = write(&p, &state, NOW).unwrap();
+    // the top right corner pulled in and down, the bottom right's x keyed, a key we don't know
+    let rec = json!({"V": 3, "Id": "PERSP-1", "LI": host, "Na": "Perspective", "LD": "2026-01-01T00:00:00Z",
+        "K": ["cx,3", {"f": [0, 12], "e": [{"tp": 0}, {"tp": 0}], "t": 0, "v": [0, 0.25]}],
+        "c1": [-0.125, 0.0625], "zz": 3});
+    let edited = with_layer_records(
+        &bytes,
+        |uuid, _, j| {
+            if uuid == host {
+                j["Ef"] = json!(["PERSP-1"]);
+            }
+        },
+        vec![vec![t("PERSP-1"), Cell::Int(121), b(&rec)]],
+    );
+    let opened = read(&edited).unwrap();
+    assert!(opened.skipped.iter().all(|(w, _)| !w.contains("perspective")));
+    let l = &opened.project.scenes[0].layers[1].drawings[0].layers[1];
+    let EffectKind::Perspective(q) = &l.effects[0].kind else { panic!("{:?}", l.effects[0].kind) };
+    assert_eq!(q.offsets, [Vec2::ZERO, Vec2::new(-0.125, 0.0625), Vec2::ZERO, Vec2::ZERO]);
+    assert_eq!(l.effects[0].keyframes.float_at(&perspective::channel(true, 3), 6), Some(0.125));
+    // saved untouched: byte for byte as it was
+    let again = all_layer_records(&write(&opened.project, &state, NOW).unwrap());
+    assert_eq!(again["PERSP-1"], (effects::PERSPECTIVE, rec.clone()));
+    // the top right corner put back and the bottom left moved: c1 gone, c2 written, the rest kept
+    let mut changed = opened.project.clone();
+    if let EffectKind::Perspective(q) = &mut changed.scenes[0].layers[1].drawings[0].layers[1].effects[0].kind {
+        q.offsets[1] = Vec2::ZERO;
+        q.offsets[2] = Vec2::new(0.5, -0.25);
+    }
+    let after = all_layer_records(&write(&changed, &state, NOW + 60).unwrap());
+    let mut expected = rec.clone();
+    expected.as_object_mut().unwrap().remove("c1");
+    expected["c2"] = json!([0.5, -0.25]);
+    expected["LD"] = after["PERSP-1"].1["LD"].clone();
+    assert_eq!(after["PERSP-1"].1, expected);
+    // read back again: the same perspective
+    let reread = read(&write(&changed, &state, NOW + 60).unwrap()).unwrap();
+    let list = &reread.project.scenes[0].layers[1].drawings[0].layers[1].effects;
+    assert_eq!(list[0].kind, changed.scenes[0].layers[1].drawings[0].layers[1].effects[0].kind);
+    // a new one writes only the common keys
+    let mut fresh = opened.project.clone();
+    let a = fresh.new_id();
+    fresh.scenes[0].layers[1].drawings[0].layers[0].effects.push(crate::effects::Effect::new(a, effects::PERSPECTIVE));
+    let after = all_layer_records(&write(&fresh, &state, NOW).unwrap());
+    let rec = &after[&fresh.file.uuid(Kind::Object, a)].1;
+    let mut keys: Vec<&str> = rec.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["Id", "LD", "LI", "Na", "V"], "{rec}");
+    assert_eq!(rec["Na"], json!("Perspective"));
 }
 
 #[test]

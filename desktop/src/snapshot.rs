@@ -1668,9 +1668,12 @@ fn bone_bindings_scene(session: &Session, state: &mut UiState, scene: &str, (pw,
 /// taps round the block, the layer shown without its effects), `mesh` (the middle point dragged in
 /// transform mode: keyed, the picture bent), `mesh-cut` (a cut stroke across the top left of the
 /// mesh: its triangles there cut away, the corner point gone), `mesh-bones` (the mesh's points
-/// carried by the same rig as `warp-bones`).
+/// carried by the same rig as `warp-bones`), `perspective` (a Perspective effect: the top right
+/// corner pulled in and down, the bottom side's handle pulled down: the quad and its eight handles)
+/// and `perspective-keys` (the same keyed in keyframe mode: the timeline's Control Points row under
+/// the effect's header, the layer's rows under its own).
 fn warp_mesh_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32, f32)) {
-    if !(scene.starts_with("warp") || scene.starts_with("mesh")) {
+    if !(scene.starts_with("warp") || scene.starts_with("mesh") || scene.starts_with("perspective")) {
         return;
     }
     let scale = pw / w;
@@ -1721,6 +1724,18 @@ fn warp_mesh_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32, f32))
         session.pick_bone_mode(tooncraft_core::BoneMode::Transform);
         drag(&[rel(0.68, 0.42), rel(0.66, 0.47), rel(0.63, 0.52)]);
     };
+    if scene.starts_with("perspective") {
+        session.set_keyframe_mode(scene == "perspective-keys");
+        session.add_effect(false, 121);
+        let at =
+            |k: usize| session.transform_gizmo().and_then(|g| g.handles.get(k).map(|p| (p.x * scale, p.y * scale)));
+        // the top right corner in and down, then the bottom side down
+        let Some((x, y)) = at(2) else { return };
+        drag(&[(x, y), (x - 20.0 * scale, y + 15.0 * scale), (x - 40.0 * scale, y + 30.0 * scale)]);
+        let Some((x, y)) = at(5) else { return };
+        drag(&[(x, y), (x, y + 10.0 * scale), (x, y + 20.0 * scale)]);
+        return;
+    }
     if scene.starts_with("warp") {
         session.add_effect(false, 124);
         let Some(id) = session.effects(false).first().map(|e| e.id) else { return };

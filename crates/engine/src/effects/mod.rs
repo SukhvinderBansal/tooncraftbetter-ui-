@@ -10,6 +10,7 @@ pub mod bend;
 mod cache;
 pub mod mesh;
 pub mod modifiers;
+pub mod perspective;
 pub mod render;
 mod stroke;
 pub mod warp;
@@ -20,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::bones::Bones;
 use crate::colour::Rgba;
-use crate::distort::Warp;
+use crate::distort::{Perspective, Warp};
 use crate::geom::Vec2;
 use crate::keyframes::{FLOAT, INT, Keyframes, RGB, RGBA};
 use crate::project::Id;
@@ -148,8 +149,10 @@ pub enum EffectKind {
     Warp(Warp),
     /// Triangles between points carrying the picture (see [`mesh`]).
     Mesh(mesh::Mesh),
-    /// A kind whose settings we don't use (perspective, orient along the motion path): it changes
-    /// nothing, and its record is kept as it was read.
+    /// The picture's corners moved, straight lines kept straight (see [`perspective`]).
+    Perspective(Perspective),
+    /// A kind whose settings we don't use (orient along the motion path): it changes nothing, and
+    /// its record is kept as it was read.
     Other { kind: i64 },
 }
 
@@ -185,6 +188,7 @@ impl EffectKind {
             BONES => EffectKind::Bones(Bones::default()),
             WARP => EffectKind::Warp(Warp::default()),
             MESH => EffectKind::Mesh(mesh::Mesh::default()),
+            PERSPECTIVE => EffectKind::Perspective(Perspective::default()),
             k => EffectKind::Other { kind: k },
         }
     }
@@ -206,6 +210,7 @@ impl EffectKind {
             EffectKind::Bones(_) => BONES,
             EffectKind::Warp(_) => WARP,
             EffectKind::Mesh(_) => MESH,
+            EffectKind::Perspective(_) => PERSPECTIVE,
             EffectKind::Other { kind } => *kind,
         }
     }
@@ -224,6 +229,7 @@ impl EffectKind {
                 | EffectKind::Stroke { .. }
                 | EffectKind::Warp(_)
                 | EffectKind::Mesh(_)
+                | EffectKind::Perspective(_)
         )
     }
 
@@ -241,6 +247,8 @@ impl EffectKind {
             EffectKind::Warp(w) => w.is_flat(),
             // under three points or without a triangle the picture passes as it is
             EffectKind::Mesh(m) => !m.draws(),
+            // a perspective folding the picture flat (or worse) draws nothing different
+            EffectKind::Perspective(p) => p.is_flat() || !p.is_valid(),
             k => !k.draws(),
         }
     }
@@ -260,13 +268,53 @@ impl EffectKind {
             EffectKind::Noise { .. } => &[("min", FLOAT), ("max", FLOAT)],
             EffectKind::Stroke { .. } => &[("sw", FLOAT), ("co", RGBA)],
             EffectKind::Spin { .. } => &[("sp", FLOAT)],
-            // a rig's channels are each bone's (`bones::channel`), a warp's and a mesh's each
-            // point's (`warp::channel`, `mesh::channel`)
+            // a rig's channels are each bone's (`bones::channel`), a warp's, a mesh's and a
+            // perspective's each point's (`warp::channel`, `mesh::channel`, `perspective::channel`)
             EffectKind::Parallax { .. }
             | EffectKind::Bones(_)
             | EffectKind::Warp(_)
             | EffectKind::Mesh(_)
+            | EffectKind::Perspective(_)
             | EffectKind::Other { .. } => &[],
+        }
+    }
+
+    /// The channels of its points (a warp's, a mesh's or a perspective's: each point's x then y,
+    /// a warp's across then down), the timeline's Control Points row; none for other kinds.
+    pub fn point_channels(&self) -> Option<Vec<String>> {
+        let both = |f: &dyn Fn(bool) -> String| [f(true), f(false)];
+        Some(match self {
+            EffectKind::Warp(_) => (0..crate::distort::WARP_SIDE * crate::distort::WARP_SIDE)
+                .flat_map(|k| {
+                    let (i, j) = (k % crate::distort::WARP_SIDE, k / crate::distort::WARP_SIDE);
+                    both(&|x| warp::channel(x, i, j))
+                })
+                .collect(),
+            EffectKind::Mesh(m) => (0..m.points.len()).flat_map(|i| both(&|x| mesh::channel(x, i))).collect(),
+            EffectKind::Perspective(_) => (0..4).flat_map(|i| both(&|x| perspective::channel(x, i))).collect(),
+            _ => return None,
+        })
+    }
+
+    /// The plain value of point channel `id` (see [`EffectKind::point_channels`]): what it holds
+    /// where it has no keys.
+    pub fn point_value(&self, id: &str) -> Option<f32> {
+        let mut parts = id.split(',');
+        let x = match parts.next()? {
+            "cx" => true,
+            "cy" => false,
+            _ => return None,
+        };
+        let i: usize = parts.next()?.parse().ok()?;
+        let j: Option<usize> = parts.next().map(str::parse).transpose().ok()?;
+        let pick = |v: Vec2| if x { v.x } else { v.y };
+        match (self, j) {
+            (EffectKind::Warp(w), Some(j)) if i < crate::distort::WARP_SIDE && j < crate::distort::WARP_SIDE => {
+                w.offsets.get(j * crate::distort::WARP_SIDE + i).copied().map(pick)
+            }
+            (EffectKind::Mesh(m), None) => m.points.get(i).copied().map(pick),
+            (EffectKind::Perspective(p), None) => p.offsets.get(i).copied().map(pick),
+            _ => None,
         }
     }
 
@@ -333,6 +381,7 @@ impl EffectKind {
             EffectKind::Bones(_) => EffectKind::Bones(Bones::read(v)),
             EffectKind::Warp(_) => EffectKind::Warp(warp::read(v)),
             EffectKind::Mesh(_) => EffectKind::Mesh(mesh::Mesh::read(v)),
+            EffectKind::Perspective(_) => EffectKind::Perspective(perspective::read(v)),
             other => other,
         }
     }
@@ -388,6 +437,7 @@ impl EffectKind {
             EffectKind::Bones(rig) => rig.keys(),
             EffectKind::Warp(w) => warp::keys(w),
             EffectKind::Mesh(m) => m.keys(),
+            EffectKind::Perspective(p) => perspective::keys(p),
             EffectKind::Other { .. } => Vec::new(),
         }
     }
@@ -534,6 +584,7 @@ impl Effect {
             }
             EffectKind::Warp(w) => EffectKind::Warp(warp::at(w, k, frame)),
             EffectKind::Mesh(m) => EffectKind::Mesh(mesh::Mesh { shown: m.shown(k, frame), ..m.clone() }),
+            EffectKind::Perspective(p) => EffectKind::Perspective(perspective::at(p, k, frame)),
             other => other.clone(),
         }
     }

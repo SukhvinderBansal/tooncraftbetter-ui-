@@ -27,7 +27,7 @@ fn new_effects_start_with_the_apps_settings_and_names() {
     assert_eq!(EffectKind::new(SPIN), EffectKind::Spin { speed: 1.0, clockwise: true });
     let EffectKind::Noise { target, operation, min, max, seed } = EffectKind::new(NOISE) else { panic!() };
     assert_eq!((target.as_str(), operation, min, max, seed), ("y", Operation::Add, -10.0, 10.0, 0));
-    assert_eq!(EffectKind::new(PERSPECTIVE), EffectKind::Other { kind: PERSPECTIVE });
+    assert_eq!(EffectKind::new(ORIENT), EffectKind::Other { kind: ORIENT });
     assert_eq!(EffectKind::new(WARP), EffectKind::Warp(crate::distort::Warp::default()));
     assert_eq!(EffectKind::new(MESH), EffectKind::Mesh(mesh::Mesh::default()));
     for kind in (100..=106).chain(120..=128) {
@@ -540,4 +540,112 @@ fn only_a_meshs_triangles_are_drawn() {
     // under three points (or no triangle) the picture passes as it is
     let few = mesh::Mesh { points: m.points[..2].to_vec(), ..mesh::Mesh::default() };
     assert!(EffectKind::Mesh(few).is_identity());
+}
+
+/// A keystone: the right side squeezed to its middle half (top right a quarter down, bottom right
+/// a quarter up).
+fn keystone() -> crate::distort::Perspective {
+    let mut p = crate::distort::Perspective::default();
+    p.offsets[1] = Vec2::new(0.0, 0.25);
+    p.offsets[3] = Vec2::new(0.0, -0.25);
+    p
+}
+
+#[test]
+fn a_perspective_maps_its_corners_and_keeps_lines_straight() {
+    let p = keystone();
+    // the corners where they were moved to, the middle where the diagonals cross: (2/3, 1/2)
+    for (k, q) in [(0.0, 0.0), (1.0, 0.25), (0.0, 1.0), (1.0, 0.75)].into_iter().enumerate() {
+        let c = crate::distort::CORNERS[k];
+        assert!(p.at(c).distance(Vec2::new(q.0, q.1)) < 1e-5, "corner {k}: {:?}", p.at(c));
+    }
+    let mid = p.at(Vec2::new(0.5, 0.5));
+    assert!((mid.x - 2.0 / 3.0).abs() < 1e-5 && (mid.y - 0.5).abs() < 1e-5, "{mid:?}");
+    assert!(p.back(mid).unwrap().distance(Vec2::new(0.5, 0.5)) < 1e-5);
+    // a quarter of the way along the top: on the top edge, 0.4 across (the squeezed side is the far
+    // one: its half crowds toward it, weights 1 and 2: 0.25 · 2 / (0.75 + 0.5))
+    let q = p.at(Vec2::new(0.25, 0.0));
+    assert!((q.y - q.x * 0.25).abs() < 1e-5 && (q.x - 0.4).abs() < 1e-5, "{q:?}");
+    assert!(p.is_valid());
+    // the top right corner pulled past the top left: folded, not taken (nothing drawn)
+    let mut folded = crate::distort::Perspective::default();
+    folded.offsets[1] = Vec2::new(-1.5, 0.0);
+    assert!(!folded.is_valid());
+    assert!(EffectKind::Perspective(folded).is_identity());
+    // a turn of a hundredth isn't enough
+    let mut thin = crate::distort::Perspective::default();
+    thin.offsets[3] = Vec2::new(-0.995, 0.0);
+    assert!(!thin.is_valid());
+}
+
+#[test]
+fn a_perspective_carries_the_picture_into_its_quad() {
+    let src = ramp();
+    let out = apply(&src, &[EffectKind::Perspective(keystone())], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // the middle of the picture (red 100, green 100) now two thirds across
+    let [r, g, _, a] = out.pixel(66, 49);
+    assert_eq!(a, 255);
+    assert!((i32::from(r) - 99).abs() <= 3 && (i32::from(g) - 99).abs() <= 3, "{r} {g}");
+    // the middle line stays level: green 100 all along it
+    assert!((i32::from(out.pixel(95, 49)[1]) - 99).abs() <= 3, "{:?}", out.pixel(95, 49));
+    // past the squeezed side's top and bottom: clear; the left side as it was
+    assert_eq!(alpha(&out, 95, 5), 0);
+    assert_eq!(alpha(&out, 95, 95), 0);
+    assert_eq!(out.pixel(0, 0), src.pixel(0, 0));
+    assert_eq!(alpha(&out, 1, 98), 255);
+    // keyed corners: the record's offsets replaced at the frame
+    let mut e = Effect::new(1, PERSPECTIVE);
+    let ch = e.keyframes.channel_mut(&perspective::channel(true, 3), crate::keyframes::FLOAT).unwrap();
+    ch.set(0, KeyValue::Float(0.0), &Easing::default());
+    ch.set(10, KeyValue::Float(-0.5), &Easing::default());
+    let EffectKind::Perspective(p) = e.at(5) else { panic!("not a perspective") };
+    assert_eq!(p.offsets[3], Vec2::new(-0.25, 0.0));
+    assert_eq!(drawn_at(&[e.clone()], 0), Vec::<EffectKind>::new(), "flat at the first key: passed by");
+    assert_eq!(drawn_at(&[e], 5).len(), 1);
+}
+
+#[test]
+fn shapes_under_a_mesh_are_worked_on_at_the_quality_s_full_size() {
+    use crate::geom::IRect;
+    use crate::vector::{Paint, VectorArt, VectorShape, path::Subpath};
+    // the scale: the shapes' box (102 × 52) fitted into the quality's square, its longer side 2048
+    assert_eq!(render::full_size_scale(IRect::new(9, 9, 111, 61), 2048), Some(2048.0 / 102.0));
+    assert_eq!(render::full_size_scale(IRect::EMPTY, 2048), None);
+    let blur = EffectKind::new(GAUSSIAN_BLUR);
+    for k in [PIXELATE, HALFTONE, PERSPECTIVE, MESH, WARP] {
+        assert!(render::needs_full_size(&[blur.clone(), EffectKind::new(k)]), "{k}");
+    }
+    assert!(!render::needs_full_size(&[blur, EffectKind::new(STROKE), EffectKind::new(ADJUSTMENTS)]));
+    // a 4 × 4 square at (10, 10) blown up five times by a mesh: drawn at full size its two edges
+    // across row 30 stay two pixels wide each; drawn from its pixels they smear over five each
+    let square = VectorShape {
+        subpaths: vec![Subpath::polygon(&[
+            Vec2::new(10.0, 10.0),
+            Vec2::new(14.0, 10.0),
+            Vec2::new(14.0, 14.0),
+            Vec2::new(10.0, 14.0),
+        ])],
+        fill: Paint::Colour(crate::colour::Rgba::new(1.0, 1.0, 1.0, 1.0)),
+        ..VectorShape::default()
+    };
+    let art = VectorArt { shapes: vec![square] };
+    let mut m = mesh::Mesh {
+        points: vec![Vec2::new(8.0, 8.0), Vec2::new(16.0, 8.0), Vec2::new(16.0, 16.0), Vec2::new(8.0, 16.0)],
+        ..mesh::Mesh::default()
+    };
+    m.triangulate();
+    m.shown = vec![Vec2::new(8.0, 8.0), Vec2::new(48.0, 8.0), Vec2::new(48.0, 48.0), Vec2::new(8.0, 48.0)];
+    let fx = [EffectKind::Mesh(m)];
+    let id = [1.0, 0.0, 0.0, 1.0];
+    let full = render::apply_art(&art, (64, 64), &fx, 256, id).unwrap();
+    let plain = apply(&art.render(64, 64), &fx, 256, id).unwrap();
+    let soft = |r: &Raster| (0..64).filter(|&x| (11..=244).contains(&alpha(r, x, 30))).count();
+    let (sharp, smeared) = (soft(&full), soft(&plain));
+    assert!(sharp <= 4 && smeared >= 8, "soft pixels: full size {sharp}, from its pixels {smeared}");
+    // both cover the same place: the square now 18 to 38
+    for r in [&full, &plain] {
+        assert_eq!(alpha(r, 28, 30), 255);
+        assert_eq!(alpha(r, 5, 30), 0);
+        assert_eq!(alpha(r, 45, 30), 0);
+    }
 }

@@ -378,7 +378,7 @@ pub(super) struct TransformState {
     path_key: Option<usize>,
     path_menu: Option<path_keys::PathMenu>,
     knob_alone: bool,
-    guides: Vec<(Vec2, Vec2)>,
+    pub(super) guides: Vec<(Vec2, Vec2)>,
     angle: Option<f32>,
     /// Each layer's content box, by its id and the version of its pixels.
     bounds: HashMap<Id, (u64, IRect)>,
@@ -654,16 +654,19 @@ impl Editor {
         self.xf.scaling
     }
 
-    /// Picks how handles scale. Perspective and Warp bend a selection's pixels; on a pixel layer
-    /// without a selection they first ask whether to edit its whole content
-    /// ([`Editor::scaling_prompt`]); on other layers they aren't offered.
+    /// Picks how handles scale. Perspective and Warp bend a selection's pixels; without a selection
+    /// they work on the layer's Perspective or Warp effect, or ask whether to add one (on a pixel
+    /// layer, or to edit its whole content: [`Editor::warp_prompt`]).
     pub fn set_scaling_mode(&mut self, mode: ScalingMode) -> bool {
         if self.xf.scaling == mode || !self.scaling_mode_usable(mode) {
             return false;
         }
-        // Warp without a selection works on the layer's Warp effect (or asks to add one)
+        // without a selection they work on the layer's effect (or ask to add one)
         if mode == ScalingMode::Warp && self.lift_target().is_none() {
             return self.pick_warp_mode();
+        }
+        if mode == ScalingMode::Perspective && self.lift_target().is_none() {
+            return self.pick_perspective_mode();
         }
         if mode.bends() && self.lift_target().is_none() {
             self.sel.asking = Some(mode);
@@ -675,14 +678,10 @@ impl Editor {
         true
     }
 
-    /// Whether `mode` can be picked now: Perspective only for a pixel layer, Warp for any layer
-    /// (its Warp effect, or a pixel layer's pixels).
+    /// Whether `mode` can be picked now: Perspective and Warp for any layer (its effect, or a
+    /// pixel layer's pixels).
     pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
-        if !mode.bends() {
-            return true;
-        }
-        let Some(Target::Layer(i)) = self.transform_target() else { return false };
-        mode == ScalingMode::Warp || self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| l.is_pixel())
+        !mode.bends() || matches!(self.transform_target(), Some(Target::Layer(_)))
     }
 
     /// The mode waiting for the answer to whether to edit the layer's whole content.
@@ -972,6 +971,9 @@ impl Editor {
         if self.warp_effect_editing() {
             return self.warp_effect_gizmo();
         }
+        if self.perspective_effect_editing() {
+            return self.perspective_effect_gizmo();
+        }
         let f = self.framed()?;
         if f.lift && self.xf.scaling.bends() {
             return self.bent_gizmo(&f);
@@ -1171,6 +1173,10 @@ impl Editor {
             self.close_transform_menu();
             return self.warp_effect_begin(at);
         }
+        if self.perspective_effect_editing() {
+            self.close_transform_menu();
+            return self.perspective_effect_begin(at);
+        }
         self.xf.drag = None;
         let was_open = std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some();
         self.xf.knob_alone = false;
@@ -1294,6 +1300,10 @@ impl Editor {
             self.warp_effect_to(at);
             return;
         }
+        if self.perspective_effect_pressing() {
+            self.perspective_effect_to(at);
+            return;
+        }
         let density = self.viewport.density.max(1e-3);
         let Some(drag) = self.xf.drag.as_mut() else { return };
         if !drag.moved && at.distance(drag.from) < TAP_SLOP * density {
@@ -1367,6 +1377,10 @@ impl Editor {
             self.warp_effect_end();
             return;
         }
+        if self.perspective_effect_pressing() {
+            self.perspective_effect_end();
+            return;
+        }
         self.xf.knob_alone = false;
         let Some(drag) = self.xf.drag.take() else { return };
         self.xf.guides.clear();
@@ -1428,6 +1442,7 @@ impl Editor {
     /// The press is called off: the layer goes back.
     pub(super) fn transform_cancel(&mut self) {
         self.warp_effect_cancel();
+        self.perspective_effect_cancel();
         self.xf.knob_alone = false;
         if let Some(drag) = self.xf.drag.take() {
             if drag.lift {
@@ -1451,7 +1466,7 @@ impl Editor {
     }
 
     pub(super) fn transform_pressing(&self) -> bool {
-        self.xf.drag.is_some() || self.warp_effect_pressing()
+        self.xf.drag.is_some() || self.warp_effect_pressing() || self.perspective_effect_pressing()
     }
 
     /// The transform the press makes of the layer at screen point `at`.

@@ -391,7 +391,7 @@ impl Editor {
             let height = match list {
                 LayerList::DrawingLayers | LayerList::Bones => chrome::PANEL_ROW,
                 LayerList::Rows => {
-                    let keys = if self.keyframe_mode && i == self.layer { self.key_rows().len() } else { 0 };
+                    let keys = if self.keyframe_mode && i == self.layer { self.key_lines() as usize } else { 0 };
                     chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW
                 }
             };

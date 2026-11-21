@@ -27,7 +27,9 @@ fn new_effects_start_with_the_apps_settings_and_names() {
     assert_eq!(EffectKind::new(SPIN), EffectKind::Spin { speed: 1.0, clockwise: true });
     let EffectKind::Noise { target, operation, min, max, seed } = EffectKind::new(NOISE) else { panic!() };
     assert_eq!((target.as_str(), operation, min, max, seed), ("y", Operation::Add, -10.0, 10.0, 0));
-    assert_eq!(EffectKind::new(WARP), EffectKind::Other { kind: WARP });
+    assert_eq!(EffectKind::new(PERSPECTIVE), EffectKind::Other { kind: PERSPECTIVE });
+    assert_eq!(EffectKind::new(WARP), EffectKind::Warp(crate::distort::Warp::default()));
+    assert_eq!(EffectKind::new(MESH), EffectKind::Mesh(mesh::Mesh::default()));
     for kind in (100..=106).chain(120..=128) {
         assert!(is_effect(kind));
         assert_eq!(EffectKind::new(kind).file_kind(), kind);
@@ -374,4 +376,168 @@ fn effects_run_in_order_each_on_what_the_last_made() {
     // stroked after the blur, the whole faint halo counts as covered: the stroke sits beyond it
     assert_eq!(blur_then_stroke.pixel(32, 50)[3], 255);
     assert_ne!(blur_then_stroke, stroke_then_blur);
+}
+
+#[test]
+fn a_warp_record_reads_and_writes_as_the_app_keeps_it() {
+    use crate::projfile::json::num;
+    // one point (1 across, 2 down: number 9) pulled, raised to the front by a drag
+    let mut o = vec![json!([0, 0]); 16];
+    o[9] = json!([0.05, 0.0]);
+    let mut z = vec![json!(0); 16];
+    z[9] = json!(-0.2);
+    let v = json!({"o": o, "z": z, "cZ": vec![false; 16]});
+    let EffectKind::Warp(w) = EffectKind::read(WARP, &v) else { panic!("not a warp") };
+    assert_eq!(w.offsets[9], Vec2::new(0.05, 0.0));
+    assert_eq!(w.depths[9], -0.2);
+    assert!(w.custom.iter().all(|c| !c));
+    let keys = EffectKind::Warp(w).keys();
+    let get = |k: &str| keys.iter().find(|(key, _)| *key == k).and_then(|(_, v)| v.clone());
+    let mut want_o = vec![json!([0, 0]); 16];
+    want_o[9] = json!([num(0.05), 0]);
+    assert_eq!(get("o"), Some(json!(want_o)));
+    assert_eq!(get("z").unwrap()[9], num(-0.2));
+    assert_eq!(get("cZ"), Some(json!(vec![false; 16])));
+    // a new warp writes none of them; depths all nought: neither depths nor their flags
+    assert!(EffectKind::new(WARP).keys().iter().all(|(_, v)| v.is_none()));
+    let flat_depths = crate::distort::Warp { offsets: w.offsets, ..Default::default() };
+    let keys = EffectKind::Warp(flat_depths).keys();
+    assert!(keys.iter().any(|(k, v)| *k == "o" && v.is_some()));
+    assert!(keys.iter().all(|(k, v)| *k == "o" || v.is_none()));
+    // lists of the wrong length read as nought; the grid is 4 × 4 whatever `w` and `h` say
+    let EffectKind::Warp(short) = EffectKind::read(WARP, &json!({"w": 5, "h": 2, "o": [[1, 1]], "z": [1]})) else {
+        panic!()
+    };
+    assert_eq!(short, crate::distort::Warp::default());
+}
+
+#[test]
+fn a_warps_keys_replace_its_points_offsets() {
+    let mut e = Effect::new(1, WARP);
+    let EffectKind::Warp(w) = &mut e.kind else { panic!() };
+    w.offsets[9] = Vec2::new(0.05, 0.0);
+    let ch = e.keyframes.channel_mut(&warp::channel(false, 1, 2), crate::keyframes::FLOAT).unwrap();
+    ch.set(0, KeyValue::Float(0.0), &Easing::default());
+    ch.set(24, KeyValue::Float(0.08), &Easing::default());
+    assert_eq!(warp::channel(true, 3, 0), "cx,3,0");
+    let EffectKind::Warp(at) = e.at(12) else { panic!() };
+    // y halfway between its keys, x its plain offset
+    assert!((at.offsets[9].y - 0.04).abs() < 1e-6 && at.offsets[9].x == 0.05);
+    assert_eq!(at.offsets[0], Vec2::ZERO);
+}
+
+/// A 90 × 90 red picture with a 3 × 3 blue dot whose middle is at (30.5, 30.5): a third of the way
+/// across and down.
+fn dotted() -> Raster {
+    let mut r = layer_with_rect(90, 90, (0, 0, 90, 90), [255, 0, 0]);
+    let blue: Vec<u8> = (0..9).flat_map(|_| [0, 0, 255, 255]).collect();
+    r.paste(29, 29, 3, 3, &blue);
+    r
+}
+
+#[test]
+fn a_warp_moves_pixels_where_its_patch_takes_them() {
+    let src = dotted();
+    // every point a quarter of the box right: the whole picture 22.5 pixels right
+    let w = crate::distort::Warp { offsets: [Vec2::new(0.25, 0.0); 16], ..Default::default() };
+    let wide = Raster::new(128, 90);
+    let mut src_wide = wide.clone();
+    src_wide.paste(0, 0, 90, 90, &src.read_rect(crate::geom::IRect::new(0, 0, 90, 90)));
+    let out = apply(&src_wide, &[EffectKind::Warp(w)], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    assert!(out.pixel(30 + 22, 30)[2] > 200, "the dot moved with it: {:?}", out.pixel(52, 30));
+    assert!(out.pixel(30, 30)[2] < 64);
+    assert_eq!(alpha(&out, 10, 45), 0, "the left quarter left clear");
+    assert_eq!(alpha(&out, 100, 45), 255);
+    // the point a third across and down pulled 0.3 of the box down: the surface there moves by
+    // its Bernstein weight squared, (3 · ⅓ · (⅔)²)² · 0.3 · 90 = 5.33 pixels
+    let mut w = crate::distort::Warp::default();
+    w.offsets[5] = Vec2::new(0.0, 0.3);
+    let at = w.at(Vec2::new(30.5 / 90.0, 30.5 / 90.0));
+    let moved = (at.y * 90.0 - 30.5, at.x * 90.0 - 30.5);
+    assert!((moved.0 - 5.33).abs() < 0.02 && moved.1.abs() < 1e-4, "{moved:?}");
+    let out = apply(&src, &[EffectKind::Warp(w)], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    assert!(out.pixel(30, 35)[2] > 200, "the dot's middle now 5.3 lower: {:?}", out.pixel(30, 35));
+    assert!(out.pixel(30, 29)[2] < 64, "{:?}", out.pixel(30, 29));
+    // the corners stay put, the picture's edge where it was
+    assert_eq!(alpha(&out, 0, 0), 255);
+    assert_eq!(alpha(&out, 89, 89), 255);
+}
+
+#[test]
+fn a_warp_pulled_past_its_box_grows_the_picture_and_cuts_what_lies_outside_its_patch() {
+    // the box (20 to 70 across) with its top left point pulled half a box left
+    let src = layer_with_rect(128, 64, (20, 0, 50, 50), [255, 255, 255]);
+    let mut w = crate::distort::Warp::default();
+    w.offsets[0] = Vec2::new(-0.5, 0.0);
+    let out = apply(&src, &[EffectKind::Warp(w)], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // the top left corner now at x -5 of the box's 20: the top row reaches left past 20
+    assert!(alpha(&out, 4, 0) > 0, "{}", alpha(&out, 4, 0));
+    // the bottom left corner where it was, nothing below the box
+    assert_eq!(alpha(&out, 20, 49), 255);
+    assert_eq!(alpha(&out, 10, 49), 0);
+    assert_eq!(alpha(&out, 40, 55), 0);
+}
+
+/// A 100 × 100 picture whose red rises 2 a pixel across and green 2 a pixel down.
+fn ramp() -> Raster {
+    let mut r = Raster::new(100, 100);
+    let px: Vec<u8> = (0..100u32 * 100).flat_map(|k| [(k % 100) as u8 * 2, (k / 100) as u8 * 2, 0, 255]).collect();
+    r.paste(0, 0, 100, 100, &px);
+    r
+}
+
+/// A mesh over the ramp: its corners and middle, the middle shown at `middle`.
+fn ramp_mesh(middle: Vec2) -> mesh::Mesh {
+    let mut m = mesh::Mesh {
+        points: vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(100.0, 0.0),
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 100.0),
+            Vec2::new(50.0, 50.0),
+        ],
+        ..mesh::Mesh::default()
+    };
+    m.triangulate();
+    m.shown = m.points.clone();
+    m.shown[4] = middle;
+    m
+}
+
+#[test]
+fn a_mesh_carries_each_triangles_pixels_to_where_its_points_show() {
+    let src = ramp();
+    let m = ramp_mesh(Vec2::new(70.0, 60.0));
+    assert_eq!(m.triangles().count(), 4);
+    let out = apply(&src, &[EffectKind::Mesh(m)], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // pixel (60, 30)'s middle lies in the top triangle, now (0, 0), (100, 0), (70, 60): about a
+    // quarter, a quarter and half of its corners; taken from the resting triangle's same mix,
+    // (50.33, 25.42): red 2 · 49.83, green 2 · 24.92
+    let p = out.pixel(60, 30);
+    assert!((i32::from(p[0]) - 100).abs() <= 1 && (i32::from(p[1]) - 50).abs() <= 1, "{p:?}");
+    // a point the middle doesn't reach (by the square's right edge, in a triangle that kept two
+    // of its corners) moves less
+    let edge = out.pixel(99, 10);
+    assert!((i32::from(edge[0]) - 198).abs() <= 2 && (i32::from(edge[1]) - 20).abs() <= 4, "{edge:?}");
+    // resting where it rests: the picture as it was inside the square
+    let flat = apply(&src, &[EffectKind::Mesh(ramp_mesh(Vec2::new(50.0, 50.0)))], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    for (x, y) in [(5, 5), (50, 50), (73, 21), (94, 88)] {
+        assert_eq!(flat.pixel(x, y), src.pixel(x, y), "{x}, {y}");
+    }
+}
+
+#[test]
+fn only_a_meshs_triangles_are_drawn() {
+    let src = ramp();
+    let mut m = ramp_mesh(Vec2::new(50.0, 50.0));
+    // the bottom triangle (2, 3, 4) cut away: clear there
+    m.deleted.push([2, 3, 4]);
+    m.triangulate();
+    m.shown = m.points.clone();
+    let out = apply(&src, &[EffectKind::Mesh(m.clone())], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    assert_eq!(alpha(&out, 50, 90), 0);
+    assert_eq!(alpha(&out, 50, 10), 255);
+    // under three points (or no triangle) the picture passes as it is
+    let few = mesh::Mesh { points: m.points[..2].to_vec(), ..mesh::Mesh::default() };
+    assert!(EffectKind::Mesh(few).is_identity());
 }

@@ -400,6 +400,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     bones_scene(&session, scene, (pw as f32, ph as f32));
     bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
+    warp_mesh_scene(&session, scene, w, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -1577,6 +1578,116 @@ fn bone_bindings_scene(session: &Session, state: &mut UiState, scene: &str, (pw,
                 tap(0.5, 0.42);
             }
         }
+    }
+}
+
+/// The Warp and Mesh effects over a block of thick blue strokes: `warp` (a Warp effect added: the
+/// transform tool in Warp mode, the point a third in and down dragged lower, the picture dragged
+/// right from its middle, the bottom right corner pulled out), `warp-menu` (then a tap on the top left point: its depth menu),
+/// `warp-bones` (the warp's points carried by a rig: B1 along the block, B2 on its tail turned
+/// down, the Warp effect selected again), `mesh-add` (a Mesh effect added: nine points laid by
+/// taps round the block, the layer shown without its effects), `mesh` (the middle point dragged in
+/// transform mode: keyed, the picture bent), `mesh-cut` (a cut stroke across the top left of the
+/// mesh: its triangles there cut away, the corner point gone), `mesh-bones` (the mesh's points
+/// carried by the same rig as `warp-bones`).
+fn warp_mesh_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32, f32)) {
+    if !(scene.starts_with("warp") || scene.starts_with("mesh")) {
+        return;
+    }
+    let scale = pw / w;
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x,
+            y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    // a drag through screen pixels
+    let drag = |points: &[(f32, f32)]| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i + 1 == points.len() => Phase::Up,
+                _ => Phase::Move,
+            };
+            pen(phase, x, y);
+        }
+    };
+    // shares of the screen, a little lower than they read: the page moves up once the timeline
+    // opens below it
+    let rel = |x: f32, y: f32| (pw * x, ph * (y + 0.07));
+    let tap = |(x, y): (f32, f32)| {
+        pen(Phase::Down, x, y);
+        pen(Phase::Up, x, y);
+    };
+    session.set_colour(0x2B_6C_E5);
+    session.set_brush_size(0.25);
+    for k in 0..5 {
+        let y = 0.36 + k as f32 * 0.03;
+        drag(&[rel(0.3, y), rel(0.43, y), rel(0.57, y), rel(0.7, y)]);
+    }
+    // a rig over the block: B1 along its left half, B2 on its tail along the right, turned down
+    let rig = |session: &Session| {
+        session.set_keyframe_mode(true);
+        session.add_effect(false, 122);
+        drag(&[rel(0.3, 0.42), rel(0.4, 0.42), rel(0.5, 0.42)]);
+        drag(&[rel(0.505, 0.42), rel(0.6, 0.42), rel(0.7, 0.42)]);
+        session.pick_bone_mode(tooncraft_core::BoneMode::Transform);
+        drag(&[rel(0.68, 0.42), rel(0.66, 0.47), rel(0.63, 0.52)]);
+    };
+    if scene.starts_with("warp") {
+        session.add_effect(false, 124);
+        let Some(id) = session.effects(false).first().map(|e| e.id) else { return };
+        if scene == "warp-bones" {
+            rig(session);
+            session.select_effect(Some(id));
+            return;
+        }
+        let at =
+            |k: usize| session.transform_gizmo().and_then(|g| g.warp_points.get(k).map(|p| (p.x * scale, p.y * scale)));
+        let Some((x, y)) = at(5) else { return };
+        drag(&[(x, y), (x + 10.0 * scale, y + 30.0 * scale), (x + 20.0 * scale, y + 60.0 * scale)]);
+        let (mx, my) = rel(0.5, 0.42);
+        drag(&[(mx, my), (mx + 15.0 * scale, my), (mx + 30.0 * scale, my)]);
+        // the bottom right corner pulled out and down
+        let Some((x, y)) = at(15) else { return };
+        drag(&[(x, y), (x + 20.0 * scale, y + 20.0 * scale), (x + 40.0 * scale, y + 50.0 * scale)]);
+        if scene == "warp-menu" {
+            let Some(corner) = at(0) else { return };
+            tap(corner);
+        }
+        return;
+    }
+    session.add_effect(false, 123);
+    let Some(id) = session.effects(false).first().map(|e| e.id) else { return };
+    for (x, y) in [(0.28, 0.33), (0.5, 0.33), (0.72, 0.33), (0.28, 0.43), (0.5, 0.43), (0.72, 0.43), (0.28, 0.53)] {
+        tap(rel(x, y));
+    }
+    for (x, y) in [(0.5, 0.53), (0.72, 0.53)] {
+        tap(rel(x, y));
+    }
+    match scene {
+        "mesh" => {
+            session.pick_mesh_mode(tooncraft_core::MeshMode::Transform);
+            drag(&[rel(0.5, 0.43), rel(0.53, 0.46), rel(0.56, 0.48)]);
+        }
+        "mesh-cut" => {
+            session.pick_mesh_mode(tooncraft_core::MeshMode::Cut);
+            drag(&[rel(0.3, 0.34), rel(0.31, 0.37), rel(0.33, 0.4)]);
+            drag(&[rel(0.29, 0.39), rel(0.33, 0.36), rel(0.36, 0.35)]);
+        }
+        "mesh-bones" => {
+            rig(session);
+            session.select_effect(Some(id));
+        }
+        _ => {}
     }
 }
 

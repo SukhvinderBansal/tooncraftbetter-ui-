@@ -244,9 +244,20 @@ impl Work {
 }
 
 /// How far an effect grows the picture on each side (left, top, right, bottom), in working
-/// pixels, at `scale`.
-fn growth(kind: &EffectKind, scale: f32, linear: [f32; 4], (w, h): (usize, usize)) -> (usize, usize, usize, usize) {
+/// pixels, at `scale` (the picture lying at `origin` in the layer's pixels).
+fn growth(
+    kind: &EffectKind,
+    (scale, origin): (f32, Vec2),
+    linear: [f32; 4],
+    (w, h): (usize, usize),
+) -> (usize, usize, usize, usize) {
+    let past = |r: [f32; 4]| {
+        let side = |v: f32| v.clamp(0.0, 1.0e6) as usize;
+        (side(-r[0]), side(-r[1]), side(r[2] - w as f32), side(r[3] - h as f32))
+    };
     match kind {
+        EffectKind::Warp(warp) => past(warp_rect(warp, (w, h))),
+        EffectKind::Mesh(m) => mesh_rect(m, scale, origin).map_or((0, 0, 0, 0), past),
         EffectKind::GaussianBlur { radius, clip_to_bounds: false } => {
             let g = (radius * scale).floor().max(0.0) as usize;
             (g, g, g, g)
@@ -317,13 +328,13 @@ pub fn apply(layer: &Raster, effects: &[EffectKind], cap: u32, linear: [f32; 4])
         work.shrink(cap as f32 / longest as f32);
     }
     for kind in effects {
-        let (l, t, r, b) = growth(kind, work.scale, linear, (work.img.w, work.img.h));
+        let (l, t, r, b) = growth(kind, (work.scale, work.origin), linear, (work.img.w, work.img.h));
         let grown = (work.img.w + l + r).max(work.img.h + t + b);
         if grown > cap - 2 {
             work.shrink((cap - 2) as f32 / grown as f32);
         }
-        let (dl, dt) = run(kind, &mut work, linear);
-        work.origin = work.origin - Vec2::new(dl as f32, dt as f32) * (1.0 / work.scale);
+        let shift = run(kind, &mut work, linear);
+        work.origin = work.origin - shift * (1.0 / work.scale);
     }
     Some(place(&work, layer.width(), layer.height()))
 }
@@ -361,24 +372,95 @@ fn place(work: &Work, width: u32, height: u32) -> Raster {
     out
 }
 
-/// Runs one effect on the working picture; how far it grew on the left and top.
-fn run(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> (usize, usize) {
+/// The rectangle (working pixels, whole) a warp's picture covers over a working picture of `w` ×
+/// `h`: round its points.
+fn warp_rect(warp: &crate::distort::Warp, (w, h): (usize, usize)) -> [f32; 4] {
+    let r = super::warp::reach(warp, [0.0, 0.0, w as f32, h as f32]);
+    [r[0].floor(), r[1].floor(), r[2].ceil(), r[3].ceil()]
+}
+
+/// The rectangle (working pixels, whole) a mesh's picture covers, its points shown in the layer's
+/// pixels and the working picture lying at `origin` at `scale`: round where its points show; none
+/// when it draws nothing.
+fn mesh_rect(m: &super::mesh::Mesh, scale: f32, origin: Vec2) -> Option<[f32; 4]> {
+    if !m.draws() {
+        return None;
+    }
+    let mut r = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for p in m.shown_points().iter().map(|p| (*p - origin) * scale).filter(|p| p.is_finite()) {
+        r = [r[0].min(p.x), r[1].min(p.y), r[2].max(p.x), r[3].max(p.y)];
+    }
+    let r = r.map(|v| v.clamp(-1.0e6, 1.0e6));
+    (r[2] > r[0] && r[3] > r[1]).then(|| [r[0].floor(), r[1].floor(), r[2].ceil(), r[3].ceil()])
+}
+
+/// The working picture drawn through `tris` onto a new one covering `rect` (working pixels; past
+/// its edges its edge pixels with `clamp`, else clear); how far its corner moved up and left.
+fn redrawn(work: &mut Work, tris: &[super::bend::Tri], rect: [f32; 4], clamp: bool) -> Vec2 {
+    let [x0, y0, x1, y1] = rect;
+    let (w, h) = (((x1 - x0) as usize).max(1), ((y1 - y0) as usize).max(1));
+    work.img = super::bend::draw(&work.img, tris, (w, h), Vec2::new(x0, y0), clamp);
+    Vec2::new(-x0, -y0)
+}
+
+/// Runs one effect on the working picture; how far it grew on the left and top (negative where it
+/// shrank).
+fn run(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Vec2 {
+    let shift = |l: usize, t: usize| Vec2::new(l as f32, t as f32);
+    run_in_place(kind, work, linear).map_or_else(|| bend_pass(kind, work), |(l, t)| shift(l, t))
+}
+
+/// A warp or a mesh carrying the working picture (the warp's box: the whole of it; the mesh's
+/// points in the layer's pixels); how far its corner moved.
+fn bend_pass(kind: &EffectKind, work: &mut Work) -> Vec2 {
+    let (w, h) = (work.img.w, work.img.h);
+    match kind {
+        EffectKind::Warp(warp) => {
+            let tris = super::bend::warp_tris(warp, [0.0, 0.0, w as f32, h as f32]);
+            redrawn(work, &tris, warp_rect(warp, (w, h)), true)
+        }
+        EffectKind::Mesh(m) => {
+            let Some(rect) = mesh_rect(m, work.scale, work.origin) else { return Vec2::ZERO };
+            let to_work = |p: Vec2| (p - work.origin) * work.scale;
+            let shown = m.shown_points();
+            let tris: Vec<super::bend::Tri> = m
+                .triangles()
+                .filter_map(|t| {
+                    let rest = t.map(|i| m.points.get(i).copied().map(to_work));
+                    let now = t.map(|i| shown.get(i).copied().map(to_work));
+                    Some(super::bend::Tri {
+                        ids: t.map(|i| i as u32),
+                        from: [rest[0]?, rest[1]?, rest[2]?],
+                        to: [now[0]?, now[1]?, now[2]?],
+                        depth: 0.0,
+                    })
+                })
+                .collect();
+            redrawn(work, &tris, rect, false)
+        }
+        _ => Vec2::ZERO,
+    }
+}
+
+/// Runs one effect that works on the picture where it is; how far it grew on the left and top
+/// (none for a warp or a mesh, which move it).
+fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Option<(usize, usize)> {
     let s = work.scale;
     let size = (work.img.w, work.img.h);
-    match kind {
+    Some(match kind {
         EffectKind::GaussianBlur { radius, clip_to_bounds } => {
             let r = radius * s;
             if !*clip_to_bounds {
                 let g = r.floor().max(0.0) as usize;
                 work.img = work.img.padded((g, g, g, g));
                 gaussian_blur(&mut work.img, SIGMA_PER_RADIUS * r);
-                return (g, g);
+                return Some((g, g));
             }
             gaussian_blur(&mut work.img, SIGMA_PER_RADIUS * r);
             (0, 0)
         }
         EffectKind::DropShadow { radius, colour, opacity, offset, global } => {
-            let grow = growth(kind, s, linear, size);
+            let grow = growth(kind, (s, work.origin), linear, size);
             let (r, o) = shadow_reach(*radius, *offset, *global, s, linear);
             work.img = drop_shadow(&work.img, grow, r, o, [colour.r, colour.g, colour.b], *opacity);
             (grow.0, grow.1)
@@ -409,8 +491,9 @@ fn run(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> (usize, usize) {
             super::stroke::stroke(&mut work.img, width * s, *align, *colour, *anti_alias);
             (p, p)
         }
+        EffectKind::Warp(_) | EffectKind::Mesh(_) => return None,
         _ => (0, 0),
-    }
+    })
 }
 
 /// The layer's silhouette in `rgb` at `opacity`, moved by `o` and blurred by `r`, with the layer

@@ -45,6 +45,7 @@ mod groups;
 pub mod guides;
 mod keys;
 mod masks;
+pub mod mesh_tool;
 mod multi;
 mod path_tool;
 mod paths;
@@ -57,6 +58,7 @@ pub(crate) mod text;
 pub mod text_edit;
 pub(crate) mod transform;
 mod vector;
+pub mod warp_effect;
 
 pub use bone_bind::{BindingState, BoneBindingRow, BoneBindingsPage};
 pub use bone_tool::{BoneBar, BoneGizmo, BoneKite, BoneMode};
@@ -69,6 +71,7 @@ pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWin
 pub use groups::Refused;
 pub use keys::{KEY_ROWS, KeyRowInfo};
 pub use masks::MaskMenu;
+pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
 pub use path_tool::{PathMode, PathStyle, PointGizmo};
 pub use reorder::{DragPreview, LayerList, ListDragView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
@@ -81,6 +84,7 @@ pub use transform::{
 };
 pub use vector::OPEN_AREA;
 use vector::{VectorKind, VectorStroke};
+pub use warp_effect::{WarpAnswer, WarpPrompt};
 
 /// The tools of the left bar, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -96,6 +100,8 @@ pub enum Tool {
     Path,
     /// The bone tool, in the left bar while a rig is selected (not one of the usual tools).
     Bone,
+    /// The mesh tool, in the left bar while a Mesh effect is selected (not one of the usual tools).
+    Mesh,
 }
 
 impl Tool {
@@ -492,6 +498,8 @@ pub struct Editor {
     pt: path_tool::PathToolState,
     /// The bone tool's options, the bone selected and its press under way.
     bt: bone_tool::BoneToolState,
+    mt: mesh_tool::MeshToolState,
+    wf: warp_effect::WarpEffectState,
     /// The Bone Bindings page and Edit Bone Binding.
     bb: bone_bind::BindState,
     /// The text tool's press under way, the text being edited, the last tap (to count taps in a
@@ -613,6 +621,8 @@ impl Editor {
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
             bt: bone_tool::BoneToolState::default(),
+            mt: mesh_tool::MeshToolState::default(),
+            wf: warp_effect::WarpEffectState::default(),
             bb: bone_bind::BindState::default(),
             text_press: None,
             text_edit: None,
@@ -639,6 +649,10 @@ impl Editor {
         // the bone tool works on the rig the Effects card has selected: without one it gives way
         // to the transform tool
         if self.tool == Tool::Bone && self.rig_host().is_none() {
+            self.tool = Tool::Pointer;
+        }
+        // and the mesh tool on the Mesh effect selected
+        if self.tool == Tool::Mesh && self.mesh_host().is_none() {
             self.tool = Tool::Pointer;
         }
         self.revision = self.revision.wrapping_add(1);
@@ -850,7 +864,9 @@ impl Editor {
                 self.key_pick = keys::KeyPick::default();
             }
             // a tool of the usual bar lets a selected rig go (its bar holds only the transform tool)
-            if !matches!(tool, Tool::Pointer | Tool::Bone) && self.rig_host().is_some() {
+            if !matches!(tool, Tool::Pointer | Tool::Bone | Tool::Mesh)
+                && (self.rig_host().is_some() || self.mesh_host().is_some())
+            {
                 self.effect_pick = None;
             }
             self.tool = tool;
@@ -1578,6 +1594,7 @@ impl Editor {
             Tool::Path => return self.path_begin(at),
             Tool::Text => return self.text_begin(at),
             Tool::Bone => return self.bone_begin(at),
+            Tool::Mesh => return self.mesh_begin(at),
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         if !row.visible || row.locked || !row.holds_drawings() {
@@ -1769,6 +1786,10 @@ impl Editor {
             self.bone_to(at);
             return;
         }
+        if self.mesh_pressing() {
+            self.mesh_to(at);
+            return;
+        }
         if self.text_pressing() {
             self.text_to(at);
             return;
@@ -1886,6 +1907,10 @@ impl Editor {
             self.bone_end();
             return;
         }
+        if self.mesh_pressing() {
+            self.mesh_end();
+            return;
+        }
         if self.text_pressing() {
             self.text_end();
             return;
@@ -1993,6 +2018,7 @@ impl Editor {
         self.selection_cancel();
         self.path_cancel();
         self.bone_cancel();
+        self.mesh_cancel();
         self.text_cancel();
         if let Some(press) = self.filling.take() {
             let threshold = press.threshold_then;
@@ -2731,26 +2757,33 @@ impl Editor {
     /// Layer `index`'s thumbnail, `width` x `height` pixels: a group's shows what is in it laid
     /// together.
     pub fn drawing_layer_thumbnail(&self, index: usize, width: u32, height: u32) -> Option<Vec<u8>> {
-        let d = self.current_drawing()?;
-        let layer = d.layers.get(index)?;
-        if !layer.is_group() {
-            return Some(tooncraft_engine::thumbnail::render_layer(layer, width, height));
-        }
-        // the group whole, whether it shows or not, as if alone in its drawing
-        let end = tooncraft_engine::groups::block_end(&d.layers, index);
-        let mut layers = d.layers.get(index..end).unwrap_or_default().to_vec();
-        if let Some(g) = layers.first_mut() {
-            (g.visible, g.opacity, g.masking) = (true, 1.0, Masking::default());
-        }
-        let depth = layer.depth;
-        for l in &mut layers {
-            l.depth -= depth;
-        }
-        let mut inside = Drawing { layers, ..d.clone() };
-        inside.settle_groups();
-        Some(tooncraft_engine::thumbnail::render(&inside, width, height))
+        layer_thumbnail(self.current_drawing()?, index, width, height)
     }
+}
 
+/// Layer `index` of drawing `d` as a thumbnail, `width` x `height` pixels: a group's shows what is
+/// in it laid together.
+pub(crate) fn layer_thumbnail(d: &Drawing, index: usize, width: u32, height: u32) -> Option<Vec<u8>> {
+    let layer = d.layers.get(index)?;
+    if !layer.is_group() {
+        return Some(tooncraft_engine::thumbnail::render_layer(layer, width, height));
+    }
+    // the group whole, whether it shows or not, as if alone in its drawing
+    let end = tooncraft_engine::groups::block_end(&d.layers, index);
+    let mut layers = d.layers.get(index..end).unwrap_or_default().to_vec();
+    if let Some(g) = layers.first_mut() {
+        (g.visible, g.opacity, g.masking) = (true, 1.0, Masking::default());
+    }
+    let depth = layer.depth;
+    for l in &mut layers {
+        l.depth -= depth;
+    }
+    let mut inside = Drawing { layers, ..d.clone() };
+    inside.settle_groups();
+    Some(tooncraft_engine::thumbnail::render(&inside, width, height))
+}
+
+impl Editor {
     pub fn select_drawing_layer(&mut self, index: usize) {
         if index < self.current_drawing().map_or(0, |d| d.layers.len()) && index != self.drawing_layer {
             self.secondary_layers.clear();
@@ -3320,7 +3353,7 @@ impl Editor {
         self.show_symbols();
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
         match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
-            Some(clip) if self.effects_enabled => self.effects.update(clip, self.frame, cap, &self.project.file),
+            Some(clip) if self.effects_shown() => self.effects.update(clip, self.frame, cap, &self.project.file),
             _ => self.effects = tooncraft_engine::effects::EffectCache::default(),
         }
         let this = &*self;
@@ -3338,7 +3371,7 @@ impl Editor {
             };
         };
         let length = clip.length();
-        let (fps, fx) = (clip.fps, self.effects_enabled);
+        let (fps, fx) = (clip.fps, self.effects_shown());
         let lifted = self.sel.lift.as_ref().filter(|lift| lift.moved());
         // the clips a symbol open was entered from, faintly behind it
         let mut layers: Vec<FrameItem<'_>> = self

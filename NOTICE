@@ -26,6 +26,9 @@ Both apps (crates/engine) use i_overlay (MIT OR Apache-2.0) with i_float, i_shap
 i_key_sort (MIT), all by Nail Sharipov (https://github.com/iShape-Rust), to join and cut vector
 shapes.
 
+Both apps (crates/engine) use delaunator (ISC, https://github.com/mourner/delaunator-rs) to lay
+the triangles between the points of mesh effects.
+
 Both apps (crates/engine) use ttf-parser (MIT OR Apache-2.0, https://github.com/harfbuzz/ttf-parser)
 to read the fonts text layers are drawn in: their glyphs, metrics, names and pair kerning.
 

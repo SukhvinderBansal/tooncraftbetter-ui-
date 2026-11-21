@@ -231,6 +231,16 @@ impl<'a> InScene<'a> {
     /// its bend of points in the canvas's space (`in_space` puts it in the layer's). Bones bound to
     /// layers are matched against the file's UUIDs `ids` gives.
     pub fn bend(&self, ids: &FileIds) -> Option<(Host, Bend)> {
+        self.bend_of(ids, None)
+    }
+
+    /// As [`InScene::bend`], for the points of the layer's Mesh or Warp effect `effect`: bones bound
+    /// to the effect bend them too.
+    pub fn effect_bend(&self, ids: &FileIds, effect: Id) -> Option<(Host, Bend)> {
+        self.bend_of(ids, Some(effect))
+    }
+
+    fn bend_of(&self, ids: &FileIds, effect: Option<Id>) -> Option<(Host, Bend)> {
         let l = self.drawing.layers.get(self.layer)?;
         if l.is_group() {
             return None;
@@ -246,7 +256,11 @@ impl<'a> InScene<'a> {
                 return None;
             }
             let pulls = if binds(rig) {
-                pulls(rig, chain.get_or_insert_with(|| self.chain(ids)))
+                let chain = chain.get_or_insert_with(|| {
+                    let mine = self.chain(ids);
+                    effect.map_or_else(|| mine.clone(), |e| effect_chain(e, &mine, ids))
+                });
+                pulls(rig, chain)
             } else {
                 vec![true; rig.bones.len()]
             };

@@ -191,6 +191,11 @@ pub enum Icon {
     BoneBinding,
     /// The Bone Hierarchy page's rows: an arrow going down and turning right.
     HierarchyArrow,
+    /// The mesh bar: add (a mesh of two triangles and a plus), cut (the mesh and a cross),
+    /// transform (the mesh and a pointer).
+    MeshAdd,
+    MeshCut,
+    MeshTransform,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -1041,7 +1046,40 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             path.push((35.5, 31.0));
             vec![line(&path, 2.2), line(&[(31.5, 27.0), (35.5, 31.0), (31.5, 35.0)], 2.2)]
         }
+        Icon::MeshAdd => {
+            let mut out = mesh_glyph();
+            out.push(line(&[(33.5, 37.0), (42.5, 37.0)], 2.4));
+            out.push(line(&[(38.0, 32.5), (38.0, 41.5)], 2.4));
+            out
+        }
+        Icon::MeshCut => {
+            let mut out = mesh_glyph();
+            out.push(line(&[(34.0, 33.0), (42.0, 41.0)], 2.4));
+            out.push(line(&[(42.0, 33.0), (34.0, 41.0)], 2.4));
+            out
+        }
+        Icon::MeshTransform => {
+            let mut out = mesh_glyph();
+            out.push(fill(&[
+                (32.0, 28.0),
+                (41.0, 37.0),
+                (37.1, 37.3),
+                (39.5, 41.8),
+                (37.7, 42.7),
+                (35.3, 38.2),
+                (32.0, 41.2),
+            ]));
+            out
+        }
     }
+}
+
+/// A small mesh: four points joined round and across into two triangles, each point a dot.
+fn mesh_glyph() -> Vec<IconShape> {
+    let (a, b, c, d) = ((9.0, 27.0), (20.0, 10.0), (32.0, 18.0), (21.0, 33.0));
+    let mut out = vec![line(&[a, b, c, d, a], 1.8), line(&[b, d], 1.8)];
+    out.extend([a, b, c, d].map(|(x, y)| disc(x, y, 2.6)));
+    out
 }
 
 /// A bone from `a` to `b`: a shaft `width` wide with two knobs of radius `knob` at each end.
@@ -1094,6 +1132,7 @@ pub fn tool_icon(tool: crate::Tool) -> Icon {
         crate::Tool::Text => Icon::Text,
         crate::Tool::Path => Icon::Path,
         crate::Tool::Bone => Icon::TransformBone,
+        crate::Tool::Mesh => Icon::MeshTransform,
     }
 }
 
@@ -1211,6 +1250,9 @@ mod tests {
             Icon::BoneScale,
             Icon::BoneBinding,
             Icon::HierarchyArrow,
+            Icon::MeshAdd,
+            Icon::MeshCut,
+            Icon::MeshTransform,
             Icon::ColourClassic,
             Icon::ColourWheel,
             Icon::ColourValues,

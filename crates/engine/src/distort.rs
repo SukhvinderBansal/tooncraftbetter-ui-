@@ -204,6 +204,101 @@ impl Warp {
             *d = WARP_FRONT;
         }
     }
+
+    /// Point `k`'s depth set by hand to `z` (the points already there moving back a little first).
+    pub fn set_depth(&mut self, k: usize, z: f32) {
+        if self.depths.iter().enumerate().any(|(i, d)| i != k && *d == z) {
+            for d in &mut self.depths {
+                *d *= WARP_SQUEEZE;
+            }
+        }
+        if let (Some(d), Some(c)) = (self.depths.get_mut(k), self.custom.get_mut(k)) {
+            (*d, *c) = (z, true);
+        }
+    }
+
+    /// The box's point (fractions of it, before the warp) that shows at `q` (fractions of the box,
+    /// where the warp puts things): found on the warp's drawing grid, the one in front where the
+    /// picture folds over itself; none off the picture.
+    pub fn hit(&self, q: Vec2) -> Option<Vec2> {
+        let n = WARP_GRID;
+        let uv = |i: u32, j: u32| Vec2::new(i as f32 / n as f32, j as f32 / n as f32);
+        let mut best: Option<(f32, Vec2)> = None;
+        for j in 0..n {
+            for i in 0..n {
+                let c = [uv(i, j), uv(i + 1, j), uv(i + 1, j + 1), uv(i, j + 1)];
+                let [c0, c1, c2, c3] = c.map(|p| (p, self.at(p)));
+                for [(ua, pa), (ub, pb), (ud, pd)] in [[c0, c1, c2], [c0, c2, c3]] {
+                    let area = (pb - pa).cross(pd - pa);
+                    if !area.is_finite() || area.abs() < 1e-12 {
+                        continue;
+                    }
+                    let wb = (q - pa).cross(pd - pa) / area;
+                    let wd = (pb - pa).cross(q - pa) / area;
+                    let wa = 1.0 - wb - wd;
+                    if wa < -1e-6 || wb < -1e-6 || wd < -1e-6 {
+                        continue;
+                    }
+                    let p = ua * wa + ub * wb + ud * wd;
+                    let z = self.depth(p);
+                    if best.is_none_or(|(bz, _)| z < bz) {
+                        best = Some((z, p));
+                    }
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+}
+
+/// The cells of the grid a warp is drawn through (and hit on), across and down.
+pub const WARP_GRID: u32 = 20;
+
+/// How much each warp point follows a drag of the picture that started at the box's point `start`
+/// (fractions of it, before the warp), across then down: the inner four always, by
+/// `6 · (1 − r)⁴`; a side's two middle points only when the drag starts in that side's outer third,
+/// by `4 · (1 − r)³`; a corner only when it starts in the corner's third both ways, by
+/// `5 · (1 − r)²`; `r` being the point's distance from `start`, each times `f`, from 0.2 at the
+/// box's rim to 1 at its middle. A point that doesn't follow weighs 0.
+pub fn surface_weights(start: Vec2) -> [f32; 16] {
+    let (u, v) = (start.x, start.y);
+    let f = 0.2 + 1.6 * (u.min(1.0 - u) + v.min(1.0 - v)) / 2.0;
+    let (left, right) = (u <= 0.33, u >= 0.66);
+    let (top, bottom) = (v <= 0.33, v >= 0.66);
+    let mut out = [0.0; 16];
+    for (k, w) in out.iter_mut().enumerate() {
+        let (i, j) = (k % WARP_SIDE, k / WARP_SIDE);
+        let r = start.distance(Vec2::new(i as f32 / 3.0, j as f32 / 3.0));
+        let near = (1.0 - r).max(0.0);
+        let edge_i = i == 0 || i == 3;
+        let edge_j = j == 0 || j == 3;
+        let side_ok = |first: bool, on_first: bool, on_last: bool| if first { on_first } else { on_last };
+        *w = match (edge_i, edge_j) {
+            (false, false) => f * 6.0 * near.powi(4),
+            (true, true) => {
+                if side_ok(i == 0, left, right) && side_ok(j == 0, top, bottom) {
+                    f * 5.0 * near.powi(2)
+                } else {
+                    0.0
+                }
+            }
+            (true, false) => {
+                if side_ok(i == 0, left, right) {
+                    f * 4.0 * near.powi(3)
+                } else {
+                    0.0
+                }
+            }
+            (false, true) => {
+                if side_ok(j == 0, top, bottom) {
+                    f * 4.0 * near.powi(3)
+                } else {
+                    0.0
+                }
+            }
+        };
+    }
+    out
 }
 
 /// A perspective and a warp together: the warp first, in fractions of the box, then the
@@ -475,6 +570,46 @@ mod tests {
         w.depths[7] = 0.2;
         w.bring_to_front(7);
         assert_eq!(w.depths[7], 0.2);
+    }
+
+    #[test]
+    fn depths_set_by_hand_and_points_hit_on_the_picture() {
+        let mut w = Warp::default();
+        w.set_depth(3, 0.2);
+        assert_eq!((w.depths[3], w.custom[3]), (0.2, true));
+        // another to the same depth: the first moves back a little
+        w.set_depth(4, 0.2);
+        assert!((w.depths[3] - 0.18).abs() < 1e-6 && w.depths[4] == 0.2);
+        // a flat warp: each point of the box is where it shows
+        let w = Warp::default();
+        let p = w.hit(Vec2::new(0.3, 0.7)).unwrap();
+        assert!(close(p, Vec2::new(0.3, 0.7)));
+        assert!(w.hit(Vec2::new(1.2, 0.5)).is_none());
+        // every point a quarter right: what shows at 0.5 came from 0.25
+        let w = Warp { offsets: [Vec2::new(0.25, 0.0); 16], ..Default::default() };
+        assert!(close(w.hit(Vec2::new(0.5, 0.5)).unwrap(), Vec2::new(0.25, 0.5)));
+        assert!(w.hit(Vec2::new(0.1, 0.5)).is_none());
+    }
+
+    #[test]
+    fn a_drag_of_the_picture_moves_its_points_by_their_weights() {
+        // from the middle: f = 1; the inner points (r = √2 / 6 = 0.2357) by 6 · 0.7643⁴ = 2.047;
+        // the sides' and corners' none (the middle isn't in an outer third)
+        let w = surface_weights(Vec2::new(0.5, 0.5));
+        for k in [5, 6, 9, 10] {
+            assert!((w[k] - 2.047).abs() < 1e-3, "{k}: {}", w[k]);
+        }
+        for k in [0, 1, 2, 3, 4, 7, 8, 11, 12, 13, 14, 15] {
+            assert_eq!(w[k], 0.0, "{k}");
+        }
+        // from the top left corner's third, (0.1, 0.1): f = 0.2 + 1.6 · 0.1 = 0.36; the corner
+        // (r = 0.1414) by 0.36 · 5 · 0.8586² = 1.327; the top side's and left side's middles (point
+        // 1: r = 0.2539) by 0.36 · 4 · 0.7461³ = 0.5982; the right and bottom ones still
+        let w = surface_weights(Vec2::new(0.1, 0.1));
+        assert!((w[0] - 1.327).abs() < 1e-3, "{}", w[0]);
+        assert!((w[1] - 0.5982).abs() < 1e-3 && (w[4] - 0.5982).abs() < 1e-3, "{} {}", w[1], w[4]);
+        assert_eq!((w[3], w[12], w[15], w[7], w[13]), (0.0, 0.0, 0.0, 0.0, 0.0));
+        assert!(w[5] > 0.0 && w[10] > 0.0 && w[5] > w[10]);
     }
 
     #[test]

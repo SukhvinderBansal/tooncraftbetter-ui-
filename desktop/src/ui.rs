@@ -328,6 +328,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     crate::transform::gizmo(ui, session, canvas);
     crate::paths::gizmo(ui, session, canvas);
     crate::bones::gizmo(ui, session, canvas);
+    crate::mesh::gizmo(ui, session, canvas);
     crate::text::keyboard(ui, session, state, canvas);
     crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
     let t = state.now();
@@ -354,7 +355,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         p.rect_filled(right, 0, c(theme().background2));
         top_bar(ui, session, state, top, &tools);
         // while a rig is selected the bone tools take the bar
-        if !crate::bones::bar(ui, session, state, left) {
+        if !crate::bones::bar(ui, session, state, left) && !crate::mesh::bar(ui, session, state, left) {
             tool_bar(ui, session, state, left, tools.tool);
         }
         right_bar(ui, session, state, right, &tools);
@@ -393,6 +394,22 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
         if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
             session.answer_scaling_prompt(i == 1);
+        }
+    }
+    // Warp mode picked on a layer without a selection or a Warp effect: add one?
+    if let Some(ask) = session.warp_prompt() {
+        use tooncraft_core::WarpAnswer;
+        let mut buttons = vec![("Cancel", false), ("Add Effect", true)];
+        if ask.edit_contents {
+            buttons.push(("Edit Layer Contents", true));
+        }
+        if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+            let answer = match i {
+                1 => WarpAnswer::AddEffect,
+                2 => WarpAnswer::EditLayerContents,
+                _ => WarpAnswer::Cancel,
+            };
+            session.answer_warp_prompt(answer);
         }
     }
     // a drag refused by a locked group: unlock it?

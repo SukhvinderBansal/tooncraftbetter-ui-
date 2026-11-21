@@ -138,6 +138,7 @@ pub fn transform_action_icon(action: TransformAction) -> Icon {
         TransformAction::BoneResetBinding => Icon::ResetTransform,
         TransformAction::BoneDelete => Icon::Trash,
         TransformAction::BoneBindCancel => Icon::Cross,
+        TransformAction::WarpFront | TransformAction::WarpMiddle | TransformAction::WarpBack => Icon::ScaleWarp,
     }
 }
 

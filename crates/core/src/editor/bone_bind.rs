@@ -50,6 +50,8 @@ pub enum BindingState {
 /// A row of the Bone Bindings page: the layer (its id), its name, how deep it sits under the rig's
 /// layer, whether it holds others (a triangle folds them on the page), whether they are folded,
 /// whether it is a row of the timeline (else a drawing's layer), and how the bone stands with it.
+/// A drawing's layer shows its thumbnail (as in the Layers panel; [`Editor::bone_binding_thumbnail`]),
+/// `thumbnail` changing whenever it would; a row shows none.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct BoneBindingRow {
     pub id: u64,
@@ -59,6 +61,7 @@ pub struct BoneBindingRow {
     pub folded: bool,
     pub row: bool,
     pub state: BindingState,
+    pub thumbnail: Option<u64>,
 }
 
 /// The Bone Bindings page: the selected bone's name (none: the page asks for one, `prompt`),
@@ -241,15 +244,16 @@ impl Editor {
         let mut rows = Vec::new();
         if let Some((i, b)) = bone {
             for (place, depth) in self.binding_places(host) {
-                let (id, name, holds, row) = match place {
+                let (id, name, holds, row, thumbnail) = match place {
                     Place::Row(r) => {
                         let Some(x) = clip.layers.get(r) else { continue };
                         let holds = x.is_group() || self.drawing_shown(clip, r).is_some_and(|d| !d.layers.is_empty());
-                        (x.id, x.name.clone(), holds, true)
+                        (x.id, x.name.clone(), holds, true, None)
                     }
                     Place::Layer { row, layer } => {
-                        let Some(l) = self.drawing_shown(clip, row).and_then(|d| d.layers.get(layer)) else { continue };
-                        (l.id, l.name.clone(), l.is_group(), false)
+                        let Some(d) = self.drawing_shown(clip, row) else { continue };
+                        let Some(l) = d.layers.get(layer) else { continue };
+                        (l.id, l.name.clone(), l.is_group(), false, Some(self.layer_thumbnail_version(d, layer)))
                     }
                 };
                 let uuid = self.project.file.uuid(Kind::Object, id);
@@ -261,7 +265,7 @@ impl Editor {
                     BindingState::Free
                 };
                 let folded = holds && self.bb.folded.get(&id).copied().unwrap_or(false);
-                rows.push(BoneBindingRow { id, name, depth: depth as u32, holds, folded, row, state });
+                rows.push(BoneBindingRow { id, name, depth: depth as u32, holds, folded, row, state, thumbnail });
             }
         }
         Some(BoneBindingsPage {
@@ -269,6 +273,17 @@ impl Editor {
             prompt: PICK_A_BONE.to_owned(),
             reset: bone.is_some(),
             rows,
+        })
+    }
+
+    /// The thumbnail of the page's drawing layer `id` (in the drawing its row shows), `width` x
+    /// `height` pixels.
+    pub fn bone_binding_thumbnail(&self, id: Id, width: u32, height: u32) -> Option<Vec<u8>> {
+        let clip = self.clip()?;
+        (0..clip.layers.len()).find_map(|r| {
+            let d = self.drawing_shown(clip, r)?;
+            let i = d.layers.iter().position(|l| l.id == id)?;
+            super::layer_thumbnail(d, i, width, height)
         })
     }
 

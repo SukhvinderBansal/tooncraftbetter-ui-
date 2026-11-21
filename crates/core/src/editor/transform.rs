@@ -240,6 +240,10 @@ pub enum TransformAction {
     PathClose,
     /// With a layer whose rig has bones: the rig selected, the bone tool picked.
     EditBones,
+    /// The selected Warp effect's depth menu on a point: the point in front, between, behind.
+    WarpFront,
+    WarpMiddle,
+    WarpBack,
     /// The bone menu: dragging a bone's head moves it (or not), dragging its tail stretches it (or
     /// not); layers bound to the bone on the canvas; the bone's bound layers let go; the bone
     /// deleted.
@@ -657,6 +661,10 @@ impl Editor {
         if self.xf.scaling == mode || !self.scaling_mode_usable(mode) {
             return false;
         }
+        // Warp without a selection works on the layer's Warp effect (or asks to add one)
+        if mode == ScalingMode::Warp && self.lift_target().is_none() {
+            return self.pick_warp_mode();
+        }
         if mode.bends() && self.lift_target().is_none() {
             self.sel.asking = Some(mode);
             self.changed();
@@ -667,13 +675,14 @@ impl Editor {
         true
     }
 
-    /// Whether `mode` can be picked now: Perspective and Warp only for a pixel layer.
+    /// Whether `mode` can be picked now: Perspective only for a pixel layer, Warp for any layer
+    /// (its Warp effect, or a pixel layer's pixels).
     pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
         if !mode.bends() {
             return true;
         }
         let Some(Target::Layer(i)) = self.transform_target() else { return false };
-        self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| l.is_pixel())
+        mode == ScalingMode::Warp || self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| l.is_pixel())
     }
 
     /// The mode waiting for the answer to whether to edit the layer's whole content.
@@ -959,6 +968,10 @@ impl Editor {
         if self.tool != super::Tool::Pointer || self.playing() {
             return None;
         }
+        self.settle_warp_mode();
+        if self.warp_effect_editing() {
+            return self.warp_effect_gizmo();
+        }
         let f = self.framed()?;
         if f.lift && self.xf.scaling.bends() {
             return self.bent_gizmo(&f);
@@ -1153,6 +1166,11 @@ impl Editor {
     /// The transform tool goes down at screen point `at`: takes hold of a handle, the pivot (with
     /// pivot editing on), the rotation handle, or the layer. False when there's nothing to move.
     pub(super) fn transform_begin(&mut self, at: Vec2) -> bool {
+        self.settle_warp_mode();
+        if self.warp_effect_editing() {
+            self.close_transform_menu();
+            return self.warp_effect_begin(at);
+        }
         self.xf.drag = None;
         let was_open = std::mem::replace(&mut self.xf.menu, false) | self.xf.path_menu.take().is_some();
         self.xf.knob_alone = false;
@@ -1272,6 +1290,10 @@ impl Editor {
 
     /// The press goes on to screen point `at`.
     pub(super) fn transform_to(&mut self, at: Vec2) {
+        if self.warp_effect_pressing() {
+            self.warp_effect_to(at);
+            return;
+        }
         let density = self.viewport.density.max(1e-3);
         let Some(drag) = self.xf.drag.as_mut() else { return };
         if !drag.moved && at.distance(drag.from) < TAP_SLOP * density {
@@ -1341,6 +1363,10 @@ impl Editor {
 
     /// The press ends: a drag becomes one undo step; a tap on the box opens its menu.
     pub(super) fn transform_end(&mut self) {
+        if self.warp_effect_pressing() {
+            self.warp_effect_end();
+            return;
+        }
         self.xf.knob_alone = false;
         let Some(drag) = self.xf.drag.take() else { return };
         self.xf.guides.clear();
@@ -1401,6 +1427,7 @@ impl Editor {
 
     /// The press is called off: the layer goes back.
     pub(super) fn transform_cancel(&mut self) {
+        self.warp_effect_cancel();
         self.xf.knob_alone = false;
         if let Some(drag) = self.xf.drag.take() {
             if drag.lift {
@@ -1424,7 +1451,7 @@ impl Editor {
     }
 
     pub(super) fn transform_pressing(&self) -> bool {
-        self.xf.drag.is_some()
+        self.xf.drag.is_some() || self.warp_effect_pressing()
     }
 
     /// The transform the press makes of the layer at screen point `at`.
@@ -1793,6 +1820,10 @@ impl Editor {
         if self.tool != super::Tool::Pointer || self.playing() {
             return None;
         }
+        // a Warp effect's point's depth menu
+        if let Some(menu) = self.warp_depth_menu() {
+            return Some(menu);
+        }
         // the motion path's menus: on the picked key, or on one of its knobs
         if self.xf.path_menu.is_some() {
             let f = self.framed()?;
@@ -1872,6 +1903,7 @@ impl Editor {
             | self.xf.path_menu.take().is_some()
             | self.close_point_menu()
             | self.close_bone_menu()
+            | self.close_warp_menu()
         {
             self.changed();
         }
@@ -1886,6 +1918,11 @@ impl Editor {
         }
         if self.tool == super::Tool::Bone {
             let done = self.bone_action(action);
+            self.close_transform_menu();
+            return done;
+        }
+        if matches!(action, TransformAction::WarpFront | TransformAction::WarpMiddle | TransformAction::WarpBack) {
+            let done = self.warp_depth_action(action);
             self.close_transform_menu();
             return done;
         }
@@ -1935,6 +1972,8 @@ impl Editor {
                 self.edit_clip(i)
             }
             TransformAction::EditBones => self.edit_bones(),
+            // the Warp effect's depth menu was answered above
+            TransformAction::WarpFront | TransformAction::WarpMiddle | TransformAction::WarpBack => false,
             TransformAction::PathOpen
             | TransformAction::PathClose
             | TransformAction::BonePositionEditing

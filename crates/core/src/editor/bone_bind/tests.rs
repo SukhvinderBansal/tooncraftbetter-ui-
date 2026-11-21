@@ -177,6 +177,8 @@ fn while_the_page_is_open_the_canvas_outlines_the_bones_bound_layers() {
     e.open_bone_bindings();
     let o = outlines(&e);
     assert_eq!(o.len(), 2);
+    // each tinted inside at a tenth of its colour
+    assert_eq!(e.bone_gizmo().unwrap().outline_tint, 0.1);
     assert!(o.iter().all(|l| l.colour == BOUND_OUTLINE && l.points.len() == 5));
     // A's box on the screen: its block 40 to 80
     let v = e.view().to_screen();
@@ -267,4 +269,35 @@ fn a_bone_bound_to_one_layer_leaves_the_others_on_the_canvas() {
     let _ = e.render_frame();
     assert!(e.effects.get(a).is_none());
     assert!(e.effects.get(b).is_some());
+}
+
+#[test]
+fn the_pages_drawing_layers_show_their_thumbnails_and_its_rows_none() {
+    let mut e = bound();
+    let (r, g, a, b) = ids(&e);
+    e.open_bone_bindings();
+    let page = e.bone_bindings_page().unwrap();
+    let thumb = |id: Id| page.rows.iter().find(|x| x.id == id).unwrap().thumbnail;
+    assert_eq!(thumb(r), None);
+    assert!(thumb(g).is_some() && thumb(a).is_some() && thumb(b).is_some());
+    // A's block (40 to 80 of 400 × 300) shows in its thumbnail; B's is elsewhere
+    let side = 40;
+    let px = e.bone_binding_thumbnail(a, side, side).unwrap();
+    assert_eq!(px.len(), (side * side * 4) as usize);
+    let alpha_at = |px: &[u8], x: u32, y: u32| px[((y * side + x) * 4 + 3) as usize];
+    // the canvas covering 40 × 40 (its middle 300 × 300): A at 0 to 4 across, 5 to 10 down; B's
+    // place (20 to 25) clear in A's
+    assert!(alpha_at(&px, 2, 8) > 0, "A's block");
+    assert_eq!(alpha_at(&px, 22, 22), 0);
+    assert!(alpha_at(&e.bone_binding_thumbnail(b, side, side).unwrap(), 22, 22) > 0);
+    // the group's shows what it holds (A)
+    let gp = e.bone_binding_thumbnail(g, side, side).unwrap();
+    assert!(alpha_at(&gp, 2, 8) > 0);
+    // a row (and an unknown id) has none
+    assert!(e.bone_binding_thumbnail(r, side, side).is_none());
+    // painted again: the row's thumbnail number changes
+    let before = thumb(b);
+    e.current_drawing_mut().unwrap().layers[2].pixels.paste(10, 10, 4, 4, &[255; 64]);
+    let after = e.bone_bindings_page().unwrap().rows.iter().find(|x| x.id == b).unwrap().thumbnail;
+    assert_ne!(before, after);
 }

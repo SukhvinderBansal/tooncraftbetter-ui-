@@ -6,10 +6,13 @@
 //! layer record of its own in the project file, listed by the layer carrying it; its settings
 //! can have keyframes like any layer property, under the channel ids below.
 
+pub mod bend;
 mod cache;
+pub mod mesh;
 pub mod modifiers;
 pub mod render;
 mod stroke;
+pub mod warp;
 
 pub use cache::EffectCache;
 
@@ -17,6 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::bones::Bones;
 use crate::colour::Rgba;
+use crate::distort::Warp;
 use crate::geom::Vec2;
 use crate::keyframes::{FLOAT, INT, Keyframes, RGB, RGBA};
 use crate::project::Id;
@@ -140,8 +144,12 @@ pub enum EffectKind {
     Parallax { depth: f32 },
     /// A rig of bones bending the layer (see [`crate::bones`]).
     Bones(Bones),
-    /// A kind whose settings we don't use (perspective, mesh, warp, orient along the motion
-    /// path): it changes nothing, and its record is kept as it was read.
+    /// A grid of points bending the picture (see [`warp`]).
+    Warp(Warp),
+    /// Triangles between points carrying the picture (see [`mesh`]).
+    Mesh(mesh::Mesh),
+    /// A kind whose settings we don't use (perspective, orient along the motion path): it changes
+    /// nothing, and its record is kept as it was read.
     Other { kind: i64 },
 }
 
@@ -175,6 +183,8 @@ impl EffectKind {
             SPIN => EffectKind::Spin { speed: 1.0, clockwise: true },
             PARALLAX => EffectKind::Parallax { depth: 0.0 },
             BONES => EffectKind::Bones(Bones::default()),
+            WARP => EffectKind::Warp(Warp::default()),
+            MESH => EffectKind::Mesh(mesh::Mesh::default()),
             k => EffectKind::Other { kind: k },
         }
     }
@@ -194,6 +204,8 @@ impl EffectKind {
             EffectKind::Spin { .. } => SPIN,
             EffectKind::Parallax { .. } => PARALLAX,
             EffectKind::Bones(_) => BONES,
+            EffectKind::Warp(_) => WARP,
+            EffectKind::Mesh(_) => MESH,
             EffectKind::Other { kind } => *kind,
         }
     }
@@ -210,6 +222,8 @@ impl EffectKind {
                 | EffectKind::Sharpness { .. }
                 | EffectKind::Halftone { .. }
                 | EffectKind::Stroke { .. }
+                | EffectKind::Warp(_)
+                | EffectKind::Mesh(_)
         )
     }
 
@@ -224,6 +238,9 @@ impl EffectKind {
             EffectKind::Sharpness { amount } => *amount == 0.0,
             EffectKind::Pixelate { cell_size, .. } => *cell_size < 1,
             EffectKind::Halftone { size, .. } => !positive(*size),
+            EffectKind::Warp(w) => w.is_flat(),
+            // under three points or without a triangle the picture passes as it is
+            EffectKind::Mesh(m) => !m.draws(),
             k => !k.draws(),
         }
     }
@@ -243,8 +260,13 @@ impl EffectKind {
             EffectKind::Noise { .. } => &[("min", FLOAT), ("max", FLOAT)],
             EffectKind::Stroke { .. } => &[("sw", FLOAT), ("co", RGBA)],
             EffectKind::Spin { .. } => &[("sp", FLOAT)],
-            // a rig's channels are each bone's (`bones::channel`)
-            EffectKind::Parallax { .. } | EffectKind::Bones(_) | EffectKind::Other { .. } => &[],
+            // a rig's channels are each bone's (`bones::channel`), a warp's and a mesh's each
+            // point's (`warp::channel`, `mesh::channel`)
+            EffectKind::Parallax { .. }
+            | EffectKind::Bones(_)
+            | EffectKind::Warp(_)
+            | EffectKind::Mesh(_)
+            | EffectKind::Other { .. } => &[],
         }
     }
 
@@ -309,6 +331,8 @@ impl EffectKind {
             }
             EffectKind::Parallax { depth } => EffectKind::Parallax { depth: f("d", depth) },
             EffectKind::Bones(_) => EffectKind::Bones(Bones::read(v)),
+            EffectKind::Warp(_) => EffectKind::Warp(warp::read(v)),
+            EffectKind::Mesh(_) => EffectKind::Mesh(mesh::Mesh::read(v)),
             other => other,
         }
     }
@@ -362,6 +386,8 @@ impl EffectKind {
             }
             EffectKind::Parallax { depth } => vec![("d", Some(num(*depth)))],
             EffectKind::Bones(rig) => rig.keys(),
+            EffectKind::Warp(w) => warp::keys(w),
+            EffectKind::Mesh(m) => m.keys(),
             EffectKind::Other { .. } => Vec::new(),
         }
     }
@@ -506,6 +532,8 @@ impl Effect {
             EffectKind::Spin { speed, clockwise } => {
                 EffectKind::Spin { speed: finite(fl("sp", *speed), 0.0), clockwise: *clockwise }
             }
+            EffectKind::Warp(w) => EffectKind::Warp(warp::at(w, k, frame)),
+            EffectKind::Mesh(m) => EffectKind::Mesh(mesh::Mesh { shown: m.shown(k, frame), ..m.clone() }),
             other => other.clone(),
         }
     }

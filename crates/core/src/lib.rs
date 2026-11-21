@@ -31,6 +31,7 @@ mod keyframe_api;
 pub mod keys;
 pub mod library;
 mod library_import;
+mod mesh_api;
 pub mod palettes;
 mod path_api;
 pub mod projects;
@@ -91,6 +92,7 @@ pub use editor::{
     SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad, TimelineInfo, Tool,
     TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
 };
+pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,

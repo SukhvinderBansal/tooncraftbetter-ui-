@@ -321,8 +321,24 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
             crate::layers::disclosure(&p, rect, r.folded, under);
         }
         let shift = if r.holds { chrome::GROUP_SHIFT } else { 0.0 };
+        // a drawing's layer as the Layers panel shows it: its thumbnail over the checker, then its
+        // name; a row only its name
+        let name_x = match r.thumbnail {
+            Some(version) => {
+                let thumb = Rect::from_min_size(
+                    pos2(inner.left() + chrome::LAYER_THUMB_X + shift, row.top() + chrome::LAYER_THUMB_Y),
+                    vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
+                );
+                crate::timeline::checker(&p, thumb);
+                if let Some(t) = binding_thumbnail(ui, session, state, r.id, version) {
+                    p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                inner.left() + chrome::LAYER_NAME_X + shift
+            }
+            None => inner.left() + chrome::DISCLOSURE_X + shift + 8.0,
+        };
         p.text(
-            pos2(inner.left() + chrome::DISCLOSURE_X + shift + 8.0, row.center().y),
+            pos2(name_x, row.center().y),
             Align2::LEFT_CENTER,
             &r.name,
             FontId::proportional(15.0),
@@ -340,6 +356,27 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
             }
         }
     }
+}
+
+/// A Bone Bindings page layer's thumbnail as a texture, made again only when the layer changed.
+fn binding_thumbnail(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    id: u64,
+    version: u64,
+) -> Option<egui::TextureHandle> {
+    if let Some((v, texture)) = state.layer_thumbs.get(&id)
+        && *v == version
+    {
+        return Some(texture.clone());
+    }
+    let side = (chrome::LAYER_THUMB * ui.ctx().pixels_per_point()).round() as u32;
+    let t = session.bone_binding_thumbnail(id, side, side)?;
+    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+    let texture = ui.ctx().load_texture(format!("layer {id}"), image, egui::TextureOptions::LINEAR);
+    state.layer_thumbs.insert(id, (version, texture.clone()));
+    Some(texture)
 }
 
 /// A row of the Bone Hierarchy page in `row`, its ground starting `indent` in.

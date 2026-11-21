@@ -84,8 +84,10 @@ pub struct BoneGizmo {
     pub line_width: f32,
     pub spot: f32,
     /// Outlines round layers while binding them to the selected bone: the layer picked on the
-    /// canvas (#4D9DBF) and those the bone is bound to (#E3BA29).
+    /// canvas (#4D9DBF) and those the bone is bound to (#E3BA29); each closed outline is also
+    /// filled in its colour at `outline_tint` (a share of full strength).
     pub outlines: Vec<GizmoPolyline>,
+    pub outline_tint: f32,
 }
 
 /// A new bone's head goes on the selected bone's tail when the drag starts this near it.
@@ -108,6 +110,8 @@ pub const LINE_WIDTH: f32 = 1.5;
 pub const SPOT: f32 = 15.0;
 /// The bone menu's width.
 const MENU_WIDTH: f32 = 250.0;
+/// How strongly a binding outline's colour tints the layer inside it.
+pub const OUTLINE_TINT: f32 = 0.1;
 /// Shown once as a drag starts with effects hidden.
 pub const REST_NOTICE: &str = "Editing the rest pose";
 
@@ -491,6 +495,7 @@ impl Editor {
             line_width: LINE_WIDTH,
             spot: SPOT,
             outlines: self.binding_outlines(),
+            outline_tint: OUTLINE_TINT,
         })
     }
 

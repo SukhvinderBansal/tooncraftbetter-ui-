@@ -74,6 +74,12 @@ impl Session {
         self.edit(|e| e.reset_bone_bindings())
     }
 
+    /// The thumbnail of the Bone Bindings page's drawing layer `id`, `width` x `height` pixels.
+    pub fn bone_binding_thumbnail(&self, id: u64, width: u32, height: u32) -> Option<crate::Thumbnail> {
+        let (w, h) = (width.clamp(1, 1024), height.clamp(1, 1024));
+        self.edit(|e| e.bone_binding_thumbnail(id, w, h)).map(|pixels| crate::Thumbnail { width: w, height: h, pixels })
+    }
+
     /// A row's triangle on the page: what it holds folded away or shown (on the page alone).
     pub fn fold_bone_binding_row(&self, id: u64, folded: bool) {
         self.edit(|e| e.fold_bone_binding_row(id, folded));

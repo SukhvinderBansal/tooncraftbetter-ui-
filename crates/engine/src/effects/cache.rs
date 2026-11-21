@@ -20,6 +20,7 @@ use super::{EffectKind, drawn_at, render};
 use crate::bones::bind::{Bend, InScene};
 use crate::bones::{self, Follows};
 use crate::brush::BlendMode;
+use crate::effects::Effect;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
 use crate::groups::{block_end, hidden_by};
@@ -271,6 +272,44 @@ impl EffectCache {
         }
     }
 
+    /// Layer `l`'s effects drawing at `local` (at `at`), and the bend of the bones reaching it: the
+    /// first shown Mesh or Warp effect takes the bones for its points (the layer itself is then
+    /// left as it is); else see [`EffectCache::bones_of`].
+    fn effects_of(
+        &mut self,
+        scene: &Scene<'_>,
+        at: &InScene<'_>,
+        l: &DrawingLayer,
+        local: i64,
+    ) -> (Vec<EffectKind>, Option<Bend>) {
+        let Some(target) = l.effects.iter().find(|e| e.visible && bends_points(e)) else {
+            return (drawn_at(&l.effects, local), self.bones_of(scene, at, l));
+        };
+        let bend = at.effect_bend(scene.ids, target.id).and_then(|(_, bend)| {
+            let (row, time) = (scene.clip.layers.get(at.row)?, scene.times.get(at.row)?.as_ref()?);
+            bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true))
+        });
+        let area = l.content_bounds();
+        let effects = l
+            .effects
+            .iter()
+            .filter(|e| e.visible && e.kind.draws())
+            .map(|e| {
+                let mut k = e.at(local);
+                if let Some(bend) = bend.as_ref().filter(|_| e.id == target.id) {
+                    match &mut k {
+                        EffectKind::Warp(w) => *w = bend.warp_points(area, w),
+                        EffectKind::Mesh(m) => m.shown = bend.mesh_points(m.shown_points()),
+                        _ => {}
+                    }
+                }
+                k
+            })
+            .filter(|k| !k.is_identity())
+            .collect();
+        (effects, None)
+    }
+
     /// Where the bones reaching layer `l` (at `at`) carry it: a text or symbol layer placed (kept
     /// in `placed`); for a pixel, vector or path layer, its bend in its own space.
     fn bones_of(&mut self, scene: &Scene<'_>, at: &InScene<'_>, l: &DrawingLayer) -> Option<Bend> {
@@ -292,11 +331,21 @@ impl EffectCache {
         let frame = time.frame;
         let local = i64::from(frame) - i64::from(d.start);
         for (i, l) in d.layers.iter().enumerate().filter(|(_, l)| l.visible && !l.is_group()) {
-            let effects = drawn_at(&l.effects, local);
             // a layer bent by bones: a pixel layer's picture after its effects (as it is laid), a
-            // vector or path layer's points before them; a text or symbol layer carried whole
+            // vector or path layer's points before them; a text or symbol layer carried whole; or,
+            // with a Mesh or Warp effect, only that effect's points
             let at = InScene { clip: scene.clip, times: scene.times, row: r, drawing: d, layer: i };
-            let bend = self.bones_of(scene, &at, l);
+            let (effects, bend) = self.effects_of(scene, &at, l, local);
+            // a pixel layer whose only effect drawing is a mesh too small to draw shows nothing
+            if l.is_pixel() && empty_mesh_only(&l.effects) {
+                live.insert(l.id);
+                let key =
+                    Key { sources: vec![(fingerprint(&l.pixels), 0, [0; 6], Default::default())], effects, cap, bend };
+                if !self.made_from(l.id, &key) {
+                    self.entries.insert(l.id, (key, Some(Raster::new(l.pixels.width(), l.pixels.height()))));
+                }
+                continue;
+            }
             if effects.is_empty() && bend.is_none() {
                 continue;
             }
@@ -376,10 +425,25 @@ impl EffectCache {
     }
 }
 
+/// Whether effect `e` is one whose points the bones move (a Mesh or a Warp).
+fn bends_points(e: &Effect) -> bool {
+    matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_))
+}
+
+/// Whether the only effect of `list` that draws is a shown mesh with too few points or no
+/// triangle (a pixel layer is then drawn through no triangles at all).
+fn empty_mesh_only(list: &[Effect]) -> bool {
+    let mut drawing = list.iter().filter(|e| e.visible && e.kind.draws());
+    match (drawing.next(), drawing.next()) {
+        (Some(e), None) => matches!(&e.kind, EffectKind::Mesh(m) if !m.draws()),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::{self, Effect};
+    use crate::effects;
     use crate::project::Project;
 
     #[test]
@@ -405,6 +469,42 @@ mod tests {
         // a frame with no drawing there: let go
         cache.update(clip, 5, 2048, &FileIds::default());
         assert!(cache.get(id).is_none());
+    }
+
+    #[test]
+    fn a_pixel_layer_whose_only_effect_is_a_mesh_too_small_to_draw_shows_nothing() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let mesh = Effect::new(p.new_id(), effects::MESH);
+        let clip = &mut p.scenes[0];
+        let l = &mut clip.layers[0].drawings[0].layers[0];
+        l.pixels.paste(20, 20, 4, 4, &[255; 64]);
+        l.effects.push(mesh);
+        let id = l.id;
+        let mut cache = EffectCache::default();
+        cache.update(clip, 1, 2048, &FileIds::default());
+        assert!(cache.get(id).is_some_and(|r| r.painted_bounds().is_empty()));
+        // with three points round the block it draws the block through its triangle(s)
+        if let EffectKind::Mesh(m) = &mut clip.layers[0].drawings[0].layers[0].effects[0].kind {
+            m.points = vec![
+                crate::geom::Vec2::new(10.0, 10.0),
+                crate::geom::Vec2::new(40.0, 10.0),
+                crate::geom::Vec2::new(10.0, 40.0),
+                crate::geom::Vec2::new(40.0, 40.0),
+            ];
+            m.triangulate();
+        }
+        cache.update(clip, 1, 2048, &FileIds::default());
+        assert_eq!(cache.get(id).unwrap().pixel(21, 21)[3], 255);
+        // a blur beside it: the empty mesh passes the picture on (the blur drawn)
+        let blur = Effect::new(p.new_id(), effects::GAUSSIAN_BLUR);
+        let clip = &mut p.scenes[0];
+        let l = &mut clip.layers[0].drawings[0].layers[0];
+        if let EffectKind::Mesh(m) = &mut l.effects[0].kind {
+            *m = effects::mesh::Mesh::default();
+        }
+        l.effects.push(blur);
+        cache.update(clip, 1, 2048, &FileIds::default());
+        assert!(cache.get(id).unwrap().pixel(21, 21)[3] > 0);
     }
 
     #[test]

@@ -18,7 +18,11 @@ pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     let p = ui.painter().with_clip_rect(canvas);
     // the layers being bound: the one picked and those bound, outlined under the bones
     for o in &g.outlines {
-        p.add(egui::Shape::line(o.points.iter().map(at).collect(), Stroke::new(o.width, c(o.colour))));
+        let ring: Vec<Pos2> = o.points.iter().map(at).collect();
+        // tinted inside (a closed box: its last point is its first)
+        let inside = ring.get(..ring.len().saturating_sub(1)).unwrap_or_default().to_vec();
+        p.add(egui::Shape::convex_polygon(inside, c(o.colour).gamma_multiply(g.outline_tint), Stroke::NONE));
+        p.add(egui::Shape::line(ring, Stroke::new(o.width, c(o.colour))));
     }
     let (plain, chosen) = (c(g.colour), c(g.selected_colour));
     for k in &g.bones {

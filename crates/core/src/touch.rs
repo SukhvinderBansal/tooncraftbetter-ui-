@@ -212,6 +212,7 @@ impl Touches {
                                 | crate::editor::Tool::Path
                                 | crate::editor::Tool::Text
                                 | crate::editor::Tool::Bone
+                                | crate::editor::Tool::Mesh
                         );
                     if takes && self.drawing.is_none() && !self.held {
                         self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));

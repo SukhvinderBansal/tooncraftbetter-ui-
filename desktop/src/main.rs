@@ -16,6 +16,7 @@ mod export;
 mod guides;
 mod icons;
 mod layers;
+mod mesh;
 mod paths;
 mod popovers;
 mod projects;

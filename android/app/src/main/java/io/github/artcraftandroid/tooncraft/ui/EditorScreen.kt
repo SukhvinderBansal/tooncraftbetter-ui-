@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.GuideMenu
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
@@ -90,6 +91,8 @@ fun EditorScreen(vm: CanvasViewModel) {
     var layersOpen by remember { mutableStateOf(false) }
     var propertiesOpen by remember { mutableStateOf(false) }
     var propertiesTab by remember { mutableIntStateOf(0) }
+    // the Edit Guides page (opened by the menu or its key) shows in the Properties column
+    LaunchedEffect(vm.version) { if (s.editingGuides()) propertiesOpen = true }
     var popover by remember { mutableStateOf<Popover?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var menuRow by remember { mutableStateOf(0) }
@@ -142,6 +145,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         // the camera's outline (and its darkened outside), then the transform tool's gizmo over the
         // canvas, under the bars
         CameraOverlayView(s, vm)
+        // the drawing guide, the ruler and their handles
+        GuideOverlayView(s, vm)
         TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
         // the outline of the area the selection tool is drawing
         SelectionOutlineOverlay(s, vm)
@@ -250,7 +255,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         notice?.let { (text, count) -> Notice(text, count) { notice = null } }
 
         when (popover) {
-            Popover.MENU -> MenuPopover(onPick = { item ->
+            Popover.MENU -> MenuPopover(s.guideMenu(), onPick = { item ->
                 when (item) {
                     "Projects" -> vm.toProjects()
                     "Library" -> vm.openLibrary()
@@ -258,7 +263,14 @@ fun EditorScreen(vm: CanvasViewModel) {
                     "Export" -> vm.openExport()
                     "Flip Canvas X" -> s.flipCanvas(true)
                     "Flip Canvas Y" -> s.flipCanvas(false)
+                    "Enable Guides" -> s.toggleGuides()
+                    "Enable Ruler" -> s.toggleRuler()
+                    "Edit Guides" -> {
+                        s.editGuides()
+                        propertiesOpen = true
+                    }
                 }
+                vm.changed()
                 popover = null
             }) { popover = null }
             Popover.FPS -> FpsPopover(s, vm, w, h, tl) { popover = null }
@@ -592,16 +604,18 @@ fun Scrim(onClose: () -> Unit) {
 }
 
 @Composable
-private fun MenuPopover(onPick: (String) -> Unit, onClose: () -> Unit) {
+private fun MenuPopover(words: GuideMenu, onPick: (String) -> Unit, onClose: () -> Unit) {
     val t = Look.theme
     Scrim(onClose)
     val groups = listOf(listOf("Projects", "Library"), listOf("Export", "Settings", "Help"), listOf("Flip Canvas X", "Flip Canvas Y"), listOf("Enable Guides", "Enable Ruler", "Edit Guides"))
+    // the guides' and the ruler's rows say what a tap does now (the core's words)
+    val shown = { item: String -> if (item == "Enable Guides") words.guides else if (item == "Enable Ruler") words.ruler else item }
     Column(Modifier.offset(10.dp, 64.dp).size(200.dp, (16 + 38 * 10 + 27).dp).popoverCard().blockTouches().padding(vertical = 8.dp)) {
         groups.forEachIndexed { g, items ->
             if (g > 0) Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(rgb(t.separator)))
             for (item in items) {
                 Box(Modifier.fillMaxWidth().height(38.dp).clickable { onPick(item) }.padding(start = 53.5.dp), contentAlignment = Alignment.CenterStart) {
-                    Label(item, 16.3f, rgb(t.menuLabel))
+                    Label(shown(item), 16.3f, rgb(t.menuLabel))
                 }
             }
         }

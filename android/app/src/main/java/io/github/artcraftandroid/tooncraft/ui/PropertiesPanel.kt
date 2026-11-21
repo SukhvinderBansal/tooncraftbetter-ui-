@@ -208,6 +208,8 @@ fun PropertiesPanel(
     At(left + 15.5f, top, 200f, z.panelHeader) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Properties", 20.6f, rgb(t.panelTitle), semibold = true) }
     }
+    // the Edit Guides page takes the column while it is open
+    if (GuidesPage(s, vm, left, top, z.panelWidth, bottom, onColourWell)) return
     // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs
     val labels = remember(version) { s.propertyTabs() }
     val alone = labels.isEmpty()

@@ -611,9 +611,40 @@ private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, inden
         }
     }
     val shift = if (r.holds) z.groupShift else 0f
-    At(indent + z.disclosureX + shift + 8f, 0f, 260f, z.panelRow) {
+    // a drawing's layer as the Layers panel shows it: its thumbnail over the checker, then its name;
+    // a row only its name
+    val version = r.thumbnail
+    if (version != null) {
+        At(indent + z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
+            Canvas(Modifier.fillMaxSize()) {
+                checkerIn(0f, 0f, size.width, size.height)
+                val side = size.width.toInt()
+                val image = bindingThumbs.getOrPut(r.id to version) {
+                    s.boneBindingThumbnail(r.id, side.toUInt(), side.toUInt())?.let { t ->
+                        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+                        bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(t.pixels))
+                        bitmap.asImageBitmap()
+                    }
+                }
+                image?.let {
+                    drawImage(
+                        it,
+                        dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                        dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()),
+                    )
+                }
+            }
+        }
+    }
+    val nameX = if (version != null) indent + z.layerNameX + shift else indent + z.disclosureX + shift + 8f
+    At(nameX, 0f, 260f, z.panelRow) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink) }
     }
+}
+
+/** The Bone Bindings page's thumbnails, by layer and version (kept small: the last page's). */
+private val bindingThumbs = object : LinkedHashMap<Pair<ULong, ULong>, ImageBitmap?>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<ULong, ULong>, ImageBitmap?>?) = size > 64
 }
 
 /** A row of the Bone Hierarchy page, inside a box the row's size, its ground starting [indent] in. */

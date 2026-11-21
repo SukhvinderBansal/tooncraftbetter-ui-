@@ -154,6 +154,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         PathGizmoOverlay(s, vm)
         // the bone tool's bones over the rig's layer
         BoneGizmoOverlay(s, vm)
+        // the mesh tool's mesh over its layer
+        MeshGizmoOverlay(s, vm)
         // the text tool's box over the text being edited
         TextGizmoOverlay(s, vm)
 
@@ -196,7 +198,10 @@ fun EditorScreen(vm: CanvasViewModel) {
         // the tool bar: the bone tools while a rig is selected
         val boneBar = remember(version) { s.boneBar() }
         if (boneBar != null) BoneToolBar(s, vm, boneBar) { popover = null }
-        if (boneBar == null) tools().forEachIndexed { i, tool ->
+        // and the mesh tools while a mesh is
+        val meshBar = remember(version) { s.meshBar() }
+        if (meshBar != null) MeshToolBar(s, vm, meshBar) { popover = null }
+        if (boneBar == null && meshBar == null) tools().forEachIndexed { i, tool ->
             At(0f, z.topBar + i * z.button, z.button, z.button) {
                 IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
                     // a second tap on a brush tool opens the brush library, on the path tool Add Shape
@@ -326,6 +331,22 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (scalingAsk != null) {
             Alert(w, h, scalingAsk.title, scalingAsk.message, listOf("Cancel" to false, scalingAsk.confirm to true)) { choice ->
                 s.answerScalingPrompt(choice == 1)
+                vm.changed()
+            }
+        }
+        // Warp mode picked on a layer without a selection or a Warp effect: add one?
+        val warpAsk = remember(version) { s.warpPrompt() }
+        if (warpAsk != null) {
+            val buttons = mutableListOf("Cancel" to false, "Add Effect" to true)
+            if (warpAsk.editContents) buttons.add("Edit Layer Contents" to true)
+            Alert(w, h, warpAsk.title, warpAsk.message, buttons) { choice ->
+                s.answerWarpPrompt(
+                    when (choice) {
+                        1 -> io.github.artcraftandroid.tooncraft.core.WarpAnswer.ADD_EFFECT
+                        2 -> io.github.artcraftandroid.tooncraft.core.WarpAnswer.EDIT_LAYER_CONTENTS
+                        else -> io.github.artcraftandroid.tooncraft.core.WarpAnswer.CANCEL
+                    },
+                )
                 vm.changed()
             }
         }

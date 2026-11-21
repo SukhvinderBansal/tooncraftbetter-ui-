@@ -36,6 +36,8 @@ fun BoneGizmoOverlay(s: Session, vm: CanvasViewModel) {
                 moveTo(o(first).x, o(first).y)
                 for (p in l.points.drop(1)) lineTo(o(p).x, o(p).y)
             }
+            // tinted inside, then outlined
+            drawPath(path, rgb(l.colour).copy(alpha = g.outlineTint))
             drawPath(path, rgb(l.colour), style = Stroke(l.width * u))
         }
         val plain = rgb(g.colour)

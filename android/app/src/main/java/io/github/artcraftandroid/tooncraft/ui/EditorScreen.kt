@@ -59,6 +59,7 @@ import io.github.artcraftandroid.tooncraft.core.SymbolPath
 import io.github.artcraftandroid.tooncraft.core.crumbLayout
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
+import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
 import io.github.artcraftandroid.tooncraft.core.moreWidth
 import io.github.artcraftandroid.tooncraft.core.sliderWidth
 import io.github.artcraftandroid.tooncraft.core.timelineHeightWithKeys
@@ -66,7 +67,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -114,6 +115,19 @@ fun EditorScreen(vm: CanvasViewModel) {
     var notice by remember { mutableStateOf<Pair<String, Int>?>(null) }
     LaunchedEffect(version) {
         s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
+    }
+
+    // a Liquify stroke goes on while the pen rests: the frames step it
+    val liquifying = remember(version) { s.liquifyWantsFrames() }
+    LaunchedEffect(liquifying) {
+        while (liquifying) {
+            withFrameNanos { }
+            if (s.tick()) vm.changed()
+            if (!s.liquifyWantsFrames()) {
+                vm.changed()
+                break
+            }
+        }
     }
 
     // playback steps on every frame the display shows
@@ -206,7 +220,11 @@ fun EditorScreen(vm: CanvasViewModel) {
                 IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
                     // a second tap on a brush tool opens the brush library, on the path tool Add Shape
                     val again = s.tapTool(tool)
-                    if (again && tool.hasBrush()) {
+                    if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
+                        // while it liquifies, Liquify's popover in place of the brush library
+                        popover = if (popover == Popover.LIQUIFY) null else Popover.LIQUIFY
+                        anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+                    } else if (again && tool.hasBrush()) {
                         if (popover == Popover.BRUSHES) {
                             popover = null
                         } else {
@@ -217,7 +235,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                     } else if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.PATH) {
                         popover = if (popover == Popover.ADD_SHAPE) null else Popover.ADD_SHAPE
                         anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
-                    } else if (popover == Popover.BRUSHES || popover == Popover.ADD_SHAPE) {
+                    } else if (popover == Popover.BRUSHES || popover == Popover.ADD_SHAPE || popover == Popover.LIQUIFY) {
                         popover = null
                     }
                     vm.changed()
@@ -314,6 +332,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
+            Popover.LIQUIFY -> LiquifyPopover(s, vm, h, anchor.y) { popover = null }
             Popover.SCALING_MODES -> ScalingModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.RESIZING_FILTERS -> ResizingFilterList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.SELECTION_MODES -> SelectionModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
@@ -438,8 +457,12 @@ private fun TopBar(
     val names = if (fill) listOf("Threshold", "More") else listOf("Size", "Strength")
     val secondW = if (fill) moreW else sw
     val drop = if (labels) z.labelsSliderDrop else 0f
+    // the smudge tool's Liquify button before the sliders, on a pixel layer
+    val liquifyButton = remember(vm.version) { s.liquifyButton() }
+    val liquifyShown = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && liquifyButton.shown
+    val firstLeft = if (liquifyShown) liquifyOptionLeft(w, w) else sizeLeft
     if (labels) {
-        val tabLeft = sizeLeft - 30f
+        val tabLeft = firstLeft - 30f
         Canvas(Modifier.offset((tabLeft - 10f).dp, 0.dp).size((w - z.sideBar - tabLeft + 10f).dp, (z.topBar + z.labelsTab).dp).blockTouches()) {
             val u = density
             val fill = rgb(t.background2)
@@ -486,8 +509,9 @@ private fun TopBar(
                 vm.changed()
             }
         }
+        if (liquifyShown) LiquifyButton(s, vm, w, drop, labels) {}
     }
-    At(sizeLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
+    At(firstLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onLabels)) {
             val c = center
             val u = density

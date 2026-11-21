@@ -195,7 +195,7 @@ fun SettingsCard(
 
 /** One row of an effect's settings card. */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     s: Session,
     vm: CanvasViewModel,
     x: Float,

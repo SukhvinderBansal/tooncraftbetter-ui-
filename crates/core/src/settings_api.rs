@@ -451,6 +451,7 @@ impl State {
         self.editor.set_merge_after_paste(p.on(Pref::MergeAfterPaste));
         self.editor.set_library_insert(p.index(Pref::NewDrawingStart) == 0, p.on(Pref::ImagesIntoDrawing));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
+        self.editor.set_only_selected_effect(p.on(Pref::OnlySelectedEffect));
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
         self.editor.set_follow_camera(p.on(Pref::FollowCamera));
         self.editor.set_pivot_editing(p.on(Pref::PivotEditing));

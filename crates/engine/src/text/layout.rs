@@ -10,7 +10,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 use super::TextAlign;
 use super::fonts::{self, FaceEntry, Font};
 use crate::colour::Rgba;
-use crate::geom::{IRect, Vec2};
+use crate::geom::{Affine, IRect, Vec2};
 use crate::raster::Raster;
 use crate::vector::path::{FLATNESS, PathPoint, Subpath, flatten_all};
 use crate::vector::render::{Lay, lay};
@@ -504,10 +504,18 @@ pub fn shows(c: Rgba) -> bool {
 /// Draws a laid-out text into `target`: each glyph filled with `fill` (none when it is clear) and
 /// then stroked with `stroke` along its outline, `layout.pad` × 2 wide, centred on it.
 pub fn draw(target: &mut Raster, layout: &TextLayout, font: &Font, fill: Rgba, stroke: Rgba) {
+    draw_mapped(target, layout, font, (fill, stroke), Affine::IDENTITY);
+}
+
+/// As [`draw`], the text moved, turned or scaled by `m` on its way into `target` (its stroke's
+/// width scaled with it).
+pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, font: &Font, (fill, stroke): (Rgba, Rgba), m: Affine) {
     let clip = IRect::from_size(target.width(), target.height());
-    let width = layout.pad * 2.0;
+    let width = layout.pad * 2.0 * m.scale_factor();
     let stroked = width > 0.0 && shows(stroke);
+    let identity = m == Affine::IDENTITY;
     for subpaths in outlines(layout, font) {
+        let subpaths: Vec<Subpath> = if identity { subpaths } else { subpaths.iter().map(|p| p.mapped(m)).collect() };
         if shows(fill) {
             let cov = coverage(&flatten_all(&subpaths, FLATNESS), FillRule::NonZero, clip);
             lay(target, &cov, fill, Lay::Over);

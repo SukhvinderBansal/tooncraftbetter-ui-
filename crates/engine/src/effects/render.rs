@@ -106,82 +106,97 @@ fn resize_axis(img: &Img, n: usize, across: bool) -> Img {
     let (len, other) = if across { (img.w, img.h) } else { (img.h, img.w) };
     let (w, h) = if across { (n, img.h) } else { (img.w, n) };
     let mut out = Img::new(w, h);
-    if len == 0 {
+    if len == 0 || other == 0 {
         return out;
     }
     let k = len as f32 / n as f32;
     let get = |i: usize, j: usize| {
         if across { img.clamped(i as isize, j as isize) } else { img.clamped(j as isize, i as isize) }
     };
-    for j in 0..other {
-        for i in 0..n {
-            let mut sum = CLEAR;
-            if k > 1.0 {
-                // the input span this pixel covers, the end pixels in part
-                let (a, b) = (i as f32 * k, (i + 1) as f32 * k);
-                let mut x = a.floor();
-                while x < b {
-                    let wgt = (b.min(x + 1.0) - a.max(x)).max(0.0);
-                    let p = get(x as usize, j);
-                    for (s, v) in sum.iter_mut().zip(p) {
-                        *s += v * wgt;
-                    }
-                    x += 1.0;
+    fill_rows(&mut out.px, w, &|x, y| {
+        // `i` along the axis resized, `j` across it
+        let (i, j) = if across { (x, y) } else { (y, x) };
+        let mut sum = CLEAR;
+        if k > 1.0 {
+            // the input span this pixel covers, the end pixels in part
+            let (a, b) = (i as f32 * k, (i + 1) as f32 * k);
+            let mut at = a.floor();
+            while at < b {
+                let wgt = (b.min(at + 1.0) - a.max(at)).max(0.0);
+                let p = get(at as usize, j);
+                for (s, v) in sum.iter_mut().zip(p) {
+                    *s += v * wgt;
                 }
-                for s in &mut sum {
-                    *s /= k;
-                }
-            } else {
-                let c = (i as f32 + 0.5) * k - 0.5;
-                let c0 = c.floor();
-                let t = c - c0;
-                let (p, q) = (get(c0.max(0.0) as usize, j), get((c0 + 1.0).max(0.0) as usize, j));
-                for ((s, a), b) in sum.iter_mut().zip(p).zip(q) {
-                    *s = a + (b - a) * t;
-                }
+                at += 1.0;
             }
-            let at = if across { j * w + i } else { i * w + j };
-            if let Some(o) = out.px.get_mut(at) {
-                *o = sum;
+            for s in &mut sum {
+                *s /= k;
+            }
+        } else {
+            let c = (i as f32 + 0.5) * k - 0.5;
+            let c0 = c.floor();
+            let t = c - c0;
+            let (p, q) = (get(c0.max(0.0) as usize, j), get((c0 + 1.0).max(0.0) as usize, j));
+            for ((s, a), b) in sum.iter_mut().zip(p).zip(q) {
+                *s = a + (b - a) * t;
             }
         }
-    }
+        sum
+    });
     out
 }
 
-/// Fills `out` (rows of `w` pixels) by `f(x, y)`, the rows shared among threads when large.
-fn fill_rows(out: &mut [[f32; 4]], w: usize, f: &(dyn Fn(usize, usize) -> [f32; 4] + Sync)) {
+/// How many threads a large picture is shared among.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+}
+
+/// Runs `f` on bands of `out`'s rows (rows of `w` pixels; `f` is given the band's first row and
+/// its pixels), the bands shared among threads when the picture is large. There are more bands
+/// than threads, taken in turn, so that threads whose bands hold little take more.
+pub(super) fn in_bands(out: &mut [[f32; 4]], w: usize, f: &(dyn Fn(usize, &mut [[f32; 4]]) + Sync)) {
     let w = w.max(1);
     let rows = out.len() / w;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-    if out.len() < 1 << 15 || threads < 2 {
-        for (y, row) in out.chunks_mut(w).enumerate() {
-            for (x, p) in row.iter_mut().enumerate() {
-                *p = f(x, y);
-            }
-        }
+    let threads = threads();
+    if out.len() < 1 << 15 || threads < 2 || rows < 2 {
+        f(0, out);
         return;
     }
-    let per = rows.div_ceil(threads).max(1);
+    let per = rows.div_ceil(threads * 4).max(1);
+    let bands = std::sync::Mutex::new(out.chunks_mut(per * w).enumerate().collect::<Vec<_>>());
     std::thread::scope(|scope| {
-        for (n, part) in out.chunks_mut(per * w).enumerate() {
-            scope.spawn(move || {
-                for (dy, row) in part.chunks_mut(w).enumerate() {
-                    let y = n * per + dy;
-                    for (x, p) in row.iter_mut().enumerate() {
-                        *p = f(x, y);
-                    }
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let next = bands.lock().ok().and_then(|mut b| b.pop());
+                    let Some((n, band)) = next else { break };
+                    f(n * per, band);
                 }
             });
         }
     });
 }
 
+/// Fills `out` (rows of `w` pixels) by `f(x, y)`, the rows shared among threads when large.
+fn fill_rows(out: &mut [[f32; 4]], w: usize, f: &(dyn Fn(usize, usize) -> [f32; 4] + Sync)) {
+    let w = w.max(1);
+    in_bands(out, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w).enumerate() {
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = f(x, y0 + dy);
+            }
+        }
+    });
+}
+
 /// Each pixel of `img` made from itself by `f`.
 fn map_pixels(img: &mut Img, f: &(dyn Fn([f32; 4]) -> [f32; 4] + Sync)) {
-    for p in &mut img.px {
-        *p = f(*p);
-    }
+    let w = img.w;
+    in_bands(&mut img.px, w, &|_, band| {
+        for p in band {
+            *p = f(*p);
+        }
+    });
 }
 
 /// Unpremultiplied colour of `p` (alpha floored at 2⁻²³) and its alpha.
@@ -331,12 +346,68 @@ pub fn full_size_scale(bounds: IRect, cap: u32) -> Option<f32> {
     (longest > 0 && !bounds.is_empty()).then(|| cap.max(4) as f32 / longest as f32)
 }
 
+/// Shapes (or what a group or row holds) drawn at the quality's full size: the picture their
+/// effects start from, kept while only the effects change (a warp being dragged).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FullPicture {
+    w: usize,
+    h: usize,
+    /// Premultiplied RGBA, row by row.
+    bytes: Vec<u8>,
+    /// Its top left corner in the layer's pixels, and its pixels per layer pixel.
+    origin: Vec2,
+    scale: f32,
+}
+
+impl FullPicture {
+    /// What lies in `bounds` (the layer's pixels) drawn by `draw` at the quality's full size (see
+    /// [`full_size_scale`]); `draw` is given the map from the layer's pixels onto the picture and
+    /// the picture's size. None for an empty box.
+    pub fn draw(bounds: IRect, cap: u32, draw: impl FnOnce(Affine, u32, u32) -> Raster) -> Option<FullPicture> {
+        let s = full_size_scale(bounds, cap)?;
+        let side = |v: u32| (v as f32 * s).ceil().clamp(1.0, cap.max(4) as f32) as u32;
+        let (w, h) = (side(bounds.width()), side(bounds.height()));
+        let origin = Vec2::new(bounds.x0 as f32, bounds.y0 as f32);
+        let m = Affine { a: s, b: 0.0, c: 0.0, d: s, e: -origin.x * s, f: -origin.y * s };
+        let bytes = draw(m, w, h).read_rect(IRect::new(0, 0, w as i32, h as i32));
+        Some(FullPicture { w: w as usize, h: h as usize, bytes, origin, scale: s })
+    }
+
+    /// Its size in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
+    /// Its pixels per layer pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The working picture it starts.
+    fn work(&self) -> Work {
+        let mut img = Img::new(self.w, self.h);
+        let (w, bytes) = (self.w, &self.bytes);
+        in_bands(&mut img.px, w, &|y0, band| {
+            let from = bytes.get(y0 * w * 4..).unwrap_or_default();
+            for (p, b) in band.iter_mut().zip(from.as_chunks::<4>().0) {
+                *p = b.map(|v| f32::from(v) / 255.0);
+            }
+        });
+        Work { img, origin: self.origin, scale: self.scale }
+    }
+
+    /// Runs `effects` on it, the result brought back to the pixels of a layer `width` × `height`.
+    pub fn apply(&self, (width, height): (u32, u32), effects: &[EffectKind], cap: u32, linear: [f32; 4]) -> Raster {
+        run_all(self.work(), effects, cap, linear, (width, height))
+    }
+}
+
 /// Runs `effects` on the shapes `art` (in a layer `width` × `height`), drawn at the quality's full
 /// size (see [`full_size_scale`]) rather than at the layer's pixels, the result brought back to them.
 /// None when there is nothing to draw differently.
 pub fn apply_art(
     art: &VectorArt,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     effects: &[EffectKind],
     cap: u32,
     linear: [f32; 4],
@@ -344,17 +415,8 @@ pub fn apply_art(
     if effects.is_empty() {
         return None;
     }
-    let bounds = art.bounds();
-    let s = full_size_scale(bounds, cap)?;
-    let (w, h) =
-        ((bounds.width() as f32 * s).ceil().max(1.0) as u32, (bounds.height() as f32 * s).ceil().max(1.0) as u32);
-    let origin = Vec2::new(bounds.x0 as f32, bounds.y0 as f32);
-    let m = Affine { a: s, b: 0.0, c: 0.0, d: s, e: -origin.x * s, f: -origin.y * s };
-    let drawn = art.mapped(m).render(w, h);
-    let bytes = drawn.read_rect(IRect::new(0, 0, w as i32, h as i32));
-    let px = bytes.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect();
-    let work = Work { img: Img { w: w as usize, h: h as usize, px }, origin, scale: s };
-    Some(run_all(work, effects, cap, linear, (width, height)))
+    let full = FullPicture::draw(art.bounds(), cap, |m, w, h| art.mapped(m).render(w, h))?;
+    Some(full.apply(size, effects, cap, linear))
 }
 
 /// Runs `effects` (in order; see [`super::drawn_at`]) on `layer`'s painted part. `linear` is the
@@ -386,21 +448,56 @@ fn run_all(mut work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], (
     for kind in effects {
         let (l, t, r, b) = growth(kind, (work.scale, work.origin), linear, (work.img.w, work.img.h));
         let grown = (work.img.w + l + r).max(work.img.h + t + b);
-        if grown > cap - 2 {
-            work.shrink((cap - 2) as f32 / grown as f32);
-        }
-        let shift = run(kind, &mut work, linear);
+        let fit = if grown > cap - 2 { (cap - 2) as f32 / grown as f32 } else { 1.0 };
+        // a warp, a perspective or a mesh draws its picture that much smaller itself (one pass);
+        // the others work on the picture made smaller first
+        let shift = match run_in_place(kind, &mut work, linear, fit) {
+            Some((l, t)) => Vec2::new(l as f32, t as f32),
+            None => bend_pass(kind, &mut work, fit),
+        };
         work.origin = work.origin - shift * (1.0 / work.scale);
     }
     place(work, width, height)
 }
 
-/// The working picture put back on a picture of the layer's size (first brought down to about the
-/// layer's pixels, each one the average of what it covers, when it was worked on larger).
-fn place(mut work: Work, width: u32, height: u32) -> Raster {
-    if work.scale > 1.0 {
-        work.shrink(1.0 / work.scale);
-    }
+/// `img` (its top left at `origin` in the layer's pixels, `s` of its pixels to one of the layer's,
+/// `s` above 1) brought to the layer's pixels from (`x0`, `y0`), `w` × `h` of them: each the average
+/// of the part of `img` it covers (clear past its edges), across and then down.
+fn averaged(img: &Img, origin: Vec2, s: f32, (x0, y0): (i32, i32), (w, h): (usize, usize)) -> Img {
+    // the sum of `get` over the span `a..b` (the end pixels in part), shared by `s`
+    let gather = |a: f32, b: f32, len: usize, get: &dyn Fn(usize) -> [f32; 4]| {
+        let mut sum = CLEAR;
+        let end = b.min(len as f32);
+        let mut at = a.floor().max(0.0);
+        while at < end {
+            let wgt = (b.min(at + 1.0) - a.max(at)).max(0.0);
+            for (t, v) in sum.iter_mut().zip(get(at as usize)) {
+                *t += v * wgt;
+            }
+            at += 1.0;
+        }
+        sum.map(|v| v / s)
+    };
+    let span = |p: usize, start: i32, o: f32| {
+        let p = p as f32 + start as f32 - o;
+        (p * s, (p + 1.0) * s)
+    };
+    let mut across = Img::new(w, img.h);
+    fill_rows(&mut across.px, w, &|x, y| {
+        let (a, b) = span(x, x0, origin.x);
+        gather(a, b, img.w, &|i| img.at(i as isize, y as isize))
+    });
+    let mut out = Img::new(w, h);
+    fill_rows(&mut out.px, w, &|x, y| {
+        let (a, b) = span(y, y0, origin.y);
+        gather(a, b, across.h, &|j| across.at(x as isize, j as isize))
+    });
+    out
+}
+
+/// The working picture put back on a picture of the layer's size: each of the layer's pixels the
+/// average of what it covers when it was worked on larger, else mixed from the pixels round it.
+fn place(work: Work, width: u32, height: u32) -> Raster {
     let mut out = Raster::new(width, height);
     let s = work.scale;
     let (ox, oy) = (work.origin.x, work.origin.y);
@@ -408,19 +505,27 @@ fn place(mut work: Work, width: u32, height: u32) -> Raster {
     let y0 = oy.floor().max(0.0) as i32;
     let x1 = (ox + work.img.w as f32 / s).ceil().min(width as f32) as i32;
     let y1 = (oy + work.img.h as f32 / s).ceil().min(height as f32) as i32;
-    if x1 <= x0 || y1 <= y0 {
+    if x1 <= x0 || y1 <= y0 || s.is_nan() || s <= 0.0 {
         return out;
     }
-    let exact = s == 1.0 && ox.fract() == 0.0 && oy.fract() == 0.0;
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let placed = if s > 1.0 {
+        averaged(&work.img, work.origin, s, (x0, y0), (w, h))
+    } else {
+        let exact = s == 1.0 && ox.fract() == 0.0 && oy.fract() == 0.0;
+        let mut placed = Img::new(w, h);
+        fill_rows(&mut placed.px, w, &|x, y| {
+            let (x, y) = (x as i32 + x0, y as i32 + y0);
+            if exact {
+                work.img.at((x as f32 - ox) as isize, (y as f32 - oy) as isize)
+            } else {
+                work.img.bilinear((x as f32 + 0.5 - ox) * s, (y as f32 + 0.5 - oy) * s, false)
+            }
+        });
+        placed
+    };
     let mut bytes = vec![0u8; w * h * 4];
-    for (i, p) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = ((i % w) as i32 + x0, (i / w) as i32 + y0);
-        let v = if exact {
-            work.img.at((x as f32 - ox) as isize, (y as f32 - oy) as isize)
-        } else {
-            work.img.bilinear((x as f32 + 0.5 - ox) * s, (y as f32 + 0.5 - oy) * s, false)
-        };
+    for (p, &v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&placed.px) {
         let a = v[3].clamp(0.0, 1.0);
         for (k, (o, c)) in p.iter_mut().zip(v).enumerate() {
             // premultiplied: no colour above its alpha
@@ -470,32 +575,22 @@ fn redrawn(work: &mut Work, tris: &[super::bend::Tri], rect: [f32; 4], clamp: bo
     Vec2::new(-x0, -y0)
 }
 
-/// Runs one effect on the working picture; how far it grew on the left and top (negative where it
-/// shrank).
-fn run(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Vec2 {
-    let shift = |l: usize, t: usize| Vec2::new(l as f32, t as f32);
-    run_in_place(kind, work, linear).map_or_else(|| bend_pass(kind, work), |(l, t)| shift(l, t))
-}
-
 /// A warp, a perspective or a mesh carrying the working picture (the warp's and the perspective's
-/// box: the whole of it; the mesh's points in the layer's pixels); how far its corner moved.
-fn bend_pass(kind: &EffectKind, work: &mut Work) -> Vec2 {
-    let (w, h) = (work.img.w, work.img.h);
-    match kind {
-        EffectKind::Warp(warp) => {
-            let tris = super::bend::warp_tris(warp, [0.0, 0.0, w as f32, h as f32]);
-            redrawn(work, &tris, warp_rect(warp, (w, h)), true)
-        }
-        EffectKind::Perspective(p) => {
-            let tris = super::bend::perspective_tris(p, [0.0, 0.0, w as f32, h as f32]);
-            redrawn(work, &tris, perspective_rect(p, (w, h)), true)
-        }
+/// box: the whole of it; the mesh's points in the layer's pixels), drawn `fit` times as large (below
+/// 1 when it would pass the quality's size); how far its corner moved.
+fn bend_pass(kind: &EffectKind, work: &mut Work, fit: f32) -> Vec2 {
+    let (w, h) = (work.img.w as f32, work.img.h as f32);
+    let (scale, origin) = (work.scale, work.origin);
+    let mut tris = match kind {
+        EffectKind::Warp(warp) => super::bend::warp_tris(warp, [0.0, 0.0, w, h]),
+        EffectKind::Perspective(p) => super::bend::perspective_tris(p, [0.0, 0.0, w, h]),
         EffectKind::Mesh(m) => {
-            let Some(rect) = mesh_rect(m, work.scale, work.origin) else { return Vec2::ZERO };
-            let to_work = |p: Vec2| (p - work.origin) * work.scale;
+            if !m.draws() {
+                return Vec2::ZERO;
+            }
+            let to_work = |p: Vec2| (p - origin) * scale;
             let shown = m.shown_points();
-            let tris: Vec<super::bend::Tri> = m
-                .triangles()
+            m.triangles()
                 .filter_map(|t| {
                     let rest = t.map(|i| m.points.get(i).copied().map(to_work));
                     let now = t.map(|i| shown.get(i).copied().map(to_work));
@@ -506,16 +601,38 @@ fn bend_pass(kind: &EffectKind, work: &mut Work) -> Vec2 {
                         depth: 0.0,
                     })
                 })
-                .collect();
-            redrawn(work, &tris, rect, false)
+                .collect()
         }
-        _ => Vec2::ZERO,
+        _ => return Vec2::ZERO,
+    };
+    let fit = if fit.is_finite() && fit > 0.0 { fit.min(1.0) } else { 1.0 };
+    for t in &mut tris {
+        t.to = t.to.map(|p| p * fit);
     }
+    let rect = match kind {
+        EffectKind::Mesh(m) => mesh_rect(m, scale * fit, origin),
+        EffectKind::Warp(warp) => Some(warp_rect(warp, (work.img.w, work.img.h)).map(|v| v * fit)),
+        EffectKind::Perspective(p) => Some(perspective_rect(p, (work.img.w, work.img.h)).map(|v| v * fit)),
+        _ => None,
+    };
+    let Some(rect) = rect else { return Vec2::ZERO };
+    let rect = [rect[0].floor(), rect[1].floor(), rect[2].ceil(), rect[3].ceil()];
+    // the warp and the perspective repeat their edge pixels past their box; the mesh doesn't
+    let clamp = !matches!(kind, EffectKind::Mesh(_));
+    let shift = redrawn(work, &tris, rect, clamp);
+    work.scale *= fit;
+    shift
 }
 
-/// Runs one effect that works on the picture where it is; how far it grew on the left and top
-/// (none for a warp or a mesh, which move it).
-fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Option<(usize, usize)> {
+/// Runs one effect that works on the picture where it is (made `fit` times as large first); how far
+/// it grew on the left and top (none for a warp, a perspective or a mesh, which move it).
+fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4], fit: f32) -> Option<(usize, usize)> {
+    if matches!(kind, EffectKind::Warp(_) | EffectKind::Mesh(_) | EffectKind::Perspective(_)) {
+        return None;
+    }
+    if fit < 1.0 {
+        work.shrink(fit);
+    }
     let s = work.scale;
     let size = (work.img.w, work.img.h);
     Some(match kind {
@@ -562,7 +679,6 @@ fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4]) -> Option<
             super::stroke::stroke(&mut work.img, width * s, *align, *colour, *anti_alias);
             (p, p)
         }
-        EffectKind::Warp(_) | EffectKind::Mesh(_) | EffectKind::Perspective(_) => return None,
         _ => (0, 0),
     })
 }

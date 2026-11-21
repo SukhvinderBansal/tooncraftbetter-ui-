@@ -305,6 +305,22 @@ impl TextArt {
         r
     }
 
+    /// Draws what it shows at `local` (keys `keys`) moved, turned or scaled by `m` into a clear
+    /// picture `width` × `height` (the layer's pixels drawn at another size).
+    pub fn draw_mapped(
+        &self,
+        keys: &Keyframes,
+        local: i64,
+        m: crate::geom::Affine,
+        (width, height): (u32, u32),
+    ) -> Raster {
+        let mut r = Raster::new(width, height);
+        if let Some((laid, style, font)) = self.lay_out(keys, local) {
+            layout::draw_mapped(&mut r, &laid, &font, (style.colour, style.stroke_colour), m);
+        }
+        r
+    }
+
     /// The box round what it showed last (its stroke included), in its own pixels.
     pub fn bounds(&self) -> IRect {
         self.laid.bounds()

@@ -104,6 +104,21 @@ impl Session {
         self.edit(|e| e.pick_key_row(row.map(|r| r as usize)));
     }
 
+    /// A tap on property row `row`: picks it; true when it was picked already (its menu opens).
+    pub fn tap_key_row(&self, row: u32) -> bool {
+        self.edit(|e| e.tap_key_row(row as usize))
+    }
+
+    /// What the picked property row's menu offers, in its groups.
+    pub fn key_row_menu(&self) -> Vec<Vec<crate::editor::KeyRowAction>> {
+        self.edit(|e| e.key_row_menu())
+    }
+
+    /// Runs the picked property row's menu action.
+    pub fn key_row_action(&self, action: crate::editor::KeyRowAction) -> bool {
+        self.edit(|e| e.key_row_action(action))
+    }
+
     /// Picks the key of row `row` on frame `frame`.
     pub fn pick_key(&self, row: u32, frame: u32) -> bool {
         self.edit(|e| e.pick_key(row as usize, frame))

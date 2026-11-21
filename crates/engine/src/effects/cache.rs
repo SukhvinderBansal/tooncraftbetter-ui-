@@ -16,6 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use super::render::FullPicture;
 use super::{EffectKind, drawn_at, render};
 use crate::bones::bind::{Bend, InScene, RowInScene};
 use crate::bones::{self, Follows};
@@ -24,15 +25,27 @@ use crate::effects::Effect;
 use crate::geom::{Affine, IRect};
 use crate::group_loop::RowTime;
 use crate::groups::{block_end, hidden_by};
+use crate::keyframes::Keyframes;
 use crate::layered::{Layered, clip_part, composite, drawing_part, lay, row_items};
 use crate::mask::Masking;
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
 use crate::projfile::FileIds;
 use crate::raster::Raster;
-use crate::transform::{is_identity, place};
+use crate::text::TextArt;
+use crate::transform::{is_identity, mapped_bounds, place};
+use crate::vector::VectorArt;
 
-/// A layer as it shows in its row: its picture, opacity, where it lies on the canvas and its mode.
-type Shown<'a> = (&'a Raster, f32, Affine, BlendMode);
+/// What a layer's picture can be drawn from again at another size: its shapes, or its text (with
+/// its keys, at its frame).
+#[derive(Clone, Copy)]
+enum Redraw<'a> {
+    Shapes(&'a VectorArt),
+    Text(&'a TextArt, &'a Keyframes, i64),
+}
+
+/// A layer as it shows in its row: its picture, opacity, where it lies on the canvas, its mode, and
+/// what it can be drawn from again at another size.
+type Shown<'a> = (&'a Raster, f32, Affine, BlendMode, Option<Redraw<'a>>);
 
 /// A row's turn and scale onto the canvas: none (rows aren't moved; their layers are).
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -72,7 +85,7 @@ fn fingerprint(r: &Raster) -> Vec<u64> {
 fn shape_of(items: &[Layered<Shown<'_>>], out: &mut Vec<u64>) {
     for item in items {
         match item {
-            Layered::One((r, opacity, m, mode)) => {
+            Layered::One((r, opacity, m, mode, _)) => {
                 out.push(1);
                 out.extend(fingerprint(r));
                 out.push(u64::from(opacity.to_bits()));
@@ -110,16 +123,74 @@ fn canvas(l: &DrawingLayer) -> (u32, u32) {
 }
 
 /// `items` laid together on a clear canvas `w` × `h`, each picture where its map puts it.
-fn laid_out(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> Raster {
+fn laid_out(items: &[Layered<Shown<'_>>], size: (u32, u32)) -> Raster {
+    laid_out_at(items, Affine::IDENTITY, size)
+}
+
+/// `items` laid together on a clear canvas `w` × `h`, each picture where its map and then `to` put
+/// it: shapes and text drawn again there (when `to` moves or scales them) rather than their
+/// pictures stretched.
+fn laid_out_at(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) -> Raster {
     let mut together = Raster::new(w, h);
-    composite(items, &mut together, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
-        if is_identity(m) && (r.width(), r.height()) == (w, h) {
-            lay(dst, r, opacity, mode);
-        } else {
-            lay(dst, &place(r, m, w, h, false), opacity, mode);
-        }
+    let plain = is_identity(to);
+    composite(items, &mut together, &|&(r, opacity, m, mode, redraw): &Shown<'_>, dst: &mut Raster| {
+        let m = if plain { m } else { m.then(to) };
+        let drawn = match redraw.filter(|_| !plain) {
+            Some(Redraw::Shapes(art)) => art.mapped(m).render(w, h),
+            Some(Redraw::Text(t, keys, local)) => t.draw_mapped(keys, local, m, (w, h)),
+            None if is_identity(m) && (r.width(), r.height()) == (w, h) => {
+                lay(dst, r, opacity, mode);
+                return;
+            }
+            None => place(r, m, w, h, false),
+        };
+        lay(dst, &drawn, opacity, mode);
     });
     together
+}
+
+/// The box round what `items` show on a canvas `w` × `h`.
+fn items_bounds(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> IRect {
+    fn walk(items: &[Layered<Shown<'_>>], out: &mut IRect) {
+        for item in items {
+            match item {
+                Layered::One((r, _, m, _, _)) => *out = out.union(mapped_bounds(*m, r.painted_bounds())),
+                Layered::Masked { base, members, .. } => {
+                    walk(base, out);
+                    walk(members, out);
+                }
+                Layered::Group { items, .. } => walk(items, out),
+            }
+        }
+    }
+    let mut out = IRect::EMPTY;
+    walk(items, &mut out);
+    out.intersect(IRect::from_size(w, h))
+}
+
+/// What the effects of a group or a row run over: what it holds drawn at the quality's full size,
+/// or laid out as it shows.
+enum Laid {
+    Full(FullPicture),
+    Plain(Raster),
+}
+
+/// What `items` (on a canvas `size`) give the effects to run over: drawn at the quality's full size
+/// when `full` asks (and they show something), else laid out as they show.
+fn laid_for(items: &[Layered<Shown<'_>>], size: (u32, u32), cap: u32, full: bool) -> Laid {
+    if full && let Some(p) = FullPicture::draw(items_bounds(items, size), cap, |m, w, h| laid_out_at(items, m, (w, h)))
+    {
+        return Laid::Full(p);
+    }
+    Laid::Plain(laid_out(items, size))
+}
+
+/// What a picture at full size was drawn from: the pictures under it (as a [`Key`]'s), the working
+/// size and the bend of bones.
+type FullKey = (Vec<Source>, u32, Option<Bend>);
+
+fn full_key(key: &Key) -> FullKey {
+    (key.sources.clone(), key.cap, key.bend.clone())
 }
 
 /// The pictures effects made, by the drawing layer's, row's or group's id; and where bones carry
@@ -128,6 +199,12 @@ fn laid_out(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> Raster {
 pub struct EffectCache {
     entries: HashMap<Id, (Key, Option<Raster>)>,
     placed: HashMap<Id, Affine>,
+    /// What layers, groups and rows whose effects work at the quality's full size show, drawn at
+    /// that size: kept while only their effects change (a warp being dragged draws only the warp).
+    full: HashMap<Id, (FullKey, FullPicture)>,
+    /// How many pictures were drawn at full size (for the tests).
+    #[cfg(test)]
+    draws: usize,
 }
 
 /// The scene being brought up to date: its rows' times, and the file's UUIDs (bones bound to layers
@@ -186,11 +263,12 @@ impl EffectCache {
             self.update_row_group(clip, frame, g, times.get(g).and_then(Option::as_ref), cap, &mut live);
         }
         self.entries.retain(|id, _| live.contains(id));
+        self.full.retain(|id, _| live.contains(id));
     }
 
     /// A picture laid as it is on the canvas, at `opacity` and `mode`: a group's effects' picture.
     fn effected(&self, id: Id, opacity: f32, mode: BlendMode) -> Option<Vec<Layered<Shown<'_>>>> {
-        self.get(id).map(|r| vec![Layered::One((r, opacity, Affine::IDENTITY, mode))])
+        self.get(id).map(|r| vec![Layered::One((r, opacity, Affine::IDENTITY, mode, None))])
     }
 
     /// The layers `range` of drawing `d` (shown by `row` at `time`) laid out where they show on the
@@ -204,11 +282,21 @@ impl EffectCache {
     ) -> Vec<Layered<Shown<'a>>> {
         let local = i64::from(time.frame) - i64::from(d.start);
         let layer = |l: &'a DrawingLayer| {
+            // a layer showing its own pixels can be drawn again from its shapes or text
+            let own = self.get(l.id);
+            let redraw = match own {
+                Some(_) => None,
+                None => l
+                    .shapes()
+                    .map(Redraw::Shapes)
+                    .or_else(|| l.text.as_ref().map(|t| Redraw::Text(t, &l.keyframes, local))),
+            };
             let shown: Shown<'a> = (
-                self.get(l.id).unwrap_or(&l.pixels),
+                own.unwrap_or(&l.pixels),
                 l.opacity_at(local),
                 self.world(row, l, time, local, fps, true),
                 l.blend.mode(),
+                redraw,
             );
             vec![Layered::One(shown)]
         };
@@ -233,9 +321,31 @@ impl EffectCache {
         self.entries.get(&id).is_some_and(|(k, _)| k == key)
     }
 
-    /// Keeps `id`'s picture of `key`'s effects run over `together` (what it holds laid together).
-    fn keep_group(&mut self, id: Id, key: Key, together: Raster) {
-        let made = render::apply(&together, &key.effects, key.cap, IDENTITY).or(Some(together));
+    /// Whether `id`'s effects work at the quality's full size on a picture kept from what `key`
+    /// names (only its effects changed).
+    fn full_from(&self, id: Id, key: &Key) -> bool {
+        render::needs_full_size(&key.effects) && self.full.get(&id).is_some_and(|(k, _)| *k == full_key(key))
+    }
+
+    /// Keeps `id`'s picture of `key`'s effects run over `laid` (what it holds laid together; none:
+    /// its picture at full size kept from before), on a canvas `size`.
+    fn keep_group(&mut self, id: Id, key: Key, laid: Option<Laid>, size: (u32, u32)) {
+        let made = match laid {
+            Some(Laid::Plain(together)) => {
+                self.full.remove(&id);
+                render::apply(&together, &key.effects, key.cap, IDENTITY).or(Some(together))
+            }
+            Some(Laid::Full(p)) => {
+                #[cfg(test)]
+                {
+                    self.draws += 1;
+                }
+                let made = p.apply(size, &key.effects, key.cap, IDENTITY);
+                self.full.insert(id, (full_key(&key), p));
+                Some(made)
+            }
+            None => self.full.get(&id).map(|(_, p)| p.apply(size, &key.effects, key.cap, IDENTITY)),
+        };
         self.entries.insert(id, (key, made));
     }
 
@@ -267,8 +377,10 @@ impl EffectCache {
         live.insert(group.id);
         let key = group_key(&self.rows_shown(clip, frame, inside.clone()), effects, cap);
         if !self.made_from(group.id, &key) {
-            let together = laid_out(&self.rows_shown(clip, frame, inside), size);
-            self.keep_group(group.id, key, together);
+            let full = render::needs_full_size(&key.effects);
+            let laid = (!self.full_from(group.id, &key))
+                .then(|| laid_for(&self.rows_shown(clip, frame, inside), size, cap, full));
+            self.keep_group(group.id, key, laid, size);
         }
     }
 
@@ -363,12 +475,13 @@ impl EffectCache {
                 let bent =
                     key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|b| bones::vector::bent_art(l.shapes()?, b));
                 let linear = [m.a, m.b, m.c, m.d];
-                // shapes under a pixelate, halftone, perspective, mesh or warp are worked on at the
-                // quality's full size
-                let art = bent.as_ref().or_else(|| l.shapes()).filter(|_| render::needs_full_size(&key.effects));
-                let made = match art {
-                    Some(art) => render::apply_art(art, size, &key.effects, cap, linear),
-                    None => {
+                // shapes and text under a pixelate, halftone, perspective, mesh or warp are worked
+                // on at the quality's full size (drawn there once while only the effects change)
+                let full = render::needs_full_size(&key.effects);
+                let art = bent.as_ref().or_else(|| l.shapes()).filter(|_| full);
+                let text = l.text.as_ref().filter(|_| full && art.is_none());
+                let made = match (art, text) {
+                    (None, None) => {
                         let shaped = bent.as_ref().map(|art| art.render(size.0, size.1));
                         let made = render::apply(shaped.as_ref().unwrap_or(&l.pixels), &key.effects, cap, linear);
                         match &key.bend {
@@ -377,6 +490,29 @@ impl EffectCache {
                             }
                             _ => made.or(shaped),
                         }
+                    }
+                    (art, text) => {
+                        let fkey = full_key(&key);
+                        if self.full.get(&l.id).is_none_or(|(k, _)| *k != fkey) {
+                            let drawn = match (art, text) {
+                                (Some(art), _) => {
+                                    FullPicture::draw(art.bounds(), cap, |m, w, h| art.mapped(m).render(w, h))
+                                }
+                                (None, Some(t)) => FullPicture::draw(t.bounds(), cap, |m, w, h| {
+                                    t.draw_mapped(&l.keyframes, local, m, (w, h))
+                                }),
+                                (None, None) => None,
+                            };
+                            #[cfg(test)]
+                            {
+                                self.draws += usize::from(drawn.is_some());
+                            }
+                            match drawn {
+                                Some(p) => self.full.insert(l.id, (fkey, p)),
+                                None => self.full.remove(&l.id),
+                            };
+                        }
+                        self.full.get(&l.id).map(|(_, p)| p.apply(size, &key.effects, cap, linear))
                     }
                 };
                 self.entries.insert(l.id, (key, made));
@@ -397,8 +533,10 @@ impl EffectCache {
             let inside = i + 1..block_end(&d.layers, i);
             let key = group_key(&self.layers_shown(row, d, (time, fps), inside.clone()), effects, cap);
             if !self.made_from(g.id, &key) {
-                let together = laid_out(&self.layers_shown(row, d, (time, fps), inside), size);
-                self.keep_group(g.id, key, together);
+                let full = render::needs_full_size(&key.effects);
+                let laid = (!self.full_from(g.id, &key))
+                    .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), size, cap, full));
+                self.keep_group(g.id, key, laid, size);
             }
         }
         let effects = self.row_effects(scene, r, d, time);
@@ -430,9 +568,12 @@ impl EffectCache {
         if self.entries.get(&row.id).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let together = laid_out(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), size);
-        let made = render::apply(&together, &key.effects, cap, IDENTITY).or(Some(together));
-        self.entries.insert(row.id, (key, made));
+        // a row's drawing's layers worked on at the quality's full size under a bending effect, a
+        // pixelate or a halftone
+        let full = render::needs_full_size(&key.effects);
+        let laid = (!self.full_from(row.id, &key))
+            .then(|| laid_for(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), size, cap, full));
+        self.keep_group(row.id, key, laid, size);
     }
 }
 
@@ -521,6 +662,8 @@ mod tests {
     use super::*;
     use crate::effects;
     use crate::project::Project;
+
+    mod full_size;
 
     #[test]
     fn pictures_are_made_once_and_again_only_when_their_sources_change() {

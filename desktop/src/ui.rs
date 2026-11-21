@@ -177,6 +177,8 @@ pub enum Popover {
     Loop,
     Colour,
     RowMenu,
+    /// A keyframe mode property row's menu (the picked row's).
+    KeyRowMenu,
     /// The timeline's "+": a group of rows or a row.
     AddRowMenu,
     DrawingMenu,
@@ -916,6 +918,24 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 } else {
                     session.row_action(state.menu_row as u32, action);
                 }
+                return;
+            }
+            r
+        }
+        Popover::KeyRowMenu => {
+            let groups: Vec<Vec<_>> = session
+                .key_row_menu()
+                .into_iter()
+                .map(|g| g.into_iter().map(|a| (a, tooncraft_core::key_row_action_label(a))).collect())
+                .collect();
+            if groups.is_empty() {
+                state.popover = None;
+                return;
+            }
+            let (picked, r) = crate::popovers::menu_above(ui, "key row menu", state.popover_anchor, 250.0, &groups);
+            if let Some(action) = picked {
+                state.popover = None;
+                session.key_row_action(action);
                 return;
             }
             r

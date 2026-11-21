@@ -35,7 +35,7 @@ pub const HANDLES: [(f32, f32); 8] =
     [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0), (0.5, 1.0), (0.0, 1.0), (0.0, 0.5)];
 
 /// The corners (in the offsets' order) handle `(u, v)` moves: its own, or its side's two.
-fn moved_by((u, v): (f32, f32)) -> Vec<usize> {
+pub(super) fn moved_by((u, v): (f32, f32)) -> Vec<usize> {
     (0..4)
         .filter(|&k| {
             let c = CORNERS.get(k).copied().unwrap_or(Vec2::ZERO);

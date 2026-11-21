@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
-use tooncraft_engine::distort::{Distortion, square_to_quad};
+use tooncraft_engine::distort::{CORNERS, Distortion, square_to_quad};
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::groups;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
@@ -297,6 +297,29 @@ pub struct TransformValues {
     pub texts: Vec<String>,
 }
 
+/// Where the handles of a bent box (`b`, bent by `d`, shown through `full`) are on the screen: its
+/// corners and its sides' middles (the middle of their two corners), in
+/// `perspective_effect::HANDLES`' order.
+fn bent_handles(full: Affine, d: &Distortion, b: [f32; 4]) -> Vec<Vec2> {
+    super::perspective_effect::HANDLES
+        .iter()
+        .map(|&h| {
+            let corners = super::perspective_effect::moved_by(h);
+            let n = corners.len().max(1) as f32;
+            let sum = corners.iter().fold(Vec2::ZERO, |s, &k| {
+                let c = CORNERS.get(k).copied().unwrap_or(Vec2::ZERO);
+                s + full.apply(d.place(b, c.x, c.y))
+            });
+            sum * (1.0 / n)
+        })
+        .collect()
+}
+
+/// A screen point as the gizmo has it (interface units).
+fn pt_screen(density: f32) -> impl Fn(Vec2) -> GizmoPoint {
+    move |s: Vec2| GizmoPoint { x: s.x / density, y: s.y / density }
+}
+
 /// A value as the card shows it: whole when whole, else up to `places` decimals.
 pub fn number_text(v: f32, places: usize) -> String {
     let s = format!("{:.*}", places, v);
@@ -315,7 +338,8 @@ enum Grab {
     Handle(usize),
     Rotate,
     Pivot,
-    /// Perspective: corner `k` (top left, top right, bottom left, bottom right).
+    /// Perspective: handle `k` of the bent box (its corners and its sides' middles, in
+    /// `perspective_effect::HANDLES`' order).
     Corner(usize),
     /// Warp: grid point `k` (across, then down).
     WarpPoint(usize),
@@ -1056,8 +1080,10 @@ impl Editor {
         } else {
             (Vec::new(), Vec::new())
         };
+        let handles =
+            if warp { Vec::new() } else { bent_handles(full, &d, b).into_iter().map(pt_screen(density)).collect() };
         Some(TransformGizmo {
-            handles: if warp { Vec::new() } else { corners.clone() },
+            handles,
             corners,
             stem: first,
             rotation: first,
@@ -1286,12 +1312,8 @@ impl Editor {
             let points = (0..16).map(|k| (k, full.apply(box_point(b, d.perspective.at(d.warp.point(k)))))).collect();
             return nearest(points).map(Grab::WarpPoint);
         }
-        // the offsets' order: top left, top right, bottom left, bottom right
-        let corners = [(0, 0.0, 0.0), (1, 1.0, 0.0), (2, 0.0, 1.0), (3, 1.0, 1.0)]
-            .iter()
-            .map(|&(k, u, v)| (k, full.apply(d.place(b, u, v))))
-            .collect();
-        nearest(corners).map(Grab::Corner)
+        // the corners and the sides' middles
+        nearest(bent_handles(full, &d, b).into_iter().enumerate().collect()).map(Grab::Corner)
     }
 
     /// The press goes on to screen point `at`.
@@ -1354,15 +1376,41 @@ impl Editor {
     /// moves as far as the finger has on the box (a perspective folding the box flat is refused).
     fn bend(&mut self, drag: &Drag, k: usize, at: Vec2) {
         let warp = matches!(drag.grab, Grab::WarpPoint(_));
+        // a perspective handle follows the finger snapped with the magnet on
+        let mut at = at;
+        if !warp && self.xf.snapping {
+            let density = self.viewport.density.max(1e-3);
+            let targets = self.snap_targets_beside();
+            let reach = SNAP_DISTANCE * density;
+            if let Some((dx, t, _)) = Targets::nearest(&targets.xs, &[at.x], reach) {
+                at.x += dx;
+                self.xf.guides.push(guide_x(at.x, t, (at.y, at.y)));
+            }
+            if let Some((dy, t, _)) = Targets::nearest(&targets.ys, &[at.y], reach) {
+                at.y += dy;
+                self.xf.guides.push(guide_y(at.y, t, (at.x, at.x)));
+            }
+        }
         let Some(now) = self.bent_at(drag.parent, at, warp) else { return };
         let delta = now - drag.grabbed;
         let mut d = drag.distortion;
-        let slot = if warp { d.warp.offsets.get_mut(k) } else { d.perspective.offsets.get_mut(k) };
-        if let Some(o) = slot {
-            *o = *o + delta;
+        if warp {
+            if let Some(o) = d.warp.offsets.get_mut(k) {
+                *o = *o + delta;
+            }
+        } else {
+            // a corner's handle moves its corner, a side's both corners of that side
+            let handle = super::perspective_effect::HANDLES.get(k).copied().unwrap_or((0.0, 0.0));
+            for c in super::perspective_effect::moved_by(handle) {
+                if let Some(o) = d.perspective.offsets.get_mut(c) {
+                    *o = *o + delta;
+                }
+            }
         }
+        // a quad folding over itself or going flat isn't taken
         let quad = [0, 1, 3, 2].map(|i| d.perspective.corner(i));
-        if !warp && square_to_quad(quad).is_none() {
+        if !warp && (square_to_quad(quad).is_none() || !d.perspective.is_valid()) {
+            self.changed();
             return;
         }
         if let Some(lift) = self.sel.lift.as_mut() {

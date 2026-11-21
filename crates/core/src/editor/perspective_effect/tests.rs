@@ -178,7 +178,7 @@ fn the_magnet_snaps_a_dragged_corner_to_the_canvas() {
 }
 
 #[test]
-fn keyframe_mode_shows_a_control_points_row_for_each_warp_mesh_and_perspective() {
+fn keyframe_mode_shows_each_effects_rows_the_rows_first_under_their_kinds() {
     let mut e = editor();
     e.set_keyframe_mode(true);
     // no effects: the layer's own four rows, no headers
@@ -201,16 +201,17 @@ fn keyframe_mode_shows_a_control_points_row_for_each_warp_mesh_and_perspective()
     assert_eq!(
         seen,
         vec![
-            ("Control Points", Some("Warp"), 1),
-            ("Control Points", Some("Perspective"), 3),
-            ("Control Points", Some("Mesh"), 5),
-            ("Position", Some("Pixel Layer"), 7),
-            ("Rotation", None, 8),
-            ("Scale", None, 9),
-            ("Opacity", None, 10),
+            ("Control Points", Some("Mesh"), 1),
+            ("Control Points", Some("Warp"), 3),
+            ("Blur Radius", Some("Gaussian Blur"), 5),
+            ("Control Points", Some("Perspective"), 7),
+            ("Position", Some("Pixel Layer"), 9),
+            ("Rotation", None, 10),
+            ("Scale", None, 11),
+            ("Opacity", None, 12),
         ]
     );
-    assert_eq!(e.key_lines(), 11);
+    assert_eq!(e.key_lines(), 13);
     // Add Keyframe on the perspective's row: its eight channels keyed at the frame with the
     // corners where they are (a corner dragged first: its offset kept in the key)
     e.set_keyframe_mode(false);
@@ -219,21 +220,21 @@ fn keyframe_mode_shows_a_control_points_row_for_each_warp_mesh_and_perspective()
     assert!(e.perspective_effect_editing());
     drag(&mut e, (200.0, 200.0), (250.0, 200.0));
     e.set_keyframe_mode(true);
-    e.pick_key_row(Some(1));
+    e.pick_key_row(Some(3));
     assert!(e.add_keyframe());
     let (p, keys) = perspective_of(&e);
     assert_eq!(keys.channels.len(), 8);
     assert!((keys.float_at("cx,3", 0).unwrap() - p.offsets[3].x).abs() < 1e-6);
-    assert_eq!(e.key_rows()[1].keys, vec![e.frame]);
+    assert_eq!(e.key_rows()[3].keys, vec![e.frame]);
     // the warp's row: 32 channels; the mesh's (on the row, keyed at scene frames): six
-    e.pick_key_row(Some(0));
+    e.pick_key_row(Some(1));
     assert!(e.add_keyframe());
     let warp = &e.project.scenes[0].layers[0].drawings[0].layers[0].effects[0];
     assert_eq!(warp.keyframes.channels.len(), 32);
-    e.pick_key_row(Some(2));
+    e.pick_key_row(Some(0));
     assert!(e.add_keyframe());
     let mesh = &e.project.scenes[0].layers[0].effects[0];
     assert_eq!(mesh.keyframes.channels.len(), 6);
     assert_eq!(mesh.keyframes.float_at("cx,1", 0), Some(10.0));
-    assert_eq!(e.key_rows()[2].keys, vec![e.frame]);
+    assert_eq!(e.key_rows()[0].keys, vec![e.frame]);
 }

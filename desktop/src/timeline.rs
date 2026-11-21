@@ -422,8 +422,8 @@ fn row_cell(
     if !selected {
         return;
     }
-    // keyframe mode's property labels (a tap picks the row), each group's header on the line above
-    // its first
+    // keyframe mode's property labels (a tap picks the row, a second its menu), each group's header
+    // on the line above its first
     for (k, key) in keys.iter().enumerate() {
         let y = row_rect.bottom() + key.line as f32 * chrome::KEY_ROW;
         if let Some(header) = &key.header {
@@ -464,8 +464,13 @@ fn row_cell(
             vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
         );
         crate::icons::draw_on(p, cross, Icon::Cross, c(theme().key_label), c(theme().row));
-        if live && ui.interact(label_cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked() {
-            session.pick_key_row(Some(k as u32));
+        // a tap picks the row; on the picked row, its menu opens
+        if live
+            && ui.interact(label_cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked()
+            && session.tap_key_row(k as u32)
+        {
+            state.popover = Some(Popover::KeyRowMenu);
+            state.popover_anchor = pos2(label_cell.left() + 110.0, label_cell.top());
         }
     }
 }

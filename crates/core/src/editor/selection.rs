@@ -576,8 +576,8 @@ mod tests {
         e.tap_tool(Tool::Pointer);
         assert!(e.set_scaling_mode(ScalingMode::Perspective));
         let g = e.transform_gizmo().unwrap();
-        // the corners only: no edges, no rotation handle
-        assert_eq!(g.handles.len(), 4);
+        // the corners and the sides' middles, no rotation handle
+        assert_eq!(g.handles.len(), 8);
         assert!(g.box_shown && !g.rotation_shown && g.warp_points.is_empty());
         // the bottom right corner (60, 60) pulled to (80, 80)
         drag(&mut e, Vec2::new(60.0, 60.0), Vec2::new(80.0, 80.0));
@@ -597,6 +597,38 @@ mod tests {
         assert_eq!(layer(&e).pixels.pixel(45, 75)[3], 0);
         // the mode goes back to Uniform with the pixels dropped
         assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
+    }
+
+    #[test]
+    fn perspective_side_handles_move_both_corners_of_their_side_snapped_and_a_fold_is_refused() {
+        let mut e = editor();
+        e.set_transform_snapping(false);
+        e.tap_tool(Tool::Pointer);
+        assert!(e.set_scaling_mode(ScalingMode::Perspective));
+        let at = |e: &mut Editor, i: usize| {
+            let g = e.transform_gizmo().unwrap();
+            (g.handles[i].x, g.handles[i].y)
+        };
+        let corner = |e: &mut Editor, i: usize| {
+            let g = e.transform_gizmo().unwrap();
+            (g.corners[i].x.round(), g.corners[i].y.round())
+        };
+        // round from the top left: the top side's middle, then the right side's
+        assert_eq!((at(&mut e, 0), at(&mut e, 1), at(&mut e, 3)), ((40.0, 40.0), (50.0, 40.0), (60.0, 50.0)));
+        // the right side's handle pulled 15 right: both right corners go with it
+        drag(&mut e, Vec2::new(60.0, 50.0), Vec2::new(75.0, 50.0));
+        assert_eq!((corner(&mut e, 1), corner(&mut e, 2)), ((75.0, 40.0), (75.0, 60.0)));
+        assert_eq!((corner(&mut e, 0), corner(&mut e, 3)), ((40.0, 40.0), (40.0, 60.0)));
+        assert_eq!(at(&mut e, 3), (75.0, 50.0));
+        // the top left corner dragged past the bottom right would fold the box: not taken
+        drag(&mut e, Vec2::new(40.0, 40.0), Vec2::new(90.0, 90.0));
+        assert_eq!(corner(&mut e, 0), (40.0, 40.0));
+        // with the magnet on, the bottom side's handle 3 px short of the canvas's bottom edge (100)
+        // lands on it: both bottom corners there
+        e.set_transform_snapping(true);
+        drag(&mut e, Vec2::new(57.5, 60.0), Vec2::new(57.5, 97.0));
+        assert_eq!((corner(&mut e, 2).1, corner(&mut e, 3).1), (100.0, 100.0));
+        assert_eq!(corner(&mut e, 1), (75.0, 40.0));
     }
 
     #[test]

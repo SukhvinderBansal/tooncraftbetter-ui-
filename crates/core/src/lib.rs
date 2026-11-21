@@ -91,10 +91,11 @@ pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
-    KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, LiquifyModeRow, ListDragView,
-    PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode, SelectionOverlay,
-    ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad, TimelineInfo,
-    Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem, TransformValues, Viewport,
+    KeyRowAction, KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, LiquifyModeRow,
+    ListDragView, PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode,
+    SelectionOverlay, ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad,
+    TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem,
+    TransformValues, Viewport, key_row_action_label,
 };
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};

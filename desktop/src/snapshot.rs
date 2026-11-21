@@ -321,7 +321,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // `selection`: the transform tool's second tap selects the stroke, whose pixels are then
     // dragged down and right (the canvas round the selection hatched, the resizing filter in the
     // top bar); `transform-perspective` / `transform-warp`: the selected pixels bent instead, by
-    // the bottom right corner or a grid point
+    // the right side's handle (both right corners) or a grid point
     if scene == "selection" || scene == "transform-perspective" || scene == "transform-warp" {
         let pen = |phase, x: f32, y: f32| {
             session.pointer(PointerEvent {
@@ -352,8 +352,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         };
         if scene == "transform-perspective" {
             session.set_scaling_mode(tooncraft_core::ScalingMode::Perspective);
-            if let Some(corner) = session.transform_gizmo().and_then(|g| g.handles.get(2).copied()) {
-                pull(corner, 60.0, 50.0);
+            // the handles go round from the top left: the right side's is the fourth, moving both
+            // right corners
+            if let Some(side) = session.transform_gizmo().and_then(|g| g.handles.get(3).copied()) {
+                pull(side, 60.0, 30.0);
             }
         } else if scene == "transform-warp" {
             session.set_scaling_mode(tooncraft_core::ScalingMode::Warp);
@@ -402,6 +404,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     warp_mesh_scene(&session, scene, w, (pw as f32, ph as f32));
+    effect_rows_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -1720,6 +1723,65 @@ fn bone_bindings_scene(session: &Session, state: &mut UiState, scene: &str, (pw,
                 tap(0.5, 0.42);
             }
         }
+    }
+}
+
+/// Keyframe mode's effect rows over a thick blue stroke: `effect-rows` (a Drop Shadow on the layer:
+/// its rows under its kind's name, its Offset opened into Offset X and Y with a key on X, then the
+/// layer's own under "Pixel Layer") and `effect-rows-menu` (the same, Offset X tapped again: its
+/// menu, Collapse Property Group and Delete Keyframes).
+fn effect_rows_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, ph): (f32, f32)) {
+    if scene != "effect-rows" && scene != "effect-rows-menu" {
+        return;
+    }
+    session.set_colour(0x2B_6C_E5);
+    session.set_brush_size(0.25);
+    let points = [(0.3, 0.36), (0.43, 0.4), (0.57, 0.36), (0.7, 0.4)];
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let phase = match i {
+            0 => Phase::Down,
+            3 => Phase::Up,
+            _ => Phase::Move,
+        };
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    }
+    for _ in 0..5 {
+        session.extend_drawing();
+    }
+    session.set_timeline_expanded(true);
+    session.add_effect(false, 101);
+    session.set_keyframe_mode(true);
+    // the rows: Blur Radius, Color, Opacity, Offset (the shadow's), then the layer's own
+    let Some(offset) = session.key_rows().iter().position(|r| r.label == "Offset") else { return };
+    session.tap_key_row(offset as u32);
+    session.tap_key_row(offset as u32);
+    session.key_row_action(tooncraft_core::KeyRowAction::ExpandGroup);
+    session.go_to_frame(4);
+    session.add_keyframe();
+    if scene == "effect-rows-menu" {
+        session.tap_key_row(offset as u32);
+        // under the selected row (the first, over the paper's), at the row's line
+        let line = session.key_rows().get(offset).map_or(0, |r| r.line);
+        let top = h - tooncraft_core::chrome::timeline_height_with_keys(2, session.key_lines(), true);
+        state.popover = Some(crate::ui::Popover::KeyRowMenu);
+        state.popover_anchor = egui::pos2(
+            tooncraft_core::chrome::KEY_INSET + 110.0,
+            top + tooncraft_core::chrome::TIMELINE_HEADER
+                + tooncraft_core::chrome::TIMELINE_RULER
+                + tooncraft_core::chrome::TIMELINE_ROW
+                + line as f32 * tooncraft_core::chrome::KEY_ROW,
+        );
     }
 }
 

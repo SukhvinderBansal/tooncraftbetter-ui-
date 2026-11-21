@@ -1,15 +1,17 @@
-//! The editor's keyframes: the property rows keyframe mode shows under the selected row (the
-//! selected bone's first while the bone tool is in hand, then a Control Points row for each Warp,
-//! Mesh and Perspective effect of the layer and of its row, each effect's rows under a header with
-//! its name, the layer's own under one with its kind while there are any), picking a row or a key,
-//! Add Keyframe and Delete Keyframe, the easing of the keys picked, and the opacity slider keying
-//! where keys are kept.
+//! The editor's keyframes: the property rows keyframe mode shows under the selected row (each effect
+//! of the row and then of the layer, in their order, under a header with the effect's kind: its
+//! keyable settings, a rig's selected bone's while the bone tool is in hand; then the layer's own,
+//! under a header with its kind while it or its row has effects; with Settings' Only Show
+//! Properties of the Selected Effect, the layer's selected effect's alone), groups (Scale, a
+//! shadow's Offset, Control Points and each point) opened into their rows and closed again from the
+//! row's menu, picking a row or a key, Add Keyframe, Delete Keyframe and Delete Keyframes, the
+//! easing of the keys picked, and the opacity slider keying where keys are kept.
 
 use tooncraft_engine::easing::Easing;
-use tooncraft_engine::effects::EffectKind;
+use tooncraft_engine::effects::{EffectKind, TimelineEntry, default_name};
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
-use tooncraft_engine::project::DrawingLayer;
+use tooncraft_engine::project::{DrawingLayer, Id};
 use tooncraft_engine::text;
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path_layer;
@@ -18,18 +20,48 @@ use super::Editor;
 use super::bone_tool::{RigHost, bone_value};
 
 /// A property row: its label, the channels it stands for, the effect whose keys they are (none: the
-/// layer's own, or the camera's), and the header shown above it (on a group's first row).
+/// layer's own, or the camera's), the header shown above it (on a group's first row), the group it
+/// stands for when it opens, and the open group it came from.
 struct KeySpec {
     label: String,
     channels: Vec<String>,
     rig: Option<RigHost>,
     header: Option<String>,
+    group: Option<KeyGroup>,
+    parent: Option<KeyGroup>,
 }
 
-/// The label of an effect's row standing for all its points' channels.
-pub const CONTROL_POINTS: &str = "Control Points";
+/// A group of property rows that can be opened: the timeline row it shows under, the effect or
+/// layer it belongs to, and its id there (`s`, `os`, `c`, `c,1,2` …).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct KeyGroup {
+    row: Id,
+    owner: Id,
+    id: String,
+}
 
-/// The header over a layer's own rows (shown when effects' rows are above them).
+/// What a property row's menu offers (the second tap on a picked row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum KeyRowAction {
+    /// The open group the row came from closed back into one row.
+    CollapseGroup,
+    /// The row's group opened into its rows.
+    ExpandGroup,
+    /// Every key of the row's channels deleted.
+    DeleteKeyframes,
+}
+
+#[uniffi::export]
+pub fn key_row_action_label(action: KeyRowAction) -> String {
+    match action {
+        KeyRowAction::CollapseGroup => "Collapse Property Group",
+        KeyRowAction::ExpandGroup => "Expand Property Group",
+        KeyRowAction::DeleteKeyframes => "Delete Keyframes",
+    }
+    .to_owned()
+}
+
+/// The header over a layer's own rows (shown while it or its row has effects).
 fn kind_name(l: &DrawingLayer) -> &'static str {
     if l.is_text() {
         "Text Layer"
@@ -40,10 +72,19 @@ fn kind_name(l: &DrawingLayer) -> &'static str {
     } else if l.is_symbol() {
         "Symbol Layer"
     } else if l.is_group() {
-        "Group"
+        "Group Layer"
     } else {
         "Pixel Layer"
     }
+}
+
+/// Scale's row, opening into Scale X and Scale Y.
+fn scale_group() -> TimelineEntry {
+    TimelineEntry::group(
+        "s",
+        "Scale",
+        vec![TimelineEntry::leaf(keyframes::SCALE_X, "Scale X"), TimelineEntry::leaf(keyframes::SCALE_Y, "Scale Y")],
+    )
 }
 
 /// The property rows a pixel or vector layer shows, top to bottom: their names and the channels
@@ -202,9 +243,12 @@ pub(super) fn key(
     easing: &Easing,
     first: Option<KeyValue>,
 ) {
-    // a colour (`{"r", "g", "b", "a"}`: a text layer's) is kept as one, whatever its channel's id
+    // a colour (`{"r", "g", "b"}` with `"a"` for one with alpha: a text layer's, an effect's) is kept
+    // as one, a whole number (a pixelate's size) as one, whatever its channel's id
     let kind = match &value {
+        KeyValue::Other(v) if v.get("r").is_some() && v.get("a").is_none() => keyframes::RGB,
         KeyValue::Other(v) if v.get("r").is_some() => keyframes::RGBA,
+        KeyValue::Int(_) => keyframes::INT,
         _ => kind_of(channel),
     };
     let Some(c) = k.channel_mut(channel, kind) else { return };
@@ -249,41 +293,105 @@ impl Editor {
         Some((&l.keyframes, start))
     }
 
+    /// Settings › General › Only Show Properties of the Selected Effect.
+    pub fn set_only_selected_effect(&mut self, on: bool) {
+        if self.only_selected_effect != on {
+            self.only_selected_effect = on;
+            self.changed();
+        }
+    }
+
     /// The property rows of the selected layer of the current drawing (the plain four on an empty
-    /// frame): the selected bone's while the bone tool is in hand, then a Control Points row for
-    /// each Warp, Mesh and Perspective effect of the layer and of its row, then the layer's own
-    /// (each group headed while effects' rows are shown); the camera's Position, Rotation and Scale.
+    /// frame), or of the camera: each effect of the row and then of the layer, in their order,
+    /// under a header with the effect's kind (a rig's: its selected bone's while the bone tool is
+    /// in hand; one without rows shows nothing), then the layer's own, headed with its kind while
+    /// it or its row has effects. With Only Show Properties of the Selected Effect on and the
+    /// layer's own effect selected, that effect's rows alone, unheaded. Open groups show their rows
+    /// in their place.
     fn key_specs(&self) -> Vec<KeySpec> {
         let mut out = Vec::new();
-        let name_of = |host: RigHost| {
-            self.effect_list(host.row).and_then(|l| l.iter().find(|e| e.id == host.effect)).map(|e| e.name.clone())
-        };
-        if let Some((host, rows)) = self.bone_key_specs() {
-            for (k, (label, channels)) in rows.into_iter().enumerate() {
-                let header = if k == 0 { name_of(host) } else { None };
-                out.push(KeySpec { label, channels, rig: Some(host), header });
-            }
-        }
         let camera = self.keyed_camera().is_some();
-        for row in [false, true].into_iter().filter(|_| !camera) {
+        let row_id = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id);
+        let bones = self.bone_key_specs();
+        let alone = self
+            .effect_pick
+            .filter(|_| self.only_selected_effect)
+            .filter(|id| self.effect_list(false).is_some_and(|l| l.iter().any(|e| e.id == *id)));
+        let mut effects = false;
+        for row in [true, false] {
             for e in self.effect_list(row).into_iter().flatten() {
-                let Some(channels) = e.kind.point_channels() else { continue };
-                let rig = Some(RigHost { row, effect: e.id });
-                out.push(KeySpec { label: CONTROL_POINTS.to_owned(), channels, rig, header: Some(e.name.clone()) });
+                effects = true;
+                if alone.is_some_and(|id| id != e.id) {
+                    continue;
+                }
+                let host = RigHost { row, effect: e.id };
+                let first = out.len();
+                match bones.as_ref().filter(|(h, _)| *h == host) {
+                    Some((_, rows)) => {
+                        for (label, channels) in rows.iter().cloned() {
+                            let rig = Some(host);
+                            out.push(KeySpec { label, channels, rig, header: None, group: None, parent: None });
+                        }
+                    }
+                    None => self.push_entries(&mut out, &e.kind.timeline(), Some(host), (row_id, e.id), None),
+                }
+                if alone.is_none()
+                    && let Some(s) = out.get_mut(first)
+                {
+                    s.header = Some(default_name(e.kind.file_kind()).to_owned());
+                }
             }
         }
-        let (own, kind) = if camera {
-            (camera_key_rows(), "Camera")
+        if alone.is_some() {
+            return out;
+        }
+        let (own, kind, owner) = if camera {
+            let id = row_id;
+            (camera_key_rows(), "Camera Layer", id)
         } else {
             let l = self.keyed_layer().map(|(l, _)| l);
-            (key_row_specs(l), l.map_or("Pixel Layer", kind_name))
+            (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
         };
-        let headed = !out.is_empty();
         for (k, (label, channels)) in own.into_iter().enumerate() {
-            let header = (headed && k == 0).then(|| kind.to_owned());
-            out.push(KeySpec { label, channels, rig: None, header });
+            let header = (effects && k == 0).then(|| kind.to_owned());
+            let first = out.len();
+            match owner.filter(|_| label == "Scale" && channels.len() == 2) {
+                Some(owner) => self.push_entries(&mut out, &[scale_group()], None, (row_id, owner), None),
+                None => out.push(KeySpec { label, channels, rig: None, header: None, group: None, parent: None }),
+            }
+            if let Some(s) = out.get_mut(first) {
+                s.header = header;
+            }
         }
         out
+    }
+
+    /// Adds the rows of `entries` (an effect's, `rig`, or the layer's own) to `out`: a group that
+    /// is open (under timeline row `row`, belonging to `owner`) as its own rows, else one row; each
+    /// row from an open group knowing it as its `parent`.
+    fn push_entries(
+        &self,
+        out: &mut Vec<KeySpec>,
+        entries: &[TimelineEntry],
+        rig: Option<RigHost>,
+        (row, owner): (Option<Id>, Id),
+        parent: Option<KeyGroup>,
+    ) {
+        for e in entries {
+            let group = row.filter(|_| e.opens()).map(|row| KeyGroup { row, owner, id: e.id.clone() });
+            if let Some(g) = group.as_ref().filter(|g| self.key_groups_open.contains(*g)) {
+                self.push_entries(out, &e.children, rig, (row, owner), Some(g.clone()));
+                continue;
+            }
+            out.push(KeySpec {
+                label: e.label.clone(),
+                channels: e.channels(),
+                rig,
+                header: None,
+                group,
+                parent: parent.clone(),
+            });
+        }
     }
 
     /// The effect `host` names.
@@ -318,7 +426,7 @@ impl Editor {
         let Some(kind) = self.effect_of(host).map(|e| e.kind.clone()) else { return false };
         let value = move |k: &Keyframes, c: &str, local: i64| match &kind {
             EffectKind::Bones(bones) => bone_value(bones, k, c, local),
-            other => k.float_at(c, local).or_else(|| other.point_value(c)).map(KeyValue::Float),
+            other => other.keyed(k, local).channel_value(c),
         };
         self.step(|e| {
             let Some(x) = e.effect_list_mut(host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect)) else {
@@ -379,7 +487,7 @@ impl Editor {
         self.key_specs()
             .into_iter()
             .enumerate()
-            .map(|(i, KeySpec { label, channels, rig, header })| {
+            .map(|(i, KeySpec { label, channels, rig, header, .. })| {
                 line += u32::from(header.is_some());
                 let at = line;
                 line += 1;
@@ -409,6 +517,78 @@ impl Editor {
     /// How many lines keyframe mode's rows take under the selected row, their headers counted.
     pub fn key_lines(&self) -> u32 {
         self.key_rows().last().map_or(0, |r| r.line + 1)
+    }
+
+    /// A tap on property row `row`: picks it (no key); on the row already picked, its menu is due
+    /// (true).
+    pub fn tap_key_row(&mut self, row: usize) -> bool {
+        if self.key_pick == (KeyPick { row: Some(row), key: None }) && row < self.key_specs().len() {
+            return true;
+        }
+        self.pick_key_row(Some(row));
+        false
+    }
+
+    /// What the picked row's menu offers, in its groups: Collapse Property Group on a row from an
+    /// open group, Expand Property Group on a group's row; Delete Keyframes while its channels have
+    /// keys.
+    pub fn key_row_menu(&self) -> Vec<Vec<KeyRowAction>> {
+        let Some(spec) = self.key_pick.row.and_then(|r| self.key_specs().into_iter().nth(r)) else {
+            return Vec::new();
+        };
+        let mut groups = Vec::new();
+        let mut first = Vec::new();
+        if spec.parent.is_some() {
+            first.push(KeyRowAction::CollapseGroup);
+        }
+        if spec.group.is_some() {
+            first.push(KeyRowAction::ExpandGroup);
+        }
+        groups.push(first);
+        let keyed = self
+            .keys_of(spec.rig)
+            .is_some_and(|(k, _)| spec.channels.iter().any(|c| k.channel(c).is_some_and(|c| !c.keys.is_empty())));
+        if keyed {
+            groups.push(vec![KeyRowAction::DeleteKeyframes]);
+        }
+        groups.retain(|g| !g.is_empty());
+        groups
+    }
+
+    /// Runs the picked row's menu action. Opening or closing a group picks the row in its place
+    /// (not an undo step); Delete Keyframes is one.
+    pub fn key_row_action(&mut self, action: KeyRowAction) -> bool {
+        let Some(row) = self.key_pick.row else { return false };
+        let Some(spec) = self.key_specs().into_iter().nth(row) else { return false };
+        match action {
+            KeyRowAction::ExpandGroup => {
+                let Some(g) = spec.group else { return false };
+                self.key_groups_open.insert(g);
+                self.key_pick = KeyPick { row: Some(row), key: None };
+                self.changed();
+                true
+            }
+            KeyRowAction::CollapseGroup => {
+                let Some(g) = spec.parent else { return false };
+                self.key_groups_open.remove(&g);
+                let at = self.key_specs().iter().position(|s| s.group.as_ref() == Some(&g));
+                self.key_pick = KeyPick { row: at, key: None };
+                self.changed();
+                true
+            }
+            KeyRowAction::DeleteKeyframes => {
+                let channels = spec.channels;
+                let done = self.edit_keys_of(spec.rig, |keys, _| {
+                    let before = keys.channels.len();
+                    keys.channels.retain(|c| !channels.contains(&c.id));
+                    keys.channels.len() != before
+                });
+                if done {
+                    self.key_pick.key = None;
+                }
+                done
+            }
+        }
     }
 
     /// Picks property row `row` (no key), or none.
@@ -704,6 +884,147 @@ mod tests {
         // and the frame drawn shows the keyed opacity
         let frame = e.render_frame();
         assert!((frame.leaves()[0].opacity - 0.5).abs() < 1e-6);
+    }
+
+    /// The rows as (label, header, line).
+    fn seen(e: &Editor) -> Vec<(String, Option<String>, u32)> {
+        e.key_rows().into_iter().map(|r| (r.label, r.header, r.line)).collect()
+    }
+
+    fn row(label: &str, header: Option<&str>, line: u32) -> (String, Option<String>, u32) {
+        (label.to_owned(), header.map(str::to_owned), line)
+    }
+
+    fn effect_id(e: &Editor, row: bool, k: usize) -> tooncraft_engine::project::Id {
+        let list =
+            if row { &e.project.scenes[0].layers[0].effects } else { &e.current_drawing().unwrap().layers[0].effects };
+        list[k].id
+    }
+
+    #[test]
+    fn each_effect_shows_its_keyable_settings_under_its_kind_the_rows_effects_first() {
+        use tooncraft_engine::effects;
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+        assert!(e.add_effect(false, effects::DROP_SHADOW));
+        assert!(e.add_effect(true, effects::SHARPNESS));
+        // renamed: the header still names the kind
+        e.project.scenes[0].layers[0].drawings[0].layers[0].effects[0].name = "Soft".into();
+        assert_eq!(
+            seen(&e),
+            vec![
+                row("Sharpness", Some("Sharpness"), 1),
+                row("Blur Radius", Some("Gaussian Blur"), 3),
+                row("Blur Radius", Some("Drop Shadow"), 5),
+                row("Color", None, 6),
+                row("Opacity", None, 7),
+                row("Offset", None, 8),
+                row("Position", Some("Pixel Layer"), 10),
+                row("Rotation", None, 11),
+                row("Scale", None, 12),
+                row("Opacity", None, 13),
+            ]
+        );
+        assert_eq!(e.key_lines(), 14);
+        // Add Keyframe on the shadow's colour and offset, the blur's radius: the settings there
+        e.go_to_frame(5);
+        for r in [3, 5, 1] {
+            e.pick_key_row(Some(r));
+            assert!(e.add_keyframe());
+        }
+        let l = &e.current_drawing().unwrap().layers[0];
+        let shadow = &l.effects[1].keyframes;
+        assert_eq!(shadow.channel("co").map(|c| c.kind), Some(tooncraft_engine::keyframes::RGB));
+        assert_eq!(shadow.float_at("os.x", 4), Some(20.0));
+        assert_eq!(shadow.float_at("os.y", 4), Some(20.0));
+        assert_eq!(l.effects[0].keyframes.float_at("ra", 4), Some(20.0));
+        assert_eq!(e.key_rows()[5].keys, vec![1, 5]);
+        // a parallax keys nothing: no header of its own, but the layer's own rows headed
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        assert!(e.add_effect(false, effects::PARALLAX));
+        assert_eq!(seen(&e)[0], row("Position", Some("Pixel Layer"), 1));
+        // a pixelate's size keyed whole
+        assert!(e.add_effect(false, effects::PIXELATE));
+        e.pick_key_row(Some(0));
+        assert!(e.add_keyframe());
+        let px = &e.current_drawing().unwrap().layers[0].effects[1].keyframes;
+        assert_eq!(px.channel("cs").map(|c| c.kind), Some(tooncraft_engine::keyframes::INT));
+    }
+
+    #[test]
+    fn only_the_selected_effects_rows_show_when_the_setting_asks() {
+        use tooncraft_engine::effects;
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+        assert!(e.add_effect(false, effects::HALFTONE));
+        assert!(e.add_effect(true, effects::SHARPNESS));
+        e.select_effect(Some(effect_id(&e, false, 1)));
+        assert_eq!(e.key_rows().len(), 9);
+        e.set_only_selected_effect(true);
+        // the halftone's alone, without a header
+        assert_eq!(seen(&e), vec![row("Size", None, 0), row("Rotation", None, 1), row("Bleed", None, 2)]);
+        // the row's own effect picked, or none: everything again
+        e.select_effect(Some(effect_id(&e, true, 0)));
+        assert_eq!(e.key_rows().len(), 9);
+        e.select_effect(None);
+        assert_eq!(e.key_rows().len(), 9);
+    }
+
+    #[test]
+    fn groups_open_into_their_rows_from_the_rows_menu_and_close_again() {
+        use crate::editor::KeyRowAction as A;
+        use tooncraft_engine::effects;
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        assert!(e.add_effect(false, effects::DROP_SHADOW));
+        assert!(e.add_effect(false, effects::WARP));
+        let labels = |e: &Editor| e.key_rows().into_iter().map(|r| r.label).collect::<Vec<_>>();
+        // a tap picks the shadow's Offset; a second tap opens its menu
+        assert!(!e.tap_key_row(3));
+        assert!(e.tap_key_row(3));
+        assert_eq!(e.key_row_menu(), vec![vec![A::ExpandGroup]]);
+        assert!(e.key_row_action(A::ExpandGroup));
+        assert_eq!(labels(&e)[3..6], ["Offset X", "Offset Y", "Control Points"]);
+        // a row from the open group closes it
+        e.pick_key_row(Some(4));
+        assert_eq!(e.key_row_menu(), vec![vec![A::CollapseGroup]]);
+        assert!(e.key_row_action(A::CollapseGroup));
+        assert_eq!(labels(&e)[3], "Offset");
+        assert!(e.key_rows()[3].selected);
+        // the warp's Control Points: sixteen points, the second across on the third line opening
+        // into its X and Y
+        e.pick_key_row(Some(4));
+        assert!(e.key_row_action(A::ExpandGroup));
+        assert_eq!(e.key_rows().len(), 4 + 16 + 4);
+        assert_eq!(labels(&e)[4 + 9], "Control 2, 3");
+        e.pick_key_row(Some(4 + 9));
+        assert_eq!(e.key_row_menu(), vec![vec![A::CollapseGroup, A::ExpandGroup]]);
+        assert!(e.key_row_action(A::ExpandGroup));
+        assert_eq!(labels(&e)[13..15], ["Control 2, 3 X", "Control 2, 3 Y"]);
+        assert_eq!(e.key_rows().len(), 4 + 17 + 4);
+        // a key on its Y: Delete Keyframes offered, and takes it (one undo step)
+        e.go_to_frame(3);
+        e.pick_key_row(Some(14));
+        assert!(e.add_keyframe());
+        let warp = |e: &Editor| e.current_drawing().unwrap().layers[0].effects[1].keyframes.clone();
+        assert_eq!(warp(&e).channels.len(), 1);
+        assert!(warp(&e).channel("cy,1,2").is_some());
+        assert_eq!(e.key_row_menu(), vec![vec![A::CollapseGroup], vec![A::DeleteKeyframes]]);
+        assert!(e.key_row_action(A::DeleteKeyframes));
+        assert!(warp(&e).channels.is_empty());
+        assert!(e.undo());
+        assert_eq!(warp(&e).channels.len(), 1);
+        // the point closed again; Scale opens into Scale X and Y
+        e.pick_key_row(Some(13));
+        assert!(e.key_row_action(A::CollapseGroup));
+        assert_eq!(e.key_rows().len(), 4 + 16 + 4);
+        let scale = e.key_rows().iter().position(|r| r.label == "Scale").unwrap();
+        e.pick_key_row(Some(scale));
+        assert!(e.key_row_action(A::ExpandGroup));
+        assert_eq!(labels(&e)[scale..scale + 3], ["Scale X", "Scale Y", "Opacity"]);
     }
 
     #[test]

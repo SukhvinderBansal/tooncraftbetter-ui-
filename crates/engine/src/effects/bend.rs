@@ -2,6 +2,8 @@
 //! what lies inside it carried along. A warp draws through a fine grid of them over its smooth
 //! patch, a mesh through its own.
 
+use std::ops::Range;
+
 use super::render::Img;
 use crate::distort::{Perspective, Warp};
 use crate::geom::Vec2;
@@ -28,19 +30,24 @@ fn edge((ia, a): (u32, Vec2), (ib, b): (u32, Vec2), p: Vec2) -> f32 {
 /// the triangles' `to` space (their `from` space being `src`'s own pixels). Each pixel whose middle
 /// lies in a triangle takes `src` there (mixed from the four pixels round it; past its edges the
 /// edge pixels with `clamp`, else clear) over what is already there; triangles are laid back to
-/// front by their depth.
+/// front by their depth. Large pictures are drawn in bands of rows shared among threads, each band
+/// laying every triangle that reaches it.
 pub fn draw(src: &Img, tris: &[Tri], (w, h): (usize, usize), origin: Vec2, clamp: bool) -> Img {
     let mut out = Img::new(w, h);
     let mut order: Vec<&Tri> = tris.iter().filter(|t| t.from.iter().chain(&t.to).all(|p| p.is_finite())).collect();
     order.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-    for t in order {
-        fill(src, t, origin, clamp, &mut out);
-    }
+    let w = out.w;
+    super::render::in_bands(&mut out.px, w, &|y0, band| {
+        let rows = y0..y0 + band.len() / w.max(1);
+        for t in &order {
+            fill(src, t, origin, clamp, (band, w, rows.clone()));
+        }
+    });
     out
 }
 
-/// Lays triangle `t` over `out`.
-fn fill(src: &Img, t: &Tri, origin: Vec2, clamp: bool, out: &mut Img) {
+/// Lays triangle `t` over the rows `rows` of a picture `w` wide (`band` holding those rows).
+fn fill(src: &Img, t: &Tri, origin: Vec2, clamp: bool, (band, w, rows): (&mut [[f32; 4]], usize, Range<usize>)) {
     let to = t.to.map(|p| p - origin);
     let c = |k: usize| (t.ids.get(k).copied().unwrap_or(0), to.get(k).copied().unwrap_or(Vec2::ZERO));
     let (c0, c1, c2) = (c(0), c(1), c(2));
@@ -63,9 +70,9 @@ fn fill(src: &Img, t: &Tri, origin: Vec2, clamp: bool, out: &mut Img) {
         to.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max),
     );
     let x0 = lo.x.floor().max(0.0) as usize;
-    let y0 = lo.y.floor().max(0.0) as usize;
-    let x1 = (hi.x.ceil() + 1.0).clamp(0.0, out.w as f32) as usize;
-    let y1 = (hi.y.ceil() + 1.0).clamp(0.0, out.h as f32) as usize;
+    let y0 = (lo.y.floor().max(0.0) as usize).max(rows.start);
+    let x1 = (hi.x.ceil() + 1.0).clamp(0.0, w as f32) as usize;
+    let y1 = ((hi.y.ceil() + 1.0).max(0.0) as usize).min(rows.end);
     let [f0, f1, f2] = t.from;
     for y in y0..y1 {
         for x in x0..x1 {
@@ -79,7 +86,7 @@ fn fill(src: &Img, t: &Tri, origin: Vec2, clamp: bool, out: &mut Img) {
             if s[3] <= 0.0 {
                 continue;
             }
-            if let Some(d) = out.px.get_mut(y * out.w + x) {
+            if let Some(d) = band.get_mut((y - rows.start) * w + x) {
                 let keep = 1.0 - s[3];
                 for (o, v) in d.iter_mut().zip(s) {
                     *o = v + *o * keep;

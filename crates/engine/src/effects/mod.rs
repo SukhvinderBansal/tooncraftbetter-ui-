@@ -13,9 +13,11 @@ pub mod modifiers;
 pub mod perspective;
 pub mod render;
 mod stroke;
+pub mod timeline;
 pub mod warp;
 
 pub use cache::EffectCache;
+pub use timeline::TimelineEntry;
 
 use serde_json::{Map, Value, json};
 
@@ -525,11 +527,18 @@ impl Effect {
     /// Its settings at `frame` (the carrying layer's own: from 0 at its drawing's first frame):
     /// keyed ones from their keys, then kept within what the app allows.
     pub fn at(&self, frame: i64) -> EffectKind {
-        let k = &self.keyframes;
+        self.kind.keyed(&self.keyframes, frame)
+    }
+}
+
+impl EffectKind {
+    /// These settings at `frame` as keys `k` give them, kept within what the app allows (see
+    /// [`Effect::at`]).
+    pub fn keyed(&self, k: &Keyframes, frame: i64) -> EffectKind {
         let fl = |id: &str, plain: f32| k.float_at(id, frame).unwrap_or(plain);
         let rgb = |id: &str, plain: Rgba| k.channel(id).and_then(|c| c.colour_at(frame)).unwrap_or(plain);
         let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
-        match &self.kind {
+        match self {
             EffectKind::GaussianBlur { radius, clip_to_bounds } => EffectKind::GaussianBlur {
                 radius: finite(fl("ra", *radius), 0.0).clamp(0.0, 1000.0),
                 clip_to_bounds: *clip_to_bounds,

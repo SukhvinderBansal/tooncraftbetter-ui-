@@ -72,7 +72,7 @@ pub use clip_library::{
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
 pub use groups::Refused;
-pub use keys::{KEY_ROWS, KeyRowInfo};
+pub use keys::{KEY_ROWS, KeyRowAction, KeyRowInfo, key_row_action_label};
 pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
 pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
@@ -484,6 +484,10 @@ pub struct Editor {
     /// Keyframe mode's picked property row and key; Settings' keyframe options and the easing new
     /// keys take.
     key_pick: keys::KeyPick,
+    /// Keyframe mode's groups of rows opened into their rows.
+    key_groups_open: std::collections::HashSet<keys::KeyGroup>,
+    /// Settings' Only Show Properties of the Selected Effect.
+    only_selected_effect: bool,
     auto_keys: bool,
     first_frame_key: bool,
     default_easing: tooncraft_engine::easing::Easing,
@@ -621,6 +625,8 @@ impl Editor {
             merge_pasted: None,
             notice: None,
             key_pick: keys::KeyPick::default(),
+            key_groups_open: std::collections::HashSet::new(),
+            only_selected_effect: false,
             auto_keys: true,
             first_frame_key: true,
             default_easing: tooncraft_engine::easing::Easing::default(),

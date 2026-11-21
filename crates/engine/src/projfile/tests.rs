@@ -296,6 +296,41 @@ fn the_export_settings_are_kept_with_the_project() {
 }
 
 #[test]
+fn drawing_guides_are_written_once_there_are_some_and_read_back() {
+    use crate::guides::{GuideKind, Guides, SymmetryMode};
+    let (mut p, state) = sample();
+    // a project that never had guides writes none
+    let bytes = write(&p, &state, NOW).unwrap();
+    let db = tables(&unpack(&bytes).1["data"]);
+    assert!(!db["meta_d"].iter().any(|r| r[0] == Cell::Text("gS".into())));
+    let first = read(&bytes).unwrap();
+    assert_eq!(first.project.guides, None);
+    // turned on: written, as a new file and over one read
+    let mut g = Guides::new((p.width, p.height));
+    g.enabled = true;
+    g.kind = GuideKind::Symmetry;
+    g.selected_mut().symmetry = SymmetryMode::Quadrant;
+    p.guides = Some(g.clone());
+    let fresh = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert_eq!(fresh.project.guides.as_ref(), Some(&g));
+    let mut over = first.project;
+    over.guides = Some(g.clone());
+    let bytes = write(&over, &first.state, NOW).unwrap();
+    let gs = meta(&tables(&unpack(&bytes).1["data"]), "gS");
+    assert_eq!((&gs["gE"], &gs["gT"], &gs["syS"]["sM"]), (&json!(true), &json!(5), &json!(1)));
+    // read with its row in place, changed and written again: one row, the new values
+    let mut back = read(&bytes).unwrap();
+    assert_eq!(back.project.guides.as_ref(), Some(&g));
+    if let Some(g) = back.project.guides.as_mut() {
+        g.ruler_enabled = true;
+    }
+    let bytes = write(&back.project, &back.state, NOW).unwrap();
+    let db = tables(&unpack(&bytes).1["data"]);
+    assert_eq!(db["meta_d"].iter().filter(|r| r[0] == Cell::Text("gS".into())).count(), 1);
+    assert_eq!(meta(&db, "gS")["rE"], json!(true));
+}
+
+#[test]
 fn rows_and_layers_selected_beside_the_selected_ones_are_kept() {
     let (p, mut state) = sample();
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();

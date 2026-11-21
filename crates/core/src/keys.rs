@@ -525,6 +525,13 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
             e.flip_canvas(shortcut == Shortcut::FlipCanvasX);
             true
         }
+        Shortcut::DrawingGuides => e.toggle_guides(),
+        Shortcut::Ruler => e.toggle_ruler(),
+        // the interface shows the Properties column for the page
+        Shortcut::EditDrawingGuides => {
+            e.edit_guides();
+            true
+        }
         Shortcut::SelectAllLayers => e.select_all_layers(),
         _ => false,
     }

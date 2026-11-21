@@ -311,6 +311,9 @@ pub enum MetaD {
     Record,
     /// The editor's state (`eS`).
     Edit,
+    /// The drawing guides and ruler (`gS`): the row as read and the guides it read as (written
+    /// back as it was while they are unchanged).
+    Guides(Vec<Cell>, Option<Box<crate::guides::Guides>>),
     /// Any other, as it was, in our columns' order.
     Raw(Vec<Cell>),
 }

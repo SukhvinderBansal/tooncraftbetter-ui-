@@ -396,6 +396,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     camera_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
+    guides_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bones_scene(&session, scene, (pw as f32, ph as f32));
     bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
@@ -1295,6 +1296,55 @@ fn path_scene(session: &Session, state: &mut UiState, scene: &str, w: f32, size:
             drag(&[(0.35, 0.44), (0.5, 0.5), (0.6, 0.56)]);
         }
         _ => {}
+    }
+}
+
+/// The drawing guides' scenes over a stroke: `guides` (Edit Guides open on the grid, its handles
+/// shown), `guides-<kind>` (the page on that kind: `isometric`, `perspective`, `ellipse`,
+/// `rectangle`, `symmetry`, the symmetry's a Quadrant), each with a stroke drawn after,
+/// `guides-ruler` (the ruler on and the page open: the guides stay off, the ruler's turning handle
+/// and stem show; a stroke started by its lower edge keeps to it).
+fn guides_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): (f32, f32)) {
+    let Some(rest) = scene.strip_prefix("guides") else { return };
+    use tooncraft_core::editor::EffectControl as C;
+    let card = tooncraft_core::editor::guides::GUIDES_CARD;
+    let pen = |phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * x,
+            y: ph * y,
+            pressure: 0.8,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    let kinds = ["", "-isometric", "-perspective", "-ellipse", "-rectangle", "-symmetry"];
+    if rest == "-ruler" {
+        session.toggle_ruler();
+        session.edit_guides();
+        state.properties_open = true;
+    } else if let Some(k) = kinds.iter().position(|k| *k == rest) {
+        session.edit_guides();
+        session.choose_effect_option(true, card, C::GuideType, k as u32);
+        if rest == "-symmetry" {
+            session.choose_effect_option(true, card, C::GuideSymmetryMode, 1);
+        }
+        state.properties_open = true;
+    } else {
+        return;
+    }
+    // a wavy stroke on the page's upper left (placed on the canvas, as the view shows it now):
+    // held level by the grid, kept to the ruler's lower edge, repeated by the symmetry
+    let m = session.view_map();
+    let [a, b, c, d, e, f] = m.as_slice() else { return };
+    for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+        let t = i as f32 / 4.0;
+        let (x, y) = (300.0 + 500.0 * t, 90.0 + 40.0 * (t * std::f32::consts::PI * 2.0).sin());
+        pen(phase, (a * x + c * y + e) / pw, (b * x + d * y + f) / ph);
     }
 }
 

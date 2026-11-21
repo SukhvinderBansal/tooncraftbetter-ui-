@@ -132,15 +132,46 @@ pub enum EffectControl {
     BoneHierarchy,
     BoneBindings,
     BoneVectorSkinning,
+    /// The Edit Guides page's (see `guides`): the guide's switch, kind, spacing, opacity and
+    /// colours, its modes, Drawing Assist, the ruler's switch, Handle Snapping and Reset.
+    GuidesEnabled,
+    GuideType,
+    GuideSize,
+    GuideOpacity,
+    GuideColour,
+    GuideColour2,
+    GuideColour3,
+    GuidePerspectiveMode,
+    GuideSymmetryMode,
+    GuideRotationalSymmetry,
+    GuideAssist,
+    RulerEnabled,
+    RulerType,
+    RulerColour,
+    GuideHandleSnapping,
+    GuideReset,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
 /// drawing layer), a path layer's fill or stroke, or a text layer's colour or stroke colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Well {
-    Effect { row: bool, id: Id },
-    Path { id: Id, stroke: bool },
-    Text { id: Id, stroke: bool },
+    Effect {
+        row: bool,
+        id: Id,
+    },
+    Path {
+        id: Id,
+        stroke: bool,
+    },
+    Text {
+        id: Id,
+        stroke: bool,
+    },
+    /// The chosen guide's colour `slot` (the perspective's: one a vanishing point).
+    Guide {
+        slot: usize,
+    },
 }
 
 /// What a settings row shows.
@@ -634,6 +665,9 @@ impl Editor {
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        if super::guides::is_guide_control(control) {
+            return self.set_guide_number(control, value);
+        }
         if super::bone_cards::is_bone_control(control) {
             return self.set_bone_number(control, value);
         }
@@ -660,6 +694,9 @@ impl Editor {
     /// Sets a switch of effect `id`'s settings.
     pub fn set_effect_flag(&mut self, row: bool, id: Id, control: EffectControl, on: bool) -> bool {
         use EffectControl as C;
+        if super::guides::is_guide_control(control) {
+            return self.set_guide_flag(control, on);
+        }
         if super::bone_cards::is_bone_control(control) {
             return self.set_bone_flag(control, on);
         }
@@ -683,6 +720,9 @@ impl Editor {
     /// Picks option `index` of a list of effect `id`'s settings.
     pub fn choose_effect_option(&mut self, row: bool, id: Id, control: EffectControl, index: usize) -> bool {
         use EffectControl as C;
+        if super::guides::is_guide_control(control) {
+            return self.choose_guide_option(control, index);
+        }
         if super::bone_cards::is_bone_control(control) {
             return self.choose_bone_option(control, index);
         }
@@ -722,12 +762,18 @@ impl Editor {
 
     /// A button of effect `id`'s settings tapped (the rig's warning).
     pub fn press_effect_button(&mut self, _row: bool, _id: Id, control: EffectControl) -> bool {
+        if super::guides::is_guide_control(control) {
+            return self.press_guide_button(control);
+        }
         super::bone_cards::is_bone_control(control) && self.press_bone_button(control)
     }
 
     /// Sets a colour of effect `id`'s settings (straight alpha); a drop shadow's alpha is its
     /// opacity, a chroma key's is dropped.
     pub fn set_effect_colour(&mut self, row: bool, id: Id, control: EffectControl, c: Rgba) -> bool {
+        if let Some(slot) = super::guides::colour_slot(control) {
+            return self.set_guide_colour(slot, c);
+        }
         let c = c.clamped();
         self.change_effect(row, id, "effect colour", |e, local| {
             if control != EffectControl::Colour {
@@ -794,6 +840,7 @@ impl Editor {
             }
             Well::Path { id, stroke } => self.path_colour(id, stroke),
             Well::Text { id, stroke } => self.text_colour(id, stroke),
+            Well::Guide { slot } => self.guide_colour(slot),
         }
     }
 
@@ -810,6 +857,11 @@ impl Editor {
             }
             Well::Text { id, stroke } => {
                 self.set_text_colour(id, stroke, c, false);
+            }
+            Well::Guide { slot } => {
+                // the ruler's alpha stays as it was (the picker sets the colour)
+                let alpha = self.guide_colour(slot).map_or(1.0, |was| was.a);
+                self.set_guide_colour(slot, c.with_alpha(alpha));
             }
         }
     }

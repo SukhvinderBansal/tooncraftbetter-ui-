@@ -13,6 +13,7 @@ mod colour;
 mod easing;
 mod effects;
 mod export;
+mod guides;
 mod icons;
 mod layers;
 mod paths;

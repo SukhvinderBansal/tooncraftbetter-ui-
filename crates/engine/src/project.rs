@@ -592,6 +592,9 @@ pub struct Project {
     pub symbols: Vec<Symbol>,
     /// The Library's folders over its clips.
     pub folders: Vec<crate::folders::Folder>,
+    /// Its drawing guides and ruler, once read from its file or first changed (none: as a new
+    /// project has them, and not written).
+    pub guides: Option<crate::guides::Guides>,
     /// Its own UUID and those its objects have in its file.
     pub file: FileIds,
     next_id: Id,
@@ -616,6 +619,7 @@ impl Project {
             scenes: Vec::new(),
             symbols: Vec::new(),
             folders: Vec::new(),
+            guides: None,
             file: FileIds::new(),
             next_id: 1,
         }

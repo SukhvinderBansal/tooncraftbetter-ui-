@@ -107,6 +107,12 @@ impl Session {
             EffectControl::TextColor | EffectControl::TextStrokeColor => {
                 e.edit_text_colour(control == EffectControl::TextStrokeColor)
             }
+            EffectControl::GuideColour
+            | EffectControl::GuideColour2
+            | EffectControl::GuideColour3
+            | EffectControl::RulerColour => {
+                crate::editor::guides::colour_slot(control).is_some_and(|slot| e.edit_guide_colour(slot))
+            }
             _ => e.edit_effect_colour(row, id),
         })
     }

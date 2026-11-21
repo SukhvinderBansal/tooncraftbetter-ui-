@@ -205,6 +205,7 @@ impl Touches {
                     // the transform, path and text tools take a finger whatever the drawing setting
                     // says
                     let takes = self.settings.finger_drawing
+                        || e.guide_takes(at)
                         || matches!(
                             e.tool(),
                             crate::editor::Tool::Pointer

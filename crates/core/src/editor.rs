@@ -42,6 +42,7 @@ mod flatten;
 pub mod grid;
 mod group_loop;
 mod groups;
+pub mod guides;
 mod keys;
 mod masks;
 mod multi;
@@ -200,6 +201,8 @@ struct Stroke {
     /// layer's turn on the canvas.
     back: Affine,
     turn: f32,
+    /// The symmetry guide's copies of each stamp, in the layer's own pixels (none without it).
+    copies: Vec<Affine>,
 }
 
 /// How long the fill tool's press must last before a drag along changes the threshold (seconds).
@@ -478,6 +481,9 @@ pub struct Editor {
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
     colour_target: Option<(effects::Well, f32)>,
+    /// The drawing guides' state beyond the project's (the Edit Guides page, a handle held, the
+    /// stroke's hold).
+    ge: guides::GuideEdit,
     /// The transform tool's options and its press under way.
     xf: transform::TransformState,
     /// The selection and the pixels it lifted.
@@ -602,6 +608,7 @@ impl Editor {
             effects: tooncraft_engine::effects::EffectCache::default(),
             effect_pick: None,
             colour_target: None,
+            ge: guides::GuideEdit::default(),
             xf: transform::TransformState::default(),
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
@@ -689,7 +696,10 @@ impl Editor {
         let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
         // folding a group is no step: it stays as it is
         let foldings = self.foldings();
+        // the guides are no step either: they stay as they are
+        let guides = self.project.guides.take();
         self.project = s.project;
+        self.project.guides = guides;
         self.refold(&foldings);
         self.scene = s.scene;
         // a step taken in another clip opens that clip alone
@@ -1537,6 +1547,10 @@ impl Editor {
     /// or the layer can't be painted (hidden or locked).
     pub fn stroke_begin(&mut self, at: Vec2, pressure: f32) -> bool {
         self.end_stroke();
+        // a guide's or the ruler's handle is taken before any tool
+        if self.guide_press_begin(at) {
+            return true;
+        }
         let mode = match self.tool {
             Tool::Brush => PaintMode::Paint,
             Tool::Eraser | Tool::Smudge => PaintMode::Erase,
@@ -1691,7 +1705,13 @@ impl Editor {
         });
         let Some(drawing) = self.current_drawing().map(|d| d.id) else { return false };
         let drawing_layer = target.id;
+        // the symmetry guide repeats a pixel brush's or eraser's stamps (in the layer's own pixels;
+        // a smudge carries paint from stamp to stamp, so it isn't repeated)
+        let copies =
+            if vector.is_none() && self.tool != Tool::Smudge { self.symmetry_copies(back) } else { Vec::new() };
         self.strokes = self.strokes.wrapping_add(1);
+        // the ruler's hold and Drawing Assist, taken as the guides are now
+        self.ge.assist = self.stroke_assist(back);
         let colours = Colours { primary: self.colour, secondary: self.secondary };
         self.stroke = Some(Stroke {
             builder: if self.tool == Tool::Smudge {
@@ -1711,6 +1731,7 @@ impl Editor {
             held,
             back,
             turn: world.rotation(),
+            copies,
         });
         self.stroke_to(at, pressure);
         true
@@ -1726,6 +1747,10 @@ impl Editor {
         }
         if self.filling.is_some() {
             self.fill_drag(at);
+            return;
+        }
+        if self.guide_pressing() {
+            self.guide_press_to(at);
             return;
         }
         if self.transform_pressing() {
@@ -1749,17 +1774,29 @@ impl Editor {
             return;
         }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
-        let Some((back, turn)) = self.stroke.as_ref().map(|s| (s.back, s.turn)) else { return };
-        let p = back.apply(p);
+        let Some(turn) = self.stroke.as_ref().map(|s| s.turn) else { return };
         let sample = Sample {
             tilt: self.pen_tilt,
             orientation: self.canvas_orientation() - turn,
             time: self.pen_time,
             ..Sample::new(p.x, p.y, pressure)
         };
-        let Some(stroke) = self.stroke.as_mut() else { return };
-        let dabs = stroke.builder.add(sample);
-        self.paint_dabs(&dabs);
+        // held to the ruler or a guide: the samples it lets through, put on it
+        let samples = match self.ge.assist.as_mut() {
+            Some(a) => a.take(sample),
+            None => vec![sample],
+        };
+        self.add_samples(samples);
+    }
+
+    /// Canvas samples into the stroke (in the layer's own pixels), painted.
+    fn add_samples(&mut self, samples: Vec<Sample>) {
+        for sample in samples {
+            let Some(stroke) = self.stroke.as_mut() else { return };
+            let q = stroke.back.apply(Vec2::new(sample.x, sample.y));
+            let dabs = stroke.builder.add(Sample { x: q.x, y: q.y, ..sample });
+            self.paint_dabs(&dabs);
+        }
     }
 
     fn paint_dabs(&mut self, dabs: &[tooncraft_engine::brush::Dab]) {
@@ -1767,6 +1804,13 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
+        let mirrored;
+        let dabs = if stroke.copies.is_empty() {
+            dabs
+        } else {
+            mirrored = guides::with_copies(dabs, &stroke.copies);
+            mirrored.as_slice()
+        };
         if let Some(v) = stroke.vector.as_mut() {
             let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
             let symbol = stroke.symbol;
@@ -1822,6 +1866,10 @@ impl Editor {
     /// The stroke ends: it becomes an undo step. A pipette pick ends here: its colour joins the
     /// recent ones.
     pub fn stroke_end(&mut self) {
+        if self.guide_pressing() {
+            self.guide_press_end();
+            return;
+        }
         if self.transform_pressing() {
             self.transform_end();
             return;
@@ -1861,6 +1909,11 @@ impl Editor {
             self.history.record(before);
             self.forget_symbol_pictures();
             self.changed();
+        }
+        // samples still waiting for a guide's line go on the line their way gives
+        if let Some(mut held) = self.ge.assist.take() {
+            let waiting = held.flush();
+            self.add_samples(waiting);
         }
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
@@ -1919,6 +1972,7 @@ impl Editor {
     fn end_stroke(&mut self) {
         if self.stroke.is_some()
             || self.filling.is_some()
+            || self.guide_pressing()
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
@@ -1933,6 +1987,8 @@ impl Editor {
     /// back to how it was before it. A fill poured by that finger is taken back too.
     pub fn cancel_stroke(&mut self) {
         self.picking = false;
+        self.ge.assist = None;
+        self.guide_press_cancel();
         self.transform_cancel();
         self.selection_cancel();
         self.path_cancel();
@@ -3020,6 +3076,7 @@ impl Editor {
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
         self.flip = (false, false);
+        self.ge = guides::GuideEdit::default();
         self.fit();
         self.changed();
     }

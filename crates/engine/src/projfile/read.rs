@@ -19,6 +19,7 @@ use crate::effects::{self, Effect, EffectKind};
 use crate::folders::{Folder, FolderItem};
 use crate::geom::Vec2;
 use crate::groups::Group;
+use crate::guides::Guides;
 use crate::keyframes::{Keyframes, OPACITY};
 use crate::mask::Masking;
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
@@ -82,6 +83,8 @@ struct Head {
     /// The rows of `folders`, in our columns' order.
     folders: Vec<Vec<Cell>>,
     edit: Option<Value>,
+    /// The drawing guides' record (`gS`).
+    guides: Option<Value>,
     /// The rest of the project's own parts.
     kept: ProjectKept,
 }
@@ -173,6 +176,7 @@ fn head_fields(record: &Value) -> Head {
         shared: Vec::new(),
         folders: Vec::new(),
         edit: None,
+        guides: None,
         kept: ProjectKept::default(),
     }
 }
@@ -188,7 +192,7 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
     if version > DATABASE_VERSION {
         return Err(Error::Unsupported(format!("project database version {version}")));
     }
-    let (mut record, mut edit, mut meta_d) = (None, None, Vec::new());
+    let (mut record, mut edit, mut guides, mut meta_d) = (None, None, None, Vec::new());
     for row in table_rows(&db, "meta_d", &kept::META_D) {
         let key = text_of(&row, 0).map(str::to_owned);
         match key.as_deref() {
@@ -206,6 +210,13 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
                     meta_d.push(MetaD::Edit);
                 }
             }
+            Some("gS") if guides.is_none() => match json_of(&row, 1) {
+                Some(v) => {
+                    guides = Some(v);
+                    meta_d.push(MetaD::Guides(row, None));
+                }
+                None => meta_d.push(MetaD::Raw(row)),
+            },
             _ => meta_d.push(MetaD::Raw(row)),
         }
     }
@@ -226,6 +237,7 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
     head.shared = table_rows(&db, "res_shared_textures", &kept::SHARED);
     head.folders = table_rows(&db, "folders", &kept::FOLDERS);
     head.edit = edit;
+    head.guides = guides;
     head.kept = ProjectKept {
         meta_i,
         meta_d,
@@ -2191,8 +2203,15 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     }
     let state = head.edit.as_ref().map(|e| r.edit_state(e, &scenes)).unwrap_or_default();
     let mut project = r.project;
+    project.guides = head.guides.as_ref().and_then(|g| Guides::read(g, (project.width, project.height)));
     project.file = FileIds::read(head.id, head.created, r.uuids);
     let mut pk = head.kept;
+    // the guides' row is written back as it was while they stay as read
+    for entry in &mut pk.meta_d {
+        if let MetaD::Guides(_, read) = entry {
+            *read = project.guides.clone().map(Box::new);
+        }
+    }
     pk.name = project.name.clone();
     pk.size = (project.width, project.height);
     pk.edit_view = head.edit.is_some().then(|| kept::edit_view(&project, &state, &scenes));

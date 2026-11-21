@@ -559,6 +559,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         semibold(20.6),
         c(theme().panel_title),
     );
+    // the Edit Guides page takes the column while it is open
+    if crate::guides::page(ui, session, state, panel) {
+        return;
+    }
     let tabs =
         Rect::from_min_size(pos2(panel.left() + 7.0, panel.top() + 50.0), vec2(chrome::PANEL_WIDTH - 14.0, 32.0));
     // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs

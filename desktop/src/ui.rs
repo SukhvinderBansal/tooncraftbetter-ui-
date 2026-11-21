@@ -324,6 +324,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
     crate::camera::overlay(ui, session, canvas);
+    crate::guides::overlay(ui, session, canvas);
     crate::transform::gizmo(ui, session, canvas);
     crate::paths::gizmo(ui, session, canvas);
     crate::bones::gizmo(ui, session, canvas);
@@ -760,7 +761,14 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             );
             popover_card(&p, r);
             let mut y = r.top() + 8.0;
+            // the guides' and the ruler's rows say what a tap does now (the core's words)
+            let words = session.guide_menu();
             for (i, label) in rows.iter().enumerate() {
+                let shown = match *label {
+                    "Enable Guides" => words.guides.as_str(),
+                    "Enable Ruler" => words.ruler.as_str(),
+                    other => other,
+                };
                 if [2, 5, 7].contains(&i) {
                     p.line_segment(
                         [pos2(r.left(), y + 4.0), pos2(r.right(), y + 4.0)],
@@ -771,7 +779,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 p.text(
                     pos2(r.left() + 53.5, y + 19.0),
                     Align2::LEFT_CENTER,
-                    *label,
+                    shown,
                     FontId::proportional(16.3),
                     c(theme().menu_label),
                 );
@@ -980,6 +988,16 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             "Flip Canvas X" => session.flip_canvas(true),
             "Flip Canvas Y" => session.flip_canvas(false),
+            "Enable Guides" => {
+                session.toggle_guides();
+            }
+            "Enable Ruler" => {
+                session.toggle_ruler();
+            }
+            "Edit Guides" => {
+                session.edit_guides();
+                state.properties_open = true;
+            }
             "Projects" => state.to_projects = true,
             "Library" => {
                 state.clip_library.open(session);
@@ -1046,6 +1064,7 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
                 state.clip_library.open(session);
                 state.popover = Some(Popover::Library);
             }
+            Some(tooncraft_core::Shortcut::EditDrawingGuides) => state.properties_open = true,
             _ => {}
         }
     }

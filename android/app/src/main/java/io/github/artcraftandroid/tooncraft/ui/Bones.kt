@@ -29,6 +29,15 @@ fun BoneGizmoOverlay(s: Session, vm: CanvasViewModel) {
     Canvas(Modifier.fillMaxSize()) {
         val u = density
         fun o(p: GizmoPoint) = Offset(p.x * u, p.y * u)
+        // the layers being bound: the one picked and those bound, outlined under the bones
+        for (l in g.outlines) {
+            val first = l.points.firstOrNull() ?: continue
+            val path = Path().apply {
+                moveTo(o(first).x, o(first).y)
+                for (p in l.points.drop(1)) lineTo(o(p).x, o(p).y)
+            }
+            drawPath(path, rgb(l.colour), style = Stroke(l.width * u))
+        }
         val plain = rgb(g.colour)
         val chosen = rgb(g.selectedColour)
         for (k in g.bones) {

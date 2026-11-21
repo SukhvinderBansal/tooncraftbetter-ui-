@@ -51,6 +51,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.BlendPicker
+import io.github.artcraftandroid.tooncraft.core.BindingState
+import io.github.artcraftandroid.tooncraft.core.BoneBindingRow
 import io.github.artcraftandroid.tooncraft.core.BoneHierarchyRow
 import io.github.artcraftandroid.tooncraft.core.EffectControl
 import io.github.artcraftandroid.tooncraft.core.LayerList
@@ -198,6 +200,7 @@ fun PropertiesPanel(
     var clips by remember { mutableStateOf(false) }
     var typefacing by remember { mutableStateOf(false) }
     var hierarchy by remember { mutableStateOf(false) }
+    var bindings by remember { mutableStateOf(false) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -249,6 +252,14 @@ fun PropertiesPanel(
         BoneHierarchyPage(s, vm, left, top, z.panelWidth, bottom - top) { hierarchy = false }
         return
     }
+    if (bindings) {
+        BoneBindingsPage(s, vm, left, top, z.panelWidth, bottom - top) {
+            bindings = false
+            s.closeBoneBindings()
+            vm.changed()
+        }
+        return
+    }
     // the camera: its Transform card, then Resolution and Outside Darkening
     val camera = remember(version) { s.cameraSelected() }
     if (camera) {
@@ -263,7 +274,17 @@ fun PropertiesPanel(
         return
     }
     val cardsTop = if (alone) top + 50f else top + 94f
-    val onLink = { c: EffectControl -> if (c == EffectControl.BONE_HIERARCHY) hierarchy = true }
+    val onLink = { c: EffectControl ->
+        when (c) {
+            EffectControl.BONE_HIERARCHY -> hierarchy = true
+            EffectControl.BONE_BINDINGS -> {
+                bindings = true
+                s.openBoneBindings()
+                vm.changed()
+            }
+            else -> {}
+        }
+    }
     var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink) + 12f
     if (y + 150f > bottom) return
     Card(left + 7f, y, cw, 150f, "Blending")
@@ -489,6 +510,107 @@ private fun BoneHierarchyPage(s: Session, vm: CanvasViewModel, left: Float, top:
         val r = rows.getOrNull(view.index.toInt()) ?: return@let
         val k = (p.width / width).coerceIn(0.001f, 1f)
         MovedRow(left + p.x - width / 2f, listTop + p.y - p.height / k / 2f, width, p.height / k, k, p.alpha) { BoneRow(r, indentOf(r)) }
+    }
+}
+
+/**
+ * The rig's Bone Bindings page pushed over the panel ([left], [top], [width] by [height]) by its Edit
+ * Bone Bindings row: back to Properties, the title and Reset on one line, the selected bone's name
+ * (or the words asking for one), then the rig's layer and what it holds, each lit by how the bone
+ * stands with it (bound: the selected colour; bent through a layer round it: the colour of rows
+ * selected beside). A tap binds or lets go, a triangle folds on the page alone. While it is open the
+ * canvas outlines the bone's bound layers (the core's).
+ */
+@Composable
+private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, width: Float, height: Float, onBack: () -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    val head = remember { brushSizes() }.editorHeader
+    val version = vm.version
+    // the rig let go (or the tool put down): the page goes with it
+    val page = remember(version) { s.boneBindingsPage() }
+    if (page == null) {
+        androidx.compose.runtime.SideEffect { onBack() }
+        return
+    }
+    val quiet = remember { MutableInteractionSource() }
+    Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches())
+    Row(
+        Modifier.offset(left.dp, top.dp).size(width.dp, head.dp).background(rgb(t.background3))
+            .clickable(interactionSource = quiet, indication = null, onClick = onBack),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
+        Label("Properties", remember { brushSizes() }.pickerBackSize, rgb(t.secondaryLabel))
+    }
+    val y0 = top + head
+    val fg = rgb(t.foreground)
+    At(left + 16f, y0 + 16f, width - 32f - 120f, 20f) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Bone Bindings", 20f, fg, semibold = true) }
+    }
+    // Reset: 120 × 50, its label at its right, centred on the title's line
+    At(left + width - 16f - 120f, y0 + 26f - 25f, 120f, 50f) {
+        val tap = if (page.reset) {
+            Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                s.resetBoneBindings()
+                vm.changed()
+            }
+        } else Modifier
+        Box(Modifier.fillMaxSize().then(tap), contentAlignment = Alignment.CenterEnd) {
+            Label("Reset", 17f, if (page.reset) fg else fg.copy(alpha = 0.35f))
+        }
+    }
+    val titleBottom = y0 + 16f + 20f
+    val bone = page.bone
+    if (bone == null) {
+        // the words asking for a bone, wrapped across the page
+        At(left + 16f, titleBottom + 14f, width - 32f, 120f) {
+            androidx.compose.material3.Text(page.prompt, color = fg, fontSize = units(16f), fontFamily = Look.family)
+        }
+        return
+    }
+    At(left + 16f, titleBottom + 12f, width - 32f, 24f) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(bone, 20f, fg, semibold = true) }
+    }
+    val listTop = titleBottom + 12f + 24f + 16f
+    val deepest = page.rows.maxOfOrNull { it.depth } ?: 0u
+    page.rows.forEachIndexed { i, r ->
+        val y = listTop + i * z.panelRow
+        if (y + z.panelRow > top + height + 0.5f) return@forEachIndexed
+        key(r.id) {
+            At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width)) }
+        }
+    }
+}
+
+/** A row of the Bone Bindings page, inside a box the row's size, its ground starting [indent] in. */
+@Composable
+private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, indent: Float) {
+    val t = Look.theme
+    val z = Look.sizes
+    val ground = when (r.state) {
+        BindingState.BOUND -> t.rowSelected
+        BindingState.PULLED -> t.rowSecondary
+        BindingState.FREE -> t.row
+    }
+    val ink = rgb(inkOn(ground))
+    val tap = remember { MutableInteractionSource() }
+    Box(
+        Modifier.fillMaxSize().padding(start = indent.dp).background(rgb(ground), RoundedCornerShape(2.dp))
+            .clickable(interactionSource = tap, indication = null) {
+                s.toggleBoneBinding(r.id)
+                vm.changed()
+            },
+    )
+    if (r.holds) {
+        Disclosure(indent, z.panelRow, r.folded, ground, true) {
+            s.foldBoneBindingRow(r.id, !r.folded)
+            vm.changed()
+        }
+    }
+    val shift = if (r.holds) z.groupShift else 0f
+    At(indent + z.disclosureX + shift + 8f, 0f, 260f, z.panelRow) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink) }
     }
 }
 

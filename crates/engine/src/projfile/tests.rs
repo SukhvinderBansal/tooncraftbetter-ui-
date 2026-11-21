@@ -601,7 +601,7 @@ fn older_project() -> HashMap<String, Vec<u8>> {
     let clip = json!({
         "v": 3, "id": s, "na": "Opening", "re": {"w": 64, "h": 48}, "fr": 12, "tF": 1,
         "cD": "2022-03-29T20:20:02Z", "lMD": "2022-04-09T12:16:38Z", "tH": {"v": 1, "r": [], "c": []}, "cL": null,
-        "lO": [bg, row, group, sound],
+        "lO": [sound, bg, row, group],
         "ly": [
             {"v": 1, "t": 11, "l": merge(base(bg, "Background", None),
                 json!({"v": 1, "co": channel(json!({"r": 0.4901960790157318, "g": 0.5, "b": 1})), "if": false, "iS": false}))},
@@ -651,9 +651,11 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     assert_eq!((c.name.as_str(), c.fps), ("Opening", 12));
     assert_eq!(c.background, Rgba::new(0.49019608, 0.5, 1.0, 1.0));
     assert!(c.background_visible);
-    // top first: the group, the row in it, then the bottom row; the sound row left out
+    // top first: the group, the row in it, the bottom row, then the (empty) sound row under them
     let names: Vec<(&str, usize, bool)> = c.layers.iter().map(|r| (r.name.as_str(), r.depth, r.is_group())).collect();
-    assert_eq!(names, [("Group", 0, true), ("Inside", 1, false), ("Body", 0, false)]);
+    assert_eq!(names, [("Group", 0, true), ("Inside", 1, false), ("Body", 0, false), ("Audio", 0, false)]);
+    assert!(c.layers[3].sound && !c.layers[3].muted && c.layers[3].drawings.is_empty());
+    assert!(!c.layers[2].sound);
     assert!((c.layers[0].opacity - 0.5).abs() < 1e-6 && (c.layers[1].opacity - 0.8).abs() < 1e-6);
     assert_eq!(c.layers[0].blend, crate::blending::Blend::PassThrough);
     assert!(c.layers[0].drawings.is_empty() && !c.layers[0].is_collapsed());
@@ -688,7 +690,7 @@ fn an_older_json_project_reads_with_what_it_has_and_says_what_it_left_out() {
     // what was left out
     let skipped: HashMap<&str, usize> = o.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
     assert_eq!(skipped.get("video layer"), Some(&1));
-    assert_eq!(skipped.get("sound row"), Some(&1));
+    assert_eq!(skipped.get("sound row of sounds not read"), None);
     assert_eq!(skipped.get("missing picture"), Some(&1));
     assert_eq!(skipped.get("blend mode (drawn as normal)"), None);
     assert_eq!(skipped.get("group (its rows kept)"), None);
@@ -912,7 +914,7 @@ fn moved_rows_and_layers_are_written_in_their_new_order() {
     let opened = read(&pack(&files)).unwrap();
     let mut p = opened.project.clone();
     let names = |p: &Project| p.scenes[0].layers.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&p), ["Top", "Group", "Body"]);
+    assert_eq!(names(&p), ["Top", "Group", "Body", "Audio"]);
     assert!(crate::groups::move_block(&mut p.scenes[0].layers, 0, crate::groups::Drop::End).is_some());
     let bytes = write(&p, &opened.state, NOW).unwrap();
     let order = records(&unpack(&bytes).1["Animations/SCN-1.tsanim"]).clip["lO"].clone();
@@ -922,7 +924,7 @@ fn moved_rows_and_layers_are_written_in_their_new_order() {
     let mut sorted = order.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, ["BG1", "CAM-1", "G1", "ROW-B", "SND-1", "SYM-L", "TRF-1"]);
-    assert_eq!(names(&read(&bytes).unwrap().project), ["Group", "Body", "Top"]);
+    assert_eq!(names(&read(&bytes).unwrap().project), ["Group", "Body", "Audio", "Top"]);
 }
 
 fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
@@ -1270,7 +1272,7 @@ pub(crate) fn rich_project() -> HashMap<String, Vec<u8>> {
     let first = clip(
         "SCN-1",
         "Opening",
-        &["BG1", "G1", "SYM-L", "ROW-B", "CAM-1", "TRF-1", "SND-1"],
+        &["SND-1", "BG1", "G1", "SYM-L", "ROW-B", "CAM-1", "TRF-1"],
         // a camera layer the scene doesn't name as its camera: kept as it is (see the camera tests)
         json!({"cL": null, "tH": {"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A", "ROW-B"]]},
                "ma": [{"v": 1, "s": 1, "e": 2, "cm": "hi", "cl": 0, "l": false}], "zC": true}),
@@ -1488,9 +1490,9 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     assert_eq!(p.scenes.len(), 2);
     let rows: Vec<(&str, f32, usize)> =
         p.scenes[0].layers.iter().map(|r| (r.name.as_str(), r.opacity, r.depth)).collect();
-    assert_eq!(rows, [("Top", 1.0, 0), ("Group", 0.5, 0), ("Body", 0.8, 1)]);
+    assert_eq!(rows, [("Top", 1.0, 0), ("Group", 0.5, 0), ("Body", 0.8, 1), ("Audio", 1.0, 0)]);
     let skipped: HashMap<&str, usize> = opened.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    for what in ["symbol layer", "camera", "transform layer", "sound row", "drawing from a newer version"] {
+    for what in ["symbol layer", "camera", "transform layer", "drawing from a newer version"] {
         assert_eq!(skipped.get(what), Some(&1), "{what}");
     }
     assert_eq!(skipped.get("video layer"), Some(&2));
@@ -1665,7 +1667,7 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     assert_eq!((&drawing["ly"], &drawing["zD"]), (&json!(["PIX-1", "TXT-1"]), &json!("x")));
     assert_eq!(drawing["lMD"], before.drawings["DRW-1"]["lMD"]);
     // the scene's order: the deleted row out, the new one on top, the others in their places
-    assert_eq!(after.clip["lO"], json!(["BG1", "G1", "SYM-L", "CAM-1", "TRF-1", "SND-1", added_uuid]));
+    assert_eq!(after.clip["lO"], json!(["SND-1", "BG1", "G1", "SYM-L", "CAM-1", "TRF-1", added_uuid]));
     assert_eq!(after.clip["tH"], json!({"v": 1, "r": ["TRF-1"], "c": ["TRF-1", ["ROW-A"]]}));
     assert_eq!(
         (&after.clip["ma"], &after.clip["zC"], &after.clip["cL"]),
@@ -1711,7 +1713,7 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     // read back: the edits show, and what isn't shown is still there
     let back = read(&bytes).unwrap();
     let rows: Vec<&str> = back.project.scenes[0].layers.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(rows, ["New", "Group", "Torso"]);
+    assert_eq!(rows, ["New", "Group", "Torso", "Audio"]);
     let painted = |p: &Project| p.scenes[0].layers[2].drawings[0].layers[0].pixels.clone();
     assert_eq!(painted(&back.project), painted(&p));
     assert_eq!(back.project.scenes[1].background, Rgba::new(0.5, 0.5, 0.5, 1.0));

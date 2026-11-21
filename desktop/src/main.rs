@@ -5,6 +5,7 @@
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_ui;
 mod bones;
 mod brushes;
 mod camera;
@@ -27,6 +28,7 @@ mod screen;
 mod selection;
 mod settings;
 mod snapshot;
+mod sound;
 mod text;
 mod timeline;
 mod transform;

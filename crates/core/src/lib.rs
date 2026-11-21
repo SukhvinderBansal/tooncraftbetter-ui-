@@ -40,6 +40,8 @@ mod reorder_api;
 mod selection_api;
 pub mod settings;
 mod settings_api;
+pub mod sound;
+mod sound_api;
 mod text_api;
 mod tool_api;
 pub mod touch;
@@ -84,6 +86,7 @@ pub use editor::cell_strip::StripPicture;
 pub use editor::guides::{
     GuideFill, GuideHandle, GuideMenu, GuideOverlay, GuidePageLooks, GuidePath, guide_page_looks,
 };
+pub use editor::sound::SoundCard;
 pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
@@ -128,6 +131,11 @@ pub use settings_api::{
     InfoValue, PressureCurveView, SettingsButton, SettingsCard, SettingsChoices, SettingsControl, SettingsGroup,
     SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
     settings_sizes, settings_tabs,
+};
+pub use sound::{RecordingStage, RecordingView, SoundOut, meter_colour};
+pub use sound_api::{
+    RecordingSizes, SoundAddItem, SoundSamples, SoundToDecode, recording_denied_text, recording_sizes, recording_title,
+    sound_add_label, sound_add_menu, sound_add_title,
 };
 pub use text_api::{TextLooks, text_looks, text_menu_icon, text_menu_label};
 pub use tool_api::{FillBlendMode, FillControl, FillOptions};
@@ -699,6 +707,8 @@ pub(crate) struct State {
     /// The export settings the app keeps, and the open export.
     pub(crate) export_prefs: export::ExportPrefs,
     pub(crate) export: export_api::ExportState,
+    /// What the speakers play, kept in step with playback.
+    pub(crate) sound: sound::SoundSync,
 }
 
 pub(crate) struct Shared {
@@ -731,6 +741,9 @@ impl Session {
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
         let out = f(&mut st);
+        let scrub = st.prefs.on(settings::Pref::ScrubbingAudio);
+        let State { sound, editor, .. } = &mut *st;
+        sound.sync(editor, scrub);
         self.shared.wake.notify_all();
         out
     }
@@ -840,6 +853,7 @@ impl Session {
             recording: None,
             export_prefs: export::ExportPrefs::default(),
             export: export_api::ExportState::default(),
+            sound: sound::SoundSync::default(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -1425,6 +1439,8 @@ impl Session {
     /// Runs the "+" menu's item.
     pub fn row_add(&self, item: RowAddItem) -> bool {
         self.edit(|e| match item {
+            // the interface opens the Add Audio alert
+            RowAddItem::Audio => false,
             RowAddItem::Camera => e.add_camera(),
             RowAddItem::Group => e.add_row_group(),
             RowAddItem::Layer => e.add_layer(),

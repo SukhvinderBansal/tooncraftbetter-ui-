@@ -147,6 +147,10 @@ pub struct Theme {
     /// The camera row's cell and the camera drawn in each of its frames.
     pub camera_cell: u32,
     pub camera_glyph: u32,
+    /// A sound row's cells (the first accent at 15 % over the timeline's ground, 10 % in the light
+    /// theme) and their waveforms (the first accent).
+    pub sound_cell: u32,
+    pub sound_wave: u32,
 }
 
 pub const DARK: Theme = Theme {
@@ -238,6 +242,8 @@ pub const DARK: Theme = Theme {
     frame_shade: 153,
     camera_cell: 0x353535,
     camera_glyph: 0x575757,
+    sound_cell: 0x242E31,
+    sound_wave: 0x7EC1D2,
 };
 
 /// The light theme: the same frame in light greys, the foreground near black, and a chosen thing
@@ -330,6 +336,8 @@ pub const LIGHT: Theme = Theme {
     dim: 64,
     frame_shade: 26,
     camera_cell: 0xCACACA,
+    sound_cell: 0xA2ADBB,
+    sound_wave: 0x016EFA,
     camera_glyph: 0xA8A8A8,
 };
 

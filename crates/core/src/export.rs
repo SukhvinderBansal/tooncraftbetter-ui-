@@ -11,6 +11,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use tooncraft_engine::audio::{self, Pcm};
 use tooncraft_engine::export::frames::{self, At, Range};
 use tooncraft_engine::export::gif::{GifOptions, GifWriter};
 use tooncraft_engine::export::image::{self, ImageFormat};
@@ -434,6 +435,9 @@ pub struct ExportJobInfo {
     pub kind: ExportJobKind,
     /// Its steps (a movie's frames).
     pub steps: u32,
+    /// A movie with a sound track (its samples from `Session::export_audio`, AAC through the
+    /// system's encoder).
+    pub audio: bool,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -590,6 +594,8 @@ pub struct ExportJob {
     /// How frames go into PSDs.
     psd: PsdSettings,
     result: ExportResult,
+    /// A movie's sound, 44.1 kHz stereo, as long as the movie.
+    audio: Option<Pcm>,
 }
 
 impl std::fmt::Debug for ExportJob {
@@ -659,6 +665,8 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         transform: Default::default(),
         keyframes: Default::default(),
         camera: None,
+        sound: false,
+        muted: false,
     });
     let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
     render::frame(&clip, &project.file, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
@@ -867,9 +875,16 @@ impl ExportJob {
         if tab != ExportTab::Video && tab != ExportTab::Gif {
             fps = rate;
         }
+        // a movie's sound when Include Audio is on and something exported has sound
+        let audio = (tab == ExportTab::Video && s.export.audio).then(|| movie_sound(s.project, &steps, fps)).flatten();
+        let mut output = output;
+        if let (Some(_), Output::Movie(Some(m))) = (&audio, &mut output) {
+            m.audio(audio::RATE, 2, &[]);
+        }
         let info = ExportJobInfo {
             kind: if tab == ExportTab::Video { ExportJobKind::Video } else { ExportJobKind::Files },
             steps: u32::try_from(steps.len()).unwrap_or(u32::MAX),
+            audio: audio.is_some(),
             width,
             height,
             fps,
@@ -893,6 +908,7 @@ impl ExportJob {
                 rasterize_vectors: p.psd.rasterize_vectors,
             },
             result,
+            audio,
         };
         Ok((job, info))
     }
@@ -991,17 +1007,45 @@ impl ExportJob {
         Ok(())
     }
 
-    /// Takes the pictures of the movie at `path` (as a system's writer made it) into the job's.
+    /// Takes the pictures of the movie at `path` (as a system's writer made it) into the job's, and
+    /// its sound when the job has some.
     pub fn rewrap(&mut self, path: &Path) -> Result<(), ExportError> {
         let bytes = std::fs::read(path)?;
         let track = tooncraft_engine::export::movie::read_track(&bytes)
             .ok_or_else(|| ExportError::Video { reason: "the encoder's movie couldn't be read".into() })?;
+        let sound = self.audio.as_ref().and_then(|_| tooncraft_engine::export::movie::read_audio_track(&bytes));
         if let Output::Movie(Some(m)) = &mut self.output {
             m.config_units(&[&track.sps, &track.pps]);
             for (data, pts, key) in &track.samples {
                 m.sample_prefixed(data, *pts, *key)?;
             }
+            if let Some(a) = sound {
+                m.audio_config(&a.config);
+                for unit in &a.samples {
+                    m.audio_sample(unit)?;
+                }
+            }
             self.done = self.steps.len();
+        }
+        Ok(())
+    }
+
+    /// A movie's sound for the encoder: 44.1 kHz stereo, as long as the movie (none without).
+    pub fn audio(&self) -> Option<&Pcm> {
+        self.audio.as_ref()
+    }
+
+    /// The sound encoder's setup (its AudioSpecificConfig).
+    pub fn audio_config(&mut self, data: &[u8]) {
+        if let Output::Movie(Some(m)) = &mut self.output {
+            m.audio_config(data);
+        }
+    }
+
+    /// The sound encoder's next access unit (1024 frames).
+    pub fn audio_unit(&mut self, data: &[u8]) -> Result<(), ExportError> {
+        if let Output::Movie(Some(m)) = &mut self.output {
+            m.audio_sample(data)?;
         }
         Ok(())
     }
@@ -1035,6 +1079,29 @@ impl ExportJob {
         drop(self.output);
         let _ = if self.result.folder { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
     }
+}
+
+/// A movie's sound: for the `k`-th frame (0 on), the samples from where its scene frame starts,
+/// trunc(44100 · (k + 1) / fps) − trunc(44100 · k / fps) of them, so the sound runs exactly as long as
+/// the pictures; none when no exported scene has sound.
+fn movie_sound(project: &Project, steps: &[Step], fps: u32) -> Option<Pcm> {
+    let frames: Vec<At> = steps.iter().filter_map(|s| if let Step::Frame(at) = s { Some(*at) } else { None }).collect();
+    let heard = |scene: usize| project.scenes.get(scene).is_some_and(|c| c.layers.iter().any(|r| r.sound));
+    if !frames.iter().any(|at| heard(at.scene)) {
+        return None;
+    }
+    let sr = f64::from(audio::RATE);
+    let per = sr / f64::from(fps.max(1));
+    let mut pieces: std::collections::HashMap<usize, Vec<audio::mix::Piece>> = std::collections::HashMap::new();
+    let mut samples = Vec::with_capacity((per * frames.len() as f64) as usize * 2 + 2);
+    for (k, at) in frames.iter().enumerate() {
+        let n = ((per * (k + 1) as f64).trunc() - (per * k as f64).trunc()).max(0.0) as usize;
+        let Some(clip) = project.scenes.get(at.scene) else { continue };
+        let own = pieces.entry(at.scene).or_insert_with(|| crate::sound::pieces(project, clip));
+        let start = (f64::from(at.frame.max(1) - 1) * sr / f64::from(clip.fps.max(1))).trunc() / sr;
+        samples.extend(audio::mix::mix_pcm(own, audio::RATE, 2, start, n).samples);
+    }
+    Some(Pcm::new(audio::RATE, 2, samples))
 }
 
 /// The steps of a sequence of each row's drawings in `first..=last` (numbered across `spans`):

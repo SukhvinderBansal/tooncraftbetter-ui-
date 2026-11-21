@@ -207,6 +207,15 @@ pub enum Icon {
     LiquifyPinch,
     LiquifyExpand,
     LiquifyReconstruct,
+    /// A sound row's speaker, in place of the eye: a speaker cone with two arcs of sound, or with
+    /// a cross beside it (muted).
+    SoundOn,
+    SoundOff,
+    /// Audio in the Add menu: five upright bars of a waveform.
+    Audio,
+    /// The Audio Recording sheet's button: a microphone on its stand; while recording, a square.
+    Microphone,
+    Stop,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -1106,6 +1115,36 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
         Icon::LiquifyTwirlLeft => spiral(false),
         Icon::LiquifyPinch => burst(true),
         Icon::LiquifyExpand => burst(false),
+        Icon::SoundOn | Icon::SoundOff => {
+            // the box and cone of a speaker, facing right
+            let mut out =
+                vec![bar(13.0, 21.0, 18.0, 29.0), fill(&[(18.0, 21.0), (26.0, 14.5), (26.0, 35.5), (18.0, 29.0)])];
+            if icon == Icon::SoundOn {
+                out.push(line(&arc(26.0, 25.0, 5.5, 5.5, -FRAC_PI_2 * 0.7, FRAC_PI_2 * 0.7, 8), 1.6));
+                out.push(line(&arc(26.0, 25.0, 10.0, 10.0, -FRAC_PI_2 * 0.75, FRAC_PI_2 * 0.75, 12), 1.6));
+            } else {
+                out.push(line(&[(30.0, 20.5), (38.0, 29.5)], 1.6));
+                out.push(line(&[(38.0, 20.5), (30.0, 29.5)], 1.6));
+            }
+            out
+        }
+        Icon::Audio => [(14.0, 4.0), (19.5, 10.0), (25.0, 16.0), (30.5, 8.0), (36.0, 5.0)]
+            .iter()
+            .map(|&(x, half)| line(&[(x, 25.0 - half), (x, 25.0 + half)], 3.0))
+            .collect(),
+        Icon::Microphone => {
+            // a capsule, the cup round it and the stand
+            let mut cup = arc(25.0, 24.0, 8.5, 8.5, 0.0, PI, 12);
+            cup.insert(0, (33.5, 20.0));
+            cup.push((16.5, 20.0));
+            vec![
+                line(&[(25.0, 14.0), (25.0, 24.0)], 7.0),
+                line(&cup, 1.6),
+                line(&[(25.0, 32.5), (25.0, 37.0)], 1.6),
+                line(&[(20.0, 37.0), (30.0, 37.0)], 1.6),
+            ]
+        }
+        Icon::Stop => vec![bar(18.0, 18.0, 32.0, 32.0)],
         Icon::LiquifyReconstruct => {
             // a straight grid, an arrow curling round it from the top right back to the top
             let mut out = vec![
@@ -1392,6 +1431,11 @@ mod tests {
             Icon::LiquifyPinch,
             Icon::LiquifyExpand,
             Icon::LiquifyReconstruct,
+            Icon::SoundOn,
+            Icon::SoundOff,
+            Icon::Audio,
+            Icon::Microphone,
+            Icon::Stop,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

@@ -4,6 +4,7 @@
 //!
 //! Frames are numbered from 1. A drawing shows from its `start` frame for `length` frames.
 
+use crate::audio::{AudioUse, Sound};
 use crate::blending::{self, Blend};
 use crate::camera::Camera;
 use crate::colour::Rgba;
@@ -76,6 +77,8 @@ pub struct DrawingLayer {
     /// A text layer's string and style (its picture is them laid out and drawn for the frame
     /// shown); none for any other layer.
     pub text: Option<TextArt>,
+    /// A sound row's piece of sound (it has no picture); none for any other layer.
+    pub audio: Option<AudioUse>,
 }
 
 impl Nested for DrawingLayer {
@@ -136,10 +139,20 @@ impl DrawingLayer {
         self.text.is_some()
     }
 
+    /// A piece of sound (on a sound row): no picture.
+    pub fn is_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
     /// A plain pixel layer: painted on, not drawn from shapes, a path, a text or a clip, nor a
-    /// group.
+    /// group, nor a piece of sound.
     pub fn is_pixel(&self) -> bool {
-        !self.is_vector() && !self.is_group() && !self.is_symbol() && !self.is_path() && !self.is_text()
+        !self.is_vector()
+            && !self.is_group()
+            && !self.is_symbol()
+            && !self.is_path()
+            && !self.is_text()
+            && !self.is_audio()
     }
 
     /// The shapes its picture is drawn from: a vector layer's, or what a path layer drew last.
@@ -392,6 +405,10 @@ pub struct AnimationLayer {
     pub keyframes: Keyframes,
     /// The scene's camera (it has no drawings): its settings; its place is the row's transform.
     pub camera: Option<Camera>,
+    /// A sound row: its drawings are pieces of sound (see [`DrawingLayer::audio`]), heard unless
+    /// it is muted.
+    pub sound: bool,
+    pub muted: bool,
 }
 
 impl AnimationLayer {
@@ -590,6 +607,8 @@ pub struct Project {
     pub scenes: Vec<Clip>,
     /// Its symbol clips (each with its own canvas), shown by symbol layers.
     pub symbols: Vec<Symbol>,
+    /// Its sound files, placed along the frames by sound rows.
+    pub sounds: Vec<Sound>,
     /// The Library's folders over its clips.
     pub folders: Vec<crate::folders::Folder>,
     /// Its drawing guides and ruler, once read from its file or first changed (none: as a new
@@ -618,6 +637,7 @@ impl Project {
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             scenes: Vec::new(),
             symbols: Vec::new(),
+            sounds: Vec::new(),
             folders: Vec::new(),
             guides: None,
             file: FileIds::new(),
@@ -668,6 +688,8 @@ impl Project {
             transform: Transform::default(),
             keyframes: Keyframes::default(),
             camera: None,
+            sound: false,
+            muted: false,
         }
     }
 
@@ -677,6 +699,25 @@ impl Project {
         g.drawings.clear();
         g.group = Some(Group::default());
         g
+    }
+
+    /// A new sound row holding one piece of `sound` from frame `start` for `frames` frames.
+    pub fn new_sound_row(&mut self, name: &str, sound: Id, start: u32, frames: u32) -> AnimationLayer {
+        let mut row = self.new_animation_layer(name);
+        row.sound = true;
+        row.drawings = vec![self.new_sound_drawing(name, sound, start, frames)];
+        row
+    }
+
+    /// A new drawing holding one piece of `sound` (from its start), from frame `start` for `frames`
+    /// frames.
+    pub fn new_sound_drawing(&mut self, name: &str, sound: Id, start: u32, frames: u32) -> Drawing {
+        let mut d = self.new_drawing(start, frames);
+        let mut piece = self.new_drawing_layer(name);
+        piece.blend = blending::NORMAL;
+        piece.audio = Some(AudioUse::new(sound));
+        d.layers = vec![piece];
+        d
     }
 
     /// A new camera row framing a canvas of `canvas` pixels: its resolution, its middle on the
@@ -719,6 +760,7 @@ impl Project {
             symbol: None,
             path: None,
             text: None,
+            audio: None,
         }
     }
 
@@ -753,6 +795,7 @@ impl Project {
     pub fn new_text_layer(&mut self, name: &str, art: TextArt) -> DrawingLayer {
         let mut l = DrawingLayer {
             text: Some(art),
+            audio: None,
             transform: Transform { pivot: Some(Vec2::ZERO), ..Transform::default() },
             ..self.new_drawing_layer(name)
         };

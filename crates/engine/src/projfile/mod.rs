@@ -316,3 +316,6 @@ impl Source for FolderSource {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod sound_tests;

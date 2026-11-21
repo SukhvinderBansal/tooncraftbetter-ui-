@@ -247,7 +247,12 @@ fn run(ui: &Ui, session: &Session, st: &mut ExportUi) {
         }
         ExportJobKind::Video => {
             if r.video.is_none() {
-                match crate::video::Writer::new(&r.temp, r.info.width, r.info.height, r.info.fps, r.info.bit_rate) {
+                // the movie's sound, when it has some, through the system's encoder beside the pictures
+                let sound = session
+                    .export_audio()
+                    .map(|a| a.samples.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect());
+                let (w, h, fps, rate) = (r.info.width, r.info.height, r.info.fps, r.info.bit_rate);
+                match crate::video::Writer::new(&r.temp, w, h, fps, rate, sound) {
                     Ok(w) => r.video = Some(w),
                     Err(e) => failed = Some(e),
                 }

@@ -121,6 +121,8 @@ pub struct UiState {
     pub settings: crate::settings::SettingsUi,
     /// The Library sheet's own state.
     pub clip_library: crate::clip_library::ClipLibraryUi,
+    /// Sound: the speakers, the microphone, the Add Audio alert.
+    pub sound: SoundUi,
     /// The Export page's own state.
     pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
@@ -200,6 +202,9 @@ pub enum Popover {
     /// The smudge tool's second tap while it liquifies: Liquify's modes and settings.
     Liquify,
 }
+
+/// Sound's part of the interface's state lives in `audio_ui`.
+pub use crate::audio_ui::SoundUi;
 
 impl UiState {
     fn now(&mut self) -> f64 {
@@ -402,6 +407,8 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             session.answer_scaling_prompt(i == 1);
         }
     }
+    // sound: the speakers, the Add Audio alert, the recording sheet
+    crate::audio_ui::frame(ui, session, state, screen);
     // Warp mode picked on a layer without a selection or a Warp effect: add one?
     if let Some(ask) = session.warp_prompt() {
         use tooncraft_core::WarpAnswer;
@@ -884,7 +891,12 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             let (picked, r) = crate::popovers::menu_above(ui, "add row menu", state.popover_anchor, 230.0, &groups);
             if let Some(item) = picked {
                 state.popover = None;
-                session.row_add(item);
+                // Audio asks how: the Add Audio alert
+                if item == tooncraft_core::RowAddItem::Audio {
+                    state.sound.add_alert = true;
+                } else {
+                    session.row_add(item);
+                }
                 return;
             }
             r

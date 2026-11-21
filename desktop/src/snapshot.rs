@@ -413,6 +413,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     symbol_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     library_scene(&session, &mut state, scene);
     cells_scene(&session, scene, (pw as f32, ph as f32));
+    sound_scene(&session, &mut state, scene);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -439,6 +440,68 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// Drawings' cells: `timeline-cells` (the drawn row's second drawing held over three frames: its
 /// first picture over the paper, the same picture again over the grey after it, one a frame, each
 /// cropped to its stroke; a row above with a short stroke, its picture cropped to it and fitted).
+/// A WAV file of `seconds` of a tone of `hz` fading out over its length (made here, nothing taken
+/// from anywhere).
+fn tone_wav(seconds: f32, hz: f32, beat: bool) -> Vec<u8> {
+    let rate = 44_100u32;
+    let n = (seconds * rate as f32) as u32;
+    let mut data = Vec::with_capacity(n as usize * 2);
+    for i in 0..n {
+        let t = i as f32 / rate as f32;
+        // a beat: a short burst every half second; else a fading tone
+        let env = if beat { (-(t % 0.5) * 18.0).exp() } else { 1.0 - t / seconds };
+        let v = (env * 0.9 * (std::f32::consts::TAU * hz * t).sin() * 32767.0) as i16;
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 1 | (1 << 16), rate, rate * 2, 2 | (16 << 16)] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+/// `sound-rows`: two sound rows (one muted) over a drawing row, the upper one's piece split and
+/// selected, the timeline expanded, the Properties panel's Audio card; `sound-record`: the Audio
+/// Recording sheet while recording, its meters lit. No device is opened.
+fn sound_scene(session: &Session, state: &mut UiState, scene: &str) {
+    if !scene.starts_with("sound-") {
+        return;
+    }
+    state.sound.quiet();
+    session.set_timeline_expanded(true);
+    session.go_to_frame(3);
+    session.import_sound("Beat.wav".into(), tone_wav(2.5, 180.0, true), None);
+    session.row_add(tooncraft_core::RowAddItem::Layer);
+    session.go_to_frame(1);
+    session.import_sound("Theme.wav".into(), tone_wav(3.0, 330.0, false), None);
+    if let Some(r) = session.timeline().rows.iter().find(|r| r.sound && r.name == "Beat") {
+        session.set_row_muted(r.index, true);
+    }
+    // the top row's piece cut at frame 30, the frame inside its second part
+    session.select_layer(0);
+    session.go_to_frame(30);
+    session.split_sound();
+    session.go_to_frame(40);
+    session.set_sound_volume(-6.0);
+    if scene == "sound-rows" {
+        state.properties_open = true;
+    }
+    if scene == "sound-record" {
+        session.recording_open();
+        session.recording_permission(true);
+        session.set_recording_name("Voice".into());
+        session.recording_start();
+        // half scale on the left, a quarter on the right
+        let chunk: Vec<u8> = (0..4410).flat_map(|_| [16_384i16, -8192]).flat_map(i16::to_le_bytes).collect();
+        session.recording_push(chunk, 44_100, 2);
+    }
+}
+
 fn cells_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
     if scene != "timeline-cells" {
         return;

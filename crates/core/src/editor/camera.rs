@@ -14,6 +14,8 @@ use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, row, slid
 /// What the timeline's "+" menu adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum RowAddItem {
+    /// Opens the Add Audio alert (`sound_add_menu`).
+    Audio,
     Camera,
     Group,
     Layer,
@@ -23,6 +25,7 @@ pub enum RowAddItem {
 #[uniffi::export]
 pub fn row_add_label(item: RowAddItem) -> String {
     match item {
+        RowAddItem::Audio => "Audio",
         RowAddItem::Camera => "Camera",
         RowAddItem::Group => "Group",
         RowAddItem::Layer => "Layer",
@@ -66,7 +69,7 @@ impl Editor {
             items.push(RowAddItem::Camera);
         }
         items.extend([RowAddItem::Group, RowAddItem::Layer]);
-        vec![items]
+        vec![vec![RowAddItem::Audio], items]
     }
 
     /// Add Layer › Camera: a camera framing the canvas, its resolution the canvas's, on top of the
@@ -279,7 +282,10 @@ mod tests {
     #[test]
     fn add_layer_offers_the_camera_while_the_scene_has_none() {
         let mut e = editor();
-        assert_eq!(e.row_add_menu(), vec![vec![RowAddItem::Camera, RowAddItem::Group, RowAddItem::Layer]]);
+        assert_eq!(
+            e.row_add_menu(),
+            vec![vec![RowAddItem::Audio], vec![RowAddItem::Camera, RowAddItem::Group, RowAddItem::Layer]]
+        );
         assert!(e.add_camera());
         let clip = e.clip().unwrap();
         assert_eq!(clip.camera_row(), Some(0));
@@ -291,7 +297,7 @@ mod tests {
         assert_eq!((cam.width, cam.height), (200, 100));
         assert_eq!(row.transform.position, Vec2::new(100.0, 50.0));
         // one camera only
-        assert_eq!(e.row_add_menu(), vec![vec![RowAddItem::Group, RowAddItem::Layer]]);
+        assert_eq!(e.row_add_menu(), vec![vec![RowAddItem::Audio], vec![RowAddItem::Group, RowAddItem::Layer]]);
         assert!(!e.add_camera());
         // one undo step
         assert!(e.undo());

@@ -188,6 +188,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         // the cells
         match tl.rows.get(i) {
             Some(r) if r.camera => camera_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y, fw),
+            Some(r) if r.sound => {
+                for cell in r.cells.iter().filter(|c| !hidden(c.id)) {
+                    let w = chrome::cell_width(cell.length, fw);
+                    crate::audio_ui::sound_cell(session, &clip, cell.id, pos2(x_of(cell.start), y), w, cells);
+                }
+            }
             Some(r) if r.group => {
                 // a group's one cell, over its frames (the scene's whole length unless bounded)
                 let end = if r.span_end == 0 { tl.length } else { r.span_end };
@@ -393,14 +399,24 @@ fn row_cell(
         crate::layers::markers(p, row_rect, flags, chrome::ROW_EYE_X, r.visible, selected);
     }
     let eye = eye_rect(row_rect);
-    let icon = if visible { Icon::Eye } else { Icon::EyeClosed };
+    // a sound row's speaker stands where the eye is
+    let sound = row.filter(|r| r.sound);
+    let icon = match sound {
+        Some(r) if r.muted => Icon::SoundOff,
+        Some(_) => Icon::SoundOn,
+        None if visible => Icon::Eye,
+        None => Icon::EyeClosed,
+    };
     if !live {
         crate::icons::draw_on(p, eye, icon, c(crate::ui::icon_on(under)), c(under));
     } else if crate::ui::row_icon_button(ui, eye, icon, crate::ui::icon_on(under), under, &format!("eye {i}")).clicked()
     {
-        match row {
-            Some(r) => session.set_layer_visible(r.index, !visible),
-            None => session.set_background_visible(!visible),
+        match (row, sound) {
+            (Some(r), Some(_)) => {
+                session.set_row_muted(r.index, !r.muted);
+            }
+            (Some(r), None) => session.set_layer_visible(r.index, !visible),
+            _ => session.set_background_visible(!visible),
         }
     }
     if !selected {
@@ -669,7 +685,13 @@ fn paint_grid_cell(
         }
         return;
     }
-    let info = tl.rows.iter().find(|r| r.index == cell.row).and_then(|r| r.cells.iter().find(|c| c.id == cell.id));
+    let row = tl.rows.iter().find(|r| r.index == cell.row);
+    if row.is_some_and(|r| r.sound) {
+        let w = chrome::cell_width(cell.length, chrome::FRAME_WIDTH);
+        crate::audio_ui::sound_cell(session, p, cell.id, at, w, cull);
+        return;
+    }
+    let info = row.and_then(|r| r.cells.iter().find(|c| c.id == cell.id));
     if let Some(info) = info {
         let info = tooncraft_core::CellInfo { length: cell.length, ..info.clone() };
         drawing_cell(ui, session, state, p, cell.row, &info, at, cull);
@@ -870,6 +892,26 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
     }
     // the text buttons sit at the right end (none while the camera is selected: it has no drawings)
     if session.camera_selected() {
+        return;
+    }
+    // a sound row: Split Audio Clip where Duplicate is, and Extend
+    if tl.rows.iter().any(|r| r.selected && r.sound) {
+        for (text, x, w, size) in
+            [("Split Audio Clip", right - 246.0, 130.0, 16.0), ("Extend", right - 87.0, 63.0, 16.0)]
+        {
+            if text != "Extend" && !session.can_split_sound() {
+                continue;
+            }
+            let r = Rect::from_min_size(pos2(x, bar.top()), vec2(w, 44.0));
+            label(&p, r.center(), Align2::CENTER_CENTER, text, size, c(theme().icon));
+            if ui.interact(r, ui.scope_id().with(text), Sense::click()).clicked() {
+                if text == "Extend" {
+                    session.extend_drawing();
+                } else {
+                    session.split_sound();
+                }
+            }
+        }
         return;
     }
     for (text, x, w, size) in [

@@ -1,6 +1,7 @@
-//! A movie's frames through the system's own H.264 encoder, into an MP4 the core then takes the
-//! encoded pictures from (and puts in its own MP4 or QuickTime movie): Media Foundation's writer
-//! on Windows, the system's ffmpeg elsewhere. Frames come as NV12 in BT.709's video range.
+//! A movie's frames through the system's own H.264 encoder (and its sound through the system's AAC
+//! encoder), into an MP4 the core then takes the encoded pictures and sound from (and puts in its
+//! own MP4 or QuickTime movie): Media Foundation's writer on Windows, the system's ffmpeg
+//! elsewhere. Frames come as NV12 in BT.709's video range; sound as 44.1 kHz stereo 16-bit.
 
 use std::path::Path;
 
@@ -53,17 +54,46 @@ mod system {
         Ok(t)
     }
 
+    /// A sound type: 16-bit stereo at 44.1 kHz, of `subtype`.
+    fn audio_type(subtype: &GUID, bytes_a_second: u32) -> windows::core::Result<IMFMediaType> {
+        let t = unsafe { MFCreateMediaType()? };
+        unsafe {
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+            t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, super::SOUND_RATE)?;
+            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_a_second)?;
+        }
+        Ok(t)
+    }
+
+    /// The movie's sound: its stream, its samples (stereo) and how many frames are written.
+    struct Sound {
+        stream: u32,
+        samples: Vec<i16>,
+        written: usize,
+    }
+
     pub struct Writer {
         writer: IMFSinkWriter,
         stream: u32,
         fps: u32,
         size: usize,
         written: u64,
+        sound: Option<Sound>,
         _started: Started,
     }
 
     impl Writer {
-        pub fn new(out: &Path, width: u32, height: u32, fps: u32, bit_rate: u32) -> windows::core::Result<Writer> {
+        pub fn new(
+            out: &Path,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bit_rate: u32,
+            sound: Option<Vec<i16>>,
+        ) -> windows::core::Result<Writer> {
             let started = Started::new()?;
             let mut attributes = None;
             unsafe { MFCreateAttributes(&mut attributes, 1)? };
@@ -87,10 +117,51 @@ mod system {
             unsafe {
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
                 writer.SetInputMediaType(stream, &input, None)?;
-                writer.BeginWriting()?;
             }
+            // the sound: AAC at 128 kb/s from 16-bit samples
+            let sound = match sound {
+                Some(samples) => {
+                    let aac = audio_type(&MFAudioFormat_AAC, 16_000)?;
+                    let sound_stream = unsafe { writer.AddStream(&aac)? };
+                    let pcm = audio_type(&MFAudioFormat_PCM, super::SOUND_RATE * 4)?;
+                    unsafe {
+                        pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                        writer.SetInputMediaType(sound_stream, &pcm, None)?;
+                    }
+                    Some(Sound { stream: sound_stream, samples, written: 0 })
+                }
+                None => None,
+            };
+            unsafe { writer.BeginWriting()? };
             let size = width as usize * height as usize * 3 / 2;
-            Ok(Writer { writer, stream, fps: fps.max(1), size, written: 0, _started: started })
+            Ok(Writer { writer, stream, fps: fps.max(1), size, written: 0, sound, _started: started })
+        }
+
+        /// The sound up to stereo frame `until`, in pieces of a tenth of a second.
+        fn sound_to(&mut self, until: usize) -> windows::core::Result<()> {
+            let Some(sound) = self.sound.as_mut() else { return Ok(()) };
+            let until = until.min(sound.samples.len() / 2);
+            let at = |f: usize| i64::try_from(f as u64 * 10_000_000 / u64::from(super::SOUND_RATE)).unwrap_or(0);
+            while sound.written < until {
+                let n = (until - sound.written).min(super::SOUND_RATE as usize / 10);
+                let Some(part) = sound.samples.get(sound.written * 2..(sound.written + n) * 2) else { break };
+                let len = (part.len() * 2) as u32;
+                let buffer = unsafe { MFCreateMemoryBuffer(len)? };
+                unsafe {
+                    let mut data = std::ptr::null_mut();
+                    buffer.Lock(&mut data, None, None)?;
+                    std::ptr::copy_nonoverlapping(part.as_ptr().cast::<u8>(), data, len as usize);
+                    buffer.Unlock()?;
+                    buffer.SetCurrentLength(len)?;
+                    let sample = MFCreateSample()?;
+                    sample.AddBuffer(&buffer)?;
+                    sample.SetSampleTime(at(sound.written))?;
+                    sample.SetSampleDuration(at(sound.written + n) - at(sound.written))?;
+                    self.writer.WriteSample(sound.stream, &sample)?;
+                }
+                sound.written += n;
+            }
+            Ok(())
         }
 
         /// The next frame: NV12, the writer's size.
@@ -112,10 +183,13 @@ mod system {
                 self.writer.WriteSample(self.stream, &sample)?;
             }
             self.written += 1;
-            Ok(())
+            // the sound alongside, up to this frame's end
+            let until = self.written * u64::from(super::SOUND_RATE) / u64::from(self.fps);
+            self.sound_to(usize::try_from(until).unwrap_or(usize::MAX))
         }
 
-        pub fn finish(self) -> windows::core::Result<()> {
+        pub fn finish(mut self) -> windows::core::Result<()> {
+            self.sound_to(usize::MAX)?;
             unsafe { self.writer.Finalize() }
         }
     }
@@ -129,16 +203,40 @@ mod system {
 
     pub struct Writer {
         child: Child,
+        /// The sound's raw samples beside the movie, for ffmpeg to read.
+        sound: Option<std::path::PathBuf>,
     }
 
     impl Writer {
-        pub fn new(out: &Path, width: u32, height: u32, fps: u32, bit_rate: u32) -> Result<Writer, String> {
-            let child = Command::new("ffmpeg")
-                .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-s"])
+        pub fn new(
+            out: &Path,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bit_rate: u32,
+            sound: Option<Vec<i16>>,
+        ) -> Result<Writer, String> {
+            let raw = match sound {
+                Some(samples) => {
+                    let path = out.with_extension("pcm");
+                    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+                    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+                    Some(path)
+                }
+                None => None,
+            };
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-s"])
                 .arg(format!("{width}x{height}"))
                 .arg("-r")
                 .arg(fps.max(1).to_string())
-                .args(["-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", "-b:v"])
+                .args(["-i", "-"]);
+            if let Some(path) = &raw {
+                cmd.args(["-f", "s16le", "-ar", "44100", "-ac", "2", "-i"]).arg(path);
+                cmd.args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "128k"]);
+            }
+            let child = cmd
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", "-b:v"])
                 .arg(bit_rate.to_string())
                 .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"])
                 .args(["-color_range", "tv"])
@@ -148,7 +246,7 @@ mod system {
                 .map_err(|e| {
                     if e.kind() == std::io::ErrorKind::NotFound { super::NO_FFMPEG.to_owned() } else { e.to_string() }
                 })?;
-            Ok(Writer { child })
+            Ok(Writer { child, sound: raw })
         }
 
         pub fn frame(&mut self, nv12: &[u8]) -> Result<(), String> {
@@ -159,18 +257,31 @@ mod system {
         pub fn finish(mut self) -> Result<(), String> {
             drop(self.child.stdin.take());
             let status = self.child.wait().map_err(|e| e.to_string())?;
+            if let Some(path) = &self.sound {
+                let _ = std::fs::remove_file(path);
+            }
             if status.success() { Ok(()) } else { Err(format!("ffmpeg stopped with {status}")) }
         }
     }
 }
 
-/// Writes frames through the system's encoder into an MP4.
+/// The movie's sound rate.
+const SOUND_RATE: u32 = 44_100;
+
+/// Writes frames (and the sound, 44.1 kHz stereo) through the system's encoders into an MP4.
 pub struct Writer(system::Writer);
 
 impl Writer {
-    pub fn new(out: &Path, width: u32, height: u32, fps: u32, bit_rate: u32) -> Result<Writer, String> {
+    pub fn new(
+        out: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bit_rate: u32,
+        sound: Option<Vec<i16>>,
+    ) -> Result<Writer, String> {
         let _ = std::fs::remove_file(out);
-        system::Writer::new(out, width, height, fps, bit_rate).map(Writer).map_err(|e| e.to_string())
+        system::Writer::new(out, width, height, fps, bit_rate, sound).map(Writer).map_err(|e| e.to_string())
     }
 
     pub fn frame(&mut self, nv12: &[u8]) -> Result<(), String> {
@@ -199,7 +310,7 @@ mod tests {
         let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
         assert_eq!((info.kind, info.width, info.height, info.fps), (ExportJobKind::Video, 96, 64, 12));
         let temp = dir.join("encoded.mp4");
-        let mut w = match super::Writer::new(&temp, info.width, info.height, info.fps, info.bit_rate) {
+        let mut w = match super::Writer::new(&temp, info.width, info.height, info.fps, info.bit_rate, None) {
             Ok(w) => w,
             // no encoder on this system (ffmpeg missing): nothing to check
             Err(e) if e == super::NO_FFMPEG => return,

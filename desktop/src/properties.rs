@@ -657,6 +657,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         }
         return;
     }
+    // a sound row's piece: its Audio card alone
+    if crate::audio_ui::card(ui, session, panel.left() + 7.0, top, w).is_some() {
+        return;
+    }
     let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
     let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
     if blending.top() > panel.bottom() {

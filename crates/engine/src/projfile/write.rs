@@ -15,11 +15,12 @@ use serde_json::{Map, Value, json};
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::{CAMERA_VERSION, SYMBOL_VERSION, VECTOR_VERSION};
+use super::read::{AUDIO_VERSION, CAMERA_VERSION, SYMBOL_VERSION, VECTOR_VERSION};
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
+use crate::audio::{AudioUse, Sound, SoundType};
 use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
@@ -434,6 +435,7 @@ struct Alive {
     rows: HashSet<Id>,
     drawings: HashSet<Id>,
     layers: HashSet<Id>,
+    sounds: HashSet<Id>,
 }
 
 impl Alive {
@@ -447,7 +449,11 @@ impl Alive {
     }
 
     fn object(&self, id: Id) -> bool {
-        self.scenes.contains(&id) || self.rows.contains(&id) || self.drawings.contains(&id) || self.layers.contains(&id)
+        self.scenes.contains(&id)
+            || self.rows.contains(&id)
+            || self.drawings.contains(&id)
+            || self.layers.contains(&id)
+            || self.sounds.contains(&id)
     }
 }
 
@@ -702,6 +708,7 @@ impl<'a> Writer<'a> {
         };
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
+        w.alive.sounds.extend(p.sounds.iter().map(|s| s.id));
         for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
             w.alive.scenes.insert(clip.id);
             for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
@@ -741,6 +748,7 @@ impl<'a> Writer<'a> {
                     | Snap::Symbol { .. }
                     | Snap::Path { .. }
                     | Snap::Text { .. }
+                    | Snap::Audio { .. }
                     | Snap::Camera { .. }
             ) {
                 w.ours.insert(uuid.clone());
@@ -1494,6 +1502,114 @@ impl<'a> Writer<'a> {
         (uuid, json, changed)
     }
 
+    /// A piece of sound's record: as read with what changed written over it (an older one, its
+    /// volume a channel, written in the current form once its volume changes), or new.
+    fn audio_layer(&self, l: &DrawingLayer, a: &AudioUse, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
+        let (ids, kept) = (self.ids, self.kept);
+        let uuid = ids.uuid(Kind::Object, l.id);
+        let handle = |a: &AudioUse| {
+            let kind = self.p.sounds.iter().find(|s| s.id == a.sound).map_or(SoundType::Wav, |s| s.kind);
+            json!({"v": 1, "id": ids.uuid(Kind::Object, a.sound), "fT": kind.extension()})
+        };
+        let Some(Record {
+            json: original,
+            snap: Snap::Audio { drawing, name, visible, locked, keyframes, audio: was },
+            ..
+        }) = kept.records.get(&(Kind::Object, l.id))
+        else {
+            let mut json = Value::Object(base(
+                &uuid,
+                Some(d_uuid),
+                &l.name,
+                (l.visible, l.locked, false),
+                Masking::default(),
+                &self.now,
+            ));
+            if let Some(m) = json.as_object_mut() {
+                // the volume and offset only where not 0
+                m.insert("v".into(), json!(AUDIO_VERSION));
+                m.insert("aC".into(), handle(a));
+                if a.volume != 0.0 {
+                    m.insert("vo".into(), num(a.volume));
+                }
+                if a.offset != 0 {
+                    m.insert("sO".into(), json!(a.offset));
+                }
+                if !l.keyframes.channels.is_empty() {
+                    m.insert("K".into(), l.keyframes.json());
+                }
+            }
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        if *name != l.name {
+            patch.set("Na", json!(l.name));
+        }
+        if *visible != l.visible {
+            patch.set("Vi", json!(l.visible));
+        }
+        if *locked != l.locked {
+            patch.set("Lo", json!(l.locked));
+        }
+        if *drawing != d.id {
+            patch.set("DI", json!(d_uuid));
+        }
+        if was.sound != a.sound {
+            patch.set("aC", handle(a));
+        }
+        if was.offset != a.offset {
+            if a.offset == 0 { patch.remove("sO") } else { patch.set("sO", json!(a.offset)) }
+        }
+        let older = i64_at(original, "v").unwrap_or(AUDIO_VERSION) < AUDIO_VERSION;
+        let volume_changed = was.volume != a.volume || *keyframes != l.keyframes;
+        if older && volume_changed {
+            // to the current form: the volume a number, its keys the layer's
+            patch.set("v", json!(AUDIO_VERSION));
+            patch.remove("vo");
+            patch.remove("K");
+            if a.volume != 0.0 {
+                patch.set("vo", num(a.volume));
+            }
+            if !l.keyframes.channels.is_empty() {
+                patch.set("K", l.keyframes.json());
+            }
+        } else if !older {
+            if was.volume != a.volume {
+                if a.volume == 0.0 { patch.remove("vo") } else { patch.set("vo", num(a.volume)) }
+            }
+            set_keyframes(&mut patch, keyframes, &l.keyframes);
+        }
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        (uuid, json, changed)
+    }
+
+    /// A sound's facts as the file keeps them (`Audio/<id>`): written anew when new or renamed (else
+    /// the file read stays).
+    fn sound_meta(&self, sound: &Sound) -> Option<Vec<u8>> {
+        let uuid = self.ids.uuid(Kind::Object, sound.id);
+        let json = match self.kept.records.get(&(Kind::Object, sound.id)) {
+            Some(Record { json: original, snap: Snap::Sound { name }, .. }) => {
+                if *name == sound.name {
+                    return None;
+                }
+                let mut patch = Patch::of(original);
+                patch.set("na", json!(sound.name));
+                patch.done(&["lMD"], &self.now).0
+            }
+            _ => json!({
+                "v": 1,
+                "lMD": self.now,
+                "id": uuid,
+                "na": sound.name,
+                "fT": sound.kind.extension(),
+                "cC": sound.channels,
+                "sR": sound.rate,
+                "du": sound.duration,
+            }),
+        };
+        serde_json::to_vec(&json).ok()
+    }
+
     /// A path layer's record: as read with what changed written over it (an older one written anew
     /// in the current form once anything changed), or new.
     fn path_layer(&self, l: &DrawingLayer, art: &PathArt, d: &Drawing, d_uuid: &str) -> (String, Value, bool) {
@@ -1712,6 +1828,11 @@ impl<'a> Writer<'a> {
                     let (u, j, c) = self.symbol_layer(l, &symbol, d, &uuid);
                     (u, j, c, 4)
                 }
+                _ if l.audio.is_some() => {
+                    let audio = l.audio.clone().unwrap_or_else(|| AudioUse::new(0));
+                    let (u, j, c) = self.audio_layer(l, &audio, d, &uuid);
+                    (u, j, c, 9)
+                }
                 None if l.path.is_some() => {
                     let art = l.path.clone().unwrap_or_default();
                     let (u, j, c) = self.path_layer(l, &art, d, &uuid);
@@ -1800,6 +1921,7 @@ impl<'a> Writer<'a> {
                         effects,
                         masking,
                         blend,
+                        muted,
                         ..
                     },
                 ..
@@ -1807,6 +1929,9 @@ impl<'a> Writer<'a> {
                 let mut patch = Patch::of(original);
                 if *name != row.name {
                     patch.set("Na", json!(row.name));
+                }
+                if *muted != row.muted {
+                    patch.set("mu", json!(row.muted));
                 }
                 if *visible != row.visible {
                     patch.set("Vi", json!(row.visible));
@@ -1844,8 +1969,8 @@ impl<'a> Writer<'a> {
                     base(&uuid, None, &row.name, (row.visible, row.locked, row.fill_reference), row.masking, &self.now),
                     json!({
                         "v": 3,
-                        "iA": false,
-                        "mu": false,
+                        "iA": row.sound,
+                        "mu": row.muted,
                         "op": num(row.opacity),
                         "oS": row.onion_skin,
                         "aL": row.alpha_lock,
@@ -2332,11 +2457,28 @@ impl<'a> Writer<'a> {
                 scenes.iter().chain(symbols).map(|s| vec![text(s)]).collect(),
             ),
             NewTable::new("res_video_clips", &kept::CLIPS, &[0], Vec::new()),
-            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], Vec::new()),
+            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], self.sound_rows(&[])),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], Vec::new()),
             self.folders_table(),
         ])
+    }
+
+    /// The rows of `res_audio_clips`: those `listed` but for the sounds deleted, then a row for
+    /// each new sound (its kind's name in the second column).
+    fn sound_rows(&self, listed: &[Vec<Cell>]) -> Vec<Vec<Cell>> {
+        let mut rows: Vec<Vec<Cell>> = listed
+            .iter()
+            .filter(|r| !r.first().and_then(Cell::as_text).is_some_and(|id| self.gone.contains(id)))
+            .cloned()
+            .collect();
+        for sound in &self.p.sounds {
+            let uuid = self.ids.uuid(Kind::Object, sound.id);
+            if !rows.iter().any(|r| r.first().and_then(Cell::as_text) == Some(uuid.as_str())) {
+                rows.push(vec![text(&uuid), text(sound.kind.extension())]);
+            }
+        }
+        rows
     }
 
     /// The project database.
@@ -2448,7 +2590,7 @@ impl<'a> Writer<'a> {
             NewTable::new("scenes", &kept::SCENES, &[0], scene_rows),
             NewTable::new("res_anim_clips", &kept::CLIPS, &[0], clips),
             NewTable::new("res_video_clips", &kept::CLIPS, &[0], pk.video_clips.clone()),
-            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], pk.audio_clips.clone()),
+            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], self.sound_rows(&pk.audio_clips)),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], owners),
             self.folders_table(),
@@ -2491,6 +2633,16 @@ impl<'a> Writer<'a> {
         for (uuid, bytes) in std::mem::take(&mut self.textures) {
             files.insert(format!("Textures/{uuid}"), Some(bytes));
         }
+        for sound in &p.sounds {
+            let uuid = ids.uuid(Kind::Object, sound.id);
+            files.insert(
+                format!("Audio/{uuid}.{}", sound.kind.extension()),
+                Some(Cow::Borrowed(sound.bytes.as_slice())),
+            );
+            if let Some(meta) = self.sound_meta(sound) {
+                files.insert(format!("Audio/{uuid}"), Some(Cow::Owned(meta)));
+            }
+        }
         if let Some(pk) = pk {
             for (uuid, clip) in &pk.legacy_clips {
                 files
@@ -2498,6 +2650,10 @@ impl<'a> Writer<'a> {
                     .or_insert_with(|| Some(Cow::Owned(legacy_database(uuid, clip))));
             }
             for (path, bytes) in &pk.files {
+                // a deleted sound's facts go with it
+                if path.strip_prefix("Audio/").is_some_and(|id| self.gone.contains(id)) {
+                    continue;
+                }
                 files.entry(path.clone()).or_insert(Some(Cow::Borrowed(bytes.as_slice())));
             }
             for dir in &pk.folders {

@@ -29,6 +29,8 @@ pollster = { workspace = true }
 png = "0.18"
 # the system's file pickers (Import, Export on the projects screen)
 rfd = "0.17"
+# sound output and the microphone (WASAPI, Core Audio, ALSA)
+cpal = "0.16"
 
 # movies through the system's own H.264 encoder (Media Foundation)
 [target.'cfg(windows)'.dependencies]

@@ -56,6 +56,8 @@ fn bare_row(id: Id, drawings: Vec<Drawing>) -> AnimationLayer {
         transform: Transform::default(),
         keyframes: Keyframes::default(),
         camera: None,
+        sound: false,
+        muted: false,
     }
 }
 

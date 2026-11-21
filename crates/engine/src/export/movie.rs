@@ -1,10 +1,12 @@
-//! MP4 and QuickTime movies around H.264 video: written from the access units an encoder hands
-//! out (in decoding order, each with its presentation time), and read back for their samples
+//! MP4 and QuickTime movies around H.264 video, with an AAC sound track when there is sound:
+//! written from the access units the encoders hand out (the pictures in decoding order, each with
+//! its presentation time; the sound's in order, 1024 frames each), and read back for their samples
 //! (to rewrap a movie a system's writer made).
 //!
 //! The video is tagged with BT.709 primaries and matrix and the sRGB transfer, in the video range.
 //! Units come in the byte-stream form (start codes) or already length-prefixed; parameter sets
-//! go in the sample description, delimiters are left out.
+//! go in the sample description, delimiters are left out. The sound's description carries the
+//! encoder's own setup (its AudioSpecificConfig).
 
 use std::io::{self, Seek, SeekFrom, Write};
 
@@ -91,7 +93,22 @@ fn unit_type(u: &[u8]) -> u8 {
     u.first().map_or(0, |b| b & 0x1F)
 }
 
-/// Writes a movie of one H.264 track.
+/// Frames of sound in each AAC access unit.
+pub const AAC_FRAMES: u32 = 1024;
+
+/// A movie's AAC sound track, as written or read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioTrack {
+    /// Frames a second, and channels.
+    pub rate: u32,
+    pub channels: u16,
+    /// The encoder's setup (AudioSpecificConfig).
+    pub config: Vec<u8>,
+    /// The access units, in order (as read; empty while writing).
+    pub samples: Vec<Vec<u8>>,
+}
+
+/// Writes a movie of one H.264 track, and an AAC one beside it when given.
 pub struct MovieWriter<W: Write + Seek> {
     out: W,
     container: Container,
@@ -103,6 +120,9 @@ pub struct MovieWriter<W: Write + Seek> {
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
     samples: Vec<Sample>,
+    /// The sound track's settings and its access units' places (offset, size).
+    audio: Option<AudioTrack>,
+    audio_samples: Vec<(u64, u32)>,
     /// Where the space before the media data's box starts, and the data itself.
     mdat_at: u64,
     pos: u64,
@@ -130,6 +150,102 @@ fn be16(v: u16) -> [u8; 2] {
 
 fn be32(v: u32) -> [u8; 4] {
     v.to_be_bytes()
+}
+
+/// A media handler box.
+fn handler(qt: bool, kind: &[u8; 4], sub: &[u8; 4], name: &str) -> Vec<u8> {
+    let mut h = Vec::new();
+    h.extend_from_slice(if qt { kind } else { &[0; 4] });
+    h.extend_from_slice(sub);
+    h.extend_from_slice(&[0; 12]);
+    if qt {
+        h.push(name.len() as u8);
+        h.extend_from_slice(name.as_bytes());
+    } else {
+        h.extend_from_slice(name.as_bytes());
+        h.push(0);
+    }
+    full(b"hdlr", 0, 0, &h)
+}
+
+/// The data's place: in this file.
+fn data_info(qt: bool) -> Vec<u8> {
+    let entry = if qt { full(b"alis", 0, 1, &[]) } else { full(b"url ", 0, 1, &[]) };
+    let mut d = be32(1).to_vec();
+    d.extend_from_slice(&entry);
+    boxed(b"dinf", &full(b"dref", 0, 0, &d))
+}
+
+/// A descriptor of an elementary stream descriptor: its tag, its length in four bytes (seven bits
+/// each), its body.
+fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
+    let n = body.len().min(0x0FFF_FFFF) as u32;
+    let seven = |shift: u32| ((n >> shift) & 0x7F) as u8;
+    let mut d = vec![tag, 0x80 | seven(21), 0x80 | seven(14), 0x80 | seven(7), seven(0)];
+    d.extend_from_slice(body);
+    d
+}
+
+/// An AAC stream's descriptor: the decoder's settings (MPEG-4 audio, its buffer and bit rates)
+/// round the encoder's setup.
+fn es_descriptor(config: &[u8], buffer: u32, most: u32, average: u32) -> Vec<u8> {
+    let mut dc = vec![0x40, 0x15];
+    dc.extend_from_slice(&buffer.min(0xFF_FFFF).to_be_bytes()[1..]);
+    dc.extend_from_slice(&be32(most));
+    dc.extend_from_slice(&be32(average));
+    dc.extend_from_slice(&descriptor(0x05, config));
+    let mut es = vec![0, 0, 0];
+    es.extend_from_slice(&descriptor(0x04, &dc));
+    es.extend_from_slice(&descriptor(0x06, &[0x02]));
+    descriptor(0x03, &es)
+}
+
+/// The encoder's setup inside the descriptors `data` (an elementary stream descriptor's, its
+/// version and flags left out): into the stream's and the decoder's, to the setup.
+fn config_in(data: &[u8], depth: u8) -> Option<Vec<u8>> {
+    let mut at = 0usize;
+    while let Some(&tag) = data.get(at) {
+        let mut len = 0usize;
+        let mut i = at + 1;
+        for _ in 0..4 {
+            let b = *data.get(i)?;
+            len = (len << 7) | usize::from(b & 0x7F);
+            i += 1;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        let body = data.get(i..i + len)?;
+        match tag {
+            0x05 => return Some(body.to_vec()),
+            // the stream's own: its id and flags (and what the flags add) before what it holds
+            0x03 if depth < 4 => {
+                let flags = *body.get(2)?;
+                let mut skip = 3;
+                if flags & 0x80 != 0 {
+                    skip += 2;
+                }
+                if flags & 0x40 != 0 {
+                    skip += 1 + usize::from(*body.get(skip)?);
+                }
+                if flags & 0x20 != 0 {
+                    skip += 2;
+                }
+                if let Some(c) = config_in(body.get(skip..)?, depth + 1) {
+                    return Some(c);
+                }
+            }
+            // the decoder's: its type, stream kind, buffer and rates before the setup
+            0x04 if depth < 4 => {
+                if let Some(c) = config_in(body.get(13..)?, depth + 1) {
+                    return Some(c);
+                }
+            }
+            _ => {}
+        }
+        at = i + len;
+    }
+    None
 }
 
 /// The identity matrix boxes carry.
@@ -173,9 +289,36 @@ impl<W: Write + Seek> MovieWriter<W> {
             sps: None,
             pps: None,
             samples: Vec::new(),
+            audio: None,
+            audio_samples: Vec::new(),
             mdat_at,
             pos: mdat_at + 16,
         })
+    }
+
+    /// Gives the movie an AAC sound track of `channels` (one or two) at `rate` frames a second;
+    /// `config` is the encoder's setup (it may come later, through [`MovieWriter::audio_config`]).
+    pub fn audio(&mut self, rate: u32, channels: u16, config: &[u8]) {
+        let (rate, channels) = (rate.clamp(1, 0xFFFF), channels.clamp(1, 2));
+        self.audio = Some(AudioTrack { rate, channels, config: config.to_vec(), samples: Vec::new() });
+    }
+
+    /// The sound encoder's setup, once it gives it.
+    pub fn audio_config(&mut self, config: &[u8]) {
+        if let Some(a) = &mut self.audio {
+            a.config = config.to_vec();
+        }
+    }
+
+    /// Adds the sound's next access unit (1024 frames); nothing without a sound track.
+    pub fn audio_sample(&mut self, data: &[u8]) -> io::Result<()> {
+        if self.audio.is_none() || data.is_empty() {
+            return Ok(());
+        }
+        self.out.write_all(data)?;
+        self.audio_samples.push((self.pos, data.len() as u32));
+        self.pos += data.len() as u64;
+        Ok(())
     }
 
     /// Takes the parameter sets out of `data`, a byte stream.
@@ -282,18 +425,6 @@ impl<W: Write + Seek> MovieWriter<W> {
         let shown = if n == 0 { 0 } else { (last_pts + i64::from(self.frame) - first_pts).max(0) as u64 };
         let movie_ms = |ticks: u64| (ticks * 1000 / u64::from(self.timescale.max(1))) as u32;
 
-        let mut mvhd = Vec::new();
-        mvhd.extend_from_slice(&[0; 8]);
-        mvhd.extend_from_slice(&be32(1000));
-        mvhd.extend_from_slice(&be32(movie_ms(shown)));
-        mvhd.extend_from_slice(&be32(0x0001_0000));
-        mvhd.extend_from_slice(&be16(0x0100));
-        mvhd.extend_from_slice(&[0; 10]);
-        mvhd.extend_from_slice(&matrix());
-        mvhd.extend_from_slice(&[0; 24]);
-        mvhd.extend_from_slice(&be32(2));
-        let mvhd = full(b"mvhd", 0, 0, &mvhd);
-
         let mut tkhd = Vec::new();
         tkhd.extend_from_slice(&[0; 8]);
         tkhd.extend_from_slice(&be32(1));
@@ -327,29 +458,10 @@ impl<W: Write + Seek> MovieWriter<W> {
         mdhd.extend_from_slice(&[0; 2]);
         let mdhd = full(b"mdhd", 0, 0, &mdhd);
 
-        let handler = |kind: &[u8; 4], sub: &[u8; 4], name: &str| {
-            let mut h = Vec::new();
-            h.extend_from_slice(if qt { kind } else { &[0; 4] });
-            h.extend_from_slice(sub);
-            h.extend_from_slice(&[0; 12]);
-            if qt {
-                h.push(name.len() as u8);
-                h.extend_from_slice(name.as_bytes());
-            } else {
-                h.extend_from_slice(name.as_bytes());
-                h.push(0);
-            }
-            full(b"hdlr", 0, 0, &h)
-        };
-        let hdlr = handler(b"mhlr", b"vide", "VideoHandler");
+        let hdlr = handler(qt, b"mhlr", b"vide", "VideoHandler");
 
         let vmhd = full(b"vmhd", 0, 1, &[0; 8]);
-        let dinf = {
-            let entry = if qt { full(b"alis", 0, 1, &[]) } else { full(b"url ", 0, 1, &[]) };
-            let mut d = be32(1).to_vec();
-            d.extend_from_slice(&entry);
-            boxed(b"dinf", &full(b"dref", 0, 0, &d))
-        };
+        let dinf = data_info(qt);
 
         let stbl = {
             let mut b = self.stsd();
@@ -421,7 +533,7 @@ impl<W: Write + Seek> MovieWriter<W> {
 
         let mut minf = vmhd;
         if qt {
-            minf.extend_from_slice(&handler(b"dhlr", b"alis", "DataHandler"));
+            minf.extend_from_slice(&handler(qt, b"dhlr", b"alis", "DataHandler"));
         }
         minf.extend_from_slice(&dinf);
         minf.extend_from_slice(&stbl);
@@ -434,9 +546,135 @@ impl<W: Write + Seek> MovieWriter<W> {
         trak.extend_from_slice(&edts);
         trak.extend_from_slice(&mdia);
         let trak = boxed(b"trak", &trak);
-        let mut moov = mvhd;
+        let sound = self.audio_trak();
+        let video_ms = movie_ms(shown);
+        let total_ms = sound.as_ref().map_or(video_ms, |(_, ms)| video_ms.max(*ms));
+
+        let mut mvhd = Vec::new();
+        mvhd.extend_from_slice(&[0; 8]);
+        mvhd.extend_from_slice(&be32(1000));
+        mvhd.extend_from_slice(&be32(total_ms));
+        mvhd.extend_from_slice(&be32(0x0001_0000));
+        mvhd.extend_from_slice(&be16(0x0100));
+        mvhd.extend_from_slice(&[0; 10]);
+        mvhd.extend_from_slice(&matrix());
+        mvhd.extend_from_slice(&[0; 24]);
+        mvhd.extend_from_slice(&be32(if sound.is_some() { 3 } else { 2 }));
+        let mut moov = full(b"mvhd", 0, 0, &mvhd);
         moov.extend_from_slice(&trak);
+        if let Some((t, _)) = sound {
+            moov.extend_from_slice(&t);
+        }
         boxed(b"moov", &moov)
+    }
+
+    /// The sound's track (its number 2) and how long it lasts (ms); none without sound or samples.
+    fn audio_trak(&self) -> Option<(Vec<u8>, u32)> {
+        let a = self.audio.as_ref().filter(|_| !self.audio_samples.is_empty())?;
+        let qt = self.container == Container::QuickTime;
+        let n = self.audio_samples.len();
+        let duration = n as u64 * u64::from(AAC_FRAMES);
+        let ms = (duration * 1000 / u64::from(a.rate.max(1))) as u32;
+
+        let mut tkhd = Vec::new();
+        tkhd.extend_from_slice(&[0; 8]);
+        tkhd.extend_from_slice(&be32(2));
+        tkhd.extend_from_slice(&[0; 4]);
+        tkhd.extend_from_slice(&be32(ms));
+        tkhd.extend_from_slice(&[0; 8]);
+        tkhd.extend_from_slice(&be16(0)); // layer
+        tkhd.extend_from_slice(&be16(1)); // alternate group: the sound's
+        tkhd.extend_from_slice(&be16(0x0100)); // full volume
+        tkhd.extend_from_slice(&[0; 2]);
+        tkhd.extend_from_slice(&matrix());
+        tkhd.extend_from_slice(&[0; 8]); // no width or height
+        let tkhd = full(b"tkhd", 0, 3, &tkhd);
+
+        let mut mdhd = Vec::new();
+        mdhd.extend_from_slice(&[0; 8]);
+        mdhd.extend_from_slice(&be32(a.rate));
+        mdhd.extend_from_slice(&be32(duration.min(u64::from(u32::MAX)) as u32));
+        mdhd.extend_from_slice(&be16(0x55C4));
+        mdhd.extend_from_slice(&[0; 2]);
+        let mdhd = full(b"mdhd", 0, 0, &mdhd);
+
+        let mut stbl = self.audio_stsd(a);
+        let mut stts = be32(1).to_vec();
+        stts.extend_from_slice(&be32(n as u32));
+        stts.extend_from_slice(&be32(AAC_FRAMES));
+        stbl.extend_from_slice(&full(b"stts", 0, 0, &stts));
+        let mut stsc = be32(1).to_vec();
+        for v in [1u32, 1, 1] {
+            stsc.extend_from_slice(&be32(v));
+        }
+        stbl.extend_from_slice(&full(b"stsc", 0, 0, &stsc));
+        let mut stsz = be32(0).to_vec();
+        stsz.extend_from_slice(&be32(n as u32));
+        for (_, size) in &self.audio_samples {
+            stsz.extend_from_slice(&be32(*size));
+        }
+        stbl.extend_from_slice(&full(b"stsz", 0, 0, &stsz));
+        let big = self.audio_samples.iter().any(|(at, _)| *at > u64::from(u32::MAX));
+        let mut co = be32(n as u32).to_vec();
+        for (at, _) in &self.audio_samples {
+            if big {
+                co.extend_from_slice(&at.to_be_bytes());
+            } else {
+                co.extend_from_slice(&be32(*at as u32));
+            }
+        }
+        stbl.extend_from_slice(&full(if big { b"co64" } else { b"stco" }, 0, 0, &co));
+        let stbl = boxed(b"stbl", &stbl);
+
+        let mut minf = full(b"smhd", 0, 0, &[0; 4]);
+        if qt {
+            minf.extend_from_slice(&handler(qt, b"dhlr", b"alis", "DataHandler"));
+        }
+        minf.extend_from_slice(&data_info(qt));
+        minf.extend_from_slice(&stbl);
+        let mut mdia = mdhd;
+        mdia.extend_from_slice(&handler(qt, b"mhlr", b"soun", "SoundHandler"));
+        mdia.extend_from_slice(&boxed(b"minf", &minf));
+        let mut trak = tkhd;
+        trak.extend_from_slice(&boxed(b"mdia", &mdia));
+        Some((boxed(b"trak", &trak), ms))
+    }
+
+    /// The sound's description: an `mp4a` entry with its elementary stream descriptor (in a
+    /// QuickTime movie a version 1 entry, the descriptor inside its `wave` box).
+    fn audio_stsd(&self, a: &AudioTrack) -> Vec<u8> {
+        let qt = self.container == Container::QuickTime;
+        let largest = self.audio_samples.iter().map(|(_, s)| *s).max().unwrap_or(0);
+        let total: u64 = self.audio_samples.iter().map(|(_, s)| u64::from(*s)).sum();
+        let seconds = (self.audio_samples.len() as f64 * f64::from(AAC_FRAMES) / f64::from(a.rate.max(1))).max(1e-3);
+        let average = (total as f64 * 8.0 / seconds).round() as u32;
+        let most = (f64::from(largest) * 8.0 * f64::from(a.rate) / f64::from(AAC_FRAMES)).round() as u32;
+        let esds = full(b"esds", 0, 0, &es_descriptor(&a.config, largest, most.max(average), average));
+        let mut e = vec![0; 6];
+        e.extend_from_slice(&be16(1));
+        e.extend_from_slice(&be16(if qt { 1 } else { 0 })); // version
+        e.extend_from_slice(&[0; 6]); // revision, vendor
+        e.extend_from_slice(&be16(a.channels));
+        e.extend_from_slice(&be16(16));
+        e.extend_from_slice(&be16(if qt { 0xFFFE } else { 0 })); // compression: variable
+        e.extend_from_slice(&be16(0));
+        e.extend_from_slice(&be32(a.rate << 16));
+        if qt {
+            e.extend_from_slice(&be32(AAC_FRAMES)); // frames a packet
+            e.extend_from_slice(&be32(0));
+            e.extend_from_slice(&be32(0));
+            e.extend_from_slice(&be32(2));
+            let mut wave = boxed(b"frma", b"mp4a");
+            wave.extend_from_slice(&boxed(b"mp4a", &[0; 4]));
+            wave.extend_from_slice(&esds);
+            wave.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0]);
+            e.extend_from_slice(&boxed(b"wave", &wave));
+        } else {
+            e.extend_from_slice(&esds);
+        }
+        let mut stsd = be32(1).to_vec();
+        stsd.extend_from_slice(&boxed(b"mp4a", &e));
+        full(b"stsd", 0, 0, &stsd)
     }
 
     /// The sample description: an `avc1` entry with its parameter sets and colour tags.
@@ -538,6 +776,63 @@ fn table(body: &[u8], skip: usize, width: usize) -> Vec<&[u8]> {
     let Some(count) = u32_at(body, 4 + skip) else { return Vec::new() };
     let start = 8 + skip;
     (0..count as usize).map_while(|i| body.get(start + i * width..start + (i + 1) * width)).collect()
+}
+
+/// Reads the first AAC track of the movie in `file`: its rate, channels, setup and access units.
+pub fn read_audio_track(file: &[u8]) -> Option<AudioTrack> {
+    let moov = child(file, b"moov")?;
+    for (kind, trak) in children(moov) {
+        if &kind != b"trak" {
+            continue;
+        }
+        let Some(mdia) = child(trak, b"mdia") else { continue };
+        let Some(stbl) = child(mdia, b"minf").and_then(|m| child(m, b"stbl")) else { continue };
+        let entry = child(stbl, b"stsd").and_then(|s| s.get(8..)).and_then(|e| children(e).into_iter().next());
+        let Some((k, mp4a)) = entry else { continue };
+        if &k != b"mp4a" {
+            continue;
+        }
+        let version = u16::from_be_bytes([*mp4a.get(8)?, *mp4a.get(9)?]);
+        let channels = u16::from_be_bytes([*mp4a.get(16)?, *mp4a.get(17)?]);
+        let entry_rate = u32_at(mp4a, 24)? >> 16;
+        let rate = child(mdia, b"mdhd").and_then(|m| u32_at(m, 12)).filter(|r| *r > 0).unwrap_or(entry_rate);
+        let skip = match version {
+            1 => 44,
+            2 => 64,
+            _ => 28,
+        };
+        let rest = mp4a.get(skip..)?;
+        let esds = child(rest, b"esds").or_else(|| child(rest, b"wave").and_then(|w| child(w, b"esds")))?;
+        let config = config_in(esds.get(4..)?, 0)?;
+        let stsz = child(stbl, b"stsz")?;
+        let fixed = u32_at(stsz, 4)?;
+        let count = u32_at(stsz, 8)? as usize;
+        let sizes: Vec<u32> =
+            if fixed != 0 { vec![fixed; count] } else { (0..count).filter_map(|i| u32_at(stsz, 12 + i * 4)).collect() };
+        let offsets: Vec<u64> = if let Some(co) = child(stbl, b"stco") {
+            table(co, 0, 4).iter().filter_map(|b| u32_at(b, 0)).map(u64::from).collect()
+        } else {
+            table(child(stbl, b"co64")?, 0, 8)
+                .iter()
+                .filter_map(|b| <[u8; 8]>::try_from(*b).ok().map(u64::from_be_bytes))
+                .collect()
+        };
+        let stsc: Vec<(u32, u32)> =
+            table(child(stbl, b"stsc")?, 0, 12).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)?))).collect();
+        let mut samples = Vec::with_capacity(count);
+        for (c, &offset) in offsets.iter().enumerate() {
+            let chunk = c as u32 + 1;
+            let per = stsc.iter().rev().find(|(first, _)| *first <= chunk).map_or(1, |(_, n)| *n);
+            let mut at = offset;
+            for _ in 0..per {
+                let Some(&size) = sizes.get(samples.len()) else { break };
+                samples.push(file.get(at as usize..at as usize + size as usize)?.to_vec());
+                at += u64::from(size);
+            }
+        }
+        return Some(AudioTrack { rate, channels, config, samples });
+    }
+    None
 }
 
 /// Reads the first H.264 track of the movie in `file`.
@@ -698,6 +993,84 @@ mod tests {
         assert_eq!(times, vec![0, 125_000, 41_667, 83_333]);
         let trak = child(child(&file, b"moov").unwrap(), b"trak").unwrap();
         assert!(child(trak, b"edts").is_some());
+    }
+
+    /// A movie of `frames` pictures at 24 a second and `units` AAC access units at 48 kHz stereo,
+    /// the two laid between each other as encoders hand them out.
+    fn movie_with_sound(container: Container, frames: i64, units: usize) -> Vec<u8> {
+        let mut w = MovieWriter::new(Cursor::new(Vec::new()), container, 320, 240, 24).unwrap();
+        w.config(&stream(&[&SPS, &PPS]));
+        w.audio(48_000, 2, &[]);
+        w.audio_config(&[0x11, 0x90]);
+        let mut sent = 0;
+        for f in 0..frames {
+            let t = if f == 0 { 0x65 } else { 0x41 };
+            w.sample(&stream(&[&[t, f as u8, 0xAA]]), f * 1_000_000 / 24, false).unwrap();
+            // the sound's units up to this picture's time: 46.875 a second
+            while sent < units && (sent as i64) * 1024 * 24 <= (f + 1) * 48_000 {
+                w.audio_sample(&[0x21, sent as u8, 0x5A, 0x5A, 0x5A]).unwrap();
+                sent += 1;
+            }
+        }
+        while sent < units {
+            w.audio_sample(&[0x21, sent as u8, 0x5A, 0x5A, 0x5A]).unwrap();
+            sent += 1;
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_sound_track_reads_back_its_units_and_lasts_as_long_as_they_do() {
+        for container in [Container::Mp4, Container::QuickTime] {
+            // 2 s of pictures, 94 units of sound: 94 × 1024 / 48000 = 2.005 s
+            let file = movie_with_sound(container, 48, 94);
+            let a = read_audio_track(&file).unwrap();
+            assert_eq!((a.rate, a.channels), (48_000, 2));
+            assert_eq!(a.config, vec![0x11, 0x90]);
+            assert_eq!(a.samples.len(), 94);
+            assert_eq!(a.samples[93], vec![0x21, 93, 0x5A, 0x5A, 0x5A]);
+            // the pictures are untouched by the sound between them
+            let v = read_track(&file).unwrap();
+            assert_eq!(v.samples.len(), 48);
+            assert_eq!(v.samples[47].0, vec![0, 0, 0, 3, 0x41, 47, 0xAA]);
+            let moov = child(&file, b"moov").unwrap();
+            let traks: Vec<_> = children(moov).into_iter().filter(|(k, _)| k == b"trak").collect();
+            assert_eq!(traks.len(), 2);
+            // the movie lasts as long as its longer track: 2005 ms
+            let mvhd = child(moov, b"mvhd").unwrap();
+            assert_eq!(u32_at(mvhd, 16), Some(2005));
+            assert_eq!(u32_at(mvhd, 96), Some(3));
+            let mdia = child(traks[1].1, b"mdia").unwrap();
+            let mdhd = child(mdia, b"mdhd").unwrap();
+            assert_eq!((u32_at(mdhd, 12), u32_at(mdhd, 16)), (Some(48_000), Some(94 * 1024)));
+            let hdlr = child(mdia, b"hdlr").unwrap();
+            assert_eq!(&hdlr[8..12], b"soun");
+        }
+        // a QuickTime movie keeps the descriptor in the entry's `wave` box
+        let qt = movie_with_sound(Container::QuickTime, 2, 3);
+        assert!(qt.windows(4).any(|w| w == b"wave"));
+        assert!(qt.windows(4).any(|w| w == b"frma"));
+        let mp4 = movie_with_sound(Container::Mp4, 2, 3);
+        assert!(!mp4.windows(4).any(|w| w == b"wave"));
+        // the setup sits in the decoder's descriptor: tag 5, length 2
+        let at = mp4.windows(5).position(|w| w == [0x05, 0x80, 0x80, 0x80, 0x02]).unwrap();
+        assert_eq!(&mp4[at + 5..at + 7], &[0x11, 0x90]);
+    }
+
+    #[test]
+    fn a_movie_without_sound_units_has_one_track() {
+        let mut w = MovieWriter::new(Cursor::new(Vec::new()), Container::Mp4, 320, 240, 24).unwrap();
+        w.config(&stream(&[&SPS, &PPS]));
+        w.audio(44_100, 1, &[0x12, 0x08]);
+        w.sample(&stream(&[&[0x65, 1]]), 0, true).unwrap();
+        let file = w.finish().unwrap().into_inner();
+        assert!(read_audio_track(&file).is_none());
+        let moov = child(&file, b"moov").unwrap();
+        assert_eq!(children(moov).iter().filter(|(k, _)| k == b"trak").count(), 1);
+        // a sound unit without a sound track is left out
+        let mut w = MovieWriter::new(Cursor::new(Vec::new()), Container::Mp4, 320, 240, 24).unwrap();
+        w.audio_sample(&[1, 2, 3]).unwrap();
+        assert!(w.audio_samples.is_empty());
     }
 
     #[test]

@@ -96,6 +96,7 @@ pub enum ExportControl {
     InfoClips,
     InfoVideoClips,
     InfoAudioClips,
+    IncludeAudio,
 }
 
 /// A boxed field of a row: its label inside on the left, its value on the right.
@@ -458,6 +459,10 @@ impl State {
                         choice(C::Codec, "Codec", Codec::from_raw(e.codec).label(), mov),
                     ],
                 ));
+                // only while some scene has sound
+                if self.editor.project.scenes.iter().any(|c| c.layers.iter().any(|r| r.sound)) {
+                    cards.push(card(Some("Audio"), vec![toggle(C::IncludeAudio, "Include Audio", e.audio, true)]));
+                }
                 cards.push(card(Some("Quality"), aa()));
                 cards.push(reset);
             }
@@ -565,7 +570,7 @@ impl State {
                         value(C::InfoScenes, "Number of Scenes", project.scenes.len().to_string()),
                         value(C::InfoClips, "Number of Animation Clips", "0".into()),
                         value(C::InfoVideoClips, "Number of Video Clips", "0".into()),
-                        value(C::InfoAudioClips, "Number of Audio Clips", "0".into()),
+                        value(C::InfoAudioClips, "Number of Audio Clips", project.sounds.len().to_string()),
                     ],
                 ));
             }
@@ -694,6 +699,10 @@ impl State {
             }
             ExportControl::IncludeTransparency => {
                 self.editor.export.transparency = on;
+                self.editor.changed();
+            }
+            ExportControl::IncludeAudio => {
+                self.editor.export.audio = on;
                 self.editor.changed();
             }
             ExportControl::Dithering => self.export_prefs.dithering = on,
@@ -1037,6 +1046,38 @@ impl Session {
         let done = job.rewrap(&PathBuf::from(path));
         self.with(|st| st.export.job = Some(job));
         done
+    }
+
+    /// The movie's sound for the system's AAC encoder (none for a movie without sound): 44.1 kHz
+    /// stereo, as long as the movie.
+    pub fn export_audio(&self) -> Option<crate::sound_api::SoundSamples> {
+        self.with(|st| {
+            let pcm = st.export.job.as_ref()?.audio()?;
+            Some(crate::sound_api::SoundSamples {
+                rate: pcm.rate,
+                channels: pcm.channels,
+                samples: crate::sound_api::bytes_of(&pcm.samples),
+            })
+        })
+    }
+
+    /// The movie's sound as a 16-bit WAV file (for encoders that read files).
+    pub fn export_audio_wav(&self) -> Option<Vec<u8>> {
+        self.with(|st| st.export.job.as_ref()?.audio().map(tooncraft_engine::audio::wav::encode))
+    }
+
+    /// The sound encoder's setup (its AudioSpecificConfig).
+    pub fn export_audio_config(&self, data: Vec<u8>) {
+        self.with(|st| {
+            if let Some(job) = st.export.job.as_mut() {
+                job.audio_config(&data);
+            }
+        });
+    }
+
+    /// The sound encoder's next access unit (1024 frames of AAC).
+    pub fn export_audio_unit(&self, data: Vec<u8>) -> Result<(), ExportError> {
+        self.with(|st| st.export.job.as_mut().ok_or(ExportError::Nothing)?.audio_unit(&data))
     }
 
     /// Finishes the job; what it made.

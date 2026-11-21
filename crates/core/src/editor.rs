@@ -55,6 +55,7 @@ pub mod reorder;
 mod select_tool;
 mod selection;
 mod shapes;
+pub(crate) mod sound;
 mod symbols;
 pub(crate) mod text;
 pub mod text_edit;
@@ -310,6 +311,9 @@ pub struct RowInfo {
     /// The scene's camera: one cell over the whole scene (`span_start` 1, `span_end` 0), a camera
     /// in every frame of it.
     pub camera: bool,
+    /// A sound row (its cells show waveforms: see `Session::cell_wave`), and whether it is muted.
+    pub sound: bool,
+    pub muted: bool,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
@@ -726,8 +730,11 @@ impl Editor {
         let foldings = self.foldings();
         // the guides are no step either: they stay as they are
         let guides = self.project.guides.take();
+        // sounds decoded since keep their samples
+        let decoded = std::mem::take(&mut self.project.sounds);
         self.project = s.project;
         self.project.guides = guides;
+        sound::carry_decoded(&decoded, &mut self.project.sounds);
         self.refold(&foldings);
         self.scene = s.scene;
         // a step taken in another clip opens that clip alone
@@ -1646,7 +1653,8 @@ impl Editor {
             Tool::Mesh => return self.mesh_begin(at),
         };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if !row.visible || row.locked || !row.holds_drawings() {
+        // nothing is painted on a sound row
+        if !row.visible || row.locked || !row.holds_drawings() || row.sound {
             return false;
         }
         // with a group chosen, a brush paints on a new layer (at the top of an open group, above a
@@ -2781,6 +2789,7 @@ impl Editor {
                         _ if l.is_symbol() => "Symbol Layer",
                         _ if l.is_path() => "Path Layer",
                         _ if l.is_text() => "Text Layer",
+                        _ if l.is_audio() => "Audio Clip",
                         _ => "Pixel Layer",
                     }
                     .to_owned(),
@@ -3364,6 +3373,8 @@ impl Editor {
                     group_selected: selected_group == Some(row.id),
                     group_version: if row.is_group() { tooncraft_engine::thumbnail::group_version(c, i) } else { 0 },
                     camera: row.is_camera(),
+                    sound: row.sound,
+                    muted: row.muted,
                     name: row.name.clone(),
                     visible: row.visible,
                     locked: row.locked,

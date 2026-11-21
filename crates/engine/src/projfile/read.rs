@@ -13,6 +13,8 @@ use super::kept::{
 };
 use super::sqlite::{self, Table, Value as Cell};
 use super::{EditState, Error, Opened, Source, is_safe_path};
+use crate::audio::VOLUME;
+use crate::audio::{AudioUse, Sound, SoundType};
 use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::{self, Effect, EffectKind};
@@ -46,6 +48,7 @@ const LAYER_VERSION: i64 = 3;
 pub(super) const CAMERA_VERSION: i64 = 2;
 pub(super) const VECTOR_VERSION: i64 = 3;
 pub(super) const SYMBOL_VERSION: i64 = 2;
+pub(super) const AUDIO_VERSION: i64 = 2;
 const EDIT_VERSION: i64 = 6;
 
 /// The most JSON read from one file or row.
@@ -596,6 +599,8 @@ struct Reader {
     /// and which of them are symbols (listed, not scenes).
     clip_ids: HashMap<String, Id>,
     symbol_uuids: HashSet<String>,
+    /// Each sound read, by its UUID.
+    sound_ids: HashMap<String, Id>,
 }
 
 impl Reader {
@@ -700,6 +705,7 @@ impl Reader {
             effects: Vec::new(),
             masking: row.masking,
             blend: row.blend,
+            muted: row.muted,
         };
         self.kept.made.insert(row.id, snap);
     }
@@ -767,8 +773,8 @@ impl Reader {
                 self.skip("second background");
                 self.keep_layer(cx, uuid, owner, path, 0);
             }
-            10 if bool_at(layer, "iA") == Some(true) => {
-                self.skip("sound row");
+            10 if bool_at(layer, "iA") == Some(true) && !self.sound_row_readable(cx, layer) => {
+                self.skip("sound row of sounds not read");
                 self.keep_layer(cx, uuid, owner, path, 0);
             }
             10 => {
@@ -811,6 +817,8 @@ impl Reader {
                     transform: g.transform,
                     keyframes: g.keyframes,
                     camera: None,
+                    sound: false,
+                    muted: false,
                 });
             }
             k => {
@@ -818,6 +826,78 @@ impl Reader {
                 self.keep_layer(cx, uuid, owner, path, 0);
             }
         }
+    }
+
+    /// Whether every drawing on sound row `layer` holds one piece of sound, of a sound read, and
+    /// nothing else (or the row is read as it is, kept whole).
+    fn sound_row_readable(&self, cx: &Cx, layer: &Value) -> bool {
+        array_at(layer, "dr").iter().all(|d| {
+            let Some(d) = d.as_str().and_then(|d| cx.raw.drawing(d)) else { return false };
+            let ly = array_at(d, "ly");
+            ly.len() == 1
+                && ly.first().and_then(Value::as_str).and_then(|l| cx.raw.layer(l)).is_some_and(|(kind, l)| {
+                    kind == 9
+                        && i64_at(l, "V").is_none_or(|v| v <= LAYER_VERSION)
+                        && i64_at(l, "v").is_none_or(|v| v <= AUDIO_VERSION)
+                        && get(l, "aC").and_then(handle_id).is_some_and(|a| self.sound_ids.contains_key(a))
+                })
+        })
+    }
+
+    /// A sound row's piece of sound from its record `layer`: no picture.
+    fn audio_layer(&mut self, uuid: &str, layer: &Value, inherit: Inherit, drawing: Id, sound: Id) -> DrawingLayer {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let vo = get(layer, "vo");
+        let mut keyframes = Keyframes::read(get(layer, "K"));
+        // the older form keeps the volume as a channel: its keys become the layer's
+        if i64_at(layer, "v").unwrap_or(AUDIO_VERSION) < AUDIO_VERSION
+            && keyframes.channel(VOLUME).is_none()
+            && let Some(c) = Keyframes::from_inline(VOLUME, vo)
+        {
+            keyframes.channels.push(c);
+        }
+        let volume = vo.and_then(super::json::first_number).map_or(0.0, |v| v as f32);
+        let audio = AudioUse {
+            sound,
+            offset: i64_at(layer, "sO").unwrap_or(0).clamp(0, MOST_FRAMES) as u32,
+            volume: if volume.is_finite() { volume.clamp(crate::audio::QUIETEST, crate::audio::LOUDEST) } else { 0.0 },
+        };
+        let l = DrawingLayer {
+            id,
+            name: str_at(layer, "Na").unwrap_or("Layer").to_owned(),
+            visible: inherit.visible && bool_at(layer, "Vi").unwrap_or(true),
+            locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
+            opacity: 1.0,
+            fill_reference: false,
+            alpha_lock: false,
+            pixels: Raster::new(self.canvas.0, self.canvas.1),
+            vector: None,
+            keyframes,
+            effects: Vec::new(),
+            transform: Transform::default(),
+            groups: Vec::new(),
+            masking: Masking::default(),
+            blend: blending::NORMAL,
+            group: None,
+            depth: 0,
+            symbol: None,
+            path: None,
+            text: None,
+            audio: Some(audio.clone()),
+        };
+        if named {
+            let snap = Snap::Audio {
+                drawing,
+                name: l.name.clone(),
+                visible: l.visible,
+                locked: l.locked,
+                keyframes: l.keyframes.clone(),
+                audio,
+            };
+            self.record((Kind::Object, id), layer, 9, &[], inherit, snap);
+        }
+        l
     }
 
     /// The scene's camera from its record `layer`: a row with no drawings.
@@ -865,6 +945,8 @@ impl Reader {
             transform,
             keyframes,
             camera: Some(camera),
+            sound: false,
+            muted: false,
         };
         if named {
             let snap = Snap::Camera {
@@ -1011,6 +1093,8 @@ impl Reader {
             transform: Transform::default(),
             keyframes: Keyframes::default(),
             camera: None,
+            sound: bool_at(layer, "iA").unwrap_or(false),
+            muted: bool_at(layer, "mu").unwrap_or(false),
         };
         if named {
             let snap = Snap::Row {
@@ -1026,6 +1110,7 @@ impl Reader {
                 effects: row.effects.iter().map(|e| e.id).collect(),
                 masking: row.masking,
                 blend: row.blend,
+                muted: row.muted,
             };
             self.record((Kind::Object, id), layer, 10, path, inherit, snap);
         }
@@ -1150,6 +1235,19 @@ impl Reader {
                     }
                 }
             }
+            9 => {
+                let sound = get(layer, "aC").and_then(handle_id).and_then(|a| self.sound_ids.get(a)).copied();
+                match sound.filter(|_| path.is_empty() && i64_at(layer, "v").is_none_or(|v| v <= AUDIO_VERSION)) {
+                    Some(sound) => {
+                        let l = self.audio_layer(uuid, layer, inherit, drawing, sound);
+                        out.push(l);
+                    }
+                    None => {
+                        self.skip("piece of sound not read");
+                        self.keep_layer(cx, uuid, owner, path, 0);
+                    }
+                }
+            }
             5 => {
                 let inner = [path, &[uuid.to_owned()]].concat();
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
@@ -1178,6 +1276,7 @@ impl Reader {
                     symbol: None,
                     path: None,
                     text: None,
+                    audio: None,
                 });
             }
             k => {
@@ -1230,6 +1329,7 @@ impl Reader {
             symbol: None,
             path: None,
             text: None,
+            audio: None,
         };
         if named {
             let snap = Snap::Pixel {
@@ -1293,6 +1393,7 @@ impl Reader {
             symbol: None,
             path: None,
             text: None,
+            audio: None,
         };
         l.redraw();
         if named {
@@ -1363,6 +1464,7 @@ impl Reader {
             symbol: None,
             path: Some(art),
             text: None,
+            audio: None,
         };
         l.redraw();
         if named {
@@ -1430,6 +1532,7 @@ impl Reader {
             symbol: None,
             path: None,
             text: Some(art),
+            audio: None,
         };
         l.redraw();
         if named {
@@ -1513,6 +1616,7 @@ impl Reader {
             symbol: Some(symbol),
             path: None,
             text: None,
+            audio: None,
         };
         if named {
             let snap = Snap::Symbol {
@@ -1783,6 +1887,56 @@ impl Reader {
         }
     }
 
+    /// Reads the sounds listed (`res_audio_clips`' rows): each one's facts (`Audio/<id>`) and file
+    /// (`Audio/<id>.<kind>`); the paths of the sound files read.
+    fn sounds(&mut self, src: &dyn Source, listed: &[Vec<Cell>]) -> HashSet<String> {
+        let mut files = HashSet::new();
+        for row in listed {
+            let Some(uuid) = text_of(row, 0).filter(|u| is_plain(u)) else { continue };
+            if self.sound_ids.contains_key(uuid) {
+                continue;
+            }
+            let meta = src.file(&format!("Audio/{uuid}")).and_then(|b| parse(&b));
+            let kind = meta
+                .as_ref()
+                .and_then(|m| str_at(m, "fT"))
+                .or_else(|| text_of(row, 1))
+                .and_then(SoundType::from_extension);
+            let Some(kind) = kind else {
+                self.skip("sound of an unknown kind");
+                continue;
+            };
+            let data_path = format!("Audio/{uuid}.{}", kind.extension());
+            let Some(bytes) = src.file(&data_path) else {
+                self.skip("missing sound file");
+                continue;
+            };
+            let id = self.project.new_id();
+            if !self.name(Kind::Object, id, Some(uuid)) {
+                continue;
+            }
+            let name = meta.as_ref().and_then(|m| str_at(m, "na")).unwrap_or("Audio");
+            let mut sound = Sound::new(id, name, kind, bytes);
+            // the facts as kept, until the samples say otherwise
+            if sound.pcm.is_none()
+                && let Some(m) = &meta
+            {
+                sound.channels = i64_at(m, "cC").map_or(2, |c| c.clamp(1, 2) as u16);
+                sound.rate = i64_at(m, "sR").map_or(44_100, |r| r.clamp(1, 1_000_000) as u32);
+                sound.duration = f64_at(m, "du").filter(|d| d.is_finite()).map_or(0.0, |d| d.max(0.0));
+            }
+            // its facts' file stays among the files kept (written back as it was unless renamed)
+            if let Some(m) = &meta {
+                let snap = Snap::Sound { name: sound.name.clone() };
+                self.record((Kind::Object, id), m, 0, &[], Inherit::NONE, snap);
+            }
+            files.insert(data_path);
+            self.sound_ids.insert(uuid.to_owned(), id);
+            self.project.sounds.push(sound);
+        }
+        files
+    }
+
     fn edit_state(&self, e: &Value, scenes: &[String]) -> EditState {
         let mut st = EditState::default();
         if i64_at(e, "v").is_some_and(|v| v > EDIT_VERSION) {
@@ -2006,9 +2160,13 @@ fn looping(v: &Value) -> Loop {
 /// Keeps the project folder's files we don't read or write anew, as they are: clips we don't
 /// read (those of the older form to write in the database form), our scenes' thumbnails (for
 /// scenes saved unchanged), and everything else. The pictures rows name are kept already.
-fn other_files(src: &dyn Source, scenes: &[String], pk: &mut ProjectKept) {
+fn other_files(src: &dyn Source, scenes: &[String], sounds: &HashSet<String>, pk: &mut ProjectKept) {
     let ours: HashSet<&str> = scenes.iter().map(String::as_str).collect();
     for entry in src.list() {
+        // the sound files read are the project's sounds now
+        if sounds.contains(&entry) {
+            continue;
+        }
         if let Some(dir) = entry.strip_suffix('/') {
             if is_safe_path(dir) {
                 pk.folders.insert(dir.to_owned());
@@ -2119,7 +2277,10 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         canvas: (head.size.0.clamp(MIN_SIDE, MAX_SIDE), head.size.1.clamp(MIN_SIDE, MAX_SIDE)),
         clip_ids: HashMap::new(),
         symbol_uuids: HashSet::new(),
+        sound_ids: HashMap::new(),
     };
+    // the sounds, before the rows placing them
+    let sound_files = r.sounds(src, &head.kept.audio_clips);
     // every clip's id first: symbol layers name clips read after them
     for uuid in head.scenes.iter().chain(&head.clips) {
         if is_plain(uuid) && !r.clip_ids.contains_key(uuid) {
@@ -2219,7 +2380,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     pk.scenes = head.scenes;
     pk.textures = r.textures;
     let clips_read: Vec<String> = scenes.iter().chain(&symbols_read).cloned().collect();
-    other_files(src, &clips_read, &mut pk);
+    other_files(src, &clips_read, &sound_files, &mut pk);
     pk.scenes_read = scenes;
     let mut kept = r.kept;
     kept.project = Some(pk);

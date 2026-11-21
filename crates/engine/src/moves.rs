@@ -195,6 +195,10 @@ impl Clip {
             if target.locked {
                 return None;
             }
+            // pieces of sound land on sound rows only, drawings never on them
+            if b.group.is_none() && self.layers.get(b.source).is_some_and(|s| s.sound != target.sound) {
+                return None;
+            }
             let to = match delta {
                 None => to_frame,
                 Some(d) => i64::from(b.start) + d,

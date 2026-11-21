@@ -133,6 +133,8 @@ pub enum Snap {
         effects: Vec<Id>,
         masking: crate::mask::Masking,
         blend: crate::blending::Blend,
+        /// A sound row's mute.
+        muted: bool,
     },
     Drawing {
         row: Id,
@@ -233,6 +235,20 @@ pub enum Snap {
         masking: crate::mask::Masking,
         blend: crate::blending::Blend,
         text: crate::text::TextArt,
+    },
+    /// A sound row's piece of sound in drawing `drawing`.
+    Audio {
+        drawing: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        /// Its keyframes as read (the volume's, when it has more than one key).
+        keyframes: crate::keyframes::Keyframes,
+        audio: crate::audio::AudioUse,
+    },
+    /// A sound file's facts (`Audio/<id>`).
+    Sound {
+        name: String,
     },
     /// The camera of scene `scene`.
     Camera {

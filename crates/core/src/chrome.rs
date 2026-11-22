@@ -551,20 +551,11 @@ pub const CELL_INSET: f32 = 1.0;
 pub const ROWS_CAP: f32 = 200.0;
 /// The cells' corners, at most.
 pub const CELL_RADIUS: f32 = 4.0;
-/// The header's buttons: their x on a narrow screen (previous, next, onion, loop, fast reverse,
-/// play, fast forward, scene, fps, eject) and widths.
-pub const HEADER_NARROW: [(f32, f32); 10] = [
-    (0.0, 50.0),
-    (50.0, 50.0),
-    (148.0, 51.0),
-    (198.0, 51.0),
-    (297.0, 50.0),
-    (347.0, 50.0),
-    (397.0, 50.0),
-    (496.0, 70.0),
-    (590.0, 55.0),
-    (694.0, 50.0),
-];
+/// The header's icon buttons' width, its scene and fps buttons' widths and the space between them.
+pub const HEADER_BUTTON: f32 = 50.0;
+pub const SCENE_WIDTH: f32 = 70.0;
+pub const FPS_WIDTH: f32 = 55.0;
+pub const TITLES_SPACE: f32 = 25.0;
 
 /// The timeline's height: the header alone when collapsed; else the header, ruler and bottom bar
 /// with the rows (the layers and the paper's row), up to the cap.
@@ -616,54 +607,130 @@ pub fn cell_width(length: u32, frame_width: f32) -> f32 {
     (frame_width * length.max(1) as f32 - 1.0).max(1.0)
 }
 
-/// The FX button (it shows once a layer of the scene has effects): its left on a narrow screen and
-/// its width; beside it the onion skin and loop buttons move right to make room.
-pub const FX_X: f32 = 123.0;
-pub const FX_WIDTH: f32 = 51.0;
+/// The FX button's width (it shows once a layer of the scene has effects, before the onion skin).
+pub const FX_WIDTH: f32 = 50.0;
 
-/// As [`header_layout`], with the FX button's left after the others when `fx` shows it.
+/// One thing along a bar laid out by [`lay_out_bar`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BarItem {
+    /// A control this wide.
+    Fixed(f32),
+    /// The control the bar keeps in its middle while it can, this wide.
+    Middle(f32),
+    /// A gap: the gaps share the room the rest leave.
+    Gap,
+}
+
+/// Where a bar's things go: each one's left in order (gaps too), and the width they take together,
+/// which is more than the bar's own when they don't fit (the bar then scrolls sideways).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BarLayout {
+    pub xs: Vec<f32>,
+    pub content: f32,
+}
+
+/// Lays `items` out along a bar `width` wide. The room the controls leave goes to the gaps: those
+/// before the middle control take what puts it in the bar's middle and those after it the rest,
+/// or all share it alike when that can't be done. With no room left the gaps close and the
+/// controls run on past the bar's end, nothing shrinking or hiding.
+pub fn lay_out_bar(width: f32, items: &[BarItem]) -> BarLayout {
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    // a control's width (a gap's comes later)
+    let own = |item: &BarItem| match *item {
+        BarItem::Fixed(w) | BarItem::Middle(w) if w.is_finite() => w.max(0.0),
+        _ => 0.0,
+    };
+    let is_gap = |item: &&BarItem| **item == BarItem::Gap;
+    let room = (width - items.iter().map(own).sum::<f32>()).max(0.0);
+    let gaps = items.iter().filter(is_gap).count();
+    let even = if gaps > 0 { room / gaps as f32 } else { 0.0 };
+    // the gaps before the middle control take what brings its middle to the bar's, if the room
+    // allows; those after it share the rest
+    let split = items.iter().position(|item| matches!(item, BarItem::Middle(_))).and_then(|m| {
+        let before = items.get(..m).unwrap_or_default();
+        let half = items.get(m).map_or(0.0, own) / 2.0;
+        let need = (width / 2.0 - before.iter().map(own).sum::<f32>() - half).max(0.0);
+        let gaps_before = before.iter().filter(is_gap).count();
+        let gaps_after = gaps - gaps_before;
+        (need <= room).then(|| {
+            let each_before = if gaps_before > 0 { need / gaps_before as f32 } else { 0.0 };
+            let each_after = if gaps_after > 0 { (room - need) / gaps_after as f32 } else { 0.0 };
+            (m, each_before, each_after)
+        })
+    });
+    let mut x = 0.0;
+    let mut xs = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        xs.push(x);
+        x += match (item, split) {
+            (BarItem::Gap, Some((m, before, _))) if i < m => before,
+            (BarItem::Gap, Some((_, _, after))) => after,
+            (BarItem::Gap, None) => even,
+            _ => own(item),
+        };
+    }
+    BarLayout { xs, content: x.max(width) }
+}
+
+/// The timeline header's buttons across a header `width` wide: their lefts as previous, next,
+/// onion skin, loop, fast reverse, play, fast forward, scene, fps and eject, then the FX button's
+/// when `fx` shows it; and the width they take (more than `width` when the header scrolls).
+///
+/// On screen: previous and next; FX, onion skin and loop; the transport, play kept in the middle;
+/// scene and fps; the eject at the end; a gap between each group.
 #[uniffi::export]
-pub fn header_layout_fx(width: f32, fx: bool) -> Vec<f32> {
-    let mut xs = header_layout(width);
+pub fn timeline_header(width: f32, fx: bool) -> BarLayout {
+    use BarItem::{Fixed, Gap, Middle};
+    let b = HEADER_BUTTON;
+    let mut items = vec![Fixed(b), Fixed(b), Gap];
     if fx {
-        // on a narrow screen the onion skin and loop buttons follow it
-        if width <= WIDE_SCREEN {
-            let after = FX_X + FX_WIDTH;
-            if let Some(onion) = xs.get_mut(2) {
-                *onion = after;
-            }
-            if let Some(lp) = xs.get_mut(3) {
-                *lp = after + 51.0;
-            }
-        }
-        xs.push(FX_X);
+        items.push(Fixed(FX_WIDTH));
     }
-    xs
+    items.extend([
+        Fixed(b),
+        Fixed(b),
+        Gap,
+        Fixed(b),
+        Middle(b),
+        Fixed(b),
+        Gap,
+        Fixed(SCENE_WIDTH),
+        Fixed(TITLES_SPACE),
+        Fixed(FPS_WIDTH),
+        Gap,
+        Fixed(b),
+    ]);
+    let laid = lay_out_bar(width, &items);
+    let at = |i: usize| laid.xs.get(i).copied().unwrap_or(0.0);
+    // the places in `items` of the buttons in the order the interfaces name them
+    let o = usize::from(fx);
+    let mut xs: Vec<f32> = [0, 1, 3 + o, 4 + o, 6 + o, 7 + o, 8 + o, 10 + o, 12 + o, 14 + o].map(at).to_vec();
+    if fx {
+        xs.push(at(3));
+    }
+    BarLayout { xs, content: laid.content }
 }
 
-/// Which header button positions to use for a screen `width` wide: on a wide screen the groups
-/// spread out.
-#[uniffi::export]
-pub fn header_layout(width: f32) -> Vec<f32> {
-    if width <= WIDE_SCREEN {
-        return HEADER_NARROW.iter().map(|(x, _)| *x).collect();
-    }
-    // wide: previous/next at the left, onion/loop and the transport spread to the centre, the
-    // scene and fps after, the eject at the right edge
-    let mid = width / 2.0;
-    vec![
-        0.0,
-        50.0,
-        mid - 321.5,
-        mid - 271.5,
-        mid - 75.5,
-        mid - 25.5,
-        mid + 24.5,
-        mid + 221.5,
-        mid + 315.5,
-        width - 50.0,
-    ]
+/// The bottom bar's text buttons sit at the right end, the first `from_right` in from the
+/// timeline's right edge (`width` wide), past its icons, which end at `icons_end`. How far right
+/// they move to stay clear of the icons when the bar is too narrow (the gap between closes first),
+/// and the timeline's width with them: the bar scrolls by the difference.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct BarFit {
+    pub shift: f32,
+    pub content: f32,
 }
+
+#[uniffi::export]
+pub fn bottom_bar_fit(width: f32, from_right: f32, icons_end: f32) -> BarFit {
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let shift = (icons_end - (width - from_right)).max(0.0);
+    BarFit { shift, content: width + shift }
+}
+
+/// The bottom bar's icons (magnetic, hierarchy, keyframe mode) end here, from the timeline's left;
+/// with the curves button (a key picked) one button further.
+pub const BAR_ICONS_END: f32 = 352.0;
 
 /// The size and strength sliders' width for a screen `width` wide.
 #[uniffi::export]
@@ -707,6 +774,12 @@ pub struct ChromeSizes {
     pub timeline_ruler: f32,
     pub timeline_row: f32,
     pub timeline_bottom: f32,
+    /// The header's icon buttons', scene and fps buttons' widths; where the bottom bar's icons end
+    /// (see [`HEADER_BUTTON`] and the rest).
+    pub header_button: f32,
+    pub scene_width: f32,
+    pub fps_width: f32,
+    pub bar_icons_end: f32,
     pub layer_column: f32,
     pub frame_width: f32,
     pub cell_radius: f32,
@@ -829,6 +902,10 @@ pub fn chrome_sizes() -> ChromeSizes {
         timeline_ruler: TIMELINE_RULER,
         timeline_row: TIMELINE_ROW,
         timeline_bottom: TIMELINE_BOTTOM,
+        header_button: HEADER_BUTTON,
+        scene_width: SCENE_WIDTH,
+        fps_width: FPS_WIDTH,
+        bar_icons_end: BAR_ICONS_END,
         layer_column: LAYER_COLUMN,
         frame_width: FRAME_WIDTH,
         cell_radius: CELL_RADIUS,
@@ -1017,24 +1094,118 @@ mod tests {
         assert_eq!(cell_width(3, 80.0), 239.0);
     }
 
-    #[test]
-    fn the_fx_button_pushes_the_onion_skin_and_loop_along_on_a_narrow_screen() {
-        let xs = header_layout_fx(744.0, true);
-        assert_eq!((xs[2], xs[3], xs[10]), (174.0, 225.0, 123.0));
-        assert_eq!(header_layout_fx(744.0, false), header_layout(744.0));
-        let wide = header_layout_fx(1133.0, true);
-        assert_eq!(wide[2], header_layout(1133.0)[2]);
+    /// The header's controls' widths in [`timeline_header`]'s order.
+    fn header_widths(fx: bool) -> Vec<f32> {
+        let b = HEADER_BUTTON;
+        let mut widths = vec![b, b, b, b, b, b, b, SCENE_WIDTH, FPS_WIDTH, b];
+        if fx {
+            widths.push(FX_WIDTH);
+        }
+        widths
+    }
+
+    /// The header's controls as (left, right), left to right.
+    fn header_spans(width: f32, fx: bool) -> (Vec<(f32, f32)>, f32) {
+        let laid = timeline_header(width, fx);
+        let mut spans: Vec<(f32, f32)> = laid.xs.iter().zip(header_widths(fx)).map(|(x, w)| (*x, x + w)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (spans, laid.content)
     }
 
     #[test]
-    fn the_header_spreads_on_a_wide_screen() {
-        assert_eq!(header_layout(744.0)[9], 694.0);
-        // landscape, as measured: onion 245, play 541, scene 788, fps 882, eject 1083
-        let wide = header_layout(1133.0);
-        for (i, x) in [(2, 245.0), (5, 541.0), (7, 788.0), (8, 882.0), (9, 1083.0)] {
-            assert!((wide[i] - x).abs() < 1.0, "{i}: {} vs {x}", wide[i]);
-        }
+    fn the_header_lands_where_it_was_measured() {
+        let near = |got: &[f32], want: &[(usize, f32)]| {
+            for (i, x) in want {
+                assert!((got[*i] - x).abs() <= 1.0, "{i}: {} vs {x}", got[*i]);
+            }
+        };
+        // portrait (744 wide): every button as measured, play in the middle
+        let portrait = timeline_header(744.0, false);
+        let measured = [148.0, 198.0, 297.0, 347.0, 397.0, 496.0, 590.0, 694.0];
+        near(&portrait.xs, &[(0, 0.0), (1, 50.0)]);
+        near(&portrait.xs, &measured.iter().enumerate().map(|(i, x)| (i + 2, *x)).collect::<Vec<_>>());
+        assert_eq!(portrait.content, 744.0);
+        // landscape (1133): onion 245, loop 295, the transport 491 / 541 / 591, scene 788, fps 882,
+        // eject 1083
+        let landscape = timeline_header(1133.0, false);
+        let measured = [245.0, 295.0, 491.0, 541.0, 591.0, 788.0, 882.0, 1083.0];
+        near(&landscape.xs, &measured.iter().enumerate().map(|(i, x)| (i + 2, *x)).collect::<Vec<_>>());
+        // the FX button at 123, the onion skin after it
+        let fx = timeline_header(744.0, true);
+        near(&fx.xs, &[(10, 123.0), (2, 174.0), (5, 347.0), (9, 694.0)]);
         assert_eq!((slider_width(744.0), slider_width(1133.0)), (165.0, 206.0));
+    }
+
+    #[test]
+    fn the_header_fits_the_tablets_widths() {
+        for width in [640.0, 800.0, 1024.0, 1280.0] {
+            for fx in [false, true] {
+                let (spans, content) = header_spans(width, fx);
+                // nothing scrolls: every control inside the window, none over the next
+                assert!((content - width).abs() < 1e-3, "{width} {fx}: {content}");
+                assert!(spans.iter().all(|(l, r)| *l >= 0.0 && *r <= width + 1e-3), "{width} {fx}: {spans:?}");
+                assert!(spans.windows(2).all(|p| p[0].1 <= p[1].0 + 1e-3), "{width} {fx}: {spans:?}");
+                // the eject at the right end
+                let eject = timeline_header(width, fx).xs[9];
+                assert!((eject + HEADER_BUTTON - width).abs() < 1e-3, "{width} {fx}: eject at {eject}");
+                let gaps: Vec<f32> = spans.windows(2).map(|p| p[1].0 - p[0].1).filter(|g| *g > 1e-3).collect();
+                eprintln!("header {width} fx {fx}: gaps {gaps:?}");
+            }
+            // play in the middle while there is room for it
+            let play = timeline_header(width, false).xs[5];
+            assert!((play + HEADER_BUTTON / 2.0 - width / 2.0).abs() < 1e-3, "{width}: play at {play}");
+        }
+        // 640 with FX: the left needs more than half the header, so play sits right of the middle
+        // and the gaps after it share what is left
+        let xs = timeline_header(640.0, true).xs;
+        assert_eq!((xs[10], xs[2], xs[5], xs[7]), (100.0, 150.0, 300.0, 420.0));
+    }
+
+    #[test]
+    fn a_header_too_narrow_runs_on_and_scrolls() {
+        // the controls alone take 550 (600 with FX): narrower, the gaps close and the header
+        // scrolls; nothing shrinks or hides
+        for (width, fx, need) in [(500.0, false, 550.0), (550.0, false, 550.0), (320.0, true, 600.0)] {
+            let (spans, content) = header_spans(width, fx);
+            assert_eq!(content, need, "{width} {fx}");
+            assert_eq!(spans.len(), header_widths(fx).len());
+            assert!(spans.windows(2).all(|p| (p[0].1 - p[1].0).abs() < 1e-3 || p[1].0 - p[0].1 == TITLES_SPACE));
+            assert_eq!(spans.last().map(|s| s.1), Some(need));
+        }
+    }
+
+    #[test]
+    fn a_bar_shares_its_room_alike_when_it_cannot_centre() {
+        use BarItem::{Fixed, Gap, Middle};
+        // the middle control can't reach the middle (the gap before it would need 120, the room
+        // is 100): both gaps get half
+        let laid = lay_out_bar(300.0, &[Fixed(20.0), Gap, Middle(20.0), Fixed(140.0), Gap, Fixed(20.0)]);
+        assert_eq!(laid.xs, vec![0.0, 20.0, 70.0, 90.0, 230.0, 280.0]);
+        assert_eq!(laid.content, 300.0);
+        // no middle control: alike
+        let laid = lay_out_bar(100.0, &[Fixed(10.0), Gap, Fixed(10.0), Gap, Fixed(10.0)]);
+        assert_eq!(laid.xs, vec![0.0, 10.0, 45.0, 55.0, 90.0]);
+        // nonsense widths lay nothing out of order
+        let laid = lay_out_bar(f32::NAN, &[Fixed(f32::INFINITY), Gap, Middle(-5.0)]);
+        assert_eq!(laid.xs, vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_bottom_bar_texts_stay_clear_of_its_icons() {
+        // Add Drawing 349 in from the right (as measured at 744: at 395), Add Keyframe 307 in with
+        // the curves button showing
+        assert_eq!(bottom_bar_fit(744.0, 349.0, BAR_ICONS_END), BarFit { shift: 0.0, content: 744.0 });
+        for width in [800.0, 1024.0, 1280.0] {
+            assert_eq!(bottom_bar_fit(width, 349.0, BAR_ICONS_END).shift, 0.0);
+            assert_eq!(bottom_bar_fit(width, 307.0, BAR_ICONS_END + 44.0).shift, 0.0);
+        }
+        // 640: the texts would start at 291, under the keyframe button: they follow the icons and
+        // the bar scrolls by 61 (by 63 with the keys' buttons)
+        let fit = bottom_bar_fit(640.0, 349.0, BAR_ICONS_END);
+        assert_eq!(fit, BarFit { shift: 61.0, content: 701.0 });
+        assert_eq!(640.0 - 349.0 + fit.shift, BAR_ICONS_END);
+        assert_eq!(bottom_bar_fit(640.0, 307.0, BAR_ICONS_END + 44.0), BarFit { shift: 63.0, content: 703.0 });
+        assert_eq!(bottom_bar_fit(f32::NAN, 349.0, BAR_ICONS_END).content, 701.0);
     }
 
     #[test]

@@ -782,11 +782,34 @@ pub fn checker(p: &egui::Painter, rect: Rect) {
     }
 }
 
+/// A bar `rect` holding things `content` wide: when they don't fit it scrolls sideways, dragged or
+/// under the wheel, by `scroll` (kept between none and what overflows); a child of `ui` clipped to
+/// the bar, and the scroll.
+fn scrolled_bar(ui: &mut Ui, scroll: &mut f32, rect: Rect, content: f32, id: &str) -> (Ui, f32) {
+    let most = (content - rect.width()).max(0.0);
+    if most > 0.0 {
+        let response = ui.interact(rect, ui.scope_id().with(id).with("scroll"), Sense::drag());
+        *scroll -= response.drag_delta().x;
+        if ui.rect_contains_pointer(rect) {
+            let d = ui.input(|i| i.smooth_scroll_delta);
+            *scroll -= d.x + d.y;
+        }
+    }
+    *scroll = if scroll.is_finite() { scroll.clamp(0.0, most) } else { 0.0 };
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    (child, *scroll)
+}
+
 fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, tl: &TimelineInfo) {
-    let xs = chrome::header_layout_fx(header.width(), tl.has_effects);
+    let laid = chrome::timeline_header(header.width(), tl.has_effects);
+    let xs = laid.xs;
+    // too narrow for its buttons, the header scrolls
+    let (mut bar, off) = scrolled_bar(ui, &mut state.header_scroll, header, laid.content, "header");
+    let ui = &mut bar;
     let at = |i: usize, w: f32| {
         Rect::from_min_size(
-            pos2(header.left() + xs.get(i).copied().unwrap_or(0.0), header.top()),
+            pos2(header.left() + xs.get(i).copied().unwrap_or(0.0) - off, header.top()),
             vec2(w, chrome::TIMELINE_HEADER),
         )
     };
@@ -797,7 +820,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         session.next_frame();
     }
     // a tap toggles onion skin and the loop; a long press (or the right button) opens their settings
-    let onion = at(2, 51.0);
+    let onion = at(2, chrome::HEADER_BUTTON);
     let response = icon_button(ui, onion, Icon::Onion, tl.onion_skin, true, "onion");
     if response.secondary_clicked() || response.long_touched() {
         state.popover = Some(Popover::Onion);
@@ -805,7 +828,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     } else if response.clicked() {
         session.set_onion_skin(!tl.onion_skin);
     }
-    let lp = at(3, 51.0);
+    let lp = at(3, chrome::HEADER_BUTTON);
     let response = crate::ui::loop_button(ui, lp, tl.looping, "loop");
     if response.secondary_clicked() || response.long_touched() {
         state.popover = Some(Popover::Loop);
@@ -823,13 +846,13 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         session.fast_forward();
     }
     let p = ui.painter().clone();
-    let scene = at(7, 70.0);
+    let scene = at(7, chrome::SCENE_WIDTH);
     label(&p, scene.center(), Align2::CENTER_CENTER, &tl.scene_name, 17.0, c(theme().icon));
     if ui.interact(scene, ui.scope_id().with("scenes"), Sense::click()).clicked() {
         state.popover = if state.popover == Some(Popover::Scenes) { None } else { Some(Popover::Scenes) };
         state.popover_anchor = pos2(scene.center().x, scene.top());
     }
-    let fps = at(8, 55.0);
+    let fps = at(8, chrome::FPS_WIDTH);
     label(&p, fps.center(), Align2::CENTER_CENTER, &format!("{} fps", tl.fps), 16.5, c(theme().icon));
     if ui.interact(fps, ui.scope_id().with("fps"), Sense::click()).clicked() {
         state.popover = if state.popover == Some(Popover::Fps) { None } else { Some(Popover::Fps) };
@@ -854,11 +877,31 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
 }
 
 fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl: &TimelineInfo) {
-    let sq = |x: f32| Rect::from_min_size(pos2(bar.left() + x, bar.top()), vec2(44.0, 44.0));
-    if icon_button(ui, sq(0.0), Icon::Add, false, true, "add layer").clicked() {
+    let add = Rect::from_min_size(bar.min, vec2(44.0, 44.0));
+    if icon_button(ui, add, Icon::Add, false, true, "add layer").clicked() {
         state.popover = Some(Popover::AddRowMenu);
         state.popover_anchor = pos2(bar.left() + 22.0, bar.top());
     }
+    // right of the layer column the bar scrolls when its text buttons, at the right end, would
+    // run into its icons
+    let keys = tl.keyframe_mode && session.key_picked();
+    let sound = tl.rows.iter().any(|r| r.selected && r.sound);
+    let from_right = if keys {
+        chrome::DELETE_KEY_WIDTH + 20.0 + 40.0 + chrome::ADD_KEY_WIDTH
+    } else if session.camera_selected() || session.video_selected() {
+        0.0
+    } else if sound {
+        if session.can_split_sound() { 246.0 } else { 87.0 }
+    } else {
+        349.0
+    };
+    let icons_end = chrome::BAR_ICONS_END + if keys { 44.0 } else { 0.0 };
+    let fit = chrome::bottom_bar_fit(bar.width(), from_right, icons_end);
+    let contents = Rect::from_min_max(pos2(bar.left() + chrome::LAYER_COLUMN, bar.top()), bar.max);
+    let (mut child, off) =
+        scrolled_bar(ui, &mut state.bar_scroll, contents, fit.content - chrome::LAYER_COLUMN, "bottom bar");
+    let ui = &mut child;
+    let sq = |x: f32| Rect::from_min_size(pos2(bar.left() + x - off, bar.top()), vec2(44.0, 44.0));
     if icon_button(ui, sq(220.0), Icon::Magnet, tl.magnetic, true, "magnetic").clicked() {
         session.set_magnetic(!tl.magnetic);
     }
@@ -867,13 +910,14 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         session.set_keyframe_mode(!tl.keyframe_mode);
     }
     let p = ui.painter().clone();
-    let right = bar.right();
+    let right = bar.right() + fit.shift - off;
     // a key picked: the curves and the keyframe buttons
-    if tl.keyframe_mode && session.key_picked() {
+    if keys {
         let curves_open = state.popover == Some(Popover::Easing);
-        if icon_button(ui, sq(chrome::CURVES_X), Icon::Curves, curves_open, true, "curves").clicked() {
+        let curves = sq(chrome::CURVES_X);
+        if icon_button(ui, curves, Icon::Curves, curves_open, true, "curves").clicked() {
             state.popover = if curves_open { None } else { Some(Popover::Easing) };
-            state.popover_anchor = pos2(bar.left() + chrome::CURVES_X + 22.0, bar.top());
+            state.popover_anchor = pos2(curves.center().x, bar.top());
         }
         let delete = Rect::from_min_size(
             pos2(right - chrome::DELETE_KEY_WIDTH - 20.0, bar.top()),
@@ -901,7 +945,7 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         return;
     }
     // a sound row: Split Audio Clip where Duplicate is, and Extend
-    if tl.rows.iter().any(|r| r.selected && r.sound) {
+    if sound {
         for (text, x, w, size) in
             [("Split Audio Clip", right - 246.0, 130.0, 16.0), ("Extend", right - 87.0, 63.0, 16.0)]
         {

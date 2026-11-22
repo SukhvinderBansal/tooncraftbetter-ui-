@@ -363,7 +363,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
         }, contentAlignment = Alignment.Center) { T("Export", 18f, Color.White.faded(page.canExport)) }
     }
     val running = job
-    if (running != null) Progress(w, h, done) {
+    if (running != null) ProgressOverlay(w, h, remember { exportOverlay() }.title, done) {
         running.cancelled = true
         s.exportCancel()
     }
@@ -387,20 +387,27 @@ private fun shareFile(result: ExportResult): File? {
     return f.takeIf { it.exists() }
 }
 
-/** The overlay while a job runs: the title, the bar, Cancel. */
+/**
+ * The progress sheet while a job runs: [title], the bar filled to [fraction] (none: no bar, the title
+ * in the middle), and Cancel when there is [onCancel].
+ */
 @Composable
-private fun Progress(w: Float, h: Float, fraction: Float, onCancel: () -> Unit) {
+fun ProgressOverlay(w: Float, h: Float, title: String, fraction: Float?, onCancel: (() -> Unit)?) {
     val t = Look.theme
     val o = remember { exportOverlay() }
     Box(Modifier.fillMaxSize().background(rgb(t.background2)).blockTouches())
     val mid = h / 2f
-    Box(Modifier.offset(0.dp, (mid - o.titleAbove - 25f).dp).size(w.dp, 50.dp), contentAlignment = Alignment.Center) {
-        T(o.title, 40f, rgb(t.foreground), FontWeight.Bold)
+    val above = if (fraction != null) o.titleAbove else 0f
+    Box(Modifier.offset(0.dp, (mid - above - 25f).dp).size(w.dp, 50.dp), contentAlignment = Alignment.Center) {
+        T(title, 40f, rgb(t.foreground), FontWeight.Bold)
     }
-    Canvas(Modifier.offset(o.barInset.dp, (mid - o.barHeight / 2f).dp).size((w - 2f * o.barInset).dp, o.barHeight.dp)) {
-        drawRoundRect(ExportLook.progressTrack, cornerRadius = CornerRadius(2f * density))
-        drawRoundRect(rgb(t.accent1), size = Size(size.width * fraction.coerceIn(0f, 1f), size.height), cornerRadius = CornerRadius(2f * density))
+    if (fraction != null) {
+        Canvas(Modifier.offset(o.barInset.dp, (mid - o.barHeight / 2f).dp).size((w - 2f * o.barInset).dp, o.barHeight.dp)) {
+            drawRoundRect(ExportLook.progressTrack, cornerRadius = CornerRadius(2f * density))
+            drawRoundRect(rgb(t.accent1), size = Size(size.width * fraction.coerceIn(0f, 1f), size.height), cornerRadius = CornerRadius(2f * density))
+        }
     }
+    if (onCancel == null) return
     val colour = rgb(t.foreground).copy(alpha = 0.4f)
     At(w / 2f - o.cancelW / 2f, mid + o.cancelBelow - o.cancelH / 2f, o.cancelW, o.cancelH) {
         Row(

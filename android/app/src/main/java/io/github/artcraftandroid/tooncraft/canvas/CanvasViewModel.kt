@@ -118,6 +118,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         // system's, read off the main thread (only their names; text in them drawn again after)
         // the system's movie decoder, its movies written beside the app's other passing files
         session.setVideoDecoder(io.github.artcraftandroid.tooncraft.video.VideoServices(), File(app.cacheDir, "videos").absolutePath)
+        // how much memory was free at the start (large movies count twice when short of it)
+        val memory = android.app.ActivityManager.MemoryInfo()
+        app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
+        if (memory.availMem > 0) session.setDeviceMemory(memory.availMem.toULong())
         session.setFontFolder(File(app.filesDir, "Fonts").absolutePath)
         Thread {
             if (session.useSystemFonts() > 0u) android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }

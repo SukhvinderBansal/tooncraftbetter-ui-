@@ -16,12 +16,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
-import io.github.artcraftandroid.tooncraft.core.ImportFile
+import io.github.artcraftandroid.tooncraft.core.ImportFor
+import io.github.artcraftandroid.tooncraft.core.ImportPath
+import io.github.artcraftandroid.tooncraft.core.ProgressSheet
 import io.github.artcraftandroid.tooncraft.core.RowAddItem
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.imageAddText
 import io.github.artcraftandroid.tooncraft.core.videoImportTypes
-import io.github.artcraftandroid.tooncraft.core.videoRefusalText
 import java.io.File
 
 /**
@@ -35,25 +36,11 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
     var message by remember { mutableStateOf<Pair<String, String>?>(null) }
     var imageAlert by remember { mutableStateOf(false) }
     val failed = { title: String, text: String -> message = title to text }
+    // the movie copied where the decoder reads it, then taken in under the progress sheet
     val video = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         Thread {
-            try {
-                val name = displayName(context, uri)
-                // the decoder reads files: the movie copied into the app's own passing files first
-                val dir = File(context.cacheDir, "import").apply { mkdirs() }
-                val copy = File(dir, "movie-" + System.nanoTime() + "." + name.substringAfterLast('.', "mov"))
-                context.contentResolver.openInputStream(uri)?.use { i -> copy.outputStream().use { i.copyTo(it) } }
-                val refusal = s.importVideo(name, copy.absolutePath)
-                copy.delete()
-                if (refusal != null) {
-                    val text = videoRefusalText(refusal)
-                    failed(text.getOrElse(0) { "" }, text.getOrElse(1) { "" })
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("ToonCraft", "importing a movie", e)
-                failed("Import Failed", e.message ?: "")
-            }
+            s.startImport(ImportFor.VIDEO, copyPicked(context, listOf(uri)))
             vm.changed()
         }.start()
     }
@@ -73,10 +60,7 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
     val sequence = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         Thread {
-            val files = uris.mapNotNull { uri ->
-                context.contentResolver.openInputStream(uri)?.use { ImportFile(displayName(context, uri), it.readBytes()) }
-            }
-            if (s.importImageSequence(files) == 0u) failed("Import Failed", "No picture could be read.")
+            s.startImport(ImportFor.IMAGE_SEQUENCE, copyPicked(context, uris))
             vm.changed()
         }.start()
     }
@@ -100,6 +84,59 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
         }
     }
     message?.let { (title, text) -> Alert(w, h, title, text, listOf("OK" to false)) { message = null } }
+}
+
+/** Where picked files are copied for an import, emptied once each import is over. */
+private fun importFolder(context: android.content.Context) = File(context.cacheDir, "import")
+
+/**
+ * The files at [uris] copied into the app's own passing files, where the core reads them, each with
+ * its name (one that couldn't be copied is left out). Off the main thread.
+ */
+fun copyPicked(context: android.content.Context, uris: List<android.net.Uri>): List<ImportPath> {
+    val dir = importFolder(context).apply { mkdirs() }
+    return uris.mapIndexedNotNull { i, uri ->
+        try {
+            val name = displayName(context, uri)
+            val copy = File(dir, "${System.nanoTime()}-$i." + name.substringAfterLast('.', "bin"))
+            context.contentResolver.openInputStream(uri)?.use { input -> copy.outputStream().use { input.copyTo(it) } }
+                ?: return@mapIndexedNotNull null
+            ImportPath(name, copy.absolutePath)
+        } catch (e: Exception) {
+            android.util.Log.e("ToonCraft", "copying a picked file", e)
+            null
+        }
+    }
+}
+
+/**
+ * The progress sheet while an import runs (over everything, Cancel stopping it), then what it did:
+ * the first file it couldn't take told, the Library closed when it says so ([onCloseLibrary]), the
+ * copied files let go.
+ */
+@Composable
+fun ImportLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, onCloseLibrary: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    var sheet by remember { mutableStateOf<ProgressSheet?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val importing = remember(vm.version) { s.importing() }
+    LaunchedEffect(importing) {
+        while (s.importing()) {
+            sheet = s.progressSheet()
+            val report = s.importDone()
+            if (report != null) {
+                report.failed.firstOrNull()?.let { message = it }
+                if (report.closeLibrary) onCloseLibrary()
+                Thread { importFolder(context).listFiles()?.forEach { it.delete() } }.start()
+                vm.changed()
+                break
+            }
+            kotlinx.coroutines.delay(16)
+        }
+        sheet = null
+    }
+    sheet?.let { p -> ProgressOverlay(w, h, p.title, p.fraction, if (p.cancellable) ({ s.cancelImport() }) else null) }
+    message?.let { m -> Alert(w, h, "Import Failed", m, listOf("OK" to false)) { message = null } }
 }
 
 /** A video row's one cell from [x0] to [x1] (pixels) at the row whose top is [y], [row] tall, [d]

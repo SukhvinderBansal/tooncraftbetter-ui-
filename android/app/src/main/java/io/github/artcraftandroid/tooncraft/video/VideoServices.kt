@@ -13,13 +13,13 @@ import java.nio.ByteBuffer
 
 /**
  * The app's movie decoder, as thin as it goes: what a movie is (its size, rate, length and whether
- * it has sound) and the picture showing at a time, through the system's MediaMetadataRetriever (one
- * movie kept open); its sound through the sound services. The core decides which pictures are
- * wanted and keeps them.
+ * it has sound) and the picture showing at a time, through the system's MediaMetadataRetriever (the
+ * movies the core holds open, as many as Settings' Video Decoding Memory Usage allows; the core lets
+ * go of the rest); its sound through the sound services. The core decides which pictures are wanted
+ * and keeps them.
  */
 class VideoServices : VideoDecoder {
-    private var open: MediaMetadataRetriever? = null
-    private var openPath: String? = null
+    private val open = LinkedHashMap<String, MediaMetadataRetriever>()
 
     @Synchronized
     override fun probe(path: String): VideoFacts? = try {
@@ -71,13 +71,8 @@ class VideoServices : VideoDecoder {
 
     @Synchronized
     override fun picture(path: String, seconds: Double): VideoPicture? = try {
-        if (openPath != path) {
-            open?.release()
-            open = MediaMetadataRetriever().also { it.setDataSource(path) }
-            openPath = path
-        }
-        val r = open
-        val frame = r?.getFrameAtTime((seconds.coerceAtLeast(0.0) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+        val r = open.getOrPut(path) { MediaMetadataRetriever().also { it.setDataSource(path) } }
+        val frame = r.getFrameAtTime((seconds.coerceAtLeast(0.0) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
         frame?.let { pixelsOf(it) }
     } catch (e: Exception) {
         android.util.Log.w("ToonCraft", "decoding a movie's picture", e)
@@ -88,6 +83,11 @@ class VideoServices : VideoDecoder {
         SoundServices.decodeFile(path)
     } catch (e: Exception) {
         null
+    }
+
+    @Synchronized
+    override fun close(path: String) {
+        open.remove(path)?.let { runCatching { it.release() } }
     }
 
     /** A bitmap's pixels as straight RGBA (movies are opaque, so premultiplied is the same). */

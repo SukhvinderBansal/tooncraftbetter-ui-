@@ -419,6 +419,8 @@ fun EditorScreen(vm: CanvasViewModel) {
             vm.exporting = false
             vm.changed()
         }
+        // an import's progress sheet over all of it
+        ImportLayer(s, vm, w, h) { vm.closeLibrary() }
     }
 }
 

@@ -72,6 +72,8 @@ import io.github.artcraftandroid.tooncraft.core.ClipLibraryItem
 import io.github.artcraftandroid.tooncraft.core.ClipLibraryView
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.ImportFile
+import io.github.artcraftandroid.tooncraft.core.ImportFor
+import io.github.artcraftandroid.tooncraft.core.ImportPath
 import io.github.artcraftandroid.tooncraft.core.LibraryDropTarget
 import io.github.artcraftandroid.tooncraft.core.LibraryItemKind
 import io.github.artcraftandroid.tooncraft.core.LibraryTab
@@ -115,10 +117,10 @@ private val quiet = MutableInteractionSource()
 /**
  * Where the Library's "+" › Import from Photos ([photos]) and Import from Files get their files: the
  * system's photo picker and document picker, or, through [LocalLibraryPicker], what a test hands in.
- * [done] gets the files read and a line for each that couldn't be (off the main thread).
+ * [done] gets the files picked, copied where the core reads them (off the main thread).
  */
 fun interface LibraryPicker {
-    fun launch(photos: Boolean, done: (List<ImportFile>, List<String>) -> Unit)
+    fun launch(photos: Boolean, done: (List<ImportPath>) -> Unit)
 }
 
 /** A picker in place of the system's (for tests); none: the system's. */
@@ -144,19 +146,16 @@ internal fun readPicked(context: Context, uris: List<Uri>): Pair<List<ImportFile
     return files to failed
 }
 
-/** The system's pickers: the photo picker (pictures, several) and the document picker (anything, several). */
+/** The system's pickers: the photo picker (pictures and movies, several) and the document picker (anything, several). */
 @Composable
 private fun rememberSystemLibraryPicker(): LibraryPicker {
     val context = LocalContext.current.applicationContext
-    val pending = remember { arrayOfNulls<(List<ImportFile>, List<String>) -> Unit>(1) }
+    val pending = remember { arrayOfNulls<(List<ImportPath>) -> Unit>(1) }
     val deliver = { uris: List<Uri> ->
         val done = pending[0]
         pending[0] = null
         if (done != null && uris.isNotEmpty()) {
-            Thread {
-                val (files, failed) = readPicked(context, uris)
-                done(files, failed)
-            }.start()
+            Thread { done(copyPicked(context, uris)) }.start()
         }
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { deliver(it) }
@@ -165,7 +164,7 @@ private fun rememberSystemLibraryPicker(): LibraryPicker {
         LibraryPicker { isPhotos, done ->
             pending[0] = done
             if (isPhotos) {
-                photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             } else {
                 files.launch(libraryImportTypes(false).toTypedArray())
             }
@@ -195,19 +194,14 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     // a drag of cells: where the pointer is (in units on the screen) and what is under it
     var dragAt by remember { mutableStateOf<Offset?>(null) }
     var dragTarget by remember { mutableStateOf<LibraryDropTarget>(LibraryDropTarget.Outside) }
-    // what the last import couldn't take in
-    var message by remember { mutableStateOf<String?>(null) }
     val system = rememberSystemLibraryPicker()
     val picker = LocalLibraryPicker.current ?: system
     val main = remember { Handler(Looper.getMainLooper()) }
+    // the files picked taken in under the progress sheet (ImportLayer tells what couldn't be)
     val startImport = { photos: Boolean ->
-        picker.launch(photos) { files, failed ->
-            val report = if (files.isEmpty()) null else s.importIntoLibrary(files)
-            val lines = failed + (report?.failed ?: emptyList())
-            main.post {
-                if (lines.isNotEmpty()) message = lines.joinToString("\n")
-                vm.changed()
-            }
+        picker.launch(photos) { files ->
+            if (files.isNotEmpty()) s.startImport(ImportFor.LIBRARY, files)
+            main.post { vm.changed() }
         }
     }
     BackHandler {
@@ -468,7 +462,6 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
             vm.changed()
         }
     }
-    message?.let { m -> Alert(w, h, "Not Everything Was Imported", m, listOf("OK" to false)) { message = null } }
 }
 
 @Composable

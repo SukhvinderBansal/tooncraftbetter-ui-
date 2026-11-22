@@ -55,26 +55,17 @@ import io.github.artcraftandroid.tooncraft.core.soundAddTitle
 @Composable
 fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float, addAlert: Boolean, onAlertClosed: () -> Unit) {
     val context = LocalContext.current
-    var message by remember { mutableStateOf<String?>(null) }
     // the speaker, while the open scene has sound
     val hasSound = remember(version) { s.hasSound() }
     DisposableEffect(hasSound) {
         val out = if (hasSound) runCatching { SoundServices.Output(s.soundOut()) }.getOrNull() else null
         onDispose { out?.stop() }
     }
+    // the sound (or movie) copied where the core reads it, then taken in under the progress sheet
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         Thread {
-            try {
-                val name = displayName(context, uri)
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
-                // WAV and AIFF the core reads; anything else the system decodes first
-                val decoded = if (s.soundNeedsDecoding(name, bytes) || !s.isSoundFile(name)) SoundServices.decode(context, uri) else null
-                if (!s.importSound(name, bytes, decoded)) message = "The sound couldn't be read."
-            } catch (e: Exception) {
-                android.util.Log.e("ToonCraft", "importing a sound", e)
-                message = "The sound couldn't be read: ${e.message}"
-            }
+            s.startImport(io.github.artcraftandroid.tooncraft.core.ImportFor.AUDIO, copyPicked(context, listOf(uri)))
             vm.changed()
         }.start()
     }
@@ -99,7 +90,6 @@ fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float
             vm.changed()
         }
     }
-    message?.let { m -> Alert(w, h, "Audio", m, listOf("OK" to false)) { message = null } }
     RecordingSheet(s, vm, version, w, h)
 }
 

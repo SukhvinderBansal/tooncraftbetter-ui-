@@ -7,129 +7,285 @@
 //! `(f − 1) / fps`, as the picture does, ahead by the output's latency (what is played now is heard
 //! that much later), and wraps where the picture wraps.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tooncraft_engine::audio::mix::{Piece, Volume, mix};
-use tooncraft_engine::audio::{self, VOLUME};
+use tooncraft_engine::audio::{self, AudioUse, VOLUME};
+use tooncraft_engine::groups;
 use tooncraft_engine::playback::LoopMode;
-use tooncraft_engine::project::{Clip, Id, Project};
-use tooncraft_engine::symbol::TIME;
+use tooncraft_engine::project::{Clip, DrawingLayer, Id, Project};
 
 /// The output's channels.
 pub const CHANNELS: u16 = 2;
 /// The rate the output runs at unless the interface says otherwise: the sounds' own.
 pub const DEFAULT_RATE: u32 = audio::RATE;
 
-/// The pieces of sound scene `clip` of `project` plays: those of its sound rows that aren't muted,
-/// whose sounds are decoded, each from its drawing's first frame for its length; and those the
-/// symbols its drawings show play (see [`symbol_pieces`]).
+/// The pieces of sound scene `clip` of `project` plays over all its frames (see [`pieces_in`]).
 pub fn pieces(project: &Project, clip: &Clip) -> Vec<Piece> {
-    let mut out = Vec::new();
-    clip_pieces(project, clip, &mut vec![clip.id], &mut out);
-    out
+    pieces_in(project, clip, 1, clip.length())
+}
+
+/// Whether `clip` has sound: a sound row of its own or in a symbol its drawings show, however deep
+/// (muted or not).
+pub fn has_sound(project: &Project, clip: &Clip) -> bool {
+    fn any(project: &Project, clip: &Clip, chain: &mut Vec<Id>) -> bool {
+        if clip.layers.iter().any(|r| r.sound) {
+            return true;
+        }
+        let used = clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers);
+        let mut used: Vec<Id> = used.filter_map(|l| l.symbol.as_ref().map(|u| u.clip)).collect();
+        used.sort_unstable();
+        used.dedup();
+        for id in used {
+            if chain.contains(&id) || chain.len() > MOST_NESTED {
+                continue;
+            }
+            let Some(s) = project.symbol(id) else { continue };
+            chain.push(id);
+            let found = any(project, &s.clip, chain);
+            chain.pop();
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+    any(project, clip, &mut vec![clip.id])
 }
 
 /// How deep symbols inside symbols are heard.
 const MOST_NESTED: usize = 8;
 
-fn clip_pieces(project: &Project, clip: &Clip, chain: &mut Vec<Id>, out: &mut Vec<Piece>) {
-    let fps = f64::from(clip.fps.max(1));
-    if chain.len() <= MOST_NESTED {
-        symbol_pieces(project, clip, chain, out);
-    }
-    for row in clip.layers.iter().filter(|r| r.sound && !r.muted) {
-        for d in &row.drawings {
-            for l in &d.layers {
-                let Some(a) = &l.audio else { continue };
-                let Some(pcm) = project.sounds.iter().find(|s| s.id == a.sound).and_then(|s| s.pcm.clone()) else {
-                    continue;
-                };
-                // a keyed volume: its gain at each frame, run straight across the frame
-                let volume = match l.keyframes.channel(VOLUME).filter(|c| !c.keys.is_empty()) {
-                    Some(c) => Volume {
-                        fps: clip.fps.max(1),
-                        values: (0..=i64::from(d.length.max(1)))
-                            .map(|f| audio::gain(c.float_at(f).unwrap_or(a.volume)))
-                            .collect(),
-                        skip: 0.0,
-                    },
-                    None => Volume::plain(audio::gain(a.volume)),
-                };
-                out.push(Piece {
-                    pcm,
-                    at: f64::from(d.start.max(1) - 1) / fps,
-                    from: f64::from(a.offset) / fps,
-                    length: f64::from(d.length.max(1)) / fps,
-                    volume,
-                });
-            }
-        }
-    }
-}
+/// How far apart two times may be and still be one (seconds).
+const SAME_TIME: f64 = 1e-6;
 
-/// The sound inside the symbols `clip`'s drawings show: for each symbol layer that isn't muted
-/// and plays its clip at the clip's own rate (no Time keys), what its clip plays (sound rows and
-/// symbols in turn), from its Time on, over its drawing's frames, round and round while it loops
-/// (once while it goes back and forth).
-fn symbol_pieces(project: &Project, clip: &Clip, chain: &mut Vec<Id>, out: &mut Vec<Piece>) {
-    let fps = f64::from(clip.fps.max(1));
-    for row in clip.layers.iter().filter(|r| !r.sound) {
-        for d in &row.drawings {
-            for l in &d.layers {
-                let Some(u) = &l.symbol else { continue };
-                let keyed = l.keyframes.channel(TIME).is_some_and(|c| !c.keys.is_empty());
-                if u.muted || !u.own_rate || keyed || chain.contains(&u.clip) {
-                    continue;
-                }
-                let Some(s) = project.symbol(u.clip) else { continue };
-                chain.push(u.clip);
-                let mut inner = Vec::new();
-                clip_pieces(project, &s.clip, chain, &mut inner);
-                chain.pop();
-                if inner.is_empty() {
-                    continue;
-                }
-                let clip_fps = f64::from(s.clip.fps.max(1));
-                let span = f64::from(s.clip.length().max(1)) / clip_fps;
-                let from = f64::from(u.time.max(1) - 1) / clip_fps;
-                let (start, length) = (f64::from(d.start.max(1) - 1) / fps, f64::from(d.length.max(1)) / fps);
-                out.extend(placed(&inner, span, from, (start, length), u.looping && u.mode == LoopMode::Normal));
-            }
-        }
-    }
-}
-
-/// The pieces a clip `span` seconds long plays, heard from `from` seconds into it for the
-/// `(start, length)` seconds of a drawing: once, or round and round with `looping`.
-fn placed(inner: &[Piece], span: f64, from: f64, (start, length): (f64, f64), looping: bool) -> Vec<Piece> {
+/// The pieces of sound scene `clip` of `project` plays over its frames `first..=last` (from 1),
+/// as each frame hears them. A frame hears, for one frame's time from its start:
+/// - each sound row that shows then (not muted, not hidden, the groups round it showing) from
+///   where its drawing is at the frame the row shows (looping groups round it applied): frame
+///   `f` of a drawing from `s` with offset `o` from `(f − s + o) / fps` seconds into its sound;
+/// - what the symbols its picture rows show hear (not muted), at the frame of their clip they are
+///   at then: at the clip's own rate between frames, one clip frame a frame, as Time keys say,
+///   round and round or back and forth; the sound itself always runs at its own speed.
+///
+/// Where one frame's sound runs on into the next's they are one piece; where it jumps (a loop
+/// starting over, a symbol at another rate, a Time key) each frame's sound is a piece of its own,
+/// one frame long.
+pub fn pieces_in(project: &Project, clip: &Clip, first: u32, last: u32) -> Vec<Piece> {
+    let mut hearing = Hearing { project, rows: HashMap::new() };
     let mut out = Vec::new();
-    if !(span > 0.0 && span.is_finite() && from.is_finite() && length.is_finite()) {
+    if !hearing.audible(clip) {
         return out;
     }
-    let turns = if looping { ((from + length) / span).ceil().clamp(1.0, 10_000.0) as u32 } else { 1 };
-    for k in 0..turns {
-        let base = f64::from(k) * span;
-        for p in inner {
-            // the piece within this turn of the clip and within the drawing, in the clip's time
-            let first = (base + p.at).max(base).max(from);
-            let last = (base + p.at + p.length).min(base + span).min(from + length);
-            if last <= first {
-                continue;
+    let fps = clip.fps.max(1);
+    let seconds = 1.0 / f64::from(fps);
+    let mut open: HashMap<Vec<Id>, Open> = HashMap::new();
+    let mut slices = Vec::new();
+    for frame in first.max(1)..=last {
+        slices.clear();
+        hearing.slices(clip, f64::from(frame), seconds, &mut vec![clip.id], &mut Vec::new(), &mut slices);
+        for s in slices.drain(..) {
+            match open.get_mut(&s.voice) {
+                Some(o) if o.until == frame && (o.next_from - s.from).abs() < SAME_TIME => {
+                    o.frames += 1;
+                    o.until = frame.saturating_add(1);
+                    o.next_from = s.from + seconds;
+                    o.gains.push(s.gains.1);
+                }
+                _ => {
+                    let new = Open {
+                        pcm: s.pcm,
+                        start: frame,
+                        frames: 1,
+                        until: frame.saturating_add(1),
+                        from: s.from,
+                        next_from: s.from + seconds,
+                        gains: vec![s.gains.0, s.gains.1],
+                    };
+                    if let Some(done) = open.insert(s.voice, new) {
+                        out.push(done.piece(fps));
+                    }
+                }
             }
-            let skip = first - (base + p.at);
-            let mut volume = p.volume.clone();
-            volume.skip += skip;
-            out.push(Piece {
-                pcm: p.pcm.clone(),
-                at: start + first - from,
-                from: p.from + skip,
-                length: last - first,
-                volume,
-            });
+        }
+        // voices not heard on this frame end
+        let ended: Vec<Vec<Id>> = open.iter().filter(|(_, o)| o.until <= frame).map(|(k, _)| k.clone()).collect();
+        for k in ended {
+            if let Some(done) = open.remove(&k) {
+                out.push(done.piece(fps));
+            }
         }
     }
+    out.extend(open.into_values().map(|o| o.piece(fps)));
+    out.sort_by(|a, b| a.at.total_cmp(&b.at));
     out
+}
+
+/// One frame's sound of one sound layer: which (the symbol layers it is heard through, then its
+/// own), where in its sound it starts, and its gain at the frame's start and end.
+struct Slice {
+    voice: Vec<Id>,
+    pcm: Arc<audio::Pcm>,
+    from: f64,
+    gains: (f32, f32),
+}
+
+/// A piece being gathered, frame by frame.
+struct Open {
+    pcm: Arc<audio::Pcm>,
+    /// Its first scene frame, how many it runs for and the frame it would go on at.
+    start: u32,
+    frames: u32,
+    until: u32,
+    /// Where in the sound it starts, and where it would go on.
+    from: f64,
+    next_from: f64,
+    /// Its gain at the start of each of its frames and at the end of the last.
+    gains: Vec<f32>,
+}
+
+impl Open {
+    fn piece(self, fps: u32) -> Piece {
+        let rate = f64::from(fps.max(1));
+        let first = self.gains.first().copied().unwrap_or(1.0);
+        let volume = if self.gains.iter().all(|g| *g == first) {
+            Volume::plain(first)
+        } else {
+            Volume { fps: fps.max(1), values: self.gains, skip: 0.0 }
+        };
+        Piece {
+            pcm: self.pcm,
+            at: f64::from(self.start.max(1) - 1) / rate,
+            from: self.from,
+            length: f64::from(self.frames) / rate,
+            volume,
+        }
+    }
+}
+
+/// What a walk through the clips knows: for each clip met, the rows of it that can be heard.
+struct Hearing<'a> {
+    project: &'a Project,
+    rows: HashMap<Id, Vec<bool>>,
+}
+
+impl Hearing<'_> {
+    /// Whether anything in `clip` can be heard (see [`Hearing::heard_rows`]).
+    fn audible(&mut self, clip: &Clip) -> bool {
+        self.heard_rows(clip, &mut vec![clip.id]).iter().any(|h| *h)
+    }
+
+    /// Which rows of `clip` can be heard: sound rows that aren't muted and rows holding symbols
+    /// whose clips can be, shown with every group round them (a clip already in `chain`, or deeper
+    /// than [`MOST_NESTED`], can't be).
+    fn heard_rows(&mut self, clip: &Clip, chain: &mut Vec<Id>) -> Vec<bool> {
+        if let Some(rows) = self.rows.get(&clip.id) {
+            return rows.clone();
+        }
+        let mut rows = Vec::with_capacity(clip.layers.len());
+        for (i, row) in clip.layers.iter().enumerate() {
+            let shown = row.visible
+                && groups::ancestors(&clip.layers, i).iter().all(|&g| clip.layers.get(g).is_some_and(|r| r.visible));
+            let heard = shown
+                && if row.sound {
+                    !row.muted
+                } else if row.is_group() || chain.len() > MOST_NESTED {
+                    false
+                } else {
+                    let used: Vec<Id> = row
+                        .drawings
+                        .iter()
+                        .flat_map(|d| &d.layers)
+                        .filter_map(|l| l.symbol.as_ref().filter(|u| l.visible && !u.muted).map(|u| u.clip))
+                        .collect();
+                    let mut any = false;
+                    for id in used {
+                        if any || chain.contains(&id) {
+                            continue;
+                        }
+                        let Some(s) = self.project.symbol(id) else { continue };
+                        chain.push(id);
+                        any = self.heard_rows(&s.clip, chain).iter().any(|h| *h);
+                        chain.pop();
+                    }
+                    any
+                };
+            rows.push(heard);
+        }
+        self.rows.insert(clip.id, rows.clone());
+        rows
+    }
+
+    /// What `clip` hears at its frame `frame` (from 1, not whole between frames) for `seconds`,
+    /// heard through the symbol layers `voice` names.
+    fn slices(
+        &mut self,
+        clip: &Clip,
+        frame: f64,
+        seconds: f64,
+        chain: &mut Vec<Id>,
+        voice: &mut Vec<Id>,
+        out: &mut Vec<Slice>,
+    ) {
+        let heard = self.heard_rows(clip, chain);
+        if !heard.iter().any(|h| *h) {
+            return;
+        }
+        let fps = f64::from(clip.fps.max(1));
+        let whole = if frame.is_finite() { frame.floor().clamp(1.0, f64::from(u32::MAX)) } else { 1.0 };
+        let part = (frame - whole).clamp(0.0, 1.0);
+        // the frame each row shows, its looping groups applied
+        let times = if clip.layers.iter().any(|r| r.is_group()) {
+            clip.row_frames(whole as u32)
+        } else {
+            vec![Some(whole as u32); clip.layers.len()]
+        };
+        for ((row, time), heard) in clip.layers.iter().zip(times).zip(heard) {
+            let Some(at) = time.filter(|_| heard) else { continue };
+            let Some(d) = row.drawings.iter().find(|d| d.covers(at)) else { continue };
+            let local = f64::from(at - d.start) + part;
+            for l in &d.layers {
+                if row.sound {
+                    let Some(a) = &l.audio else { continue };
+                    let sound = self.project.sounds.iter().find(|s| s.id == a.sound);
+                    let Some(pcm) = sound.and_then(|s| s.pcm.clone()) else { continue };
+                    voice.push(l.id);
+                    out.push(Slice {
+                        voice: voice.clone(),
+                        pcm,
+                        from: (local + f64::from(a.offset)) / fps,
+                        gains: (gain_at(l, a, local), gain_at(l, a, local + seconds * fps)),
+                    });
+                    voice.pop();
+                    continue;
+                }
+                let Some(u) = l.symbol.as_ref().filter(|u| l.visible && !u.muted) else { continue };
+                if chain.contains(&u.clip) || chain.len() > MOST_NESTED {
+                    continue;
+                }
+                let Some(s) = self.project.symbol(u.clip) else { continue };
+                let f = u.time_at(&l.keyframes, local, clip.fps, s.clip.fps, s.clip.length());
+                chain.push(u.clip);
+                voice.push(l.id);
+                self.slices(&s.clip, f, seconds, chain, voice, out);
+                voice.pop();
+                chain.pop();
+            }
+        }
+    }
+}
+
+/// Sound layer `l`'s gain `local` frames into its drawing (not whole): its volume, or its keys'
+/// gains at the whole frames round it, straight between them.
+fn gain_at(l: &DrawingLayer, a: &AudioUse, local: f64) -> f32 {
+    let Some(c) = l.keyframes.channel(VOLUME).filter(|c| !c.keys.is_empty()) else { return audio::gain(a.volume) };
+    let x = if local.is_finite() { local.max(0.0) } else { 0.0 };
+    let i = x.floor();
+    let g = |f: f64| audio::gain(c.float_at(f as i64).unwrap_or(a.volume));
+    let (g0, g1) = (g(i), g(i + 1.0));
+    g0 + (g1 - g0) * (x - i) as f32
 }
 
 /// Where the deck is.
@@ -315,7 +471,7 @@ impl SoundSync {
                 self.out.deck.lock().stop();
             }
         } else if scrub && same_place && cue.frame != last.frame {
-            self.out.deck.lock().snippet(editor.sound_pieces(), at, frame_seconds);
+            self.out.deck.lock().snippet(editor.sound_pieces_at(cue.frame), at, frame_seconds);
         }
     }
 }

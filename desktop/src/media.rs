@@ -2,10 +2,12 @@
 //! file dialogs, the Import Image alert, what went wrong) and a video row's cell. What any of it
 //! means is the core's.
 
-use egui::{Rect, Ui, pos2, vec2};
-use tooncraft_core::{ImportFile, RowAddItem, Session, chrome};
+use std::path::Path;
 
-use crate::ui::{UiState, c, theme};
+use egui::{Rect, Ui, pos2, vec2};
+use tooncraft_core::{ImportFor, ImportPath, ImportReport, ProgressSheet, RowAddItem, Session, chrome};
+
+use crate::ui::{Popover, UiState, c, theme};
 
 /// The media parts of the interface's state.
 #[derive(Default)]
@@ -14,21 +16,59 @@ pub struct MediaUi {
     image_alert: bool,
     /// A failure to tell once: its title and message.
     message: Option<(String, String)>,
+    /// A progress sheet shown though no import runs (for the snapshot scenes).
+    preview: Option<ProgressSheet>,
+}
+
+impl MediaUi {
+    /// The progress sheet shows as `sheet` says (for the snapshot scenes).
+    pub fn show_sheet(&mut self, sheet: ProgressSheet) {
+        self.preview = Some(sheet);
+    }
 }
 
 /// Add Layer's Video, Image or Image Sequence picked; false for any other item (the core's).
 pub fn add(session: &Session, state: &mut UiState, item: RowAddItem) -> bool {
     match item {
-        RowAddItem::Video => import_video(session, &mut state.media),
+        RowAddItem::Video => import_video(session),
         RowAddItem::Image => state.media.image_alert = true,
-        RowAddItem::ImageSequence => import_sequence(session, &mut state.media),
+        RowAddItem::ImageSequence => import_sequence(session),
         _ => return false,
     }
     true
 }
 
-/// Each frame: the Import Image alert and any failure to tell.
+/// A picked file as an import takes it: its name and where it is.
+pub fn import_path(path: &Path) -> ImportPath {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    ImportPath { name, path: path.to_string_lossy().into_owned() }
+}
+
+/// What an import did, once it is over: the first file it couldn't take told, the Library closed
+/// when it says so.
+pub fn imported(state: &mut UiState, report: ImportReport) {
+    if let Some(first) = report.failed.first() {
+        state.media.message = Some(("Import Failed".to_owned(), first.clone()));
+    }
+    if report.close_library && state.popover == Some(Popover::Library) {
+        state.popover = None;
+    }
+}
+
+/// Each frame: the progress sheet while an import runs and what it did once over, the Import
+/// Image alert and any failure to tell.
 pub fn frame(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect) {
+    if let Some(sheet) = session.progress_sheet().or_else(|| state.media.preview.clone()) {
+        if crate::export::progress_sheet(ui, screen, &sheet.title, Some(sheet.fraction), sheet.cancellable) {
+            session.cancel_import();
+            state.media.preview = None;
+        }
+        ui.ctx().request_repaint();
+    } else if let Some(report) = session.import_done() {
+        imported(state, report);
+    } else if session.importing() {
+        ui.ctx().request_repaint();
+    }
     let st = &mut state.media;
     if st.image_alert {
         let text = tooncraft_core::image_add_text();
@@ -49,17 +89,14 @@ pub fn frame(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect) 
 }
 
 fn picture_endings() -> Vec<String> {
-    tooncraft_core::library_import_endings(true)
+    tooncraft_core::picture_import_endings()
 }
 
-fn import_video(session: &Session, st: &mut MediaUi) {
+/// Add Layer › Video: the movie picked taken in under the progress sheet.
+fn import_video(session: &Session) {
     let endings = tooncraft_core::video_import_endings();
     let Some(path) = rfd::FileDialog::new().add_filter("Movies", &endings).pick_file() else { return };
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some(why) = session.import_video(name, path.to_string_lossy().into_owned()) {
-        let text = tooncraft_core::video_refusal_text(why);
-        st.message = Some((text.first().cloned().unwrap_or_default(), text.get(1).cloned().unwrap_or_default()));
-    }
+    session.start_import(ImportFor::Video, vec![import_path(&path)]);
 }
 
 fn import_image(session: &Session, st: &mut MediaUi) {
@@ -71,18 +108,10 @@ fn import_image(session: &Session, st: &mut MediaUi) {
     }
 }
 
-fn import_sequence(session: &Session, st: &mut MediaUi) {
+/// Add Layer › Image Sequence: the pictures picked taken in under the progress sheet.
+fn import_sequence(session: &Session) {
     let Some(paths) = rfd::FileDialog::new().add_filter("Pictures", &picture_endings()).pick_files() else { return };
-    let files: Vec<ImportFile> = paths
-        .iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            Some(ImportFile { name, bytes: std::fs::read(p).ok()? })
-        })
-        .collect();
-    if session.import_image_sequence(files) == 0 {
-        st.message = Some(("Import Failed".to_owned(), "No picture could be read.".to_owned()));
-    }
+    session.start_import(ImportFor::ImageSequence, paths.iter().map(|p| import_path(p)).collect());
 }
 
 /// A video row's one cell from `x0` to `x1` at the row whose top is `y`: a strip of the cell's

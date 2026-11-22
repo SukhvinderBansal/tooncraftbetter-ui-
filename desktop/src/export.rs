@@ -318,24 +318,45 @@ fn offer(st: &mut ExportUi) {
 
 /// The overlay while a job runs: the title, the bar, Cancel.
 fn progress(ui: &mut Ui, session: &Session, st: &mut ExportUi, screen: Rect) {
+    let fraction = st
+        .shown_progress
+        .unwrap_or_else(|| st.running.as_ref().map_or(0.0, |r| r.done as f32 / r.info.steps.max(1) as f32));
+    let title = export_overlay().title;
+    if progress_sheet(ui, screen, &title, Some(fraction), true) {
+        if let Some(r) = st.running.take() {
+            session.export_cancel();
+            let _ = std::fs::remove_file(r.temp);
+        }
+        st.shown_progress = None;
+    }
+}
+
+/// The progress sheet over `screen`: `title`, the bar filled to `fraction` (none: no bar, the
+/// title in the middle), and Cancel when `cancellable`. Whether Cancel was pressed.
+pub fn progress_sheet(ui: &mut Ui, screen: Rect, title: &str, fraction: Option<f32>, cancellable: bool) -> bool {
     let o = export_overlay();
-    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("export progress"));
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("progress sheet"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, c(theme().background2));
     hit(ui, ui.scope_id().with("progress sink"), screen, Sense::click_and_drag());
     let mid = screen.center();
-    text(&p, pos2(mid.x, mid.y - o.title_above), Align2::CENTER_CENTER, &o.title, bold(40.0), c(theme().foreground));
-    let fraction = st
-        .shown_progress
-        .unwrap_or_else(|| st.running.as_ref().map_or(0.0, |r| r.done as f32 / r.info.steps.max(1) as f32));
-    let track = Rect::from_min_max(
-        pos2(screen.left() + o.bar_inset, mid.y - o.bar_height / 2.0),
-        pos2(screen.right() - o.bar_inset, mid.y + o.bar_height / 2.0),
-    );
-    p.rect_filled(track, 2, c(theme().progress_track));
-    let filled =
-        Rect::from_min_max(track.min, pos2(track.left() + track.width() * fraction.clamp(0.0, 1.0), track.bottom()));
-    p.rect_filled(filled, 2, c(theme().accent1));
+    let above = if fraction.is_some() { o.title_above } else { 0.0 };
+    text(&p, pos2(mid.x, mid.y - above), Align2::CENTER_CENTER, title, bold(40.0), c(theme().foreground));
+    if let Some(fraction) = fraction {
+        let track = Rect::from_min_max(
+            pos2(screen.left() + o.bar_inset, mid.y - o.bar_height / 2.0),
+            pos2(screen.right() - o.bar_inset, mid.y + o.bar_height / 2.0),
+        );
+        p.rect_filled(track, 2, c(theme().progress_track));
+        let filled = Rect::from_min_max(
+            track.min,
+            pos2(track.left() + track.width() * fraction.clamp(0.0, 1.0), track.bottom()),
+        );
+        p.rect_filled(filled, 2, c(theme().accent1));
+    }
+    if !cancellable {
+        return false;
+    }
     let button = Rect::from_center_size(pos2(mid.x, mid.y + o.cancel_below), vec2(o.cancel_w, o.cancel_h));
     p.rect_filled(button, o.cancel_radius, c(theme().foreground).gamma_multiply(0.1));
     let colour = c(theme().foreground).gamma_multiply(0.4);
@@ -349,13 +370,7 @@ fn progress(ui: &mut Ui, session: &Session, st: &mut ExportUi, screen: Rect) {
     );
     text(&p, pos2(left + 30.0, button.center().y), Align2::LEFT_CENTER, &o.cancel, bold(25.0), colour);
     let area = egui::Area::new(ui.scope_id().with("progress cancel")).order(egui::Order::Tooltip).fixed_pos(button.min);
-    if area.show(ui.ctx(), |ui| ui.allocate_rect(button, Sense::click()).clicked()).inner {
-        if let Some(r) = st.running.take() {
-            session.export_cancel();
-            let _ = std::fs::remove_file(r.temp);
-        }
-        st.shown_progress = None;
-    }
+    area.show(ui.ctx(), |ui| ui.allocate_rect(button, Sense::click()).clicked()).inner
 }
 
 /// The wide layout's list of types.

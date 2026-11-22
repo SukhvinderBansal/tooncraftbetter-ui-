@@ -873,6 +873,15 @@ fn library_scene(session: &Session, state: &mut UiState, scene: &str) {
         "library-imported" => {
             state.clip_library.picker = Some(sample_pictures);
             state.clip_library.import(session, false);
+            // the import runs on its own: what it did, once over
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while session.importing() && std::time::Instant::now() < until {
+                if let Some(report) = session.import_done() {
+                    crate::media::imported(state, report);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
         _ => {}
     }
@@ -880,7 +889,7 @@ fn library_scene(session: &Session, state: &mut UiState, scene: &str) {
 
 /// The test picker of `library-imported`: a picture (a green disc on clear) and a file the Library
 /// can't take.
-fn sample_pictures(_photos: bool) -> (Vec<tooncraft_core::ImportFile>, Vec<String>) {
+fn sample_pictures(_photos: bool) -> Vec<tooncraft_core::ImportPath> {
     let (w, h) = (96u32, 64u32);
     let mut disc = vec![0u8; (w * h * 4) as usize];
     for (i, px) in disc.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -897,11 +906,16 @@ fn sample_pictures(_photos: bool) -> (Vec<tooncraft_core::ImportFile>, Vec<Strin
             let _ = writer.write_image_data(&disc);
         }
     }
-    let files = vec![
-        tooncraft_core::ImportFile { name: "Disc.png".into(), bytes: png },
-        tooncraft_core::ImportFile { name: "Notes.txt".into(), bytes: b"words".to_vec() },
-    ];
-    (files, Vec::new())
+    let dir = std::env::temp_dir().join(format!("tooncraft-snapshot-import-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut files = Vec::new();
+    for (name, bytes) in [("Disc.png", png), ("Notes.txt", b"words".to_vec())] {
+        let path = dir.join(name);
+        if std::fs::write(&path, bytes).is_ok() {
+            files.push(crate::media::import_path(&path));
+        }
+    }
+    files
 }
 
 /// Rows and layers copied and pasted: `layers-paste` (the top layer copied by its menu and pasted
@@ -2403,14 +2417,17 @@ impl tooncraft_core::VideoDecoder for PaintedMovie {
     fn sound(&self, _path: String) -> Option<tooncraft_core::SoundSamples> {
         None
     }
+
+    fn close(&self, _path: String) {}
 }
 
 /// `video`: a painted 4 s movie at 30 fps taken in by Add Layer › Video on frame 1, shown at frame
 /// 49 (two seconds in: the disc half way); `video-clip`: its own clip opened from the Library (the
 /// video row's one cell over its 120 frames, the movie's sound row under it); `library-videos`: the
-/// Library on its Videos tab; `library-audio`: on Audio Clips with a sound taken in.
+/// Library on its Videos tab; `library-audio`: on Audio Clips with a sound taken in;
+/// `import-progress`: the progress sheet over the Library, a movie two fifths read.
 fn video_scene(session: &Session, state: &mut UiState, scene: &str) {
-    if !matches!(scene, "video" | "video-clip" | "library-videos" | "library-audio") {
+    if !matches!(scene, "video" | "video-clip" | "library-videos" | "library-audio" | "import-progress") {
         return;
     }
     let folder = std::env::temp_dir().join("tooncraft-snapshot-videos");
@@ -2433,7 +2450,14 @@ fn video_scene(session: &Session, state: &mut UiState, scene: &str) {
             session.go_to_frame(61);
             session.select_layer(0);
         }
-        "library-videos" | "library-audio" => {
+        "library-videos" | "library-audio" | "import-progress" => {
+            if scene == "import-progress" {
+                state.media.show_sheet(tooncraft_core::ProgressSheet {
+                    title: "Importing Video Clip".to_owned(),
+                    fraction: 0.4,
+                    cancellable: true,
+                });
+            }
             if scene == "library-audio" {
                 session.import_sound("Wind.wav".to_owned(), tone_wav(2.0, 330.0, false), None);
             }

@@ -5,10 +5,15 @@
 //!
 //! The decoder reads movie files from a folder the interface names: each video's movie is written
 //! there once, named after its UUID, the first time a picture of it is wanted.
+//!
+//! Settings' Video Decoding Memory Usage bounds how many movies the decoder holds open at once
+//! (the oldest used let go first, any left unused for two seconds let go) and how many bytes of
+//! decoded pictures are kept.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use tooncraft_engine::raster::Raster;
@@ -45,10 +50,112 @@ pub trait VideoDecoder: Send + Sync {
     fn picture(&self, path: String, seconds: f64) -> Option<VideoPicture>;
     /// The movie's sound, as 16-bit samples at its own rate and channels.
     fn sound(&self, path: String) -> Option<SoundSamples>;
+    /// Lets go of the movie at `path` and all it holds for it (it may be asked for again).
+    fn close(&self, path: String);
 }
 
 /// How many bytes of decoded pictures are kept, by default.
 pub const DEFAULT_BUDGET: usize = 512 << 20;
+
+/// What a level of Settings' Video Decoding Memory Usage allows: how many movies are held open
+/// at once (each counting as one, or as [`LARGE_WEIGHT_LOW_MEMORY`] for a large one on a device
+/// short of memory) and how many bytes of decoded pictures are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodingMemory {
+    pub movies: u32,
+    pub bytes: usize,
+}
+
+/// The levels, Low, Medium and High.
+pub const DECODING_MEMORY: [DecodingMemory; 3] = [
+    DecodingMemory { movies: 2, bytes: 256 << 20 },
+    DecodingMemory { movies: 5, bytes: DEFAULT_BUDGET },
+    DecodingMemory { movies: 8, bytes: 1 << 30 },
+];
+
+/// The level a new install starts on: Medium.
+pub const DEFAULT_DECODING_MEMORY: u32 = 1;
+
+/// Level `level` (0 Low, 1 Medium, 2 High; anything else Medium).
+pub fn decoding_memory(level: u32) -> DecodingMemory {
+    let i = if (level as usize) < DECODING_MEMORY.len() { level } else { DEFAULT_DECODING_MEMORY };
+    DECODING_MEMORY.get(i as usize).copied().unwrap_or(DecodingMemory { movies: 5, bytes: DEFAULT_BUDGET })
+}
+
+/// A movie wider or taller than this is large.
+pub const LARGE_SIDE: u32 = 2000;
+/// A device with less memory free than this when the app starts is short of it.
+pub const LOW_MEMORY: u64 = 2_000_000_000;
+/// What a large movie counts as on a device short of memory.
+pub const LARGE_WEIGHT_LOW_MEMORY: u32 = 2;
+/// A movie no picture was decoded from for this long is let go.
+pub const IDLE_CLOSE: Duration = Duration::from_secs(2);
+
+/// The movies the decoder holds open, the oldest used first.
+#[derive(Debug)]
+struct Slots {
+    open: Vec<(String, u32, Instant)>,
+    movies: u32,
+    low_memory: bool,
+}
+
+impl Default for Slots {
+    fn default() -> Slots {
+        Slots { open: Vec::new(), movies: decoding_memory(DEFAULT_DECODING_MEMORY).movies, low_memory: false }
+    }
+}
+
+impl Slots {
+    /// What movie `path` counts as (`large`: wider or taller than [`LARGE_SIDE`]).
+    fn weight(&self, large: bool) -> u32 {
+        if large && self.low_memory { LARGE_WEIGHT_LOW_MEMORY } else { 1 }
+    }
+
+    fn used(&self) -> u32 {
+        self.open.iter().map(|(_, w, _)| *w).sum()
+    }
+
+    /// Movie `path` used at `now`, held open: the movies to let go of to make room for it, the
+    /// oldest used first (a movie larger than all the room there is still opens, alone).
+    fn take(&mut self, path: &str, large: bool, now: Instant) -> Vec<String> {
+        if let Some(i) = self.open.iter().position(|(p, _, _)| p == path) {
+            let entry = self.open.remove(i);
+            self.open.push((entry.0, entry.1, now));
+            return Vec::new();
+        }
+        let weight = self.weight(large);
+        let mut gone = Vec::new();
+        while !self.open.is_empty() && self.used() + weight > self.movies {
+            gone.push(self.open.remove(0).0);
+        }
+        self.open.push((path.to_owned(), weight, now));
+        gone
+    }
+
+    /// Movie `path`, if held open, used at `now`.
+    fn touch(&mut self, path: &str, now: Instant) {
+        if let Some(e) = self.open.iter_mut().find(|(p, _, _)| p == path) {
+            e.2 = now;
+        }
+    }
+
+    /// The movies over the room there is now (after the level changed), the oldest used first.
+    fn shrink(&mut self) -> Vec<String> {
+        let mut gone = Vec::new();
+        while self.open.len() > 1 && self.used() > self.movies {
+            gone.push(self.open.remove(0).0);
+        }
+        gone
+    }
+
+    /// The movies not used since [`IDLE_CLOSE`] before `now`, let go of.
+    fn idle(&mut self, now: Instant) -> Vec<String> {
+        let (idle, kept): (Vec<_>, Vec<_>) =
+            self.open.drain(..).partition(|(_, _, used)| now.saturating_duration_since(*used) >= IDLE_CLOSE);
+        self.open = kept;
+        idle.into_iter().map(|(p, _, _)| p).collect()
+    }
+}
 /// How many pictures past the current one are decoded ahead while playing.
 pub const AHEAD: u32 = 6;
 
@@ -59,6 +166,8 @@ struct Job {
     index: u32,
     seconds: f64,
     bytes: Arc<Vec<u8>>,
+    /// The movie is wider or taller than [`LARGE_SIDE`].
+    large: bool,
 }
 
 /// The pictures kept, oldest used first.
@@ -87,6 +196,11 @@ impl Kept {
         }
         self.bytes += size;
         self.order.push_back(key);
+        self.shrink(budget);
+    }
+
+    /// The oldest used pictures let go of until what is kept is within `budget`.
+    fn shrink(&mut self, budget: usize) {
         while self.bytes > budget && self.order.len() > 1 {
             let Some(old) = self.order.pop_front() else { break };
             if let Some(p) = self.pictures.remove(&old) {
@@ -117,6 +231,7 @@ pub struct VideoDeck {
     folder: Mutex<Option<PathBuf>>,
     kept: Mutex<Kept>,
     budget: Mutex<usize>,
+    slots: Mutex<Slots>,
     queue: Mutex<VecDeque<Job>>,
     /// Movies written to the folder (by key).
     written: Mutex<HashMap<String, PathBuf>>,
@@ -139,6 +254,7 @@ impl Default for VideoDeck {
             folder: Mutex::new(None),
             kept: Mutex::new(Kept::default()),
             budget: Mutex::new(DEFAULT_BUDGET),
+            slots: Mutex::new(Slots::default()),
             queue: Mutex::new(VecDeque::new()),
             written: Mutex::new(HashMap::new()),
             work: Condvar::new(),
@@ -177,6 +293,53 @@ impl VideoDeck {
         *self.budget.lock() = bytes.max(1);
     }
 
+    /// Settings' Video Decoding Memory Usage: how many movies are held open at once and how many
+    /// bytes of pictures are kept (what is over either let go of now).
+    pub fn set_memory(&self, memory: DecodingMemory) {
+        self.set_budget(memory.bytes);
+        {
+            let mut kept = self.kept.lock();
+            kept.shrink(memory.bytes.max(1));
+        }
+        let gone = {
+            let mut slots = self.slots.lock();
+            slots.movies = memory.movies.max(1);
+            slots.shrink()
+        };
+        self.close_all(gone);
+    }
+
+    /// How many movies may be held open at once and how many bytes of pictures kept.
+    pub fn memory(&self) -> (u32, usize) {
+        (self.slots.lock().movies, *self.budget.lock())
+    }
+
+    /// Whether the device was short of memory (under [`LOW_MEMORY`] free) when the app started.
+    pub fn set_low_memory(&self, low: bool) {
+        self.slots.lock().low_memory = low;
+    }
+
+    /// The movies held open now, the oldest used first.
+    pub fn open_movies(&self) -> Vec<String> {
+        self.slots.lock().open.iter().map(|(p, _, _)| p.clone()).collect()
+    }
+
+    fn close_all(&self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let Some(decoder) = self.decoder() else { return };
+        for p in paths {
+            decoder.close(p);
+        }
+    }
+
+    /// Lets go of the movies no picture was decoded from for [`IDLE_CLOSE`] before `now`.
+    fn close_idle(&self, now: Instant) {
+        let gone = self.slots.lock().idle(now);
+        self.close_all(gone);
+    }
+
     /// Whether pictures are waiting to be decoded.
     pub fn busy(&self) -> bool {
         !self.queue.lock().is_empty()
@@ -204,7 +367,13 @@ impl VideoDeck {
     fn decode(&self, job: &Job) -> Option<Arc<Raster>> {
         let decoder = self.decoder()?;
         let path = self.movie_path(&job.key, &job.bytes)?;
-        let picture = decoder.picture(path_text(&path), job.seconds)?;
+        let path = path_text(&path);
+        let gone = self.slots.lock().take(&path, job.large, Instant::now());
+        self.close_all(gone);
+        let picture = decoder.picture(path.clone(), job.seconds);
+        // the time it was last used is when it was done with
+        self.slots.lock().touch(&path, Instant::now());
+        let picture = picture?;
         let raster = Arc::new(raster_of(&picture)?);
         let budget = *self.budget.lock();
         self.kept.lock().put((job.key.clone(), job.index), raster.clone(), budget);
@@ -254,8 +423,12 @@ impl VideoDeck {
                     let mut q = d.queue.lock();
                     while q.is_empty() {
                         d.work.wait_for(&mut q, std::time::Duration::from_secs(1));
-                        if q.is_empty() && Arc::strong_count(&d) <= 1 {
-                            return;
+                        if q.is_empty() {
+                            // movies left unused are let go of
+                            parking_lot::MutexGuard::unlocked(&mut q, || d.close_idle(Instant::now()));
+                            if Arc::strong_count(&d) <= 1 {
+                                return;
+                            }
                         }
                     }
                     q.front().cloned()
@@ -264,6 +437,7 @@ impl VideoDeck {
                 let had = d.kept.lock().pictures.contains_key(&(job.key.clone(), job.index));
                 let got = had || d.decode(&job).is_some();
                 d.queue.lock().retain(|j| !(j.key == job.key && j.index == job.index));
+                d.close_idle(Instant::now());
                 if got
                     && !had
                     && let Some(f) = d.ready.lock().as_ref()
@@ -285,6 +459,7 @@ impl VideoDeck {
             fps: f64::from(video.fps),
             last: video.frames().saturating_sub(1),
             bytes: video.bytes.clone(),
+            large: video.width > LARGE_SIDE || video.height > LARGE_SIDE,
         })
     }
 
@@ -327,12 +502,20 @@ struct Source {
     /// Its last picture.
     last: u32,
     bytes: Arc<Vec<u8>>,
+    /// It is wider or taller than [`LARGE_SIDE`].
+    large: bool,
 }
 
 impl Source {
     /// Picture `index` to decode: at the time it starts (the decoders take the one showing there).
     fn job(&self, index: u32) -> Job {
-        Job { key: self.key.clone(), index, seconds: f64::from(index) / self.fps.max(1e-3), bytes: self.bytes.clone() }
+        Job {
+            key: self.key.clone(),
+            index,
+            seconds: f64::from(index) / self.fps.max(1e-3),
+            bytes: self.bytes.clone(),
+            large: self.large,
+        }
     }
 }
 
@@ -361,6 +544,7 @@ mod tests {
     #[derive(Default)]
     struct Counting {
         decoded: AtomicU32,
+        closed: Mutex<Vec<String>>,
     }
 
     impl VideoDecoder for Counting {
@@ -376,6 +560,10 @@ mod tests {
 
         fn sound(&self, _path: String) -> Option<SoundSamples> {
             None
+        }
+
+        fn close(&self, path: String) {
+            self.closed.lock().push(path);
         }
     }
 
@@ -435,7 +623,8 @@ mod tests {
     fn asking_further_on_drops_what_was_asked_behind() {
         let d = VideoDeck::new();
         let v = video();
-        let source = Source { deck: d.clone(), key: "VID".into(), fps: 25.0, last: 49, bytes: v.bytes.clone() };
+        let source =
+            Source { deck: d.clone(), key: "VID".into(), fps: 25.0, last: 49, bytes: v.bytes.clone(), large: false };
         // no worker: the queue is only filled
         *d.started.lock() = true;
         d.ask(&source, 5);
@@ -474,5 +663,62 @@ mod tests {
         assert_eq!(raster_of(&p).unwrap().pixel(0, 0), [100, 50, 25, 128]);
         let short = VideoPicture { width: 2, height: 1, pixels: vec![0; 4] };
         assert!(raster_of(&short).is_none());
+    }
+
+    #[test]
+    fn the_memory_setting_bounds_the_movies_held_open_and_the_pictures_kept() {
+        // Low, Medium, High: 2, 5, 8 movies; 256 MB, 512 MB, 1 GB of pictures; Medium otherwise
+        let levels: Vec<(u32, usize)> =
+            (0..4).map(|l| (decoding_memory(l).movies, decoding_memory(l).bytes >> 20)).collect();
+        assert_eq!(levels, [(2, 256), (5, 512), (8, 1024), (5, 512)]);
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut slots = Slots { movies: 2, ..Slots::default() };
+        assert!(slots.take("a", false, at(0)).is_empty());
+        assert!(slots.take("b", false, at(10)).is_empty());
+        // a used again: b is the oldest used and goes for c
+        assert!(slots.take("a", false, at(20)).is_empty());
+        assert_eq!(slots.take("c", false, at(30)), ["b"]);
+        // a large movie counts as one, or as two on a device short of memory
+        let mut big = Slots { movies: 5, ..Slots::default() };
+        for (k, p) in ["a", "b", "c", "d"].iter().enumerate() {
+            assert!(big.take(p, false, at(k as u64)).is_empty());
+        }
+        assert!(big.take("4k", true, at(10)).is_empty());
+        let mut short = Slots { movies: 5, low_memory: true, ..Slots::default() };
+        for (k, p) in ["a", "b", "c", "d"].iter().enumerate() {
+            assert!(short.take(p, false, at(k as u64)).is_empty());
+        }
+        assert_eq!(short.take("4k", true, at(10)), ["a"]);
+        assert_eq!(short.used(), 5);
+        // let go after two seconds unused
+        let mut idle = Slots::default();
+        idle.take("a", false, at(0));
+        idle.take("b", false, at(1500));
+        assert!(idle.idle(at(1999)).is_empty());
+        assert_eq!(idle.idle(at(2000)), ["a"]);
+        assert_eq!(idle.idle(at(3500)), ["b"]);
+    }
+
+    #[test]
+    fn the_deck_lets_go_of_movies_past_the_setting_and_pictures_past_its_bytes() {
+        let (d, c) = deck("slots");
+        d.set_memory(decoding_memory(0));
+        let movies: Vec<Video> =
+            (0..3).map(|i| Video::new(i, "v", Arc::new(vec![i as u8; 4]), (4, 2), 25.0, 2.0)).collect();
+        let sources: Vec<_> = movies.iter().enumerate().map(|(i, v)| d.source(&format!("M{i}"), v)).collect();
+        for s in &sources {
+            assert!(s.picture(0, true).is_some());
+        }
+        // Low holds two open: the first movie let go when the third opened
+        assert_eq!(d.open_movies().len(), 2);
+        let closed = c.closed.lock().clone();
+        assert_eq!(closed.len(), 1);
+        assert!(closed[0].ends_with("M0.mov"), "{closed:?}");
+        // the pictures kept: 32 bytes each; a budget of 40 keeps one
+        d.set_memory(DecodingMemory { movies: 1, bytes: 40 });
+        assert_eq!(d.kept.lock().pictures.len(), 1);
+        assert_eq!(d.open_movies().len(), 1);
+        assert_eq!(c.closed.lock().len(), 2);
     }
 }

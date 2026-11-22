@@ -75,13 +75,22 @@ impl SymbolUse {
     /// layer's keys, the drawing's clip at `parent_fps`, its own at `clip_fps` and reaching
     /// `last`. Past its clip's end without a loop it is a frame with nothing on it.
     pub fn frame_at(&self, keys: &Keyframes, local: i64, parent_fps: u32, clip_fps: u32, last: u32) -> u32 {
+        // whole and at least 1, so the cast keeps it
+        self.time_at(keys, local as f64, parent_fps, clip_fps, last).floor() as u32
+    }
+
+    /// Where in its clip it is (a frame from 1, not whole) `local` frames into its drawing (not
+    /// whole between frames): [`SymbolUse::frame_at`] before it is cut to a whole frame. What it
+    /// plays runs between frames at its rate; Time keys give whole frames, read at the whole frame
+    /// `local` is in.
+    pub fn time_at(&self, keys: &Keyframes, local: f64, parent_fps: u32, clip_fps: u32, last: u32) -> f64 {
         let rate = if self.own_rate { f64::from(clip_fps.max(1)) / f64::from(parent_fps.max(1)) } else { 1.0 };
         // from `value` at `from` on: played at the rate, looped
-        let played = |value: f64, from: i64| -> f64 {
+        let played = |value: f64, from: f64| -> f64 {
             if local < from {
                 return value;
             }
-            let f = value + (local - from) as f64 * rate;
+            let f = value + (local - from) * rate;
             if self.looping { looped(f, last, self.mode) } else { f }
         };
         let value = |k: &crate::keyframes::Key| match k.value {
@@ -89,19 +98,20 @@ impl SymbolUse {
             KeyValue::Float(v) => f64::from(v),
             _ => f64::from(self.time),
         };
+        let at = if local.is_finite() { local.floor() as i64 } else { 0 };
         let f = match keys.channel(TIME) {
             Some(c) => match (c.keys.first(), c.keys.last()) {
-                (Some(first), _) if local < first.frame => value(first),
-                (_, Some(end)) if local > end.frame => {
+                (Some(first), _) if at < first.frame => value(first),
+                (_, Some(end)) if at > end.frame => {
                     // past the last key the clip plays on from there, unless it holds
-                    if end.easing.kind == EaseKind::Hold { value(end) } else { played(value(end), end.frame) }
+                    if end.easing.kind == EaseKind::Hold { value(end) } else { played(value(end), end.frame as f64) }
                 }
-                (_, Some(end)) if local == end.frame => value(end),
-                _ => c.float_at(local).map_or(f64::from(self.time), |v| f64::from(v).trunc()),
+                (_, Some(end)) if at == end.frame => value(end),
+                _ => c.float_at(at).map_or(f64::from(self.time), |v| f64::from(v).trunc()),
             },
-            None => played(f64::from(self.time.max(1)), 0),
+            None => played(f64::from(self.time.max(1)), 0.0),
         };
-        if f.is_finite() { f.floor().clamp(1.0, f64::from(u32::MAX)) as u32 } else { 1 }
+        if f.is_finite() { f.clamp(1.0, f64::from(u32::MAX)) } else { 1.0 }
     }
 }
 

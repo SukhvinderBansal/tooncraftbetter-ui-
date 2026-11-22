@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
-use tooncraft_core::{RecordingStage, Session, SoundAddItem, chrome};
+use tooncraft_core::{ImportFor, RecordingStage, Session, SoundAddItem, chrome};
 
 use crate::ui::{UiState, c, theme};
 
@@ -24,8 +24,6 @@ pub struct SoundUi {
     no_microphone: bool,
     /// The Add Audio alert is open.
     pub add_alert: bool,
-    /// A failure to tell once.
-    message: Option<String>,
 }
 
 impl SoundUi {
@@ -59,54 +57,23 @@ pub fn frame(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect) 
             st.add_alert = false;
             match items.get(i) {
                 Some(SoundAddItem::Record) => session.recording_open(),
-                Some(SoundAddItem::ImportFiles) => import(session, st, false),
-                Some(SoundAddItem::ImportPhotos) => import(session, st, true),
+                Some(SoundAddItem::ImportFiles) => import(session, false),
+                Some(SoundAddItem::ImportPhotos) => import(session, true),
                 None => {}
             }
         }
     }
-    if let Some(m) = st.message.clone()
-        && crate::projects::top_alert(ui, screen, "Audio", &m, &[("OK", false)]).is_some()
-    {
-        st.message = None;
-    }
     recording_sheet(ui, session, state, screen);
 }
 
-/// Import from Files (sounds and movies) or from Photos (movies: their sound).
-fn import(session: &Session, st: &mut SoundUi, movies_only: bool) {
-    let sounds = ["wav", "aif", "aiff", "mp3", "m4a", "aac", "flac"];
-    let movies = ["mov", "mp4", "m4v"];
-    let mut dialog = rfd::FileDialog::new();
-    dialog = if movies_only {
-        dialog.add_filter("Movies", &movies)
-    } else {
-        dialog.add_filter("Sounds and movies", &[&sounds[..], &movies[..]].concat())
-    };
-    let Some(path) = dialog.pick_file() else { return };
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => {
-            st.message = Some(e.to_string());
-            return;
-        }
-    };
-    // WAV and AIFF the core reads; anything else the system decodes first
-    let decoded = if session.sound_needs_decoding(&name, bytes.clone()) || !session.is_sound_file(&name) {
-        match crate::sound::decode(&path) {
-            Ok(d) => Some(d),
-            Err(e) => {
-                st.message = Some(format!("The sound couldn't be read: {e}"));
-                return;
-            }
-        }
-    } else {
-        None
-    };
-    if !session.import_sound(name, bytes, decoded) {
-        st.message = Some("The sound couldn't be read.".to_owned());
-    }
+/// Import from Files (sounds and movies) or from Photos (movies: their sound), taken in under the
+/// progress sheet (see `media::frame`, which tells what couldn't be).
+fn import(session: &Session, movies_only: bool) {
+    let endings =
+        if movies_only { tooncraft_core::video_import_endings() } else { tooncraft_core::sound_import_endings() };
+    let label = if movies_only { "Movies" } else { "Sounds and movies" };
+    let Some(path) = rfd::FileDialog::new().add_filter(label, &endings).pick_file() else { return };
+    session.start_import(ImportFor::Audio, vec![crate::media::import_path(&path)]);
 }
 
 /// The Audio Recording sheet, while open: the title, the name, the two meters and the red button.

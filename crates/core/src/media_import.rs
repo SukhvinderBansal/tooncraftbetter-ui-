@@ -1,0 +1,439 @@
+//! Imports run on a thread of their own while the progress sheet shows: the Library's Import from
+//! Files and from Photos (pictures, movies, sounds, brushes, palettes), Add Layer › Video, Add
+//! Audio's imports and Add Layer › Image Sequence. Each file is read and decoded in turn off the
+//! interface's thread (movies, and the sounds the engine doesn't read, by the system's decoder);
+//! what they gave goes into the project on the interface's next call once they all are read.
+//!
+//! The sheet shows at once: its title (the import's, or while one file of a Library import is
+//! read that file's kind's), a bar split evenly among the files (each file's part filled as it is
+//! read), and Cancel. Cancel stops the import before its next block or file: the files read before
+//! it go in, the one being read and those after it don't, and nothing is told.
+//!
+//! From the Library, one file picked goes into the open clip as well (a movie's clip as a symbol,
+//! a sound on a new sound row, a picture as Add Layer › Image puts it) and the Library closes;
+//! several stay in the Library alone (but still pictures with Settings' Import Images as Symbols
+//! off, which are always placed as pixel layers), one undo step, the Library staying open. Of the
+//! files that couldn't be taken in, the first is told.
+
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use parking_lot::Mutex;
+use tooncraft_engine::audio::{self, Pcm, SoundType};
+
+use crate::Session;
+use crate::editor::video::{MovieFacts, VideoRefusal, stem};
+use crate::library_import::{BRUSH_ENDINGS, ImportReport, PALETTE_ENDINGS, Picture, decode_picture};
+use crate::settings::Pref;
+use crate::video::VideoDecoder;
+
+/// A file a picker handed over, where it lies on disk (what the system hands over only as a
+/// stream the interface first copies into a file of its own).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImportPath {
+    pub name: String,
+    pub path: String,
+}
+
+/// What an import is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ImportFor {
+    /// The Library's "+" › Import from Files or from Photos.
+    Library,
+    /// Add Layer › Video: one movie, put into the open clip.
+    Video,
+    /// Add Audio's Import from Files or from Photos: one sound (or a movie's), on a new sound row.
+    Audio,
+    /// Add Layer › Image Sequence: pictures, one a frame on a new row.
+    ImageSequence,
+}
+
+/// The progress sheet: its title, how far the import is (0 to 1), and whether Cancel shows.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgressSheet {
+    pub title: String,
+    pub fraction: f32,
+    pub cancellable: bool,
+}
+
+/// The movies taken in, by the endings of their names (the system decodes them).
+pub const MOVIE_ENDINGS: [&str; 3] = ["mov", "mp4", "m4v"];
+/// The sounds taken in, by the endings of their names.
+pub const SOUND_ENDINGS: [&str; 7] = ["wav", "aif", "aiff", "mp3", "m4a", "aac", "flac"];
+
+/// How much of a file is read at once (the bar moves and Cancel is heard between blocks).
+const BLOCK: usize = 1 << 20;
+
+/// The sheet's titles: a Library import's, and each kind of file's (a Library import shows the
+/// kind's while that file is read).
+pub const IMPORTING: &str = "Importing";
+pub const IMPORTING_VIDEO: &str = "Importing Video Clip";
+pub const IMPORTING_AUDIO: &str = "Importing Audio Clip";
+pub const IMPORTING_IMAGE: &str = "Importing Image";
+pub const IMPORTING_GIF: &str = "Importing GIF";
+pub const IMPORTING_SEQUENCE: &str = "Importing Image Sequence";
+
+/// The sheet's title for an import as a whole.
+fn import_title(target: ImportFor) -> &'static str {
+    match target {
+        ImportFor::Library => IMPORTING,
+        ImportFor::Video => IMPORTING_VIDEO,
+        ImportFor::Audio => IMPORTING_AUDIO,
+        ImportFor::ImageSequence => IMPORTING_SEQUENCE,
+    }
+}
+
+/// The movie and sound endings a picker offers for Add Audio (sounds, and movies for their sound)
+/// and the Library (with pictures, brushes and palettes).
+#[uniffi::export]
+pub fn sound_import_endings() -> Vec<String> {
+    SOUND_ENDINGS.iter().chain(MOVIE_ENDINGS.iter()).map(|s| (*s).to_owned()).collect()
+}
+
+/// An import under way.
+#[derive(Debug)]
+pub(crate) struct Job {
+    target: ImportFor,
+    files: usize,
+    title: Mutex<&'static str>,
+    progress: Mutex<f32>,
+    cancelled: AtomicBool,
+    /// What its files gave, once they all are read.
+    gathered: Mutex<Option<Gathered>>,
+}
+
+/// What the files of an import gave: what was taken, and the first that couldn't be (none when
+/// that was the one Cancel stopped, or every one was taken).
+#[derive(Debug, Default)]
+pub(crate) struct Gathered {
+    pub taken: Vec<Taken>,
+    pub failed: Option<String>,
+}
+
+impl Job {
+    fn new(target: ImportFor, files: usize) -> Job {
+        Job {
+            target,
+            files,
+            title: Mutex::new(import_title(target)),
+            progress: Mutex::new(0.0),
+            cancelled: AtomicBool::new(false),
+            gathered: Mutex::new(None),
+        }
+    }
+
+    fn set_progress(&self, v: f32) {
+        *self.progress.lock() = v.clamp(0.0, 1.0);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// What a file gave.
+#[derive(Debug)]
+pub(crate) enum Taken {
+    Picture(String, Picture),
+    Movie(String, Vec<u8>, MovieFacts),
+    Sound(String, Pcm),
+    Brushes(String, Vec<u8>),
+    Palette(Vec<u8>),
+}
+
+fn ending(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// File `path` read whole, the job's bar moving from `base` over `share` as it is; an empty line
+/// when the job was called off.
+fn read_file(job: &Job, path: &str, base: f32, share: f32) -> Result<Vec<u8>, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0).max(1);
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(1 << 30));
+    let mut block = vec![0u8; BLOCK];
+    loop {
+        if job.cancelled() {
+            return Err(String::new());
+        }
+        let n = file.read(&mut block).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(block.get(..n).unwrap_or_default());
+        job.set_progress(base + share * (bytes.len() as f32 / size as f32).min(1.0));
+    }
+    Ok(bytes)
+}
+
+fn refusal(why: VideoRefusal) -> String {
+    crate::video_api::video_refusal_text(why).pop().unwrap_or_default()
+}
+
+/// File `f` taken in for `target` (`decoder`: the system's): what it gave, or a line saying why
+/// not (empty when the job was called off). While it is read the sheet's title is its kind's.
+fn take(
+    job: &Job,
+    decoder: Option<&Arc<dyn VideoDecoder>>,
+    target: ImportFor,
+    f: &ImportPath,
+    (base, share): (f32, f32),
+) -> Result<Taken, String> {
+    let end = ending(&f.name);
+    let nested = |title: &'static str| {
+        if target == ImportFor::Library {
+            *job.title.lock() = title;
+        }
+    };
+    let movie_named = MOVIE_ENDINGS.contains(&end.as_str());
+    if movie_named && target != ImportFor::Audio {
+        // a movie: what the system reads of it; without pictures, its sound
+        let facts = decoder.and_then(|d| d.probe(f.path.clone())).filter(|v| v.width > 0 && v.height > 0);
+        if let Some(facts) = facts {
+            nested(IMPORTING_VIDEO);
+            if facts.width > tooncraft_engine::video::MAX_SIDE || facts.height > tooncraft_engine::video::MAX_SIDE {
+                return Err(refusal(VideoRefusal::TooLarge));
+            }
+            let bytes = read_file(job, &f.path, base, share)?;
+            let movie = MovieFacts {
+                size: (facts.width, facts.height),
+                fps: facts.fps as f32,
+                duration: facts.duration,
+                sound: facts.has_sound,
+            };
+            return Ok(Taken::Movie(f.name.clone(), bytes, movie));
+        }
+        if target == ImportFor::Video {
+            return Err(refusal(VideoRefusal::Unreadable));
+        }
+    }
+    if SOUND_ENDINGS.contains(&end.as_str()) || movie_named || target == ImportFor::Audio {
+        nested(IMPORTING_AUDIO);
+        let bytes = read_file(job, &f.path, base, share * 0.5)?;
+        let kind = SoundType::sniff(&bytes).or_else(|| SoundType::from_extension(&end));
+        let pcm = match kind {
+            Some(k) if k.read_here() && !movie_named => audio::decode(&bytes),
+            _ => decoder.and_then(|d| d.sound(f.path.clone())).map(|s| s.pcm()),
+        };
+        if job.cancelled() {
+            return Err(String::new());
+        }
+        job.set_progress(base + share);
+        return match pcm.filter(|p| p.frames() > 0) {
+            Some(pcm) => Ok(Taken::Sound(stem(&f.name), pcm)),
+            None if movie_named => Err("the movie has no sound".to_owned()),
+            None => Err("the sound couldn't be read".to_owned()),
+        };
+    }
+    if target == ImportFor::Library
+        && (BRUSH_ENDINGS.contains(&end.as_str()) || PALETTE_ENDINGS.contains(&end.as_str()))
+    {
+        let bytes = read_file(job, &f.path, base, share)?;
+        return Ok(if BRUSH_ENDINGS.contains(&end.as_str()) {
+            Taken::Brushes(f.name.clone(), bytes)
+        } else {
+            Taken::Palette(bytes)
+        });
+    }
+    nested(if end == "gif" { IMPORTING_GIF } else { IMPORTING_IMAGE });
+    let bytes = read_file(job, &f.path, base, share)?;
+    match decode_picture(&bytes) {
+        Ok(p) => Ok(Taken::Picture(f.name.clone(), p)),
+        Err(why) => Err(match end.as_str() {
+            "psd" => "layered pictures can't be taken in".to_owned(),
+            "ttf" | "otf" => "fonts can't be taken into the Library".to_owned(),
+            "tsproj" => "projects open from the projects screen".to_owned(),
+            _ => why,
+        }),
+    }
+}
+
+/// Every file of `files` taken in for `target`, in turn, the bar split evenly among them: what
+/// they gave, and the first that couldn't be. Called off, it stops there.
+pub(crate) fn gather(
+    job: &Job,
+    decoder: Option<&Arc<dyn VideoDecoder>>,
+    target: ImportFor,
+    files: &[ImportPath],
+) -> Gathered {
+    let mut out = Gathered::default();
+    // the first file that wasn't taken, and why (none: Cancel stopped it)
+    let mut first: Option<Option<String>> = None;
+    let n = files.len().max(1) as f32;
+    for (i, f) in files.iter().enumerate() {
+        if job.cancelled() {
+            break;
+        }
+        let short = f.name.rsplit(['/', '\\']).next().unwrap_or(&f.name).to_owned();
+        match take(job, decoder, target, f, (i as f32 / n, 1.0 / n)) {
+            Ok(t) => out.taken.push(t),
+            Err(why) if why.is_empty() => break,
+            Err(why) => {
+                first.get_or_insert(Some(format!("{short}: {why}")));
+            }
+        }
+        *job.title.lock() = import_title(target);
+        job.set_progress((i + 1) as f32 / n);
+    }
+    if job.cancelled() {
+        first.get_or_insert(None);
+    }
+    out.failed = first.flatten();
+    out
+}
+
+impl Session {
+    /// What `taken` (of `files` picked) holds put in for `target`; `report` told of it.
+    fn put_in(&self, target: ImportFor, files: usize, taken: Vec<Taken>, report: &mut ImportReport) {
+        let as_symbols = self.with(|st| st.prefs.on(Pref::ImagesAsSymbols));
+        let mut pictures = Vec::new();
+        let (mut movies, mut sounds) = (Vec::new(), Vec::new());
+        for t in taken {
+            match t {
+                Taken::Picture(name, p) => pictures.push((name, p)),
+                Taken::Movie(name, bytes, facts) => movies.push((name, bytes, facts)),
+                Taken::Sound(name, pcm) => sounds.push((name, pcm)),
+                Taken::Brushes(name, bytes) => match self.import_brushes(bytes, name.clone()) {
+                    Ok(()) => report.others += 1,
+                    Err(e) => report.failed.push(format!("{name}: {e}")),
+                },
+                Taken::Palette(bytes) => match self.import_palette(bytes) {
+                    Ok(_) => report.others += 1,
+                    Err(e) => report.failed.push(e.to_string()),
+                },
+            }
+        }
+        match target {
+            // one file picked: kept in the Library and put into the open clip as well
+            ImportFor::Library if files == 1 => {
+                if let Some((name, bytes, facts)) = movies.pop() {
+                    let made = self.edit(|e| e.library_add_video(&name, bytes, facts).map(|id| e.insert_video(id)));
+                    match made {
+                        Ok(_) => report.videos += 1,
+                        Err(why) => report.failed.push(format!("{name}: {}", refusal(why))),
+                    }
+                } else if let Some((name, pcm)) = sounds.pop() {
+                    if self.edit(|e| e.library_add_sound(&name, &pcm).is_some_and(|id| e.insert_sound(id))) {
+                        report.sounds += 1;
+                    }
+                } else if let Some((name, picture)) = pictures.pop() {
+                    let still = picture.frames.len() <= 1;
+                    let done = if as_symbols || !still {
+                        self.edit(|e| e.library_add_picture(&name, &picture).is_some_and(|id| e.insert_clip(id)))
+                    } else {
+                        self.edit(|e| e.import_image(&name, &picture, false))
+                    };
+                    if done {
+                        report.clips += 1;
+                    }
+                }
+            }
+            ImportFor::Library => {
+                let done = self.edit(|e| e.library_take_in(&pictures, movies, sounds, as_symbols));
+                report.clips += done.clips + done.layers;
+                report.videos += done.videos;
+                report.sounds += done.sounds;
+                report.failed.extend(done.failed.into_iter().map(|(name, why)| format!("{name}: {}", refusal(why))));
+            }
+            ImportFor::Video => {
+                for (name, bytes, facts) in movies {
+                    match self.edit(|e| e.import_video(&name, bytes, facts)) {
+                        Ok(_) => report.videos += 1,
+                        Err(why) => report.failed.push(format!("{name}: {}", refusal(why))),
+                    }
+                }
+            }
+            ImportFor::Audio => {
+                for (name, pcm) in sounds {
+                    if self.edit(|e| e.import_sound(&name, &pcm, false)) {
+                        report.sounds += 1;
+                    }
+                }
+            }
+            ImportFor::ImageSequence => {
+                let n = pictures.len() as u32;
+                if n > 0 && self.edit(|e| e.import_image_sequence(&mut pictures)) {
+                    report.clips += n;
+                }
+            }
+        }
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Starts taking in `files` for `target` on a thread of its own: the progress sheet shows
+    /// while they are read, and the next [`Session::import_done`] after puts in what they gave.
+    /// False while another import runs.
+    pub fn start_import(&self, target: ImportFor, files: Vec<ImportPath>) -> bool {
+        let job = Arc::new(Job::new(target, files.len()));
+        let decoder = self.with(|st| {
+            if st.import.is_some() {
+                return None;
+            }
+            st.import = Some(job.clone());
+            Some(st.media.deck.decoder())
+        });
+        let Some(decoder) = decoder else { return false };
+        let (worker, shared) = (job.clone(), Arc::downgrade(&self.shared));
+        let spawned = std::thread::Builder::new().name("import".into()).spawn(move || {
+            let gathered = gather(&worker, decoder.as_ref(), target, &files);
+            *worker.gathered.lock() = Some(gathered);
+            if let Some(s) = shared.upgrade() {
+                s.wake.notify_all();
+            }
+        });
+        if spawned.is_err() {
+            *job.gathered.lock() =
+                Some(Gathered { taken: Vec::new(), failed: Some("The import couldn't start.".to_owned()) });
+        }
+        true
+    }
+
+    /// The progress sheet while an import's files are read.
+    pub fn progress_sheet(&self) -> Option<ProgressSheet> {
+        let job = self.with(|st| st.import.clone())?;
+        if job.gathered.lock().is_some() {
+            return None;
+        }
+        let title = (*job.title.lock()).to_owned();
+        Some(ProgressSheet { title, fraction: *job.progress.lock(), cancellable: true })
+    }
+
+    /// Whether an import is under way (or read, waiting for [`Session::import_done`]).
+    pub fn importing(&self) -> bool {
+        self.with(|st| st.import.is_some())
+    }
+
+    /// The sheet's Cancel: the import stops; the file being read and those after it don't go in.
+    pub fn cancel_import(&self) {
+        if let Some(job) = self.with(|st| st.import.clone()) {
+            job.cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Once an import's files are read: what they gave put in, and what it did (told once; none
+    /// while it runs).
+    pub fn import_done(&self) -> Option<ImportReport> {
+        let job = self.with(|st| st.import.clone())?;
+        let gathered = job.gathered.lock().take()?;
+        self.with(|st| st.import = None);
+        let mut report = ImportReport::default();
+        self.put_in(job.target, job.files, gathered.taken, &mut report);
+        // one alert: the first file that wasn't taken (none when that was Cancel's)
+        let stopped = job.cancelled() && gathered.failed.is_none();
+        let first = if stopped { None } else { gathered.failed.or_else(|| report.failed.first().cloned()) };
+        report.failed = first.into_iter().collect();
+        report.close_library = job.target == ImportFor::Library
+            && job.files == 1
+            && report.failed.is_empty()
+            && !job.cancelled()
+            && report.clips + report.videos + report.sounds + report.others > 0;
+        Some(report)
+    }
+}
+
+#[cfg(test)]
+#[path = "media_import/tests.rs"]
+mod tests;

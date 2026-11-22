@@ -110,6 +110,12 @@ impl Session {
         });
     }
 
+    /// How much memory the device had free when the app started (bytes): under 2 GB, a movie over
+    /// 2000 pixels on a side counts as two against Video Decoding Memory Usage.
+    pub fn set_device_memory(&self, available: u64) {
+        self.with(|st| st.media.deck.set_low_memory(available < crate::video::LOW_MEMORY));
+    }
+
     /// Whether pictures of videos are being decoded (the interface draws again until none are).
     pub fn videos_busy(&self) -> bool {
         self.with(|st| st.media.deck.busy())
@@ -201,6 +207,8 @@ mod tests {
             let level = 16_384i16.to_le_bytes();
             Some(SoundSamples { rate: 44_100, channels: 1, samples: level.repeat(44_100) })
         }
+
+        fn close(&self, _path: String) {}
     }
 
     fn movie(name: &str) -> String {

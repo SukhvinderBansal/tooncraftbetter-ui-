@@ -8,8 +8,10 @@
 
 use std::sync::Arc;
 
-use tooncraft_engine::audio::Sound;
+use tooncraft_engine::audio::{Pcm, Sound};
+use tooncraft_engine::folders::FolderItem;
 use tooncraft_engine::project::{Drawing, Id, Project};
+use tooncraft_engine::projfile::Kind;
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::video::{self, Video};
 
@@ -23,6 +25,17 @@ pub enum VideoRefusal {
     TooLarge,
     /// Not a movie the system reads (no picture track).
     Unreadable,
+}
+
+/// What the Library's import took in, and each movie it couldn't (its file's name and why).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TakenIn {
+    pub clips: u32,
+    /// Pictures placed as pixel layers.
+    pub layers: u32,
+    pub videos: u32,
+    pub sounds: u32,
+    pub failed: Vec<(String, VideoRefusal)>,
 }
 
 /// What a movie is, as the system read it.
@@ -157,34 +170,47 @@ impl Editor {
     /// on a new row named after it, centred and shrunk to fit, put in the same place. One undo
     /// step.
     pub(crate) fn import_image(&mut self, name: &str, picture: &Picture, as_symbol: bool) -> bool {
-        let name = stem(name);
         if as_symbol {
-            let still: Vec<(Vec<u8>, u32)> = picture.frames.iter().take(1).map(|(p, _)| (p.clone(), 1)).collect();
-            if still.is_empty() {
-                return false;
-            }
-            let fps = self.fps();
-            let id = self.project.picture_clip(&name, (picture.width, picture.height), fps, &still);
-            if let Some(s) = self.project.symbol_mut(id) {
-                s.clip.background_visible = false;
-                if let Some(row) = s.clip.layers.first_mut() {
-                    IMAGE_ROW.clone_into(&mut row.name);
-                }
-            }
+            let Some(id) = self.image_clip(name, picture) else { return false };
             return self.insert_clip(id);
         }
+        self.step(|e| e.place_picture(name, picture))
+    }
+
+    /// A clip of picture `picture` (from a file named `name`, after which it is named): its
+    /// size, the open clip's rate, its paper hidden, one row "Image" holding its first frame on
+    /// frame 1. No undo step of its own.
+    fn image_clip(&mut self, name: &str, picture: &Picture) -> Option<Id> {
+        let still: Vec<(Vec<u8>, u32)> = picture.frames.iter().take(1).map(|(p, _)| (p.clone(), 1)).collect();
+        if still.is_empty() {
+            return None;
+        }
+        let fps = self.fps();
+        let id = self.project.picture_clip(&stem(name), (picture.width, picture.height), fps, &still);
+        if let Some(s) = self.project.symbol_mut(id) {
+            s.clip.background_visible = false;
+            if let Some(row) = s.clip.layers.first_mut() {
+                IMAGE_ROW.clone_into(&mut row.name);
+            }
+        }
+        Some(id)
+    }
+
+    /// Picture `picture` (from a file named `name`) as a pixel layer on a new row named after it,
+    /// right above the selected one, centred and shrunk to fit, from the current frame (or the
+    /// first, as Settings say) for the default drawing length. No undo step of its own.
+    pub(crate) fn place_picture(&mut self, name: &str, picture: &Picture) -> bool {
+        let name = stem(name);
         let canvas = self.canvas_size();
         let Some(pixels) = placed_picture(picture, canvas) else { return false };
         let (frame, first) = (self.frame.max(1), self.clip_library.first_frame);
         let length = self.drawing_length.max(1);
-        self.step(|e| {
-            let mut d = e.project.new_drawing(if first { 1 } else { frame }, length);
-            if let Some(l) = d.layers.first_mut() {
-                l.name.clone_from(&name);
-                l.pixels = pixels;
-            }
-            e.add_media_row(&name, vec![d])
-        })
+        let mut d = self.project.new_drawing(if first { 1 } else { frame }, length);
+        if let Some(l) = d.layers.first_mut() {
+            l.name.clone_from(&name);
+            l.pixels = pixels;
+        }
+        self.add_media_row(&name, vec![d])
     }
 
     /// Pictures taken in (Add Layer › Image Sequence), by their names' order: one new row "Image
@@ -273,6 +299,106 @@ impl Editor {
 
     pub(crate) fn library_sounds(&self) -> impl Iterator<Item = &Sound> {
         self.project.sounds.iter().filter(|s| s.video.is_none())
+    }
+
+    /// A movie the Library took in (`bytes` named `name`, as the system read it): the video, at
+    /// the Videos tab's top level, and its clip (a sound row of the movie's own sound in it when
+    /// it has sound) in the Library's open folder. No undo step of its own.
+    pub(crate) fn library_add_video(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        facts: MovieFacts,
+    ) -> Result<Id, VideoRefusal> {
+        let (w, h) = facts.size;
+        if w > video::MAX_SIDE || h > video::MAX_SIDE {
+            return Err(VideoRefusal::TooLarge);
+        }
+        let id = self
+            .project
+            .add_video(&stem(name), Arc::new(bytes), facts.size, facts.fps, facts.duration)
+            .ok_or(VideoRefusal::Unreadable)?;
+        if let Some(v) = self.project.videos.iter_mut().find(|v| v.id == id) {
+            v.sound = facts.sound;
+        }
+        if let Some(clip) = self.project.new_video_clip(id, facts.sound) {
+            let (open, now) = (self.open_folder(), crate::unix_now_ms());
+            self.project.move_to_folder(&[FolderItem::Clip(clip)], open, now);
+        }
+        Ok(id)
+    }
+
+    /// A sound the Library took in, kept as a 44.1 kHz WAV file in its open folder; its id. No
+    /// undo step of its own.
+    pub(crate) fn library_add_sound(&mut self, name: &str, pcm: &Pcm) -> Option<Id> {
+        let id = self.add_sound(name, pcm)?;
+        let (open, now) = (self.open_folder(), crate::unix_now_ms());
+        let item = FolderItem::Kept(self.project.file.uuid(Kind::Object, id));
+        self.project.move_to_folder(&[item], open, now);
+        Some(id)
+    }
+
+    /// A picture the Library took in as a clip of its own in its open folder: a still one as Add
+    /// Layer › Image makes it, an animated one a drawing a frame, each as long as it showed (its
+    /// size, the open clip's rate); its id. No undo step of its own.
+    pub(crate) fn library_add_picture(&mut self, name: &str, picture: &Picture) -> Option<Id> {
+        let id = if picture.frames.len() > 1 {
+            let fps = self.fps();
+            let frames: Vec<(Vec<u8>, u32)> = picture
+                .frames
+                .iter()
+                .map(|(px, ms)| (px.clone(), crate::library_import::frames_for(*ms, fps)))
+                .collect();
+            let name = crate::library_import::clip_name(name);
+            self.project.picture_clip(&name, (picture.width, picture.height), fps, &frames)
+        } else {
+            self.image_clip(name, picture)?
+        };
+        let (open, now) = (self.open_folder(), crate::unix_now_ms());
+        self.project.move_to_folder(&[FolderItem::Clip(id)], open, now);
+        Some(id)
+    }
+
+    /// Several files the Library took in (several picked at once): pictures as clips in its open
+    /// folder, or with `as_symbols` off (Settings' Import Images as Symbols) still pictures as
+    /// pixel layers on new rows in the open clip; movies as videos with their clips; sounds kept as
+    /// 44.1 kHz WAV files. Nothing else goes into the open clip. One undo step.
+    pub(crate) fn library_take_in(
+        &mut self,
+        pictures: &[(String, Picture)],
+        movies: Vec<(String, Vec<u8>, MovieFacts)>,
+        sounds: Vec<(String, Pcm)>,
+        as_symbols: bool,
+    ) -> TakenIn {
+        let mut out = TakenIn::default();
+        if pictures.is_empty() && movies.is_empty() && sounds.is_empty() {
+            return out;
+        }
+        self.step(|e| {
+            for (name, picture) in pictures {
+                if as_symbols || picture.frames.len() > 1 {
+                    if e.library_add_picture(name, picture).is_some() {
+                        out.clips += 1;
+                    }
+                } else if e.place_picture(name, picture) {
+                    out.layers += 1;
+                }
+            }
+            for (name, bytes, facts) in movies {
+                match e.library_add_video(&name, bytes, facts) {
+                    Ok(_) => out.videos += 1,
+                    Err(why) => out.failed.push((name, why)),
+                }
+            }
+            for (name, pcm) in sounds {
+                if e.library_add_sound(&name, &pcm).is_some() {
+                    out.sounds += 1;
+                }
+            }
+            out.clips + out.layers + out.videos + out.sounds > 0
+        });
+        self.changed();
+        out
     }
 
     /// The videos' sounds waiting to be read from their movies: the sound's id, the video's file

@@ -32,6 +32,7 @@ pub mod keys;
 pub mod library;
 mod library_import;
 mod liquify_api;
+mod media_import;
 mod mesh_api;
 pub mod palettes;
 mod path_api;
@@ -118,8 +119,11 @@ pub use library::{
     ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,
     TapOutcome, ViewMode,
 };
-pub use library_import::{ImportFile, ImportReport, library_import_endings, library_import_types};
+pub use library_import::{
+    ImportFile, ImportReport, library_import_endings, library_import_types, picture_import_endings,
+};
 pub use liquify_api::{LiquifyButton, LiquifyLooks, liquify_looks, liquify_popover_height};
+pub use media_import::{ImportFor, ImportPath, ProgressSheet, sound_import_endings};
 pub use palettes::{PaletteAction, PaletteError};
 pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
@@ -717,6 +721,8 @@ pub(crate) struct State {
     pub(crate) sound: sound::SoundSync,
     /// The movie decoder and what it keeps coming.
     pub(crate) media: video_api::Media,
+    /// The import under way (or over, until what it did is told).
+    pub(crate) import: Option<std::sync::Arc<media_import::Job>>,
 }
 
 pub(crate) struct Shared {
@@ -864,6 +870,7 @@ impl Session {
             export: export_api::ExportState::default(),
             sound: sound::SoundSync::default(),
             media: video_api::Media::default(),
+            import: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),

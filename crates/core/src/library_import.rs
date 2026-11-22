@@ -1,16 +1,13 @@
-//! What the Library's "+" › Import from Photos and Import from Files take in, from the files the
-//! system's pickers hand over: pictures (PNG, JPEG, GIF, WebP, BMP, TIFF, TGA) become clips in the
-//! open folder (an animated picture a clip of its frames, each lasting as long as it did), brushes
-//! and palettes go where the brush library's and the colour popover's imports put them. Films,
-//! sounds, layered pictures, fonts and project files aren't taken in; each is told of in a line.
-//! The clips made are one undo step; the scene is left as it is.
+//! What the Library's "+" › Import from Photos and Import from Files offer, and the pictures they
+//! read: pictures (PNG, JPEG, GIF, WebP, BMP, TIFF, TGA; an animated one a clip of its frames, each
+//! lasting as long as it did), movies, sounds, brushes and palettes. The import itself runs as
+//! the other media imports do (see `media_import`).
 
 use std::io::Cursor;
 
 use image::{AnimationDecoder, ImageDecoder, ImageFormat};
 use tooncraft_engine::project::MAX_SIDE;
 
-use crate::Session;
 use crate::library::UNNAMED;
 
 /// One file a picker handed over: its name and what it holds.
@@ -20,13 +17,17 @@ pub struct ImportFile {
     pub bytes: Vec<u8>,
 }
 
-/// What an import took in: the clips made, the brushes and palettes taken, and a line for each
-/// file it couldn't take.
+/// What an import took in: the clips made (or pictures placed), the brushes and palettes taken,
+/// the movies and sounds; the line to tell of the first file it couldn't take (none or one); and
+/// whether the Library closes (one file picked there and taken in).
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct ImportReport {
     pub clips: u32,
     pub others: u32,
+    pub videos: u32,
+    pub sounds: u32,
     pub failed: Vec<String>,
+    pub close_library: bool,
 }
 
 /// The pictures the importer reads, by the endings of their names.
@@ -42,22 +43,32 @@ const MOST_SIDE: u32 = 16_384;
 const MOST_FRAMES: usize = 1_000;
 
 /// The kinds of file the pickers offer, as the system's media types: Import from Photos pictures
-/// alone, Import from Files anything (brushes and palettes have no media type of their own; what
-/// can't be taken in is told).
+/// and movies, Import from Files anything (brushes and palettes have no media type of their own;
+/// what can't be taken in is told).
 #[uniffi::export]
 pub fn library_import_types(photos: bool) -> Vec<String> {
-    vec![if photos { "image/*" } else { "*/*" }.to_owned()]
+    let types: &[&str] = if photos { &["image/*", "video/*"] } else { &["*/*"] };
+    types.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// The same as the endings of the files' names, for a file dialog's filter.
+/// The same as the endings of the files' names, for a file dialog's filter: pictures and movies
+/// for Photos; with sounds, brushes and palettes for Files.
 #[uniffi::export]
 pub fn library_import_endings(photos: bool) -> Vec<String> {
     let mut endings: Vec<&str> = PICTURE_ENDINGS.to_vec();
+    endings.extend(crate::media_import::MOVIE_ENDINGS);
     if !photos {
+        endings.extend(crate::media_import::SOUND_ENDINGS);
         endings.extend(BRUSH_ENDINGS);
         endings.extend(PALETTE_ENDINGS);
     }
     endings.into_iter().map(str::to_owned).collect()
+}
+
+/// The pictures' endings alone (Add Layer › Image and Image Sequence).
+#[uniffi::export]
+pub fn picture_import_endings() -> Vec<String> {
+    PICTURE_ENDINGS.iter().map(|s| (*s).to_owned()).collect()
 }
 
 /// A picture read: its size and its frames (straight RGBA, and how long each shows, in
@@ -149,58 +160,9 @@ pub(crate) fn clip_name(file_name: &str) -> String {
     if stem.is_empty() { UNNAMED.to_owned() } else { stem.to_owned() }
 }
 
-fn ending(file_name: &str) -> String {
-    file_name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
-}
-
-#[uniffi::export]
-impl Session {
-    /// The files a Library picker handed over taken in: pictures as clips in the open folder (one
-    /// undo step), brushes and palettes where theirs go; a line for each file that couldn't be.
-    pub fn import_into_library(&self, files: Vec<ImportFile>) -> ImportReport {
-        let mut report = ImportReport::default();
-        let mut pictures = Vec::new();
-        for file in files {
-            let end = ending(&file.name);
-            let name = file.name.rsplit(['/', '\\']).next().unwrap_or(&file.name).to_owned();
-            let result: Result<(), String> = if BRUSH_ENDINGS.contains(&end.as_str()) {
-                self.import_brushes(file.bytes, name.clone()).map(|_| report.others += 1).map_err(|e| e.to_string())
-            } else if PALETTE_ENDINGS.contains(&end.as_str()) {
-                self.import_palette(file.bytes).map(|_| report.others += 1).map_err(|e| e.to_string())
-            } else {
-                match decode_picture(&file.bytes) {
-                    Ok(picture) => {
-                        pictures.push((name.clone(), picture));
-                        Ok(())
-                    }
-                    Err(why) => Err(match end.as_str() {
-                        "mp4" | "mov" | "m4v" | "avi" | "mkv" | "webm" => {
-                            "films can't be taken into the Library".to_owned()
-                        }
-                        "mp3" | "wav" | "m4a" | "aac" | "aif" | "aiff" | "caf" | "ogg" | "flac" => {
-                            "sounds can't be taken into the Library".to_owned()
-                        }
-                        "psd" => "layered pictures can't be taken into the Library".to_owned(),
-                        "ttf" | "otf" => "fonts can't be taken into the Library".to_owned(),
-                        "tsproj" => "projects open from the projects screen".to_owned(),
-                        _ => why,
-                    }),
-                }
-            };
-            if let Err(why) = result {
-                report.failed.push(format!("{name}: {why}"));
-            }
-        }
-        report.clips = self.edit(|e| e.import_pictures(&pictures));
-        report
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Editor;
-    use tooncraft_engine::project::Project;
 
     fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
         tooncraft_engine::projfile::png::encode(w, h, rgba).unwrap()
@@ -256,37 +218,5 @@ mod tests {
         let crc = tooncraft_engine::projfile::zip::crc32(&huge[12..29]);
         huge[29..33].copy_from_slice(&crc.to_be_bytes());
         assert!(decode_picture(&huge).unwrap_err().contains("too large"));
-    }
-
-    #[test]
-    fn imported_files_become_clips_in_the_open_folder_in_one_undo_step() {
-        let s = Session::new();
-        s.edit(|e| *e = Editor::new(Project::new("t", 40, 20, 24)));
-        let folder = s.add_library_folder().unwrap();
-        assert!(!s.library_tap(folder));
-        let files = vec![
-            ImportFile { name: "Rock.png".into(), bytes: png(2, 2, &[255, 0, 0, 255].repeat(4)) },
-            ImportFile { name: "Blink.gif".into(), bytes: gif(&[([255, 0, 0, 255], 10), ([0, 0, 255, 255], 5)]) },
-            ImportFile { name: "Theme.mp3".into(), bytes: b"ID3 sound".to_vec() },
-            ImportFile { name: "notes.txt".into(), bytes: b"words".to_vec() },
-        ];
-        let report = s.import_into_library(files);
-        assert_eq!((report.clips, report.others), (2, 0));
-        assert_eq!(report.failed.len(), 2);
-        assert_eq!(report.failed[0], "Theme.mp3: sounds can't be taken into the Library");
-        let view = s.clip_library();
-        let names: Vec<&str> = view.items.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(names, ["Blink", "Rock"]);
-        assert_eq!(view.items[1].detail, "2 x 2px 24fps");
-        s.edit(|e| {
-            let blink = e.project.symbols.iter().find(|s| s.clip.name == "Blink").unwrap();
-            let spans: Vec<(u32, u32)> = blink.clip.layers[0].drawings.iter().map(|d| (d.start, d.length)).collect();
-            // a tenth of a second at 24 fps is two frames; a twentieth, one
-            assert_eq!(spans, [(1, 2), (3, 1)]);
-            assert_eq!(e.project.folder_items(Some(folder)).len(), 2);
-            // one undo step takes both away
-            assert!(e.undo());
-            assert!(e.project.symbols.is_empty());
-        });
     }
 }

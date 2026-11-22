@@ -951,38 +951,6 @@ impl Editor {
         })
     }
 
-    /// Clips of the pictures `pictures` (each with the name of its file) in the open folder, at
-    /// the open clip's rate, one undo step. How many were made.
-    pub(crate) fn import_pictures(&mut self, pictures: &[(String, crate::library_import::Picture)]) -> u32 {
-        if pictures.is_empty() {
-            return 0;
-        }
-        let fps = self.clip().map_or(tooncraft_engine::project::DEFAULT_FPS, |c| c.fps);
-        let (open, now) = (self.open_folder(), crate::unix_now_ms());
-        let mut made = 0;
-        self.step(|e| {
-            for (name, picture) in pictures {
-                let frames: Vec<(Vec<u8>, u32)> = picture
-                    .frames
-                    .iter()
-                    .map(|(px, ms)| (px.clone(), crate::library_import::frames_for(*ms, fps)))
-                    .collect();
-                let id = e.project.picture_clip(
-                    &crate::library_import::clip_name(name),
-                    (picture.width, picture.height),
-                    fps,
-                    &frames,
-                );
-                e.project.move_to_folder(&[FolderItem::Clip(id)], open, now);
-                made += 1;
-            }
-            made > 0
-        });
-        self.clip_library.tab = LibraryTab::AnimationClips;
-        self.changed();
-        made
-    }
-
     /// Clip `id`'s picture cut to fill `width` × `height` pixels (premultiplied RGBA).
     pub fn clip_thumbnail(&self, id: Id, width: u32, height: u32) -> Option<Thumbnail> {
         let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));

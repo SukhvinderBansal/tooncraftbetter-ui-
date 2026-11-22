@@ -94,9 +94,14 @@ impl Editor {
         self.clip().map(|c| crate::sound::pieces(&self.project, c)).unwrap_or_default()
     }
 
-    /// Whether the open clip has a sound row.
+    /// The open clip's sound on frame `frame` alone, as a step of scrubbing hears it.
+    pub(crate) fn sound_pieces_at(&self, frame: u32) -> Vec<Piece> {
+        self.clip().map(|c| crate::sound::pieces_in(&self.project, c, frame, frame)).unwrap_or_default()
+    }
+
+    /// Whether the open clip has sound: a sound row, or one in a symbol it shows.
     pub fn has_sound(&self) -> bool {
-        self.clip().is_some_and(|c| c.layers.iter().any(|r| r.sound))
+        self.clip().is_some_and(|c| crate::sound::has_sound(&self.project, c))
     }
 
     /// Takes in a sound (`pcm`, its samples, named `name`): kept as a 44.1 kHz WAV file, placed
@@ -109,16 +114,10 @@ impl Editor {
         }
         let name = if name.trim().is_empty() { UNNAMED.to_owned() } else { name.trim().to_owned() };
         let seconds = pcm.seconds();
-        let kept = kept_form(pcm);
         self.step(|e| {
-            let id = e.project.new_id();
-            let mut sound = Sound::new(id, &name, SoundType::Wav, Vec::new());
-            sound.bytes = Arc::new(wav::encode(&kept));
-            sound.set_pcm(kept);
-            sound.duration = seconds;
+            let Some(id) = e.add_sound(&name, pcm) else { return false };
             let (start, length) = (e.frame.max(1), frames_of(seconds, e.fps()));
             let end = start.saturating_add(length - 1);
-            e.project.sounds.push(sound);
             // into the selected sound row when nothing there is in the way
             let fits = into_selected
                 && e.clip().and_then(|c| c.layers.get(e.layer)).is_some_and(|r| {
@@ -141,6 +140,23 @@ impl Editor {
             e.layer = 0;
             true
         })
+    }
+
+    /// Sound `pcm` named `name` kept in the project as a 44.1 kHz WAV file (on no row); its id,
+    /// none when it holds nothing.
+    pub(crate) fn add_sound(&mut self, name: &str, pcm: &Pcm) -> Option<Id> {
+        if pcm.frames() == 0 {
+            return None;
+        }
+        let name = if name.trim().is_empty() { UNNAMED.to_owned() } else { name.trim().to_owned() };
+        let kept = kept_form(pcm);
+        let id = self.project.new_id();
+        let mut sound = Sound::new(id, &name, SoundType::Wav, Vec::new());
+        sound.bytes = Arc::new(wav::encode(&kept));
+        sound.set_pcm(kept);
+        sound.duration = pcm.seconds();
+        self.project.sounds.push(sound);
+        Some(id)
     }
 
     /// The sounds still waiting to be decoded (kinds the engine doesn't read, from older files):

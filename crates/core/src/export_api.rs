@@ -460,7 +460,7 @@ impl State {
                     ],
                 ));
                 // only while some scene has sound
-                if self.editor.project.scenes.iter().any(|c| c.layers.iter().any(|r| r.sound)) {
+                if self.editor.project.scenes.iter().any(|c| crate::sound::has_sound(&self.editor.project, c)) {
                     cards.push(card(Some("Audio"), vec![toggle(C::IncludeAudio, "Include Audio", e.audio, true)]));
                 }
                 cards.push(card(Some("Quality"), aa()));

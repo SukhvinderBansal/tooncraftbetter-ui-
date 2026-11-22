@@ -236,3 +236,151 @@ fn the_library_lists_videos_and_sounds_on_their_tabs() {
     assert!(e.clip_library().items.is_empty());
     assert_eq!(e.project.symbols.len(), 1);
 }
+
+/// A mono sound at 44.1 kHz `seconds` long whose every sample says its own time: t / 10.
+fn clock(seconds: f64) -> Pcm {
+    let n = (seconds * 44_100.0) as usize;
+    Pcm::new(44_100, 1, (0..n).map(|i| to_i16(i as f32 / 441_000.0)).collect())
+}
+
+/// Where in its sound (seconds) what the open clip plays `t` seconds in is.
+fn heard_at(e: &Editor, t: f64) -> f64 {
+    let p = pieces(&e.project, e.clip().unwrap());
+    f64::from(tooncraft_engine::audio::mix::mix(&p, 44_100, 1, t, 1)[0]) * 10.0
+}
+
+/// The pieces heard: where each starts in the scene and in its sound, and how long it is (in
+/// 24ths of a second, rounded).
+fn spans(e: &Editor) -> Vec<(i64, i64, i64)> {
+    let r = |v: f64| (v * 24.0).round() as i64;
+    pieces(&e.project, e.clip().unwrap()).iter().map(|p| (r(p.at), r(p.from), r(p.length))).collect()
+}
+
+/// A movie of `seconds` at `fps` whose sound is a [`clock`], put in at frame 1 of a 24 fps scene.
+fn clocked_movie(e: &mut Editor, fps: f32, seconds: f64) -> Id {
+    let id = e.import_video("v.mov", Vec::new(), movie((64, 48), fps, seconds, true)).unwrap();
+    let sound = e.project.video_sound(id).unwrap().id;
+    assert!(e.sound_decoded(sound, clock(seconds)));
+    id
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.002
+}
+
+#[test]
+fn a_video_sound_repeats_with_a_looping_group_round_its_row() {
+    use tooncraft_engine::groups::Group;
+    use tooncraft_engine::playback::LoopMode;
+    let mut e = editor();
+    clocked_movie(&mut e, 24.0, 1.0);
+    assert!(e.has_sound());
+    // its row (frames 1–24) put in a group going round and round up to frame 72
+    let mut g = e.project.new_row_group("G");
+    g.group = Some(Group { end: Some(72), looping: Some(LoopMode::Normal), ..Group::default() });
+    let clip = e.clip_mut().unwrap();
+    clip.layers[0].depth = 1;
+    clip.layers.insert(0, g);
+    // heard three times over, each a second from the sound's start
+    assert_eq!(spans(&e), [(0, 0, 24), (24, 0, 24), (48, 0, 24)]);
+    for (t, want) in [(0.5, 0.5), (1.25, 0.25), (2.9, 0.9)] {
+        assert!(near(heard_at(&e, t), want), "{t}: {}", heard_at(&e, t));
+    }
+    // back and forth: on the way back each frame hears its own frame's sound, forwards
+    let clip = e.clip_mut().unwrap();
+    clip.layers[0].group.as_mut().unwrap().looping = Some(LoopMode::Boomerang);
+    let heard = spans(&e);
+    // frames 1–24 as one, then frame 25 shows frame 23 (22/24 s in), 26 frame 22 …
+    assert_eq!(heard[0], (0, 0, 24));
+    assert_eq!(&heard[1..4], [(24, 22, 1), (25, 21, 1), (26, 20, 1)]);
+    assert!(near(heard_at(&e, 1.0 + 0.01), 22.0 / 24.0 + 0.01));
+    // the group not looping: once
+    e.clip_mut().unwrap().layers[0].group.as_mut().unwrap().looping = None;
+    assert_eq!(spans(&e), [(0, 0, 24)]);
+    // hidden: nothing
+    e.clip_mut().unwrap().layers[0].visible = false;
+    assert!(spans(&e).is_empty());
+}
+
+#[test]
+fn a_symbol_off_its_own_rate_hears_one_frame_of_its_clip_a_frame() {
+    let mut e = editor();
+    // a 2 s movie at 12 fps: 24 frames of its clip, 48 of the scene at its own rate
+    clocked_movie(&mut e, 12.0, 2.0);
+    assert_eq!(spans(&e), [(0, 0, 48)]);
+    assert!(near(heard_at(&e, 0.5), 0.5));
+    // one clip frame a frame: each frame a twelfth of a second further in, heard for a 24th
+    let l = &mut e.clip_mut().unwrap().layers[0].drawings[0].layers[0];
+    l.symbol.as_mut().unwrap().own_rate = false;
+    let heard = spans(&e);
+    assert_eq!(heard.len(), 48);
+    assert_eq!(&heard[..3], [(0, 0, 1), (1, 2, 1), (2, 4, 1)]);
+    // frame 13 (0.5 s) hears 1 s in; frame 25 has gone round to the clip's first frame
+    assert!(near(heard_at(&e, 0.5 + 0.02), 1.02));
+    assert_eq!(heard[24], (24, 0, 1));
+    assert!(near(heard_at(&e, 1.0 + 0.01), 0.01));
+}
+
+#[test]
+fn time_keys_choose_where_in_its_clip_each_frame_is_heard() {
+    use tooncraft_engine::easing::{EaseKind, Easing};
+    use tooncraft_engine::keyframes::{INT, KeyValue};
+    use tooncraft_engine::symbol::TIME;
+    let mut e = editor();
+    clocked_movie(&mut e, 24.0, 2.0);
+    // keys: clip frame 1 at the drawing's first frame, 9 four frames on (straight between)
+    let l = &mut e.clip_mut().unwrap().layers[0].drawings[0].layers[0];
+    let c = l.keyframes.channel_mut(TIME, INT).unwrap();
+    c.set(0, KeyValue::Int(1), &Easing::default());
+    c.set(4, KeyValue::Int(9), &Easing::default());
+    // frames 1–4 hear clip frames 1, 3, 5, 7 (a frame each); from frame 5 it plays on from 9
+    // to the clip's end (frame 44 hears 48), then round from its first frame again
+    assert_eq!(spans(&e), [(0, 0, 1), (1, 2, 1), (2, 4, 1), (3, 6, 1), (4, 8, 40), (44, 0, 4)]);
+    assert!(near(heard_at(&e, 3.0 / 24.0 + 0.01), 6.0 / 24.0 + 0.01));
+    // frame 25: clip frame 29
+    assert!(near(heard_at(&e, 1.0), 28.0 / 24.0));
+    // the last key held: frame 9's sound, a frame long, again and again
+    let l = &mut e.clip_mut().unwrap().layers[0].drawings[0].layers[0];
+    let c = l.keyframes.channel_mut(TIME, INT).unwrap();
+    c.keys[1].easing = Easing::new(EaseKind::Hold);
+    let heard = spans(&e);
+    assert_eq!(heard.len(), 48);
+    assert!(heard[4..].iter().all(|&(_, from, n)| (from, n) == (8, 1)));
+    assert!(near(heard_at(&e, 30.0 / 24.0 + 0.02), 8.0 / 24.0 + 0.02));
+    // muted: nothing
+    let l = &mut e.clip_mut().unwrap().layers[0].drawings[0].layers[0];
+    l.symbol.as_mut().unwrap().muted = true;
+    assert!(spans(&e).is_empty());
+}
+
+#[test]
+fn a_long_scene_is_heard_quickly_enough() {
+    use tooncraft_engine::groups::Group;
+    use tooncraft_engine::playback::LoopMode;
+    let mut e = editor();
+    clocked_movie(&mut e, 30.0, 4.0);
+    // ten thousand frames (about seven minutes) of the movie going round, in a looping group,
+    // beside forty picture rows
+    let mut g = e.project.new_row_group("G");
+    g.group = Some(Group { end: Some(10_000), looping: Some(LoopMode::Normal), ..Group::default() });
+    for k in 0..40 {
+        let mut row = e.project.new_animation_layer(&format!("R{k}"));
+        row.drawings = (0..50).map(|i| e.project.new_drawing(1 + i * 200, 100)).collect();
+        e.clip_mut().unwrap().layers.push(row);
+    }
+    let clip = e.clip_mut().unwrap();
+    clip.layers[0].depth = 1;
+    clip.layers.insert(0, g);
+    let started = std::time::Instant::now();
+    let heard = pieces(&e.project, e.clip().unwrap());
+    let whole = started.elapsed();
+    // the 4 s movie (96 frames here) round 104 times and a sixteenth
+    assert_eq!(heard.len(), 105);
+    let started = std::time::Instant::now();
+    let step = crate::sound::pieces_in(&e.project, e.clip().unwrap(), 5000, 5000);
+    let one = started.elapsed();
+    assert_eq!(step.len(), 1);
+    eprintln!("sound of 10 000 frames: {whole:?}; of one frame: {one:?}");
+    assert!(whole.as_secs_f64() < 1.0, "{whole:?}");
+    assert!(one.as_secs_f64() < 0.005, "{one:?}");
+}

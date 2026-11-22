@@ -96,6 +96,7 @@ const PSD_MODE: &[&str] = &["Separate Layers", "Single Image"];
 const PSD_LIMIT: &[&str] = &["Downscale", "Clip"];
 const THEME: &[&str] = &["Dark", "Light"];
 const TEXT_DRAG: &[&str] = &["Move Text Layer", "Create Selection"];
+const DECODING_MEMORY: &[&str] = &["Low", "Medium", "High"];
 
 /// The bones' colours (Tools and Appearance).
 pub const BONE_COLOUR: u32 = 0xE3BA29;
@@ -160,6 +161,9 @@ prefs! {
     PsdLimit = "psdLimit", "Resolution Limit Handling", Kind::Segments(PSD_LIMIT, 0);
     PsdLocked = "psdLocked", "Import Layer Locked States", Kind::Toggle(false);
     PsdTextAsPixels = "psdTextAsPixels", "Import Text as Pixel Layer", Kind::Toggle(false);
+    /// How many movies are decoded at once and how many of their pictures are kept (see
+    /// [`crate::video::decoding_memory`]).
+    VideoMemory = "videoDecodingMemory", "Video Decoding Memory Usage", Kind::Segments(DECODING_MEMORY, 1);
     // Appearance
     Theme = "theme", "Theme", Kind::Segments(THEME, 0);
     LeftHanded = "leftHanded", "Left Handed", Kind::Toggle(false);

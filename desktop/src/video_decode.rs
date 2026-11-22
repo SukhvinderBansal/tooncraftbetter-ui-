@@ -8,11 +8,12 @@ use std::sync::Mutex;
 
 use tooncraft_core::{SoundSamples, VideoDecoder, VideoFacts, VideoPicture};
 
-/// The decoder the session is given: one movie kept open, read forward while the pictures asked
-/// for follow each other.
+/// The decoder the session is given: the movies the core holds open (as many as Settings' Video
+/// Decoding Memory Usage allows, the core letting go of the rest), each read forward while the
+/// pictures asked for follow each other.
 #[derive(Default)]
 pub struct Decoder {
-    open: Mutex<Option<system::Reader>>,
+    open: Mutex<Vec<system::Reader>>,
 }
 
 impl VideoDecoder for Decoder {
@@ -22,14 +23,20 @@ impl VideoDecoder for Decoder {
 
     fn picture(&self, path: String, seconds: f64) -> Option<VideoPicture> {
         let mut open = self.open.lock().ok()?;
-        if open.as_ref().is_none_or(|r| r.path != path) {
-            *open = system::Reader::open(&path);
+        if !open.iter().any(|r| r.path == path) {
+            open.push(system::Reader::open(&path)?);
         }
-        open.as_mut()?.picture(seconds)
+        open.iter_mut().find(|r| r.path == path)?.picture(seconds)
     }
 
     fn sound(&self, path: String) -> Option<SoundSamples> {
         crate::sound::decode(Path::new(&path)).ok()
+    }
+
+    fn close(&self, path: String) {
+        if let Ok(mut open) = self.open.lock() {
+            open.retain(|r| r.path != path);
+        }
     }
 }
 

@@ -10,8 +10,8 @@ use crate::ui::{looks, theme};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::projects as pj;
 use tooncraft_core::{
-    ClipAction, ClipAddItem, ClipLibraryItem, ClipLibraryView, ImportFile, LibraryDropTarget, LibraryItemKind, Session,
-    SortOrder, ViewMode,
+    ClipAction, ClipAddItem, ClipLibraryItem, ClipLibraryView, ImportFor, ImportPath, LibraryDropTarget,
+    LibraryItemKind, Session, SortOrder, ViewMode,
 };
 
 use crate::icons::{self, Icon};
@@ -19,16 +19,14 @@ use crate::projects::{SheetOutcome, check_circle, popover_with_arrow, regular, t
 use crate::ui::{bold, c, medium};
 
 /// Where the "+" menu's imports get their files (Import from Photos: true): the system's file
-/// dialog, or what a test hands in. The files read, and a line for each that couldn't be.
-pub type Picker = fn(photos: bool) -> (Vec<ImportFile>, Vec<String>);
+/// dialog, or what a test hands in. The files picked, where they are.
+pub type Picker = fn(photos: bool) -> Vec<ImportPath>;
 
 /// What the sheet itself keeps while it is open.
 #[derive(Default)]
 pub struct ClipLibraryUi {
     /// In place of the system's file dialog (for tests).
     pub picker: Option<Picker>,
-    /// What the last import couldn't take in, to show.
-    message: Option<String>,
     /// How far its header has been pulled down.
     pull: f32,
     popover: Option<Pop>,
@@ -62,17 +60,12 @@ impl ClipLibraryUi {
         *self = ClipLibraryUi { picker: self.picker, ..ClipLibraryUi::default() };
     }
 
-    /// Import from Photos (`photos`) or from Files: the files picked go in, and what couldn't is
-    /// told.
+    /// Import from Photos (`photos`) or from Files: the files picked are taken in under the
+    /// progress sheet (see `media::frame`, which tells what couldn't be).
     pub fn import(&mut self, session: &Session, photos: bool) {
-        let (files, mut failed) = (self.picker.unwrap_or(system_picker))(photos);
-        if !files.is_empty() {
-            let report = session.import_into_library(files);
-            failed.extend(report.failed);
+        let files = (self.picker.unwrap_or(system_picker))(photos);
+        if !files.is_empty() && session.start_import(ImportFor::Library, files) {
             self.scroll = 0.0;
-        }
-        if !failed.is_empty() {
-            self.message = Some(failed.join("\n"));
         }
     }
 
@@ -101,29 +94,23 @@ impl ClipLibraryUi {
     }
 }
 
-/// The system's file dialog: pictures alone (opening in the pictures folder) for Import from
-/// Photos, pictures, brushes and palettes for Import from Files; several at once.
-fn system_picker(photos: bool) -> (Vec<ImportFile>, Vec<String>) {
+/// The system's file dialog: pictures and movies (opening in the pictures folder) for Import from
+/// Photos; with sounds, brushes and palettes for Import from Files; several at once.
+fn system_picker(photos: bool) -> Vec<ImportPath> {
     let endings = tooncraft_core::library_import_endings(photos);
-    let mut dialog = rfd::FileDialog::new()
-        .set_title(if photos { "Import from Photos" } else { "Import from Files" })
-        .add_filter(if photos { "Pictures" } else { "Pictures, brushes and palettes" }, &endings);
+    let mut dialog =
+        rfd::FileDialog::new().set_title(if photos { "Import from Photos" } else { "Import from Files" }).add_filter(
+            if photos { "Pictures and movies" } else { "Pictures, movies, sounds, brushes and palettes" },
+            &endings,
+        );
     if photos && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         let pictures = std::path::PathBuf::from(home).join("Pictures");
         if pictures.is_dir() {
             dialog = dialog.set_directory(pictures);
         }
     }
-    let Some(paths) = dialog.pick_files() else { return (Vec::new(), Vec::new()) };
-    let (mut files, mut failed) = (Vec::new(), Vec::new());
-    for path in paths {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match std::fs::read(&path) {
-            Ok(bytes) => files.push(ImportFile { name, bytes }),
-            Err(e) => failed.push(format!("{name}: {e}")),
-        }
-    }
-    (files, failed)
+    let Some(paths) = dialog.pick_files() else { return Vec::new() };
+    paths.iter().map(|p| crate::media::import_path(p)).collect()
 }
 
 /// Draws the sheet over `screen`; false once it is closed (a clip went in or opened, pulled down
@@ -367,11 +354,6 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         && crate::projects::top_alert(ui, screen, "Not Everything Was Copied", notice, &[("OK", false)]).is_some()
     {
         session.dismiss_library_notice();
-    }
-    if let Some(message) = st.message.clone()
-        && crate::projects::top_alert(ui, screen, "Not Everything Was Imported", &message, &[("OK", false)]).is_some()
-    {
-        st.message = None;
     }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if st.dragging {

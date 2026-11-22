@@ -1087,7 +1087,7 @@ impl ExportJob {
 /// the pictures; none when no exported scene has sound.
 fn movie_sound(project: &Project, steps: &[Step], fps: u32) -> Option<Pcm> {
     let frames: Vec<At> = steps.iter().filter_map(|s| if let Step::Frame(at) = s { Some(*at) } else { None }).collect();
-    let heard = |scene: usize| project.scenes.get(scene).is_some_and(|c| c.layers.iter().any(|r| r.sound));
+    let heard = |scene: usize| project.scenes.get(scene).is_some_and(|c| crate::sound::has_sound(project, c));
     if !frames.iter().any(|at| heard(at.scene)) {
         return None;
     }

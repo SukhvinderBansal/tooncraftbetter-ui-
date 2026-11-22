@@ -461,6 +461,7 @@ impl State {
         self.editor.set_temporary_pivot(p.on(Pref::TemporaryPivots));
         self.editor.set_selection_visibility(p.number(Pref::SelectionMask));
         self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
+        self.media.deck.set_memory(crate::video::decoding_memory(p.index(Pref::VideoMemory)));
         self.editor.set_symbol_context(p.on(Pref::SymbolContext), p.number(Pref::SymbolContextOpacity));
         self.editor.set_light_theme(p.index(Pref::Theme) == 1);
         self.editor.set_bone_settings(
@@ -593,6 +594,7 @@ impl State {
             SettingsTab::Import => vec![
                 card(vec![titled("General", rows(&[P::ImagesAsSymbols, P::ImagesIntoDrawing]))]),
                 card(vec![titled("PSD", rows(&[P::PsdMode, P::PsdLimit, P::PsdLocked, P::PsdTextAsPixels]))]),
+                card(vec![titled("Resources", rows(&[P::VideoMemory]))]),
                 reset_card(),
             ],
             SettingsTab::Appearance => vec![
@@ -1251,6 +1253,31 @@ mod tests {
         s.settings_button(SettingsControl::Button { button: SettingsButton::Reset });
         assert_eq!(s.fill_options().gap_size, 40);
         assert_eq!((s.fill_options().threshold * 255.0).round(), 51.0);
+    }
+
+    #[test]
+    fn the_video_decoding_memory_row_sets_what_the_decoder_holds() {
+        let s = Session::new();
+        let pref = SettingsControl::Pref { pref: Pref::VideoMemory };
+        // the Import tab's last card before Reset: Low | Medium | High, on Medium
+        let page = s.settings_page(SettingsTab::Import);
+        let r = row(&page, pref);
+        assert_eq!(r.label, "Video Decoding Memory Usage");
+        assert_eq!(
+            r.kind,
+            SettingsKind::Segments { labels: vec!["Low".into(), "Medium".into(), "High".into()], chosen: 1 }
+        );
+        assert_eq!(page.cards[page.cards.len() - 2].groups[0].title.as_deref(), Some("Resources"));
+        // Low: two movies open at most, 256 MB of pictures kept
+        s.settings_segment(pref, 0);
+        let (movies, bytes) = s.with(|st| st.media.deck.memory());
+        assert_eq!((movies, bytes >> 20), (2, 256));
+        s.settings_segment(pref, 2);
+        assert_eq!(s.with(|st| st.media.deck.memory()).0, 8);
+        // Reset: Medium again
+        s.set_settings_tab(SettingsTab::Import);
+        s.settings_button(SettingsControl::Button { button: SettingsButton::Reset });
+        assert_eq!(s.with(|st| st.media.deck.memory()), (5, 512 << 20));
     }
 
     #[test]

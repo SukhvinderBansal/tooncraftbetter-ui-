@@ -288,3 +288,42 @@ fn a_vector_layer_is_kept_as_a_closed_folder_of_its_shapes_unless_rasterized() {
     assert_eq!(flat.records.len(), 2);
     assert_eq!(flat.records[1].pixel(9, 4), RED);
 }
+
+#[test]
+fn a_video_clips_video_and_sound_rows_and_a_camera_leave_nothing() {
+    // a video's own clip: its video row over its sound row, a hidden camera and a picture row
+    let mut p = Project::new("t", 20, 10, 24);
+    let id = p.add_video("beach", std::sync::Arc::new(Vec::new()), (20, 10), 24.0, 1.0).unwrap();
+    let clip_id = p.new_video_clip(id, true).unwrap();
+    let mut clip = p.symbol(clip_id).unwrap().clip.clone();
+    // the video row's picture as the deck gives it
+    clip.layers[0].drawings[0].layers[0].pixels.paste(0, 0, 2, 2, &RED.repeat(4));
+    let mut camera = p.new_camera_row((20, 10));
+    camera.visible = false;
+    clip.layers.insert(0, camera);
+    let mut a = p.new_animation_layer("A");
+    a.drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &RED.repeat(4));
+    clip.layers.insert(0, a);
+    let names: Vec<&str> = clip.layers.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["A", "Camera", "Video", "Audio"]);
+    for f in [
+        read(&frame_psd(&clip, &FileIds::default(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048)),
+        read(&video_psd(
+            &[(clip.clone(), 0)],
+            &FileIds::default(),
+            24,
+            24,
+            (20, 10),
+            PsdSettings::default(),
+            &[0; 800],
+            "Test",
+            2048,
+        )),
+    ] {
+        // the paper (hidden in a video's clip) and A alone
+        let n: Vec<&str> =
+            f.records.iter().map(|r| r.name.as_str()).filter(|n| !n.is_empty() && !n.starts_with("</")).collect();
+        assert!(n.first() == Some(&"Background") && n.last() == Some(&"A"), "{n:?}");
+        assert!(!n.iter().any(|n| ["Video", "Audio", "Camera"].contains(n)), "{n:?}");
+    }
+}

@@ -183,6 +183,12 @@ pub fn video_psd(
     write(&all, canvas, app, composite, PsdTimeline::Video { total, fps })
 }
 
+/// Whether row `row` has a place in a PSD: a camera, a sound row and a video row have none (a
+/// symbol showing a video's clip keeps its picture).
+fn pictured(row: &AnimationLayer) -> bool {
+    !(row.is_camera() || row.sound || row.video.is_some())
+}
+
 /// The paper's record: an opaque layer of its colour, shown as it is.
 fn paper(clip: Option<&Clip>) -> Entry {
     let (colour, shown) = clip.map_or(([255; 3], true), |c| {
@@ -237,6 +243,10 @@ impl Walk<'_> {
         let mut i = range.start;
         while let Some(row) = self.clip.layers.get(i).filter(|_| i < range.end) {
             let end = block_end(&self.clip.layers, i).min(range.end);
+            if !pictured(row) {
+                i = end.max(i + 1);
+                continue;
+            }
             let time = self.times.get(i).and_then(Option::as_ref);
             let frame = time.map_or(1, |t| t.frame);
             let opacity = row.opacity_at(frame);
@@ -388,6 +398,10 @@ impl Walk<'_> {
         let mut i = range.start;
         while let Some(row) = self.clip.layers.get(i).filter(|_| i < range.end) {
             let end = block_end(&self.clip.layers, i).min(range.end);
+            if !pictured(row) {
+                i = end.max(i + 1);
+                continue;
+            }
             let opacity = row.opacity_at(1);
             let first = row.drawings.iter().map(|d| d.start).min();
             // a row with effects, rasterized: their picture where its first drawing starts, all along

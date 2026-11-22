@@ -3,7 +3,11 @@ package io.github.artcraftandroid.tooncraft.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.preferKeepClear
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -68,7 +72,8 @@ import io.github.artcraftandroid.tooncraft.core.fitPicture
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.gridLooks
-import io.github.artcraftandroid.tooncraft.core.headerLayoutFx
+import io.github.artcraftandroid.tooncraft.core.bottomBarFit
+import io.github.artcraftandroid.tooncraft.core.timelineHeader
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import java.nio.ByteBuffer
@@ -348,7 +353,7 @@ fun Timeline(
         }
     }
 
-    BottomBar(s, vm, w, bottomTop, tl, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { onSettings(Popover.EASING, z.curvesX + 22f, bottomTop) })
+    BottomBar(s, vm, w, bottomTop, tl, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) })
 }
 
 /**
@@ -739,11 +744,28 @@ private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float, alpha: Flo
     }
 }
 
+/**
+ * A bar at ([x], [y]), [w] by [h], holding things [content] wide: when they don't fit it scrolls
+ * sideways by [scroll]; [items] are placed from the content's left.
+ */
+@Composable
+private fun ScrolledBar(x: Float, y: Float, w: Float, h: Float, content: Float, scroll: ScrollState, items: @Composable () -> Unit) {
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).horizontalScroll(scroll)) {
+        Box(Modifier.size(maxOf(content, w).dp, h.dp)) { items() }
+    }
+}
+
 @Composable
 private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
-    val xs = headerLayoutFx(w, tl.hasEffects)
+    val laid = remember(w, tl.hasEffects) { timelineHeader(w, tl.hasEffects) }
+    val xs = laid.xs
+    // too narrow for its buttons, the header scrolls; popovers point at the buttons where they show
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current.density
+    val shown = { x: Float -> x - scroll.value / density }
+    val b = z.headerButton
     val items = listOf(
         Triple(Icon.PREVIOUS_FRAME, false) { s.previousFrame() },
         Triple(Icon.NEXT_FRAME, false) { s.nextFrame() },
@@ -753,125 +775,138 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
         Triple(if (tl.playing) Icon.PAUSE else Icon.PLAY, false) { s.playPause() },
         Triple(Icon.FAST_FORWARD, false) { s.fastForward() },
     )
-    items.forEachIndexed { i, (icon, on, action) ->
-        val width = if (i == 2 || i == 3) 51f else 50f
-        // a long press on the onion skin or loop button opens its settings
-        val settings: (() -> Unit)? = when (i) {
-            2 -> { { onSettings(Popover.ONION, xs[i] + width / 2f, top) } }
-            3 -> { { onSettings(Popover.LOOP, xs[i] + width / 2f, top) } }
-            else -> null
+    ScrolledBar(0f, top, w, z.timelineHeader, laid.content, scroll) {
+        items.forEachIndexed { i, (icon, on, action) ->
+            // a long press on the onion skin or loop button opens its settings
+            val settings: (() -> Unit)? = when (i) {
+                2 -> { { onSettings(Popover.ONION, shown(xs[i] + b / 2f), top) } }
+                3 -> { { onSettings(Popover.LOOP, shown(xs[i] + b / 2f), top) } }
+                else -> null
+            }
+            At(xs[i], 0f, b, z.timelineHeader) {
+                // the loop button lit in the loop's own highlight
+                val lit = if (i == 3) t.loopHighlight else t.highlight
+                IconButton(icon, on = on, modifier = Modifier.fillMaxSize(), lit = lit, onLongClick = settings) {
+                    action()
+                    vm.changed()
+                }
+            }
         }
-        At(xs[i], top, width, z.timelineHeader) {
-            // the loop button lit in the loop's own highlight
-            val lit = if (i == 3) t.loopHighlight else t.highlight
-            IconButton(icon, on = on, modifier = Modifier.fillMaxSize(), lit = lit, onLongClick = settings) {
-                action()
+        At(xs[7], 0f, z.sceneWidth, z.timelineHeader) {
+            Box(Modifier.fillMaxSize().clickable { onSettings(Popover.SCENES, shown(xs[7] + z.sceneWidth / 2f), top) }, contentAlignment = Alignment.Center) {
+                Label(tl.sceneName, 17f, rgb(t.icon))
+            }
+        }
+        At(xs[8], 0f, z.fpsWidth, z.timelineHeader) {
+            Box(Modifier.fillMaxSize().clickable(onClick = onFps), contentAlignment = Alignment.Center) { Label("${tl.fps} fps", 16.5f, rgb(t.icon)) }
+        }
+        // the eject: floating windows (a pen's shortcut button) are asked to keep off it
+        At(xs[9], 0f, b, z.timelineHeader) {
+            IconButton(if (tl.expanded) Icon.UN_EJECT else Icon.EJECT, modifier = Modifier.fillMaxSize().preferKeepClear()) {
+                s.setTimelineExpanded(!tl.expanded)
                 vm.changed()
             }
         }
-    }
-    At(xs[7], top, 70f, z.timelineHeader) {
-        Box(Modifier.fillMaxSize().clickable { onSettings(Popover.SCENES, xs[7] + 35f, top) }, contentAlignment = Alignment.Center) {
-            Label(tl.sceneName, 17f, rgb(t.icon))
-        }
-    }
-    At(xs[8], top, 55f, z.timelineHeader) {
-        Box(Modifier.fillMaxSize().clickable(onClick = onFps), contentAlignment = Alignment.Center) { Label("${tl.fps} fps", 16.5f, rgb(t.icon)) }
-    }
-    At(xs[9], top, 50f, z.timelineHeader) {
-        IconButton(if (tl.expanded) Icon.UN_EJECT else Icon.EJECT, modifier = Modifier.fillMaxSize()) {
-            s.setTimelineExpanded(!tl.expanded)
-            vm.changed()
-        }
-    }
-    // FX: effects shown or not, once a layer has some
-    if (tl.hasEffects && xs.size > 10) {
-        At(xs[10], top, 51f, z.timelineHeader) {
-            Box(
-                Modifier.fillMaxSize().clickable {
-                    s.setEffectsEnabled(!tl.effectsEnabled)
-                    vm.changed()
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (tl.effectsEnabled) {
-                    Box(Modifier.size(z.highlight.dp).background(rgb(t.highlight), RoundedCornerShape(z.highlightRadius.dp)))
+        // FX: effects shown or not, once a layer has some
+        if (tl.hasEffects && xs.size > 10) {
+            At(xs[10], 0f, b, z.timelineHeader) {
+                Box(
+                    Modifier.fillMaxSize().clickable {
+                        s.setEffectsEnabled(!tl.effectsEnabled)
+                        vm.changed()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (tl.effectsEnabled) {
+                        Box(Modifier.size(z.highlight.dp).background(rgb(t.highlight), RoundedCornerShape(z.highlightRadius.dp)))
+                    }
+                    Label("FX", 20f, rgb(if (tl.effectsEnabled) t.selectedForeground else t.icon), semibold = true)
                 }
-                Label("FX", 20f, rgb(if (tl.effectsEnabled) t.selectedForeground else t.icon), semibold = true)
             }
         }
     }
 }
 
 @Composable
-private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onAdd: () -> Unit, onCurves: () -> Unit) {
+private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onAdd: () -> Unit, onCurves: (Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     At(0f, top, 44f, 44f) {
         IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) { onAdd() }
     }
-    At(220f, top, 44f, 44f) {
-        IconButton(Icon.MAGNET, on = tl.magnetic, modifier = Modifier.fillMaxSize()) {
-            s.setMagnetic(!tl.magnetic)
-            vm.changed()
-        }
-    }
-    At(264f, top, 44f, 44f) { IconButton(Icon.HIERARCHY, modifier = Modifier.fillMaxSize()) {} }
-    At(308f, top, 44f, 44f) {
-        IconButton(Icon.KEYFRAME, on = tl.keyframeMode, modifier = Modifier.fillMaxSize()) {
-            s.setKeyframeMode(!tl.keyframeMode)
-            vm.changed()
-        }
-    }
-    // a key picked: the curves and the keyframe buttons
+    // a key picked: the curves and the keyframe buttons; none while the camera or a video row is
+    // selected (they have no drawings); a sound row: Split Audio Clip where Duplicate is, and Extend
     val picked = remember(vm.version, tl.keyframeMode) { tl.keyframeMode && s.keyPicked() }
-    if (picked) {
-        At(z.curvesX, top, 44f, 44f) { IconButton(Icon.CURVES, modifier = Modifier.fillMaxSize()) { onCurves() } }
-        val deleteX = w - z.deleteKeyWidth - 20f
-        val keyButtons = listOf(
-            Triple("Add Keyframe", deleteX - 40f - z.addKeyWidth, z.addKeyWidth) to { s.addKeyframe() },
-            Triple("Delete Keyframe", deleteX, z.deleteKeyWidth) to { s.deleteKeyframe() },
-        )
-        for ((place, action) in keyButtons) {
+    val noTexts = tl.rows.any { it.selected && (it.camera || it.video) }
+    val sound = tl.rows.any { it.selected && it.sound }
+    val canSplit = remember(vm.version, sound) { sound && s.canSplitSound() }
+    val fromRight = when {
+        picked -> z.deleteKeyWidth + 20f + 40f + z.addKeyWidth
+        noTexts -> 0f
+        sound -> if (canSplit) 246f else 87f
+        else -> 349f
+    }
+    // right of the layer column the bar scrolls when the texts at its right end would run into
+    // its icons
+    val fit = bottomBarFit(w, fromRight, z.barIconsEnd + if (picked) 44f else 0f)
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current.density
+    val left = z.layerColumn
+    ScrolledBar(left, top, w - left, 44f, fit.content - left, scroll) {
+        // places along the bar from the timeline's left; the texts from its right edge, moved clear
+        val at = { x: Float -> x - left }
+        val right = w + fit.shift - left
+        At(at(220f), 0f, 44f, 44f) {
+            IconButton(Icon.MAGNET, on = tl.magnetic, modifier = Modifier.fillMaxSize()) {
+                s.setMagnetic(!tl.magnetic)
+                vm.changed()
+            }
+        }
+        At(at(264f), 0f, 44f, 44f) { IconButton(Icon.HIERARCHY, modifier = Modifier.fillMaxSize()) {} }
+        At(at(308f), 0f, 44f, 44f) {
+            IconButton(Icon.KEYFRAME, on = tl.keyframeMode, modifier = Modifier.fillMaxSize()) {
+                s.setKeyframeMode(!tl.keyframeMode)
+                vm.changed()
+            }
+        }
+        val texts: List<Pair<Triple<String, Float, Float>, () -> Unit>> = when {
+            picked -> {
+                At(at(z.curvesX), 0f, 44f, 44f) {
+                    IconButton(Icon.CURVES, modifier = Modifier.fillMaxSize()) { onCurves(z.curvesX + 22f - scroll.value / density) }
+                }
+                val deleteX = right - z.deleteKeyWidth - 20f
+                listOf(
+                    Triple("Add Keyframe", deleteX - 40f - z.addKeyWidth, z.addKeyWidth) to { s.addKeyframe() },
+                    Triple("Delete Keyframe", deleteX, z.deleteKeyWidth) to { s.deleteKeyframe() },
+                )
+            }
+            noTexts -> emptyList()
+            sound -> listOfNotNull(
+                if (canSplit) Triple("Split Audio Clip", right - 246f, 130f) to { s.splitSound() } else null,
+                Triple("Extend", right - 87f, 63f) to { s.extendDrawing() },
+            )
+            else -> listOf(
+                Triple("Add Drawing", right - 349f, 106f) to { s.addDrawing() },
+                Triple("Duplicate", right - 206f, 82f) to { s.duplicateDrawing() },
+                Triple("Extend", right - 87f, 63f) to { s.extendDrawing() },
+            )
+        }
+        for ((place, action) in texts) {
             val (text, x, width) = place
-            At(x, top, width, 44f) {
+            val size = when (text) {
+                "Add Drawing" -> 17.5f
+                "Add Keyframe", "Delete Keyframe" -> 16.5f
+                else -> 16f
+            }
+            At(x, 0f, width, 44f) {
                 Box(
                     Modifier.fillMaxSize().clickable {
                         action()
                         vm.changed()
                     },
                     contentAlignment = Alignment.Center,
-                ) { Label(text, 16.5f, rgb(t.icon)) }
+                ) { Label(text, size, rgb(t.icon)) }
             }
-        }
-        return
-    }
-    // none while the camera or a video row is selected: they have no drawings
-    if (tl.rows.any { it.selected && (it.camera || it.video) }) return
-    // a sound row: Split Audio Clip where Duplicate is, and Extend
-    val sound = tl.rows.any { it.selected && it.sound }
-    val texts = if (sound) {
-        listOfNotNull(
-            if (s.canSplitSound()) Triple("Split Audio Clip", w - 246f, 130f) to { s.splitSound() } else null,
-            Triple("Extend", w - 87f, 63f) to { s.extendDrawing() },
-        )
-    } else {
-        listOf(
-            Triple("Add Drawing", w - 349f, 106f) to { s.addDrawing() },
-            Triple("Duplicate", w - 206f, 82f) to { s.duplicateDrawing() },
-            Triple("Extend", w - 87f, 63f) to { s.extendDrawing() },
-        )
-    }
-    for ((place, action) in texts) {
-        val (text, x, width) = place
-        At(x, top, width, 44f) {
-            Box(
-                Modifier.fillMaxSize().clickable {
-                    action()
-                    vm.changed()
-                },
-                contentAlignment = Alignment.Center,
-            ) { Label(text, if (text == "Add Drawing") 17.5f else 16f, rgb(t.icon)) }
         }
     }
 }

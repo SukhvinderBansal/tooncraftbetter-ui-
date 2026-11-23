@@ -205,28 +205,12 @@ fn layer_row(
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
         p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
-    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder (a vector
-    // group's holding a curve), a symbol's chain, a path layer's nib, a text layer's letter
+    // the type badge: its kind's glyph (the core's) on a disc tinted over the row
     let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
-    p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(theme().badge));
-    if layer.vector || layer.group || layer.symbol || layer.path || layer.text {
-        let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
-        let icon = match () {
-            _ if layer.vector_group => Icon::BadgeVectorGroup,
-            _ if layer.group => Icon::ActionGroup,
-            _ if layer.symbol => Icon::BadgeSymbol,
-            _ if layer.path => Icon::Path,
-            _ if layer.text => Icon::Text,
-            _ => Icon::BadgeVector,
-        };
-        crate::icons::draw_on(p, r, icon, c(theme().foreground), c(theme().badge));
-    } else {
-        for dy in [-3.0, 0.0, 3.0] {
-            for dx in [-3.0, 0.0, 3.0] {
-                p.circle_filled(badge + vec2(dx, dy), 0.9, c(theme().foreground));
-            }
-        }
-    }
+    let colours = chrome::badge_colours(crate::ui::light(), under);
+    p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(colours.disc));
+    let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
+    crate::icons::draw_on(p, r, layer.badge, c(colours.glyph), c(colours.disc));
     // the name, or a field while it is renamed
     let name_at = pos2(row.left() + chrome::LAYER_NAME_X + shift, row.center().y);
     let renaming = live && state.renaming.as_ref().is_some_and(|(r, _)| *r == i);

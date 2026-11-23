@@ -370,6 +370,24 @@ pub struct DrawingLayerInfo {
     pub collapsed: bool,
     pub depth: u32,
     pub kind_label: String,
+    /// The glyph on its type badge (see [`layer_badge`]).
+    pub badge: crate::icons::Icon,
+}
+
+/// A drawing layer's type badge: a vector group's folder holding a curve, a group's folder, a
+/// symbol's chain, a path layer's nib, a text layer's letter, a vector layer's curve, and a pixel
+/// layer's grid of pixels (what + › Layer makes).
+pub fn layer_badge(l: &tooncraft_engine::project::DrawingLayer, vector_group: bool) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    match () {
+        _ if vector_group => Icon::BadgeVectorGroup,
+        _ if l.is_group() => Icon::ActionGroup,
+        _ if l.is_symbol() => Icon::BadgeSymbol,
+        _ if l.is_path() => Icon::Path,
+        _ if l.is_text() => Icon::Text,
+        _ if l.is_vector() => Icon::BadgeVector,
+        _ => Icon::BadgePixel,
+    }
 }
 
 /// Everything the timeline shows.
@@ -2804,6 +2822,7 @@ impl Editor {
                         _ => "Pixel Layer",
                     }
                     .to_owned(),
+                    badge: layer_badge(l, d.is_vector_group(i)),
                 })
                 .collect()
         })
@@ -4092,6 +4111,11 @@ mod tests {
         assert!(e.add_drawing_layer());
         assert_eq!(names(&e), vec!["Layer 2", "Layer 1"]);
         assert!(e.drawing_layers()[0].selected);
+        // + › Layer makes a pixel layer, badged with the grid of pixels as the first one is
+        let new = &e.drawing_layers()[0];
+        assert_eq!((new.kind_label.as_str(), new.badge), ("Pixel Layer", crate::icons::Icon::BadgePixel));
+        assert!(!new.text && !new.vector && !new.path);
+        assert_eq!(e.drawing_layers()[1].badge, crate::icons::Icon::BadgePixel);
         // strokes go on the selected layer
         scribble(&mut e);
         let d = &e.clip().unwrap().layers[0].drawings[0];

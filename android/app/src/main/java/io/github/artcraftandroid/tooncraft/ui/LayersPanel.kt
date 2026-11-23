@@ -48,6 +48,7 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerAction
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.badgeColours
 import io.github.artcraftandroid.tooncraft.core.layerActionLabel
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.rowMarkers
@@ -244,24 +245,12 @@ private fun LayerRow(
             thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         }
     }
-    // the type badge: a pixel layer's dot grid, a vector layer's curve, a group's folder (a vector
-    // group's holding a curve), a symbol's chain, a path layer's nib, a text layer's letter
+    // the type badge: its kind's glyph (the core's) on a disc tinted over the row
+    val badge = badgeColours(Look.light, ground)
     At(z.layerBadgeX + shift, (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
         Canvas(Modifier.fillMaxSize()) {
-            drawCircle(rgb(t.badge))
-            if (layer.vector || layer.group || layer.symbol || layer.path || layer.text) {
-                val icon = when {
-                    layer.vectorGroup -> Icon.BADGE_VECTOR_GROUP
-                    layer.group -> Icon.ACTION_GROUP
-                    layer.symbol -> Icon.BADGE_SYMBOL
-                    layer.path -> Icon.PATH
-                    layer.text -> Icon.TEXT
-                    else -> Icon.BADGE_VECTOR
-                }
-                drawIcon(icon, rgb(t.foreground), rgb(t.badge))
-            } else {
-                for (dy in -1..1) for (dx in -1..1) drawCircle(rgb(t.foreground), radius = 0.9f * density, center = center + Offset(dx * 3f * density, dy * 3f * density))
-            }
+            drawCircle(rgb(badge.disc))
+            drawIcon(layer.badge, rgb(badge.glyph), rgb(badge.disc))
         }
     }
     At(z.layerNameX + shift, 0f, 146f - shift, z.panelRow) {

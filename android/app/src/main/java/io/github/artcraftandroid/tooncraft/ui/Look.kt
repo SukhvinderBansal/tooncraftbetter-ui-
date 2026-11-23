@@ -58,7 +58,8 @@ object Look {
     val sizes: ChromeSizes = chromeSizes()
 
     /** Settings' Theme is Light, as the session last said. */
-    private var light = false
+    var light = false
+        private set
 
     /** Takes Settings' Theme from [session]: every colour read from now on is that theme's. */
     fun follow(session: Session) {

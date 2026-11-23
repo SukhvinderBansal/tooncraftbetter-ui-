@@ -497,6 +497,8 @@ mod tests {
         assert!(t.text && !t.vector && !t.path && !t.symbol && !t.group);
         assert_eq!(t.kind_label, "Text Layer");
         assert!(!rows[1].text);
+        // its badge is the letter, the pixel layer's under it the grid of pixels
+        assert_eq!((t.badge, rows[1].badge), (crate::icons::Icon::Text, crate::icons::Icon::BadgePixel));
         // its picture is its text, drawn where its transform puts it
         let l = &e.current_drawing().unwrap().layers[0];
         assert!(!l.pixels.is_clear() && l.is_text() && !l.is_pixel());

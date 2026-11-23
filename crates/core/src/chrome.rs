@@ -54,7 +54,8 @@ pub struct Theme {
     pub slider_track: u32,
     /// A drawing's later frames' strip in its cell.
     pub cell_hold: u32,
-    /// The Layers panel's title, and a layer's type badge.
+    /// The Layers panel's title, and a layer's type badge's disc on an unselected row (see
+    /// [`badge_colours`] for any row).
     pub panel_title: u32,
     pub badge: u32,
     /// The checker behind a thumbnail.
@@ -277,7 +278,7 @@ pub const LIGHT: Theme = Theme {
     slider_track: 0xA3A3A3,
     cell_hold: 0x797979,
     panel_title: 0x303030,
-    badge: 0xA2A2A2,
+    badge: 0xB8B8B8,
     checker_light: 0xFFFFFF,
     checker_dark: 0xD1D1D1,
     retime: 0xE4F0FE,
@@ -605,6 +606,28 @@ pub fn frame_at(x: f32, frame_width: f32, scroll: f32) -> u32 {
 #[uniffi::export]
 pub fn cell_width(length: u32, frame_width: f32) -> f32 {
     (frame_width * length.max(1) as f32 - 1.0).max(1.0)
+}
+
+/// A layer's type badge: its disc is the foreground at this alpha over the row, its glyph the row's
+/// text colour at this one over the disc.
+pub const BADGE_DISC_ALPHA: f32 = 0.1;
+pub const BADGE_GLYPH_ALPHA: f32 = 0.8;
+
+/// A type badge's colours, `0xRRGGBB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BadgeColours {
+    pub disc: u32,
+    pub glyph: u32,
+}
+
+/// A layer's type badge on a row whose ground is `ground`, in the theme Settings picks (`light`):
+/// the glyph in the selected foreground on the selected row.
+#[uniffi::export]
+pub fn badge_colours(light: bool, ground: u32) -> BadgeColours {
+    let t = theme_of(light);
+    let disc = over(t.foreground, BADGE_DISC_ALPHA, ground);
+    let ink = if ground == t.row_selected { t.selected_foreground } else { t.foreground };
+    BadgeColours { disc, glyph: over(ink, BADGE_GLYPH_ALPHA, disc) }
 }
 
 /// The FX button's width (it shows once a layer of the scene has effects, before the onion skin).
@@ -1229,5 +1252,24 @@ mod tests {
         assert_eq!(all.iter().map(|m| m.icon).collect::<Vec<_>>(), [Icon::LockClosed, Icon::AlphaLock, Icon::Fill]);
         assert_eq!(all.iter().map(|m| m.x).collect::<Vec<_>>(), [140.0, 176.0, 212.0]);
         assert_eq!(row_markers(false, true, false, ROW_EYE_X), vec![RowMarker { icon: Icon::AlphaLock, x: 132.0 }]);
+    }
+
+    #[test]
+    fn a_type_badge_is_the_foreground_over_its_row() {
+        let near = |a: u32, b: u32| (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 1);
+        // dark, an unselected row (#2D2D2D): the disc #404040 and the glyph #CBCBCB, as measured
+        let b = badge_colours(false, DARK.row);
+        assert_eq!((b.disc, b.glyph), (0x404040, 0xCBCBCB));
+        assert_eq!(b.disc, DARK.badge);
+        // the selected row (#3F5257): the capture's #506167 disc and #CED2D3 glyph, within a level
+        let s = badge_colours(false, DARK.row_selected);
+        assert!(near(s.disc, 0x506167) && near(s.glyph, 0xCED2D3), "{:06X} {:06X}", s.disc, s.glyph);
+        // light: the effect rows' #D3D3D3 gives the measured #C1C1C1 disc and #404040 glyph; the
+        // selected row a white glyph's
+        let l = badge_colours(true, 0xD3D3D3);
+        assert_eq!((l.disc, l.glyph), (0xC1C1C1, 0x404040));
+        assert_eq!(badge_colours(true, LIGHT.row).disc, LIGHT.badge);
+        let ls = badge_colours(true, LIGHT.row_selected);
+        assert_eq!(ls.glyph, over(LIGHT.selected_foreground, 0.8, ls.disc));
     }
 }

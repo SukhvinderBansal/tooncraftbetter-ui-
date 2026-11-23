@@ -115,6 +115,8 @@ pub enum Icon {
     Camera,
     /// A vector group's badge: a folder holding a curve.
     BadgeVectorGroup,
+    /// A pixel layer's badge: a rounded square holding a grid of four by four pixels.
+    BadgePixel,
     /// The easing popover's button: an S-curve over a grid; and a thin cross (a property row's
     /// remove button).
     Curves,
@@ -805,6 +807,16 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             ),
             line(&[(16.0, 31.5), (19.5, 26.5), (25.0, 24.0), (34.0, 23.5)], 2.0),
         ],
+        Icon::BadgePixel => {
+            let mut v = vec![line(&rounded_ring(12.5, 12.5, 37.5, 37.5, 3.0), 1.3)];
+            let at = [16.9, 22.3, 27.7, 33.1];
+            for y in at {
+                for x in at {
+                    v.push(bar(x - 1.3, y - 1.3, x + 1.3, y + 1.3));
+                }
+            }
+            v
+        }
         Icon::BadgeVector => vec![
             line(&[(16.5, 32.5), (18.5, 26.0), (22.5, 21.5), (28.0, 18.5), (33.5, 17.5)], 2.4),
             bar(13.5, 29.5, 19.5, 35.5),
@@ -1416,6 +1428,7 @@ mod tests {
             Icon::BadgeSymbol,
             Icon::Camera,
             Icon::BadgeVectorGroup,
+            Icon::BadgePixel,
             Icon::Curves,
             Icon::Cross,
             Icon::ExportVideo,
@@ -1452,5 +1465,30 @@ mod tests {
         assert_eq!(tools().len(), 9);
         assert_eq!(tool_icon(crate::Tool::Path), Icon::Path);
         assert_eq!(tool_icon(crate::Tool::Bone), Icon::TransformBone);
+    }
+
+    #[test]
+    fn the_pixel_badge_is_a_framed_grid_of_four_by_four() {
+        let shapes = icon_shapes(Icon::BadgePixel);
+        // the frame, then sixteen pixels in four rows of four
+        assert_eq!(shapes.len(), 17);
+        let IconShape::Line { points, width, .. } = &shapes[0] else { panic!("no frame") };
+        let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        // 25 units across with its line: 11.6 points of the 22-point badge (the reference's glyph
+        // measures 11.5)
+        let across = (hi - lo + width) * 22.0 / 50.0;
+        assert!((across - 11.5).abs() < 0.3, "{across}");
+        let mut lefts: Vec<f32> = shapes[1..]
+            .iter()
+            .filter_map(|s| match s {
+                IconShape::Fill { points, .. } => points.first().copied(),
+                _ => None,
+            })
+            .collect();
+        lefts.sort_by(f32::total_cmp);
+        lefts.dedup();
+        assert_eq!(lefts.len(), 4);
+        // the pixels inside the frame's line
+        assert!(lefts[0] > lo + width / 2.0 && lefts[3] + 2.6 < hi - width / 2.0);
     }
 }

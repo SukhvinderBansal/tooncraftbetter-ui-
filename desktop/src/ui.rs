@@ -25,7 +25,12 @@ pub fn follow_theme(session: &Session) {
 
 /// The colours of the theme Settings picks.
 pub fn theme() -> &'static Theme {
-    chrome::theme_of(LIGHT.load(std::sync::atomic::Ordering::Relaxed))
+    chrome::theme_of(light())
+}
+
+/// Whether Settings' Theme is Light.
+pub fn light() -> bool {
+    LIGHT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The projects screen's and the Library's colours in that theme.

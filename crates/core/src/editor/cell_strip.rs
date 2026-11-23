@@ -84,14 +84,14 @@ pub fn strip(clip: &Clip, g: usize, frame_width: f32) -> Vec<StripPicture> {
 }
 
 /// The pictures along the cell of drawing `id` on row `row` of `clip`, its frames `frame_width`
-/// wide; none for an empty drawing (its cell shows as an empty frame).
+/// wide. An empty drawing keeps the first place alone: the paper still shows under its first
+/// frame, with nothing on it.
 pub fn drawing_strip(clip: &Clip, row: usize, id: Id, frame_width: f32) -> Vec<StripPicture> {
     let Some(d) = clip.layers.get(row).and_then(|r| r.drawings.get(r.drawing_index(id)?)) else { return Vec::new() };
-    if d.is_clear() {
-        return Vec::new();
-    }
+    let shown = if d.is_clear() { 1 } else { usize::MAX };
     places(d.length, frame_width, true)
         .into_iter()
+        .take(shown)
         .map(|(x, width, k)| StripPicture { x, width, frame: tooncraft_engine::thumbnail::picture_frame(d, k) })
         .collect()
 }
@@ -235,9 +235,12 @@ mod tests {
         // the pictures differ: 2:1 at first, 4:1 at its third frame
         let size = |f: u32| e.drawing_picture(row, id, f).map(|t| (t.width, t.height));
         assert_eq!((size(0), size(2)), (Some((180, 90)), Some((180, 45))));
-        // emptied, the cell shows no pictures
+        // emptied, the cell keeps its first place (the paper, 79 wide over its first frame) with
+        // nothing on it, at any frame width (19 wide at 15)
         e.project.scenes[0].layers[row].drawings[0].layers[0].pixels = tooncraft_engine::raster::Raster::new(200, 100);
-        assert!(frames(&e, 80.0).is_empty());
+        assert_eq!(frames(&e, 80.0), [0]);
+        assert_eq!(laid(&e, row, id, 80.0), [(0.0, 79.0)]);
+        assert_eq!(laid(&e, row, id, 15.0), [(0.0, 19.0)]);
         assert!(e.drawing_picture(row, id, 0).is_none());
     }
 

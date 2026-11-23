@@ -2,6 +2,8 @@
 //! timeline's geometry (where a frame's cell is, which frame a point is on, how tall it is). In
 //! interface units (points on the reference, dp on Android, egui points on the desktop).
 
+use crate::alert::Bounds;
+
 /// A theme's colours, `0xRRGGBB`: the dark one and the light one (Settings › Appearance › Theme),
 /// [`DARK`] and [`LIGHT`]. Most are the foreground at some alpha over the ground they sit on,
 /// worked out for each theme; `dim` and `frame_shade` are alphas, 0 … 255.
@@ -608,6 +610,68 @@ pub fn cell_width(length: u32, frame_width: f32) -> f32 {
     (frame_width * length.max(1) as f32 - 1.0).max(1.0)
 }
 
+/// The current frame's column (and its tab in the ruler) runs from a point before the frame's cell
+/// to a point past the gap after it. Its sides are accent lines this wide down the whole column,
+/// tinted between them above and below the selected row, where a box of the same lines is the
+/// row's height.
+pub const COLUMN_LINE: f32 = 2.0;
+
+/// The current frame's column and its box on the selected row: for the frame whose cell starts at
+/// `cell_x`, frames `frame_width` wide, the row's top at `row_top`.
+#[uniffi::export]
+pub fn current_frame_box(cell_x: f32, frame_width: f32, row_top: f32) -> Bounds {
+    Bounds { x: cell_x - 1.0, y: row_top, width: frame_width + 2.0, height: TIMELINE_ROW }
+}
+
+/// A chosen drawing's marks over its cell (and each drawing selected beside it): an outline from a
+/// point before the cell to two past it, the row's height, filled with the first accent round a
+/// window its picture shows through (in from the outline's sides and ends by these); both edged
+/// with dark lines this wide inside them, their corners this round along the lines' middles; and a
+/// grip this far in from each end of the outline and down from its top, this big and round.
+pub const MARK_LINE: f32 = 2.0;
+pub const MARK_RADIUS: f32 = 4.0;
+pub const WINDOW_INSET_X: f32 = 10.0;
+pub const WINDOW_INSET_Y: f32 = 3.0;
+pub const GRIP_INSET: f32 = 4.0;
+pub const GRIP_TOP: f32 = 19.0;
+pub const GRIP_WIDTH: f32 = 4.0;
+pub const GRIP_HEIGHT: f32 = 13.0;
+pub const GRIP_RADIUS: f32 = 2.0;
+
+/// Where [`drawing_marks`] go.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DrawingMarks {
+    pub outline: Bounds,
+    pub window: Bounds,
+    /// The left one, then the right one.
+    pub grips: Vec<Bounds>,
+    pub line: f32,
+    pub radius: f32,
+    pub grip_radius: f32,
+}
+
+/// The marks of a chosen drawing whose cell starts at `cell_x`, `cell_width` wide, in the row whose
+/// top is at `row_top`.
+#[uniffi::export]
+pub fn drawing_marks(cell_x: f32, cell_width: f32, row_top: f32) -> DrawingMarks {
+    let outline = Bounds { x: cell_x - 1.0, y: row_top, width: (cell_width + 3.0).max(0.0), height: TIMELINE_ROW };
+    let window = Bounds {
+        x: outline.x + WINDOW_INSET_X,
+        y: row_top + WINDOW_INSET_Y,
+        width: (outline.width - 2.0 * WINDOW_INSET_X).max(0.0),
+        height: TIMELINE_ROW - 2.0 * WINDOW_INSET_Y,
+    };
+    let grip = |x: f32| Bounds { x, y: row_top + GRIP_TOP, width: GRIP_WIDTH, height: GRIP_HEIGHT };
+    DrawingMarks {
+        outline,
+        window,
+        grips: vec![grip(outline.x + GRIP_INSET), grip(outline.right() - GRIP_INSET - GRIP_WIDTH)],
+        line: MARK_LINE,
+        radius: MARK_RADIUS,
+        grip_radius: GRIP_RADIUS,
+    }
+}
+
 /// A layer's type badge: its disc is the foreground at this alpha over the row, its glyph the row's
 /// text colour at this one over the disc.
 pub const BADGE_DISC_ALPHA: f32 = 0.1;
@@ -806,6 +870,7 @@ pub struct ChromeSizes {
     pub layer_column: f32,
     pub frame_width: f32,
     pub cell_radius: f32,
+    pub column_line: f32,
     pub panel_width: f32,
     pub panel_header: f32,
     pub panel_row: f32,
@@ -932,6 +997,7 @@ pub fn chrome_sizes() -> ChromeSizes {
         layer_column: LAYER_COLUMN,
         frame_width: FRAME_WIDTH,
         cell_radius: CELL_RADIUS,
+        column_line: COLUMN_LINE,
         panel_width: PANEL_WIDTH,
         panel_header: PANEL_HEADER,
         panel_row: PANEL_ROW,
@@ -1252,6 +1318,32 @@ mod tests {
         assert_eq!(all.iter().map(|m| m.icon).collect::<Vec<_>>(), [Icon::LockClosed, Icon::AlphaLock, Icon::Fill]);
         assert_eq!(all.iter().map(|m| m.x).collect::<Vec<_>>(), [140.0, 176.0, 212.0]);
         assert_eq!(row_markers(false, true, false, ROW_EYE_X), vec![RowMarker { icon: Icon::AlphaLock, x: 132.0 }]);
+    }
+
+    #[test]
+    fn the_chosen_drawing_and_the_current_frame_are_marked_as_measured() {
+        // frame 1 at 80 wide: its cell from 221 (the cells' left at 220), 79 wide; the row from 969
+        let x = LAYER_COLUMN + frame_x(1, 80.0, 0.0);
+        assert_eq!(x, 221.0);
+        // the column, its tab and the selected row's box: 220–302
+        assert_eq!(current_frame_box(x, 80.0, 969.0), Bounds { x: 220.0, y: 969.0, width: 82.0, height: 50.0 });
+        let m = drawing_marks(x, cell_width(1, 80.0), 969.0);
+        assert_eq!(m.outline, Bounds { x: 220.0, y: 969.0, width: 82.0, height: 50.0 });
+        // the window: 230–292 × 972–1016, so 58 × 40 of picture inside its 2-point line (232–290 ×
+        // 974–1014)
+        assert_eq!(m.window, Bounds { x: 230.0, y: 972.0, width: 62.0, height: 44.0 });
+        let inside = (m.window.width - 2.0 * m.line, m.window.height - 2.0 * m.line);
+        assert_eq!(inside, (58.0, 40.0));
+        // the grips: 224–228 and 294–298, 988–1001
+        let grip = |x: f32| Bounds { x, y: 988.0, width: 4.0, height: 13.0 };
+        assert_eq!(m.grips, [grip(224.0), grip(294.0)]);
+        assert_eq!((m.line, m.radius, m.grip_radius), (2.0, 4.0, 2.0));
+        // a drawing over three frames: the outline from 220 to 462, the window to 452, the right
+        // grip at 454
+        let m = drawing_marks(x, cell_width(3, 80.0), 969.0);
+        assert_eq!((m.outline.x, m.outline.right(), m.window.right(), m.grips[1].x), (220.0, 462.0, 452.0, 454.0));
+        // a very narrow one: no window, never a negative one
+        assert_eq!(drawing_marks(x, cell_width(1, 5.0), 0.0).window.width, 0.0);
     }
 
     #[test]

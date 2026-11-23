@@ -50,14 +50,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     for f in first..=last {
         let x = x_of(f);
         let strong = (f - 1) % 4 == 0;
-        clip.rect_filled(
-            Rect::from_min_max(pos2(x - 1.0, ruler.bottom() - 10.0), pos2(x + 1.0, ruler.bottom())),
-            1,
-            c(if strong { theme().tick_strong } else { theme().tick }),
-        );
+        // the current frame's tab covers its own tick and the next frame's
+        if f != tl.frame && f != tl.frame.saturating_add(1) {
+            clip.rect_filled(
+                Rect::from_min_max(pos2(x - 1.0, ruler.bottom() - 10.0), pos2(x + 1.0, ruler.bottom())),
+                1,
+                c(if strong { theme().tick_strong } else { theme().tick }),
+            );
+        }
         let centre = pos2(x + fw / 2.0, ruler.top() + 15.0);
         if f == tl.frame {
-            let tab = Rect::from_min_max(pos2(x, ruler.top()), pos2(x + fw + 2.0, ruler.bottom() + 2.0));
+            let col = chrome::current_frame_box(x, fw, ruler.top());
+            let tab = Rect::from_min_max(pos2(col.x, ruler.top()), pos2(col.right(), ruler.bottom() + 2.0));
             clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(theme().accent1));
             clip.text(centre, Align2::CENTER_CENTER, f.to_string(), crate::ui::semibold(14.0), c(theme().background2));
         } else {
@@ -230,18 +234,17 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         paint_grid_cell(ui, session, state, &p, tl, m, at, cells);
     }
 
-    // the current frame's column: tinted above and below the selected row, whose cell stays clear
-    // inside an accent frame
-    let x = x_of(tl.frame);
-    let column = Rect::from_min_max(pos2(x, rows.top()), pos2(x + fw - 1.0, rows.bottom()));
+    // the current frame's column (the core's): accent sides down all of it, tinted between them
+    // above and below the selected row, whose box is framed
+    let col = chrome::current_frame_box(x_of(tl.frame), fw, rows.top());
+    let line = chrome::COLUMN_LINE;
+    let column = Rect::from_min_max(pos2(col.x, rows.top()), pos2(col.right(), rows.bottom()));
+    let inner = column.shrink2(vec2(line, 0.0));
     let selected = tl.rows.iter().position(|r| r.selected);
     if let Some(sel) = sel_row {
         key_rows(&clip, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of);
     }
-    let framed = selected.map(|sel| {
-        let y = y_of(sel);
-        Rect::from_min_size(pos2(x, y), vec2(fw - 1.0, chrome::TIMELINE_ROW))
-    });
+    let framed = selected.map(|sel| Rect::from_min_size(pos2(col.x, y_of(sel)), vec2(col.width, chrome::TIMELINE_ROW)));
     let tint = |r: Rect| {
         if r.height() > 0.0 {
             clip.rect_filled(r, 0, crate::ui::shade(theme().frame_shade));
@@ -250,26 +253,52 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     };
     match framed {
         Some(b) => {
-            tint(Rect::from_min_max(column.min, pos2(column.right(), b.top())));
-            tint(Rect::from_min_max(pos2(column.left(), b.bottom()), column.max));
+            tint(Rect::from_min_max(inner.min, pos2(inner.right(), b.top())));
+            tint(Rect::from_min_max(pos2(inner.left(), b.bottom()), inner.max));
         }
-        None => tint(column),
+        None => tint(inner),
     }
     if let Some(b) = framed {
-        clip.rect_stroke(b, 4, Stroke::new(2.0, c(theme().accent1)), StrokeKind::Inside);
+        clip.rect_stroke(b, chrome::CELL_RADIUS as u8, Stroke::new(line, c(theme().accent1)), StrokeKind::Inside);
     }
-    // the chosen drawing and those selected beside it: a dark ring round each, and grips on their
-    // ends to retime them (all together)
+    for side in [column.with_max_x(column.left() + line), column.with_min_x(column.right() - line)] {
+        clip.rect_filled(side, 0, c(theme().accent1));
+    }
+    // the chosen drawing and those selected beside it: the core's marks (an accent outline round
+    // the window its picture shows through, both edged dark, and grips on its ends to retime them
+    // all together); a selected group of rows' cell: its grips
     for (i, cell) in selected_cells.iter().filter(|(_, c)| !hidden(c.id)) {
         let d = cell_rect(*i, cell.start, cell.length);
         if d.top() >= rows.bottom() {
             continue;
         }
-        if !cell.group {
-            clip.rect_stroke(d.shrink(2.0), 3, Stroke::new(2.0, c(theme().retime)), StrokeKind::Inside);
+        let marks = (!cell.group).then(|| chrome::drawing_marks(d.left(), d.width(), d.top()));
+        if let Some(m) = &marks {
+            let rect = |b: &tooncraft_core::alert::Bounds| Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
+            let (outline, window) = (rect(&m.outline), rect(&m.window));
+            let outer = (m.radius + m.line / 2.0) as u8;
+            // the outline in the accent, then the cell again inside the window's line
+            clip.rect_filled(outline, outer, c(theme().accent1));
+            let info = tl.rows.get(*i).and_then(|r| r.cells.iter().find(|c| c.id == cell.id).map(|c| (r.index, c)));
+            if let Some((row, info)) = info {
+                let inside = clip.with_clip_rect(window.shrink(m.line).intersect(clip.clip_rect()));
+                drawing_cell(ui, session, state, &inside, row, info, d.min, cells);
+            }
+            for r in [outline, window].into_iter().filter(|r| r.width() > m.line) {
+                clip.rect_stroke(r, outer, Stroke::new(m.line, c(theme().retime)), StrokeKind::Inside);
+            }
+            for g in &m.grips {
+                clip.rect_filled(rect(g), m.grip_radius as u8, c(theme().retime));
+            }
         }
         for (end, handle) in grips(d) {
-            clip.rect_filled(Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)), 2, c(theme().retime));
+            if marks.is_none() {
+                clip.rect_filled(
+                    Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)),
+                    2,
+                    c(theme().retime),
+                );
+            }
             let response = ui.interact(handle, ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
             if response.drag_started() && session.retime_drawing_begin(cell.id, end) {
                 state.retime_from = response.interact_pointer_pos().map(|p| p.x);
@@ -617,8 +646,8 @@ fn strip_pictures(
 }
 
 /// Drawing `cell` of row `row` with its top left at `at`: one rounded grey cell over its frames,
-/// the paper (the checker) under its first picture, and its pictures along it; nothing when it is
-/// empty or outside `cull`.
+/// the paper (the checker) under its first picture, and its pictures along it (an empty drawing's
+/// paper with nothing on it); nothing when outside `cull`.
 #[allow(clippy::too_many_arguments)]
 fn drawing_cell(
     ui: &Ui,
@@ -632,8 +661,7 @@ fn drawing_cell(
 ) {
     let fw = chrome::FRAME_WIDTH;
     let whole = Rect::from_min_size(at, vec2(chrome::cell_width(cell.length, fw), chrome::TIMELINE_ROW));
-    // an empty drawing shows as an empty frame
-    if whole.right() < cull.left() || whole.left() > cull.right() || cell.clear {
+    if whole.right() < cull.left() || whole.left() > cull.right() {
         return;
     }
     p.rect_filled(whole, chrome::CELL_RADIUS, c(theme().cell_hold));

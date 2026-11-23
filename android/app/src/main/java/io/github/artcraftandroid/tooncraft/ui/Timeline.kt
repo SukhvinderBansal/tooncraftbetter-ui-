@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.CellInfo
 import io.github.artcraftandroid.tooncraft.core.GridCell
 import io.github.artcraftandroid.tooncraft.core.GridView
@@ -68,6 +71,8 @@ import io.github.artcraftandroid.tooncraft.core.StripPicture
 import io.github.artcraftandroid.tooncraft.core.Thumbnail
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
+import io.github.artcraftandroid.tooncraft.core.currentFrameBox
+import io.github.artcraftandroid.tooncraft.core.drawingMarks
 import io.github.artcraftandroid.tooncraft.core.fitPicture
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
@@ -507,15 +512,19 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     for (f in first..last) {
         val fx = x(f)
         val strong = (f - 1u) % 4u == 0u
-        drawRoundRect(
-            rgb(if (strong) t.tickStrong else t.tick),
-            topLeft = Offset(fx - u, rulerH - 10 * u),
-            size = Size(2 * u, 10 * u),
-            cornerRadius = CornerRadius(u),
-        )
+        // the current frame's tab covers its own tick and the next frame's
+        if (f != tl.frame && f != tl.frame + 1u) {
+            drawRoundRect(
+                rgb(if (strong) t.tickStrong else t.tick),
+                topLeft = Offset(fx - u, rulerH - 10 * u),
+                size = Size(2 * u, 10 * u),
+                cornerRadius = CornerRadius(u),
+            )
+        }
         val current = f == tl.frame
         if (current) {
-            drawRoundRect(rgb(t.accent1), topLeft = Offset(fx, 0f), size = Size((fw + 2) * u, rulerH + 2 * u), cornerRadius = CornerRadius(4 * u))
+            val tab = currentFrameBox(frameX(f, fw, scroll), fw, 0f)
+            drawRoundRect(rgb(t.accent1), topLeft = Offset(tab.x * u, 0f), size = Size(tab.width * u, rulerH + 2 * u), cornerRadius = CornerRadius(4 * u))
         }
         // 14 interface units, whatever the system's font size
         val style = TextStyle(
@@ -603,33 +612,58 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             val y = rowY(tl.rows.size)
             drawRect(Color.White, Offset(x(1u), y), Size(x(tl.length + 1u) - x(1u) - u, rowH - u))
         }
-        // the current frame's column, tinted round the selected row's cell, which is framed
-        val fx = x(tl.frame)
-        val colW = (fw - 1) * u
+        // the current frame's column (the core's): accent sides down all of it, tinted between them
+        // above and below the selected row, whose box is framed
+        val col = currentFrameBox(frameX(tl.frame, fw, scroll), fw, 0f)
+        val cx = col.x * u
+        val cw = col.width * u
+        val line = z.columnLine * u
         val sel = tl.rows.indexOfFirst { it.selected }
         val tint = { top: Float, bottom: Float ->
             if (bottom > top) {
-                drawRect(Color.Black.copy(alpha = t.frameShade.toFloat() / 255f), Offset(fx, top), Size(colW, bottom - top))
-                drawRect(rgb(t.accent1).copy(alpha = 0.4f), Offset(fx, top), Size(colW, bottom - top))
+                drawRect(Color.Black.copy(alpha = t.frameShade.toFloat() / 255f), Offset(cx + line, top), Size(cw - 2 * line, bottom - top))
+                drawRect(rgb(t.accent1).copy(alpha = 0.4f), Offset(cx + line, top), Size(cw - 2 * line, bottom - top))
             }
         }
         if (sel >= 0) {
             val by = rowY(sel)
             tint(rulerH, by)
             tint(by + rowH, size.height)
-            drawRoundRect(rgb(t.accent1), Offset(fx + u, by + u), Size(colW - 2 * u, rowH - 2 * u), CornerRadius(4 * u), style = Stroke(2 * u))
+            drawRoundRect(rgb(t.accent1), Offset(cx + line / 2, by + line / 2), Size(cw - line, rowH - line), CornerRadius(z.cellRadius * u), style = Stroke(line))
         } else {
             tint(rulerH, size.height)
         }
-        // the chosen drawing and those selected beside it (or a selected group of rows' cell): a dark
-        // ring round each, and grips on its ends to retime them
+        drawRect(rgb(t.accent1), Offset(cx, rulerH), Size(line, size.height - rulerH))
+        drawRect(rgb(t.accent1), Offset(cx + cw - line, rulerH), Size(line, size.height - rulerH))
+        // the chosen drawing and those selected beside it: the core's marks (an accent outline round
+        // the window its picture shows through, both edged dark, and grips on its ends to retime
+        // them); a selected group of rows' cell: its grips
         for ((i, cell) in gripCells(tl).filter { it.second.id !in hidden }) {
-            val dx = x(cell.start)
-            val dw = cellWidth(cell.length, fw) * u
             val by = rowY(i)
-            if (!cell.group) drawRoundRect(rgb(t.retime), Offset(dx + 3 * u, by + 3 * u), Size(dw - 6 * u, rowH - 6 * u), CornerRadius(3 * u), style = Stroke(2 * u))
-            for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
-                drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
+            if (cell.group) {
+                val dx = x(cell.start)
+                val dw = cellWidth(cell.length, fw) * u
+                for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
+                    drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
+                }
+                continue
+            }
+            drawingMarks(frameX(cell.start, fw, scroll), cellWidth(cell.length, fw), 0f).let { m ->
+                val mLine = m.line * u
+                val outer = CornerRadius((m.radius + m.line / 2) * u)
+                fun box(b: Bounds) = Rect(b.x * u, by + b.y * u, (b.x + b.width) * u, by + (b.y + b.height) * u)
+                val o = box(m.outline)
+                val win = box(m.window)
+                val band = Path().apply {
+                    fillType = PathFillType.EvenOdd
+                    addRoundRect(RoundRect(o, outer))
+                    if (win.width > 0f) addRoundRect(RoundRect(win, outer))
+                }
+                drawPath(band, rgb(t.accent1))
+                for (r in listOf(o, win).filter { it.width > mLine }) {
+                    drawRoundRect(rgb(t.retime), Offset(r.left + mLine / 2, r.top + mLine / 2), Size(r.width - mLine, r.height - mLine), CornerRadius(m.radius * u), style = Stroke(mLine))
+                }
+                for (g in m.grips) drawRoundRect(rgb(t.retime), Offset(g.x * u, by + g.y * u), Size(g.width * u, g.height * u), CornerRadius(m.gripRadius * u))
             }
         }
         // the held cell grown in its place
@@ -667,12 +701,11 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     }
 }
 
-/** Drawing [cell] of row [row] with its top left at [x], [y] (pixels), at [alpha]: one rounded grey cell over its frames, the paper (the checker) under its first picture, and its pictures along it. */
+/** Drawing [cell] of row [row] with its top left at [x], [y] (pixels), at [alpha]: one rounded grey cell over its frames, the paper (the checker) under its first picture, and its pictures along it (an empty drawing's paper with nothing on it). */
 private fun DrawScope.drawingCell(s: Session, thumbs: Thumbs, row: Int, cell: CellInfo, x: Float, y: Float, fw: Float, alpha: Float) {
     val u = density
     val rowH = Look.sizes.timelineRow * u
     val w = cellWidth(cell.length, fw) * u
-    if (cell.clear) return // an empty drawing shows as an empty frame
     if (x > size.width || x + w < 0f) return
     drawRoundRect(rgb(Look.theme.cellHold), Offset(x, y), Size(w, rowH), CornerRadius(Look.sizes.cellRadius * u), alpha = alpha)
     val strip = s.drawingStrip(row.toUInt(), cell.id, fw)

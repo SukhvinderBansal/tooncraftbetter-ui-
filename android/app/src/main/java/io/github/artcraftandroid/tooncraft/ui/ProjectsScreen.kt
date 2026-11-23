@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -62,6 +63,8 @@ import io.github.artcraftandroid.tooncraft.core.ProjectsSizes
 import io.github.artcraftandroid.tooncraft.core.SortOrder
 import io.github.artcraftandroid.tooncraft.core.TapOutcome
 import io.github.artcraftandroid.tooncraft.core.ViewMode
+import io.github.artcraftandroid.tooncraft.core.alertLayout
+import io.github.artcraftandroid.tooncraft.core.alertSizes
 import io.github.artcraftandroid.tooncraft.core.coreVersion
 import io.github.artcraftandroid.tooncraft.core.descriptionFrame
 import io.github.artcraftandroid.tooncraft.core.gridLayout
@@ -630,29 +633,42 @@ private fun HelpCard(w: Float, h: Float, onClose: () -> Unit) {
     }
 }
 
-/** A centred alert: a title, a message, and buttons (true for a destructive one). */
+/**
+ * A centred alert: a title, a message, and buttons (true for a destructive one). The title and the
+ * message are wrapped here at the core's width, line by line, and the core lays the card, the
+ * lines and the buttons out from how many lines each took (`alert`).
+ */
 @Composable
 fun Alert(w: Float, h: Float, title: String, message: String, buttons: List<Pair<String, Boolean>>, onPick: (Int) -> Unit) {
     val k = Look.projects
-    val z = Projects.sizes
+    val a = remember { alertSizes() }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = k.dim)).blockTouches())
-    val cardW = 280f
-    val cardH = 20f + 24f + 8f + 40f + 20f + 44f
-    val left = (w - cardW) / 2f
-    val top = (h - cardH) / 2f
-    Box(Modifier.offset(left.dp, top.dp).size(cardW.dp, cardH.dp).background(rgb(k.sheet), RoundedCornerShape(z.sheetRadius.dp)))
-    TextAt(left + cardW / 2f, top + 32f, title, 17f, rgb(k.title), FontWeight.SemiBold, Alignment.Center, cardW)
-    Box(Modifier.offset((left + 20f).dp, (top + 52f).dp).size((cardW - 40f).dp, 40.dp), contentAlignment = Alignment.TopCenter) {
-        Text(message, color = rgb(k.caption), fontSize = units(14f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    fun style(size: Float, weight: FontWeight) = TextStyle(fontSize = with(density) { size.dp.toSp() }, fontFamily = Look.family, fontWeight = weight)
+    val wrap = Constraints(maxWidth = with(density) { a.textWidth.dp.roundToPx() })
+    fun lines(text: String, size: Float, weight: FontWeight): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val r = measurer.measure(text, style(size, weight), constraints = wrap)
+        return (0 until r.lineCount).map { text.substring(r.getLineStart(it), r.getLineEnd(it, visibleEnd = true)) }
     }
-    val n = buttons.size.coerceAtLeast(1)
-    val bw = (cardW - 40f - 10f * (n - 1)) / n
-    buttons.forEachIndexed { i, (label, destructive) ->
-        At(left + 20f + i * (bw + 10f), top + cardH - 20f - 36f, bw, 36f) {
+    val titleLines = lines(title, a.titleSize, FontWeight.SemiBold)
+    val messageLines = lines(message, a.messageSize, FontWeight.Normal)
+    val labels = buttons.map { (label, _) -> measurer.measure(label, style(a.buttonTextSize, FontWeight.Normal)).size.width / density.density }
+    val l = alertLayout(w, h, titleLines.size.toUInt(), messageLines.size.toUInt(), labels)
+    val card = l.card
+    val shape = RoundedCornerShape(a.radius.dp)
+    Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).background(rgb(k.alertFill), shape).border(a.edge.dp, rgb(k.alertEdge), shape))
+    // each line as wrapped, by the middle of its capitals (the box a little wider so none is cut)
+    titleLines.zip(l.titleMids).forEach { (line, mid) -> TextAt(l.textX, mid, line, a.titleSize, rgb(k.alertTitle), FontWeight.SemiBold, width = a.textWidth + 20f) }
+    messageLines.zip(l.messageMids).forEach { (line, mid) -> TextAt(l.textX, mid, line, a.messageSize, rgb(k.alertMessage), width = a.textWidth + 20f) }
+    buttons.zip(l.buttons).forEachIndexed { i, (button, b) ->
+        val (label, destructive) = button
+        At(b.x, b.y, b.width, b.height) {
             Box(
-                Modifier.fillMaxSize().background(rgb(if (destructive) 0xC1453Cu else k.cancel), RoundedCornerShape(z.cancelRadius.dp)).clickable { onPick(i) },
+                Modifier.fillMaxSize().background(rgb(k.alertButton), RoundedCornerShape(50)).clickable { onPick(i) },
                 contentAlignment = Alignment.Center,
-            ) { Text(label, color = if (destructive) Color.White else rgb(Look.theme.text), fontSize = units(17f), fontFamily = Look.family) }
+            ) { Text(label, color = rgb(if (destructive) k.alertDestructive else k.alertLabel), fontSize = units(a.buttonTextSize), fontFamily = Look.family, maxLines = 1) }
         }
     }
 }

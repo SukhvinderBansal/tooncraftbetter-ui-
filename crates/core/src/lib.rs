@@ -10,6 +10,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod alert;
 mod blend_api;
 mod bone_api;
 mod brush_api;

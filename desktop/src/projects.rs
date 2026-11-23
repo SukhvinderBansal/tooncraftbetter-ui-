@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use crate::ui::looks;
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use tooncraft_core::alert;
 use tooncraft_core::library::{self, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary};
 use tooncraft_core::projects as pj;
 use tooncraft_core::{ItemKind, SortOrder, TapOutcome, ViewMode};
@@ -845,29 +846,52 @@ fn alert_in(
     p.rect_filled(screen, 0, Color32::from_black_alpha((looks().dim * 255.0) as u8));
     let area = egui::Area::new(ui.scope_id().with(("sink", title))).order(order).fixed_pos(screen.min);
     area.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
-    let galley = p.layout(message.to_owned(), regular(14.0), c(looks().caption), 240.0);
-    let h = 20.0 + 24.0 + 8.0 + galley.size().y + 20.0 + 44.0;
-    let card = Rect::from_center_size(screen.center(), vec2(280.0, h));
-    p.rect_filled(card, pj::SHEET_RADIUS, c(looks().sheet));
-    text(&p, pos2(card.center().x, card.top() + 32.0), Align2::CENTER_CENTER, title, semibold(17.0), c(looks().title));
-    p.galley(pos2(card.center().x - galley.size().x / 2.0, card.top() + 52.0), galley.clone(), c(looks().caption));
-    let n = buttons.len().max(1) as f32;
-    let bw = (card.width() - 40.0 - 10.0 * (n - 1.0)) / n;
-    let mut picked = None;
-    for (i, (label, destructive)) in buttons.iter().enumerate() {
-        let r = Rect::from_min_size(
-            pos2(card.left() + 20.0 + i as f32 * (bw + 10.0), card.bottom() - 20.0 - 36.0),
-            vec2(bw, 36.0),
-        );
-        p.rect_filled(r, pj::CANCEL_RADIUS, c(if *destructive { 0xC1453C } else { looks().cancel }));
+    // the title and the message wrapped at the core's width, line by line; the core lays the card,
+    // the lines and the buttons out from how many lines each took
+    let a = alert::alert_sizes();
+    let k = looks();
+    let lines = |text: &str, font: FontId| -> Vec<String> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let galley = p.layout(text.to_owned(), font, Color32::WHITE, a.text_width);
+        galley.rows.iter().map(|r| r.row.text()).collect()
+    };
+    let title_lines = lines(title, semibold(a.title_size));
+    let message_lines = lines(message, regular(a.message_size));
+    let label = |l: &str| p.layout_no_wrap(l.to_owned(), regular(a.button_text_size), Color32::WHITE).size().x;
+    let widths = buttons.iter().map(|(l, _)| label(l)).collect();
+    let l = alert::alert_layout(
+        screen.width(),
+        screen.height(),
+        title_lines.len() as u32,
+        message_lines.len() as u32,
+        widths,
+    );
+    let place = |b: &alert::Bounds| Rect::from_min_size(screen.min + vec2(b.x, b.y), vec2(b.width, b.height));
+    let card = place(&l.card);
+    p.rect_filled(card, a.radius as u8, c(k.alert_fill));
+    p.rect_stroke(card, a.radius as u8, Stroke::new(a.edge, c(k.alert_edge)), StrokeKind::Inside);
+    let left = screen.left() + l.text_x;
+    for (line, mid) in title_lines.iter().zip(&l.title_mids) {
+        text(&p, pos2(left, screen.top() + mid), Align2::LEFT_CENTER, line, semibold(a.title_size), c(k.alert_title));
+    }
+    for (line, mid) in message_lines.iter().zip(&l.message_mids) {
         text(
             &p,
-            r.center(),
-            Align2::CENTER_CENTER,
-            label,
-            regular(17.0),
-            c(if *destructive { 0xFFFFFF } else { theme().text }),
+            pos2(left, screen.top() + mid),
+            Align2::LEFT_CENTER,
+            line,
+            regular(a.message_size),
+            c(k.alert_message),
         );
+    }
+    let mut picked = None;
+    for (i, ((label, destructive), b)) in buttons.iter().zip(&l.buttons).enumerate() {
+        let r = place(b);
+        p.rect_filled(r, (r.height() / 2.0) as u8, c(k.alert_button));
+        let ink = if *destructive { k.alert_destructive } else { k.alert_label };
+        text(&p, r.center(), Align2::CENTER_CENTER, label, regular(a.button_text_size), c(ink));
         let area = egui::Area::new(ui.scope_id().with(("alert button", title, i))).order(order).fixed_pos(r.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner {
             picked = Some(i);

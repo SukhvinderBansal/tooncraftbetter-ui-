@@ -2191,6 +2191,10 @@ fn projects_scene(
         match scene {
             "projects-list" => library.set_view_mode(tooncraft_core::ViewMode::List),
             "projects-select" => library.long_press("Demo.tsproj".into()),
+            "projects-delete" => {
+                library.long_press("Demo.tsproj".into());
+                st.confirm_delete = true;
+            }
             "projects-selectmode" => library.set_selecting(true),
             "projects-view" => st.popover = Some(crate::projects::Pop::View),
             "projects-help" => st.popover = Some(crate::projects::Pop::Help),

@@ -178,6 +178,15 @@ pub struct ProjectsColours {
     pub cancel: u32,
     pub create: u32,
     pub create_text: u32,
+    /// Every alert (`alert`): the card and its hairline edge, a button, the title, the message, a
+    /// button's label and a destructive one's.
+    pub alert_fill: u32,
+    pub alert_edge: u32,
+    pub alert_button: u32,
+    pub alert_title: u32,
+    pub alert_message: u32,
+    pub alert_label: u32,
+    pub alert_destructive: u32,
 }
 
 pub const COLOURS: ProjectsColours = ProjectsColours {
@@ -220,6 +229,13 @@ pub const COLOURS: ProjectsColours = ProjectsColours {
     cancel: 0x373737,
     create: 0x59828C,
     create_text: 0xDFE3E4,
+    alert_fill: 0x181818,
+    alert_edge: 0x343434,
+    alert_button: 0x313131,
+    alert_title: 0xF3F3F3,
+    alert_message: 0xA2A2A2,
+    alert_label: 0xFFFFFF,
+    alert_destructive: 0xFE4346,
 };
 
 /// The projects screen in the light theme: the same recipe over the light grounds.
@@ -263,6 +279,14 @@ pub const COLOURS_LIGHT: ProjectsColours = ProjectsColours {
     cancel: 0xC0C0C0,
     create: 0x1E7DF2,
     create_text: 0xE9F2FE,
+    // not measured: a light card, its buttons a step darker, dark text, the light theme's red
+    alert_fill: 0xF2F2F2,
+    alert_edge: 0xDADADA,
+    alert_button: 0xE1E1E1,
+    alert_title: 0x101010,
+    alert_message: 0x6E6E6E,
+    alert_label: 0x101010,
+    alert_destructive: 0xFF383C,
 };
 
 /// The projects screen's colours in the theme Settings picks (`light`: Light).

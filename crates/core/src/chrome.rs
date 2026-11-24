@@ -552,6 +552,9 @@ pub struct EditorMenuRow {
     pub label: String,
     pub icon: crate::icons::Icon,
     pub group: u32,
+    /// The side of the box its icon is drawn in (centred on the row's icon place), so that its ink
+    /// is the size measured on that row.
+    pub icon_box: f32,
 }
 
 /// The editor menu's rows: Projects and Library (not on a `wide` screen, whose bar shows them as
@@ -559,22 +562,49 @@ pub struct EditorMenuRow {
 #[uniffi::export]
 pub fn editor_menu(wide: bool) -> Vec<EditorMenuRow> {
     use crate::icons::Icon;
-    let groups: [&[(&str, Icon)]; 4] = [
-        &[("Projects", Icon::ActionGroup), ("Library", Icon::ActionGroup)],
-        &[("Export", Icon::ActionShare), ("Settings", Icon::SettingsGeneral), ("Help", Icon::Help)],
-        &[("Flip Canvas X", Icon::FlipAcross), ("Flip Canvas Y", Icon::FlipDown)],
-        &[("Enable Guides", Icon::Guides), ("Enable Ruler", Icon::Ruler), ("Edit Guides", Icon::Properties)],
+    // each icon's box: the reference's ink measures 22 × 18 (the folders), 17 × 22 (Export),
+    // 22 × 22 (Settings, Help, Ruler), 20 × 20 (the flips), 21 × 21 (the grid), 21 × 18 (Edit
+    // Guides); our drawings reach those in these boxes
+    let groups: [&[(&str, Icon, f32)]; 4] = [
+        &[("Projects", Icon::ActionGroup, 44.0), ("Library", Icon::ActionGroup, 44.0)],
+        &[("Export", Icon::ActionShare, 40.0), ("Settings", Icon::SettingsGeneral, 37.0), ("Help", Icon::Help, 44.0)],
+        &[("Flip Canvas X", Icon::FlipAcross, 37.0), ("Flip Canvas Y", Icon::FlipDown, 37.0)],
+        &[
+            ("Enable Guides", Icon::Guides, 42.0),
+            ("Enable Ruler", Icon::Ruler, 36.0),
+            ("Edit Guides", Icon::Properties, 44.0),
+        ],
     ];
     let skip = usize::from(wide);
     let shown = groups.iter().skip(skip).enumerate();
     shown
         .flat_map(|(g, rows)| {
-            rows.iter().map(move |(label, icon)| EditorMenuRow {
+            rows.iter().map(move |(label, icon, side)| EditorMenuRow {
                 label: (*label).to_owned(),
                 icon: *icon,
                 group: g as u32,
+                icon_box: *side,
             })
         })
+        .collect()
+}
+
+/// A word of the wide top bar (the menu's first items, then Actions): its label centred in a frame
+/// from `x`, `width` across, the bar's height.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BarWord {
+    pub label: String,
+    pub x: f32,
+    pub width: f32,
+}
+
+/// The wide top bar's words where they were measured: Projects, Library and Actions in frames 72,
+/// 63 and 67 across from x 20, 111 and 194 (Actions' middle at 227.5, where its menu's arrow points).
+#[uniffi::export]
+pub fn wide_bar_words() -> Vec<BarWord> {
+    [("Projects", 20.0, 72.0), ("Library", 111.0, 63.0), ("Actions", 194.0, 67.0)]
+        .into_iter()
+        .map(|(label, x, width)| BarWord { label: label.to_owned(), x, width })
         .collect()
 }
 
@@ -1502,6 +1532,50 @@ mod tests {
         assert_eq!(editor_menu_card(700.0, 50.0, 744.0, false).right(), 734.0);
         // each icon's middle 27 in, as measured on every row; labels 53.5 in
         assert_eq!((EDITOR_MENU_ICON_X, EDITOR_MENU_LABEL_X), (27.0, 53.5));
+        // the icons' ink in their boxes against the capture's, in points: our drawings' extents (each
+        // line segment a band its width across, flat at its ends; discs; fills), within 2.5 (our own
+        // drawings' proportions differ from the reference's by up to that: Edit Guides' sliders are
+        // 2.2 lower)
+        let measured = [(22.0, 18.0), (22.0, 18.0), (17.0, 22.0), (22.0, 22.0), (22.0, 22.0)];
+        let measured =
+            measured.into_iter().chain([(20.0, 20.0), (20.0, 20.0), (21.0, 21.0), (22.0, 22.0), (21.0, 18.0)]);
+        for (row, (w, h)) in rows.iter().zip(measured) {
+            let mut corners: Vec<(f32, f32)> = Vec::new();
+            for s in crate::icons::icon_shapes(row.icon) {
+                match s {
+                    crate::icons::IconShape::Line { points, width, .. } => {
+                        let pts: Vec<(f32, f32)> = points.chunks(2).map(|p| (p[0], p[1])).collect();
+                        for seg in pts.windows(2) {
+                            let ((ax, ay), (bx, by)) = (seg[0], seg[1]);
+                            let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt().max(1e-6);
+                            let (nx, ny) = (-(by - ay) / len * width / 2.0, (bx - ax) / len * width / 2.0);
+                            corners.extend([
+                                (ax + nx, ay + ny),
+                                (ax - nx, ay - ny),
+                                (bx + nx, by + ny),
+                                (bx - nx, by - ny),
+                            ]);
+                        }
+                    }
+                    crate::icons::IconShape::Fill { points, .. } => {
+                        corners.extend(points.chunks(2).map(|p| (p[0], p[1])))
+                    }
+                    crate::icons::IconShape::Disc { x, y, radius, .. } => {
+                        corners.extend([(x - radius, y - radius), (x + radius, y + radius)]);
+                    }
+                }
+            }
+            let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.0), hi.max(c.0)));
+            let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), c| (lo.min(c.1), hi.max(c.1)));
+            let k = row.icon_box / 50.0;
+            let (iw, ih) = ((x1 - x0) * k, (y1 - y0) * k);
+            assert!((iw - w).abs() <= 2.5 && (ih - h).abs() <= 2.5, "{}: {iw} x {ih}, measured {w} x {h}", row.label);
+        }
+        // the wide bar's words: Actions' middle where the capture's menu points
+        let words = wide_bar_words();
+        assert_eq!(words.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["Projects", "Library", "Actions"]);
+        let actions = &words[2];
+        assert_eq!(actions.x + actions.width / 2.0, 227.5);
     }
 
     #[test]

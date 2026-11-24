@@ -514,13 +514,19 @@ fn notice(ui: &Ui, state: &mut UiState, canvas: Rect, now: f64) {
 fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {
     let wide = bar.width() > chrome::WIDE_SCREEN;
     if wide {
-        let mut x = bar.left() + 20.0;
-        for (label, id) in [("Projects", "projects"), ("Library", "library"), ("Actions", "actions")] {
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(16.0), c(theme().icon));
-            let w = galley.size().x + 12.0;
-            let r = Rect::from_min_size(pos2(x, bar.top()), vec2(w, chrome::TOP_BAR));
+        // the core's words, each centred in its measured frame
+        for word in chrome::wide_bar_words() {
+            let id = word.label.to_lowercase();
+            let id = id.as_str();
+            let r = Rect::from_min_size(pos2(bar.left() + word.x, bar.top()), vec2(word.width, chrome::TOP_BAR));
             let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
-            ui.painter().galley(pos2(x + 6.0, r.center().y - galley.size().y / 2.0), galley, c(theme().icon));
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                &word.label,
+                FontId::proportional(16.0),
+                c(theme().icon),
+            );
             if id == "actions" {
                 state.menu_anchor = pos2(r.center().x, bar.bottom());
             }
@@ -535,7 +541,6 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
                 state.clip_library.open(session);
                 state.popover = Some(Popover::Library);
             }
-            x += w + 20.0;
         }
     } else {
         let r = Rect::from_min_size(bar.min, vec2(chrome::BUTTON, chrome::BUTTON));
@@ -832,7 +837,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 let line = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), chrome::MENU_ROW));
                 let icon = Rect::from_center_size(
                     pos2(r.left() + chrome::EDITOR_MENU_ICON_X, line.center().y),
-                    vec2(chrome::EDITOR_MENU_ICON, chrome::EDITOR_MENU_ICON),
+                    vec2(row.icon_box, row.icon_box),
                 );
                 crate::icons::draw_on(&p, icon, row.icon, c(theme().menu_label), c(theme().background3));
                 p.text(

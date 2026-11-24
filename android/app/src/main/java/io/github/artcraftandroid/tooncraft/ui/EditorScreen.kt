@@ -54,6 +54,7 @@ import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.editorMenu
 import io.github.artcraftandroid.tooncraft.core.editorMenuCard
+import io.github.artcraftandroid.tooncraft.core.wideBarWords
 import io.github.artcraftandroid.tooncraft.core.keyRowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowAddLabel
@@ -446,10 +447,10 @@ private fun TopBar(
     val t = Look.theme
     val z = Look.sizes
     if (w > z.wideScreen) {
-        // wide: the menu's first items as words
-        var x = 20f
-        for ((text, width) in WIDE_WORDS) {
-            At(x, 0f, width, z.topBar) {
+        // wide: the menu's first items as words, where the core puts them
+        for (word in wideBarWords()) {
+            val text = word.label
+            At(word.x, 0f, word.width, z.topBar) {
                 Box(Modifier.fillMaxSize().clickable {
                     when (text) {
                         "Actions" -> onMenu()
@@ -460,7 +461,6 @@ private fun TopBar(
                     Label(text, 16f, rgb(t.icon))
                 }
             }
-            x += width + 20f
         }
     } else {
         At(0f, 0f, z.button, z.button) { IconButton(Icon.BURGER, modifier = Modifier.fillMaxSize(), onClick = onMenu) }
@@ -682,9 +682,6 @@ fun Scrim(onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
 }
 
-/** The wide top bar's words (the menu's first items, then Actions) and their frames' widths. */
-private val WIDE_WORDS = listOf("Projects" to 72f, "Library" to 63f, "Actions" to 67f)
-
 /**
  * The editor's menu (the core's rows and card), hung by its arrow under the burger, or on a wide
  * screen ([w] across) under Actions, without Projects and Library: each row's icon and label.
@@ -695,7 +692,7 @@ private fun MenuPopover(words: GuideMenu, w: Float, onPick: (String) -> Unit, on
     val z = Look.sizes
     Scrim(onClose)
     val wide = w > z.wideScreen
-    val tipX = if (wide) 20f + WIDE_WORDS.dropLast(1).sumOf { (it.second + 20f).toDouble() }.toFloat() + WIDE_WORDS.last().second / 2f else z.button / 2f
+    val tipX = if (wide) wideBarWords().last().let { it.x + it.width / 2f } else z.button / 2f
     val tip = Offset(tipX, z.topBar)
     val rows = editorMenu(wide)
     val card = editorMenuCard(tip.x, tip.y, w, wide)
@@ -728,7 +725,7 @@ private fun MenuPopover(words: GuideMenu, w: Float, onPick: (String) -> Unit, on
         }
         val top = y
         Box(Modifier.offset(card.x.dp, top.dp).size(card.width.dp, z.menuRow.dp).clickable { onPick(row.label) })
-        At(card.x + z.editorMenuIconX - z.editorMenuIcon / 2f, top + z.menuRow / 2f - z.editorMenuIcon / 2f, z.editorMenuIcon, z.editorMenuIcon) {
+        At(card.x + z.editorMenuIconX - row.iconBox / 2f, top + z.menuRow / 2f - row.iconBox / 2f, row.iconBox, row.iconBox) {
             Canvas(Modifier.fillMaxSize()) { drawIcon(row.icon, rgb(t.menuLabel), rgb(t.background3)) }
         }
         At(card.x + z.editorMenuLabelX, top, card.width - z.editorMenuLabelX, z.menuRow) {

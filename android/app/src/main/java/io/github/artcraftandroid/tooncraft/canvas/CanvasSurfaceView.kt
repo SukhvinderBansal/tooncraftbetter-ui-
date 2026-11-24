@@ -2,6 +2,7 @@ package io.github.artcraftandroid.tooncraft.canvas
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.text.InputType
 import android.util.Log
 import android.view.KeyEvent
@@ -33,6 +34,8 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     /** The keyboard shows for a text being edited; what the input method last heard of it. */
     private var keyboard = false
     private var told: TextInputState? = null
+    /** Takes the pipette up once a pointer held still has waited long enough. */
+    private var holdCheck: Runnable? = null
 
     /** The input method is in the middle of a batch of changes: it hears of them when the batch ends. */
     var inputBatch = 0
@@ -178,9 +181,16 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                 }
                 send(e, i, Phase.MOVE)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(e, e.actionIndex, Phase.UP)
+            // a touch the system took for a palm is called off, not lifted
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                send(e, e.actionIndex, if (canceled(e)) Phase.CANCEL else Phase.UP)
             MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(e, i, Phase.CANCEL)
             else -> return false
+        }
+        // a pointer held still takes the pipette up when its time comes (the core says when)
+        holdCheck?.let { removeCallbacks(it) }
+        holdCheck = vm.session.touchDue()?.let { due ->
+            Runnable { if (vm.session.touchTick()) vm.changed() }.also { postDelayed(it, (due * 1000.0).toLong() + 1) }
         }
         // the bars show what a stroke or tap changed once it ends (undo, the drawing's thumbnail)
         if (e.actionMasked != MotionEvent.ACTION_MOVE) vm.changed() else vm.moved()
@@ -202,6 +212,9 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             if (pen) e.getOrientation(i) else 0f,
         )
     }
+
+    private fun canceled(e: MotionEvent): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (e.flags and MotionEvent.FLAG_CANCELED) != 0
 
     private fun kind(e: MotionEvent, i: Int): PointerKind = when (e.getToolType(i)) {
         MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> PointerKind.PEN

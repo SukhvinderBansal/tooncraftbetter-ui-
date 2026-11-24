@@ -179,6 +179,10 @@ fun EditorScreen(vm: CanvasViewModel) {
         MeshGizmoOverlay(s, vm)
         // the text tool's box over the text being edited
         TextGizmoOverlay(s, vm)
+        // the pipette's loupe while the pipette is in hand
+        PipetteLoupeOverlay(s, vm)
+        // the page flip's number wheel while three fingers flip through the frames
+        PageFlipWheelOverlay(s, vm)
 
         if (fullscreen) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {

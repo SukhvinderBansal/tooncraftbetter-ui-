@@ -330,6 +330,20 @@ mod tests {
         e
     }
 
+    /// The points `pts` with more put in between, a pixel apart, as a pen gives them.
+    fn dense(pts: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        let mut out = pts.first().copied().into_iter().collect::<Vec<_>>();
+        for w in pts.windows(2) {
+            let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+            let n = (x1 - x0).hypot(y1 - y0).ceil().max(1.0) as usize;
+            out.extend((1..=n).map(|i| {
+                let t = i as f32 / n as f32;
+                (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+            }));
+        }
+        out
+    }
+
     fn drag(e: &mut Editor, pts: &[(f32, f32)]) -> bool {
         let v = e.view().to_screen();
         let mut it = pts.iter().map(|&(x, y)| v.apply(Vec2::new(x, y)));
@@ -453,7 +467,7 @@ mod tests {
         with_mode(&mut e, BrushMode::VectorStroke);
         e.set_brush_size(0.01);
         // a closed box of lines: one path layer in a new group
-        drag(&mut e, &[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]);
+        drag(&mut e, &dense(&[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]));
         let made = |n: &str, d: usize, p: bool| (n.to_owned(), d, p);
         assert_eq!(tree(&e), [made("Layer 2", 0, false), made("Shape 1", 1, true), made("Layer 1", 0, false)]);
         let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
@@ -500,7 +514,7 @@ mod tests {
         with_mode(&mut e, BrushMode::VectorStroke);
         e.set_brush_size(0.01);
         // a closed box of lines
-        drag(&mut e, &[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]);
+        drag(&mut e, &dense(&[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]));
         e.set_colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
         e.tap_tool(Tool::Fill);
         // inside: a new filled shape under the line

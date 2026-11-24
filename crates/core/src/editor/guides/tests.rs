@@ -351,7 +351,14 @@ fn strokes_paint_while_the_page_is_open() {
     e.edit_guides();
     assert!(e.choose_effect_option(true, GUIDES_CARD, EffectControl::GuideType, 5));
     assert!(e.choose_effect_option(true, GUIDES_CARD, EffectControl::GuideSymmetryMode, 1));
-    stroke(&mut e, &[Vec2::new(300.0, 200.0), Vec2::new(500.0, 260.0), Vec2::new(700.0, 200.0)]);
+    // a pen's samples a pixel apart (the brush's smoothing trails a few behind)
+    let path: Vec<Vec2> = (0..=400)
+        .map(|i| {
+            let x = 300.0 + i as f32;
+            Vec2::new(x, 260.0 - (x - 500.0).abs() * 0.3)
+        })
+        .collect();
+    stroke(&mut e, &path);
     assert!(alpha(&e, 500, 260) > 0);
     assert!(alpha(&e, 1920 - 500, 260) > 0);
 }

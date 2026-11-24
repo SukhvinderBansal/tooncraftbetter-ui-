@@ -151,7 +151,8 @@ impl Smudge {
                         continue;
                     }
                     if let Some(g) = grain {
-                        c *= 1.0 - depth + depth * self.look.grain_at(g, px - dab.grain_x, py - dab.grain_y);
+                        let (gx, gy) = self.look.stamp_grain_point(g, dab, (cos, sin), px, py);
+                        c *= 1.0 - depth + depth * self.look.grain_at(g, gx, gy);
                     }
                     let k = (c * k0).min(1.0);
                     if k <= 0.0 {

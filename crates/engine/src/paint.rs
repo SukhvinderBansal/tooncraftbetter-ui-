@@ -12,8 +12,7 @@
 //! their colour in a colour buffer kept beside the mask.
 
 use crate::brush::blend;
-use crate::brush::stroke::fall_off_at;
-use crate::brush::textures::{self, BrushTexture, SIDE, TextureKind};
+use crate::brush::textures::{self, BrushTexture, TextureKind};
 use crate::brush::{BlendMode, BrushSettings, Dab, GrainMode, dab_coverage};
 use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
@@ -36,12 +35,11 @@ pub(crate) struct Look {
     inverted: bool,
     flip_x: bool,
     flip_y: bool,
-    fall_off: f32,
     anti_aliasing: bool,
     /// None for no grain (the plain one).
     grain: Option<&'static BrushTexture>,
     grain_per_stroke: bool,
-    /// The grain picture's side on the canvas, pixels.
+    /// The grain picture's side on the canvas, pixels: its own size times the scale.
     grain_tile: f32,
     grain_inverted: bool,
     brightness: f32,
@@ -60,11 +58,10 @@ impl Look {
             inverted: b.shape_inverted,
             flip_x: b.shape_flip_x,
             flip_y: b.shape_flip_y,
-            fall_off: b.fall_off,
             anti_aliasing: b.anti_aliasing,
             grain: (grain.side() > 1).then_some(grain),
             grain_per_stroke: b.grain_mode == GrainMode::PerStroke,
-            grain_tile: SIDE as f32 * b.grain_scale.clamp(0.1, 10.0),
+            grain_tile: grain.side().max(1) as f32 * b.grain_scale.clamp(0.1, 10.0),
             grain_inverted: b.grain_inverted,
             brightness: b.grain_brightness.clamp(-1.0, 1.0),
             contrast: b.grain_contrast.clamp(-1.0, 1.0),
@@ -73,13 +70,37 @@ impl Look {
         }
     }
 
-    /// The grain's value at canvas point (`x`, `y`) from the grain's origin.
+    /// The grain's value at (`x`, `y`) (pixels of the grain's own size from its origin): inverted
+    /// when asked, its brightness added, then its contrast's curve.
     pub(crate) fn grain_at(&self, grain: &BrushTexture, x: f32, y: f32) -> f32 {
         let mut g = grain.sample(x / self.grain_tile, y / self.grain_tile);
         if self.grain_inverted {
             g = 1.0 - g;
         }
-        ((g - 0.5) * (1.0 + self.contrast) + 0.5 + self.brightness).clamp(0.0, 1.0)
+        let g = (g + self.brightness).clamp(0.0, 1.0);
+        const K: f32 = 259.0 / 255.0;
+        let c = self.contrast.clamp(-1.0, 1.0);
+        ((g - 0.5) * K * (1.0 + c) / (K - c) + 0.5).clamp(0.0, 1.0)
+    }
+
+    /// Where a stamp's grain is read at canvas point (`px`, `py`) in it (for [`Look::grain_at`]):
+    /// as far as the stamp's movement fixed to the canvas, the rest fixed to the stamp (one grain
+    /// picture across the stamp at a scale of 1).
+    pub(crate) fn stamp_grain_point(
+        &self,
+        grain: &BrushTexture,
+        dab: &Dab,
+        (cos, sin): (f32, f32),
+        px: f32,
+        py: f32,
+    ) -> (f32, f32) {
+        let r = dab.radius.max(1e-4);
+        let (dx, dy) = (px - dab.x, py - dab.y);
+        let u = ((dx * cos + dy * sin) / r + 1.0) / 2.0;
+        let v = ((-dx * sin + dy * cos) / r + 1.0) / 2.0;
+        let side = grain.side().max(1) as f32;
+        let m = dab.grain_movement.clamp(0.0, 1.0);
+        ((1.0 - m) * u * side + m * px, (1.0 - m) * v * side + m * py)
     }
 
     /// The grain bitten into each stamp, if the brush has one per stamp.
@@ -105,10 +126,10 @@ impl Look {
         }
         let inside = u.abs() <= 1.0 && v.abs() <= 1.0;
         let c = match self.shape {
-            None => dab_coverage(dx.hypot(dy), dab.radius, self.fall_off),
+            None => dab_coverage(dx.hypot(dy), dab.radius, 0.0),
             Some(shape) => {
                 let small = if dab.radius < 0.5 { (dab.radius * 2.0).powi(2) } else { 1.0 };
-                shape.sample((u + 1.0) / 2.0, (v + 1.0) / 2.0) * fall_off_at(u.hypot(v), self.fall_off) * small
+                shape.sample((u + 1.0) / 2.0, (v + 1.0) / 2.0) * small
             }
         };
         let c = if self.inverted { if inside { 1.0 - c } else { 0.0 } } else { c };
@@ -151,7 +172,8 @@ pub struct StrokePaint {
 }
 
 impl StrokePaint {
-    /// A stroke of `brush` on a layer whose picture is `before`.
+    /// A stroke of `brush` on a layer whose picture is `before`, laid at the brush's least opacity
+    /// and as far toward its greatest as `strength` says.
     pub fn new(before: &Raster, colour: Rgba, strength: f32, brush: &BrushSettings, mode: PaintMode) -> StrokePaint {
         let (cols, rows) = before.grid();
         let tiles = (cols * rows) as usize;
@@ -168,7 +190,11 @@ impl StrokePaint {
             colours: varies.then(|| vec![None; tiles]),
             look: Look::of(brush),
             colour: colour.clamped(),
-            strength: if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 1.0 },
+            strength: {
+                let s = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 1.0 };
+                let (lo, hi) = (brush.min_opacity.clamp(0.0, 1.0), brush.max_opacity.clamp(0.0, 1.0));
+                lo.min(hi) + (hi - lo.min(hi)) * s
+            },
             mode: if brush.blend_mode == BlendMode::Erase { PaintMode::Erase } else { mode },
             blend: brush.blend_mode,
             behind: brush.draw_behind,
@@ -197,11 +223,9 @@ impl StrokePaint {
         self
     }
 
-    /// A stroke of plain round stamps with `fall_off`.
-    pub fn round(before: &Raster, colour: Rgba, strength: f32, fall_off: f32, mode: PaintMode) -> StrokePaint {
-        let mut b = BrushSettings::new_brush();
-        b.fall_off = fall_off;
-        StrokePaint::new(before, colour, strength, &b, mode)
+    /// A stroke of plain round stamps.
+    pub fn round(before: &Raster, colour: Rgba, strength: f32, mode: PaintMode) -> StrokePaint {
+        StrokePaint::new(before, colour, strength, &BrushSettings::new_brush(), mode)
     }
 
     /// The layer's picture before the stroke.
@@ -263,8 +287,8 @@ impl StrokePaint {
             changed = changed.union(area);
             let (sin, cos) = dab.angle.sin_cos();
             let grain = look.grain.filter(|_| !look.grain_per_stroke && dab.grain_depth > 0.0);
-            let cap = dab.opacity.min(1.0);
-            let flow = dab.flow.min(1.0);
+            let cap = dab.opacity.clamp(0.0, 1.0);
+            let flow = dab.flow.max(0.0);
             for (tx, ty) in self.before.tiles_in(area) {
                 let index = (ty * cols + tx) as usize;
                 let mask = match (&mut self.second, dab.second) {
@@ -292,17 +316,20 @@ impl StrokePaint {
                             continue;
                         }
                         if let Some(g) = grain {
-                            let gv = look.grain_at(g, px - dab.grain_x, py - dab.grain_y);
-                            c += (blend::grain(look.grain_blend, c, gv) - c) * dab.grain_depth;
+                            let (gx, gy) = look.stamp_grain_point(g, dab, (cos, sin), px, py);
+                            let gv = look.grain_at(g, gx, gy);
+                            c = blend::grain(look.grain_blend, c, gv, dab.grain_depth);
                         }
-                        let add = c * flow;
+                        // laid over what the stroke has, held to the stamp's cap unless already past it
+                        let add = (c * flow).min(1.0);
                         let i = row + (x - ox) as usize;
                         let Some(m) = mask.get_mut(i) else { continue };
-                        if add <= 0.0 || *m >= cap {
+                        let was = *m;
+                        let now = (add + was * (1.0 - add)).min(was.max(cap));
+                        if add <= 0.0 || now <= was {
                             continue;
                         }
-                        let was = *m;
-                        *m += (cap - was) * add;
+                        *m = now;
                         if let Some(cs) = colours.as_mut().and_then(|t| t.get_mut(i)) {
                             let k = (*m - was) / m.max(1e-6);
                             for (o, n) in cs.iter_mut().zip(colour) {
@@ -359,14 +386,14 @@ impl StrokePaint {
                 let mut cov = *m;
                 if let Some((m2, mode)) = second {
                     let m2 = m2.and_then(|t| t.get(i)).copied().unwrap_or(0.0);
-                    cov = blend::channel(mode, cov, m2);
+                    cov = blend::dual(mode, cov, m2);
                 }
                 if let Some(g) = grain
                     && cov > 0.0
                 {
                     let (x, y) = (ox + (i as u32 % TILE) as f32 + 0.5, oy + (i as u32 / TILE) as f32 + 0.5);
                     let gv = self.look.grain_at(g, x, y);
-                    cov += (blend::grain(self.look.grain_blend, cov, gv) - cov) * self.look.depth;
+                    cov = blend::grain(self.look.grain_blend, cov, gv, self.look.depth);
                 }
                 if let Some(c) = &clip {
                     let m = c.px.get(i * 4 + 3).map_or(0.0, |v| f32::from(*v) / 255.0);
@@ -463,7 +490,7 @@ mod tests {
     #[test]
     fn a_stroke_paints_its_colour_at_its_strength() {
         let mut layer = Raster::new(200, 200);
-        let mut s = StrokePaint::round(&layer, Rgba::from_rgb_hex(0xFF0000), 0.5, 0.0, PaintMode::Paint);
+        let mut s = StrokePaint::round(&layer, Rgba::from_rgb_hex(0xFF0000), 0.5, PaintMode::Paint);
         let r = s.add_dabs(&[dab(100.0, 100.0, 10.0), dab(102.0, 100.0, 10.0), dab(104.0, 100.0, 10.0)]);
         s.apply(&mut layer, r);
         // crossing itself, the stroke stays at half strength
@@ -475,11 +502,11 @@ mod tests {
     #[test]
     fn the_eraser_fades_what_was_there_and_leaves_the_rest() {
         let mut layer = Raster::new(100, 100);
-        let mut paint = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint);
+        let mut paint = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
         let r = paint.add_dabs(&[dab(50.0, 50.0, 30.0)]);
         paint.apply(&mut layer, r);
         assert_eq!(layer.pixel(50, 50), [0, 0, 0, 255]);
-        let mut erase = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Erase);
+        let mut erase = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Erase);
         let r = erase.add_dabs(&[dab(40.0, 50.0, 5.0)]);
         erase.apply(&mut layer, r);
         assert_eq!(layer.pixel(40, 50), [0, 0, 0, 0]);
@@ -506,8 +533,7 @@ mod tests {
         let before = layer.clone();
         let dabs: Vec<Dab> = (0..=18).map(|i| dab(i as f32 * 5.0, 10.0, 6.0)).collect();
         // green at half strength over each, the alpha kept: (1 − a)·colour + a·green, times alpha
-        let mut s =
-            StrokePaint::round(&layer, Rgba::from_rgb_hex(0x00FF00), 0.5, 0.0, PaintMode::Paint).keeping_alpha();
+        let mut s = StrokePaint::round(&layer, Rgba::from_rgb_hex(0x00FF00), 0.5, PaintMode::Paint).keeping_alpha();
         let r = s.add_dabs(&dabs);
         s.apply(&mut layer, r);
         assert_eq!(layer.pixel(15, 10), [128, 128, 0, 255]);
@@ -524,7 +550,7 @@ mod tests {
         // the eraser erases as it would unlocked
         let (mut locked, mut free) = (before.clone(), before.clone());
         for (target, lock) in [(&mut locked, true), (&mut free, false)] {
-            let mut e = StrokePaint::round(target, Rgba::BLACK, 0.5, 0.0, PaintMode::Erase);
+            let mut e = StrokePaint::round(target, Rgba::BLACK, 0.5, PaintMode::Erase);
             if lock {
                 e = e.keeping_alpha();
             }
@@ -538,7 +564,7 @@ mod tests {
     #[test]
     fn stamps_off_the_canvas_or_not_numbers_paint_nothing() {
         let layer = Raster::new(50, 50);
-        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
         assert!(s.add_dabs(&[dab(-100.0, -100.0, 10.0), dab(f32::NAN, 1.0, 3.0)]).is_empty());
         assert!(s.add_dabs(&[Dab { flow: 0.0, ..dab(10.0, 10.0, 3.0) }]).is_empty());
     }
@@ -546,7 +572,7 @@ mod tests {
     #[test]
     fn the_opacity_ceiling_holds_however_often_stamps_land() {
         let mut layer = Raster::new(50, 50);
-        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
         let dabs: Vec<_> = (0..20).map(|_| Dab { opacity: 0.4, flow: 0.5, ..dab(25.0, 25.0, 8.0) }).collect();
         let r = s.add_dabs(&dabs);
         s.apply(&mut layer, r);
@@ -579,6 +605,46 @@ mod tests {
     }
 
     #[test]
+    fn a_stamps_grain_is_fixed_to_the_canvas_as_far_as_its_movement() {
+        let mut b = BrushSettings::new_brush();
+        b.grain = "tooncraft.texture.grain.noise".into();
+        let layer = Raster::new(96, 48);
+        // one stamp at a place, read along a row through it, shifted back by where it was laid
+        let row = |movement: f32, at: f32| {
+            let mut s = StrokePaint::new(&layer, Rgba::BLACK, 1.0, &b, PaintMode::Paint);
+            let mut out = layer.clone();
+            let r = s.add_dabs(&[Dab { grain_depth: 1.0, grain_movement: movement, ..dab(at, 24.0, 16.0) }]);
+            s.apply(&mut out, r);
+            (0..96).map(|x| out.pixel(x, 24)[3]).collect::<Vec<_>>()
+        };
+        // fixed to the canvas: two stamps overlapping read the same grain where they overlap
+        let (a, c) = (row(1.0, 40.0), row(1.0, 50.0));
+        assert!((40..50).all(|x| a[x] == c[x]), "{a:?} {c:?}");
+        // fixed to the stamp: each the same picture where it lies, shifted with it
+        let (a, c) = (row(0.0, 40.0), row(0.0, 50.0));
+        assert!((30..50).all(|x| a[x] == c[x + 10]));
+        assert!((40..50).any(|x| a[x] != c[x]));
+        // the grain's tile is its picture's size times the scale
+        let tile = |scale: f32| Look::of(&BrushSettings { grain_scale: scale, ..b.clone() }).grain_tile;
+        assert_eq!((tile(1.0), tile(0.5)), (256.0, 128.0));
+    }
+
+    #[test]
+    fn a_stroke_lies_at_the_least_opacity_and_toward_the_greatest_by_its_strength() {
+        let b = BrushSettings { min_opacity: 0.2, max_opacity: 0.6, ..BrushSettings::new_brush() };
+        let layer = Raster::new(20, 20);
+        let at = |strength: f32| {
+            let mut s = StrokePaint::new(&layer, Rgba::BLACK, strength, &b, PaintMode::Paint);
+            let mut out = layer.clone();
+            let r = s.add_dabs(&[dab(10.0, 10.0, 5.0)]);
+            s.apply(&mut out, r);
+            out.pixel(10, 10)[3]
+        };
+        // 0.2, 0.4 and 0.6 of 255
+        assert_eq!((at(0.0), at(0.5), at(1.0)), (51, 102, 153));
+    }
+
+    #[test]
     fn grain_bites_into_stamps_and_whole_strokes() {
         let mut b = BrushSettings::new_brush();
         b.grain = "tooncraft.texture.grain.noise".into();
@@ -602,7 +668,7 @@ mod tests {
     #[test]
     fn blend_modes_and_drawing_behind_treat_the_picture_under_it() {
         let mut layer = Raster::new(20, 20);
-        let mut red = StrokePaint::round(&layer, Rgba::from_rgb_hex(0xFF0000), 1.0, 0.0, PaintMode::Paint);
+        let mut red = StrokePaint::round(&layer, Rgba::from_rgb_hex(0xFF0000), 1.0, PaintMode::Paint);
         let r = red.add_dabs(&[dab(5.0, 10.0, 4.0)]);
         red.apply(&mut layer, r);
         let b = BrushSettings { draw_behind: true, ..BrushSettings::new_brush() };
@@ -639,7 +705,7 @@ mod tests {
         sel.paste(0, 0, 30, 20, &[255; 4].repeat(600));
         sel.paste(30, 0, 10, 20, &[128; 4].repeat(200));
         let mut layer = Raster::new(130, 20);
-        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint).held_in(sel);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint).held_in(sel);
         let dabs: Vec<Dab> = (0..13).map(|i| dab(5.0 + 10.0 * i as f32, 10.0, 8.0)).collect();
         let r = s.add_dabs(&dabs);
         s.apply(&mut layer, r);
@@ -648,7 +714,7 @@ mod tests {
         assert_eq!(layer.pixel(50, 10)[3], 0);
         assert_eq!(layer.pixel(100, 10)[3], 0);
         // a mask of another size is left out
-        let free = StrokePaint::round(&layer, Rgba::BLACK, 1.0, 0.0, PaintMode::Paint).held_in(Raster::new(5, 5));
+        let free = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint).held_in(Raster::new(5, 5));
         assert!(free.clip.is_none());
     }
 

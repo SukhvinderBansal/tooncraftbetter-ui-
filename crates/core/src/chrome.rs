@@ -4,6 +4,8 @@
 
 use crate::alert::Bounds;
 
+pub mod cards;
+
 /// A theme's colours, `0xRRGGBB`: the dark one and the light one (Settings › Appearance › Theme),
 /// [`DARK`] and [`LIGHT`]. Most are the foreground at some alpha over the ground they sit on,
 /// worked out for each theme; `dim` and `frame_shade` are alphas, 0 … 255.
@@ -78,6 +80,9 @@ pub struct Theme {
     pub card: u32,
     pub card_title: u32,
     pub label: u32,
+    /// A mark on a card: a list's chevron, the Effects card's add button (the foreground at 90 %
+    /// over the card).
+    pub card_glyph: u32,
     pub card_track: u32,
     pub thumb: u32,
     /// A switch when off.
@@ -197,6 +202,7 @@ pub const DARK: Theme = Theme {
     card: 0x242424,
     card_title: 0xB2B2B2,
     label: 0xB5B5B5,
+    card_glyph: 0xDADADA,
     card_track: 0x606060,
     thumb: 0xFFFFFF,
     toggle_off: 0x454545,
@@ -292,6 +298,7 @@ pub const LIGHT: Theme = Theme {
     card: 0xCBCBCB,
     card_title: 0x535353,
     label: 0x535353,
+    card_glyph: 0x313131,
     card_track: 0xA5A5A5,
     thumb: 0x4D4D4D,
     toggle_off: 0xB3B3B3,

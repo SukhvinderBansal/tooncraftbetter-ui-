@@ -17,9 +17,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,9 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -62,6 +57,9 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.brushSizes
+import io.github.artcraftandroid.tooncraft.core.nextCardTop
+import io.github.artcraftandroid.tooncraft.core.firstCardTop
+import io.github.artcraftandroid.tooncraft.core.cardHeight
 import io.github.artcraftandroid.tooncraft.core.fontImportTypes
 import io.github.artcraftandroid.tooncraft.core.typefaceLabel
 import io.github.artcraftandroid.tooncraft.core.typefaceLooks
@@ -69,109 +67,18 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** A card: the panel's lighter fill, round corners, its title at the top. */
+/** The opacity row of a card at [x], [y], [w] wide: its caption and percentage over a slider. */
 @Composable
-private fun Card(x: Float, y: Float, w: Float, h: Float, title: String) {
-    val t = Look.theme
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(t.card), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-        Label(title, 16.3f, rgb(t.cardTitle), semibold = true)
-    }
+private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Float) -> Unit) {
+    SliderRow(x, y, w, "Opacity", "${kotlin.math.round(value * 100f).toInt()}%", value.coerceIn(0f, 1f), onValue = onValue)
 }
 
-/** The opacity row: caption and percentage, and a slider under them. */
-@Composable
-private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, label: String = "Opacity", text: String? = null, onValue: (Float) -> Unit) {
-    val t = Look.theme
-    val change by rememberUpdatedState(onValue)
-    At(x + 15f, y + 4f, w - 30f, 20f) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(t.label)) }
-            Label(text ?: "${(value * 100f).toInt()}%", 15f, rgb(t.foreground))
-        }
-    }
-    At(x + 15f, y + 28f, w - 30f, 24f) {
-        Canvas(
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                fun at(px: Float) = (px / size.width).coerceIn(0f, 1f)
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    change(at(down.position.x))
-                    drag(down.id) {
-                        change(at(it.position.x))
-                        it.consume()
-                    }
-                }
-            },
-        ) {
-            val u = density
-            val cy = size.height / 2
-            val px = size.width * value.coerceIn(0f, 1f)
-            drawRoundRect(rgb(t.cardTrack), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
-            drawRoundRect(rgb(t.sliderFill), Offset(0f, cy - 2 * u), Size(px, 4 * u), CornerRadius(2 * u))
-            drawCircle(rgb(t.sliderFill), 6 * u, Offset(px, cy))
-        }
-    }
-}
-
-/** A slider of whole numbers from [min] to [max], its caption and value above it, as the opacity row. */
+/** A slider of whole numbers from [min] to [max], its caption and value over it, as the opacity row. */
 @Composable
 private fun NumberRow(x: Float, y: Float, w: Float, label: String, value: UInt, min: UInt, max: UInt, onValue: (UInt) -> Unit) {
-    val t = Look.theme
-    val change by rememberUpdatedState(onValue)
     val span = (max - min).toFloat().coerceAtLeast(1f)
-    At(x + 15f, y + 4f, w - 30f, 20f) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(t.label)) }
-            Label("$value", 15f, rgb(t.foreground))
-        }
-    }
-    At(x + 15f, y + 28f, w - 30f, 24f) {
-        Canvas(
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                fun at(px: Float) = min + kotlin.math.round((px / size.width).coerceIn(0f, 1f) * span).toUInt()
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    change(at(down.position.x))
-                    drag(down.id) {
-                        change(at(it.position.x))
-                        it.consume()
-                    }
-                }
-            },
-        ) {
-            val u = density
-            val cy = size.height / 2
-            val px = size.width * ((value.coerceIn(min, max) - min).toFloat() / span)
-            drawRoundRect(rgb(t.cardTrack), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
-            drawRoundRect(rgb(t.sliderFill), Offset(0f, cy - 2 * u), Size(px, 4 * u), CornerRadius(2 * u))
-            drawCircle(rgb(t.sliderFill), 6 * u, Offset(px, cy))
-        }
-    }
-}
-
-/** A caption and a value with a chevron (a list it would open). */
-@Composable
-private fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String, onTap: (() -> Unit)? = null) {
-    val t = Look.theme
-    At(x + 15f, y, w - 30f, 47f) {
-        val tap = if (onTap != null) Modifier.clickable(onClick = onTap) else Modifier
-        Row(Modifier.fillMaxSize().then(tap), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Label(label, 14f, rgb(t.label)) }
-            Label("$value ›", 17f, rgb(t.foreground))
-        }
-    }
-}
-
-/** The app's switch: 51 by 31, off grey, on the accent, a white knob. */
-@Composable
-private fun Switch(x: Float, y: Float, on: Boolean, onTap: () -> Unit) {
-    At(x, y, 51f, 31f) {
-        Canvas(Modifier.fillMaxSize().clickable(onClick = onTap)) {
-            val u = density
-            drawRoundRect(if (on) rgb(Look.theme.accent1) else rgb(Look.theme.toggleOff), cornerRadius = CornerRadius(15.5f * u))
-            drawCircle(Color.White, 13.5f * u, Offset(if (on) size.width - 15.5f * u else 15.5f * u, size.height / 2))
-        }
-    }
+    val at = (value.coerceIn(min, max) - min).toFloat() / span
+    SliderRow(x, y, w, label, "$value", at) { onValue(min + kotlin.math.round(it * span).toUInt()) }
 }
 
 /**
@@ -263,33 +170,36 @@ fun PropertiesPanel(
         }
         return
     }
+    val k = cardMetrics
+    val transformH = cardHeight(k.transformRow)
     // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
     // (with a parallax in the scene) Parallax
     val camera = remember(version) { s.cameraSelected() }
     if (camera) {
-        var cy = EffectsCards(s, vm, left + 7f, top + 50f, cw, true, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
-        if (cy + 131f <= bottom) TransformCard(s, vm, left + 7f, cy, cw)
-        cy += 143f
+        var cy = nextCardTop(EffectsCards(s, vm, left + 7f, firstCardTop(top + 50f), cw, true, onAdd = { adding = true }, onColourWell = onColourWell))
+        if (cy + transformH <= bottom) TransformCard(s, vm, left + 7f, cy, cw)
+        cy = nextCardTop(cy + transformH)
         val cards = remember(version) { s.cameraCards() }
         cards.forEach { card ->
             if (cy + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell)
-            cy += settingsCardHeight(card) + 12f
+            cy = nextCardTop(cy + settingsCardHeight(card))
         }
         return
     }
-    val cardsTop = if (alone) top + 50f else top + 94f
+    val cardsTop = firstCardTop(if (alone) top + 50f else top + 82f)
     // a sound row's piece: its Audio card alone (Volume −30 "Muted" … +10 dB, Offset in frames)
     val sound = remember(version) { s.soundCard() }
     if (sound != null) {
-        if (cardsTop + 166f > bottom) return
-        Card(left + 7f, cardsTop, cw, 166f, "Audio")
+        val audioH = cardHeight(2f * k.sliderRow)
+        if (cardsTop + audioH > bottom) return
+        CardBack(left + 7f, cardsTop, cw, audioH, "Audio")
         val span = sound.volumeMax - sound.volumeMin
-        OpacityRow(left + 7f, cardsTop + 40f, cw, (sound.volume - sound.volumeMin) / span, "Volume", sound.volumeLabel) {
+        SliderRow(left + 7f, cardsTop + k.header, cw, "Volume", sound.volumeLabel, (sound.volume - sound.volumeMin) / span) {
             s.setSoundVolume(sound.volumeMin + it * span)
             vm.changed()
         }
         val most = sound.offsetMax.toFloat().coerceAtLeast(1f)
-        OpacityRow(left + 7f, cardsTop + 103f, cw, sound.offset.toFloat() / most, "Offset", sound.offset.toString()) {
+        SliderRow(left + 7f, cardsTop + k.header + k.sliderRow, cw, "Offset", sound.offset.toString(), sound.offset.toFloat() / most) {
             s.setSoundOffset(it * most)
             vm.changed()
         }
@@ -306,74 +216,77 @@ fun PropertiesPanel(
             else -> {}
         }
     }
-    var y = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink) + 12f
-    if (y + 150f > bottom) return
-    Card(left + 7f, y, cw, 150f, "Blending")
+    var y = nextCardTop(EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink))
+    val blendingH = cardHeight(k.sliderRow + k.row)
+    if (y + blendingH > bottom) return
+    CardBack(left + 7f, y, cw, blendingH, "Blending")
     if (row) {
         val o = remember(version) { s.layerOpacity() }
-        OpacityRow(left + 7f, y + 40f, cw, o) {
+        OpacityRow(left + 7f, y + k.header, cw, o) {
             s.setLayerOpacity(it)
             vm.changed()
         }
     } else {
         val o = remember(version) { s.drawingLayerOpacity() }
         if (o != null) {
-            OpacityRow(left + 7f, y + 40f, cw, o) {
+            OpacityRow(left + 7f, y + k.header, cw, o) {
                 s.setDrawingLayerOpacity(it)
                 vm.changed()
             }
         }
     }
     val blend = remember(version, row) { s.blendPicker(row) }
-    if (blend != null) ChoiceRow(left + 7f, y + 103f, cw, "Blend Mode", blend.label) { blending = true }
-    y += 162f
-    if ((!row || alone) && y + 131f <= bottom) TransformCard(s, vm, left + 7f, y, cw)
+    if (blend != null) ChoiceRow(left + 7f, y + k.header + k.sliderRow, cw, "Blend Mode", blend.label) { blending = true }
+    y = nextCardTop(y + blendingH)
+    if ((!row || alone) && y + transformH <= bottom) TransformCard(s, vm, left + 7f, y, cw)
+    val under = nextCardTop(y + transformH)
     // a group of rows: the Group card, its Loop Mode
     val loop = remember(version) { if (alone) s.loopPicker() else null }
-    if (loop != null && y + 143f + 87f <= bottom) {
-        Card(left + 7f, y + 143f, cw, 87f, "Group")
-        ChoiceRow(left + 7f, y + 183f, cw, "Loop Mode", loop.label) { looping = true }
+    val groupH = cardHeight(k.row)
+    if (loop != null && under + groupH <= bottom) {
+        CardBack(left + 7f, under, cw, groupH, "Group")
+        ChoiceRow(left + 7f, under + k.header, cw, "Loop Mode", loop.label) { looping = true }
     }
     // a path layer: its Corner Radius, Path Style and Trim cards; a text layer: its Font, Style,
     // Layout and Trim cards
     val pathCards = remember(version) { if (!row) s.pathCards() + s.textCards() else emptyList() }
-    var py = y + 143f
+    var py = under
     pathCards.forEach { card ->
         if (py + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell) { typefacing = true }
-        py += settingsCardHeight(card) + 12f
+        py = nextCardTop(py + settingsCardHeight(card))
     }
     // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
     val symbol = remember(version) { if (!row) s.symbolCard() else null }
-    if (symbol != null && y + 143f + 228f <= bottom) {
-        val sy = y + 143f
-        Card(left + 7f, sy, cw, 228f, "Symbol")
-        ChoiceRow(left + 7f, sy + 40f, cw, "Clip", symbol.clipName) { clips = true }
-        ChoiceRow(left + 7f, sy + 87f, cw, "Loop Mode", symbol.loopLabel) { symbolLooping = true }
-        listOf("Use own Frame Rate" to symbol.ownRate, "Muted" to symbol.muted).forEachIndexed { k, (label, on) ->
-            val ry = sy + 134f + k * 47f
-            At(left + 7f + 15f, ry, 200f, 47f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, 15f, rgb(t.foreground)) } }
-            Switch(left + 7f + cw - 15f - 51f, ry + 8f, on) {
-                if (k == 0) s.setSymbolOwnRate(!on) else s.setSymbolMuted(!on)
+    val symbolH = cardHeight(4f * k.row)
+    if (symbol != null && under + symbolH <= bottom) {
+        val sy = under
+        CardBack(left + 7f, sy, cw, symbolH, "Symbol")
+        ChoiceRow(left + 7f, sy + k.header, cw, "Clip", symbol.clipName) { clips = true }
+        ChoiceRow(left + 7f, sy + k.header + k.row, cw, "Loop Mode", symbol.loopLabel) { symbolLooping = true }
+        listOf("Use own Frame Rate" to symbol.ownRate, "Muted" to symbol.muted).forEachIndexed { n, (label, on) ->
+            ToggleRow(left + 7f, sy + k.header + (2 + n) * k.row, cw, label, on) {
+                if (n == 0) s.setSymbolOwnRate(!on) else s.setSymbolMuted(!on)
                 vm.changed()
             }
         }
-        if (sy + 240f + 103f <= bottom) {
-            Card(left + 7f, sy + 240f, cw, 103f, "Time")
-            NumberRow(left + 7f, sy + 280f, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
-                if (s.setSymbolTime(it)) vm.changed()
+        val ty = nextCardTop(sy + symbolH)
+        val timeH = cardHeight(k.sliderRow)
+        if (ty + timeH <= bottom) {
+            CardBack(left + 7f, ty, cw, timeH, "Time")
+            NumberRow(left + 7f, ty + k.header, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
+                if (it != symbol.time && s.setSymbolTime(it)) vm.changed()
             }
         }
     }
-    if (!row || alone || y + 134f > bottom) return
-    Card(left + 7f, y, cw, 134f, "Playback")
+    val playbackH = cardHeight(2f * k.row)
+    if (!row || alone || y + playbackH > bottom) return
+    CardBack(left + 7f, y, cw, playbackH, "Playback")
     val tl = remember(version) { s.timeline() }
     val sel = tl.rows.firstOrNull { it.selected }?.index ?: 0u
     val onion = tl.rows.firstOrNull { it.selected }?.onionSkin == true
-    listOf("Onion Skin Enabled" to onion, "Muted" to false).forEachIndexed { k, (label, on) ->
-        val ry = y + 40f + k * 47f
-        At(left + 7f + 15f, ry, 200f, 47f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, 15f, rgb(t.foreground)) } }
-        Switch(left + 7f + cw - 15f - 51f, ry + 8f, on) {
-            if (k == 0) {
+    listOf("Onion Skin Enabled" to onion, "Muted" to false).forEachIndexed { n, (label, on) ->
+        ToggleRow(left + 7f, y + k.header + n * k.row, cw, label, on) {
+            if (n == 0) {
                 s.rowAction(sel, if (onion) RowAction.DISABLE_ONION_SKIN else RowAction.ENABLE_ONION_SKIN)
                 vm.changed()
             }

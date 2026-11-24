@@ -5,22 +5,18 @@
 use crate::ui::theme;
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::Session;
+use tooncraft_core::chrome::cards as k;
 use tooncraft_core::editor::{EffectControl, EffectRowKind};
 
 use crate::icons::Icon;
 use crate::ui::{UiState, bold, c, semibold};
 
-/// The card list's row height, and what the list adds under the header.
-const ROW: f32 = 40.0;
+/// The card list's row height, and the header above it.
+const ROW: f32 = k::EFFECT_ROW;
 /// An effect's row: inset from the card's sides, its corners rounded.
 const ROW_INSET: f32 = 2.0;
 const ROW_RADIUS: u8 = 8;
-const HEADER: f32 = 47.0;
-
-fn card_back(p: &egui::Painter, r: Rect, title: &str) {
-    p.rect_filled(r, 10, c(theme().card));
-    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, title, semibold(16.3), c(theme().card_title));
-}
+const HEADER: f32 = k::CARD_HEADER;
 
 /// The effect's badge: a round disc with a mark of its kind's group (our own marks).
 fn badge(p: &egui::Painter, at: egui::Pos2, kind: i64) {
@@ -50,11 +46,14 @@ fn badge(p: &egui::Painter, at: egui::Pos2, kind: i64) {
 pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top: f32, width: f32, row: bool) -> f32 {
     let p = ui.painter().clone();
     let list = session.effects(row);
-    let height = HEADER + if list.is_empty() { 0.0 } else { ROW * list.len() as f32 + 4.0 };
+    let height = k::effects_card_height(list.len() as u32);
     let card = Rect::from_min_size(pos2(left, top), vec2(width, height));
-    card_back(&p, card, "Effects");
-    let plus = Rect::from_center_size(pos2(card.right() - 25.0, card.top() + HEADER / 2.0), vec2(40.0, 40.0));
-    crate::icons::draw_on(&p, plus, Icon::Add, c(theme().foreground), c(theme().card));
+    crate::properties::card(&p, card, "Effects");
+    let plus = Rect::from_center_size(
+        pos2(card.right() - k::CARD_ADD_RIGHT, card.top() + HEADER / 2.0),
+        vec2(k::CARD_ADD_BOX, k::CARD_ADD_BOX),
+    );
+    crate::icons::draw_on(&p, plus, Icon::Add, c(theme().card_glyph), c(theme().card));
     if ui.interact(plus, ui.scope_id().with(("effects add", row)), Sense::click()).clicked() {
         state.effects_page = true;
         state.effect_search.clear();
@@ -104,7 +103,7 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
     }
     let mut bottom = card.bottom();
     for settings in session.effect_cards(row) {
-        bottom = settings_card(ui, session, state, (left, bottom + 12.0, width), row, &settings);
+        bottom = settings_card(ui, session, state, (left, k::next_card_top(bottom), width), row, &settings);
     }
     bottom
 }
@@ -121,10 +120,10 @@ pub fn settings_card(
 ) -> f32 {
     let p = ui.painter().clone();
     let rows_height: f32 = settings.rows.iter().map(|r| r.height).sum();
-    // an untitled card (a path layer's Corner Radius) has no head
-    let head = if settings.title.is_empty() { 8.0 } else { 40.0 };
-    let r = Rect::from_min_size(pos2(left, top), vec2(width, head + rows_height + 4.0));
-    card_back(&p, r, &settings.title);
+    // an untitled card (a path layer's Corner Radius) has no header, a little room round its rows
+    let (head, end) = if settings.title.is_empty() { (8.0, 4.0) } else { (k::CARD_HEADER, 0.0) };
+    let r = Rect::from_min_size(pos2(left, top), vec2(width, head + rows_height + end));
+    crate::properties::card(&p, r, &settings.title);
     let mut y = r.top() + head;
     for spec in &settings.rows {
         let line = Rect::from_min_size(pos2(left, y), vec2(width, spec.height));
@@ -145,74 +144,27 @@ pub(crate) fn setting_row(
     spec: &tooncraft_core::editor::EffectRow,
 ) {
     let p = ui.painter().clone();
-    let label_at = |y: f32| pos2(r.left() + 15.0, y);
+    let middle = r.top() + k::ROW_MIDDLE;
     let key = ui.scope_id().with(("effect setting", id, format!("{:?}", spec.control)));
     match &spec.kind {
         EffectRowKind::Slider { value, min, max, text, bipolar } => {
-            p.text(
-                label_at(r.top() + 14.0),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(14.0),
-                c(theme().label),
-            );
-            p.text(
-                pos2(r.right() - 15.0, r.top() + 14.0),
-                Align2::RIGHT_CENTER,
-                text,
-                FontId::proportional(15.0),
-                c(theme().foreground),
-            );
-            let track =
-                Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
-            let response = ui.interact(track.expand2(vec2(6.0, 12.0)), key, Sense::click_and_drag());
             let span = (max - min).max(1e-6);
-            if (response.dragged() || response.clicked())
-                && let Some(at) = response.interact_pointer_pos()
-            {
-                let t = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            let t = ((value - min) / span).clamp(0.0, 1.0);
+            let from = if *bipolar { ((0.0 - min) / span).clamp(0.0, 1.0) } else { 0.0 };
+            if let Some(t) = crate::properties::slider_row(ui, r, &spec.label, text, (t, from), key) {
                 session.set_effect_number(row, id, spec.control, min + t * span);
             }
-            let t = ((value - min) / span).clamp(0.0, 1.0);
-            let x = track.left() + track.width() * t;
-            let from = if *bipolar {
-                track.left() + track.width() * ((0.0 - min) / span).clamp(0.0, 1.0)
-            } else {
-                track.left()
-            };
-            p.rect_filled(track, 2, c(theme().card_track));
-            p.rect_filled(
-                Rect::from_min_max(pos2(from.min(x), track.top()), pos2(from.max(x), track.bottom())),
-                2,
-                c(theme().slider_fill),
-            );
-            p.circle_filled(pos2(x, track.center().y), 6.0, c(theme().slider_fill));
         }
         EffectRowKind::Toggle { on } => {
-            p.text(
-                label_at(r.center().y),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(15.0),
-                c(theme().foreground),
-            );
-            let switch = Rect::from_min_size(pos2(r.right() - 15.0 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
-            p.rect_filled(switch, 15.5, c(if *on { theme().accent1 } else { theme().toggle_off }));
-            let kx = if *on { switch.right() - 15.5 } else { switch.left() + 15.5 };
-            p.circle_filled(pos2(kx, switch.center().y), 13.5, egui::Color32::WHITE);
-            if ui.interact(switch, key, Sense::click()).clicked() {
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            let switch = crate::properties::switch_rect(r);
+            if crate::properties::toggle(ui, switch, *on, key) {
                 session.set_effect_flag(row, id, spec.control, !on);
             }
         }
         EffectRowKind::Colour { r: red, g, b, a, .. } => {
-            let well_at = pos2(r.right() - 15.0 - 15.0, r.center().y);
-            p.text(
-                label_at(r.center().y),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(15.0),
-                c(theme().foreground),
-            );
+            let well_at = pos2(r.right() - k::ROW_PAD - 15.0, middle);
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
             // a round well: a checker's two halves under the colour, so its alpha shows
             p.circle_filled(well_at, 15.0, egui::Color32::WHITE);
             p.add(egui::Shape::convex_polygon(
@@ -236,24 +188,8 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Choice { options, chosen } => {
-            p.text(
-                label_at(r.center().y),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(14.0),
-                c(theme().label),
-            );
             let value = options.get(*chosen as usize).cloned().unwrap_or_default();
-            p.text(
-                pos2(r.right() - 30.0, r.center().y),
-                Align2::RIGHT_CENTER,
-                value,
-                FontId::proportional(17.0),
-                c(theme().foreground),
-            );
-            let m = pos2(r.right() - 18.0, r.center().y);
-            p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
-            p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
+            crate::properties::choice_row(&p, r, &spec.label, &value);
             let response = ui.interact(r, key, Sense::click());
             // the Typeface row pushes its own page (its list long, each name in its own font)
             if response.clicked() && spec.control == EffectControl::TextTypeface {
@@ -268,14 +204,8 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Number { value, text } => {
-            p.text(
-                label_at(r.center().y),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(14.0),
-                c(theme().label),
-            );
-            let field = Rect::from_min_size(pos2(r.right() - 15.0 - 110.0, r.center().y - 16.0), vec2(110.0, 32.0));
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            let field = Rect::from_min_size(pos2(r.right() - k::ROW_PAD - 110.0, middle - 16.0), vec2(110.0, 32.0));
             p.rect_filled(field, 8, c(theme().field));
             p.rect_stroke(field, 8, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
             let editing = state.effect_number.as_ref().is_some_and(|(k, _)| *k == spec.control);
@@ -309,14 +239,9 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Text { text, editable } => {
-            p.text(
-                label_at(r.center().y),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(14.0),
-                c(theme().label),
-            );
-            let value = Rect::from_min_max(pos2(r.center().x, r.top() + 8.0), pos2(r.right() - 15.0, r.bottom() - 8.0));
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            let value =
+                Rect::from_min_max(pos2(r.center().x, middle - 15.5), pos2(r.right() - k::ROW_PAD, middle + 15.5));
             let editing = state.effect_text.as_ref().is_some_and(|(k, _)| *k == spec.control);
             if editing {
                 let mut done = false;
@@ -336,7 +261,7 @@ pub(crate) fn setting_row(
                 }
             } else {
                 p.text(
-                    pos2(value.right(), r.center().y),
+                    pos2(value.right(), middle),
                     Align2::RIGHT_CENTER,
                     text,
                     FontId::proportional(15.0),
@@ -348,16 +273,8 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Link => {
-            p.text(
-                label_at(r.center().y),
-                Align2::LEFT_CENTER,
-                &spec.label,
-                FontId::proportional(14.0),
-                c(theme().label),
-            );
-            let m = pos2(r.right() - 18.0, r.center().y);
-            p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
-            p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            crate::properties::chevron(&p, r.right(), middle);
             // the pages links push: the rig's hierarchy and its bindings
             if ui.interact(r, key, Sense::click()).clicked() {
                 match spec.control {
@@ -383,11 +300,11 @@ pub(crate) fn setting_row(
         }
         EffectRowKind::Fields { fields } => {
             // side by side as the Transform card's, each labelled inside on its left
-            let n = fields.len().max(1) as f32;
-            let w = (r.width() - 23.0 - 11.0 * (n - 1.0)) / n;
-            for (k, f) in fields.iter().enumerate() {
-                let field =
-                    Rect::from_min_size(pos2(r.left() + 11.5 + k as f32 * (w + 11.0), r.top() + 1.5), vec2(w, 30.0));
+            let n = fields.len().max(1) as u32;
+            let w = k::field_width(r.width(), n);
+            for (i, f) in fields.iter().enumerate() {
+                let x = k::field_left(r.width(), n, i as u32);
+                let field = Rect::from_min_size(pos2(r.left() + x, r.top() + k::FIELD_TOP), vec2(w, k::FIELD_HEIGHT));
                 p.rect_filled(field, 8, c(theme().field));
                 p.rect_stroke(field, 8, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
                 p.text(
@@ -425,7 +342,7 @@ pub(crate) fn setting_row(
                         FontId::proportional(15.0),
                         c(theme().foreground),
                     );
-                    if ui.interact(field, ui.scope_id().with(("effect field", id, k)), Sense::click()).clicked() {
+                    if ui.interact(field, ui.scope_id().with(("effect field", id, i)), Sense::click()).clicked() {
                         state.effect_number = Some((f.control, f.text.clone()));
                     }
                 }

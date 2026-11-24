@@ -6,6 +6,7 @@
 use std::sync::mpsc;
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
+use tooncraft_core::chrome::cards as k;
 use tooncraft_core::{ImportFor, RecordingStage, Session, SoundAddItem, chrome};
 
 use crate::ui::{UiState, c, theme};
@@ -221,54 +222,28 @@ pub fn sound_cell(session: &Session, p: &egui::Painter, id: u64, at: egui::Pos2,
 /// Its bottom.
 pub fn card(ui: &mut Ui, session: &Session, left: f32, top: f32, w: f32) -> Option<f32> {
     let card = session.sound_card()?;
-    let r = Rect::from_min_size(pos2(left, top), vec2(w, 40.0 + 63.0 * 2.0));
+    let r = Rect::from_min_size(pos2(left, top), vec2(w, k::card_height(k::SLIDER_ROW * 2.0)));
     let p = ui.painter().clone();
-    p.rect_filled(r, 10, c(theme().card));
-    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, "Audio", FontId::proportional(16.3), c(theme().card_title));
+    crate::properties::card(&p, r, "Audio");
     let span = card.volume_max - card.volume_min;
-    let volume = Rect::from_min_size(pos2(r.left(), r.top() + 40.0), vec2(w, 63.0));
-    let at = (card.volume - card.volume_min) / span;
-    if let Some(v) = slider(ui, &p, volume, "Volume", &card.volume_label, at, "sound volume") {
+    let volume = Rect::from_min_size(pos2(r.left(), r.top() + k::CARD_HEADER), vec2(w, k::SLIDER_ROW));
+    let at = ((card.volume - card.volume_min) / span, 0.0);
+    let id = ui.scope_id().with("sound volume");
+    if let Some(v) = crate::properties::slider_row(ui, volume, "Volume", &card.volume_label, at, id) {
         session.set_sound_volume(card.volume_min + v * span);
     }
-    let offset = Rect::from_min_size(pos2(r.left(), volume.bottom()), vec2(w, 63.0));
+    let offset = Rect::from_min_size(pos2(r.left(), volume.bottom()), vec2(w, k::SLIDER_ROW));
     let most = card.offset_max.max(1) as f32;
-    if let Some(v) =
-        slider(ui, &p, offset, "Offset", &card.offset.to_string(), card.offset as f32 / most, "sound offset")
-    {
+    let id = ui.scope_id().with("sound offset");
+    if let Some(v) = crate::properties::slider_row(
+        ui,
+        offset,
+        "Offset",
+        &card.offset.to_string(),
+        (card.offset as f32 / most, 0.0),
+        id,
+    ) {
         session.set_sound_offset(v * most);
     }
     Some(r.bottom())
-}
-
-/// A slider row: its label and value, the track under them. A new position (0..1) when moved.
-fn slider(ui: &mut Ui, p: &egui::Painter, r: Rect, label: &str, value: &str, at: f32, id: &str) -> Option<f32> {
-    p.text(
-        pos2(r.left() + 15.0, r.top() + 14.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(14.0),
-        c(theme().label),
-    );
-    p.text(
-        pos2(r.right() - 15.0, r.top() + 14.0),
-        Align2::RIGHT_CENTER,
-        value,
-        FontId::proportional(15.0),
-        c(theme().foreground),
-    );
-    let track = Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
-    let response = ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with(id), Sense::click_and_drag());
-    let mut out = None;
-    if (response.dragged() || response.clicked())
-        && let Some(pt) = response.interact_pointer_pos()
-    {
-        out = Some(((pt.x - track.left()) / track.width()).clamp(0.0, 1.0));
-    }
-    let v = out.unwrap_or(at).clamp(0.0, 1.0);
-    let x = track.left() + track.width() * v;
-    p.rect_filled(track, 2, c(theme().card_track));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(theme().slider_fill));
-    p.circle_filled(pos2(x, track.center().y), 6.0, c(theme().slider_fill));
-    out
 }

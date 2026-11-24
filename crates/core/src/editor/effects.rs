@@ -283,11 +283,11 @@ pub(super) fn text(v: f32, f: Format) -> String {
 
 pub(super) fn slider(control: EffectControl, label: &str, v: f32, (min, max): (f32, f32), f: Format) -> EffectRow {
     let kind = EffectRowKind::Slider { value: v, min, max, text: text(v, f), bipolar: min < 0.0 };
-    EffectRow { control, label: label.to_owned(), kind, height: 63.0 }
+    EffectRow { control, label: label.to_owned(), kind, height: crate::chrome::cards::SLIDER_ROW }
 }
 
 pub(super) fn row(control: EffectControl, label: &str, kind: EffectRowKind) -> EffectRow {
-    EffectRow { control, label: label.to_owned(), kind, height: 47.0 }
+    EffectRow { control, label: label.to_owned(), kind, height: crate::chrome::cards::CARD_ROW }
 }
 
 pub(super) fn button(control: EffectControl, label: &str, fill: u32, ink: u32) -> EffectRow {

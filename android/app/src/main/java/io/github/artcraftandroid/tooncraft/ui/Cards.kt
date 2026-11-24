@@ -1,0 +1,161 @@
+package io.github.artcraftandroid.tooncraft.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import io.github.artcraftandroid.tooncraft.core.CardSizes
+import io.github.artcraftandroid.tooncraft.core.cardSizes
+import io.github.artcraftandroid.tooncraft.core.chevronPoints
+import io.github.artcraftandroid.tooncraft.core.sliderKnobX
+import io.github.artcraftandroid.tooncraft.core.sliderValueAt
+
+/** The Properties panel's cards' sizes, the core's. */
+val cardMetrics: CardSizes by lazy { cardSizes() }
+
+/** The height of the box a line of text is centred in. */
+private const val LINE = 24f
+
+/** A card at [x], [y], [w] × [h]: the card's ground, round corners, its [title] in its header (none when empty). */
+@Composable
+fun CardBack(x: Float, y: Float, w: Float, h: Float, title: String) {
+    val t = Look.theme
+    val k = cardMetrics
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(t.card), RoundedCornerShape(k.radius.dp)))
+    if (title.isNotEmpty()) {
+        At(x + k.titleX, y + k.titleMiddle - LINE / 2f, w - 2f * k.titleX, LINE) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(title, k.title, rgb(t.cardTitle), semibold = true) }
+        }
+    }
+}
+
+/** A row's label at the left of a card at [x], [w] wide, its middle [middle] down from [y]. */
+@Composable
+fun RowLabel(x: Float, y: Float, w: Float, middle: Float, label: String) {
+    val k = cardMetrics
+    At(x + k.pad, y + middle - LINE / 2f, w * 0.6f, LINE) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, k.label, rgb(Look.theme.cardTitle)) }
+    }
+}
+
+/** A text ending at [right] (its right edge), its middle at [middle]. */
+@Composable
+private fun RightText(right: Float, middle: Float, width: Float, text: String, size: Float, colour: Color) {
+    At(right - width, middle - LINE / 2f, width, LINE) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) { Label(text, size, colour) }
+    }
+}
+
+/**
+ * A slider row of a card at [x], [y], [w] wide: [label] and the value's [text] over the track, the
+ * knob at [value] (0..1), the track filled from [from] (0..1) to it; a touch or drag gives [onValue]
+ * where it set it.
+ */
+@Composable
+fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: Float, from: Float = 0f, onValue: (Float) -> Unit) {
+    val t = Look.theme
+    val k = cardMetrics
+    val change by rememberUpdatedState(onValue)
+    RowLabel(x, y, w, k.sliderLabelMiddle, label)
+    RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
+    // the touch area: the card's width and 24 round the track's middle
+    At(x, y + k.sliderTrackMiddle - 12f, w, 24f) {
+        Canvas(
+            Modifier.fillMaxSize().pointerInput(w) {
+                fun at(px: Float) = sliderValueAt(w, px / density)
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    change(at(down.position.x))
+                    drag(down.id) {
+                        change(at(it.position.x))
+                        it.consume()
+                    }
+                }
+            },
+        ) {
+            val u = density
+            val cy = size.height / 2
+            val half = k.sliderTrack / 2f * u
+            val left = k.pad * u
+            val right = size.width - k.pad * u
+            val knob = sliderKnobX(w, value) * u
+            val start = if (from <= 0f) left else sliderKnobX(w, from) * u
+            drawRoundRect(rgb(t.cardTrack), Offset(left, cy - half), Size(right - left, 2 * half), CornerRadius(half))
+            drawRoundRect(rgb(t.sliderFill), Offset(minOf(start, knob), cy - half), Size(kotlin.math.abs(knob - start), 2 * half), CornerRadius(half))
+            drawCircle(rgb(t.sliderFill), k.sliderKnob / 2f * u, Offset(knob, cy))
+        }
+    }
+}
+
+/** The chevron after a list's value on a card whose right edge is [right], at [middle]. */
+@Composable
+fun Chevron(right: Float, middle: Float) {
+    val k = cardMetrics
+    val p = chevronPoints(right, middle)
+    val x0 = p[0] - k.chevronLine
+    val y0 = p[1] - k.chevronLine
+    At(x0, y0, p[2] - p[0] + 2f * k.chevronLine, p[5] - p[1] + 2f * k.chevronLine) {
+        Canvas(Modifier.fillMaxSize()) {
+            val u = density
+            val path = Path().apply {
+                moveTo((p[0] - x0) * u, (p[1] - y0) * u)
+                lineTo((p[2] - x0) * u, (p[3] - y0) * u)
+                lineTo((p[4] - x0) * u, (p[5] - y0) * u)
+            }
+            drawPath(path, rgb(Look.theme.cardGlyph), style = Stroke(k.chevronLine * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+/** A list's row of a card at [x], [y], [w] wide: [label], the [value] and the chevron; [onTap] opens the list. */
+@Composable
+fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String, onTap: (() -> Unit)? = null) {
+    val k = cardMetrics
+    if (onTap != null) Box(Modifier.offset(x.dp, y.dp).size(w.dp, k.row.dp).clickable(onClick = onTap))
+    RowLabel(x, y, w, k.middle, label)
+    RightText(x + w - k.choiceValueRight, y + k.middle, w * 0.6f, value, k.choiceValue, rgb(Look.theme.foreground))
+    Chevron(x + w, y + k.middle)
+}
+
+/** The app's switch in a row of a card at [x], [y], [w] wide: off grey, on the accent, a white knob. */
+@Composable
+fun CardSwitch(x: Float, y: Float, w: Float, on: Boolean, onTap: () -> Unit) {
+    val k = cardMetrics
+    At(x + w - k.pad - k.switchWidth, y + k.middle - k.switchHeight / 2f, k.switchWidth, k.switchHeight) {
+        Canvas(Modifier.fillMaxSize().clickable(onClick = onTap)) {
+            val u = density
+            val round = k.switchHeight / 2f * u
+            drawRoundRect(if (on) rgb(Look.theme.accent1) else rgb(Look.theme.toggleOff), cornerRadius = CornerRadius(round))
+            drawCircle(Color.White, round - 2f * u, Offset(if (on) size.width - round else round, size.height / 2))
+        }
+    }
+}
+
+/** A row of a card at [x], [y], [w] wide with its [label] and the app's switch. */
+@Composable
+fun ToggleRow(x: Float, y: Float, w: Float, label: String, on: Boolean, onTap: () -> Unit) {
+    RowLabel(x, y, w, cardMetrics.middle, label)
+    CardSwitch(x, y, w, on, onTap)
+}

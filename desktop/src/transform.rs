@@ -280,24 +280,29 @@ pub fn scaling_list(ui: &mut Ui, session: &Session, anchor: Pos2) -> (Rect, bool
 
 /// The Transform card: X, Y and the turn across its first row, Scale X and Scale Y across its
 /// second; a tap on a field types into it, the value set when it lets go. Returns its bottom.
+/// The Transform card's one row (its five fields).
+const TRANSFORM_ROW: f32 = tooncraft_core::chrome::cards::TRANSFORM_ROW;
+
 pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top: f32, width: f32) -> f32 {
-    let Some(v) = session.transform_values() else { return top - 12.0 };
-    let r = Rect::from_min_size(pos2(left, top), vec2(width, 131.0));
+    let Some(v) = session.transform_values() else { return top - tooncraft_core::chrome::cards::CARD_GAP };
+    let r =
+        Rect::from_min_size(pos2(left, top), vec2(width, tooncraft_core::chrome::cards::card_height(TRANSFORM_ROW)));
     let p = ui.painter().clone();
-    p.rect_filled(r, 10, c(theme().card));
-    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, "Transform", semibold(16.3), c(theme().card_title));
-    let inner = width - 23.0;
-    let third = (inner - 22.0) / 3.0;
-    let half = (inner - 11.0) / 2.0;
+    crate::properties::card(&p, r, "Transform");
+    use tooncraft_core::chrome::cards;
+    // three fields on the first line, two on the second
+    let first = cards::CARD_HEADER + cards::FIELD_TOP;
+    let second = first + cards::FIELD_LINE;
     let fields = [
-        (TransformField::X, "X", 0.0, 41.5, third),
-        (TransformField::Y, "Y", third + 11.0, 41.5, third),
-        (TransformField::Rotation, "°", 2.0 * (third + 11.0), 41.5, third),
-        (TransformField::ScaleX, "Scale X", 0.0, 88.5, half),
-        (TransformField::ScaleY, "Scale Y", half + 11.0, 88.5, half),
+        (TransformField::X, "X", (3, 0), first),
+        (TransformField::Y, "Y", (3, 1), first),
+        (TransformField::Rotation, "°", (3, 2), first),
+        (TransformField::ScaleX, "Scale X", (2, 0), second),
+        (TransformField::ScaleY, "Scale Y", (2, 1), second),
     ];
-    for (k, (field, caption, x, y, w)) in fields.into_iter().enumerate() {
-        let f = Rect::from_min_size(pos2(r.left() + 11.5 + x, r.top() + y), vec2(w, 30.0));
+    for (k, (field, caption, (n, i), y)) in fields.into_iter().enumerate() {
+        let (x, w) = (cards::field_left(width, n, i), cards::field_width(width, n));
+        let f = Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, cards::FIELD_HEIGHT));
         p.rect_filled(f, 8, c(theme().field));
         p.rect_stroke(f, 8, Stroke::new(1.0, c(theme().field_border)), StrokeKind::Inside);
         p.text(

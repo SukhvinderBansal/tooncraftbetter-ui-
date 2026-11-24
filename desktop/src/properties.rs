@@ -5,128 +5,147 @@
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome;
+use tooncraft_core::chrome::cards as k;
 use tooncraft_core::{RowAction, Session};
 
 use crate::ui::{UiState, c, semibold};
 
-/// A card: the panel's lighter fill, round corners, its title at the top.
-fn card(p: &egui::Painter, r: Rect, title: &str) {
-    p.rect_filled(r, 10, c(theme().card));
-    p.text(r.min + vec2(15.0, 13.0), Align2::LEFT_TOP, title, semibold(16.3), c(theme().card_title));
+/// A card: the panel's lighter fill, round corners, its title in its header (none for an untitled
+/// card).
+pub(crate) fn card(p: &egui::Painter, r: Rect, title: &str) {
+    p.rect_filled(r, k::CARD_RADIUS, c(theme().card));
+    if !title.is_empty() {
+        p.text(
+            pos2(r.left() + k::CARD_TITLE_X, r.top() + k::CARD_TITLE_MIDDLE),
+            Align2::LEFT_CENTER,
+            title,
+            semibold(k::CARD_TITLE),
+            c(theme().card_title),
+        );
+    }
 }
 
-/// The opacity row: its label and percentage, and a slider under them. Returns a new value.
-fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
-    let p = ui.painter().clone();
+/// A row's label on the left of row `r`, its middle `middle` down.
+pub(crate) fn row_label(p: &egui::Painter, r: Rect, middle: f32, label: &str) {
     p.text(
-        pos2(r.left() + 15.0, r.top() + 14.0),
+        pos2(r.left() + k::ROW_PAD, r.top() + middle),
         Align2::LEFT_CENTER,
-        "Opacity",
-        FontId::proportional(14.0),
-        c(theme().label),
+        label,
+        FontId::proportional(k::ROW_LABEL),
+        c(theme().card_title),
     );
+}
+
+/// The chevron after a list's value, on a card whose right edge is `right`, at `middle`.
+pub(crate) fn chevron(p: &egui::Painter, right: f32, middle: f32) {
+    let q = k::chevron_points(right, middle);
+    let pts: Vec<egui::Pos2> = q.as_chunks::<2>().0.iter().map(|&[x, y]| pos2(x, y)).collect();
+    let ink = c(theme().card_glyph);
+    for w in pts.windows(2) {
+        if let [a, b] = w {
+            p.line_segment([*a, *b], Stroke::new(k::CHEVRON_LINE, ink));
+        }
+    }
+    // round ends and tip
+    for at in pts {
+        p.circle_filled(at, k::CHEVRON_LINE / 2.0, ink);
+    }
+}
+
+/// A slider row: its label and value over the track and knob (filled from `from`, 0..1 of the
+/// range, to the value `t`). Returns where a touch set it (0..1).
+pub(crate) fn slider_row(
+    ui: &mut Ui,
+    r: Rect,
+    label: &str,
+    text: &str,
+    (t, from): (f32, f32),
+    id: egui::Id,
+) -> Option<f32> {
+    let p = ui.painter().clone();
+    row_label(&p, r, k::SLIDER_LABEL_MIDDLE, label);
     p.text(
-        pos2(r.right() - 15.0, r.top() + 14.0),
+        pos2(r.right() - k::ROW_PAD, r.top() + k::SLIDER_VALUE_MIDDLE),
         Align2::RIGHT_CENTER,
-        format!("{}%", (value * 100.0).round()),
-        FontId::proportional(15.0),
-        c(theme().foreground),
+        text,
+        FontId::proportional(k::SLIDER_VALUE),
+        c(theme().card_title),
     );
-    let track = Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
-    let response = ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with(id), Sense::click_and_drag());
+    let middle = r.top() + k::SLIDER_TRACK_MIDDLE;
+    let half = k::SLIDER_TRACK / 2.0;
+    let track =
+        Rect::from_min_max(pos2(r.left() + k::ROW_PAD, middle - half), pos2(r.right() - k::ROW_PAD, middle + half));
+    let response = ui.interact(track.expand2(vec2(6.0, 12.0)), id, Sense::click_and_drag());
     let mut out = None;
     if (response.dragged() || response.clicked())
         && let Some(at) = response.interact_pointer_pos()
     {
-        out = Some(((at.x - track.left()) / track.width()).clamp(0.0, 1.0));
+        out = Some(k::slider_value_at(r.width(), at.x - r.left()));
     }
-    let v = out.unwrap_or(value).clamp(0.0, 1.0);
-    let x = track.left() + track.width() * v;
-    p.rect_filled(track, 2, c(theme().card_track));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(theme().slider_fill));
-    p.circle_filled(pos2(x, track.center().y), 6.0, c(theme().slider_fill));
+    let x = r.left() + k::slider_knob_x(r.width(), out.unwrap_or(t));
+    let from = if from <= 0.0 { track.left() } else { r.left() + k::slider_knob_x(r.width(), from) };
+    p.rect_filled(track, half, c(theme().card_track));
+    p.rect_filled(
+        Rect::from_min_max(pos2(from.min(x), track.top()), pos2(from.max(x), track.bottom())),
+        half,
+        c(theme().slider_fill),
+    );
+    p.circle_filled(pos2(x, middle), k::SLIDER_KNOB / 2.0, c(theme().slider_fill));
     out
 }
 
+/// The opacity row: its label and percentage, and a slider under them. Returns a new value.
+fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
+    let text = format!("{}%", (value * 100.0).round());
+    slider_row(ui, r, "Opacity", &text, (value.clamp(0.0, 1.0), 0.0), ui.scope_id().with(id))
+}
+
 /// A row with a label and a value with a chevron (a list it would open).
-fn choice_row(p: &egui::Painter, r: Rect, label: &str, value: &str) {
+pub(crate) fn choice_row(p: &egui::Painter, r: Rect, label: &str, value: &str) {
+    row_label(p, r, k::ROW_MIDDLE, label);
     p.text(
-        pos2(r.left() + 15.0, r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(14.0),
-        c(theme().label),
-    );
-    p.text(
-        pos2(r.right() - 30.0, r.center().y),
+        pos2(r.right() - k::CHOICE_VALUE_RIGHT, r.top() + k::ROW_MIDDLE),
         Align2::RIGHT_CENTER,
         value,
-        FontId::proportional(17.0),
+        FontId::proportional(k::CHOICE_VALUE),
         c(theme().foreground),
     );
-    let m = pos2(r.right() - 18.0, r.center().y);
-    p.line_segment([m + vec2(-3.0, -5.0), m], Stroke::new(1.5, c(theme().icon)));
-    p.line_segment([m + vec2(-3.0, 5.0), m], Stroke::new(1.5, c(theme().icon)));
+    chevron(p, r.right(), r.top() + k::ROW_MIDDLE);
 }
 
 /// The app's switch: 51 by 31, off grey, on the accent, a white knob. Returns whether it was
 /// tapped.
-fn toggle(ui: &mut Ui, r: Rect, on: bool, id: &str) -> bool {
+pub(crate) fn toggle(ui: &mut Ui, r: Rect, on: bool, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
     let p = ui.painter().clone();
-    p.rect_filled(r, 15.5, c(if on { theme().accent1 } else { theme().toggle_off }));
-    let x = if on { r.right() - 15.5 } else { r.left() + 15.5 };
-    p.circle_filled(pos2(x, r.center().y), 13.5, Color32::WHITE);
+    let round = r.height() / 2.0;
+    p.rect_filled(r, round, c(if on { theme().accent1 } else { theme().toggle_off }));
+    let x = if on { r.right() - round } else { r.left() + round };
+    p.circle_filled(pos2(x, r.center().y), round - 2.0, Color32::WHITE);
     ui.interact(r, ui.scope_id().with(id), Sense::click()).clicked()
+}
+
+/// The switch's place in row `r`: its right edge at the row's padding, its middle the row's.
+pub(crate) fn switch_rect(r: Rect) -> Rect {
+    Rect::from_min_size(
+        pos2(r.right() - k::ROW_PAD - k::SWITCH_WIDTH, r.top() + k::ROW_MIDDLE - k::SWITCH_HEIGHT / 2.0),
+        vec2(k::SWITCH_WIDTH, k::SWITCH_HEIGHT),
+    )
 }
 
 /// A row with its label on the left and the app's switch on the right. Returns whether the switch
 /// was tapped.
 fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
-    ui.painter().text(
-        pos2(r.left() + 15.0, r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(15.0),
-        c(theme().foreground),
-    );
-    let switch = Rect::from_min_size(pos2(r.right() - 15.0 - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
-    toggle(ui, switch, on, id)
+    row_label(ui.painter(), r, k::ROW_MIDDLE, label);
+    toggle(ui, switch_rect(r), on, id)
 }
 
 /// A slider of whole numbers from `min` to `max` with its label and value above it, as the
 /// opacity row. Returns a new value.
 fn number_row(ui: &mut Ui, r: Rect, label: &str, (value, min, max): (u32, u32, u32), id: &str) -> Option<u32> {
-    let p = ui.painter().clone();
-    p.text(
-        pos2(r.left() + 15.0, r.top() + 14.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(14.0),
-        c(theme().label),
-    );
-    p.text(
-        pos2(r.right() - 15.0, r.top() + 14.0),
-        Align2::RIGHT_CENTER,
-        value.to_string(),
-        FontId::proportional(15.0),
-        c(theme().foreground),
-    );
-    let track = Rect::from_min_max(pos2(r.left() + 15.0, r.top() + 38.0), pos2(r.right() - 15.0, r.top() + 42.0));
-    let response = ui.interact(track.expand2(vec2(6.0, 12.0)), ui.scope_id().with(id), Sense::click_and_drag());
     let span = max.saturating_sub(min).max(1) as f32;
-    let mut out = None;
-    if (response.dragged() || response.clicked())
-        && let Some(at) = response.interact_pointer_pos()
-    {
-        let t = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
-        out = Some(min + (t * span).round() as u32);
-    }
-    let v = out.unwrap_or(value).clamp(min, max);
-    let x = track.left() + track.width() * (v - min) as f32 / span;
-    p.rect_filled(track, 2, c(theme().card_track));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2, c(theme().slider_fill));
-    p.circle_filled(pos2(x, track.center().y), 6.0, c(theme().slider_fill));
-    out.filter(|n| *n != value)
+    let t = (value.clamp(min, max) - min) as f32 / span;
+    let out = slider_row(ui, r, label, &value.to_string(), (t, 0.0), ui.scope_id().with(id))?;
+    Some(min + (out * span).round() as u32).filter(|n| *n != value)
 }
 
 /// The Symbol card's Loop Mode list pushed over the panel (see `picker_page`).
@@ -645,20 +664,21 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         bone_bindings_page(ui, session, state, panel);
         return;
     }
-    let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };
+    let top = k::first_card_top(if alone { tabs.top() } else { tabs.bottom() });
     // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
     // (with a parallax in the scene) Parallax
     if session.camera_selected() {
-        let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, true) + 12.0;
+        let y = k::next_card_top(crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, true));
         if y >= panel.bottom() {
             return;
         }
         let mut y = crate::transform::card(ui, session, state, panel.left() + 7.0, y, w);
         for settings in session.camera_cards() {
-            if y + 12.0 >= panel.bottom() {
+            if k::next_card_top(y) >= panel.bottom() {
                 break;
             }
-            y = crate::effects::settings_card(ui, session, state, (panel.left() + 7.0, y + 12.0, w), true, &settings);
+            let at = (panel.left() + 7.0, k::next_card_top(y), w);
+            y = crate::effects::settings_card(ui, session, state, at, true, &settings);
         }
         return;
     }
@@ -666,13 +686,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     if crate::audio_ui::card(ui, session, panel.left() + 7.0, top, w).is_some() {
         return;
     }
-    let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation) + 12.0;
-    let blending = Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, 40.0 + 63.0 + 47.0));
+    let y = k::next_card_top(crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation));
+    let blending =
+        Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, k::card_height(k::SLIDER_ROW + k::CARD_ROW)));
     if blending.top() > panel.bottom() {
         return;
     }
     card(&p, blending, "Blending");
-    let slider = Rect::from_min_size(pos2(blending.left(), blending.top() + 40.0), vec2(w, 63.0));
+    let slider = Rect::from_min_size(pos2(blending.left(), blending.top() + k::CARD_HEADER), vec2(w, k::SLIDER_ROW));
     if animation {
         if let Some(v) = opacity_row(ui, slider, session.layer_opacity(), "row opacity") {
             session.set_layer_opacity(v);
@@ -682,7 +703,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     {
         session.set_drawing_layer_opacity(v);
     }
-    let mode = Rect::from_min_size(pos2(blending.left(), slider.bottom()), vec2(w, 47.0));
+    let mode = Rect::from_min_size(pos2(blending.left(), slider.bottom()), vec2(w, k::CARD_ROW));
     if let Some(picker) = session.blend_picker(animation) {
         choice_row(&p, mode, "Blend Mode", &picker.label);
         if ui.interact(mode, ui.scope_id().with(("blend mode", animation)), Sense::click()).clicked() {
@@ -691,13 +712,17 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         }
     }
     if !animation || alone {
-        let bottom = crate::transform::card(ui, session, state, panel.left() + 7.0, blending.bottom() + 12.0, w);
+        let bottom =
+            crate::transform::card(ui, session, state, panel.left() + 7.0, k::next_card_top(blending.bottom()), w);
         // a group of rows: the Group card, its Loop Mode
         if let Some(picker) = session.loop_picker().filter(|_| alone) {
-            let group = Rect::from_min_size(pos2(panel.left() + 7.0, bottom + 12.0), vec2(w, 40.0 + 47.0));
+            let group = Rect::from_min_size(
+                pos2(panel.left() + 7.0, k::next_card_top(bottom)),
+                vec2(w, k::card_height(k::CARD_ROW)),
+            );
             if group.top() < panel.bottom() {
                 card(&p, group, "Group");
-                let mode = Rect::from_min_size(pos2(group.left(), group.top() + 40.0), vec2(w, 47.0));
+                let mode = Rect::from_min_size(pos2(group.left(), group.top() + k::CARD_HEADER), vec2(w, k::CARD_ROW));
                 choice_row(&p, mode, "Loop Mode", &picker.label);
                 if ui.interact(mode, ui.scope_id().with("loop mode"), Sense::click()).clicked() {
                     state.loop_page = true;
@@ -710,26 +735,24 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         if !alone {
             let mut y = bottom;
             for settings in session.path_cards().into_iter().chain(session.text_cards()) {
-                if y + 12.0 >= panel.bottom() {
+                if k::next_card_top(y) >= panel.bottom() {
                     break;
                 }
-                y = crate::effects::settings_card(
-                    ui,
-                    session,
-                    state,
-                    (panel.left() + 7.0, y + 12.0, w),
-                    false,
-                    &settings,
-                );
+                let at = (panel.left() + 7.0, k::next_card_top(y), w);
+                y = crate::effects::settings_card(ui, session, state, at, false, &settings);
             }
         }
         // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
         if let Some(symbol) = session.symbol_card().filter(|_| !alone) {
-            let card_rect = Rect::from_min_size(pos2(panel.left() + 7.0, bottom + 12.0), vec2(w, 40.0 + 47.0 * 4.0));
+            let card_rect = Rect::from_min_size(
+                pos2(panel.left() + 7.0, k::next_card_top(bottom)),
+                vec2(w, k::card_height(k::CARD_ROW * 4.0)),
+            );
             if card_rect.top() < panel.bottom() {
                 card(&p, card_rect, "Symbol");
-                let row = |k: usize| {
-                    Rect::from_min_size(pos2(card_rect.left(), card_rect.top() + 40.0 + k as f32 * 47.0), vec2(w, 47.0))
+                let row = |n: usize| {
+                    let y = card_rect.top() + k::CARD_HEADER + n as f32 * k::CARD_ROW;
+                    Rect::from_min_size(pos2(card_rect.left(), y), vec2(w, k::CARD_ROW))
                 };
                 choice_row(&p, row(0), "Clip", &symbol.clip_name);
                 if ui.interact(row(0), ui.scope_id().with("symbol clip"), Sense::click()).clicked() {
@@ -748,10 +771,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                     session.set_symbol_muted(!symbol.muted);
                 }
             }
-            let time = Rect::from_min_size(pos2(panel.left() + 7.0, card_rect.bottom() + 12.0), vec2(w, 40.0 + 63.0));
+            let time = Rect::from_min_size(
+                pos2(panel.left() + 7.0, k::next_card_top(card_rect.bottom())),
+                vec2(w, k::card_height(k::SLIDER_ROW)),
+            );
             if time.top() < panel.bottom() {
                 card(&p, time, "Time");
-                let slider = Rect::from_min_size(pos2(time.left(), time.top() + 40.0), vec2(w, 63.0));
+                let slider =
+                    Rect::from_min_size(pos2(time.left(), time.top() + k::CARD_HEADER), vec2(w, k::SLIDER_ROW));
                 let range = (symbol.time, symbol.time_min, symbol.time_max);
                 if let Some(v) = number_row(ui, slider, "Time", range, "symbol time") {
                     session.set_symbol_time(v);
@@ -760,8 +787,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         }
     }
     if animation && !alone {
-        let playback =
-            Rect::from_min_size(pos2(panel.left() + 7.0, blending.bottom() + 12.0), vec2(w, 40.0 + 47.0 * 2.0));
+        let playback = Rect::from_min_size(
+            pos2(panel.left() + 7.0, k::next_card_top(blending.bottom())),
+            vec2(w, k::card_height(k::CARD_ROW * 2.0)),
+        );
         if playback.bottom() > panel.bottom() {
             return;
         }
@@ -769,18 +798,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         let tl = session.timeline();
         let sel = tl.rows.iter().find(|r| r.selected).map_or(0, |r| r.index);
         let onion = tl.rows.iter().any(|r| r.selected && r.onion_skin);
-        for (k, (label, on)) in [("Onion Skin Enabled", onion), ("Muted", false)].into_iter().enumerate() {
-            let row =
-                Rect::from_min_size(pos2(playback.left(), playback.top() + 40.0 + k as f32 * 47.0), vec2(w, 47.0));
-            p.text(
-                pos2(row.left() + 15.0, row.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(15.0),
-                c(theme().foreground),
-            );
-            let switch = Rect::from_min_size(pos2(row.right() - 15.0 - 51.0, row.center().y - 15.5), vec2(51.0, 31.0));
-            if toggle(ui, switch, on, label) && k == 0 {
+        for (n, (label, on)) in [("Onion Skin Enabled", onion), ("Muted", false)].into_iter().enumerate() {
+            let y = playback.top() + k::CARD_HEADER + n as f32 * k::CARD_ROW;
+            let row = Rect::from_min_size(pos2(playback.left(), y), vec2(w, k::CARD_ROW));
+            if toggle_row(ui, row, label, on, label) && n == 0 {
                 let action = if onion { RowAction::DisableOnionSkin } else { RowAction::EnableOnionSkin };
                 session.row_action(sel, action);
             }

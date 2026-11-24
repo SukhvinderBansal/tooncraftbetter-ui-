@@ -41,6 +41,8 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TransformField
 import io.github.artcraftandroid.tooncraft.core.TransformGizmo
+import io.github.artcraftandroid.tooncraft.core.fieldLeft
+import io.github.artcraftandroid.tooncraft.core.fieldWidth
 import io.github.artcraftandroid.tooncraft.core.resizeFilterIcon
 import io.github.artcraftandroid.tooncraft.core.resizeFilterLabel
 import io.github.artcraftandroid.tooncraft.core.resizeFilters
@@ -312,25 +314,26 @@ fun TransformMenuPopover(s: Session, vm: CanvasViewModel, screenW: Float) {
  */
 @Composable
 fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float): Float {
-    val v = remember(vm.version) { s.transformValues() } ?: return y - 12f
+    val v = remember(vm.version) { s.transformValues() } ?: return y - cardMetrics.gap
     val t = Look.theme
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, 131.dp).background(rgb(t.card), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-        Label("Transform", 16.3f, rgb(t.cardTitle), semibold = true)
-    }
-    val inner = w - 23f
-    val third = (inner - 22f) / 3f
-    val half = (inner - 11f) / 2f
+    CardBack(x, y, w, io.github.artcraftandroid.tooncraft.core.cardHeight(cardMetrics.transformRow), "Transform")
+    // three fields on the first line, two on the second
+    val m = cardMetrics
+    val first = m.header + m.fieldTop
+    val second = first + m.fieldLine
+    val third = fieldWidth(w, 3u)
+    val half = fieldWidth(w, 2u)
     val fields = listOf(
-        listOf(TransformField.X, "X", 0f, 41.5f, third),
-        listOf(TransformField.Y, "Y", third + 11f, 41.5f, third),
-        listOf(TransformField.ROTATION, "°", 2f * (third + 11f), 41.5f, third),
-        listOf(TransformField.SCALE_X, "Scale X", 0f, 88.5f, half),
-        listOf(TransformField.SCALE_Y, "Scale Y", half + 11f, 88.5f, half),
+        listOf(TransformField.X, "X", fieldLeft(w, 3u, 0u), first, third),
+        listOf(TransformField.Y, "Y", fieldLeft(w, 3u, 1u), first, third),
+        listOf(TransformField.ROTATION, "°", fieldLeft(w, 3u, 2u), first, third),
+        listOf(TransformField.SCALE_X, "Scale X", fieldLeft(w, 2u, 0u), second, half),
+        listOf(TransformField.SCALE_Y, "Scale Y", fieldLeft(w, 2u, 1u), second, half),
     )
     fields.forEachIndexed { k, f ->
         val field = f[0] as TransformField
         val caption = f[1] as String
-        val fx = x + 11.5f + f[2] as Float
+        val fx = x + f[2] as Float
         val fy = y + f[3] as Float
         val fw = f[4] as Float
         val shown = v.texts.getOrNull(k)?.removeSuffix("°") ?: ""
@@ -342,7 +345,7 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
             vm.changed()
         }
         Box(
-            Modifier.offset(fx.dp, fy.dp).size(fw.dp, 30.dp).background(rgb(t.field), RoundedCornerShape(8.dp))
+            Modifier.offset(fx.dp, fy.dp).size(fw.dp, m.fieldHeight.dp).background(rgb(t.field), RoundedCornerShape(8.dp))
                 .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -359,5 +362,5 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
             )
         }
     }
-    return y + 131f
+    return y + io.github.artcraftandroid.tooncraft.core.cardHeight(cardMetrics.transformRow)
 }

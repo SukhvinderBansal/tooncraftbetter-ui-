@@ -3,10 +3,7 @@ package io.github.artcraftandroid.tooncraft.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,7 +21,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,17 +44,20 @@ import io.github.artcraftandroid.tooncraft.core.EffectRow
 import io.github.artcraftandroid.tooncraft.core.EffectRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.fieldLeft
+import io.github.artcraftandroid.tooncraft.core.fieldWidth
+import io.github.artcraftandroid.tooncraft.core.nextCardTop
 
 /** The Effects card's header and its rows' height. */
-private const val HEADER = 47f
-private const val ROW = 40f
+private val HEADER get() = cardMetrics.header
+private val ROW get() = cardMetrics.effectRow
 
 /** An effect's row: inset from the card's sides, its corners rounded. */
 private const val ROW_INSET = 2f
 private const val ROW_RADIUS = 8f
 
 /** How tall the Effects card is with [count] effects. */
-fun effectsCardHeight(count: Int): Float = HEADER + if (count == 0) 0f else ROW * count + 4f
+fun effectsCardHeight(count: Int): Float = io.github.artcraftandroid.tooncraft.core.effectsCardHeight(count.toUInt())
 
 /** An effect's badge: a round disc with a mark of its kind's group (our own marks). */
 @Composable
@@ -105,10 +104,11 @@ fun EffectsCards(
     val version = vm.version
     val list = remember(version, row) { s.effects(row) }
     val height = effectsCardHeight(list.size)
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, height.dp).background(rgb(t.card), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-        Label("Effects", 16.3f, rgb(t.cardTitle), semibold = true)
+    CardBack(x, y, w, height, "Effects")
+    val k = cardMetrics
+    At(x + w - k.addRight - k.addBox / 2f, y + HEADER / 2f - k.addBox / 2f, k.addBox, k.addBox) {
+        Canvas(Modifier.fillMaxSize().clickable(onClick = onAdd)) { drawIcon(Icon.ADD, rgb(t.cardGlyph), rgb(t.card)) }
     }
-    At(x + w - 45f, y + 3.5f, 40f, 40f) { IconButton(Icon.ADD, modifier = Modifier.fillMaxSize(), onClick = onAdd) }
     var dragging by remember { mutableStateOf(-1) }
     var dragY by remember { mutableFloatStateOf(0f) }
     list.forEachIndexed { i, e ->
@@ -156,15 +156,16 @@ fun EffectsCards(
     }
     var bottom = y + height
     val cards = remember(version, row) { s.effectCards(row) }
-    cards.forEach { card -> bottom = SettingsCard(s, vm, x, bottom + 12f, w, row, card, onColourWell, onLink = onLink) }
+    cards.forEach { card -> bottom = SettingsCard(s, vm, x, nextCardTop(bottom), w, row, card, onColourWell, onLink = onLink) }
     return bottom
 }
 
-/** The height of a card of settings rows. */
-fun settingsCardHeight(card: EffectCard): Float = settingsCardHead(card) + card.rows.sumOf { it.height.toDouble() }.toFloat() + 4f
+/** The height of a card of settings rows: its header and rows (an untitled one a little room round its rows). */
+fun settingsCardHeight(card: EffectCard): Float =
+    settingsCardHead(card) + card.rows.sumOf { it.height.toDouble() }.toFloat() + if (card.title.isEmpty()) 4f else 0f
 
 /** A card's head over its rows: none (a little space) for an untitled one, a path layer's Corner Radius. */
-fun settingsCardHead(card: EffectCard): Float = if (card.title.isEmpty()) 8f else 40f
+fun settingsCardHead(card: EffectCard): Float = if (card.title.isEmpty()) 8f else cardMetrics.header
 
 /** A card of settings rows at [x], [top], [w] wide (an effect's, or a path layer's): its title and rows. Returns its bottom. */
 @Composable
@@ -180,11 +181,8 @@ fun SettingsCard(
     onTypeface: () -> Unit = {},
     onLink: (EffectControl) -> Unit = {},
 ): Float {
-    val t = Look.theme
     val cardH = settingsCardHeight(card)
-    Box(Modifier.offset(x.dp, top.dp).size(w.dp, cardH.dp).background(rgb(t.card), RoundedCornerShape(10.dp)).padding(start = 15.dp, top = 13.dp)) {
-        Label(card.title, 16.3f, rgb(t.cardTitle), semibold = true)
-    }
+    CardBack(x, top, w, cardH, card.title)
     var ry = top + settingsCardHead(card)
     card.rows.forEach { spec ->
         SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell, onTypeface, onLink)
@@ -209,62 +207,27 @@ internal fun SettingRow(
     onLink: (EffectControl) -> Unit,
 ) {
     val t = Look.theme
+    val m = cardMetrics
     when (val k = spec.kind) {
         is EffectRowKind.Slider -> {
-            At(x + 15f, y + 4f, w - 30f, 20f) {
-                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Label(spec.label, 14f, rgb(t.label)) }
-                    Label(k.text, 15f, rgb(t.foreground))
-                }
-            }
-            val set by rememberUpdatedState { v: Float ->
-                s.setEffectNumber(row, id, spec.control, k.min + v * (k.max - k.min))
+            val span = (k.max - k.min).coerceAtLeast(1e-6f)
+            val at = ((k.value - k.min) / span).coerceIn(0f, 1f)
+            val from = if (k.bipolar) ((0f - k.min) / span).coerceIn(0f, 1f) else 0f
+            SliderRow(x, y, w, spec.label, k.text, at, from) {
+                s.setEffectNumber(row, id, spec.control, k.min + it * (k.max - k.min))
                 vm.changed()
-            }
-            At(x + 15f, y + 28f, w - 30f, 24f) {
-                Canvas(
-                    Modifier.fillMaxSize().pointerInput(Unit) {
-                        fun at(px: Float) = (px / size.width).coerceIn(0f, 1f)
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            set(at(down.position.x))
-                            drag(down.id) {
-                                set(at(it.position.x))
-                                it.consume()
-                            }
-                        }
-                    },
-                ) {
-                    val u = density
-                    val cy = size.height / 2
-                    val span = (k.max - k.min).coerceAtLeast(1e-6f)
-                    val px = size.width * ((k.value - k.min) / span).coerceIn(0f, 1f)
-                    val from = if (k.bipolar) size.width * ((0f - k.min) / span).coerceIn(0f, 1f) else 0f
-                    drawRoundRect(rgb(t.cardTrack), Offset(0f, cy - 2 * u), Size(size.width, 4 * u), CornerRadius(2 * u))
-                    drawRoundRect(rgb(t.sliderFill), Offset(minOf(from, px), cy - 2 * u), Size(kotlin.math.abs(px - from), 4 * u), CornerRadius(2 * u))
-                    drawCircle(rgb(t.sliderFill), 6 * u, Offset(px, cy))
-                }
             }
         }
         is EffectRowKind.Toggle -> {
-            CaptionRow(x, y, w, spec.label, 15f, rgb(t.foreground))
-            At(x + w - 15f - 51f, y + 8f, 51f, 31f) {
-                Canvas(
-                    Modifier.fillMaxSize().clickable {
-                        s.setEffectFlag(row, id, spec.control, !k.on)
-                        vm.changed()
-                    },
-                ) {
-                    val u = density
-                    drawRoundRect(if (k.on) rgb(t.accent1) else rgb(t.toggleOff), cornerRadius = CornerRadius(15.5f * u))
-                    drawCircle(Color.White, 13.5f * u, Offset(if (k.on) size.width - 15.5f * u else 15.5f * u, size.height / 2))
-                }
+            ToggleRow(x, y, w, spec.label, k.on) {
+                s.setEffectFlag(row, id, spec.control, !k.on)
+                vm.changed()
             }
         }
         is EffectRowKind.Colour -> {
-            CaptionRow(x, y, w, spec.label, 15f, rgb(t.foreground))
-            val cx = x + w - 30f
-            val cy = y + spec.height / 2f
+            RowLabel(x, y, w, m.middle, spec.label)
+            val cx = x + w - m.pad - 15f
+            val cy = y + m.middle
             At(cx - 18f, cy - 18f, 36f, 36f) {
                 Canvas(
                     Modifier.fillMaxSize().clickable {
@@ -284,14 +247,9 @@ internal fun SettingRow(
         }
         is EffectRowKind.Choice -> {
             var open by remember { mutableStateOf(false) }
-            At(x + 15f, y, w - 30f, spec.height) {
-                // the Typeface row pushes its own page (its list long, each name in its own font)
-                val typeface = spec.control == EffectControl.TEXT_TYPEFACE
-                Row(Modifier.fillMaxSize().clickable { if (typeface) onTypeface() else open = !open }, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Label(spec.label, 14f, rgb(t.label)) }
-                    Label("${k.options.getOrElse(k.chosen.toInt()) { "" }} ›", 17f, rgb(t.foreground))
-                }
-            }
+            // the Typeface row pushes its own page (its list long, each name in its own font)
+            val typeface = spec.control == EffectControl.TEXT_TYPEFACE
+            ChoiceRow(x, y, w, spec.label, k.options.getOrElse(k.chosen.toInt()) { "" }) { if (typeface) onTypeface() else open = !open }
             if (open) {
                 val listW = 180f
                 val listX = x + w - listW - 8f
@@ -314,11 +272,11 @@ internal fun SettingRow(
             }
         }
         is EffectRowKind.Number -> {
-            CaptionRow(x, y, w, spec.label, 14f, rgb(t.label))
+            RowLabel(x, y, w, m.middle, spec.label)
             var typed by remember(k.text) { mutableStateOf(k.text) }
-            val fieldX = x + w - 15f - 110f
+            val fieldX = x + w - m.pad - 110f
             Box(
-                Modifier.offset(fieldX.dp, (y + spec.height / 2f - 16f).dp).size(110.dp, 32.dp)
+                Modifier.offset(fieldX.dp, (y + m.middle - 16f).dp).size(110.dp, 32.dp)
                     .background(rgb(t.field), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
@@ -340,8 +298,8 @@ internal fun SettingRow(
         }
         is EffectRowKind.Fields -> {
             // side by side as the Transform card's, each labelled inside on its left
-            val n = k.fields.size.coerceAtLeast(1)
-            val fieldW = (w - 23f - 11f * (n - 1)) / n
+            val n = k.fields.size.coerceAtLeast(1).toUInt()
+            val fieldW = fieldWidth(w, n)
             k.fields.forEachIndexed { i, f ->
                 var typed by remember(f.text) { mutableStateOf(f.text) }
                 val commit = {
@@ -350,7 +308,7 @@ internal fun SettingRow(
                     vm.changed()
                 }
                 Box(
-                    Modifier.offset((x + 11.5f + i * (fieldW + 11f)).dp, (y + 1.5f).dp).size(fieldW.dp, 30.dp)
+                    Modifier.offset((x + fieldLeft(w, n, i.toUInt())).dp, (y + m.fieldTop).dp).size(fieldW.dp, m.fieldHeight.dp)
                         .background(rgb(t.field), RoundedCornerShape(8.dp))
                         .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp),
@@ -370,16 +328,17 @@ internal fun SettingRow(
             }
         }
         is EffectRowKind.Text -> {
-            CaptionRow(x, y, w, spec.label, 14f, rgb(t.label))
+            RowLabel(x, y, w, m.middle, spec.label)
             val valueX = x + w / 2f
-            val valueW = w / 2f - 15f
+            val valueW = w / 2f - m.pad
+            val valueY = y + m.middle - 15.5f
             if (k.editable) {
                 var typed by remember(k.text) { mutableStateOf(k.text) }
                 val commit = {
                     if (typed != k.text) s.setEffectText(row, id, spec.control, typed)
                     vm.changed()
                 }
-                Box(Modifier.offset(valueX.dp, y.dp).size(valueW.dp, spec.height.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.offset(valueX.dp, valueY.dp).size(valueW.dp, 31.dp), contentAlignment = Alignment.CenterEnd) {
                     BasicTextField(
                         typed,
                         { typed = it },
@@ -392,18 +351,15 @@ internal fun SettingRow(
                     )
                 }
             } else {
-                At(valueX, y, valueW, spec.height) {
+                At(valueX, valueY, valueW, 31f) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) { Label(k.text, 15f, rgb(t.foreground)) }
                 }
             }
         }
         is EffectRowKind.Link -> {
-            At(x + 15f, y, w - 30f, spec.height) {
-                Row(Modifier.fillMaxSize().clickable { onLink(spec.control) }, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Label(spec.label, 14f, rgb(t.label)) }
-                    Label("›", 17f, rgb(t.icon))
-                }
-            }
+            Box(Modifier.offset(x.dp, y.dp).size(w.dp, spec.height.dp).clickable { onLink(spec.control) })
+            RowLabel(x, y, w, m.middle, spec.label)
+            Chevron(x + w, y + m.middle)
         }
         is EffectRowKind.Button -> {
             Box(
@@ -417,12 +373,6 @@ internal fun SettingRow(
             ) { Label(spec.label, 16f, rgb(k.ink), semibold = true) }
         }
     }
-}
-
-/** A row's caption at its left, centred down it. */
-@Composable
-private fun CaptionRow(x: Float, y: Float, w: Float, label: String, size: Float, colour: Color) {
-    At(x + 15f, y, w * 0.6f, 47f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, size, colour) } }
 }
 
 /**

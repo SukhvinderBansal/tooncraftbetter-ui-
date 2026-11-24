@@ -263,10 +263,11 @@ fun PropertiesPanel(
         }
         return
     }
-    // the camera: its Transform card, then Resolution and Outside Darkening
+    // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
+    // (with a parallax in the scene) Parallax
     val camera = remember(version) { s.cameraSelected() }
     if (camera) {
-        var cy = top + 50f
+        var cy = EffectsCards(s, vm, left + 7f, top + 50f, cw, true, onAdd = { adding = true }, onColourWell = onColourWell) + 12f
         if (cy + 131f <= bottom) TransformCard(s, vm, left + 7f, cy, cw)
         cy += 143f
         val cards = remember(version) { s.cameraCards() }

@@ -46,3 +46,4 @@ pub mod transform;
 pub mod vector;
 pub mod video;
 pub mod view;
+pub mod wet;

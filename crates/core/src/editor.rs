@@ -29,6 +29,7 @@ use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 
 mod alpha_lock;
+mod auto_fill;
 mod blend;
 pub mod bone_bind;
 pub mod bone_cards;
@@ -1792,6 +1793,10 @@ impl Editor {
         let alpha_locked = self.alpha_locked(k);
         let mut brush = self.brush().clone();
         brush.smoothing = brush.smoothing.max(self.min_smoothing);
+        // a dual brush's second brush smooths by its own smoothing, held to the same least
+        if let Some(second) = brush.dual.as_mut() {
+            second.smoothing = second.smoothing.max(self.min_smoothing);
+        }
         let size = brush.size_px(self.brush_size()) / world.scale_factor().max(1e-6);
         let mut held = None;
         let paint = if self.tool == Tool::Smudge {
@@ -2045,6 +2050,7 @@ impl Editor {
         let symbol = stroke.symbol;
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
+        self.auto_fill_stroke();
         if let Some(stroke) = self.stroke.take()
             && let Some(v) = &stroke.vector
         {

@@ -7,9 +7,12 @@
 //! with a scatter), how big (size with its jitter, pressure and speed controls, held between the
 //! least and greatest size, then grown by tilt), how strong (flow and opacity), turned how
 //! (rotation), how deep the grain bites, and their colour (colour dynamics, wet mix). Every setting
-//! with controls takes them as one mix (see [`mix`]): they add up rather than multiply. A brush with
-//! a fall-off runs out of paint along the stroke. A second brush, when the dual brush is on, lays
-//! its own stamps along the same path.
+//! with controls takes them as one mix (see [`mix`]): they add up rather than multiply. A leaning
+//! pen can stretch a stamp (and squeeze it back moving along its lean), shift it the way it leans,
+//! fade it across (gradation) and harden its edge (bleed). A brush with a fall-off runs out of paint
+//! along the stroke. Pixel Perfect keeps the smallest stamps on whole pixels without the corners of
+//! their steps. A second brush, when the dual brush is on, lays its own stamps along the same pen,
+//! smoothed by its own smoothing.
 
 use super::BrushSettings;
 use super::smoothing::Smoother;
@@ -54,7 +57,8 @@ pub fn pressure_factor(control: f32, p: f32) -> f32 {
 }
 
 /// One input sample in canvas pixels: pressure 0..1, tilt 0 (upright) to 1 (flat), the way the
-/// pen leans on the canvas (radians, 0 toward the top, turning clockwise), and when it was taken
+/// pen leans on the canvas (radians, 0 toward the top, turning clockwise), the pen's turn about its
+/// own length (its barrel roll, radians; 0 from a pen that doesn't tell it), and when it was taken
 /// (seconds), if the input gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
@@ -63,13 +67,14 @@ pub struct Sample {
     pub pressure: f32,
     pub tilt: f32,
     pub orientation: f32,
+    pub roll: f32,
     pub time: Option<f64>,
 }
 
 impl Sample {
-    /// A sample with pressure and no tilt or time.
+    /// A sample with pressure and no tilt, roll or time.
     pub fn new(x: f32, y: f32, pressure: f32) -> Sample {
-        Sample { x, y, pressure, tilt: 0.0, orientation: 0.0, time: None }
+        Sample { x, y, pressure, tilt: 0.0, orientation: 0.0, roll: 0.0, time: None }
     }
 
     fn at(self) -> Vec2 {
@@ -83,6 +88,7 @@ impl Sample {
             pressure: self.pressure + (other.pressure - self.pressure) * t,
             tilt: self.tilt + (other.tilt - self.tilt) * t,
             orientation: other.orientation,
+            roll: self.roll + wrap_angle(other.roll - self.roll) * t,
             time: other.time,
         }
     }
@@ -93,7 +99,18 @@ impl Sample {
             && self.pressure.is_finite()
             && self.tilt.is_finite()
             && self.orientation.is_finite()
+            && self.roll.is_finite()
     }
+}
+
+/// An angle brought into −π … π.
+pub fn wrap_angle(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    if !a.is_finite() {
+        return 0.0;
+    }
+    let r = (a + PI).rem_euclid(TAU) - PI;
+    if r <= -PI { r + TAU } else { r }
 }
 
 /// One stamp.
@@ -102,8 +119,11 @@ pub struct Dab {
     /// Its centre, canvas pixels.
     pub x: f32,
     pub y: f32,
-    /// Half its size.
+    /// Half its width (its size; a stamp stretched by tilt is this wide).
     pub radius: f32,
+    /// Its height as a share of its width: 1 for a square stamp, less for one stretched across by
+    /// tilt.
+    pub aspect: f32,
     /// How much it lays (its strength over what the stroke has, at full coverage; above 1 for the
     /// smallest stamps).
     pub flow: f32,
@@ -117,8 +137,16 @@ pub struct Dab {
     pub grain_depth: f32,
     /// Its own colour, where colour dynamics change it (else the stroke's).
     pub colour: Option<Rgba>,
-    /// How much of the colour under it the stamp takes up (wet mix), 0..1.
+    /// The wet mix: how much of the colour the brush carries it keeps rather than take up what is
+    /// under it (its wetness), and how far it pulls that colour back toward the brush's (its attack,
+    /// fading as the paint runs out), 0..1.
     pub wet: f32,
+    pub attack: f32,
+    /// How much it fades across, from its left side to its right (a leaning pen's gradation), 0..1.
+    pub gradation: f32,
+    /// A leaning pen's bleed: the stamp's coverage stretched from between these two (0 and 1 for
+    /// none), so thin parts drop out and thick ones fill.
+    pub bleed: (f32, f32),
     /// A stamp of the second brush (the dual brush).
     pub second: bool,
 }
@@ -130,6 +158,7 @@ impl Dab {
             x,
             y,
             radius,
+            aspect: 1.0,
             flow: 1.0,
             opacity: 1.0,
             angle: 0.0,
@@ -137,8 +166,30 @@ impl Dab {
             grain_depth: 0.0,
             colour: None,
             wet: 0.0,
+            attack: 0.0,
+            gradation: 0.0,
+            bleed: (0.0, 1.0),
             second: false,
         }
+    }
+
+    /// Its shape's coverage `c` (0..1) at `across` (0 its left side, 1 its right, along its turn)
+    /// faded by its gradation (before any grain).
+    pub fn gradated(&self, c: f32, across: f32) -> f32 {
+        if self.gradation <= 0.0 {
+            return c;
+        }
+        let x = across.clamp(0.0, 1.0);
+        c * (1.0 - self.gradation * x * x * (3.0 - 2.0 * x))
+    }
+
+    /// Its coverage `c` (0..1, its grain in) stretched by its bleed.
+    pub fn bled(&self, c: f32) -> f32 {
+        let (lo, hi) = self.bleed;
+        if lo <= 0.0 && hi >= 1.0 {
+            return c;
+        }
+        ((c - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0)
     }
 }
 
@@ -213,10 +264,15 @@ pub struct StrokeBuilder {
     heading: f32,
     /// The stroke's own turn when the base rotation is random.
     base: f32,
-    /// How much paint is left on the brush (wet mix), 1 at the start.
-    paint: f32,
     /// The paint load (0..1), from the brush's Load: a fall-off drains it stamp by stamp.
     load: f32,
+    /// The first sample's roll, for a brush whose roll counts from the stroke's start.
+    first_roll: Option<f32>,
+    /// Pixel Perfect: the stamp held back, its pixel, and the last stamp laid's pixel.
+    held: Option<((i64, i64), Dab)>,
+    laid_pixel: Option<(i64, i64)>,
+    /// Where the smoothed pen went: the stroke's outline for Auto Fill.
+    path: Vec<Vec2>,
     /// The last stamp's size (the next step is spaced by it and the next one's), none before the
     /// first.
     last_size: Option<f32>,
@@ -235,9 +291,8 @@ impl StrokeBuilder {
         let base = if brush.random_base_rotation { random.next() * std::f32::consts::TAU } else { brush.base_rotation };
         let size = if size.is_finite() { size.max(0.1) } else { 1.0 };
         let second = brush.dual.as_ref().map(|d| {
+            // the second brush follows the same pen, smoothed by its own smoothing
             let mut b = (**d).clone();
-            // the second brush follows the first one's smoothed path
-            b.smoothing = 0.0;
             b.dual = None;
             let s = (size * brush.relative_dual_size.clamp(0.001, 5.0)).max(0.5);
             Box::new(StrokeBuilder::new(&b, s, colours, seed.wrapping_add(0x5151)))
@@ -254,8 +309,11 @@ impl StrokeBuilder {
             speed: 0.0,
             heading: 0.0,
             base,
-            paint: 1.0,
             load: if brush.load.is_finite() { brush.load.clamp(0.0, 1.0) } else { 1.0 },
+            first_roll: None,
+            held: None,
+            laid_pixel: None,
+            path: Vec::new(),
             last_size: None,
             before: None,
             second,
@@ -277,6 +335,29 @@ impl StrokeBuilder {
         if !s.is_finite() {
             return Vec::new();
         }
+        // the second brush takes the pen as it comes, through its own smoothing
+        let seconds = match self.second.as_mut() {
+            Some(second) => second.add(s),
+            None => Vec::new(),
+        };
+        let mut out = self.add_own(s);
+        out.extend(seconds.into_iter().map(|d| Dab { second: true, ..d }));
+        out
+    }
+
+    /// The roll a stamp's controls read: the pen's roll from the way it leans, wrapped to −π … π
+    /// (from the stroke's first sample's, when the brush says so).
+    fn roll_of(&mut self, s: Sample) -> f32 {
+        let r = wrap_angle(s.orientation - std::f32::consts::FRAC_PI_2 - s.roll);
+        if !self.brush.roll_from_start {
+            return r;
+        }
+        let first = *self.first_roll.get_or_insert(r);
+        wrap_angle(r - first)
+    }
+
+    fn add_own(&mut self, s: Sample) -> Vec<Dab> {
+        let s = Sample { roll: self.roll_of(s), ..s };
         if let (Some(last), Some(now)) = (self.last_raw, s.time)
             && let Some(then) = last.time
         {
@@ -292,20 +373,18 @@ impl StrokeBuilder {
         let Some(from) = self.smoothed else {
             self.smoothed = Some(s);
             self.since_dab = 0.0;
-            let mut out = self.first_stamp(s);
-            if let Some(second) = self.second.as_mut() {
-                second.smoothed = Some(s);
-                second.last_raw = Some(s);
-                out.extend(second.first_stamp(s).into_iter().map(|d| Dab { second: true, ..d }));
-            }
-            return out;
+            self.path.push(s.at());
+            let first = self.first_stamp(s);
+            return self.perfect(first);
         };
         self.smoothed = Some(to);
-        self.walk(from, to)
+        self.path.push(to.at());
+        let dabs = self.walk(from, to);
+        self.perfect(dabs)
     }
 
     /// The stroke ends: the smoothed pen catches up with the last sample along a curve, if the
-    /// brush does.
+    /// brush does (the second brush's along its own), and a stamp Pixel Perfect held back is laid.
     pub fn finish(&mut self) -> Vec<Dab> {
         let mut out = Vec::new();
         if self.brush.catch_up
@@ -313,10 +392,66 @@ impl StrokeBuilder {
             && from.at().distance(pen.at()) > 1e-3
         {
             for to in self.smoother.catch_up(pen) {
-                out.extend(self.walk(from, to));
+                let dabs = self.walk(from, to);
+                out.extend(self.perfect(dabs));
+                self.path.push(to.at());
                 from = to;
             }
             self.smoothed = Some(from);
+        }
+        out.extend(self.held.take().map(|(_, d)| d));
+        if let Some(second) = self.second.as_mut() {
+            out.extend(second.finish().into_iter().map(|d| Dab { second: true, ..d }));
+        }
+        out
+    }
+
+    /// Where the smoothed pen went, from the stroke's start: the outline Auto Fill fills.
+    pub fn path(&self) -> &[Vec2] {
+        &self.path
+    }
+
+    /// Pixel Perfect on `dabs`: each stamp a pixel or smaller put on its pixel's middle, one held
+    /// back until the next shows whether it is the corner of a step (the one before and the one after
+    /// touching it from two sides and each other only at a corner), which is dropped; others pass.
+    /// Pixel brushes only.
+    fn perfect(&mut self, dabs: Vec<Dab>) -> Vec<Dab> {
+        if !self.brush.pixel_perfect || self.smudge.is_some() || self.brush.mode != super::BrushMode::Pixel {
+            return dabs;
+        }
+        let mut out = Vec::with_capacity(dabs.len());
+        for d in dabs {
+            if d.radius * 2.0 > PERFECT_LARGEST {
+                // a larger stamp: the one held back goes first
+                if let Some((at, held)) = self.held.take() {
+                    self.laid_pixel = Some(at);
+                    out.push(held);
+                }
+                out.push(d);
+                continue;
+            }
+            let at = (d.x.floor() as i64, d.y.floor() as i64);
+            let d = Dab { x: at.0 as f32 + 0.5, y: at.1 as f32 + 0.5, ..d };
+            let Some((held_at, held)) = self.held.take() else {
+                self.held = Some((at, d));
+                continue;
+            };
+            if held_at == at {
+                // the same pixel again: the newer stamp is kept
+                self.held = Some((at, d));
+                continue;
+            }
+            let corner = self.laid_pixel.is_some_and(|last| {
+                let diagonal = (last.0 - at.0).abs() == 1 && (last.1 - at.1).abs() == 1;
+                let by_new = held_at.0 == at.0 || held_at.1 == at.1;
+                let by_last = held_at.0 == last.0 || held_at.1 == last.1;
+                diagonal && by_new && by_last
+            });
+            if !corner {
+                self.laid_pixel = Some(held_at);
+                out.push(held);
+            }
+            self.held = Some((at, d));
         }
         out
     }
@@ -332,31 +467,61 @@ impl StrokeBuilder {
         1.0 - upright
     }
 
-    /// A stamp's size at `s`: the size slider's under its jitter (a fresh random number), pressure
-    /// and speed controls, held between the brush's least (a pixel at least) and greatest size,
-    /// then grown by the pen's lean up to ten times.
+    /// A stamp's size at `s` (the larger of its sides; see `shape_at`).
+    #[cfg(test)]
     fn size_at(&mut self, s: Sample) -> f32 {
+        self.shape_at(s).size
+    }
+
+    /// A stamp's size and shape at `s`: the size slider's under its jitter (a fresh random number),
+    /// pressure, speed and roll controls, held between the brush's least (a pixel at least) and
+    /// greatest size, then grown by the pen's lean up to ten times; when that grows it past a
+    /// tenth, squeezed back the more the stroke goes the way the pen leans (Size Compression),
+    /// moved half its growth the way the pen leans (Tilt Shift), and stretched only across, its
+    /// height the size before the lean (Horizontal Stretch only).
+    fn shape_at(&mut self, s: Sample) -> StampShape {
         let u = self.random.next();
         let b = &self.brush;
         let p = s.pressure.clamp(0.0, 1.0);
-        let controls = [(u, b.size_jitter), (p, b.size_pressure), (self.speed, b.size_speed)];
+        let roll = s.roll.abs() / std::f32::consts::PI;
+        let controls = [(u, b.size_jitter), (p, b.size_pressure), (self.speed, b.size_speed), (roll, b.size_roll)];
         let lo = b.min_size.clamp(1.0, 5000.0);
         let hi = b.max_size.clamp(lo, 5000.0);
         let d = mix(self.size, self.size, &controls).clamp(lo, hi);
         let lean = self.tilt(s).powf(2.7);
-        (d * (1.0 + 9.0 * b.size_tilt.clamp(0.0, 1.0) * lean)).max(0.05)
+        let mut grown = d * (1.0 + 9.0 * b.size_tilt.clamp(0.0, 1.0) * lean);
+        let mut shape = StampShape { size: grown.max(0.05), aspect: 1.0, shift: (0.0, 0.0) };
+        if grown > 1.1 * d {
+            // the way the pen leans on the canvas
+            let (sin, cos) = s.orientation.sin_cos();
+            let lean_way = (sin, -cos);
+            if b.size_compression {
+                let along = lean_way.0 * self.heading.cos() + lean_way.1 * self.heading.sin();
+                let k = 0.8 * along.abs().powi(3);
+                grown = k * d + (1.0 - k) * grown;
+            }
+            if b.size_tilt_shift {
+                let by = (grown - d) / 2.0;
+                shape.shift = (lean_way.0 * by, lean_way.1 * by);
+            }
+            shape.size = grown.max(0.05);
+            if b.size_tilt_stretch {
+                shape.aspect = (d / grown).clamp(1e-3, 1.0);
+            }
+        }
+        shape
     }
 
     /// The stroke's first stamp, at the first sample: one, unscattered.
     fn first_stamp(&mut self, s: Sample) -> Vec<Dab> {
-        let size = self.size_at(s);
-        self.last_size = Some(size);
-        vec![self.stamp(s, size, (0.0, 0.0))]
+        let shape = self.shape_at(s);
+        self.last_size = Some(shape.size);
+        vec![self.stamp(s, shape, (0.0, 0.0))]
     }
 
-    /// The stamps laid at `s`, the first `size` across: as many as the stamp count gives, each
+    /// The stamps laid at `s`, the first of `shape`: as many as the stamp count gives, each
     /// scattered, when the brush scatters; else one.
-    fn stamps(&mut self, s: Sample, size: f32) -> Vec<Dab> {
+    fn stamps(&mut self, s: Sample, shape: StampShape) -> Vec<Dab> {
         let b = &self.brush;
         let p = s.pressure.clamp(0.0, 1.0);
         let scatter = b.scatter.clamp(0.0, 10.0);
@@ -364,7 +529,7 @@ impl StrokeBuilder {
         let c = b.scatter_pressure.clamp(-1.0, 1.0);
         let all = b.scatter_all_directions;
         if scatter <= 0.0 {
-            return vec![self.stamp(s, size, (0.0, 0.0))];
+            return vec![self.stamp(s, shape, (0.0, 0.0))];
         }
         let u = self.random.next();
         let count = mix(count, count, &[(u, jitter), (p, pressure)]).clamp(1.0, 64.0).trunc() as usize;
@@ -373,8 +538,8 @@ impl StrokeBuilder {
         let mut out = Vec::with_capacity(count);
         for k in 0..count {
             // each stamp after the first its own size
-            let d = if k == 0 { size } else { self.size_at(s) };
-            let reach = reach_per_size * d;
+            let d = if k == 0 { shape } else { self.shape_at(s) };
+            let reach = reach_per_size * d.size;
             let mut off = (0.0, 0.0);
             if reach >= 1e-4 {
                 let across = self.random.signed() * reach;
@@ -387,17 +552,25 @@ impl StrokeBuilder {
         out
     }
 
-    /// One stamp `size` across at `s` moved by `off`.
-    fn stamp(&mut self, s: Sample, size: f32, off: (f32, f32)) -> Dab {
+    /// One stamp of `shape` at `s` moved by `off`.
+    fn stamp(&mut self, s: Sample, shape: StampShape, off: (f32, f32)) -> Dab {
+        let size = shape.size;
         let b = &self.brush;
         let p = s.pressure.clamp(0.0, 1.0);
         let lean = self.tilt(s);
         let v = self.speed;
+        let roll = s.roll.abs() / std::f32::consts::PI;
         // the paint running out below a fifth of the load (not for wet strokes)
         let wet_stroke = self.smudge.is_some() || b.wetness > 0.0;
         let load = if wet_stroke { 1.0 } else { smoothstep((self.load / 0.2).clamp(0.0, 1.0)) };
         let u = self.random.next();
-        let flow_controls = [(u, b.flow_jitter), (p, b.flow_pressure), (1.0 - lean, b.flow_tilt), (v, b.flow_speed)];
+        let flow_controls = [
+            (u, b.flow_jitter),
+            (p, b.flow_pressure),
+            (1.0 - lean, b.flow_tilt),
+            (v, b.flow_speed),
+            (roll, b.flow_roll),
+        ];
         let flow = mix(b.flow, b.flow, &flow_controls).clamp(0.0, 1.0) * load;
         let (lo, hi) = (b.min_opacity.clamp(0.0, 1.0), b.max_opacity.clamp(0.0, 1.0));
         let mut opacity = mix(flow, flow, &[(p, b.opacity_pressure)]).clamp(lo.min(hi), hi);
@@ -408,12 +581,13 @@ impl StrokeBuilder {
             let k = 1.0 - (size - 1.0) / 3.0;
             opacity *= (1.0 + 6.0 * k * k).clamp(1.0, 6.0);
         }
-        // turned toward the stroke's way (above 0) or the way the pen points (below 0), and by a
-        // jitter toward any way, each taking its share from the base
+        // turned toward the stroke's way (above 0) or the way the pen points (below 0), by a jitter
+        // toward any way and by the pen's roll, each taking its share from the base
         let behaviour = b.rotation_behaviour.clamp(-1.0, 1.0);
         let way = if behaviour >= 0.0 { self.heading } else { s.orientation - std::f32::consts::FRAC_PI_2 };
         let turn = self.random.next() * std::f32::consts::TAU;
-        let angle = mix(self.base, 1.0, &[(turn, b.rotation_jitter.clamp(0.0, 1.0)), (way, behaviour.abs())]);
+        let rolled = (s.roll + self.base, b.rotation_roll.clamp(-1.0, 1.0));
+        let angle = mix(self.base, 1.0, &[(turn, b.rotation_jitter.clamp(0.0, 1.0)), (way, behaviour.abs()), rolled]);
         let u = self.random.next();
         let depth_controls = [
             (u, b.grain_depth_jitter),
@@ -422,15 +596,37 @@ impl StrokeBuilder {
             (v, b.grain_depth_speed),
         ];
         let depth = mix(b.grain_depth, b.grain_depth, &depth_controls).clamp(0.0, 1.0);
-        let (colour, wet, opacity) = match self.smudge {
+        // the wet mix: a smudge's wetness its strength's 0.8, no attack; a wet brush's own, its
+        // attack fading as the paint load runs out below a fifth
+        let (colour, wet, attack) = match self.smudge {
             Some(strength) => {
-                let wet = strength
-                    * 0.8
-                    * pressure_factor(b.wetness_pressure, p)
-                    * (1.0 - b.wetness_jitter.clamp(0.0, 1.0) * self.random.next());
-                (None, wet.clamp(0.0, 1.0), opacity)
+                let u = self.random.next();
+                let controls = [(u, b.wetness_jitter), (p, b.wetness_pressure)];
+                (None, mix(0.8 * strength, 0.8 * strength, &controls).clamp(0.0, 1.0), 0.0)
             }
-            None => paint_of(b, &mut self.random, &mut self.paint, self.colours, p, lean, opacity),
+            None => {
+                let colour = colour_of(b, &mut self.random, self.colours, p);
+                let (mut wet, mut attack) = (0.0, 0.0);
+                if b.wetness > 0.0 {
+                    let u = self.random.next();
+                    wet = mix(b.wetness, b.wetness, &[(u, b.wetness_jitter), (p, b.wetness_pressure)]).clamp(0.0, 1.0);
+                    let u = self.random.next();
+                    let controls =
+                        [(u, b.attack_jitter), (p, b.attack_pressure), (lean, b.attack_tilt), (roll, b.attack_roll)];
+                    let dry = smoothstep((self.load / 0.2).clamp(0.0, 1.0));
+                    attack = mix(b.attack, b.attack, &controls).clamp(0.0, 1.0) * dry;
+                }
+                (colour, wet, attack)
+            }
+        };
+        // a leaning pen fades the stamp across and hardens its edge
+        let (gradation, bleed) = if b.gradation_tilt > 0.0 || b.bleed_tilt > 0.0 {
+            let w = (lean * b.bleed_tilt).clamp(0.0, 1.0);
+            let lower = ((1.0 - (1.0 - w) * (1.0 - w)) / 2.0).clamp(0.0, 1.0);
+            let upper = 2.0 * ((0.1 * w + (1.0 - w) + lower) / 2.0).clamp(0.0, 1.0);
+            ((lean * b.gradation_tilt).clamp(0.0, 1.0), (lower, upper))
+        } else {
+            (0.0, (0.0, 1.0))
         };
         // a fall-off drains the load stamp by stamp
         let fall_off = b.fall_off.clamp(0.0, 1.0);
@@ -439,9 +635,10 @@ impl StrokeBuilder {
             self.load *= 1.0 - opacity.min(1.0) * share * (0.001 + 0.008 * fall_off);
         }
         Dab {
-            x: s.x + off.0,
-            y: s.y + off.1,
+            x: s.x + off.0 + shape.shift.0,
+            y: s.y + off.1 + shape.shift.1,
             radius: size / 2.0,
+            aspect: shape.aspect,
             flow: opacity.max(0.0),
             opacity: cap,
             angle,
@@ -449,11 +646,14 @@ impl StrokeBuilder {
             grain_depth: depth,
             colour,
             wet,
+            attack,
+            gradation,
+            bleed,
             second: false,
         }
     }
 
-    /// Stamps from `from` to `to`; the second brush's along the same stretch.
+    /// Stamps from `from` to `to`.
     fn walk(&mut self, from: Sample, to: Sample) -> Vec<Dab> {
         let path = bend(self.before, from, to);
         self.before = Some(from);
@@ -462,16 +662,6 @@ impl StrokeBuilder {
         for &next in &path {
             out.extend(self.walk_own(at, next));
             at = next;
-        }
-        if let Some(second) = self.second.as_mut() {
-            second.smoothed = Some(to);
-            second.last_raw = Some(to);
-            second.speed = self.speed;
-            let mut at = from;
-            for &next in &path {
-                out.extend(second.walk_own(at, next).into_iter().map(|d| Dab { second: true, ..d }));
-                at = next;
-            }
         }
         out
     }
@@ -497,7 +687,8 @@ impl StrokeBuilder {
                 self.since_dab += length - at;
                 break;
             }
-            let size = self.size_at(from.lerp(to, guess / length));
+            let shape = self.shape_at(from.lerp(to, guess / length));
+            let size = shape.size;
             let step = (spacing * (last + size) / 2.0).max(LEAST_STEP);
             let next = at + (step - self.since_dab).max(0.0);
             if next > length {
@@ -507,7 +698,7 @@ impl StrokeBuilder {
             at = next;
             self.since_dab = 0.0;
             self.last_size = Some(size);
-            out.extend(self.stamps(from.lerp(to, at / length), size));
+            out.extend(self.stamps(from.lerp(to, at / length), shape));
         }
         out
     }
@@ -517,6 +708,17 @@ impl StrokeBuilder {
 const BEND_PIECES: usize = 16;
 /// Stretches shorter than this (pixels) stay straight.
 const LEAST_BENT: f32 = 5.0;
+/// Pixel Perfect works on stamps this many pixels across or smaller.
+pub const PERFECT_LARGEST: f32 = 1.1;
+
+/// A stamp's size (the larger of its sides), its height as a share of its width, and how far a
+/// leaning pen moves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StampShape {
+    size: f32,
+    aspect: f32,
+    shift: (f32, f32),
+}
 
 /// The places a stretch from `from` to `to` is walked through: straight to `to`, or, when it is
 /// long enough and a place `before` came first, along the curve through `before`, `from` and `to`
@@ -550,52 +752,24 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A stamp's colour (colour dynamics), how much it takes up of what is under it, and its
-/// strength after the wet mix's attack.
-fn paint_of(
-    b: &BrushSettings,
-    random: &mut Random,
-    paint: &mut f32,
-    colours: Colours,
-    p: f32,
-    t: f32,
-    flow: f32,
-) -> (Option<Rgba>, f32, f32) {
-    let mut colour = None;
+/// A stamp's own colour under the brush's colour dynamics, if it has any.
+fn colour_of(b: &BrushSettings, random: &mut Random, colours: Colours, p: f32) -> Option<Rgba> {
     let jitter = b.colour_jitter.clamp(0.0, 1.0);
     let control = b.colour_pressure.clamp(-1.0, 1.0);
     let (hj, sj, bj) =
         (b.hue_jitter.clamp(0.0, 1.0), b.saturation_jitter.clamp(0.0, 1.0), b.brightness_jitter.clamp(0.0, 1.0));
-    if jitter > 0.0 || control != 0.0 || hj > 0.0 || sj > 0.0 || bj > 0.0 {
-        // how much of the first colour: less at random by the jitter, and with light pressure
-        let keep = mix(1.0, 1.0, &[(random.next(), jitter), (p, control)]).clamp(0.0, 1.0);
-        let c = crate::colour::mix_oklab(colours.primary, colours.secondary, 1.0 - keep).with_alpha(1.0);
-        // the jitters only add: the hue on round the wheel, more saturation, more brightness
-        let (h, s, v) = c.to_hsv();
-        let h = h + hj * random.next() * 360.0;
-        let s = (s + sj * random.next()).clamp(0.0, 1.0);
-        let v = (v + bj * random.next()).clamp(0.0, 1.0);
-        colour = Some(Rgba::from_hsv(h, s, v));
+    if !(jitter > 0.0 || control != 0.0 || hj > 0.0 || sj > 0.0 || bj > 0.0) {
+        return None;
     }
-    let mut wet = 0.0;
-    let mut flow = flow;
-    if b.wetness > 0.0 {
-        wet = (b.wetness
-            * pressure_factor(b.wetness_pressure, p)
-            * (1.0 - b.wetness_jitter.clamp(0.0, 1.0) * random.next()))
-        .clamp(0.0, 1.0);
-        let attack = (b.attack
-            * pressure_factor(b.attack_pressure, p)
-            * (1.0 - b.attack_tilt.clamp(0.0, 1.0) * t)
-            * (1.0 - b.attack_jitter.clamp(0.0, 1.0) * random.next()))
-        .clamp(0.0, 1.0);
-        // attack sets how much paint each stamp lays down (half way is the flow as set)
-        flow *= (0.5 + attack).min(1.0);
-        // the brush runs dry along the stroke unless it holds its whole load
-        wet = (wet + (1.0 - *paint) * (1.0 - wet)).clamp(0.0, 1.0);
-        *paint *= 1.0 - (1.0 - b.load.clamp(0.0, 1.0)) * 0.02;
-    }
-    (colour, wet, flow)
+    // how much of the first colour: less at random by the jitter, and with light pressure
+    let keep = mix(1.0, 1.0, &[(random.next(), jitter), (p, control)]).clamp(0.0, 1.0);
+    let c = crate::colour::mix_oklab(colours.primary, colours.secondary, 1.0 - keep).with_alpha(1.0);
+    // the jitters only add: the hue on round the wheel, more saturation, more brightness
+    let (h, s, v) = c.to_hsv();
+    let h = h + hj * random.next() * 360.0;
+    let s = (s + sj * random.next()).clamp(0.0, 1.0);
+    let v = (v + bj * random.next()).clamp(0.0, 1.0);
+    Some(Rgba::from_hsv(h, s, v))
 }
 
 #[cfg(test)]
@@ -925,5 +1099,193 @@ mod tests {
         assert_eq!(dab_coverage(11.0, 10.0, 0.0), 0.0);
         assert!(dab_coverage(5.0, 10.0, 1.0) < 1.0 && dab_coverage(5.0, 10.0, 1.0) > 0.0);
         assert!((dab_coverage(0.0, 0.25, 0.0) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_leaning_pen_stretches_squeezes_and_shifts_the_stamp() {
+        use std::f32::consts::FRAC_PI_2;
+        // lying flat and leaning right (its way along x): ten times, 200 px for a 20 px brush
+        let flat = Sample { tilt: 1.0, orientation: FRAC_PI_2, ..Sample::new(50.0, 50.0, 1.0) };
+        let b = brush(|b| b.size_tilt = 1.0);
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        assert_eq!(s.shape_at(flat), StampShape { size: 200.0, aspect: 1.0, shift: (0.0, 0.0) });
+        // stretched only across: 200 wide, the size before the lean (20) tall
+        let b = brush(|b| {
+            b.size_tilt = 1.0;
+            b.size_tilt_stretch = true;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        let shape = s.shape_at(flat);
+        assert!((shape.size - 200.0).abs() < 1e-3 && (shape.aspect - 0.1).abs() < 1e-5, "{shape:?}");
+        // squeezed back going the way the pen leans: 0.8 of the way to the size (56), none across
+        let b = brush(|b| {
+            b.size_tilt = 1.0;
+            b.size_compression = true;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        s.heading = 0.0;
+        assert!((s.shape_at(flat).size - 56.0).abs() < 1e-3);
+        s.heading = FRAC_PI_2;
+        assert!((s.shape_at(flat).size - 200.0).abs() < 1e-3);
+        // moved half its growth the way the pen leans: 90 px right
+        let b = brush(|b| {
+            b.size_tilt = 1.0;
+            b.size_tilt_shift = true;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        let d = s.add(flat)[0];
+        assert!((d.x - 140.0).abs() < 1e-3 && (d.y - 50.0).abs() < 1e-3, "{d:?}");
+        // growing no more than a tenth changes nothing else
+        let b = brush(|b| {
+            b.size_tilt = 0.01;
+            b.size_tilt_stretch = true;
+            b.size_tilt_shift = true;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        let shape = s.shape_at(flat);
+        assert!(shape.size <= 22.0 && shape.aspect == 1.0 && shape.shift == (0.0, 0.0), "{shape:?}");
+    }
+
+    #[test]
+    fn a_leaning_pen_fades_the_stamp_across_and_bleeds_its_edge() {
+        let b = brush(|b| {
+            b.gradation_tilt = 1.0;
+            b.bleed_tilt = 1.0;
+        });
+        let stamp =
+            |tilt: f32| StrokeBuilder::new(&b, 20.0, INK, 1).add(Sample { tilt, ..Sample::new(0.0, 0.0, 1.0) })[0];
+        // flat: faded wholly across, coverage stretched from 0.5 to 0.6
+        let d = stamp(1.0);
+        assert_eq!(d.gradation, 1.0);
+        assert!((d.bleed.0 - 0.5).abs() < 1e-6 && (d.bleed.1 - 0.6).abs() < 1e-6, "{:?}", d.bleed);
+        assert_eq!((d.gradated(1.0, 0.0), d.gradated(1.0, 1.0)), (1.0, 0.0));
+        assert!((d.gradated(1.0, 0.5) - 0.5).abs() < 1e-6);
+        assert_eq!((d.bled(0.5), d.bled(0.7)), (0.0, 1.0));
+        assert!((d.bled(0.55) - 0.5).abs() < 1e-4);
+        // halfway over (lean 0.5): 0.375 to 0.925, the gradation half
+        let lean_half = 1.0 - (LOWEST_ALTITUDE + b.tilt_threshold / 2.0) / std::f32::consts::FRAC_PI_2;
+        let d = stamp(lean_half);
+        assert!((d.gradation - 0.5).abs() < 1e-3, "{}", d.gradation);
+        assert!((d.bleed.0 - 0.375).abs() < 1e-3 && (d.bleed.1 - 0.925).abs() < 1e-3, "{:?}", d.bleed);
+        // upright: neither
+        let d = stamp(0.0);
+        assert_eq!((d.gradation, d.bleed), (0.0, (0.0, 1.0)));
+        assert_eq!((d.gradated(0.7, 1.0), d.bled(0.3)), (0.7, 0.3));
+    }
+
+    #[test]
+    fn the_pens_roll_changes_size_flow_and_turn() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        // a pen leaning right (its way 0) rolled a quarter turn: halfway round (0.5 of the control)
+        let rolled = |roll: f32| Sample { orientation: FRAC_PI_2, roll, ..Sample::new(0.0, 0.0, 1.0) };
+        let b = brush(|b| b.size_roll = 1.0);
+        let first = |b: &BrushSettings, roll: f32| StrokeBuilder::new(b, 20.0, INK, 1).add(rolled(roll))[0];
+        assert!((first(&b, FRAC_PI_2).radius - 5.0).abs() < 1e-4);
+        assert!((first(&b, PI).radius - 10.0).abs() < 1e-4);
+        // none: the least size (a pixel)
+        assert!((first(&b, 0.0).radius - 0.5).abs() < 1e-4);
+        // flow follows it the same way; the turn takes the roll's angle
+        let b = brush(|b| b.flow_roll = 1.0);
+        assert!((first(&b, FRAC_PI_2).flow - 0.5).abs() < 1e-4);
+        let b = brush(|b| b.rotation_roll = 1.0);
+        assert!((first(&b, FRAC_PI_2).angle + FRAC_PI_2).abs() < 1e-4);
+        // counted from the stroke's start: the first sample reads none, an eighth of a turn on reads
+        // a quarter of the control
+        let b = brush(|b| {
+            b.size_roll = 1.0;
+            b.roll_from_start = true;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        assert!((s.add(rolled(1.0))[0].radius - 0.5).abs() < 1e-4);
+        let on = s.add(Sample { x: 1.0, ..rolled(1.0 + FRAC_PI_4) });
+        assert!(!on.is_empty() && on.iter().all(|d| (d.radius - 2.5).abs() < 1e-3), "{on:?}");
+        // angles wrap into the half turn either way
+        assert!((wrap_angle(3.0 * PI / 2.0) + FRAC_PI_2).abs() < 1e-5 && (wrap_angle(-PI) - PI).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pixel_perfect_drops_the_corners_of_steps() {
+        // a staircase of pen samples a pixel apart, a 1 px brush: right, down, right, down
+        let stairs: Vec<(f32, f32)> = (0..9).map(|i| ((i / 2 + i % 2) as f32 + 0.5, (i / 2) as f32 + 0.5)).collect();
+        let pixels = |perfect: bool| {
+            let b = brush(|b| {
+                b.pixel_perfect = perfect;
+                b.spacing = 0.0;
+            });
+            let mut s = StrokeBuilder::new(&b, 1.0, INK, 1);
+            let mut dabs = Vec::new();
+            for &(x, y) in &stairs {
+                dabs.extend(s.add(Sample::new(x, y, 1.0)));
+            }
+            dabs.extend(s.finish());
+            dabs
+        };
+        let plain = pixels(false);
+        let perfect = pixels(true);
+        let at = |d: &Dab| (d.x.floor() as i32, d.y.floor() as i32);
+        // without it every step's corner is laid; with it only the diagonal, each on its pixel's
+        // middle
+        assert!(plain.iter().any(|d| at(d) == (1, 0)));
+        let laid: Vec<(i32, i32)> = perfect.iter().map(at).collect();
+        assert_eq!(laid, [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]);
+        assert!(perfect.iter().all(|d| d.x.fract() == 0.5 && d.y.fract() == 0.5));
+        // a larger brush is left as it is
+        let b = brush(|b| {
+            b.pixel_perfect = true;
+            b.spacing = 0.0;
+        });
+        let mut s = StrokeBuilder::new(&b, 5.0, INK, 1);
+        s.add(Sample::new(0.3, 0.3, 1.0));
+        let on = s.add(Sample::new(3.3, 0.3, 1.0));
+        assert!(!on.is_empty() && on.iter().all(|d| d.x.fract() != 0.5));
+    }
+
+    #[test]
+    fn the_second_brush_smooths_by_its_own_smoothing() {
+        // the first brush unsmoothed, the second fully: the second trails at the start while the
+        // first reaches the pen, then catches up at the end
+        let mut b = brush(|_| {});
+        let second = BrushSettings { smoothing: 1.0, pixel_perfect: false, ..BrushSettings::new_brush() };
+        let mut kept = Some(Box::new(second));
+        b.set_dual(true, &mut kept);
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        s.add(Sample::new(0.0, 0.0, 1.0));
+        let mid = s.add(Sample::new(100.0, 0.0, 1.0));
+        let (seconds, firsts): (Vec<Dab>, Vec<Dab>) = mid.into_iter().partition(|d| d.second);
+        assert!(firsts.iter().any(|d| d.x > 95.0));
+        assert!(seconds.iter().all(|d| d.x < 15.0), "{seconds:?}");
+        let end = s.finish();
+        assert!(end.iter().filter(|d| d.second).any(|d| d.x > 94.0));
+        // the first brush had nothing left to catch up
+        assert!(end.iter().all(|d| d.second));
+    }
+
+    #[test]
+    fn a_wet_brushs_attack_fades_as_its_paint_runs_out() {
+        let wet = |load: f32| {
+            brush(|b| {
+                b.wetness = 0.5;
+                b.attack = 1.0;
+                b.load = load;
+            })
+        };
+        let first = |b: &BrushSettings| StrokeBuilder::new(b, 20.0, INK, 1).add(Sample::new(0.0, 0.0, 1.0))[0];
+        // a full load pulls all the way to the brush's colour; a tenth (half of a fifth) half way
+        assert_eq!((first(&wet(1.0)).attack, first(&wet(1.0)).wet), (1.0, 0.5));
+        assert!((first(&wet(0.1)).attack - 0.5).abs() < 1e-6);
+        assert_eq!(first(&wet(0.0)).attack, 0.0);
+        // the flow is the brush's (the attack no longer scales it)
+        assert_eq!(first(&wet(0.1)).flow, 1.0);
+        // the pressure counts toward the wetness with its control: half at none
+        let b = brush(|b| {
+            b.wetness = 1.0;
+            b.wetness_pressure = 0.5;
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1);
+        assert!((s.add(Sample::new(0.0, 0.0, 0.0))[0].wet - 0.5).abs() < 1e-6);
+        // a smudge's wetness: 0.8 of its strength, no attack
+        let mut s = StrokeBuilder::new(&brush(|_| {}), 20.0, INK, 1).smudging(0.5);
+        let d = s.add(Sample::new(0.0, 0.0, 1.0))[0];
+        assert!((d.wet - 0.4).abs() < 1e-6 && d.attack == 0.0);
     }
 }

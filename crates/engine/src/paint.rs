@@ -8,8 +8,9 @@
 //! itself. A second brush's stamps gather in a second mask, combined with the first by the dual
 //! brush's blend mode; a grain over the whole stroke is laid on the combined mask. The stroke's
 //! colour then goes over the picture at the mask times the stroke's strength, by the brush's blend
-//! mode (or behind it, or erasing it). Stamps of their own colour (colour dynamics, wet mix) leave
-//! their colour in a colour buffer kept beside the mask.
+//! mode (or behind it, or erasing it). Stamps of their own colour (colour dynamics) leave their
+//! colour in a colour buffer kept beside the mask. A wet brush works on the picture itself instead,
+//! through the wet mix (see [`crate::wet`]). With Auto Fill the outline the pen drew is filled too.
 
 use crate::brush::blend;
 use crate::brush::textures::{self, BrushTexture, TextureKind};
@@ -17,6 +18,7 @@ use crate::brush::{BlendMode, BrushSettings, Dab, GrainMode, dab_coverage};
 use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
 use crate::raster::{Raster, TILE};
+use crate::wet::WetMix;
 
 /// What a stroke does to the layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,16 +110,23 @@ impl Look {
         self.grain.filter(|_| !self.grain_per_stroke)
     }
 
+    /// How the grain bites (its blend mode).
+    pub(crate) fn grain_mode(&self) -> BlendMode {
+        self.grain_blend
+    }
+
     /// How far a stamp of `radius` can reach from its centre.
     pub(crate) fn reach(&self, radius: f32) -> f32 {
         if self.shape.is_some() || self.inverted { radius * std::f32::consts::SQRT_2 } else { radius }
     }
 
-    /// The stamp's coverage at offset (`dx`, `dy`) from its centre, before any grain.
+    /// The stamp's coverage at offset (`dx`, `dy`) from its centre, before any grain (a stamp
+    /// stretched by tilt as wide as its size and as tall as its aspect says).
     pub(crate) fn coverage(&self, dab: &Dab, cos: f32, sin: f32, dx: f32, dy: f32) -> f32 {
         let r = dab.radius.max(1e-4);
+        let aspect = dab.aspect.clamp(1e-3, 1.0);
         let mut u = (dx * cos + dy * sin) / r;
-        let mut v = (-dx * sin + dy * cos) / r;
+        let mut v = (-dx * sin + dy * cos) / (r * aspect);
         if self.flip_x {
             u = -u;
         }
@@ -126,6 +135,8 @@ impl Look {
         }
         let inside = u.abs() <= 1.0 && v.abs() <= 1.0;
         let c = match self.shape {
+            // squashed, the round's edge is measured across its short side
+            None if aspect < 1.0 => dab_coverage(u.hypot(v) * r * aspect, dab.radius * aspect, 0.0),
             None => dab_coverage(dx.hypot(dy), dab.radius, 0.0),
             Some(shape) => {
                 let small = if dab.radius < 0.5 { (dab.radius * 2.0).powi(2) } else { 1.0 };
@@ -169,6 +180,8 @@ pub struct StrokePaint {
     clip: Option<Raster>,
     /// The layer's transparency is locked: the stroke changes only the colour of what is there.
     keep_alpha: bool,
+    /// A wet brush's stroke: the picture as it paints it, and its wet mix.
+    wet: Option<Box<(Raster, WetMix)>>,
 }
 
 impl StrokePaint {
@@ -181,8 +194,9 @@ impl StrokePaint {
             || brush.colour_pressure != 0.0
             || brush.hue_jitter > 0.0
             || brush.saturation_jitter > 0.0
-            || brush.brightness_jitter > 0.0
-            || brush.wetness > 0.0;
+            || brush.brightness_jitter > 0.0;
+        let erasing = brush.blend_mode == BlendMode::Erase || mode == PaintMode::Erase;
+        let wet = (brush.wetness > 0.0 && !erasing).then(|| Box::new((before.clone(), WetMix::brush(colour))));
         StrokePaint {
             before: before.clone(),
             mask: vec![None; tiles],
@@ -202,7 +216,13 @@ impl StrokePaint {
             touched: IRect::EMPTY,
             clip: None,
             keep_alpha: false,
+            wet,
         }
+    }
+
+    /// Whether the stroke paints through the wet mix.
+    pub fn is_wet(&self) -> bool {
+        self.wet.is_some()
     }
 
     /// The stroke on a layer whose transparency is locked: each pixel keeps its alpha and takes
@@ -238,21 +258,14 @@ impl StrokePaint {
         self.touched
     }
 
-    /// The straight colour of the picture before the stroke at (`x`, `y`), and its alpha.
-    fn colour_under(&self, x: f32, y: f32) -> ([f32; 3], f32) {
-        if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 {
-            return ([0.0; 3], 0.0);
-        }
-        let (x, y) = (x as u32, y as u32);
-        if x >= self.before.width() || y >= self.before.height() {
-            return ([0.0; 3], 0.0);
-        }
-        let [r, g, b, a] = self.before.pixel(x, y).map(|v| f32::from(v) / 255.0);
-        if a <= 0.0 { ([0.0; 3], 0.0) } else { ([r / a, g / a, b / a].map(|v| v.min(1.0)), a) }
-    }
-
-    /// Adds `dabs` to the mask and returns the pixels whose coverage changed.
+    /// Adds `dabs` to the mask and returns the pixels whose coverage changed. A wet brush's stamps
+    /// (those of one pen sample) are laid through the wet mix on the stroke's own picture.
     pub fn add_dabs(&mut self, dabs: &[Dab]) -> IRect {
+        if let Some((work, mix)) = self.wet.as_deref_mut() {
+            let changed = mix.lay(work, &self.look, dabs, self.strength, self.keep_alpha);
+            self.touched = self.touched.union(changed);
+            return changed;
+        }
         let bounds = self.before.bounds();
         let (cols, _) = self.before.grid();
         let base = [self.colour.r, self.colour.g, self.colour.b];
@@ -275,15 +288,8 @@ impl StrokePaint {
             if area.is_empty() {
                 continue;
             }
-            // the stamp's own colour, mixed with what is under it when it is wet
-            let mut colour = dab.colour.map_or(base, |c| [c.r, c.g, c.b]);
-            if dab.wet > 0.0 {
-                let (under, a) = self.colour_under(dab.x, dab.y);
-                let k = dab.wet * a;
-                for (c, u) in colour.iter_mut().zip(under) {
-                    *c += (u - *c) * k;
-                }
-            }
+            // the stamp's own colour
+            let colour = dab.colour.map_or(base, |c| [c.r, c.g, c.b]);
             changed = changed.union(area);
             let (sin, cos) = dab.angle.sin_cos();
             let grain = look.grain.filter(|_| !look.grain_per_stroke && dab.grain_depth > 0.0);
@@ -311,15 +317,19 @@ impl StrokePaint {
                     let row = ((y - oy) as u32 * TILE) as usize;
                     for x in part.x0..part.x1 {
                         let px = x as f32 + 0.5;
-                        let mut c = look.coverage(dab, cos, sin, px - dab.x, dy);
+                        let dx = px - dab.x;
+                        let mut c = look.coverage(dab, cos, sin, dx, dy);
                         if c <= 0.0 {
                             continue;
                         }
+                        // faded across its turn, its grain bitten in, its edge bled
+                        c = dab.gradated(c, ((dx * cos + dy * sin) / dab.radius.max(1e-4) + 1.0) / 2.0);
                         if let Some(g) = grain {
                             let (gx, gy) = look.stamp_grain_point(g, dab, (cos, sin), px, py);
                             let gv = look.grain_at(g, gx, gy);
                             c = blend::grain(look.grain_blend, c, gv, dab.grain_depth);
                         }
+                        c = dab.bled(c);
                         // laid over what the stroke has, held to the stamp's cap unless already past it
                         let add = (c * flow).min(1.0);
                         let i = row + (x - ox) as usize;
@@ -344,9 +354,79 @@ impl StrokePaint {
         changed
     }
 
+    /// Auto Fill: the outline through `path` (canvas pixels, closed back to its start) filled into
+    /// the stroke at full strength, as the stroke's colour; nothing with fewer than three places.
+    /// Returns the pixels it changed.
+    pub fn fill_path(&mut self, path: &[Vec2]) -> IRect {
+        if path.len() < 3 || self.wet.is_some() || path.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
+            return IRect::EMPTY;
+        }
+        let bounds = self.before.bounds();
+        let (lo, hi) =
+            path.iter().fold((Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN)), |(lo, hi), p| {
+                (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
+            });
+        let area = IRect::new(lo.x.floor() as i32, lo.y.floor() as i32, hi.x.ceil() as i32 + 1, hi.y.ceil() as i32 + 1)
+            .intersect(bounds);
+        if area.is_empty() {
+            return IRect::EMPTY;
+        }
+        let (cols, _) = self.before.grid();
+        let base = [self.colour.r, self.colour.g, self.colour.b];
+        let mut changed = IRect::EMPTY;
+        let width = (area.x1 - area.x0) as usize;
+        let mut row = vec![0.0f32; width];
+        for y in area.y0..area.y1 {
+            row.fill(0.0);
+            if !polygon_row(path, (area.x0, y), &mut row) {
+                continue;
+            }
+            for (i, &c) in row.iter().enumerate() {
+                if c <= 0.0 {
+                    continue;
+                }
+                let x = area.x0 + i as i32;
+                let (tx, ty) = (x as u32 / TILE, y as u32 / TILE);
+                let index = (ty * cols + tx) as usize;
+                let at = ((y as u32 % TILE) * TILE + x as u32 % TILE) as usize;
+                let Some(m) = self
+                    .mask
+                    .get_mut(index)
+                    .map(|s| s.get_or_insert_with(|| vec![0.0; MASK_LEN].into_boxed_slice()))
+                    .and_then(|t| t.get_mut(at))
+                else {
+                    continue;
+                };
+                let was = *m;
+                let now = c + was * (1.0 - c);
+                if now <= was {
+                    continue;
+                }
+                *m = now;
+                let colours = self.colours.as_mut().and_then(|t| t.get_mut(index));
+                if let Some(px) = colours
+                    .map(|s| s.get_or_insert_with(|| vec![base; MASK_LEN].into_boxed_slice()))
+                    .and_then(|t| t.get_mut(at))
+                {
+                    let k = (now - was) / now.max(1e-6);
+                    for (o, n) in px.iter_mut().zip(base) {
+                        *o += (n - *o) * k;
+                    }
+                }
+                changed = changed.union(IRect::new(x, y, x + 1, y + 1));
+            }
+        }
+        self.touched = self.touched.union(changed);
+        changed
+    }
+
     /// Works `target` (the layer being painted) out again inside `rect` from the picture before
-    /// the stroke and the masks.
+    /// the stroke and the masks (a wet stroke: from its own picture, held to the selection).
     pub fn apply(&self, target: &mut Raster, rect: IRect) {
+        if let Some((work, _)) = self.wet.as_deref() {
+            self.apply_wet(work, target, rect);
+            return;
+        }
         let (cols, _) = self.before.grid();
         let stroke = [self.colour.r, self.colour.g, self.colour.b];
         let alpha = self.colour.a;
@@ -408,6 +488,37 @@ impl StrokePaint {
         }
     }
 
+    /// A wet stroke's picture `work` put into `target` inside `rect`: whole, or where a selection
+    /// holds it, as far as the selection covers each pixel.
+    fn apply_wet(&self, work: &Raster, target: &mut Raster, rect: IRect) {
+        for (tx, ty) in work.tiles_in(rect) {
+            let painted = work.tile(tx, ty).cloned();
+            let Some(clip) = &self.clip else {
+                target.set_tile(tx, ty, painted);
+                continue;
+            };
+            let Some(sel) = clip.tile(tx, ty).cloned() else {
+                target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+                continue;
+            };
+            let before = self.before.tile(tx, ty).cloned();
+            target.set_tile(tx, ty, painted.clone());
+            let Some(out) = target.tile_mut(tx, ty) else { continue };
+            for (i, px) in out.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let m = sel.px.get(i * 4 + 3).map_or(0.0, |v| f32::from(*v) / 255.0);
+                let b = before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)).map_or([0u8; 4], |p| {
+                    let mut q = [0u8; 4];
+                    q.copy_from_slice(p);
+                    q
+                });
+                for (o, w) in px.iter_mut().zip(b) {
+                    let v = f32::from(w) + (f32::from(*o) - f32::from(w)) * m;
+                    *o = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
     /// The stroke's `colour` at alpha `sa` over (or behind, or erasing) the premultiplied `b`.
     fn composite(&self, b: [f32; 4], colour: [f32; 3], sa: f32) -> [f32; 4] {
         if sa <= 0.0 {
@@ -464,6 +575,50 @@ impl StrokePaint {
         }
         [out[0], out[1], out[2], ba]
     }
+}
+
+/// The closed outline through `path` (non-zero winding) laid on one row of pixels: `row` takes, for
+/// each pixel from (`x0`, `y`), how much of it the outline covers (four by four points in each).
+/// Whether it covered any.
+fn polygon_row(path: &[Vec2], (x0, y): (i32, i32), row: &mut [f32]) -> bool {
+    const N: usize = 4;
+    let share = 1.0 / (N * N) as f32;
+    let mut any = false;
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    for j in 0..N {
+        let sy = y as f32 + (j as f32 + 0.5) / N as f32;
+        crossings.clear();
+        for (k, a) in path.iter().enumerate() {
+            let b = path.get(k + 1).or(path.first()).copied().unwrap_or(*a);
+            let up = a.y <= sy && b.y > sy;
+            let down = b.y <= sy && a.y > sy;
+            if up || down {
+                let x = a.x + (sy - a.y) / (b.y - a.y) * (b.x - a.x);
+                crossings.push((x, if up { 1 } else { -1 }));
+            }
+        }
+        crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut wind = 0;
+        let mut from = 0.0;
+        for &(x, dir) in &crossings {
+            let was = wind;
+            wind += dir;
+            if was == 0 && wind != 0 {
+                from = x;
+            } else if was != 0 && wind == 0 {
+                // the samples x0 + i + (s + 0.5) / N inside from … x
+                let first = ((from - x0 as f32) * N as f32 - 0.5).ceil().max(0.0) as usize;
+                let last = ((x - x0 as f32) * N as f32 - 0.5).ceil().max(0.0) as usize;
+                for s in first..last.min(row.len() * N) {
+                    if let Some(c) = row.get_mut(s / N) {
+                        *c += share;
+                        any = true;
+                    }
+                }
+            }
+        }
+    }
+    any
 }
 
 fn linear(v: f32) -> f32 {
@@ -728,5 +883,172 @@ mod tests {
         s.apply(&mut layer, r);
         assert_eq!(layer.pixel(10, 10), [0, 0, 0, 255]);
         assert_eq!(layer.pixel(30, 10), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn a_stretched_stamp_and_a_faded_one_cover_as_their_shape_says() {
+        let layer = Raster::new(60, 60);
+        let laid = |d: Dab| {
+            let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+            let mut out = layer.clone();
+            let r = s.add_dabs(&[d]);
+            s.apply(&mut out, r);
+            out
+        };
+        // 20 wide, a third as tall: across to x 38, up and down only to y 33
+        let wide = laid(Dab { aspect: 1.0 / 3.0, ..dab(30.0, 30.0, 10.0) });
+        assert_eq!((wide.pixel(37, 30)[3], wide.pixel(30, 32)[3]), (255, 255));
+        assert_eq!((wide.pixel(30, 35)[3], wide.pixel(30, 25)[3]), (0, 0));
+        // turned a quarter it stands up
+        let tall = laid(Dab { aspect: 1.0 / 3.0, angle: std::f32::consts::FRAC_PI_2, ..dab(30.0, 30.0, 10.0) });
+        assert_eq!((tall.pixel(30, 37)[3], tall.pixel(37, 30)[3]), (255, 0));
+        // faded across: whole at its left side, about half in the middle (118 and 137 either side of
+        // it), nearly none at its right
+        let faded = laid(Dab { gradation: 1.0, ..dab(30.0, 30.0, 10.0) });
+        let (left, middle, right) = (faded.pixel(21, 30)[3], faded.pixel(30, 30)[3], faded.pixel(38, 30)[3]);
+        assert!(left > 245 && (middle as i32 - 118).abs() <= 2 && right < 15, "{left} {middle} {right}");
+        assert_eq!(faded.pixel(29, 30)[3], 137);
+        // bled from 0.5 to 0.6: the soft part of the rim (0.3 covered) is cut, the middle stays
+        let rim = laid(dab(30.3, 30.0, 10.0)).pixel(40, 30)[3];
+        let bled = laid(Dab { bleed: (0.5, 0.6), ..dab(30.3, 30.0, 10.0) });
+        assert!(rim > 50 && bled.pixel(40, 30)[3] == 0 && bled.pixel(30, 30)[3] == 255, "{rim}");
+    }
+
+    #[test]
+    fn auto_fill_fills_the_outline_the_pen_drew() {
+        let mut layer = Raster::new(100, 100);
+        let mut s = StrokePaint::round(&layer, Rgba::from_rgb_hex(0x0000FF), 1.0, PaintMode::Paint);
+        // a square loop 20 … 80, drawn as stamps along its sides
+        let square = [Vec2::new(20.0, 20.0), Vec2::new(80.0, 20.0), Vec2::new(80.0, 80.0), Vec2::new(20.0, 80.0)];
+        let r = s.fill_path(&square);
+        assert_eq!(r, IRect::new(20, 20, 80, 80));
+        s.apply(&mut layer, r);
+        assert_eq!(layer.pixel(50, 50), [0, 0, 255, 255]);
+        assert_eq!((layer.pixel(20, 20)[3], layer.pixel(79, 79)[3]), (255, 255));
+        assert_eq!((layer.pixel(10, 50), layer.pixel(80, 50)), ([0; 4], [0; 4]));
+        // a pixel half inside, half covered
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        let half = [Vec2::new(0.0, 0.0), Vec2::new(10.5, 0.0), Vec2::new(10.5, 4.0), Vec2::new(0.0, 4.0)];
+        let mut out = Raster::new(100, 100);
+        let r = s.fill_path(&half);
+        s.apply(&mut out, r);
+        assert_eq!((out.pixel(9, 1)[3], out.pixel(10, 1)[3]), (255, 128));
+        // fewer than three places, or a place not a number: nothing
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        assert!(s.fill_path(&square[..2]).is_empty());
+        assert!(s.fill_path(&[square[0], square[1], Vec2::new(f32::NAN, 3.0)]).is_empty());
+        // an outline crossing itself (two triangles meeting at the middle) fills both, not the gaps
+        // above and below the crossing
+        let eight = [Vec2::new(10.0, 10.0), Vec2::new(90.0, 90.0), Vec2::new(90.0, 10.0), Vec2::new(10.0, 90.0)];
+        let mut s = StrokePaint::round(&Raster::new(100, 100), Rgba::BLACK, 1.0, PaintMode::Paint);
+        let mut out = Raster::new(100, 100);
+        let r = s.fill_path(&eight);
+        s.apply(&mut out, r);
+        assert_eq!((out.pixel(80, 50)[3], out.pixel(20, 50)[3], out.pixel(50, 20)[3]), (255, 255, 0));
+    }
+
+    #[test]
+    fn auto_fill_is_quick_on_a_long_outline() {
+        // a 2000-place circle across a 1024 px canvas: one pass of scanlines (bound 2 s in a debug
+        // build; it prints the time)
+        let layer = Raster::new(1024, 1024);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        let ring: Vec<Vec2> = (0..2000)
+            .map(|i| {
+                let t = i as f32 / 2000.0 * std::f32::consts::TAU;
+                Vec2::new(512.0 + 480.0 * t.cos(), 512.0 + 480.0 * t.sin())
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let r = s.fill_path(&ring);
+        let took = start.elapsed();
+        println!("auto fill of a 2000-place ring over 960 px: {took:?}");
+        assert!(r.width() >= 958 && took.as_secs_f32() < 2.0, "{took:?}");
+    }
+
+    #[test]
+    fn a_wet_brush_carries_what_it_picks_up_and_its_attack_brings_its_own_colour() {
+        // red on the left (x < 30), clear beyond; a blue wet brush dragged from 20 to 70, a pen
+        // sample a pixel
+        let base = {
+            let mut r = Raster::new(100, 20);
+            r.paste(0, 0, 30, 20, &[255, 0, 0, 255].repeat(600));
+            r
+        };
+        let stroke = |wetness: f32, attack: f32| {
+            let b = BrushSettings { wetness, attack, smoothing: 0.0, ..BrushSettings::new_brush() };
+            let mut layer = base.clone();
+            let mut builder = crate::brush::StrokeBuilder::new(
+                &b,
+                10.0,
+                crate::brush::stroke::Colours { primary: Rgba::from_rgb_hex(0x0000FF), secondary: Rgba::WHITE },
+                3,
+            );
+            let mut s = StrokePaint::new(&layer, Rgba::from_rgb_hex(0x0000FF), 1.0, &b, PaintMode::Paint);
+            assert!(s.is_wet());
+            for x in 20..=70 {
+                let dabs = builder.add(crate::brush::Sample::new(x as f32, 10.0, 1.0));
+                let r = s.add_dabs(&dabs);
+                s.apply(&mut layer, r);
+            }
+            layer
+        };
+        // wet, no attack: red carried past where it was, no blue at all
+        let carried = stroke(0.9, 0.0);
+        let p = carried.pixel(40, 10);
+        assert!(p[0] > 150 && p[2] == 0 && p[3] > 200, "{p:?}");
+        // a whole attack lays the brush's own colour
+        let own = stroke(0.9, 1.0);
+        let p = own.pixel(40, 10);
+        assert!(p[2] > 240 && p[0] < 10, "{p:?}");
+        // a tenth of the way to blue at each pen sample: both, the red falling off along the stroke as
+        // blue takes over
+        let half = stroke(0.9, 0.1);
+        let (near, far) = (half.pixel(35, 10), half.pixel(60, 10));
+        assert!(near[0] > far[0] && far[2] > near[2], "{near:?} {far:?}");
+        // a nearly dry brush (it takes up all but a hundredth) over the clear keeps what it carried:
+        // its pick-up there is nothing
+        let dry = stroke(0.01, 0.0);
+        assert!(dry.pixel(50, 10)[0] > 200, "{:?}", dry.pixel(50, 10));
+        // nothing beyond the stroke
+        assert_eq!(carried.pixel(90, 10), [0; 4]);
+    }
+
+    #[test]
+    fn a_wet_stroke_keeps_to_a_selection_and_a_locked_transparency() {
+        let b = BrushSettings { wetness: 0.5, attack: 1.0, smoothing: 0.0, ..BrushSettings::new_brush() };
+        // a selection of the left half
+        let mut sel = Raster::new(60, 20);
+        sel.paste(0, 0, 30, 20, &[255; 4].repeat(600));
+        let mut layer = Raster::new(60, 20);
+        let mut s = StrokePaint::new(&layer, Rgba::from_rgb_hex(0x00FF00), 1.0, &b, PaintMode::Paint).held_in(sel);
+        let dabs: Vec<Dab> =
+            (0..12).map(|i| Dab { attack: 1.0, wet: 0.5, ..dab(5.0 + 5.0 * i as f32, 10.0, 6.0) }).collect();
+        for d in &dabs {
+            let r = s.add_dabs(std::slice::from_ref(d));
+            s.apply(&mut layer, r);
+        }
+        assert_eq!(layer.pixel(15, 10), [0, 255, 0, 255]);
+        assert_eq!(layer.pixel(45, 10), [0; 4]);
+        // a locked transparency: the clear stays clear, the opaque takes the colour
+        let mut layer = Raster::new(60, 20);
+        layer.paste(0, 0, 30, 20, &[255, 0, 0, 255].repeat(600));
+        let mut s = StrokePaint::new(&layer, Rgba::from_rgb_hex(0x00FF00), 1.0, &b, PaintMode::Paint).keeping_alpha();
+        for d in &dabs {
+            let r = s.add_dabs(std::slice::from_ref(d));
+            s.apply(&mut layer, r);
+        }
+        let p = layer.pixel(15, 10);
+        assert!(p[1] > 200 && p[3] == 255, "{p:?}");
+        assert_eq!(layer.pixel(45, 10), [0; 4]);
+        // an eraser with wetness erases as any other
+        let e = StrokePaint::new(
+            &layer,
+            Rgba::BLACK,
+            1.0,
+            &BrushSettings { blend_mode: BlendMode::Erase, ..b.clone() },
+            PaintMode::Paint,
+        );
+        assert!(!e.is_wet());
     }
 }

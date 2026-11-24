@@ -62,8 +62,10 @@ impl VectorStroke {
         width: f32,
     ) -> VectorStroke {
         let (w, h) = (layer.width(), layer.height());
+        // the shape is the stamps' cover, laid dry (a wet brush's mix has nothing to pick up there)
+        let dry = BrushSettings { wetness: 0.0, ..brush.clone() };
         let stamper = (kind != VectorKind::Line)
-            .then(|| StrokePaint::new(&Raster::new(w, h), Rgba::BLACK, 1.0, brush, PaintMode::Paint));
+            .then(|| StrokePaint::new(&Raster::new(w, h), Rgba::BLACK, 1.0, &dry, PaintMode::Paint));
         let colour = brush_colour(colours.0, brush, strength);
         VectorStroke {
             kind,
@@ -430,6 +432,17 @@ mod tests {
         e.set_merge_vector_strokes(false);
         drag(&mut e, &[(150.0, 50.0), (190.0, 50.0)]);
         assert_eq!(art(&e).shapes.len(), 3);
+        // a wet brush traces its shape too (its stamps laid dry for the outline)
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorShape);
+        let id = e.tool_brush().brush.clone();
+        if let Some(b) = e.library.find(&id).and_then(|(c, b)| e.library.get_mut(c, b)) {
+            b.wetness = 0.8;
+            b.attack = 0.0;
+        }
+        e.set_brush_size(0.03);
+        drag(&mut e, &[(30.0, 50.0), (90.0, 50.0)]);
+        assert_eq!(art(&e).shapes.len(), 1);
     }
 
     #[test]

@@ -342,6 +342,8 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         (panel, panel)
     };
     canvas_input(ui, session, state, canvas, ppp, &covered);
+    // a pointer held still takes the pipette up when its time comes
+    crate::gestures::hold(ui, session);
     crate::camera::overlay(ui, session, canvas);
     crate::guides::overlay(ui, session, canvas);
     crate::transform::gizmo(ui, session, canvas);
@@ -350,6 +352,8 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     crate::mesh::gizmo(ui, session, canvas);
     crate::text::keyboard(ui, session, state, canvas);
     crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
+    crate::gestures::loupe(ui, session, canvas);
+    crate::gestures::flip_wheel(ui, session, canvas);
     let t = state.now();
     crate::selection::overlay(ui, session, canvas, t);
     keyboard(ui, session, state);

@@ -1,0 +1,86 @@
+use super::*;
+use crate::editor::Viewport;
+use tooncraft_engine::project::Project;
+
+fn settings(sensitivity: f32, frames: u32, invert: bool) -> PageFlipSettings {
+    PageFlipSettings { sensitivity, frames, invert, ..PageFlipSettings::default() }
+}
+
+#[test]
+fn the_travel_picks_whole_steps_over_the_sensitivitys_distance() {
+    // 50 %, 10 frames: 100 points for all ten, 10 a frame, toward nothing
+    let s = settings(0.5, 10, false);
+    let steps: Vec<i32> =
+        [0.0, 9.9, 10.0, -25.0, 99.9, 100.0, 150.0, -1000.0].iter().map(|dy| flip_steps(*dy, &s)).collect();
+    assert_eq!(steps, [0, 0, 1, -2, 9, 10, 10, -10]);
+    // 0 %: 200 points; from 98 % on: 4 points at the least
+    assert_eq!((flip_steps(19.9, &settings(0.0, 10, false)), flip_steps(20.0, &settings(0.0, 10, false))), (0, 1));
+    assert_eq!(flip_steps(199.0, &settings(0.0, 10, false)), 9);
+    assert_eq!((flip_steps(0.4, &settings(1.0, 10, false)), flip_steps(4.0, &settings(1.0, 10, false))), (1, 10));
+    assert_eq!(flip_steps(2.0, &settings(0.98, 10, false)), 5);
+    // inverted, up is later; 1 and 50 frames either way at the most
+    assert_eq!(flip_steps(-30.0, &settings(0.5, 10, true)), 3);
+    assert_eq!(flip_steps(100.0, &settings(0.5, 1, false)), 1);
+    assert_eq!(flip_steps(100.0, &settings(0.5, 80, false)), 50);
+    assert_eq!(flip_steps(f32::NAN, &s), 0);
+    // the numbers' sizes: 20 up to two digits, then 64 × 0.8 shared out
+    assert_eq!((label_size(1), label_size(2), label_size(4)), (20.0, 20.0, 12.8));
+    assert!((label_size(3) - 17.067).abs() < 1e-3);
+}
+
+#[test]
+fn flipping_through_drawings_steps_from_the_one_the_frame_is_in() {
+    let starts = [1, 5, 9, 12];
+    assert_eq!((start_index(&starts, 7), start_index(&starts, 12), start_index(&starts, 30)), (1, 3, 3));
+    assert_eq!(start_index(&[3, 8], 1), 0);
+    // a row with drawings starting at 1, 5, 9 and 12, the frame 7
+    let mut e = Editor::new(Project::new("t", 200, 100, 24));
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    for (start, frame) in [(5, 5), (9, 9), (12, 12)] {
+        e.go_to_frame(frame);
+        e.add_drawing();
+        assert_eq!(e.clip().unwrap().layers[0].drawings.last().map(|d| d.start), Some(start));
+    }
+    e.go_to_frame(7);
+    let s = PageFlipSettings { drawings: true, ..PageFlipSettings::default() };
+    let flip = Flip::begin(&e, s, [1, 2, 3], 100.0);
+    // 10 points a step: +1 → 9, +5 → 12 (the last), −3 → 1 (the first)
+    assert_eq!([110.0, 150.0, 70.0, 100.0].map(|y| flip.target(&e, y)), [9, 12, 1, 5]);
+    // by frames, from 3: three back stops at 1
+    e.go_to_frame(3);
+    let flip = Flip::begin(&e, PageFlipSettings::default(), [1, 2, 3], 100.0);
+    assert_eq!([65.0, 130.0].map(|y| flip.target(&e, y)), [1, 6]);
+    assert_eq!(flip.back_to(), Some(3));
+    let stays = Flip::begin(&e, PageFlipSettings { reset: false, ..PageFlipSettings::default() }, [1, 2, 3], 0.0);
+    assert_eq!(stays.back_to(), None);
+}
+
+#[test]
+fn the_wheel_stands_left_of_the_right_bar_halfway_down_the_free_canvas() {
+    let mut e = Editor::new(Project::new("t", 200, 100, 24));
+    // density 2; the bars: left 50, top 50, right 50, bottom (the timeline) 150 points
+    e.set_viewport(Viewport { width: 1488.0, height: 2266.0, density: 2.0, insets: [100.0, 100.0, 100.0, 300.0] });
+    e.go_to_frame(5);
+    let mut flip = Flip::begin(&e, PageFlipSettings::default(), [1, 2, 3], 1000.0);
+    assert!(flip.wheel(&e).is_none(), "not before the fingers move");
+    flip.shown = true;
+    e.go_to_frame(8);
+    let w = flip.wheel(&e).unwrap();
+    // x: 744 − 50 − 8 − 64; the free height 1133 − 50 − 150 = 933: half of it, a quarter down
+    assert_eq!((w.x, w.width, w.height, w.y), (622.0, 64.0, 466.5, 50.0 + 233.25));
+    let middle = w.y + w.height / 2.0;
+    assert_eq!((w.band_y, w.band_height), (middle - 16.0, 32.0));
+    // frames 1 to 15 (5 ± 10), the current one, 8, in the middle at full size and strength
+    let eight = w.rows.iter().find(|r| r.text == "8").unwrap();
+    assert_eq!((eight.y, eight.size, eight.alpha), (middle, 20.0, 1.0));
+    let texts: Vec<&str> = w.rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts.first().copied(), Some("1"));
+    // those round it turn away: higher numbers lower down, smaller and fainter
+    let nine = w.rows.iter().find(|r| r.text == "9").unwrap();
+    assert!(nine.y > middle && nine.size < 20.0 && nine.alpha < 1.0);
+    assert!(w.rows.windows(2).all(|p| p[0].y < p[1].y));
+    assert_eq!((w.text_colour, w.band_colour), (0x808080, 0x3D767680));
+    // fullscreen: 8 from the screen's edge
+    e.set_viewport(Viewport { width: 1488.0, height: 2266.0, density: 2.0, insets: [0.0; 4] });
+    assert_eq!(flip.wheel(&e).map(|w| (w.x, w.y, w.height)), Some((672.0, 283.25, 566.5)));
+}

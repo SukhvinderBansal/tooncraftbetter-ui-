@@ -14,6 +14,7 @@ mod colour;
 mod easing;
 mod effects;
 mod export;
+mod gestures;
 mod guides;
 mod icons;
 mod layers;

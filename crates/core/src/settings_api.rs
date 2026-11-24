@@ -475,6 +475,18 @@ impl State {
             pinch_to_refocus: p.on(Pref::PinchToRefocus),
             two_finger_tap_undo: p.on(Pref::TwoFingerUndo),
             three_finger_tap_redo: p.on(Pref::ThreeFingerRedo),
+            pipette_finger: p.on(Pref::PipetteFinger),
+            pipette_pen: p.on(Pref::PipettePencil),
+            pipette_in_fill: p.on(Pref::PipetteInFill),
+            touch_sensitivity: p.number(Pref::TouchSensitivity),
+            page_flip: crate::page_flip::PageFlipSettings {
+                on: p.on(Pref::PageFlip),
+                frames: p.number(Pref::PageFlipFrames) as u32,
+                sensitivity: p.number(Pref::PageFlipSensitivity),
+                invert: p.on(Pref::PageFlipInvert),
+                reset: p.on(Pref::PageFlipReset),
+                drawings: p.on(Pref::PageFlipDrawings),
+            },
         };
     }
 

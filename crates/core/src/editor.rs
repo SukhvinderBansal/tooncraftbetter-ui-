@@ -51,6 +51,7 @@ mod multi;
 mod path_tool;
 mod paths;
 pub mod perspective_effect;
+pub mod pipette;
 pub mod reorder;
 mod select_tool;
 mod selection;
@@ -477,8 +478,8 @@ pub struct Editor {
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
     stroke: Option<Stroke>,
-    /// The pipette is down: each move picks the colour under it.
-    picking: bool,
+    /// The pipette's loupe and the pointer moving it.
+    pp: pipette::Pipette,
     /// The fill tool's settings, and whether they changed since they were last kept.
     fill: FillSettings,
     settings_changed: bool,
@@ -633,7 +634,7 @@ impl Editor {
             viewport: Viewport::default(),
             fitted: true,
             stroke: None,
-            picking: false,
+            pp: pipette::Pipette::default(),
             fill: FillSettings::default(),
             settings_changed: false,
             filling: None,
@@ -914,6 +915,11 @@ impl Editor {
     pub fn pick_tool(&mut self, tool: Tool) -> bool {
         let again = self.tool == tool;
         if !again {
+            let before = self.tool;
+            // the pipette's colour becomes a recent one as it is put down
+            if before == Tool::Pipette {
+                self.pipette_put_down();
+            }
             self.drop_lift();
             // a lasso waiting to be closed is closed
             self.commit_open_area();
@@ -936,6 +942,9 @@ impl Editor {
             self.liquify_settle();
             if tool == Tool::Path {
                 self.path_tool_picked();
+            }
+            if tool == Tool::Pipette {
+                self.pipette_taken_up(before);
             }
             self.changed();
             if leaving {
@@ -1656,11 +1665,8 @@ impl Editor {
             Tool::Brush => PaintMode::Paint,
             Tool::Eraser | Tool::Smudge => PaintMode::Erase,
             Tool::Pipette => {
-                // the pipette picks the colour under it, and keeps picking as it moves
-                self.picking = true;
-                if let Some(c) = self.sample(at) {
-                    self.set_colour(c);
-                }
+                // the loupe takes the colour under it, and moves with the pointer
+                self.pipette_begin(at, self.pen_time.unwrap_or(0.0));
                 return true;
             }
             // a group takes the fill only when it is a vector group (its path layers' fill)
@@ -1842,10 +1848,8 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
-        if self.picking {
-            if let Some(c) = self.sample(at) {
-                self.set_colour(c);
-            }
+        if self.pipette_pressing() {
+            self.pipette_to(at, self.pen_time.unwrap_or(0.0));
             return;
         }
         if self.filling.is_some() {
@@ -2009,9 +2013,9 @@ impl Editor {
             self.text_end();
             return;
         }
-        if std::mem::take(&mut self.picking) {
-            self.remember_colour();
-            self.changed();
+        if self.pipette_pressing() {
+            self.pipette_end(self.pen_time.unwrap_or(0.0));
+            return;
         }
         if let Some(press) = self.filling.take() {
             let before = press.before.clone();
@@ -2106,7 +2110,7 @@ impl Editor {
     /// The stroke is called off (a second finger came: a gesture, not a stroke): the editor goes
     /// back to how it was before it. A fill poured by that finger is taken back too.
     pub fn cancel_stroke(&mut self) {
-        self.picking = false;
+        self.pipette_cancel();
         self.ge.assist = None;
         self.guide_press_cancel();
         self.liquify_cancel();
@@ -3183,7 +3187,7 @@ impl Editor {
         self.stroke = None;
         // a Liquify session belongs to the project it was on
         self.liquify_drop();
-        self.picking = false;
+        self.pp = pipette::Pipette::default();
         self.retime = None;
         self.merging = None;
         self.merge_pasted = None;
@@ -3963,28 +3967,6 @@ mod tests {
         e.set_colour(Rgba::from_rgb_hex(0xFF0000));
         e.swap_colours();
         assert_eq!((e.colour().rgb_hex(), e.secondary().rgb_hex()), (0x000000, 0xFF0000));
-    }
-
-    #[test]
-    fn the_pipette_picks_the_frame_colour_and_white_off_the_page() {
-        let mut e = editor();
-        e.set_colour(Rgba::from_rgb_hex(0x336699));
-        scribble(&mut e);
-        e.set_colour(Rgba::BLACK);
-        e.tap_tool(Tool::Pipette);
-        let v = e.view().to_screen();
-        assert!(e.stroke_begin(v.apply(Vec2::new(100.0, 50.0)), 1.0));
-        assert_eq!(e.colour().rgb_hex(), 0x336699);
-        // the paper where nothing is drawn, white off the page
-        e.stroke_to(v.apply(Vec2::new(100.0, 95.0)), 1.0);
-        assert_eq!(e.colour().rgb_hex(), 0xFFFFFF);
-        e.set_colour(Rgba::BLACK);
-        e.stroke_to(v.apply(Vec2::new(-30.0, 50.0)), 1.0);
-        assert_eq!(e.colour().rgb_hex(), 0xFFFFFF);
-        e.stroke_end();
-        assert!(!e.can_undo() || e.recent().len() == 1, "picking takes no undo step of its own");
-        // the pick joins the recent colours at once
-        assert_eq!(e.recent().first().map(|c| c.rgb_hex()), Some(0xFFFFFF));
     }
 
     #[test]

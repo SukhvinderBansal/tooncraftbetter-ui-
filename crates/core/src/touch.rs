@@ -1,11 +1,15 @@
 //! The canvas's pointers as the system gives them, turned into what they mean: the pen (or a
 //! mouse) draws; one finger draws; two fingers move, zoom and turn the canvas (a second finger soon
 //! after the first calls the first one's stroke off); a quick tap of two fingers undoes, of three
-//! redoes; a quick pinch in fits the canvas again.
+//! redoes; a quick pinch in fits the canvas again; a pointer held still takes the pipette up (see
+//! [`crate::editor::pipette`]); three fingers moved up or down flick through the frames (see
+//! [`crate::page_flip`]).
 
 use tooncraft_engine::geom::Vec2;
 
-use crate::editor::Editor;
+use crate::editor::pipette::{LONG_PRESS, LONG_PRESS_SLOP};
+use crate::editor::{Editor, Tool};
+use crate::page_flip::{Flip, PageFlipSettings, PageFlipWheel};
 
 /// What kind of pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -51,6 +55,15 @@ pub struct GestureSettings {
     pub pinch_to_refocus: bool,
     pub two_finger_tap_undo: bool,
     pub three_finger_tap_redo: bool,
+    /// A finger, or the pen, held still takes the pipette up (a mouse always does); in the fill
+    /// tool only with `pipette_in_fill` too.
+    pub pipette_finger: bool,
+    pub pipette_pen: bool,
+    pub pipette_in_fill: bool,
+    /// Touch Detection Sensitivity (0..1): how large a touch the taps of two and three fingers
+    /// still count (see [`tap_radius_limit`]).
+    pub touch_sensitivity: f32,
+    pub page_flip: PageFlipSettings,
 }
 
 impl Default for GestureSettings {
@@ -61,12 +74,26 @@ impl Default for GestureSettings {
             pinch_to_refocus: true,
             two_finger_tap_undo: true,
             three_finger_tap_redo: true,
+            pipette_finger: true,
+            pipette_pen: false,
+            pipette_in_fill: false,
+            touch_sensitivity: 1.0,
+            page_flip: PageFlipSettings::default(),
         }
     }
 }
 
-/// A touch larger than this (interface units) is a palm, and ignored.
-pub const PALM_RADIUS: f32 = 40.0;
+/// The largest touch (its larger radius, interface units) a tap of two or three fingers still
+/// counts at Touch Detection Sensitivity `s` (0..1): from 40 at none to 90 just short of all, and
+/// no limit at all from 99.9 %. Every tap takes touches up to 40 whatever it says.
+pub fn tap_radius_limit(s: f32) -> Option<f32> {
+    let s = if s.is_finite() { s } else { 1.0 };
+    if s >= 0.999 {
+        return None;
+    }
+    let s = s.clamp(0.0, 1.0);
+    Some((s * 90.0 + (1.0 - s) * 40.0).max(40.0))
+}
 /// A second finger this soon after the first (seconds) makes the first one's stroke a gesture.
 pub const STROKE_GRACE: f64 = 0.25;
 /// A tap lasts at most this long (seconds) and moves at most this far (interface units).
@@ -100,6 +127,16 @@ struct Gesture {
     scale: f32,
 }
 
+/// A pointer that went down and may yet be held long enough for the pipette.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    id: u64,
+    kind: PointerKind,
+    from: Vec2,
+    at: Vec2,
+    due: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Tap {
     started: f64,
@@ -123,6 +160,11 @@ pub struct Touches {
     pub settings: GestureSettings,
     /// The pen's pressure curve (Settings › Tools), none for the pressure as it comes.
     pub curve: Option<crate::settings::Curve>,
+    hold: Option<Hold>,
+    /// A page flip under way.
+    flip: Option<Flip>,
+    /// The events' clock less the session's (the interfaces stamp events by their own clocks).
+    pub(crate) time_offset: f64,
 }
 
 impl Touches {
@@ -139,6 +181,11 @@ impl Touches {
             pressure = curve.apply(pressure);
         }
         e.set_pen_time(ev.time);
+        // a pointer that went off has let its hold go; one held long enough had taken the pipette
+        // up by now
+        self.hold_moved(e, ev);
+        self.tick(e, ev.time);
+        self.follow_hold(ev);
         // only a pen leans
         if ev.kind == PointerKind::Pen {
             e.set_pen_angles(ev.tilt, ev.orientation);
@@ -151,6 +198,64 @@ impl Touches {
                 None
             }
             PointerKind::Touch => self.touch(e, ev, at),
+        }
+    }
+
+    /// When (the events' clock) a pointer held on the canvas takes the pipette up, if one waits.
+    pub fn due(&self) -> Option<f64> {
+        self.hold.map(|h| h.due)
+    }
+
+    /// The time is `now` (the events' clock): a pointer held long enough takes the pipette up.
+    /// True when it did.
+    pub fn tick(&mut self, e: &mut Editor, now: f64) -> bool {
+        let Some(h) = self.hold.filter(|h| now >= h.due) else { return false };
+        self.hold = None;
+        let s = &self.settings;
+        let on = match h.kind {
+            PointerKind::Touch => s.pipette_finger,
+            PointerKind::Pen => s.pipette_pen,
+            PointerKind::Mouse => true,
+        };
+        if !on || (e.tool() == Tool::Fill && !s.pipette_in_fill) || !e.long_press_allowed() {
+            return false;
+        }
+        // what the press began is called off; it moves the loupe from now on
+        if self.drawing.is_some() {
+            e.cancel_stroke();
+        }
+        e.long_press_pipette(h.at, h.due);
+        self.drawing = Some((h.id, h.due));
+        true
+    }
+
+    /// The held pointer moved (or lifts) at a place: gone further than [`LONG_PRESS_SLOP`] from
+    /// where it went down, it lets its hold go (it went off before its time, as far as can be
+    /// told).
+    fn hold_moved(&mut self, e: &Editor, ev: PointerEvent) {
+        if ev.phase == Phase::Down {
+            return;
+        }
+        let at = Vec2::new(ev.x, ev.y);
+        if let Some(h) = self.hold.as_mut().filter(|h| h.id == ev.id) {
+            h.at = at;
+            if at.distance(h.from) > LONG_PRESS_SLOP * e.viewport().density {
+                self.hold = None;
+            }
+        }
+    }
+
+    /// Keeps track of the pointer that may be held: a first pointer down starts it; another
+    /// pointer, or its lift, ends it.
+    fn follow_hold(&mut self, ev: PointerEvent) {
+        match ev.phase {
+            Phase::Down => {
+                let alone = self.fingers.is_empty() && self.drawing.is_none() && !self.held;
+                let at = Vec2::new(ev.x, ev.y);
+                self.hold = alone.then_some(Hold { id: ev.id, kind: ev.kind, from: at, at, due: ev.time + LONG_PRESS });
+            }
+            Phase::Move => {}
+            Phase::Up | Phase::Cancel => self.hold = None,
         }
     }
 
@@ -181,9 +286,6 @@ impl Touches {
         let density = e.viewport().density;
         match ev.phase {
             Phase::Down => {
-                if ev.radius.is_finite() && ev.radius > PALM_RADIUS * density {
-                    return None;
-                }
                 // a second finger while a knob of the motion path is dragged: no gesture, the
                 // knob's other handle stays put
                 if self.drawing.is_some_and(|(id, _)| id != ev.id) && e.dragging_knob() {
@@ -197,22 +299,24 @@ impl Touches {
                 self.fingers.retain(|f| f.id != ev.id);
                 self.fingers.push(Finger { id: ev.id, at, from: at });
                 let n = self.fingers.len();
+                // a touch too large for the sensitivity is no tap's
+                let too_large = tap_radius_limit(self.settings.touch_sensitivity)
+                    .is_some_and(|limit| ev.radius.is_finite() && ev.radius > limit * density);
                 match self.tap.as_mut() {
-                    Some(t) => t.fingers = t.fingers.max(n),
-                    None => self.tap = Some(Tap { started: ev.time, fingers: n, moved: false }),
+                    Some(t) => {
+                        t.fingers = t.fingers.max(n);
+                        t.moved |= too_large;
+                    }
+                    None => self.tap = Some(Tap { started: ev.time, fingers: n, moved: too_large }),
                 }
                 if n == 1 {
-                    // the transform, path and text tools take a finger whatever the drawing setting
-                    // says
+                    // the transform, path, text tools and the pipette take a finger whatever the
+                    // drawing setting says
                     let takes = self.settings.finger_drawing
                         || e.guide_takes(at)
                         || matches!(
                             e.tool(),
-                            crate::editor::Tool::Pointer
-                                | crate::editor::Tool::Path
-                                | crate::editor::Tool::Text
-                                | crate::editor::Tool::Bone
-                                | crate::editor::Tool::Mesh
+                            Tool::Pointer | Tool::Path | Tool::Text | Tool::Bone | Tool::Mesh | Tool::Pipette
                         );
                     if takes && self.drawing.is_none() && !self.held {
                         self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));
@@ -229,6 +333,8 @@ impl Touches {
                         self.drawing = None;
                     }
                     self.start_gesture(ev.time);
+                } else if n == 3 {
+                    self.start_flip(e);
                 }
                 None
             }
@@ -245,6 +351,8 @@ impl Touches {
                     e.stroke_to(at, 1.0);
                 } else if self.gesture.is_some() {
                     self.move_gesture(e);
+                } else if self.flip.as_ref().is_some_and(|f| f.ids.contains(&ev.id)) {
+                    self.move_flip(e);
                 }
                 None
             }
@@ -264,6 +372,14 @@ impl Touches {
                         e.cancel_stroke();
                     }
                     self.drawing = None;
+                }
+                // a flipping finger lifted: the flip ends (back to its first frame, as Settings
+                // says), the others draw nothing until all are up
+                if let Some(flip) = self.flip.take_if(|f| f.ids.contains(&ev.id)) {
+                    if let Some(frame) = flip.back_to() {
+                        e.go_to_frame(frame);
+                    }
+                    self.held = !self.fingers.is_empty();
                 }
                 let mut outcome = None;
                 if let Some(g) = self.gesture
@@ -298,6 +414,59 @@ impl Touches {
                     }
                 }
                 outcome
+            }
+        }
+    }
+
+    /// The page flip's wheel while three fingers flip.
+    pub fn flip_wheel(&self, e: &Editor) -> Option<PageFlipWheel> {
+        self.flip.as_ref().and_then(|f| f.wheel(e))
+    }
+
+    /// A third finger down while none has moved off: a page flip (the first two fingers' gesture
+    /// gives way), when Settings has it on.
+    fn start_flip(&mut self, e: &Editor) {
+        let slop = TAP_SLOP * e.viewport().density;
+        let still = self.fingers.iter().all(|f| f.at.distance(f.from) <= slop);
+        if !self.settings.page_flip.on || !still || self.flip.is_some() {
+            return;
+        }
+        let ([a, b, c], Some(y)) = (self.flip_fingers(), self.flip_middle(None)) else { return };
+        self.gesture = None;
+        self.flip = Some(Flip::begin(e, self.settings.page_flip, [a, b, c], y));
+    }
+
+    /// The first three fingers' ids.
+    fn flip_fingers(&self) -> [u64; 3] {
+        let mut ids = [0; 3];
+        for (slot, f) in ids.iter_mut().zip(&self.fingers) {
+            *slot = f.id;
+        }
+        ids
+    }
+
+    /// The flipping fingers' middle height (screen units): `ids`'s, or the first three's.
+    fn flip_middle(&self, ids: Option<[u64; 3]>) -> Option<f32> {
+        let ys: Vec<f32> = match ids {
+            Some(ids) => self.fingers.iter().filter(|f| ids.contains(&f.id)).map(|f| f.at.y).collect(),
+            None => self.fingers.iter().take(3).map(|f| f.at.y).collect(),
+        };
+        (ys.len() == 3).then(|| ys.iter().sum::<f32>() / 3.0)
+    }
+
+    /// The flipping fingers moved: the frame they pick (the three-finger tap no longer counts
+    /// once it changes), and the wheel shows.
+    fn move_flip(&mut self, e: &mut Editor) {
+        let Some(ids) = self.flip.as_ref().map(|f| f.ids) else { return };
+        let Some(y) = self.flip_middle(Some(ids)) else { return };
+        let Some(flip) = self.flip.as_mut() else { return };
+        let before = e.frame();
+        e.go_to_frame(flip.target(e, y));
+        flip.shown = true;
+        if e.frame() != before && !flip.changed {
+            flip.changed = true;
+            if let Some(t) = self.tap.as_mut() {
+                t.moved = true;
             }
         }
     }
@@ -442,8 +611,132 @@ mod tests {
         assert_eq!(touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 3.0), None);
     }
 
+    /// An opaque block of `rgb` round the canvas point under screen point (`x`, `y`).
+    fn block(e: &mut Editor, x: f32, y: f32, rgb: u32) {
+        let p = e.view().screen_to_canvas(Vec2::new(x, y)).unwrap();
+        let px: Vec<u8> = (0..400).flat_map(|_| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255]).collect();
+        let k = e.selected_drawing_layer();
+        let l = e.current_drawing_mut().and_then(|d| d.layers.get_mut(k)).unwrap();
+        l.pixels.paste(p.x.round() as i32 - 10, p.y.round() as i32 - 10, 20, 20, &px);
+    }
+
+    /// The selected layer's alpha at the canvas point under screen point (`x`, `y`).
+    fn ink_at(e: &Editor, x: f32, y: f32) -> u8 {
+        let p = e.view().screen_to_canvas(Vec2::new(x, y)).unwrap();
+        let k = e.selected_drawing_layer();
+        e.current_drawing().and_then(|d| d.layers.get(k)).map_or(0, |l| l.pixels.pixel(p.x as u32, p.y as u32)[3])
+    }
+
     #[test]
-    fn a_quick_pinch_in_fits_the_canvas_and_palms_are_ignored() {
+    fn a_finger_held_still_takes_the_pipette_up_until_it_lifts_and_its_dot_is_called_off() {
+        let (mut e, mut t) = (editor(), Touches::default());
+        block(&mut e, 150.0, 60.0, 0x3366CC);
+        block(&mut e, 175.0, 60.0, 0x22AA44);
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        assert!(ink_at(&e, 150.0, 100.0) > 0, "the brush's dot");
+        assert_eq!(t.due(), Some(LONG_PRESS));
+        // wandering 9 points keeps it held
+        touch(&mut t, &mut e, 1, Phase::Move, 159.0, 100.0, 0.2);
+        touch(&mut t, &mut e, 1, Phase::Move, 155.0, 100.0, 0.3);
+        assert!(!t.tick(&mut e, 0.399));
+        assert!(t.tick(&mut e, 0.4));
+        assert_eq!(t.due(), None);
+        // the dot is called off; the loupe 40 points above the finger
+        assert!(ink_at(&e, 150.0, 100.0) == 0 && ink_at(&e, 155.0, 100.0) == 0 && !e.can_undo());
+        let r = |v: f32| (v * 1000.0).round() / 1000.0;
+        let l = e.pipette_loupe().unwrap();
+        assert_eq!((e.tool(), r(l.x), r(l.y), l.current), (Tool::Pipette, 155.0, 60.0, 0x3366CC));
+        touch(&mut t, &mut e, 1, Phase::Move, 175.0, 100.0, 0.6);
+        assert_eq!(e.pipette_loupe().map(|l| (r(l.x), r(l.y), l.current)), Some((175.0, 60.0, 0x22AA44)));
+        touch(&mut t, &mut e, 1, Phase::Up, 175.0, 100.0, 0.8);
+        assert_eq!((e.tool(), e.colour().rgb_hex()), (Tool::Brush, 0x22AA44));
+        assert_eq!(e.recent().first().map(|c| c.rgb_hex()), Some(0x22AA44));
+        assert!(ink_at(&e, 175.0, 100.0) == 0 && !e.can_undo());
+    }
+
+    #[test]
+    fn a_hold_needs_no_clock_when_the_pointer_lifts_after_its_time() {
+        let (mut e, mut t) = (editor(), Touches::default());
+        block(&mut e, 150.0, 60.0, 0x3366CC);
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 1, Phase::Up, 150.0, 100.0, 0.5);
+        assert_eq!((e.tool(), e.colour().rgb_hex()), (Tool::Brush, 0x3366CC));
+        assert!(ink_at(&e, 150.0, 100.0) == 0 && !e.can_undo());
+        // lifted sooner: a dot, no pipette
+        touch(&mut t, &mut e, 2, Phase::Down, 150.0, 120.0, 1.0);
+        touch(&mut t, &mut e, 2, Phase::Up, 150.0, 120.0, 1.39);
+        assert!(ink_at(&e, 150.0, 120.0) > 0 && t.due().is_none());
+        // a move reported late, already far off: no pipette
+        touch(&mut t, &mut e, 3, Phase::Down, 100.0, 130.0, 2.0);
+        touch(&mut t, &mut e, 3, Phase::Move, 120.0, 130.0, 2.5);
+        touch(&mut t, &mut e, 3, Phase::Up, 120.0, 130.0, 2.6);
+        assert_eq!(e.tool(), Tool::Brush);
+        assert!(ink_at(&e, 110.0, 130.0) > 0);
+    }
+
+    #[test]
+    fn the_gesture_settings_choose_which_pointers_and_tools_take_the_pipette() {
+        // the pen only with its setting, a mouse always, a finger by its own
+        let held = |kind: PointerKind, settings: GestureSettings, tool: Tool| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            t.settings = settings;
+            e.tap_tool(tool);
+            t.handle(&mut e, ev(1, Phase::Down, kind, 150.0, 100.0, 0.0));
+            t.tick(&mut e, 0.4) && e.tool() == Tool::Pipette
+        };
+        let d = GestureSettings::default();
+        let off = GestureSettings { pipette_finger: false, pipette_pen: false, pipette_in_fill: false, ..d };
+        assert!(held(PointerKind::Touch, d, Tool::Brush));
+        assert!(!held(PointerKind::Touch, off, Tool::Brush));
+        assert!(!held(PointerKind::Pen, d, Tool::Brush));
+        assert!(held(PointerKind::Pen, GestureSettings { pipette_pen: true, ..d }, Tool::Brush));
+        assert!(held(PointerKind::Mouse, off, Tool::Brush));
+        // in the fill tool only with its setting too
+        assert!(!held(PointerKind::Touch, d, Tool::Fill));
+        assert!(held(PointerKind::Touch, GestureSettings { pipette_in_fill: true, ..d }, Tool::Fill));
+        // the finger takes it even with finger drawing off (it draws nothing meanwhile)
+        assert!(held(PointerKind::Touch, GestureSettings { finger_drawing: false, ..d }, Tool::Brush));
+        // the eraser and the selection tool too; the pipette itself has no hold
+        assert!(held(PointerKind::Touch, d, Tool::Eraser));
+        assert!(held(PointerKind::Touch, d, Tool::Selection));
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.tap_tool(Tool::Pipette);
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        assert!(!t.tick(&mut e, 0.5));
+    }
+
+    #[test]
+    fn a_move_away_or_a_second_finger_lets_the_hold_go() {
+        // 11 points away
+        let (mut e, mut t) = (editor(), Touches::default());
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 1, Phase::Move, 161.0, 100.0, 0.1);
+        touch(&mut t, &mut e, 1, Phase::Move, 150.0, 100.0, 0.2);
+        assert!(t.due().is_none() && !t.tick(&mut e, 0.5));
+        assert_eq!(e.tool(), Tool::Brush);
+        // on a screen of twice the density, 20 pixels are 10 points: still held
+        let mut e2 = editor();
+        e2.set_viewport(Viewport { width: 600.0, height: 400.0, density: 2.0, insets: [0.0; 4] });
+        let mut t2 = Touches::default();
+        touch(&mut t2, &mut e2, 1, Phase::Down, 300.0, 200.0, 0.0);
+        touch(&mut t2, &mut e2, 1, Phase::Move, 320.0, 200.0, 0.1);
+        assert!(t2.tick(&mut e2, 0.4));
+        // a second finger: a gesture
+        let (mut e, mut t) = (editor(), Touches::default());
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 2, Phase::Down, 200.0, 100.0, 0.1);
+        assert!(!t.tick(&mut e, 0.5));
+        // Liquify keeps its strokes
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.tap_tool(Tool::Smudge);
+        assert!(e.toggle_liquify() && e.liquify_active());
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        assert!(!t.tick(&mut e, 0.5));
+        assert_eq!(e.tool(), Tool::Smudge);
+    }
+
+    #[test]
+    fn a_quick_pinch_in_fits_the_canvas() {
         let (mut e, mut t) = (editor(), Touches::default());
         e.gesture(Vec2::ZERO, Vec2::new(40.0, 0.0), 1.5, 0.0);
         let fitted = {
@@ -457,9 +750,135 @@ mod tests {
         touch(&mut t, &mut e, 1, Phase::Up, 50.0, 100.0, 0.15);
         assert_eq!(touch(&mut t, &mut e, 2, Phase::Up, 100.0, 100.0, 0.2), None);
         assert_eq!(e.view(), fitted);
-        let mut palm = ev(9, Phase::Down, PointerKind::Touch, 100.0, 100.0, 5.0);
-        palm.radius = 60.0;
-        t.handle(&mut e, palm);
-        assert!(!e.stroking());
+    }
+
+    /// Three fingers at x 100, 150 and 200 put down at height `y`, or moved there one by one.
+    fn three(t: &mut Touches, e: &mut Editor, phase: Phase, y: f32, time: f64) -> Option<TouchOutcome> {
+        let mut out = None;
+        for (id, x) in [(1, 100.0), (2, 150.0), (3, 200.0)] {
+            out = touch(t, e, id, phase, x, y, time);
+        }
+        out
+    }
+
+    #[test]
+    fn three_fingers_moved_down_flip_to_later_frames_and_back_when_one_lifts() {
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.go_to_frame(5);
+        let view = e.view();
+        three(&mut t, &mut e, Phase::Down, 100.0, 0.0);
+        assert!(t.flip_wheel(&e).is_none(), "no wheel before the fingers move");
+        // 10 points a frame at 50 %: 30 down is 3 on
+        three(&mut t, &mut e, Phase::Move, 130.0, 0.1);
+        assert_eq!(e.frame(), 8);
+        let w = t.flip_wheel(&e).unwrap();
+        let middle = w.rows.iter().find(|r| r.alpha >= 1.0).map(|r| r.text.clone());
+        assert_eq!(middle, Some("8".into()));
+        // a wheel 100 points tall shows two rows and a half either side
+        let texts: Vec<&str> = w.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["6", "7", "8", "9", "10"]);
+        // 40 up from where they began: 4 back, stopping at 1; far down: 10 on at the most
+        three(&mut t, &mut e, Phase::Move, 60.0, 0.2);
+        assert_eq!(e.frame(), 1);
+        three(&mut t, &mut e, Phase::Move, 400.0, 0.3);
+        assert_eq!(e.frame(), 15);
+        assert_eq!(e.view(), view, "the canvas stays put");
+        // a finger lifts: back to 5, the wheel gone, no undo step
+        assert_eq!(touch(&mut t, &mut e, 1, Phase::Up, 100.0, 400.0, 0.4), None);
+        assert_eq!(e.frame(), 5);
+        assert!(t.flip_wheel(&e).is_none() && !e.can_undo());
+        // the others draw nothing and, the frame having changed, redo nothing
+        touch(&mut t, &mut e, 2, Phase::Move, 150.0, 300.0, 0.45);
+        touch(&mut t, &mut e, 2, Phase::Up, 150.0, 300.0, 0.5);
+        assert_eq!(touch(&mut t, &mut e, 3, Phase::Up, 200.0, 400.0, 0.5), None);
+        assert!(!painted(&e));
+    }
+
+    #[test]
+    fn the_page_flip_follows_its_settings() {
+        let flip = |settings: PageFlipSettings, start: u32, to: f32| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            t.settings.page_flip = settings;
+            for f in [4, 8, 12] {
+                e.go_to_frame(f);
+                e.add_drawing();
+            }
+            e.go_to_frame(start);
+            three(&mut t, &mut e, Phase::Down, 100.0, 0.0);
+            three(&mut t, &mut e, Phase::Move, to, 0.1);
+            let during = e.frame();
+            three(&mut t, &mut e, Phase::Up, to, 0.2);
+            (during, e.frame())
+        };
+        let d = PageFlipSettings::default();
+        assert_eq!(flip(d, 5, 120.0), (7, 5));
+        // kept where it got to
+        assert_eq!(flip(PageFlipSettings { reset: false, ..d }, 5, 120.0), (7, 7));
+        // inverted: up is later
+        assert_eq!(flip(PageFlipSettings { invert: true, ..d }, 5, 80.0), (7, 5));
+        // 2 frames either way at the most; 0 %: 20 points a frame
+        assert_eq!(flip(PageFlipSettings { frames: 2, ..d }, 5, 300.0), (7, 5));
+        assert_eq!(flip(PageFlipSettings { sensitivity: 0.0, ..d }, 5, 140.0), (7, 5));
+        // by drawings (starting at 1, 4, 8, 12): from frame 5 (the one at 4) two on is 12
+        assert_eq!(flip(PageFlipSettings { drawings: true, ..d }, 5, 120.0), (12, 5));
+        // off: three fingers flip nothing
+        assert_eq!(flip(PageFlipSettings { on: false, ..d }, 5, 140.0), (5, 5));
+    }
+
+    #[test]
+    fn a_three_finger_tap_still_redoes_and_a_finger_moved_first_keeps_its_gesture() {
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.add_drawing();
+        assert!(e.undo());
+        e.go_to_frame(5);
+        three(&mut t, &mut e, Phase::Down, 100.0, 0.0);
+        touch(&mut t, &mut e, 1, Phase::Up, 100.0, 100.0, 0.1);
+        touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 0.1);
+        assert_eq!(touch(&mut t, &mut e, 3, Phase::Up, 200.0, 100.0, 0.12), Some(TouchOutcome::Redo));
+        // two fingers already pinching: the third flips nothing
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.go_to_frame(5);
+        touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 2, Phase::Down, 150.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 2, Phase::Move, 180.0, 100.0, 0.1);
+        touch(&mut t, &mut e, 3, Phase::Down, 200.0, 100.0, 0.2);
+        three(&mut t, &mut e, Phase::Move, 150.0, 0.3);
+        assert_eq!(e.frame(), 5);
+        assert!(t.flip_wheel(&e).is_none());
+    }
+
+    #[test]
+    fn touch_detection_sensitivity_sets_how_large_a_touch_a_tap_takes() {
+        // none: 40; half: 65; just short of all: 89.95; from 99.9 % on: no limit
+        assert_eq!(tap_radius_limit(0.0), Some(40.0));
+        assert_eq!(tap_radius_limit(0.5), Some(65.0));
+        assert!(tap_radius_limit(0.998).is_some_and(|r| (r - 89.9).abs() < 1e-3));
+        assert_eq!(tap_radius_limit(0.999), None);
+        assert_eq!(tap_radius_limit(1.0), None);
+        assert_eq!(tap_radius_limit(-1.0), Some(40.0));
+        // a two-finger tap with touches `radius` across at sensitivity `s` (density 2): undone?
+        let undoes = |s: f32, radius: f32| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            e.set_viewport(Viewport { width: 600.0, height: 400.0, density: 2.0, insets: [0.0; 4] });
+            e.add_drawing();
+            t.settings.touch_sensitivity = s;
+            let big = |id, phase, x, time| PointerEvent {
+                radius: radius * 2.0,
+                ..ev(id, phase, PointerKind::Touch, x, 200.0, time)
+            };
+            t.handle(&mut e, big(1, Phase::Down, 200.0, 0.0));
+            t.handle(&mut e, big(2, Phase::Down, 300.0, 0.02));
+            t.handle(&mut e, big(1, Phase::Up, 200.0, 0.1));
+            t.handle(&mut e, big(2, Phase::Up, 300.0, 0.12)) == Some(TouchOutcome::Undo)
+        };
+        assert!(undoes(1.0, 120.0), "no limit at 100 %");
+        assert!(undoes(0.5, 65.0) && !undoes(0.5, 66.0));
+        assert!(undoes(0.0, 40.0) && !undoes(0.0, 41.0));
+        // a large touch draws and moves the canvas like any other
+        let (mut e, mut t) = (editor(), Touches::default());
+        let mut big = ev(9, Phase::Down, PointerKind::Touch, 100.0, 100.0, 5.0);
+        big.radius = 60.0;
+        t.handle(&mut e, big);
+        assert!(e.stroking());
     }
 }

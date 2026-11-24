@@ -65,6 +65,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "menu" {
         state.popover = Some(crate::ui::Popover::Menu);
     }
+    // `pipette`: the pipette picked over a new project, the colour white before (as the
+    // capture's): its loupe in the middle of the screen
+    if scene == "pipette" {
+        open_new_project(&session);
+        session.set_timeline_expanded(true);
+        session.set_colour(0xFFFFFF);
+        session.tap_tool(tooncraft_core::Tool::Pipette);
+    }
     // `properties-blend`: the drawing layer set to Multiply, its Blend Mode picker open;
     // `properties-blend-row`: the row's picker (Pass Through first)
     if scene == "properties-blend" {

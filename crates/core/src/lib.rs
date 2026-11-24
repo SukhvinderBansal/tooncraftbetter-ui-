@@ -25,6 +25,7 @@ mod effects_api;
 pub mod export;
 mod export_api;
 mod fonts_api;
+mod gesture_api;
 mod grid_api;
 mod guides_api;
 pub mod icons;
@@ -35,6 +36,7 @@ mod library_import;
 mod liquify_api;
 mod media_import;
 mod mesh_api;
+pub mod page_flip;
 pub mod palettes;
 mod path_api;
 pub mod projects;
@@ -90,6 +92,7 @@ pub use editor::cell_strip::StripPicture;
 pub use editor::guides::{
     GuideFill, GuideHandle, GuideMenu, GuideOverlay, GuidePageLooks, GuidePath, guide_page_looks,
 };
+pub use editor::pipette::{PipetteLooks, PipetteLoupe};
 pub use editor::sound::SoundCard;
 pub use editor::video::VideoRefusal;
 pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
@@ -113,6 +116,7 @@ pub use fonts_api::{
     FontImport, TypefaceLooks, TypefacePage, font_import_endings, font_import_types, sample_font, system_font_folders,
     typeface_label, typeface_looks,
 };
+pub use gesture_api::pipette_looks;
 pub use grid_api::{GridLooks, fit_picture, grid_looks};
 pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
 pub use keys::{KeyCombo, Shortcut};
@@ -125,6 +129,7 @@ pub use library_import::{
 };
 pub use liquify_api::{LiquifyButton, LiquifyLooks, liquify_looks, liquify_popover_height};
 pub use media_import::{ImportFor, ImportPath, ProgressSheet, sound_import_endings};
+pub use page_flip::{PageFlipRow, PageFlipSettings, PageFlipWheel};
 pub use palettes::{PaletteAction, PaletteError};
 pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
@@ -925,6 +930,8 @@ impl Session {
         let now = self.shared.now();
         self.with(|st| {
             st.editor.set_now(now);
+            // the interface's clock may not be the session's: a held pointer's time is kept in its
+            st.touches.time_offset = event.time - now;
             let outcome = st.touches.handle(&mut st.editor, event);
             // a pipette pick adds a recent colour; a held fill's threshold is kept
             colour_api::keep_recent(st);

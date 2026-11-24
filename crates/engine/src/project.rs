@@ -161,10 +161,13 @@ impl DrawingLayer {
     }
 
     /// The box round what it shows, in its own pixels (shapes past the canvas included; a text's
-    /// box with its stroke).
+    /// box with its stroke; a symbol drawn through its clip's camera: the camera's rectangle).
     pub fn content_bounds(&self) -> IRect {
         if let Some(t) = &self.text {
             return t.bounds();
+        }
+        if let Some((w, h)) = self.symbol.as_ref().and_then(|u| u.framed) {
+            return IRect::from_size(w, h);
         }
         match self.shapes() {
             Some(art) => art.bounds(),

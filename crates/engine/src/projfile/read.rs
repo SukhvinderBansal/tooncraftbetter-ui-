@@ -1614,6 +1614,7 @@ impl Reader {
             looping: lo.and_then(|l| bool_at(l, "en")).unwrap_or(true),
             mode: if lo.and_then(|l| i64_at(l, "md")) == Some(1) { LoopMode::Boomerang } else { LoopMode::Normal },
             loop_bounds: (lo.and_then(|l| i64_at(l, "s")), lo.and_then(|l| i64_at(l, "e"))),
+            framed: None,
         };
         let l = DrawingLayer {
             id,

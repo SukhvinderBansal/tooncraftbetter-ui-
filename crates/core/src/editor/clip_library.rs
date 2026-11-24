@@ -18,7 +18,7 @@
 //! into the open folder; held over a folder (or the back button) for 1.8 seconds, it opens it
 //! (goes back), the target flickering for the last 0.8.
 
-use tooncraft_engine::clips::InsertAt;
+use tooncraft_engine::clips::{InsertAt, insert_target};
 use tooncraft_engine::folders::{FolderItem, NEW_FOLDER_NAME};
 use tooncraft_engine::project::{Id, Project};
 use tooncraft_engine::projfile::Kind;
@@ -780,7 +780,8 @@ impl Editor {
                     return false;
                 }
             }
-            let Some(layer) = e.project.placed_symbol_layer(id, canvas) else { return false };
+            let Some(target) = e.clip().map(|c| insert_target(c, canvas, e.frame)) else { return false };
+            let Some(layer) = e.project.placed_symbol_layer(id, target) else { return false };
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.insert(0, layer);
             e.drawing_layer = 0;

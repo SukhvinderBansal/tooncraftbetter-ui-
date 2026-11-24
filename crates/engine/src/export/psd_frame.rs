@@ -14,10 +14,14 @@
 //! frame's on top; all but the last frame's written hidden, each record shown on its own frame
 //! only. A video timeline: each row a row of clips (an open folder) holding each of its drawings,
 //! each lasting its frames; a drawing of several layers laid together as one.
+//!
+//! A scene with a camera is written through it: the canvas is the camera's picture, everything
+//! carried into it as the camera frames it at each frame.
 
 use super::psd::{PsdKind, PsdLayer, PsdShape, PsdStroke, PsdTimeline, Timing, psd};
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
+use crate::geom::Affine;
 use crate::group_loop::RowTime;
 use crate::groups::block_end;
 use crate::layered::{Layered, composite, drawing_items, lay};
@@ -173,7 +177,7 @@ pub fn video_psd(
     for (clip, offset) in scenes.iter().rev() {
         let fx = EffectCache::default();
         let times = clip.row_times(1);
-        let w = Walk { clip, ids, times: &times, fx: &fx, canvas, settings };
+        let w = Walk { clip, ids, times: &times, fx: &fx, canvas, settings, view: view_at(clip, 1) };
         w.video_rows(0..clip.layers.len(), *offset, cap, &mut all);
     }
     // the paper, all along
@@ -213,10 +217,22 @@ fn frame_entries(
     }
     let times = clip.row_times(frame);
     let mut out = Vec::new();
-    let w = Walk { clip, ids, times: &times, fx: &fx, canvas, settings };
+    let w = Walk { clip, ids, times: &times, fx: &fx, canvas, settings, view: view_at(clip, frame) };
     w.rows(0..clip.layers.len(), &mut out);
     out.push(paper(Some(clip)));
     out
+}
+
+/// The map from `clip`'s canvas to the PSD's at frame `frame`: into its camera's picture, when it
+/// has a camera (one that can't be undone, or none, leaves the canvas as it is).
+fn view_at(clip: &Clip, frame: u32) -> Affine {
+    clip.camera_at(frame).and_then(|(_, m)| m.inverse()).unwrap_or(Affine::IDENTITY)
+}
+
+/// The PSD's canvas for `clip` on a canvas of `canvas` pixels: its camera's picture's size when it
+/// has a camera, else the canvas.
+pub fn psd_canvas(clip: &Clip, canvas: (u32, u32)) -> (u32, u32) {
+    clip.camera_at(1).map_or(canvas, |(c, _)| (c.width.max(1), c.height.max(1)))
 }
 
 struct Walk<'a> {
@@ -226,11 +242,15 @@ struct Walk<'a> {
     fx: &'a EffectCache,
     canvas: (u32, u32),
     settings: PsdSettings,
+    /// From the scene's canvas to the PSD's (through the camera, if any).
+    view: Affine,
 }
 
 impl Walk<'_> {
-    /// A picture on the canvas: `r` where `m` puts it.
-    fn placed(&self, r: &Raster, m: crate::geom::Affine) -> Raster {
+    /// A picture on the PSD's canvas: `r` where `m` puts it on the scene's canvas, carried through
+    /// the camera.
+    fn placed(&self, r: &Raster, m: Affine) -> Raster {
+        let m = m.then(self.view);
         if is_identity(m) && (r.width(), r.height()) == self.canvas {
             r.clone()
         } else {
@@ -267,7 +287,7 @@ impl Walk<'_> {
     fn effected(&self, row: &AnimationLayer, picture: &Raster, opacity: f32) -> Entry {
         Entry {
             name: row.name.clone(),
-            part: Part::Pixels(picture.clone()),
+            part: Part::Pixels(self.placed(picture, Affine::IDENTITY)),
             opacity,
             visible: row.visible,
             blend: Some(row.blend.mode()),
@@ -338,7 +358,9 @@ impl Walk<'_> {
             if l.is_group() {
                 match effected {
                     // a group with effects: their picture, on the canvas as it is
-                    Some(picture) => out.push(entry(Part::Pixels(picture.clone()), Some(l.blend.mode()))),
+                    Some(picture) => {
+                        out.push(entry(Part::Pixels(self.placed(picture, Affine::IDENTITY)), Some(l.blend.mode())))
+                    }
                     None => {
                         let open = !l.group.is_some_and(|g| g.collapsed);
                         let blend = if l.blend.is_pass_through() { None } else { Some(l.blend.mode()) };
@@ -359,7 +381,7 @@ impl Walk<'_> {
                         opacity: 1.0,
                         clipped: false,
                         alpha_locked: false,
-                        ..entry(Part::Shape(psd_shape(shape, m)), Some(BlendMode::Normal))
+                        ..entry(Part::Shape(psd_shape(shape, m.then(self.view))), Some(BlendMode::Normal))
                     };
                     out.push(record);
                 }
@@ -382,7 +404,7 @@ impl Walk<'_> {
             vec![Layered::One((self.fx.get(l.id).unwrap_or(&l.pixels), l.opacity_at(local), m, l.blend.mode()))]
         });
         let mut out = Raster::new(self.canvas.0, self.canvas.1);
-        type Shown<'s> = (&'s Raster, f32, crate::geom::Affine, BlendMode);
+        type Shown<'s> = (&'s Raster, f32, Affine, BlendMode);
         composite(&items, &mut out, &|&(r, opacity, m, mode): &Shown<'_>, dst: &mut Raster| {
             lay(dst, &self.placed(r, m), opacity, mode);
         });
@@ -432,7 +454,7 @@ impl Walk<'_> {
                     if self.settings.rasterize_effects && d.layers.iter().any(|l| !l.effects.is_empty()) {
                         fx.update(self.clip, d.start, cap, self.ids);
                     }
-                    let w = Walk { fx: &fx, ..*self };
+                    let w = Walk { fx: &fx, view: view_at(self.clip, d.start), ..*self };
                     let at = out.len();
                     if d.layers.iter().filter(|l| l.depth == 0).count() == 1 {
                         w.layers(row, d, &time, 0..d.layers.len(), None, out);
@@ -453,7 +475,7 @@ impl Walk<'_> {
 
 /// A vector shape as a PSD keeps it, where `m` puts it on the canvas: its path's points and
 /// controls, its fill's colour and its stroke (its width scaled with `m`).
-fn psd_shape(shape: &crate::vector::VectorShape, m: crate::geom::Affine) -> PsdShape {
+fn psd_shape(shape: &crate::vector::VectorShape, m: Affine) -> PsdShape {
     let at = |p: crate::geom::Vec2| {
         let q = m.apply(p);
         [q.x, q.y]

@@ -75,20 +75,42 @@ pub fn symbol_span(s: &Symbol, fps: u32, drawing_length: u32) -> u32 {
     if span.is_finite() { (span.trunc() as u32).max(1) } else { 1 }
 }
 
+/// The box a clip put into `clip` (whose canvas is `canvas`) at frame `frame` is centred and fitted
+/// in (`[x0, y0, x1, y1]`): the canvas, or with a camera what the camera frames there (the box round
+/// its corners).
+pub fn insert_target(clip: &Clip, canvas: (u32, u32), frame: u32) -> [f32; 4] {
+    let whole = [0.0, 0.0, canvas.0.max(1) as f32, canvas.1.max(1) as f32];
+    let Some((cam, m)) = clip.camera_at(frame.max(1)) else { return whole };
+    let corners = crate::camera::corners(&cam, m);
+    if !corners.iter().all(|c| c.is_finite()) {
+        return whole;
+    }
+    let inf = f32::INFINITY;
+    let [x0, y0, x1, y1] = corners
+        .iter()
+        .fold([inf, inf, -inf, -inf], |[x0, y0, x1, y1], c| [x0.min(c.x), y0.min(c.y), x1.max(c.x), y1.max(c.y)]);
+    if x1 - x0 < 1e-3 || y1 - y0 < 1e-3 { whole } else { [x0, y0, x1, y1] }
+}
+
 impl Project {
-    /// A symbol layer "Layer 1" showing symbol clip `id` on a canvas of `canvas` pixels: what its
-    /// first frame shows (its whole canvas when that is empty) centred on the canvas, at its size or
-    /// shrunk to fit it, never enlarged. None when there is no such clip.
-    pub fn placed_symbol_layer(&mut self, id: Id, canvas: (u32, u32)) -> Option<DrawingLayer> {
+    /// A symbol layer "Layer 1" showing symbol clip `id`, placed in `target` (`[x0, y0, x1, y1]`,
+    /// see [`insert_target`]): what its first frame shows (its whole canvas when that is empty; the
+    /// camera's rectangle when it has a camera, what the layer then shows) centred on the target, at
+    /// its size or shrunk to fit it, never enlarged. None when there is no such clip.
+    pub fn placed_symbol_layer(&mut self, id: Id, target: [f32; 4]) -> Option<DrawingLayer> {
         let s = self.symbol(id)?;
-        let [x0, y0, x1, y1] =
-            content_bounds(&s.clip, 1).unwrap_or([0.0, 0.0, s.width.max(1) as f32, s.height.max(1) as f32]);
+        let whole = [0.0, 0.0, s.width.max(1) as f32, s.height.max(1) as f32];
+        let [x0, y0, x1, y1] = match s.clip.camera_at(1) {
+            Some((cam, _)) => [0.0, 0.0, cam.width.max(1) as f32, cam.height.max(1) as f32],
+            None => content_bounds(&s.clip, 1).unwrap_or(whole),
+        };
         let (cw, ch) = (x1 - x0, y1 - y0);
-        let (tw, th) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
+        let [tx0, ty0, tx1, ty1] = target;
+        let (tw, th) = ((tx1 - tx0).max(1e-3), (ty1 - ty0).max(1e-3));
         let k = if cw <= tw && ch <= th { 1.0 } else { (tw / cw).min(th / ch) };
         let mut layer = self.new_symbol_layer("Layer 1", id, Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0));
-        layer.transform =
-            Transform { position: Vec2::new(tw / 2.0, th / 2.0), scale: Vec2::new(k, k), ..layer.transform };
+        let middle = Vec2::new((tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0);
+        layer.transform = Transform { position: middle, scale: Vec2::new(k, k), ..layer.transform };
         Some(layer)
     }
 
@@ -100,7 +122,7 @@ impl Project {
     pub fn insert_symbol_row(&mut self, clip: &mut Clip, canvas: (u32, u32), id: Id, at: InsertAt) -> Option<usize> {
         let s = self.symbol(id)?;
         let (name, span) = (s.clip.name.clone(), symbol_span(s, clip.fps, at.drawing_length));
-        let layer = self.placed_symbol_layer(id, canvas)?;
+        let layer = self.placed_symbol_layer(id, insert_target(clip, canvas, at.frame))?;
         let frame = at.frame.max(1);
         let start = if at.first_frame { 1 } else { frame };
         let end = frame.max(start.saturating_add(span - 1));
@@ -294,6 +316,43 @@ mod tests {
         p.insert_symbol_row(&mut scene, (200, 100), big, InsertAt { drawing_length: 3, ..at(Some(0), 4) }).unwrap();
         let d = &scene.layers[0].drawings[0];
         assert_eq!((d.start, d.length), (4, 3));
+    }
+
+    #[test]
+    fn with_a_camera_a_clip_is_centred_and_fitted_on_what_the_camera_frames() {
+        let (mut p, id) = project(24, 1);
+        let mut scene = p.scenes[0].clone();
+        // the scene's camera: 50 × 25, its middle at (150, 30), zoomed out twice (100 × 50 framed)
+        let mut cam = p.new_camera_row((200, 100));
+        let c = crate::camera::Camera::new(50, 25);
+        cam.camera = Some(c);
+        cam.transform =
+            Transform { position: Vec2::new(150.0, 30.0), scale: Vec2::new(2.0, 2.0), ..c.placed_on((50, 25)) };
+        scene.layers.insert(0, cam);
+        assert_eq!(insert_target(&scene, (200, 100), 1), [100.0, 5.0, 200.0, 55.0]);
+        p.insert_symbol_row(&mut scene, (200, 100), id, at(Some(1), 1)).unwrap();
+        let t = scene.layers[1].drawings[0].layers[0].transform;
+        // the block's middle on the camera's middle, unscaled (20 × 10 fits 100 × 50)
+        assert_eq!(
+            (t.pivot, t.position, t.scale),
+            (Some(Vec2::new(20.0, 15.0)), Vec2::new(150.0, 30.0), Vec2::new(1.0, 1.0))
+        );
+        // a clip of its own with a 400 × 100 camera: the camera's rectangle fitted (a half)
+        let big = p.new_clip("Framed", (800, 200), 24);
+        let mut inner = p.new_camera_row((800, 200));
+        let c = crate::camera::Camera::new(400, 100);
+        inner.camera = Some(c);
+        inner.transform = c.placed_on((800, 200));
+        p.symbol_mut(big).unwrap().clip.layers.insert(0, inner);
+        let mut scene = p.scenes[0].clone();
+        p.insert_symbol_row(&mut scene, (200, 100), big, at(Some(0), 1)).unwrap();
+        let t = scene.layers[0].drawings[0].layers[0].transform;
+        assert_eq!(
+            (t.pivot, t.position, t.scale),
+            (Some(Vec2::new(200.0, 50.0)), Vec2::new(100.0, 50.0), Vec2::new(0.5, 0.5))
+        );
+        // no camera, or a flat one: the canvas
+        assert_eq!(insert_target(&p.scenes[0], (200, 100), 1), [0.0, 0.0, 200.0, 100.0]);
     }
 
     #[test]

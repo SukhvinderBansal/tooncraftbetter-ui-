@@ -525,15 +525,23 @@ pub fn psd_sequence_name(stem: &str, n: usize, count: usize) -> String {
     format!("{stem}_{n:0digits$}.psd")
 }
 
-/// Frame `at` of `project` as a layered PSD, the project's canvas's size, its flattened picture
-/// drawn at that size.
+/// The size of the PSDs of scene `scene` of `project`: its camera's picture's when it has a camera,
+/// else the project's canvas's.
+fn psd_size(project: &Project, scene: usize) -> (u32, u32) {
+    let canvas = (project.width, project.height);
+    project.scenes.get(scene).map_or(canvas, |c| psd_frame::psd_canvas(c, canvas))
+}
+
+/// Frame `at` of `project` as a layered PSD, the project's canvas's size (its camera's picture's
+/// when the scene has a camera), its flattened picture drawn at that size.
 pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
     let canvas = (project.width, project.height);
     let Some(clip) = project.scenes.get(at.scene) else { return Vec::new() };
+    let size = psd_size(project, at.scene);
     let shown = project.with_symbols_at(clip, at.frame, canvas);
     let composite =
-        render::frame(&shown, &project.file, at.frame, canvas, canvas.0, canvas.1, Resampling::Standard, EFFECT_CAP);
-    psd_frame::frame_psd(&shown, &project.file, at.frame, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+        render::frame(&shown, &project.file, at.frame, canvas, size.0, size.1, Resampling::Standard, EFFECT_CAP);
+    psd_frame::frame_psd(&shown, &project.file, at.frame, size, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 /// `frames` of `project` as a PSD's frame animation (at the first frame's scene's rate), its
@@ -545,8 +553,9 @@ pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdS
         .filter_map(|a| project.scenes.get(a.scene).map(|c| (project.with_symbols_at(c, a.frame, canvas), a.frame)))
         .collect();
     let fps = frames.first().and_then(|a| project.scenes.get(a.scene)).map_or(24, |c| c.fps);
-    let composite = draw(project, still, canvas.0, canvas.1, Resampling::Standard);
-    psd_frame::frames_psd(&shown, &project.file, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+    let size = frames.first().map_or(canvas, |a| psd_size(project, a.scene));
+    let composite = draw(project, still, size.0, size.1, Resampling::Standard);
+    psd_frame::frames_psd(&shown, &project.file, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 /// `scenes` of `project` (each with its first frame on the timeline) as a PSD's video timeline of
@@ -565,8 +574,9 @@ pub fn psd_video_of(
         .filter_map(|&(s, offset)| project.scenes.get(s).map(|c| (project.with_symbols_at(c, 1, canvas), offset)))
         .collect();
     let fps = scenes.first().and_then(|(s, _)| project.scenes.get(*s)).map_or(24, |c| c.fps);
-    let composite = draw(project, still, canvas.0, canvas.1, Resampling::Standard);
-    psd_frame::video_psd(&shown, &project.file, total, fps, canvas, settings, &composite, APP_NAME, EFFECT_CAP)
+    let size = scenes.first().map_or(canvas, |&(s, _)| psd_size(project, s));
+    let composite = draw(project, still, size.0, size.1, Resampling::Standard);
+    psd_frame::video_psd(&shown, &project.file, total, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
 }
 
 enum Output {
@@ -1228,6 +1238,30 @@ pub fn zip_folder(folder: &Path, out: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_with_a_camera_gives_psds_of_the_cameras_size() {
+        // height and width are the header's bytes 14..18 and 18..22
+        let size = |b: &[u8]| {
+            let be = |r: std::ops::Range<usize>| u32::from_be_bytes(b[r].try_into().unwrap());
+            (be(18..22), be(14..18))
+        };
+        let mut project = Project::new("p", 120, 80, 24);
+        let at = At { scene: 0, frame: 1 };
+        assert_eq!(size(&psd_of(&project, at, PsdSettings::default())), (120, 80));
+        let mut cam = project.new_camera_row((120, 80));
+        let c = tooncraft_engine::camera::Camera::new(64, 48);
+        cam.camera = Some(c);
+        cam.transform = c.placed_on((120, 80));
+        project.scenes[0].layers.insert(0, cam);
+        for bytes in [
+            psd_of(&project, at, PsdSettings::default()),
+            psd_frames_of(&project, &[at, At { scene: 0, frame: 2 }], at, PsdSettings::default()),
+            psd_video_of(&project, &[(0, 0)], 1, at, PsdSettings::default()),
+        ] {
+            assert_eq!(size(&bytes), (64, 48));
+        }
+    }
 
     #[test]
     fn names_become_file_names() {

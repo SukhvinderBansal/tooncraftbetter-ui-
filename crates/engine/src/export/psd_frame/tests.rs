@@ -1,6 +1,7 @@
 use super::*;
 use crate::export::psd::tests::{File, read};
 use crate::project::Project;
+use crate::transform::Transform;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 
@@ -326,4 +327,37 @@ fn a_video_clips_video_and_sound_rows_and_a_camera_leave_nothing() {
         assert!(n.first() == Some(&"Background") && n.last() == Some(&"A"), "{n:?}");
         assert!(!n.iter().any(|n| ["Video", "Audio", "Camera"].contains(n)), "{n:?}");
     }
+}
+
+#[test]
+fn a_scene_with_a_camera_is_written_through_it_on_the_cameras_canvas() {
+    // red on the canvas's left half, green on its right; a 10 x 10 camera over the right half
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    let green = [0, 255, 0, 255];
+    let px = &mut clip.layers[0].drawings[0].layers[0].pixels;
+    px.paste(0, 0, 10, 10, &RED.repeat(100));
+    px.paste(10, 0, 10, 10, &green.repeat(100));
+    let mut camera = p.new_camera_row((20, 10));
+    let c = crate::camera::Camera::new(10, 10);
+    camera.camera = Some(c);
+    camera.transform = c.placed_on((30, 10));
+    clip.layers.insert(0, camera.clone());
+    assert_eq!(psd_canvas(&clip, (20, 10)), (10, 10));
+    let f = read(&frame_psd(&clip, &FileIds::default(), 1, (10, 10), PsdSettings::default(), &[0; 400], "Test", 2048));
+    assert_eq!((f.width, f.height), (10, 10));
+    let layer = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
+    // what the camera frames: green, over the camera's whole picture
+    assert_eq!((layer.rect, layer.pixel(0, 0), layer.pixel(9, 9)), ([0, 0, 10, 10], green, green));
+    // turned a half turn over the canvas's middle (20 x 10): the halves change places
+    let c = crate::camera::Camera::new(20, 10);
+    camera.camera = Some(c);
+    camera.transform = Transform { rotation: std::f32::consts::PI, ..c.placed_on((20, 10)) };
+    clip.layers[0] = camera;
+    assert_eq!(psd_canvas(&clip, (20, 10)), (20, 10));
+    let f = read(&frame_psd(&clip, &FileIds::default(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let layer = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
+    assert_eq!((layer.pixel(2, 5), layer.pixel(17, 5)), (green, RED));
+    // no camera: the canvas
+    assert_eq!(psd_canvas(&p.scenes[0], (20, 10)), (20, 10));
 }

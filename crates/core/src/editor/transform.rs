@@ -435,6 +435,10 @@ fn content_bounds(cache: &mut HashMap<Id, (u64, IRect)>, l: &DrawingLayer) -> IR
     if let Some(art) = l.shapes() {
         return art.bounds();
     }
+    // a symbol drawn through its clip's camera: the camera's rectangle
+    if let Some((w, h)) = l.symbol.as_ref().and_then(|u| u.framed) {
+        return IRect::from_size(w, h);
+    }
     let version = tooncraft_engine::thumbnail::layer_version(l);
     if let Some((v, r)) = cache.get(&l.id)
         && *v == version

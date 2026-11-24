@@ -6,7 +6,9 @@
 //! at its Time (the clip's frame shown there, from 1), at the clip's own rate or one clip frame a
 //! frame, round and round or back and forth while it loops, or as its Time keys say. Its picture
 //! is that frame drawn over nothing (the clip's paper left out) in the clip's own pixels from its
-//! top left, cut to its own canvas's size; its transform places it like any layer's.
+//! top left, cut to its own canvas's size; its transform places it like any layer's. A clip with a
+//! camera is drawn through the camera instead: what the camera frames there, at the camera's
+//! resolution, from the top left, and the layer's box is the camera's rectangle.
 //!
 //! A symbol layer's picture is made for the frame being drawn (see [`show_symbols`]); a clip that
 //! is already being drawn further out (a symbol inside itself) shows nothing.
@@ -39,7 +41,7 @@ pub struct Symbol {
 }
 
 /// What a symbol layer shows: which clip, and how its frames run.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SymbolUse {
     pub clip: Id,
     /// The clip's frame shown at the drawing's first frame (from 1).
@@ -54,6 +56,17 @@ pub struct SymbolUse {
     pub mode: LoopMode,
     /// The loop's start and end as a file keeps them (never used).
     pub loop_bounds: (Option<i64>, Option<i64>),
+    /// The size of the camera its clip is drawn through, when the clip has one (set with its
+    /// picture; not kept in files): its box is then the camera's rectangle.
+    pub framed: Option<(u32, u32)>,
+}
+
+/// Two are the same when they show the same clip the same way (what was last drawn aside).
+impl PartialEq for SymbolUse {
+    fn eq(&self, other: &SymbolUse) -> bool {
+        (self.clip, self.time, self.own_rate, self.muted, self.looping, self.mode, self.loop_bounds)
+            == (other.clip, other.time, other.own_rate, other.muted, other.looping, other.mode, other.loop_bounds)
+    }
 }
 
 impl SymbolUse {
@@ -68,6 +81,7 @@ impl SymbolUse {
             looping: true,
             mode: LoopMode::Normal,
             loop_bounds: (None, None),
+            framed: None,
         }
     }
 
@@ -412,6 +426,10 @@ pub(crate) fn show_drawing(
             Some(s) if !chain.contains(&u.clip) => clip_frame(symbols, s, at, pictures, chain),
             _ => Raster::new(canvas.0, canvas.1),
         };
+        let framed = found.and_then(|s| framing(&s.clip, at));
+        if let Some(u) = l.symbol.as_mut() {
+            u.framed = framed;
+        }
         l.pixels = fitted(picture, canvas);
         // a picture drawn with a video's picture still coming is drawn again next time
         if pictures.pending {
@@ -438,8 +456,14 @@ fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pi
     }
 }
 
+/// The size of the camera clip `clip` is drawn through at its frame `frame`, if it has one.
+fn framing(clip: &Clip, frame: u32) -> Option<(u32, u32)> {
+    clip.camera_at(frame).map(|(cam, _)| (cam.width.max(1), cam.height.max(1)))
+}
+
 /// Symbol `s`'s frame `frame` drawn over nothing in its own pixels (its symbol layers showing their
-/// frames there; a clip already in `chain` shows nothing).
+/// frames there; a clip already in `chain` shows nothing); through its camera when it has one, at
+/// the camera's resolution.
 fn clip_frame(
     symbols: &[Symbol],
     s: &Symbol,
@@ -451,17 +475,18 @@ fn clip_frame(
     if let Some(r) = pictures.frames.get(&key) {
         return r.clone();
     }
-    let (w, h) = (s.width.max(1), s.height.max(1));
+    let canvas = (s.width.max(1), s.height.max(1));
+    let (w, h) = framing(&s.clip, frame).unwrap_or(canvas);
     let mut clip = s.clip.clone();
     clip.background_visible = false;
     chain.push(s.clip.id);
     let was = std::mem::replace(&mut pictures.pending, false);
-    show_in(symbols, &mut clip, frame, (w, h), pictures, chain);
+    show_in(symbols, &mut clip, frame, canvas, pictures, chain);
     chain.pop();
     let pending = pictures.pending;
     pictures.pending |= was;
     let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-    let bytes = render::frame(&clip, &pictures.ids, frame, (w, h), w, h, Resampling::Standard, cap);
+    let bytes = render::frame(&clip, &pictures.ids, frame, canvas, w, h, Resampling::Standard, cap);
     let mut r = Raster::new(w, h);
     r.paste(0, 0, w, h, &bytes);
     r.drop_clear_tiles();
@@ -707,6 +732,68 @@ mod tests {
         let mut pictures = SymbolPictures::default();
         show_symbols(&p.symbols, &mut clip, 3, (8, 8), &mut pictures);
         assert_eq!(clip.layers[0].drawings[0].layers[0].pixels.pixel(0, 0), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_clip_with_a_camera_shows_what_its_camera_frames_at_the_cameras_resolution() {
+        // the clip: red on its left half, green on its right (8 × 8)
+        let mut p = Project::new("s", 8, 8, 24);
+        let mut clip = p.scenes[0].clone();
+        let px = &mut clip.layers[0].drawings[0].layers[0].pixels;
+        px.paste(0, 0, 4, 8, &[255, 0, 0, 255].repeat(32));
+        px.paste(4, 0, 4, 8, &[0, 255, 0, 255].repeat(32));
+        p.symbol_from_drawing(&mut clip, (8, 8), 0, 0).unwrap();
+        let shown = |p: &Project, clip: &mut Clip| {
+            let mut pictures = SymbolPictures::default();
+            show_symbols(&p.symbols, clip, 1, (8, 8), &mut pictures);
+            clip.layers[0].drawings[0].layers[0].clone()
+        };
+        // no camera: the clip's frame, unscaled from the top left; its box the painted part
+        let l = shown(&p, &mut clip);
+        assert_eq!((l.pixels.pixel(1, 1), l.pixels.pixel(6, 1)), ([255, 0, 0, 255], [0, 255, 0, 255]));
+        assert_eq!((l.symbol.as_ref().unwrap().framed, l.content_bounds()), (None, IRect::new(0, 0, 8, 8)));
+        // a 2 × 3 camera over the clip's pixels (5..7, 2..5): what it frames, its own size, from the
+        // top left; the rest clear and the box the camera's rectangle
+        let mut cam = p.new_camera_row((8, 8));
+        let c = crate::camera::Camera::new(2, 3);
+        cam.camera = Some(c);
+        cam.transform = Transform { position: Vec2::new(6.0, 3.5), ..c.placed_on((2, 3)) };
+        p.symbols[0].clip.layers.insert(0, cam);
+        let l = shown(&p, &mut clip);
+        assert_eq!((l.pixels.pixel(0, 0), l.pixels.pixel(1, 2)), ([0, 255, 0, 255], [0, 255, 0, 255]));
+        assert_eq!((l.pixels.pixel(2, 0), l.pixels.pixel(0, 3)), ([0; 4], [0; 4]));
+        assert_eq!((l.symbol.as_ref().unwrap().framed, l.content_bounds()), (Some((2, 3)), IRect::new(0, 0, 2, 3)));
+        // turned a half turn over the middle: the halves swap places in the picture
+        let c = crate::camera::Camera::new(8, 8);
+        p.symbols[0].clip.layers[0].camera = Some(c);
+        p.symbols[0].clip.layers[0].transform = Transform { rotation: std::f32::consts::PI, ..c.placed_on((8, 8)) };
+        let l = shown(&p, &mut clip);
+        assert_eq!((l.pixels.pixel(1, 1), l.pixels.pixel(6, 1)), ([0, 255, 0, 255], [255, 0, 0, 255]));
+        // the box and the shown picture are no part of what the layer is
+        let mut plain = l.clone();
+        plain.symbol.as_mut().unwrap().framed = None;
+        assert_eq!(plain.symbol, l.symbol);
+    }
+
+    #[test]
+    fn create_symbol_with_the_camera_moves_it_into_the_clip_which_it_then_frames() {
+        let mut p = Project::new("s", 8, 8, 24);
+        let mut cam = p.new_camera_row((8, 8));
+        let c = crate::camera::Camera::new(4, 8);
+        cam.camera = Some(c);
+        cam.transform = c.placed_on((12, 8));
+        p.scenes[0].layers.insert(0, cam);
+        let px = &mut p.scenes[0].layers[1].drawings[0].layers[0].pixels;
+        px.paste(0, 0, 8, 8, &[0, 0, 255, 255].repeat(64));
+        let mut clip = p.scenes[0].clone();
+        let at = p.symbol_from_rows(&mut clip, (8, 8), &[0, 1], None, 1).unwrap();
+        // the scene has no camera now, the clip has it
+        assert!(clip.camera_row().is_none());
+        assert_eq!(p.symbols[0].clip.camera_row(), Some(0));
+        // the symbol shows the camera's 4 × 8 view from the top left
+        let l = &clip.layers[at].drawings[0].layers[0];
+        assert_eq!((l.pixels.pixel(3, 7), l.pixels.pixel(4, 0)), ([0, 0, 255, 255], [0; 4]));
+        assert_eq!(l.content_bounds(), IRect::new(0, 0, 4, 8));
     }
 
     #[test]

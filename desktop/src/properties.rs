@@ -329,9 +329,9 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
                     pos2(inner.left() + chrome::LAYER_THUMB_X + shift, row.top() + chrome::LAYER_THUMB_Y),
                     vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
                 );
-                crate::timeline::checker(&p, thumb);
+                crate::timeline::checker(ui, state, &p, thumb, chrome::THUMB_RADIUS);
                 if let Some(t) = binding_thumbnail(ui, session, state, r.id, version) {
-                    p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    crate::timeline::rounded_picture(&p, thumb, &t, chrome::THUMB_RADIUS);
                 }
                 inner.left() + chrome::LAYER_NAME_X + shift
             }

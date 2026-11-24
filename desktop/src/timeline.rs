@@ -214,13 +214,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 }
             }
             None => {
-                // the paper runs to the clip's end
+                // the paper: one rounded cell the row's height, to the clip's end
                 if tl.background_visible {
-                    let paper = Rect::from_min_max(
-                        pos2(x_of(1), y),
-                        pos2(x_of(tl.length + 1) - 1.0, y + chrome::TIMELINE_ROW - 1.0),
-                    );
-                    clip.rect_filled(paper, 0, Color32::WHITE);
+                    let b = chrome::paper_cell(x_of(1), tl.length, fw, y);
+                    let paper = Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
+                    clip.rect_filled(paper, chrome::CELL_RADIUS, Color32::WHITE);
                 }
             }
         }
@@ -258,8 +256,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
         None => tint(inner),
     }
+    // the selected row's box: square, its sides the column's (the capture's empty frame 1)
     if let Some(b) = framed {
-        clip.rect_stroke(b, chrome::CELL_RADIUS as u8, Stroke::new(line, c(theme().accent1)), StrokeKind::Inside);
+        clip.rect_stroke(b, 0, Stroke::new(line, c(theme().accent1)), StrokeKind::Inside);
     }
     for side in [column.with_max_x(column.left() + line), column.with_min_x(column.right() - line)] {
         clip.rect_filled(side, 0, c(theme().accent1));
@@ -376,8 +375,10 @@ fn row_cell(
         _ if row.is_some_and(|r| r.secondary) => theme().row_secondary,
         _ => theme().row,
     };
-    // the row's box starts past its groups' indent
-    p.rect_filled(full.with_min_x(full.left() + indent), 0, c(under));
+    // the row's rounded box, on the third background, starts past its groups' indent
+    let boxed = full.with_min_x(full.left() + indent);
+    p.rect_filled(boxed, 0, c(theme().background3));
+    p.rect_filled(boxed, chrome::ROW_RADIUS, c(under));
     let row_rect = full.translate(vec2(indent, 0.0));
     let name = row.map_or("Background", |r| r.name.as_str());
     let renaming =
@@ -437,9 +438,10 @@ fn row_cell(
         None if visible => Icon::Eye,
         None => Icon::EyeClosed,
     };
+    // the eye (or the speaker) is a quick button in the row's text colour
     if !live {
-        crate::icons::draw_on(p, eye, icon, c(crate::ui::icon_on(under)), c(under));
-    } else if crate::ui::row_icon_button(ui, eye, icon, crate::ui::icon_on(under), under, &format!("eye {i}")).clicked()
+        crate::icons::draw_on(p, eye, icon, c(crate::ui::ink_on(under)), c(under));
+    } else if crate::ui::row_icon_button(ui, eye, icon, crate::ui::ink_on(under), under, &format!("eye {i}")).clicked()
     {
         match (row, sound) {
             (Some(r), Some(_)) => {
@@ -682,9 +684,15 @@ fn drawing_cell(
     });
 }
 
-/// The paper under a drawing's first picture over `rect`: the checker of 5-unit squares (the light
-/// one first), its corners rounded as the cell's.
+/// The paper under a drawing's first picture over `rect`: the checker, its corners rounded as the
+/// cell's.
 fn cell_paper(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect) {
+    checker(ui, state, p, rect, chrome::CELL_RADIUS);
+}
+
+/// The checker of 5-unit squares (the light one first) over `rect`, its corners `radius` round (at
+/// most half its sides): under a drawing's first picture and under a layer's thumbnail.
+pub fn checker(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect, radius: f32) {
     let tile = state.checker_tile.get_or_insert_with(|| {
         let [l, d] = [theme().checker_light, theme().checker_dark].map(c);
         let image = egui::ColorImage::new([2, 2], vec![l, d, d, l]);
@@ -692,8 +700,14 @@ fn cell_paper(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect) {
     });
     // one texel a square, two squares a repeat
     let uv = Rect::from_min_size(pos2(0.0, 0.0), rect.size() / 10.0);
-    let radius = chrome::CELL_RADIUS.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
     p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tile.id(), uv));
+}
+
+/// Picture `t` over `rect`, its corners `radius` round (a layer's thumbnail).
+pub fn rounded_picture(p: &egui::Painter, rect: Rect, t: &egui::TextureHandle, radius: f32) {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(t.id(), uv));
 }
 
 /// A cell the grid draws away from its place (moved, lifted or following the pointer) with its top
@@ -795,19 +809,6 @@ fn grid_input(
         ui.ctx().request_repaint();
     }
     Some(view)
-}
-
-/// A 5-unit checker of the thumbnails' light and dark squares over `rect`.
-pub fn checker(p: &egui::Painter, rect: Rect) {
-    p.rect_filled(rect, 0, c(theme().checker_light));
-    let size = 5.0;
-    let (cols, rows) = ((rect.width() / size).ceil() as i32, (rect.height() / size).ceil() as i32);
-    for j in 0..rows {
-        for i in (j % 2..cols).step_by(2) {
-            let at = pos2(rect.left() + i as f32 * size, rect.top() + j as f32 * size);
-            p.rect_filled(Rect::from_min_size(at, vec2(size, size)).intersect(rect), 0, c(theme().checker_dark));
-        }
-    }
 }
 
 /// A bar `rect` holding things `content` wide: when they don't fit it scrolls sideways, dragged or

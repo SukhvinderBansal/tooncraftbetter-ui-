@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -221,7 +222,7 @@ fun PropertiesPanel(
                     Box(
                         Modifier.weight(1f).fillMaxHeight().background(if (i == tab) rgb(t.segmentSelected) else Color.Transparent, RoundedCornerShape(7.dp)).clickable { onTab(i) },
                         contentAlignment = Alignment.Center,
-                    ) { Label(text, 13.5f, rgb(t.text), semibold = true) }
+                    ) { SegmentLabel(text, rgb(t.text)) }
                 }
             }
         }
@@ -633,7 +634,7 @@ private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, inden
     val version = r.thumbnail
     if (version != null) {
         At(indent + z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(Modifier.fillMaxSize().clip(RoundedCornerShape(z.thumbRadius.dp))) {
                 checkerIn(0f, 0f, size.width, size.height)
                 val side = size.width.toInt()
                 val image = bindingThumbs.getOrPut(r.id to version) {

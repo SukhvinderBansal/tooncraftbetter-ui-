@@ -218,6 +218,11 @@ pub enum Icon {
     /// The Audio Recording sheet's button: a microphone on its stand; while recording, a square.
     Microphone,
     Stop,
+    /// The editor menu's Help (a question mark in a rounded square), Enable Guides (a square grid)
+    /// and Enable Ruler (a ruler turned up to the right, its marks along one side).
+    Help,
+    Guides,
+    Ruler,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -259,6 +264,14 @@ fn bar(x0: f32, y0: f32, x1: f32, y1: f32) -> IconShape {
 fn flat(points: &[(f32, f32)]) -> Vec<f32> {
     points.iter().flat_map(|&(x, y)| [x, y]).collect()
 }
+
+/// The eye (a row's visibility button), in the box's units: its lids' tips' left, the span between
+/// the tips, how far each lid bows from the middle line, the lids' width and the pupil's radius.
+pub const EYE_LEFT: f32 = 11.5;
+pub const EYE_SPAN: f32 = 27.0;
+pub const EYE_LID: f32 = 9.21;
+pub const EYE_LINE: f32 = 2.63;
+pub const EYE_PUPIL: f32 = 6.58;
 
 /// Points round an ellipse centred at (`cx`, `cy`) from angle `from` to `to` (radians).
 fn arc(cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32, steps: u32) -> Vec<(f32, f32)> {
@@ -447,21 +460,26 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
         ],
         Icon::Keyframe => vec![fill(&[(25.0, 18.5), (31.5, 25.0), (25.0, 31.5), (18.5, 25.0)])],
         Icon::Eye | Icon::EyeClosed => {
+            // in a row's 38-point button: 22 × 16 points of ink with lids 2 thick, the pupil 10
+            // across, a point inside them
+            let lid_y = |x: f32, sign: f32| 25.0 + sign * EYE_LID * (PI * (x - EYE_LEFT) / EYE_SPAN).sin();
             let lid = |sign: f32| -> Vec<(f32, f32)> {
-                (0..=12)
+                (0..=16)
                     .map(|i| {
-                        let t = i as f32 / 12.0;
-                        (14.0 + 22.0 * t, 25.0 + sign * 8.0 * (PI * t).sin())
+                        let x = EYE_LEFT + EYE_SPAN * i as f32 / 16.0;
+                        (x, lid_y(x, sign))
                     })
                     .collect()
             };
-            let mut out = vec![line(&lid(1.0), 1.6)];
+            let mut out = vec![line(&lid(1.0), EYE_LINE)];
             if icon == Icon::Eye {
-                out.push(line(&lid(-1.0), 1.6));
-                out.push(disc(25.0, 25.0, 3.5));
+                out.push(line(&lid(-1.0), EYE_LINE));
+                out.push(disc(25.0, 25.0, EYE_PUPIL));
             } else {
-                for x in [18.0, 25.0, 32.0] {
-                    out.push(line(&[(x, 31.0), (x + (x - 25.0) * 0.2, 34.0)], 1.4));
+                // closed: the lower lid with three lashes under it
+                for x in [17.0, 25.0, 33.0] {
+                    let y = lid_y(x, 1.0) + 2.6;
+                    out.push(line(&[(x, y), (x + (x - 25.0) * 0.3, y + 4.0)], 2.2));
                 }
             }
             out
@@ -1157,6 +1175,41 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             ]
         }
         Icon::Stop => vec![bar(18.0, 18.0, 32.0, 32.0)],
+        Icon::Help => {
+            let mut square = rounded(13.5, 13.5, 36.5, 36.5, 4.5);
+            if let Some(&first) = square.first() {
+                square.push(first);
+            }
+            vec![
+                line(&square, 2.0),
+                line(&arc(25.0, 21.5, 4.2, 4.2, PI * 1.05, PI * 2.45, 14), 2.2),
+                line(&[(25.3, 25.7), (25.0, 28.4)], 2.2),
+                disc(25.0, 32.2, 1.5),
+            ]
+        }
+        Icon::Guides => {
+            let (lo, hi) = (13.5, 36.5);
+            let mut out = vec![line(&[(lo, lo), (hi, lo), (hi, hi), (lo, hi), (lo, lo)], 1.6)];
+            for k in 1..4 {
+                let v = lo + (hi - lo) * k as f32 / 4.0;
+                out.push(line(&[(v, lo), (v, hi)], 1.3));
+                out.push(line(&[(lo, v), (hi, v)], 1.3));
+            }
+            out
+        }
+        Icon::Ruler => {
+            // a bar 31 long and 9 wide about the middle, turned 45° up to the right
+            let (d, n) = ((FRAC_PI_4.cos(), -FRAC_PI_4.sin()), (FRAC_PI_4.cos(), FRAC_PI_4.sin()));
+            let at = |t: f32, s: f32| (25.0 + d.0 * t + n.0 * s, 25.0 + d.1 * t + n.1 * s);
+            let mut out =
+                vec![line(&[at(-15.5, -4.5), at(15.5, -4.5), at(15.5, 4.5), at(-15.5, 4.5), at(-15.5, -4.5)], 1.8)];
+            for k in -3..=3 {
+                let t = k as f32 * 4.0;
+                let depth = if k % 2 == 0 { 4.0 } else { 2.5 };
+                out.push(line(&[at(t, -4.5), at(t, -4.5 + depth)], 1.3));
+            }
+            out
+        }
         Icon::LiquifyReconstruct => {
             // a straight grid, an arrow curling round it from the top right back to the top
             let mut out = vec![
@@ -1449,6 +1502,9 @@ mod tests {
             Icon::Audio,
             Icon::Microphone,
             Icon::Stop,
+            Icon::Help,
+            Icon::Guides,
+            Icon::Ruler,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);
@@ -1465,6 +1521,47 @@ mod tests {
         assert_eq!(tools().len(), 9);
         assert_eq!(tool_icon(crate::Tool::Path), Icon::Path);
         assert_eq!(tool_icon(crate::Tool::Bone), Icon::TransformBone);
+    }
+
+    #[test]
+    fn the_eye_is_as_big_and_bold_as_the_measured_one_in_its_button() {
+        // a row's eye is drawn in a 38-point button: the reference's measures 22 × 16 points of
+        // ink, lids 2 thick, the pupil 10 across with a point between it and each lid
+        let pt = 38.0 / 50.0;
+        let shapes = icon_shapes(Icon::Eye);
+        assert_eq!(shapes.len(), 3);
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        let mut lid_width = 0.0;
+        let mut tip_slope = 0.0;
+        for s in &shapes[..2] {
+            let IconShape::Line { points, width, .. } = s else { panic!("a lid is a line") };
+            lid_width = *width;
+            for p in points.chunks(2) {
+                x0 = x0.min(p[0]);
+                x1 = x1.max(p[0]);
+                y0 = y0.min(p[1]);
+                y1 = y1.max(p[1]);
+            }
+            tip_slope = ((points[3] - points[1]) / (points[2] - points[0])).abs();
+        }
+        // a lid's flat end at its tip reaches out by half its width times the sine of its angle
+        let reach = lid_width / 2.0 * tip_slope.atan().sin();
+        let across = (x1 - x0 + 2.0 * reach) * pt;
+        let down = (y1 - y0 + lid_width) * pt;
+        assert!((across - 22.0).abs() < 0.25, "{across}");
+        assert!((down - 16.0).abs() < 0.25, "{down}");
+        assert!((lid_width * pt - 2.0).abs() < 0.05);
+        let IconShape::Disc { radius, .. } = shapes[2] else { panic!("the pupil is a disc") };
+        assert!((2.0 * radius * pt - 10.0).abs() < 0.05);
+        let gap = (25.0 - y0 - lid_width / 2.0 - radius) * pt;
+        assert!((gap - 1.0).abs() < 0.1, "{gap}");
+        // the closed eye keeps the lid's size, its lashes inside the box
+        let closed = icon_shapes(Icon::EyeClosed);
+        assert_eq!(closed.len(), 4);
+        for s in &closed {
+            let IconShape::Line { points, .. } = s else { panic!("lines") };
+            assert!(points.iter().all(|v| (0.0..=50.0).contains(v)));
+        }
     }
 
     #[test]

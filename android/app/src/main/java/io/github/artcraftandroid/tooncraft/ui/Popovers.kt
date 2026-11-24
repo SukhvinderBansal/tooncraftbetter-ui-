@@ -56,7 +56,7 @@ private fun Segmented(labels: List<String>, chosen: Int, modifier: Modifier, onP
                     .background(if (i == chosen) rgb(t.segmentSelected) else Color.Transparent, RoundedCornerShape(7.dp))
                     .clickable { if (i != chosen) onPick(i) },
                 contentAlignment = Alignment.Center,
-            ) { Label(text, 16f, rgb(t.text), semibold = i == chosen) }
+            ) { SegmentLabel(text, rgb(t.text)) }
         }
     }
 }
@@ -158,12 +158,12 @@ fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
         At(l + 14f, top + 99f, sideW, 18f) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Label(o.before.toString(), 18f, rgb(t.foreground))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Label("Previous $what", 16f, grey) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Label("Previous $what", Look.sizes.onionLabel, grey) }
             }
         }
         At(l + mid + 32f, top + 99f, sideW, 18f) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { Label("Next $what", 16f, grey) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { Label("Next $what", Look.sizes.onionLabel, grey) }
                 Label(o.after.toString(), 18f, rgb(t.foreground))
             }
         }
@@ -181,7 +181,7 @@ fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
             Segmented(listOf("Tinted", "Original Colors"), if (o.tinted) 0 else 1, Modifier.fillMaxSize()) { set(o.copy(tinted = it == 0)) }
         }
         At(l + 14f, top + 228f, 455f - 28f, 21f) { ColourStrip(o.beforeColour, o.afterColour) }
-        At(l + 14f, top + 269f, 200f, 20f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Opacity", 14f, grey) } }
+        At(l + 14f, top + 269f, 200f, 20f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Opacity", Look.sizes.onionLabel, grey) } }
         for (k in 0 until 5) {
             val d = 5 - k
             At(l + k * 42f, top + 300f, 40f, 110f) {

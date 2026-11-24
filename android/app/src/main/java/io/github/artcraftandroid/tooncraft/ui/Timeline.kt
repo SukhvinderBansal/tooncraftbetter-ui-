@@ -77,6 +77,7 @@ import io.github.artcraftandroid.tooncraft.core.fitPicture
 import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.gridLooks
+import io.github.artcraftandroid.tooncraft.core.paperCell
 import io.github.artcraftandroid.tooncraft.core.bottomBarFit
 import io.github.artcraftandroid.tooncraft.core.timelineHeader
 import io.github.artcraftandroid.tooncraft.core.listIndent
@@ -387,10 +388,14 @@ private fun RowCell(
     val ground = if (selected) t.rowSelected else if (row?.secondary == true) t.rowSecondary else t.row
     val under = rgb(ground)
     val ink = rgb(inkOn(ground))
-    // the row's box starts past its groups' indent; a masked row's arrow, a group's triangle and
-    // folder go before its name
+    // the row's rounded box, on the third background, starts past its groups' indent; a masked
+    // row's arrow, a group's triangle and folder go before its name
     var shift = indent
-    Box(Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = indent.dp).background(under))
+    Box(
+        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = indent.dp)
+            .background(rgb(t.background3))
+            .background(under, RoundedCornerShape(z.rowRadius.dp)),
+    )
     if (row?.clipped == true) {
         ClipArrow(shift, 0f, z.timelineRow)
         shift += z.clipShift
@@ -444,10 +449,11 @@ private fun RowCell(
         visible -> Icon.EYE
         else -> Icon.EYE_CLOSED
     }
-    val eyeColour = rgb(iconOn(ground))
+    // the eye (or the speaker) is a quick button in the row's text colour
+    val eyeColour = ink
     At(z.rowEyeX, (z.timelineRow - 38f) / 2f, 38f, 38f) {
         if (live) {
-            RowIconButton(eye, eyeColour, under, Modifier.fillMaxSize().background(under)) {
+            RowIconButton(eye, eyeColour, under, Modifier.fillMaxSize()) {
                 when {
                     row != null && sound -> s.setRowMuted(index, !row.muted)
                     row != null -> s.setLayerVisible(index, !visible)
@@ -456,7 +462,7 @@ private fun RowCell(
                 vm.changed()
             }
         } else {
-            Canvas(Modifier.fillMaxSize().background(under)) { drawIcon(eye, eyeColour, under) }
+            Canvas(Modifier.fillMaxSize()) { drawIcon(eye, eyeColour, under) }
         }
     }
     if (!selected) return
@@ -608,9 +614,10 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 }
             }
         }
+        // the paper: one rounded cell the row's height, to the clip's end
         if (tl.backgroundVisible) {
-            val y = rowY(tl.rows.size)
-            drawRect(Color.White, Offset(x(1u), y), Size(x(tl.length + 1u) - x(1u) - u, rowH - u))
+            val b = paperCell(frameX(1u, fw, scroll), tl.length, fw, 0f)
+            drawRoundRect(Color.White, Offset(b.x * u, rowY(tl.rows.size)), Size(b.width * u, b.height * u), CornerRadius(z.cellRadius * u))
         }
         // the current frame's column (the core's): accent sides down all of it, tinted between them
         // above and below the selected row, whose box is framed
@@ -629,7 +636,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             val by = rowY(sel)
             tint(rulerH, by)
             tint(by + rowH, size.height)
-            drawRoundRect(rgb(t.accent1), Offset(cx + line / 2, by + line / 2), Size(cw - line, rowH - line), CornerRadius(z.cellRadius * u), style = Stroke(line))
+            // the selected row's box: square, its sides the column's
+            drawRect(rgb(t.accent1), Offset(cx + line / 2, by + line / 2), Size(cw - line, rowH - line), style = Stroke(line))
         } else {
             tint(rulerH, size.height)
         }

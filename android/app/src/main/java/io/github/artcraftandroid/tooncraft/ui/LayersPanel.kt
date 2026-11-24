@@ -3,6 +3,7 @@ package io.github.artcraftandroid.tooncraft.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -224,7 +226,8 @@ private fun LayerRow(
     val ground = if (layer.selected) t.rowSelected else if (layer.secondary) t.rowSecondary else t.row
     val under = rgb(ground)
     val ink = rgb(inkOn(ground))
-    Box(Modifier.fillMaxSize().padding(start = indent.dp).background(under))
+    // the row's rounded box, on the third background
+    Box(Modifier.fillMaxSize().padding(start = indent.dp).background(rgb(t.background3)).background(under, RoundedCornerShape(z.rowRadius.dp)))
     // a masked layer: the mask's arrow first; a group: its triangle; the rest moved along
     var shift = indent
     if (layer.clipped) {
@@ -238,9 +241,9 @@ private fun LayerRow(
         }
         shift += z.groupShift
     }
-    // the thumbnail over the checker
+    // the thumbnail over the checker, its corners rounded
     At(z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().clip(RoundedCornerShape(z.thumbRadius.dp))) {
             checkerIn(0f, 0f, size.width, size.height)
             thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         }
@@ -278,7 +281,8 @@ private fun LayerRow(
     }
     RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, z.layerEyeX, layer.visible, ground)
     val eye = if (layer.visible) Icon.EYE else Icon.EYE_CLOSED
-    val eyeColour = rgb(iconOn(ground))
+    // the eye is a quick button in the row's text colour
+    val eyeColour = ink
     At(z.layerEyeX, (z.panelRow - 38f) / 2f, 38f, 38f) {
         if (live) {
             RowIconButton(eye, eyeColour, under, Modifier.fillMaxSize()) {
@@ -322,14 +326,14 @@ fun ClipArrow(left: Float, top: Float, rowH: Float) {
     }
 }
 
-/** A 5-unit checker over the given box. */
+/** A 5-unit checker over the given box, the light square first (a layer's thumbnail's). */
 fun androidx.compose.ui.graphics.drawscope.DrawScope.checkerIn(x: Float, y: Float, w: Float, h: Float) {
     val t = Look.theme
     val sq = 5 * density
     drawRect(rgb(t.checkerLight), Offset(x, y), androidx.compose.ui.geometry.Size(w, h))
     var j = 0
     while (j * sq < h) {
-        var i = j % 2
+        var i = (j + 1) % 2
         while (i * sq < w) {
             val cw = minOf(sq, w - i * sq)
             val ch = minOf(sq, h - j * sq)

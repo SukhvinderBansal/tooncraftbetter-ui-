@@ -98,9 +98,6 @@ fun rgb(hex: UInt): Color = Color(0xFF000000.toInt() or hex.toInt())
  */
 fun inkOn(under: UInt): UInt = Look.theme.let { if (under == it.rowSelected) it.selectedForeground else it.foreground }
 
-/** An icon at rest on a row whose ground is [under] (white on the light theme's selected row). */
-fun iconOn(under: UInt): UInt = Look.theme.let { if (under == it.rowSelected) it.selectedIcon else it.icon }
-
 /** A row's icon button (its eye): [icon] in [colour] over the row's ground [under]. */
 @Composable
 fun RowIconButton(icon: Icon, colour: Color, under: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -203,4 +200,10 @@ fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false) {
         fontWeight = if (semibold) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
     )
+}
+
+/** A segmented control's label: medium, the size the core gives every segmented control. */
+@Composable
+fun SegmentLabel(text: String, colour: Color) {
+    Text(text, color = colour, fontSize = units(Look.sizes.segmentLabel), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
 }

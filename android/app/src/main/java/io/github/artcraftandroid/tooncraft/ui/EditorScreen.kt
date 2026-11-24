@@ -52,6 +52,8 @@ import io.github.artcraftandroid.tooncraft.core.GuideMenu
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
+import io.github.artcraftandroid.tooncraft.core.editorMenu
+import io.github.artcraftandroid.tooncraft.core.editorMenuCard
 import io.github.artcraftandroid.tooncraft.core.keyRowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowAddLabel
@@ -285,7 +287,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         notice?.let { (text, count) -> Notice(text, count) { notice = null } }
 
         when (popover) {
-            Popover.MENU -> MenuPopover(s.guideMenu(), onPick = { item ->
+            Popover.MENU -> MenuPopover(s.guideMenu(), w, onPick = { item ->
                 when (item) {
                     "Projects" -> vm.toProjects()
                     "Library" -> vm.openLibrary()
@@ -446,7 +448,7 @@ private fun TopBar(
     if (w > z.wideScreen) {
         // wide: the menu's first items as words
         var x = 20f
-        for ((text, width) in listOf("Projects" to 72f, "Library" to 63f, "Actions" to 67f)) {
+        for ((text, width) in WIDE_WORDS) {
             At(x, 0f, width, z.topBar) {
                 Box(Modifier.fillMaxSize().clickable {
                     when (text) {
@@ -680,22 +682,59 @@ fun Scrim(onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
 }
 
+/** The wide top bar's words (the menu's first items, then Actions) and their frames' widths. */
+private val WIDE_WORDS = listOf("Projects" to 72f, "Library" to 63f, "Actions" to 67f)
+
+/**
+ * The editor's menu (the core's rows and card), hung by its arrow under the burger, or on a wide
+ * screen ([w] across) under Actions, without Projects and Library: each row's icon and label.
+ */
 @Composable
-private fun MenuPopover(words: GuideMenu, onPick: (String) -> Unit, onClose: () -> Unit) {
+private fun MenuPopover(words: GuideMenu, w: Float, onPick: (String) -> Unit, onClose: () -> Unit) {
     val t = Look.theme
+    val z = Look.sizes
     Scrim(onClose)
-    val groups = listOf(listOf("Projects", "Library"), listOf("Export", "Settings", "Help"), listOf("Flip Canvas X", "Flip Canvas Y"), listOf("Enable Guides", "Enable Ruler", "Edit Guides"))
+    val wide = w > z.wideScreen
+    val tipX = if (wide) 20f + WIDE_WORDS.dropLast(1).sumOf { (it.second + 20f).toDouble() }.toFloat() + WIDE_WORDS.last().second / 2f else z.button / 2f
+    val tip = Offset(tipX, z.topBar)
+    val rows = editorMenu(wide)
+    val card = editorMenuCard(tip.x, tip.y, w, wide)
     // the guides' and the ruler's rows say what a tap does now (the core's words)
     val shown = { item: String -> if (item == "Enable Guides") words.guides else if (item == "Enable Ruler") words.ruler else item }
-    Column(Modifier.offset(10.dp, 64.dp).size(200.dp, (16 + 38 * 10 + 27).dp).popoverCard().blockTouches().padding(vertical = 8.dp)) {
-        groups.forEachIndexed { g, items ->
-            if (g > 0) Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(rgb(t.separator)))
-            for (item in items) {
-                Box(Modifier.fillMaxWidth().height(38.dp).clickable { onPick(item) }.padding(start = 53.5.dp), contentAlignment = Alignment.CenterStart) {
-                    Label(shown(item), 16.3f, rgb(t.menuLabel))
-                }
+    Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).popoverCard().blockTouches())
+    val half = z.editorMenuArrowHalf
+    At(tip.x - half, tip.y, 2 * half, card.y - tip.y + 1f) {
+        Canvas(Modifier.fillMaxSize()) {
+            val u = density
+            val left = Offset(0f, size.height - 0.5f * u)
+            val right = Offset(2 * half * u, size.height - 0.5f * u)
+            val top = Offset(half * u, 0f)
+            val path = Path().apply {
+                moveTo(left.x, left.y)
+                lineTo(top.x, top.y)
+                lineTo(right.x, right.y)
+                close()
             }
+            drawPath(path, rgb(t.background3))
+            drawLine(rgb(t.popoverBorder), left, top, u)
+            drawLine(rgb(t.popoverBorder), top, right, u)
         }
+    }
+    var y = card.y + z.menuPad
+    rows.forEachIndexed { i, row ->
+        if (i > 0 && rows[i - 1].group != row.group) {
+            Box(Modifier.offset(card.x.dp, (y + z.menuGap).dp).size(card.width.dp, 1.dp).background(rgb(t.separator)))
+            y += 2 * z.menuGap + 1f
+        }
+        val top = y
+        Box(Modifier.offset(card.x.dp, top.dp).size(card.width.dp, z.menuRow.dp).clickable { onPick(row.label) })
+        At(card.x + z.editorMenuIconX - z.editorMenuIcon / 2f, top + z.menuRow / 2f - z.editorMenuIcon / 2f, z.editorMenuIcon, z.editorMenuIcon) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(row.icon, rgb(t.menuLabel), rgb(t.background3)) }
+        }
+        At(card.x + z.editorMenuLabelX, top, card.width - z.editorMenuLabelX, z.menuRow) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(shown(row.label), z.editorMenuLabel, rgb(t.menuLabel)) }
+        }
+        y += z.menuRow
     }
 }
 

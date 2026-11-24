@@ -2,7 +2,7 @@
 //! add menu, each layer's menu, and renaming in place. What each does is the core's.
 
 use crate::ui::theme;
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome;
 use tooncraft_core::{DrawingLayerInfo, LayerAction, LayerList, Session, layer_action_label};
 
@@ -177,8 +177,10 @@ fn layer_row(
         _ if layer.secondary => theme().row_secondary,
         _ => theme().row,
     };
-    // the row's box starts past its groups' indent
-    p.rect_filled(row.with_min_x(row.left() + indent), 0, c(under));
+    // the row's rounded box, on the third background, starts past its groups' indent
+    let boxed = row.with_min_x(row.left() + indent);
+    p.rect_filled(boxed, 0, c(theme().background3));
+    p.rect_filled(boxed, chrome::ROW_RADIUS, c(under));
     let row = row.translate(vec2(indent, 0.0));
     // a masked layer: the mask's arrow first; a group: its triangle; the rest moved along
     let mut shift = 0.0;
@@ -199,11 +201,11 @@ fn layer_row(
         pos2(row.left() + chrome::LAYER_THUMB_X + shift, row.top() + chrome::LAYER_THUMB_Y),
         vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
     );
-    crate::timeline::checker(p, thumb);
+    crate::timeline::checker(ui, state, p, thumb, chrome::THUMB_RADIUS);
     let ppp = ui.ctx().pixels_per_point();
     let side = (chrome::LAYER_THUMB * ppp).round() as u32;
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
-        p.image(t.id(), thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        crate::timeline::rounded_picture(p, thumb, &t, chrome::THUMB_RADIUS);
     }
     // the type badge: its kind's glyph (the core's) on a disc tinted over the row
     let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
@@ -234,13 +236,14 @@ fn layer_row(
     markers_on(p, row, flags, chrome::LAYER_EYE_X, layer.visible, under);
     let eye = eye_rect(row);
     let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
+    // the eye is a quick button in the row's text colour
     if !live {
-        crate::icons::draw_on(p, eye, icon, c(crate::ui::icon_on(under)), c(under));
+        crate::icons::draw_on(p, eye, icon, c(crate::ui::ink_on(under)), c(under));
     } else if crate::ui::row_icon_button(
         ui,
         eye,
         icon,
-        crate::ui::icon_on(under),
+        crate::ui::ink_on(under),
         under,
         &format!("drawing layer eye {i}"),
     )

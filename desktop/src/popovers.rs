@@ -32,7 +32,7 @@ pub fn segmented_on(
         if i == chosen {
             p.rect_filled(seg.shrink(2.0), 7, c(theme().segment_selected));
         }
-        let font = if i == chosen { crate::ui::semibold(16.0) } else { FontId::proportional(16.0) };
+        let font = crate::ui::medium(tooncraft_core::chrome::SEGMENT_LABEL);
         p.text(seg.center(), Align2::CENTER_CENTER, *text, font, c(theme().text));
         if ui.interact(seg, ui.scope_id().with((id, i)), Sense::click()).clicked() && i != chosen {
             picked = Some(i);
@@ -153,7 +153,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             pos2(left.right(), left.top() + 9.0),
             Align2::RIGHT_CENTER,
             format!("Previous {what}"),
-            FontId::proportional(16.0),
+            FontId::proportional(tooncraft_core::chrome::ONION_LABEL),
             grey,
         );
         p.text(
@@ -167,7 +167,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             pos2(right.left(), right.top() + 9.0),
             Align2::LEFT_CENTER,
             format!("Next {what}"),
-            FontId::proportional(16.0),
+            FontId::proportional(tooncraft_core::chrome::ONION_LABEL),
             grey,
         );
         let track = |side: Rect| {
@@ -204,7 +204,8 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             o.before_colour,
             o.after_colour,
         );
-        p.text(at(14.0, 279.0), Align2::LEFT_CENTER, "Opacity", FontId::proportional(14.0), grey);
+        let small = FontId::proportional(tooncraft_core::chrome::ONION_LABEL);
+        p.text(at(14.0, 279.0), Align2::LEFT_CENTER, "Opacity", small, grey);
         // the opacities by distance, five a side, with the link between
         for k in 0..5usize {
             let d = 5 - k as i32;

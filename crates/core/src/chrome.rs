@@ -533,6 +533,74 @@ pub const MENU_GAP: f32 = 4.0;
 pub const MENU_PAD: f32 = 8.0;
 pub const MENU_LABEL_X: f32 = 53.0;
 
+/// The editor's menu (the top bar's burger; on a wide screen the bar's Actions): its card's width,
+/// its arrow's depth and half its base, each row's icon (a box this big, its middle this far in)
+/// and label (this far in, this big). The card hangs under the button by its arrow, centred on it
+/// and kept 10 from the screen's sides.
+pub const EDITOR_MENU_WIDTH: f32 = 200.0;
+pub const EDITOR_MENU_ARROW: f32 = 14.0;
+pub const EDITOR_MENU_ARROW_HALF: f32 = 13.0;
+pub const EDITOR_MENU_ICON: f32 = 44.0;
+pub const EDITOR_MENU_ICON_X: f32 = 27.0;
+pub const EDITOR_MENU_LABEL_X: f32 = 53.5;
+pub const EDITOR_MENU_LABEL: f32 = 16.3;
+
+/// A row of the editor's menu: its label (the guides' and the ruler's say "Enable …" here; the
+/// session's words say what a tap does now), its icon and its group (a line between groups).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EditorMenuRow {
+    pub label: String,
+    pub icon: crate::icons::Icon,
+    pub group: u32,
+}
+
+/// The editor menu's rows: Projects and Library (not on a `wide` screen, whose bar shows them as
+/// words); Export, Settings and Help; the two flips; the guides, the ruler and Edit Guides.
+#[uniffi::export]
+pub fn editor_menu(wide: bool) -> Vec<EditorMenuRow> {
+    use crate::icons::Icon;
+    let groups: [&[(&str, Icon)]; 4] = [
+        &[("Projects", Icon::ActionGroup), ("Library", Icon::ActionGroup)],
+        &[("Export", Icon::ActionShare), ("Settings", Icon::SettingsGeneral), ("Help", Icon::Help)],
+        &[("Flip Canvas X", Icon::FlipAcross), ("Flip Canvas Y", Icon::FlipDown)],
+        &[("Enable Guides", Icon::Guides), ("Enable Ruler", Icon::Ruler), ("Edit Guides", Icon::Properties)],
+    ];
+    let skip = usize::from(wide);
+    let shown = groups.iter().skip(skip).enumerate();
+    shown
+        .flat_map(|(g, rows)| {
+            rows.iter().map(move |(label, icon)| EditorMenuRow {
+                label: (*label).to_owned(),
+                icon: *icon,
+                group: g as u32,
+            })
+        })
+        .collect()
+}
+
+/// The editor menu's card under the button whose middle is `anchor_x`, on a bar whose bottom is at
+/// `bar_bottom`, on a screen `screen_width` wide (`wide`: the Actions menu, without Projects and
+/// Library); its arrow's tip is at (`anchor_x`, `bar_bottom`).
+#[uniffi::export]
+pub fn editor_menu_card(anchor_x: f32, bar_bottom: f32, screen_width: f32, wide: bool) -> Bounds {
+    let rows = editor_menu(wide);
+    let groups = rows.last().map_or(0, |r| r.group + 1);
+    let height =
+        2.0 * MENU_PAD + rows.len() as f32 * MENU_ROW + groups.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
+    let right = (screen_width - EDITOR_MENU_WIDTH - 10.0).max(10.0);
+    let x = (anchor_x - EDITOR_MENU_WIDTH / 2.0).clamp(10.0, right);
+    Bounds { x, y: bar_bottom + EDITOR_MENU_ARROW, width: EDITOR_MENU_WIDTH, height }
+}
+
+/// The segmented control's labels (the Properties panel's tabs, the onion skin's, the loop's and
+/// the easing curve's choices): every label medium at this size, as the New Project sheet's and the
+/// Library's (the reference's 13-point labels measure 6 % narrower than this face's at 13.25).
+pub const SEGMENT_LABEL: f32 = crate::projects::SEGMENT_TEXT_SIZE;
+
+/// The onion skin popover's grey labels: the counts' names ("Previous Drawings", "Next Drawings")
+/// and Opacity (the reference's measure 118, 92 and 48.5 points across, this face's at 13).
+pub const ONION_LABEL: f32 = 13.0;
+
 /// The timeline.
 pub const TIMELINE_HEADER: f32 = 50.0;
 pub const TIMELINE_RULER: f32 = 30.0;
@@ -610,10 +678,25 @@ pub fn cell_width(length: u32, frame_width: f32) -> f32 {
     (frame_width * length.max(1) as f32 - 1.0).max(1.0)
 }
 
+/// The paper's row holds one cell over the whole clip: for a clip `length` frames long whose first
+/// frame's cell starts at `first_x`, frames `frame_width` wide, the row's top at `row_top`. It ends
+/// a point short of the frame after the last, as a drawing's cell does, fills the row's whole
+/// height and has a cell's corners ([`CELL_RADIUS`]); the current frame's column tints it.
+#[uniffi::export]
+pub fn paper_cell(first_x: f32, length: u32, frame_width: f32, row_top: f32) -> Bounds {
+    Bounds { x: first_x, y: row_top, width: cell_width(length, frame_width), height: TIMELINE_ROW }
+}
+
+/// A layer's row, in the Layers panel and in the timeline's layer column: a box the row's size with
+/// corners this round, on the third background (which shows at its corners); its thumbnail's
+/// corners.
+pub const ROW_RADIUS: f32 = 4.0;
+pub const THUMB_RADIUS: f32 = 4.0;
+
 /// The current frame's column (and its tab in the ruler) runs from a point before the frame's cell
 /// to a point past the gap after it. Its sides are accent lines this wide down the whole column,
-/// tinted between them above and below the selected row, where a box of the same lines is the
-/// row's height.
+/// tinted between them above and below the selected row, where a square box of the same lines is
+/// the row's height.
 pub const COLUMN_LINE: f32 = 2.0;
 
 /// The current frame's column and its box on the selected row: for the frame whose cell starts at
@@ -870,6 +953,16 @@ pub struct ChromeSizes {
     pub layer_column: f32,
     pub frame_width: f32,
     pub cell_radius: f32,
+    pub row_radius: f32,
+    pub thumb_radius: f32,
+    pub segment_label: f32,
+    pub editor_menu_arrow: f32,
+    pub editor_menu_arrow_half: f32,
+    pub editor_menu_icon: f32,
+    pub editor_menu_icon_x: f32,
+    pub editor_menu_label_x: f32,
+    pub editor_menu_label: f32,
+    pub onion_label: f32,
     pub column_line: f32,
     pub panel_width: f32,
     pub panel_header: f32,
@@ -997,6 +1090,16 @@ pub fn chrome_sizes() -> ChromeSizes {
         layer_column: LAYER_COLUMN,
         frame_width: FRAME_WIDTH,
         cell_radius: CELL_RADIUS,
+        row_radius: ROW_RADIUS,
+        thumb_radius: THUMB_RADIUS,
+        segment_label: SEGMENT_LABEL,
+        editor_menu_arrow: EDITOR_MENU_ARROW,
+        editor_menu_arrow_half: EDITOR_MENU_ARROW_HALF,
+        editor_menu_icon: EDITOR_MENU_ICON,
+        editor_menu_icon_x: EDITOR_MENU_ICON_X,
+        editor_menu_label_x: EDITOR_MENU_LABEL_X,
+        editor_menu_label: EDITOR_MENU_LABEL,
+        onion_label: ONION_LABEL,
         column_line: COLUMN_LINE,
         panel_width: PANEL_WIDTH,
         panel_header: PANEL_HEADER,
@@ -1344,6 +1447,75 @@ mod tests {
         assert_eq!((m.outline.x, m.outline.right(), m.window.right(), m.grips[1].x), (220.0, 462.0, 452.0, 454.0));
         // a very narrow one: no window, never a negative one
         assert_eq!(drawing_marks(x, cell_width(1, 5.0), 0.0).window.width, 0.0);
+    }
+
+    #[test]
+    fn the_paper_is_one_rounded_cell_the_rows_height_over_the_clip() {
+        // a new project (one frame), the paper's row from 1019: 221–300 × 1019–1069, the whole row
+        // (the capture's 442–600 × 2038–2138 pixels), its corners 4 (8 pixels by a circle's fit)
+        let x = LAYER_COLUMN + frame_x(1, 80.0, 0.0);
+        let one = paper_cell(x, 1, 80.0, 1019.0);
+        assert_eq!(one, Bounds { x: 221.0, y: 1019.0, width: 79.0, height: 50.0 });
+        assert_eq!(one.height, TIMELINE_ROW);
+        assert_eq!(CELL_RADIUS, 4.0);
+        // in the current frame's column (220–302): its left end under the left side, its right end
+        // where the right side starts (the capture's 600)
+        let col = current_frame_box(x, 80.0, 1019.0);
+        assert!(one.x > col.x && one.x < col.x + COLUMN_LINE);
+        assert_eq!(one.right(), col.right() - COLUMN_LINE);
+        // three frames: to 460, a point short of frame 4's cell (461)
+        let three = paper_cell(x, 3, 80.0, 1019.0);
+        assert_eq!((three.x, three.right()), (221.0, 460.0));
+        assert_eq!(three.right() + 1.0, LAYER_COLUMN + frame_x(4, 80.0, 0.0));
+        // scrolled, it moves with the cells; a drawing's cell over the same frames is as wide
+        let scrolled = paper_cell(LAYER_COLUMN + frame_x(1, 80.0, 50.0), 3, 80.0, 0.0);
+        assert_eq!((scrolled.x, scrolled.width), (171.0, cell_width(3, 80.0)));
+        // the layer rows' boxes and thumbnails: corners 4 on the third background
+        assert_eq!((ROW_RADIUS, THUMB_RADIUS), (4.0, 4.0));
+        let sizes = chrome_sizes();
+        assert_eq!((sizes.row_radius, sizes.thumb_radius), (4.0, 4.0));
+    }
+
+    #[test]
+    fn the_editor_menu_hangs_under_its_button_with_an_icon_on_each_row() {
+        use crate::icons::Icon;
+        // portrait: under the burger (its middle 25, the bar's bottom 50), kept 10 from the left:
+        // the capture's card 10–210 × 64–487 (94–517 with the status bar's 30), its arrow's tip at
+        // 25, 50; ten rows in four groups
+        let rows = editor_menu(false);
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.iter().map(|r| r.group).collect::<Vec<_>>(), [0, 0, 1, 1, 1, 2, 2, 3, 3, 3]);
+        assert_eq!((rows[0].label.as_str(), rows[0].icon), ("Projects", Icon::ActionGroup));
+        assert_eq!((rows[4].label.as_str(), rows[4].icon), ("Help", Icon::Help));
+        assert_eq!((rows[7].icon, rows[8].icon, rows[9].icon), (Icon::Guides, Icon::Ruler, Icon::Properties));
+        let card = editor_menu_card(25.0, 50.0, 744.0, false);
+        assert_eq!(card, Bounds { x: 10.0, y: 64.0, width: 200.0, height: 423.0 });
+        assert_eq!(card.bottom(), 487.0);
+        // wide: the Actions menu under its word (middle 227.5) without Projects and Library: the
+        // capture's card 128–327 × 64–401.5
+        let actions = editor_menu(true);
+        assert_eq!(actions.len(), 8);
+        assert_eq!((actions[0].label.as_str(), actions[0].group), ("Export", 0));
+        let card = editor_menu_card(227.5, 50.0, 1133.0, true);
+        assert_eq!(card, Bounds { x: 127.5, y: 64.0, width: 200.0, height: 338.0 });
+        // kept on a narrow screen
+        assert_eq!(editor_menu_card(700.0, 50.0, 744.0, false).right(), 734.0);
+        // each icon's middle 27 in, as measured on every row; labels 53.5 in
+        assert_eq!((EDITOR_MENU_ICON_X, EDITOR_MENU_LABEL_X), (27.0, 53.5));
+    }
+
+    #[test]
+    fn every_segmented_control_labels_its_choices_alike() {
+        // the reference's segment labels measure 9–9.5 capitals (13 points of its face), the same in
+        // the Properties panel's tabs, the onion skin's and the loop's popovers; ours were 16 (11.6
+        // capitals): now all at the New Project sheet's and the Library's 13.25
+        assert_eq!(SEGMENT_LABEL, 13.25);
+        assert_eq!(SEGMENT_LABEL, crate::projects::SEGMENT_TEXT_SIZE);
+        assert_eq!(chrome_sizes().segment_label, SEGMENT_LABEL);
+        let capitals = SEGMENT_LABEL * 0.727;
+        assert!((9.0..=9.75).contains(&capitals), "{capitals}");
+        // the onion skin's grey labels: 16 before, now 13
+        assert_eq!((ONION_LABEL, chrome_sizes().onion_label), (13.0, 13.0));
     }
 
     #[test]

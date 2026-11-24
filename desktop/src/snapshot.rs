@@ -61,6 +61,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "layers-menu" {
         state.layer_menu = Some((0, 175.0));
     }
+    // `menu`: the burger's menu over a new project
+    if scene == "menu" {
+        state.popover = Some(crate::ui::Popover::Menu);
+    }
     // `properties-blend`: the drawing layer set to Multiply, its Blend Mode picker open;
     // `properties-blend-row`: the row's picker (Pass Through first)
     if scene == "properties-blend" {
@@ -1512,7 +1516,9 @@ fn liquify_scene(session: &Session, state: &mut UiState, scene: &str, (pw, ph): 
 /// The camera's scenes over a stroke: `camera` (Add Layer's Camera, scaled to 0.6 and turned by
 /// its Transform card, Always Enabled on so the outside shows darkened; the Properties panel open
 /// with its cards, keyframe mode showing its rows, the transform tool's box on it), `camera-menu`
-/// (the "+" menu, its Camera item gone once the scene has one: so shown before adding).
+/// (the "+" menu, its Camera item gone once the scene has one: so shown before adding),
+/// `camera-effects` (the stroke's row given a Parallax at half depth, the camera a Noise: its Effects,
+/// Transform, Resolution, Outside Darkening and Parallax cards).
 fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw, ph): (f32, f32)) {
     if !scene.starts_with("camera") {
         return;
@@ -1547,6 +1553,25 @@ fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw
     session.set_transform_field(tooncraft_core::TransformField::Rotation, 8.0);
     if let Some(card) = session.camera_cards().get(1) {
         session.set_effect_flag(true, card.id, tooncraft_core::editor::EffectControl::CameraAlwaysDarken, true);
+    }
+    if scene == "camera-effects" {
+        // the stroke's row at half depth, the camera with a Noise (chosen): its Effects card of one,
+        // its page listing the three modifiers it takes, the Parallax card under its others
+        let add = |name: &str| {
+            let kind = session.effect_groups(true).iter().flat_map(|g| g.items.clone()).find(|i| i.name == name);
+            if let Some(item) = kind {
+                session.add_effect(true, item.kind);
+            }
+        };
+        session.select_layer(1);
+        add("Parallax");
+        if let Some(e) = session.effects(true).first() {
+            session.set_effect_number(true, e.id, tooncraft_core::editor::EffectControl::Depth, 0.5);
+        }
+        session.select_layer(0);
+        add("Noise");
+        state.properties_open = true;
+        return;
     }
     session.set_keyframe_mode(true);
     state.properties_open = true;
@@ -2316,10 +2341,36 @@ fn sample_library(dir: &std::path::Path, scene: &str) -> Result<std::sync::Arc<P
     Ok(library)
 }
 
-/// Sets the project up for a scene: `expanded` opens the timeline; `drawn` draws a few frames and
-/// turns the onion skin on.
+/// Opens a new project as the New Project sheet's Create makes it (1920 × 1080 at 24 fps, frame 1
+/// holding no drawing yet), from its file in a library of its own.
+fn open_new_project(session: &Session) {
+    let dir = std::env::temp_dir().join(format!("tooncraft-snapshot-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+        let config = tooncraft_core::ProjectConfig {
+            name: "Unnamed".into(),
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            keyframing: false,
+        };
+        match library.create(config).map(|path| session.open_project(path)) {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) | Err(e) => log::error!("snapshot: a new project: {e}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sets the project up for a scene: `fresh`, `menu` and `new-expanded` are a new project as the app
+/// makes it, the last with the timeline open; `expanded` opens the timeline on an empty drawing;
+/// `drawn` draws a few frames and turns the onion skin on.
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
-    if scene == "fresh" {
+    if scene == "fresh" || scene == "new-expanded" || scene == "menu" {
+        open_new_project(session);
+    }
+    if scene == "fresh" || scene == "menu" {
         return;
     }
     session.set_timeline_expanded(true);

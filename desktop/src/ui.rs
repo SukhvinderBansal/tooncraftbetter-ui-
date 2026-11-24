@@ -48,11 +48,6 @@ pub fn ink_on(under: u32) -> u32 {
     if under == theme().row_selected { theme().selected_foreground } else { theme().foreground }
 }
 
-/// An icon at rest on a row whose ground is `under` (white on the light theme's selected row).
-pub fn icon_on(under: u32) -> u32 {
-    if under == theme().row_selected { theme().selected_icon } else { theme().icon }
-}
-
 /// A row's icon button (its eye): the icon in `colour` over the row's ground `under`.
 pub fn row_icon_button(ui: &mut Ui, rect: Rect, icon: Icon, colour: u32, under: u32, id: &str) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
@@ -83,7 +78,9 @@ pub struct UiState {
     /// Where a retiming grip's drag began (x).
     pub retime_from: Option<f32>,
     /// The menu row just picked.
-    pub menu_pick: Option<&'static str>,
+    pub menu_pick: Option<String>,
+    /// Where the menu's arrow points: the burger's (or, wide, Actions') middle at the bar's bottom.
+    pub menu_anchor: Pos2,
     /// Where the open popover points (the top middle of the button that opened it).
     pub popover_anchor: Pos2,
     pub timeline_scroll: f32,
@@ -524,6 +521,9 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             let r = Rect::from_min_size(pos2(x, bar.top()), vec2(w, chrome::TOP_BAR));
             let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
             ui.painter().galley(pos2(x + 6.0, r.center().y - galley.size().y / 2.0), galley, c(theme().icon));
+            if id == "actions" {
+                state.menu_anchor = pos2(r.center().x, bar.bottom());
+            }
             if response.clicked() && id == "actions" {
                 state.popover = toggle(state.popover, Popover::Menu);
             }
@@ -539,6 +539,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         }
     } else {
         let r = Rect::from_min_size(bar.min, vec2(chrome::BUTTON, chrome::BUTTON));
+        state.menu_anchor = pos2(r.center().x, bar.bottom());
         if icon_button(ui, r, Icon::Burger, false, true, "burger").clicked() {
             state.popover = toggle(state.popover, Popover::Menu);
         }
@@ -798,58 +799,59 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
     let p = ui.ctx().layer_painter(layer);
     let rect = match which {
         Popover::Menu => {
+            // the core's rows and card: hung by its arrow under the burger (or, wide, Actions)
             let mut picked = None;
-            let rows = [
-                "Projects",
-                "Library",
-                "Export",
-                "Settings",
-                "Help",
-                "Flip Canvas X",
-                "Flip Canvas Y",
-                "Enable Guides",
-                "Enable Ruler",
-                "Edit Guides",
-            ];
-            let r = Rect::from_min_size(
-                pos2(screen.left() + 10.0, screen.top() + 64.0),
-                vec2(200.0, 8.0 * 2.0 + 38.0 * rows.len() as f32 + 3.0 * 9.0),
-            );
+            let wide = screen.width() > chrome::WIDE_SCREEN;
+            let rows = tooncraft_core::chrome::editor_menu(wide);
+            let tip = state.menu_anchor;
+            let b = chrome::editor_menu_card(tip.x - screen.left(), tip.y - screen.top(), screen.width(), wide);
+            let r = Rect::from_min_size(screen.min + vec2(b.x, b.y), vec2(b.width, b.height));
             popover_card(&p, r);
-            let mut y = r.top() + 8.0;
+            let half = chrome::EDITOR_MENU_ARROW_HALF;
+            let arrow = [pos2(tip.x - half, r.top() + 0.5), tip, pos2(tip.x + half, r.top() + 0.5)];
+            p.add(egui::Shape::convex_polygon(arrow.to_vec(), c(theme().background3), Stroke::NONE));
+            let edge = Stroke::new(1.0, c(theme().popover_border));
+            p.line_segment([arrow[0], arrow[1]], edge);
+            p.line_segment([arrow[1], arrow[2]], edge);
+            let mut y = r.top() + chrome::MENU_PAD;
             // the guides' and the ruler's rows say what a tap does now (the core's words)
             let words = session.guide_menu();
-            for (i, label) in rows.iter().enumerate() {
-                let shown = match *label {
+            for (i, row) in rows.iter().enumerate() {
+                let shown = match row.label.as_str() {
                     "Enable Guides" => words.guides.as_str(),
                     "Enable Ruler" => words.ruler.as_str(),
                     other => other,
                 };
-                if [2, 5, 7].contains(&i) {
+                if i > 0 && rows.get(i - 1).is_some_and(|before| before.group != row.group) {
                     p.line_segment(
-                        [pos2(r.left(), y + 4.0), pos2(r.right(), y + 4.0)],
+                        [pos2(r.left(), y + chrome::MENU_GAP), pos2(r.right(), y + chrome::MENU_GAP)],
                         Stroke::new(1.0, c(theme().separator)),
                     );
-                    y += 9.0;
+                    y += 2.0 * chrome::MENU_GAP + 1.0;
                 }
+                let line = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), chrome::MENU_ROW));
+                let icon = Rect::from_center_size(
+                    pos2(r.left() + chrome::EDITOR_MENU_ICON_X, line.center().y),
+                    vec2(chrome::EDITOR_MENU_ICON, chrome::EDITOR_MENU_ICON),
+                );
+                crate::icons::draw_on(&p, icon, row.icon, c(theme().menu_label), c(theme().background3));
                 p.text(
-                    pos2(r.left() + 53.5, y + 19.0),
+                    pos2(r.left() + chrome::EDITOR_MENU_LABEL_X, line.center().y),
                     Align2::LEFT_CENTER,
                     shown,
-                    FontId::proportional(16.3),
+                    FontId::proportional(chrome::EDITOR_MENU_LABEL),
                     c(theme().menu_label),
                 );
-                let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
                 let area = egui::Area::new(ui.scope_id().with(("menu row", i)))
                     .order(egui::Order::Foreground)
-                    .fixed_pos(row.min);
-                if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner {
-                    picked = Some(*label);
+                    .fixed_pos(line.min);
+                if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
+                    picked = Some(row.label.clone());
                 }
-                y += 38.0;
+                y += chrome::MENU_ROW;
             }
             state.menu_pick = picked;
-            r
+            r.union(Rect::from_points(&arrow))
         }
         Popover::Library => {
             if !crate::clip_library::sheet(ui, session, &mut state.clip_library, screen) {
@@ -1063,7 +1065,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         }
     };
     if let Some(label) = state.menu_pick.take() {
-        match label {
+        match label.as_str() {
             "Settings" => {
                 state.settings.open(session.settings_tab(), false);
                 state.popover = Some(Popover::Settings);

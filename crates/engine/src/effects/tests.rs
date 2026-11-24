@@ -27,7 +27,7 @@ fn new_effects_start_with_the_apps_settings_and_names() {
     assert_eq!(EffectKind::new(SPIN), EffectKind::Spin { speed: 1.0, clockwise: true });
     let EffectKind::Noise { target, operation, min, max, seed } = EffectKind::new(NOISE) else { panic!() };
     assert_eq!((target.as_str(), operation, min, max, seed), ("y", Operation::Add, -10.0, 10.0, 0));
-    assert_eq!(EffectKind::new(ORIENT), EffectKind::Other { kind: ORIENT });
+    assert_eq!(EffectKind::new(ORIENT), EffectKind::Orient);
     assert_eq!(EffectKind::new(WARP), EffectKind::Warp(crate::distort::Warp::default()));
     assert_eq!(EffectKind::new(MESH), EffectKind::Mesh(mesh::Mesh::default()));
     for kind in (100..=106).chain(120..=128) {

@@ -126,7 +126,9 @@ impl Editor {
         let k = clip.layers.iter().position(|r| r.id == p.row)?;
         let row = clip.layers.get(k)?;
         let (b, world) = match p.layer {
-            None => (clip.row_group_bounds(k, frame, fx, |_, l| content_bounds(cache, l))?, row.group_matrix_at(frame)),
+            None => {
+                (clip.row_group_bounds(k, frame, fx, |_, l| content_bounds(cache, l))?, row.group_matrix_at(frame, fx))
+            }
             Some(id) => {
                 let d = row.drawings.get(row.drawing_at(frame)?)?;
                 let j = d.layers.iter().position(|l| l.id == id)?;

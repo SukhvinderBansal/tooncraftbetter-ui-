@@ -1,7 +1,7 @@
 //! Property modifiers: effects that change one of the carrying layer's properties as frames go
 //! by instead of drawing. Noise adds (or multiplies by, or puts in place) a random value drawn
 //! afresh each frame, the same for a frame every time; Spin turns the layer at so many turns a
-//! second.
+//! second; Orient Along Motion Path turns it the way its motion path heads.
 //!
 //! The random values come from a Mersenne Twister seeded with the effect's seed plus the frame,
 //! mapped evenly onto min..max in 2²⁴ steps. (The reference's generator maps its draws in a way
@@ -10,7 +10,9 @@
 use std::f32::consts::TAU;
 
 use super::{Effect, EffectKind, Operation};
-use crate::keyframes::{POSITION, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
+use crate::geom::Vec2;
+use crate::keyframes::{Keyframes, POSITION, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y};
+use crate::transform::Transform;
 
 /// The channels a modifier aimed at `target` changes: a group stands for its parts.
 fn reaches(target: &str, channel: &str) -> bool {
@@ -21,9 +23,46 @@ fn reaches(target: &str, channel: &str) -> bool {
     }
 }
 
+/// The transform `plain` with its keys `keys` over it at frame `local` (from 0), then changed by
+/// the shown modifiers of `effects` in order; `fps` is the scene's rate.
+pub fn transform_at(effects: &[Effect], plain: &Transform, keys: &Keyframes, local: i64, fps: u32) -> Transform {
+    let mut t = plain.tweened(keys, local);
+    if effects.iter().any(|e| e.visible) {
+        let orients = effects.iter().any(|e| e.visible && e.kind == EffectKind::Orient);
+        let heading = if orients { heading(plain, keys, local) } else { 0.0 };
+        let m = |channel: &str, v: f32| changed(effects, channel, v, local, fps, heading);
+        t.position = Vec2::new(m(POSITION_X, t.position.x), m(POSITION_Y, t.position.y));
+        t.rotation = m(ROTATION, t.rotation);
+        t.scale = Vec2::new(m(SCALE_X, t.scale.x), m(SCALE_Y, t.scale.y));
+    }
+    t
+}
+
+/// The way a layer placed by `plain` and keyed by `keys` heads along its motion path at frame
+/// `local` (from 0), radians clockwise from rightwards: the way from where its keys put it at that
+/// frame to where they put it a frame later, its position as it is drawn (before any modifier).
+/// From the frame before its last position key on (the last across key, when the position is
+/// kept across and down; none without either) the heading stays that of the last frame's step;
+/// standing still, or without position keys, it heads rightwards (0).
+pub fn heading(plain: &Transform, keys: &Keyframes, local: i64) -> f32 {
+    let last = |id: &str| keys.channel(id).and_then(|c| c.keys.iter().map(|k| k.frame).max());
+    let Some(end) = last(POSITION).or_else(|| last(POSITION_X)) else { return 0.0 };
+    let n = local.min(end.saturating_sub(1));
+    let (a, b) = (plain.tweened(keys, n).position, plain.tweened(keys, n.saturating_add(1)).position);
+    let step = b - a;
+    let angle = step.y.atan2(step.x);
+    if angle.is_finite() { angle } else { 0.0 }
+}
+
 /// Property `channel`'s value `value` at the carrying layer's frame `frame` (from 0) as its
-/// shown modifiers change it, in order; `fps` is the scene's rate.
+/// shown modifiers change it, in order; `fps` is the scene's rate. (Orient Along Motion Path adds
+/// nothing here: its heading needs the layer's keys, see [`transform_at`].)
 pub fn modified(effects: &[Effect], channel: &str, value: f32, frame: i64, fps: u32) -> f32 {
+    changed(effects, channel, value, frame, fps, 0.0)
+}
+
+/// As [`modified`], an Orient Along Motion Path adding `heading` to the rotation.
+fn changed(effects: &[Effect], channel: &str, value: f32, frame: i64, fps: u32, heading: f32) -> f32 {
     let mut v = value;
     for e in effects.iter().filter(|e| e.visible) {
         match e.at(frame) {
@@ -38,6 +77,7 @@ pub fn modified(effects: &[Effect], channel: &str, value: f32, frame: i64, fps: 
             EffectKind::Spin { clockwise, .. } if channel == ROTATION => {
                 v += spin_turns(e, frame, fps) * TAU * if clockwise { 1.0 } else { -1.0 };
             }
+            EffectKind::Orient if channel == ROTATION => v += heading,
             _ => {}
         }
     }
@@ -245,5 +285,80 @@ mod tests {
         // after the last key, its speed
         let r = modified(std::slice::from_ref(&smooth), ROTATION, 0.0, 36, 24);
         assert!((r - TAU * (2.0 + 1.5)).abs() < 1e-4, "{r}");
+    }
+
+    /// Keys of a position moving along `points` (frame, x, y), each key's curve `kinds`.
+    fn moving(points: &[(i64, f32, f32)], kind: crate::easing::EaseKind) -> Keyframes {
+        let mut keys = Keyframes::default();
+        let c = keys.channel_mut(POSITION, crate::keyframes::POINT).unwrap();
+        for &(f, x, y) in points {
+            let at = KeyValue::Point { at: Vec2::new(x, y), inward: Vec2::ZERO, outward: Vec2::ZERO };
+            c.set(f, at, &Easing::new(kind));
+        }
+        keys
+    }
+
+    #[test]
+    fn orient_heads_the_way_the_motion_path_goes_and_holds_its_last_step() {
+        use crate::easing::EaseKind;
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        let plain = Transform::default();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        // down and right at 45°: clockwise on the canvas (y grows downwards)
+        let keys = moving(&[(5, 0.0, 0.0), (15, 10.0, 10.0)], EaseKind::Linear);
+        assert!(near(heading(&plain, &keys, 8), FRAC_PI_4));
+        // before the first key it stands still: rightwards
+        assert_eq!(heading(&plain, &keys, 2), 0.0);
+        // from the frame before the last key on, the last step's way, however late
+        assert!(near(heading(&plain, &keys, 14), FRAC_PI_4) && near(heading(&plain, &keys, 400), FRAC_PI_4));
+        // standing still on a hold, then the jump's way on the frame before it (straight up)
+        let held = moving(&[(0, 0.0, 0.0), (10, 0.0, -10.0)], EaseKind::Hold);
+        assert_eq!(heading(&plain, &held, 4), 0.0);
+        assert!(near(heading(&plain, &held, 9), -FRAC_PI_2));
+        // a loop keeps the layer going round but the heading frozen at the last step's
+        let mut looped = moving(&[(0, 0.0, 0.0), (10, 0.0, 10.0)], EaseKind::Linear);
+        let c = looped.channel_mut(POSITION, crate::keyframes::POINT).unwrap();
+        c.keys[1].easing = Easing { looped: 1, ..Easing::new(EaseKind::Loop) };
+        assert!(near(heading(&plain, &looped, 15), FRAC_PI_2));
+        // one key, or none: rightwards
+        assert_eq!(heading(&plain, &moving(&[(3, 5.0, 5.0)], EaseKind::Linear), 3), 0.0);
+        assert_eq!(heading(&plain, &Keyframes::default(), 3), 0.0);
+        // across and down kept apart: only the across keys count for the end, down alone never
+        let mut split = Keyframes::default();
+        let x = split.channel_mut(POSITION_X, FLOAT).unwrap();
+        x.set(0, KeyValue::Float(0.0), &Easing::default());
+        x.set(4, KeyValue::Float(4.0), &Easing::default());
+        let y = split.channel_mut(POSITION_Y, FLOAT).unwrap();
+        y.set(0, KeyValue::Float(0.0), &Easing::default());
+        y.set(8, KeyValue::Float(8.0), &Easing::default());
+        // at 1: one across, one down: 45°; from 3 on frozen at that, though down still moves
+        assert!(near(heading(&plain, &split, 1), FRAC_PI_4) && near(heading(&plain, &split, 6), FRAC_PI_4));
+        let mut down = Keyframes::default();
+        let y = down.channel_mut(POSITION_Y, FLOAT).unwrap();
+        y.set(0, KeyValue::Float(0.0), &Easing::default());
+        y.set(8, KeyValue::Float(8.0), &Easing::default());
+        assert_eq!(heading(&plain, &down, 3), 0.0);
+    }
+
+    #[test]
+    fn orient_adds_its_heading_to_the_rotation_in_order_while_shown() {
+        use crate::easing::EaseKind;
+        let keys = moving(&[(0, 0.0, 0.0), (10, 0.0, 10.0)], EaseKind::Linear);
+        let plain = Transform { rotation: 0.25, ..Transform::default() };
+        let orient = Effect::new(1, crate::effects::ORIENT);
+        assert_eq!(orient.kind, EffectKind::Orient);
+        let t = transform_at(std::slice::from_ref(&orient), &plain, &keys, 4, 24);
+        assert!((t.rotation - (0.25 + std::f32::consts::FRAC_PI_2)).abs() < 1e-5, "{}", t.rotation);
+        // twice: added twice; hidden: nothing
+        let both = [orient.clone(), orient.clone()];
+        assert!((transform_at(&both, &plain, &keys, 4, 24).rotation - (0.25 + std::f32::consts::PI)).abs() < 1e-5);
+        let hidden = Effect { visible: false, ..orient.clone() };
+        assert_eq!(transform_at(std::slice::from_ref(&hidden), &plain, &keys, 4, 24).rotation, 0.25);
+        // after a spin, in order: the two add up
+        let spin = Effect::new(2, SPIN);
+        let r = transform_at(&[spin, orient], &plain, &keys, 6, 24).rotation;
+        assert!((r - (0.25 + TAU / 4.0 + std::f32::consts::FRAC_PI_2)).abs() < 1e-4, "{r}");
+        // the position is left as the keys put it
+        assert_eq!(t.position, Vec2::new(0.0, 4.0));
     }
 }

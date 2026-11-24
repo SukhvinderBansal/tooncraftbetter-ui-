@@ -678,6 +678,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         sound: false,
         muted: false,
         video: None,
+        parallax: tooncraft_engine::parallax::ParallaxLink::default(),
     });
     let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
     render::frame(&clip, &project.file, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)

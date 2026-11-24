@@ -257,11 +257,12 @@ pub fn has_keys(keys: &Keyframes) -> bool {
 }
 
 /// A group's transform (and keys) above a layer: groups pass their placement on to what is in
-/// them.
+/// them, and their parallax depth (see [`crate::parallax`]).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Parent {
     pub transform: Transform,
     pub keyframes: Keyframes,
+    pub parallax: f32,
 }
 
 impl Parent {

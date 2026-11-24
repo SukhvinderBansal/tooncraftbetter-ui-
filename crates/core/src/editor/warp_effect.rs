@@ -148,7 +148,7 @@ impl Editor {
         let world = if host.row {
             let row = self.clip()?.layers.get(self.layer)?;
             if row.is_group() {
-                row.group_matrix_at(self.frame)
+                row.group_matrix_at(self.frame, self.effects_enabled)
             } else {
                 parents_at(&row.groups, i64::from(self.frame) - 1)
             }

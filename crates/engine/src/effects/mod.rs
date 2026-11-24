@@ -145,6 +145,8 @@ pub enum EffectKind {
     Spin { speed: f32, clockwise: bool },
     /// 0..1.
     Parallax { depth: f32 },
+    /// Turns the layer to the way its motion path heads (see [`modifiers`]).
+    Orient,
     /// A rig of bones bending the layer (see [`crate::bones`]).
     Bones(Bones),
     /// A grid of points bending the picture (see [`warp`]).
@@ -153,8 +155,8 @@ pub enum EffectKind {
     Mesh(mesh::Mesh),
     /// The picture's corners moved, straight lines kept straight (see [`perspective`]).
     Perspective(Perspective),
-    /// A kind whose settings we don't use (orient along the motion path): it changes nothing, and
-    /// its record is kept as it was read.
+    /// A kind whose settings we don't use: it changes nothing, and its record is kept as it was
+    /// read.
     Other { kind: i64 },
 }
 
@@ -187,6 +189,7 @@ impl EffectKind {
             }
             SPIN => EffectKind::Spin { speed: 1.0, clockwise: true },
             PARALLAX => EffectKind::Parallax { depth: 0.0 },
+            ORIENT => EffectKind::Orient,
             BONES => EffectKind::Bones(Bones::default()),
             WARP => EffectKind::Warp(Warp::default()),
             MESH => EffectKind::Mesh(mesh::Mesh::default()),
@@ -209,6 +212,7 @@ impl EffectKind {
             EffectKind::Stroke { .. } => STROKE,
             EffectKind::Spin { .. } => SPIN,
             EffectKind::Parallax { .. } => PARALLAX,
+            EffectKind::Orient => ORIENT,
             EffectKind::Bones(_) => BONES,
             EffectKind::Warp(_) => WARP,
             EffectKind::Mesh(_) => MESH,
@@ -273,6 +277,7 @@ impl EffectKind {
             // a rig's channels are each bone's (`bones::channel`), a warp's, a mesh's and a
             // perspective's each point's (`warp::channel`, `mesh::channel`, `perspective::channel`)
             EffectKind::Parallax { .. }
+            | EffectKind::Orient
             | EffectKind::Bones(_)
             | EffectKind::Warp(_)
             | EffectKind::Mesh(_)
@@ -440,7 +445,7 @@ impl EffectKind {
             EffectKind::Warp(w) => warp::keys(w),
             EffectKind::Mesh(m) => m.keys(),
             EffectKind::Perspective(p) => perspective::keys(p),
-            EffectKind::Other { .. } => Vec::new(),
+            EffectKind::Orient | EffectKind::Other { .. } => Vec::new(),
         }
     }
 }

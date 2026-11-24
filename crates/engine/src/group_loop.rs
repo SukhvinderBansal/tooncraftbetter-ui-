@@ -135,6 +135,11 @@ impl RowTime {
         let known = |i: usize| self.groups.get(i).copied().unwrap_or(self.frame);
         if k < outer { known(0) } else { known(k - outer) }
     }
+
+    /// The scene's frame (the outermost known one: the scene's own camera counts its keys there).
+    pub fn scene_frame(&self) -> u32 {
+        self.groups.first().copied().unwrap_or(self.frame)
+    }
 }
 
 #[cfg(test)]

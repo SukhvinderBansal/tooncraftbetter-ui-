@@ -9,7 +9,7 @@ use tooncraft_engine::project::AnimationLayer;
 use tooncraft_engine::transform::has_keys;
 
 use super::Editor;
-use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, row, slider};
+use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, button, row, slider};
 
 /// What the timeline's "+" menu adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -116,7 +116,9 @@ impl Editor {
         if !(self.follow_camera && self.playing()) {
             return own;
         }
-        let Some((cam, m)) = self.clip().and_then(|c| c.camera_at(self.frame)) else { return own };
+        let Some((cam, m)) = self.clip().and_then(|c| c.camera_with(self.frame, self.effects_enabled)) else {
+            return own;
+        };
         let vp = self.viewport;
         let [left, top, right, bottom] = vp.insets;
         let room = [left, top, vp.width - left - right, vp.height - top - bottom];
@@ -135,7 +137,7 @@ impl Editor {
             return None;
         }
         let cam = row.camera?;
-        let m = row.camera_matrix_at(self.frame).then(self.shown_view());
+        let m = row.camera_matrix_at(self.frame, clip.fps, self.effects_enabled).then(self.shown_view());
         let corners = camera::corners(&cam, m);
         if !corners.iter().all(|c| c.is_finite()) {
             return None;
@@ -154,9 +156,11 @@ impl Editor {
     }
 
     /// The Properties panel's cards for the camera, after its Transform card: Resolution (Width,
-    /// Height) and Outside Darkening (Amount, Always Enabled); none for another row.
+    /// Height), Outside Darkening (Amount, Always Enabled) and, while any layer of the scene holds
+    /// a Parallax effect, Parallax (Reset Parallax Origin); none for another row.
     pub fn camera_cards(&self) -> Vec<EffectCard> {
-        let Some(r) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return Vec::new() };
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let Some(r) = clip.layers.get(self.layer) else { return Vec::new() };
         let Some(cam) = r.camera else { return Vec::new() };
         use EffectControl as C;
         let field = |control, label: &str, v: u32| FieldInfo {
@@ -165,7 +169,7 @@ impl Editor {
             value: v as f32,
             text: v.to_string(),
         };
-        vec![
+        let mut cards = vec![
             EffectCard {
                 id: r.id,
                 title: "Resolution".to_owned(),
@@ -182,7 +186,38 @@ impl Editor {
                     row(C::CameraAlwaysDarken, "Always Enabled", EffectRowKind::Toggle { on: cam.always_darken }),
                 ],
             },
-        ]
+        ];
+        if clip.holds_parallax() {
+            let theme = crate::chrome::theme_of(self.light);
+            cards.push(EffectCard {
+                id: r.id,
+                title: "Parallax".to_owned(),
+                rows: vec![button(C::CameraResetParallax, "Reset Parallax Origin", theme.disabled, theme.button_text)],
+            });
+        }
+        cards
+    }
+
+    /// The Parallax card's Reset Parallax Origin: the camera's place now (its map's move at the
+    /// current frame, its modifiers applied while effects show) becomes the place parallax counts
+    /// from, so every layer shows where its own transform puts it here. One undo step; not keyed.
+    pub(super) fn reset_parallax_origin(&mut self) -> bool {
+        let Some(clip) = self.clip() else { return false };
+        let Some(i) = clip.camera_row() else { return false };
+        let Some(row) = clip.layers.get(i) else { return false };
+        let m = row.camera_matrix_at(self.frame, clip.fps, self.effects_enabled);
+        let origin = Vec2::new(m.e, m.f);
+        if !origin.is_finite() {
+            return false;
+        }
+        self.step(|e| {
+            let Some(cam) = e.clip_mut().and_then(|c| c.layers.get_mut(i)).and_then(|r| r.camera.as_mut()) else {
+                return false;
+            };
+            let changed = cam.parallax_origin != origin;
+            cam.parallax_origin = origin;
+            changed
+        })
     }
 
     /// A camera card's number: Width or Height (whole pixels, 1 to 4096; the pivot staying on the
@@ -348,7 +383,7 @@ mod tests {
         // wider: the left edge stays (the pivot follows the middle, the position moves with it)
         assert!(e.set_camera_number(EffectControl::CameraWidth, 300.0));
         let row = &e.clip().unwrap().layers[0];
-        let m = row.camera_matrix_at(1);
+        let m = row.camera_matrix_at(1, 24, true);
         assert!((m.apply(Vec2::ZERO) - Vec2::ZERO).length() < 1e-3, "{:?}", m.apply(Vec2::ZERO));
         assert_eq!(row.camera.unwrap().width, 300);
         // kept in range; the same value changes nothing
@@ -426,6 +461,89 @@ mod tests {
         );
         e.set_follow_camera(false);
         assert_eq!(e.shown_view(), own);
+    }
+
+    #[test]
+    fn the_camera_takes_only_its_modifiers_which_move_it_while_effects_show() {
+        use tooncraft_engine::effects;
+        let mut e = editor();
+        assert!(e.add_camera());
+        let available = |e: &Editor, kind: i64| {
+            e.effect_groups(true).iter().flat_map(|g| g.items.clone()).find(|i| i.kind == kind).map(|i| i.available)
+        };
+        assert_eq!(available(&e, effects::NOISE), Some(true));
+        assert_eq!(available(&e, effects::SPIN), Some(true));
+        assert_eq!(available(&e, effects::ORIENT), Some(true));
+        // nothing else is listed: one group of three
+        for other in [effects::GAUSSIAN_BLUR, effects::PARALLAX, effects::BONES, effects::DROP_SHADOW, effects::WARP] {
+            assert_eq!(available(&e, other), None, "{other}");
+        }
+        let groups = e.effect_groups(true);
+        assert_eq!((groups.len(), groups[0].title.as_str(), groups[0].items.len()), (1, "Property Modifiers", 3));
+        assert!(!e.add_effect(true, effects::GAUSSIAN_BLUR));
+        // a spin of a turn a second at 24 fps: a quarter turn by frame 7, clockwise about its middle
+        assert!(e.add_effect(true, effects::SPIN));
+        assert_eq!(e.effects(true).len(), 1);
+        e.go_to_frame(7);
+        let row = &e.clip().unwrap().layers[0];
+        let m = row.camera_matrix_at(7, 24, true);
+        assert!((m.apply(Vec2::ZERO) - Vec2::new(150.0, -50.0)).length() < 1e-3, "{:?}", m.apply(Vec2::ZERO));
+        assert!((row.camera_matrix_at(7, 24, false).apply(Vec2::ZERO) - Vec2::ZERO).length() < 1e-3);
+        // exports draw through the turned camera; the overlay and the transform tool's box follow it
+        let (_, through) = e.clip().unwrap().camera_at(7).unwrap();
+        assert_eq!(through, m);
+        let o = e.camera_overlay().unwrap();
+        let screen = e.view().to_screen().apply(Vec2::new(150.0, -50.0)) * 0.5;
+        assert!((o.corners[0] - screen.x).abs() < 1e-2 && (o.corners[1] - screen.y).abs() < 1e-2);
+        // with effects hidden the camera stands still
+        e.set_effects_enabled(false);
+        let o = e.camera_overlay().unwrap();
+        let screen = e.view().to_screen().apply(Vec2::ZERO) * 0.5;
+        assert!((o.corners[0] - screen.x).abs() < 1e-2 && (o.corners[1] - screen.y).abs() < 1e-2);
+    }
+
+    #[test]
+    fn parallax_moves_layers_with_the_camera_and_reset_takes_the_cameras_place_as_its_origin() {
+        use crate::editor::transform::TransformField;
+        use tooncraft_engine::effects;
+        let mut e = editor();
+        assert!(e.add_camera());
+        let titles = |e: &Editor| e.camera_cards().iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&e), ["Resolution", "Outside Darkening"]);
+        // the drawing's row (under the camera) at depth 1
+        e.select_layer(1);
+        assert!(e.add_effect(true, effects::PARALLAX));
+        let id = e.effects(true)[0].id;
+        assert!(e.set_effect_number(true, id, EffectControl::Depth, 1.0));
+        // where row 1's drawing's layer lands, as the canvas and the tools place it
+        let shift = |e: &Editor| {
+            let clip = e.clip().unwrap();
+            let row = &clip.layers[1];
+            let d = row.drawings.first().unwrap_or_else(|| panic!("no drawing on {:?}", row.name));
+            row.world_of(&d.layers[0], e.frame, 0, clip.fps, e.effects_enabled).apply(Vec2::ZERO)
+        };
+        assert!((shift(&e) - Vec2::ZERO).length() < 1e-3);
+        // the camera moved 50 right: the layer moves with it, unless effects are hidden
+        e.select_layer(0);
+        assert_eq!(titles(&e), ["Resolution", "Outside Darkening", "Parallax"]);
+        assert!(e.set_transform_field(TransformField::X, 150.0));
+        e.select_layer(1);
+        assert!((shift(&e) - Vec2::new(50.0, 0.0)).length() < 1e-3, "{:?}", shift(&e));
+        e.set_effects_enabled(false);
+        assert!((shift(&e) - Vec2::ZERO).length() < 1e-3);
+        e.set_effects_enabled(true);
+        // Reset Parallax Origin: the camera's place now counts as none; one step, undone
+        e.select_layer(0);
+        let card = e.camera_cards().pop().unwrap();
+        assert!(matches!(card.rows[0].kind, EffectRowKind::Button { .. }));
+        assert_eq!(card.rows[0].label, "Reset Parallax Origin");
+        assert!(e.press_effect_button(true, card.id, EffectControl::CameraResetParallax));
+        assert_eq!(e.clip().unwrap().layers[0].camera.unwrap().parallax_origin, Vec2::new(50.0, 0.0));
+        e.select_layer(1);
+        assert!((shift(&e) - Vec2::ZERO).length() < 1e-3);
+        assert!(!e.press_effect_button(true, card.id, EffectControl::CameraResetParallax));
+        assert!(e.undo());
+        assert!((shift(&e) - Vec2::new(50.0, 0.0)).length() < 1e-3);
     }
 
     #[test]

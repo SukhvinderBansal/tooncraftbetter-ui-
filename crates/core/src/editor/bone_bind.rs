@@ -547,7 +547,7 @@ impl Editor {
             if row.is_group() {
                 (
                     clip.row_group_bounds(g, self.frame, self.effects_enabled, |_, l| content(l))?,
-                    row.group_matrix_in(time),
+                    row.group_matrix_in(time, self.effects_enabled),
                 )
             } else {
                 let d = self.drawing_shown(clip, g)?;

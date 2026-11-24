@@ -59,6 +59,7 @@ fn bare_row(id: Id, drawings: Vec<Drawing>) -> AnimationLayer {
         sound: false,
         muted: false,
         video: None,
+        parallax: crate::parallax::ParallaxLink::default(),
     }
 }
 

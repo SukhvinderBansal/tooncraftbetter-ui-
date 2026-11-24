@@ -646,9 +646,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         return;
     }
     let top = if alone { tabs.top() } else { tabs.bottom() + 12.0 };
-    // the camera: its Transform card, then Resolution and Outside Darkening
+    // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
+    // (with a parallax in the scene) Parallax
     if session.camera_selected() {
-        let mut y = crate::transform::card(ui, session, state, panel.left() + 7.0, top, w);
+        let y = crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, true) + 12.0;
+        if y >= panel.bottom() {
+            return;
+        }
+        let mut y = crate::transform::card(ui, session, state, panel.left() + 7.0, y, w);
         for settings in session.camera_cards() {
             if y + 12.0 >= panel.bottom() {
                 break;

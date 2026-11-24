@@ -119,7 +119,9 @@ impl EffectKind {
                     })
                     .collect(),
             ),
-            EffectKind::Parallax { .. } | EffectKind::Bones(_) | EffectKind::Other { .. } => Vec::new(),
+            EffectKind::Parallax { .. } | EffectKind::Orient | EffectKind::Bones(_) | EffectKind::Other { .. } => {
+                Vec::new()
+            }
         }
     }
 

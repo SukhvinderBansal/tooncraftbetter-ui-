@@ -814,7 +814,12 @@ impl Editor {
                 let world = if l.is_group() {
                     let row = self.clip()?.layers.get(self.layer)?;
                     let m = l.matrix_at(local, self.fps(), false);
-                    if row.groups.is_empty() { m } else { m.then(parents_at(&row.groups, i64::from(self.frame) - 1)) }
+                    let m = if row.groups.is_empty() {
+                        m
+                    } else {
+                        m.then(parents_at(&row.groups, i64::from(self.frame) - 1))
+                    };
+                    m.then(row.parallax_at(self.frame, l.parallax_depth(), self.effects_enabled))
                 } else {
                     self.drawing_layer_world(index)?
                 };
@@ -826,8 +831,18 @@ impl Editor {
             }
             Target::Row(i) => {
                 let r = self.clip()?.layers.get(i)?;
-                let parent = parents_at(&r.groups, i64::from(self.frame) - 1);
-                Some((parent.then(screen), r.group_matrix_at(self.frame).then(screen)))
+                let parent = parents_at(&r.groups, i64::from(self.frame) - 1).then(r.parallax_at(
+                    self.frame,
+                    0.0,
+                    self.effects_enabled,
+                ));
+                // the camera where it shows, its modifiers applied while effects show
+                let own = if r.is_camera() {
+                    r.camera_matrix_at(self.frame, self.fps(), self.effects_enabled)
+                } else {
+                    r.group_matrix_at(self.frame, self.effects_enabled)
+                };
+                Some((parent.then(screen), own.then(screen)))
             }
         }
     }
@@ -1178,14 +1193,18 @@ impl Editor {
                 let (Some(row), Some(d)) = (clip.layers.get(self.layer), self.current_drawing()) else { return none };
                 let Some(l) = d.layers.get(index) else { return none };
                 let fx = self.effects_enabled && !l.is_group();
+                // a group's own effects don't move it, but its parallax does
+                let parallax = self.effects_enabled && l.is_group();
                 Box::new(move |local: i64| {
                     let frame = u32::try_from(i64::from(d.start) + local).ok()?;
-                    Some(pt(row.world_of(l, frame, local, clip.fps, fx).apply(pivot)))
+                    let m = row.world_of(l, frame, local, clip.fps, fx);
+                    Some(pt(m.then(row.parallax_at(frame, l.parallax_depth(), parallax)).apply(pivot)))
                 })
             }
             Target::Row(i) => {
                 let Some(r) = clip.layers.get(i) else { return none };
-                Box::new(move |local: i64| Some(pt(r.group_matrix_at(u32::try_from(local + 1).ok()?).apply(pivot))))
+                let fx = self.effects_enabled;
+                Box::new(move |local: i64| Some(pt(r.group_matrix_at(u32::try_from(local + 1).ok()?, fx).apply(pivot))))
             }
         };
         if last - first < 2 {

@@ -192,10 +192,10 @@ impl<'a> InScene<'a> {
                 let l = self.drawing.layers.get(i)?;
                 Some((row.world_at(l, time, self.local(), self.clip.fps, true), self.local()))
             }
-            Host::Row => Some((row.space_at(time), i64::from(time.frame) - 1)),
+            Host::Row => Some((row.space_at(time, true), i64::from(time.frame) - 1)),
             Host::RowGroup(g) => {
                 let (group, at) = (self.clip.layers.get(g)?, self.times.get(g)?.as_ref()?);
-                Some((group.group_matrix_in(at), i64::from(at.frame) - 1))
+                Some((group.group_matrix_in(at, true), i64::from(at.frame) - 1))
             }
         }
     }
@@ -224,7 +224,7 @@ impl<'a> InScene<'a> {
     pub fn parent_space(&self) -> Option<Affine> {
         let (row, time) = (self.row()?, self.time()?);
         let l = self.drawing.layers.get(self.layer)?;
-        Some(parents_at(&l.groups, self.local()).then(row.space_at(time)))
+        Some(parents_at(&l.groups, self.local()).then(row.space_at(time, true)))
     }
 
     /// The nearest rig reaching the layer that moves anything at its host's frame: its host, and
@@ -322,11 +322,11 @@ impl<'a> RowInScene<'a> {
             match h {
                 Host::Row => {
                     let (row, time) = (rows.get(self.row)?, self.times.get(self.row)?.as_ref()?);
-                    Some((row.space_at(time), i64::from(time.frame) - 1))
+                    Some((row.space_at(time, true), i64::from(time.frame) - 1))
                 }
                 Host::RowGroup(g) => {
                     let (group, at) = (rows.get(g)?, self.times.get(g)?.as_ref()?);
-                    Some((group.group_matrix_in(at), i64::from(at.frame) - 1))
+                    Some((group.group_matrix_in(at, true), i64::from(at.frame) - 1))
                 }
                 Host::Layer(_) => None,
             }

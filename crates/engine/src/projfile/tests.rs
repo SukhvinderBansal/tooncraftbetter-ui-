@@ -2524,7 +2524,7 @@ fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
     let host = p.file.uuid(Kind::Object, p.scenes[0].layers[1].drawings[0].layers[1].id);
     let bytes = write(&p, &state, NOW).unwrap();
     let blur_uuid = all_layer_records(&bytes)[&host].1["Ef"][0].as_str().unwrap().to_owned();
-    // an effect we don't draw (orient along the motion path) with its own keys, and an id naming
+    // an orient along the motion path with keys it doesn't use (kept as read), and an id naming
     // nothing, put before the blur
     let warp = json!({"V": 3, "Id": "WARP-1", "LI": host, "Na": "Bend", "LD": "2026-01-01T00:00:00Z",
         "w": 4, "h": 4, "o": [1, 2, 3], "z": [], "cZ": false});
@@ -2542,9 +2542,9 @@ fn effects_we_do_not_draw_and_unknown_entries_are_kept() {
     let opened = read(&edited).unwrap();
     let l = &opened.project.scenes[0].layers[1].drawings[0].layers[1];
     assert_eq!(l.effects.len(), 2);
-    assert_eq!(l.effects[0].kind, EffectKind::Other { kind: 125 });
+    assert_eq!(l.effects[0].kind, EffectKind::Orient);
     assert_eq!(l.effects[0].name, "Bend");
-    assert!(opened.skipped.iter().any(|(w, _)| w.contains("orient")));
+    assert!(!opened.skipped.iter().any(|(w, _)| w.contains("orient")));
     // saved: its record as it was, the list with its unknown entry in place
     let again = all_layer_records(&write(&opened.project, &state, NOW).unwrap());
     assert_eq!(again["WARP-1"], (125, warp.clone()));

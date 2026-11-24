@@ -27,8 +27,8 @@ pub struct EffectInfo {
 pub struct EffectChoice {
     pub kind: i64,
     pub name: String,
-    /// Whether it can be added to the layer shown (some layers take only some effects, one rig
-    /// at most; Mesh, Perspective and Warp aren't made yet).
+    /// Whether it can be added to the layer shown now (one rig a layer; a kind the layer doesn't
+    /// take at all isn't listed).
     pub available: bool,
 }
 
@@ -116,6 +116,7 @@ pub enum EffectControl {
     CameraHeight,
     CameraDarkening,
     CameraAlwaysDarken,
+    CameraResetParallax,
     /// A rig's cards (see `bone_cards`): the warning's button and the targets it names, the Bone
     /// card's, the Constraints card's, the hierarchy page's row and the vector handles' mode.
     BoneFeedbackLoop,
@@ -376,8 +377,10 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
                 slider(C::Seed, "Seed", *seed as f32, (0.0, 4_294_967_296.0), Format::Whole),
             ]
         }
-        // a rig's cards are its bones'; a mesh, a warp and a perspective have none
+        // a rig's cards are its bones'; a mesh, a warp and a perspective have none; orient has no
+        // settings
         EffectKind::Bones(_)
+        | EffectKind::Orient
         | EffectKind::Mesh(_)
         | EffectKind::Warp(_)
         | EffectKind::Perspective(_)
@@ -491,15 +494,21 @@ fn key_value(k: &EffectKind, c: EffectControl) -> Option<KeyValue> {
     })
 }
 
-/// Whether an effect of `kind` can go on the layer shown (`row`: the row, else its drawing
-/// layer; `camera`: the row is the camera) holding `list`.
+/// Whether a layer of the kind shown (`row`: a row, else a drawing layer; `camera`: the row is the
+/// camera) takes effects of `kind` at all: the camera only the modifiers that move it, other rows
+/// everything else.
+fn accepts(kind: i64, row: bool, camera: bool) -> bool {
+    let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
+    if row && camera { modifier_of_points } else { !(row && modifier_of_points) }
+}
+
+/// Whether an effect of `kind` can go on the layer shown (see [`accepts`]) holding `list`: one
+/// rig a layer.
 fn addable(kind: i64, row: bool, camera: bool, list: &[Effect]) -> bool {
     let unmade = matches!(EffectKind::new(kind), EffectKind::Other { .. });
-    let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
-    // one rig a layer, none on the camera
     let bones = kind == effects::BONES;
     let second_bones = bones && list.iter().any(|e| e.kind.file_kind() == effects::BONES);
-    !unmade && !(row && modifier_of_points) && !second_bones && !(bones && row && camera)
+    accepts(kind, row, camera) && !unmade && !second_bones
 }
 
 impl Editor {
@@ -551,12 +560,14 @@ impl Editor {
         let list = self.effect_list(row).unwrap_or(&none);
         let has_layer = self.effect_list(row).is_some();
         let camera = self.camera_selected();
+        // a kind the layer doesn't take isn't listed (nor a group left empty)
         GROUPS
             .iter()
             .map(|(title, kinds)| EffectGroup {
                 title: (*title).to_owned(),
                 items: kinds
                     .iter()
+                    .filter(|&&kind| accepts(kind, row, camera))
                     .map(|&kind| EffectChoice {
                         kind,
                         name: effects::default_name(kind).to_owned(),
@@ -564,6 +575,7 @@ impl Editor {
                     })
                     .collect(),
             })
+            .filter(|g| !g.items.is_empty())
             .collect()
     }
 
@@ -657,8 +669,10 @@ impl Editor {
     pub fn effect_card(&self, row: bool) -> Option<EffectCard> {
         let id = self.effect_pick?;
         let e = self.effect_list(row)?.iter().find(|x| x.id == id)?;
-        // a mesh, a warp and a perspective have no settings card: they are edited on the canvas
-        if matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_) | EffectKind::Perspective(_)) {
+        // a mesh, a warp and a perspective have no settings card (they are edited on the canvas), nor
+        // has orient (it has no settings)
+        if matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_) | EffectKind::Perspective(_) | EffectKind::Orient)
+        {
             return None;
         }
         Some(EffectCard { id, title: e.name.clone(), rows: rows(&e.at(self.effect_frame(row))) })
@@ -785,6 +799,9 @@ impl Editor {
         }
         if super::guides::is_guide_control(control) {
             return self.press_guide_button(control);
+        }
+        if control == EffectControl::CameraResetParallax {
+            return self.reset_parallax_origin();
         }
         super::bone_cards::is_bone_control(control) && self.press_bone_button(control)
     }
@@ -988,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_take_some_effects_only_and_unmade_ones_are_greyed() {
+    fn rows_list_only_the_effects_they_take() {
         let e = editor();
         let groups = e.effect_groups(true);
         assert_eq!(
@@ -998,13 +1015,19 @@ mod tests {
         let available = |g: &[EffectGroup], name: &str| {
             g.iter().flat_map(|g| &g.items).find(|i| i.name == name).map(|i| i.available)
         };
-        assert_eq!(available(&groups, "Spin"), Some(false));
+        // the modifiers that move a layer aren't listed for a row: Parallax alone is
+        assert_eq!(available(&groups, "Spin"), None);
+        assert_eq!(available(&groups, "Noise"), None);
+        assert_eq!(available(&groups, "Orient Along Motion Path"), None);
+        assert_eq!(groups[3].items.len(), 1);
         assert_eq!(available(&groups, "Parallax"), Some(true));
         assert_eq!(available(&groups, "Mesh"), Some(true));
         assert_eq!(available(&groups, "Warp"), Some(true));
         assert_eq!(available(&groups, "Perspective"), Some(true));
         let layer = e.effect_groups(false);
         assert_eq!(available(&layer, "Spin"), Some(true));
+        assert_eq!(available(&layer, "Orient Along Motion Path"), Some(true));
+        assert_eq!(layer.iter().map(|g| g.items.len()).sum::<usize>(), 16);
         assert_eq!(available(&layer, "Gaussian Blur"), Some(true));
         let mut e = e;
         assert!(!e.add_effect(true, effects::SPIN));

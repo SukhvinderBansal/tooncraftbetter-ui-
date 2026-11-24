@@ -30,6 +30,7 @@ pub mod moves;
 pub mod onion;
 pub mod paint;
 pub mod palette;
+pub mod parallax;
 pub mod playback;
 pub mod project;
 pub mod projfile;

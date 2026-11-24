@@ -836,6 +836,7 @@ impl Reader {
                     sound: false,
                     muted: false,
                     video: None,
+                    parallax: crate::parallax::ParallaxLink::default(),
                 });
             }
             k => {
@@ -966,6 +967,7 @@ impl Reader {
             sound: false,
             muted: false,
             video: None,
+            parallax: crate::parallax::ParallaxLink::default(),
         };
         if named {
             let snap = Snap::Camera {
@@ -1115,6 +1117,7 @@ impl Reader {
             sound: bool_at(layer, "iA").unwrap_or(false),
             muted: bool_at(layer, "mu").unwrap_or(false),
             video: None,
+            parallax: crate::parallax::ParallaxLink::default(),
         };
         if named {
             let snap = Snap::Row {

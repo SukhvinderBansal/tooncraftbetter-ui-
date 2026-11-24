@@ -629,13 +629,31 @@ pub struct Project {
 }
 
 impl Project {
-    /// A new project as the app makes one: "Scene 1" holding "Layer 1" with one empty drawing at
-    /// frame 1, over a white paper.
+    /// A project with "Scene 1" holding "Layer 1" with one empty drawing at frame 1, over a white
+    /// paper: a start for samples and tests to draw on.
     pub fn new(name: &str, width: u32, height: u32, fps: u32) -> Project {
         let mut p = Project::blank(name, width, height);
         let scene = p.new_scene("Scene 1", fps);
         p.scenes.push(scene);
         p
+    }
+
+    /// A new project as the app makes one: "Scene 1" holding "Layer 1" with no drawing yet (the
+    /// first stroke makes one), over a white paper.
+    pub fn create(name: &str, width: u32, height: u32, fps: u32) -> Project {
+        let mut p = Project::blank(name, width, height);
+        let scene = p.new_empty_scene("Scene 1", fps);
+        p.scenes.push(scene);
+        p
+    }
+
+    /// A new scene as the app makes one: "Layer 1" with no drawing yet, over a white paper.
+    pub fn new_empty_scene(&mut self, name: &str, fps: u32) -> Clip {
+        let mut scene = self.new_scene(name, fps);
+        for row in &mut scene.layers {
+            row.drawings.clear();
+        }
+        scene
     }
 
     /// A project with no scenes yet (to fill, as reading a file does).
@@ -929,6 +947,30 @@ mod tests {
         assert_eq!(d.layers[0].pixels.width(), 1920);
         assert!(d.is_clear());
         assert_eq!(clip.background, Rgba::WHITE);
+    }
+
+    #[test]
+    fn a_project_as_the_app_makes_it_has_no_drawing_until_one_is_drawn() {
+        // the reference's new scene row is written `"dr":[]`: an empty frame 1, nothing to delete
+        let p = Project::create("Unnamed", 1920, 1080, 24);
+        assert_eq!(p.scenes.len(), 1);
+        let clip = &p.scenes[0];
+        assert_eq!((clip.name.as_str(), clip.fps, clip.length()), ("Scene 1", 24, 1));
+        assert_eq!(clip.layers.len(), 1);
+        assert_eq!(clip.layers[0].name, "Layer 1");
+        assert!(clip.layers[0].drawings.is_empty());
+        assert_eq!((clip.background, clip.background_visible), (Rgba::WHITE, true));
+        assert_eq!((p.width, p.height), (1920, 1080));
+        // a new scene the same; its rate kept in range
+        let mut p = Project::create("x", 8, 8, 24);
+        let s = p.new_empty_scene("Scene 2", 500);
+        assert_eq!((s.name.as_str(), s.fps, s.layers.len()), ("Scene 2", 60, 1));
+        assert!(s.layers[0].drawings.is_empty());
+        // written and read back, still none
+        let bytes = crate::projfile::write(&p, &crate::projfile::EditState::default(), 0).expect("written");
+        let back = crate::projfile::read(&bytes).expect("read").project;
+        assert_eq!(back.scenes[0].layers.len(), 1);
+        assert!(back.scenes[0].layers[0].drawings.is_empty());
     }
 
     #[test]

@@ -3144,7 +3144,7 @@ impl Editor {
         self.step(|e| {
             let name = Project::free_name("Scene", e.project.scenes.iter().map(|c| c.name.as_str()));
             let fps = e.fps();
-            let scene = e.project.new_scene(&name, fps);
+            let scene = e.project.new_empty_scene(&name, fps);
             e.project.scenes.push(scene);
             e.scene = e.project.scenes.len() - 1;
             e.entered.clear();
@@ -4034,7 +4034,9 @@ mod tests {
         let (names, open) = e.scenes();
         assert_eq!((names, open), (vec!["Scene 1".to_owned(), "Scene 2".to_owned()], 1));
         assert!(!e.timeline_expanded());
-        assert!(e.timeline().rows[0].cells[0].clear);
+        // its row has no drawing yet (an empty frame 1, no trash) until one is drawn
+        assert!(e.timeline().rows[0].cells.is_empty());
+        assert!(!e.trash_shown(None));
         assert_eq!(e.timeline().scene_name, "Scene 2");
         e.select_scene(0);
         assert!(!e.timeline().rows[0].cells[0].clear);

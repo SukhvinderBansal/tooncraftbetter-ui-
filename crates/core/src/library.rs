@@ -996,7 +996,7 @@ impl ProjectLibrary {
     pub fn create(&self, config: ProjectConfig) -> Result<String, FileError> {
         let config = checked_project_config(config);
         let mut st = self.inner.lock();
-        let project = Project::new(&config.name, config.width, config.height, config.fps);
+        let project = Project::create(&config.name, config.width, config.height, config.fps);
         let state = EditState { keyframe_mode: config.keyframing, ..EditState::default() };
         let bytes = projfile::write(&project, &state, unix_now())?;
         let dir = st.dir();
@@ -1112,6 +1112,12 @@ mod tests {
         assert_eq!(dir.library().reopen(), Some(path.clone()));
         l.closed();
         assert_eq!(dir.library().reopen(), None);
+        // "Scene 1" with "Layer 1" holding no drawing yet: frame 1 is empty until drawn on
+        let made = projfile::read(&std::fs::read(&path).unwrap()).unwrap().project;
+        let scene = &made.scenes[0];
+        assert_eq!((scene.name.as_str(), scene.fps, scene.layers.len()), ("Scene 1", 12, 1));
+        assert_eq!(scene.layers[0].name, "Layer 1");
+        assert!(scene.layers[0].drawings.is_empty());
         // a tap opens it, and it is the one to reopen
         assert_eq!(l.tap(item.id), TapOutcome::OpenProject { path: path.clone() });
         assert_eq!(dir.library().reopen(), Some(path));

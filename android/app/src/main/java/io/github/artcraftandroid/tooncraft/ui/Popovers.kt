@@ -111,13 +111,13 @@ private fun Track(t: Float, vertical: Boolean, mirrored: Boolean, modifier: Modi
 }
 
 /**
- * A popover card of [w] by [h] above [anchorX], [anchorY] (a button's top middle), arrow down; a
- * press beside it calls [onClose] (none: the press goes on to what is under it).
+ * A popover card of [w] by [h] 14 above [anchorX], [anchorY] (a button's top middle), arrow down;
+ * a press beside it calls [onClose] (none: the press goes on to what is under it).
  */
 @Composable
 fun CardAbove(screenW: Float, anchorX: Float, anchorY: Float, w: Float, h: Float, onClose: (() -> Unit)?, content: @Composable (left: Float, top: Float) -> Unit) {
     val left = (anchorX - w / 2f).coerceIn(10f, (screenW - w - 10f).coerceAtLeast(10f))
-    val top = anchorY - 15f - h
+    val top = anchorY - 14f - h
     val source = remember { MutableInteractionSource() }
     if (onClose != null) Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
     Box(Modifier.offset(left.dp, top.dp).size(w.dp, h.dp).popoverCard().blockTouches())

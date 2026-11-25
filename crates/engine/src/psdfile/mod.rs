@@ -37,6 +37,8 @@ pub enum PsdError {
     ColourMode(u16),
     /// Its pictures packed in a way not read.
     Compression(u16),
+    /// Called off while it was taken in.
+    Cancelled,
 }
 
 impl std::fmt::Display for PsdError {
@@ -47,6 +49,7 @@ impl std::fmt::Display for PsdError {
             PsdError::BitDepth(n) => write!(f, "PSD files with a bit depth of {n} can't be imported"),
             PsdError::ColourMode(_) => write!(f, "the colour mode of this PSD file can't be imported"),
             PsdError::Compression(_) => write!(f, "the way this PSD file's pictures are packed can't be read"),
+            PsdError::Cancelled => write!(f, "the import was called off"),
         }
     }
 }

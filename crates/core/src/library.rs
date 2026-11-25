@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use tooncraft_engine::projfile::{self, EditState, Summary};
+use tooncraft_engine::psdfile::build::Progress;
 
 use crate::{FileError, Thumbnail, unix_now_ms, write_whole};
 
@@ -497,6 +498,8 @@ struct Inner {
 #[derive(uniffi::Object)]
 pub struct ProjectLibrary {
     inner: Mutex<Inner>,
+    /// The Import under way (see [`crate::projects_import`]).
+    pub(crate) import: Mutex<Option<Arc<crate::projects_import::Job>>>,
 }
 
 impl std::fmt::Debug for ProjectLibrary {
@@ -1054,7 +1057,7 @@ impl ProjectLibrary {
         inner.take_in_former_project();
         inner.put_in_demo();
         inner.empty_old_deleted();
-        Arc::new(ProjectLibrary { inner: Mutex::new(inner) })
+        Arc::new(ProjectLibrary { inner: Mutex::new(inner), import: Mutex::new(None) })
     }
 
     /// Everything the projects screen shows now.
@@ -1400,9 +1403,25 @@ impl ProjectLibrary {
         bytes: Vec<u8>,
         picked: u32,
     ) -> Result<ProjectImport, FileError> {
+        self.import_told(&session, &file_name, bytes, picked, None)
+    }
+}
+
+impl ProjectLibrary {
+    /// As [`ProjectLibrary::import_file`], a PSD's `progress` told how far it is as its layers are
+    /// taken in (and heard: false calls it off).
+    pub(crate) fn import_told(
+        &self,
+        session: &Arc<crate::Session>,
+        file_name: &str,
+        bytes: Vec<u8>,
+        picked: u32,
+        progress: Option<Progress<'_>>,
+    ) -> Result<ProjectImport, FileError> {
+        let file_name = file_name.to_owned();
         let ending = Path::new(&file_name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         if crate::psd_import::is_psd(&file_name, &bytes) {
-            return self.import_psd(&session, &file_name, &bytes, picked == 1);
+            return self.import_psd(session, &file_name, &bytes, picked == 1, progress);
         }
         match ending.as_str() {
             "tsbrush" | "tsbrushes" | "abr" => {
@@ -1453,12 +1472,13 @@ impl ProjectLibrary {
         file_name: &str,
         bytes: &[u8],
         open: bool,
+        progress: Option<Progress<'_>>,
     ) -> Result<ProjectImport, FileError> {
-        use tooncraft_engine::psdfile::build::new_project;
+        use tooncraft_engine::psdfile::build::new_project_told;
         let options = session.psd_options();
         let pictures = |b: &[u8]| crate::psd_import::picture(b);
         let now = self.inner.lock().stamp();
-        let (project, imported) = new_project(bytes, file_name, options, &pictures, now)
+        let (project, imported) = new_project_told(bytes, file_name, (options, &pictures), now, progress)
             .map_err(|e| FileError::NotAProject { reason: crate::psd_import::reason(&e) })?;
         let mut state = EditState::default();
         state.looping.enabled = imported.frames;
@@ -1483,7 +1503,10 @@ impl ProjectLibrary {
         let note = imported.missing_image.then(|| crate::psd_import::NO_FLATTENED_PICTURE.to_owned());
         Ok(ProjectImport::Psd { id, path, note })
     }
+}
 
+#[uniffi::export]
+impl ProjectLibrary {
     /// The project open in the editor when the app last closed, if it is still there: the app
     /// opens it again.
     pub fn reopen(&self) -> Option<String> {

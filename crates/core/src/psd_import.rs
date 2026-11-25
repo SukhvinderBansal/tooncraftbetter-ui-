@@ -45,6 +45,7 @@ pub(crate) fn reason(e: &PsdError) -> String {
         PsdError::BitDepth(n) => format!("its {n}-bit channels can't be read"),
         PsdError::ColourMode(_) => "only RGB PSDs can be imported".to_owned(),
         PsdError::Compression(_) => "its pictures are packed in a way that can't be read".to_owned(),
+        PsdError::Cancelled => "the import was called off".to_owned(),
     }
 }
 

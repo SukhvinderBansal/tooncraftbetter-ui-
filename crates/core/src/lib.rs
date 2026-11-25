@@ -48,6 +48,7 @@ pub mod page_flip;
 pub mod palettes;
 mod path_api;
 pub mod projects;
+mod projects_import;
 pub mod psd_import;
 pub mod quick_guides;
 mod reorder_api;
@@ -152,6 +153,7 @@ pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
     shape_popover_looks, shape_preset_picture, shape_presets,
 };
+pub use projects_import::ProjectsImportReport;
 pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
 pub use reorder_api::{ListLooks, list_looks};
 pub use selection_api::{

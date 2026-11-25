@@ -1,0 +1,215 @@
+use std::path::PathBuf;
+
+use tooncraft_engine::export::psd::{PsdFile, PsdKind, PsdLayer, PsdTimeline, psd_file};
+use tooncraft_engine::raster::Raster;
+
+use super::*;
+
+/// A folder of its own for a library and the files picked, gone when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("tooncraft-projects-import-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("library")).unwrap();
+        std::fs::write(dir.join("library").join(".library"), br#"{"v": 1, "demoHidden": true}"#).unwrap();
+        Scratch(dir)
+    }
+
+    fn library(&self) -> Arc<ProjectLibrary> {
+        ProjectLibrary::new(self.0.join("library").to_string_lossy().into_owned())
+    }
+
+    /// `bytes` as a picked file named `name`.
+    fn file(&self, name: &str, bytes: &[u8]) -> ImportPath {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        ImportPath { name: name.to_owned(), path: path.to_string_lossy().into_owned() }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A PSD `side` × `side` of `layers` pixel layers of noise (so it doesn't pack small).
+fn psd(layers: usize, side: u32) -> Vec<u8> {
+    let mut seed = 0x2545_F491_u32;
+    let rasters: Vec<Raster> = (0..layers)
+        .map(|_| {
+            let mut r = Raster::new(side, side);
+            let px: Vec<u8> = (0..side * side * 4)
+                .map(|i| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    if i % 4 == 3 { 255 } else { seed as u8 }
+                })
+                .collect();
+            r.paste(0, 0, side, side, &px);
+            r
+        })
+        .collect();
+    let names: Vec<String> = (1..=layers).map(|i| format!("Layer {i}")).collect();
+    let records: Vec<PsdLayer<'_>> = rasters
+        .iter()
+        .zip(&names)
+        .map(|(r, name)| PsdLayer {
+            name,
+            kind: PsdKind::Pixels(r),
+            opacity: 1.0,
+            visible: true,
+            blend: Some(tooncraft_engine::brush::BlendMode::Normal),
+            clipped: false,
+            alpha_locked: false,
+            timing: None,
+        })
+        .collect();
+    psd_file(&PsdFile {
+        width: side,
+        height: side,
+        app: "Test",
+        layers: &records,
+        composite: None,
+        timeline: PsdTimeline::Still,
+        linked: &[],
+    })
+}
+
+/// Waits for the Import to end, noting each sheet seen (its title and how far): what it did.
+fn watch(l: &ProjectLibrary) -> (Vec<(String, f32)>, ProjectsImportReport) {
+    let mut seen: Vec<(String, f32)> = Vec::new();
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(sheet) = l.progress_sheet() {
+            assert!(sheet.cancellable);
+            if seen.last() != Some(&(sheet.title.clone(), sheet.fraction)) {
+                seen.push((sheet.title, sheet.fraction));
+            }
+        }
+        if let Some(report) = l.import_done() {
+            return (seen, report);
+        }
+        assert!(start.elapsed().as_secs() < 120, "the import ends");
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+}
+
+#[test]
+fn a_psd_picked_alone_imports_under_its_sheet_and_opens() {
+    let dir = Scratch::new("one");
+    let l = dir.library();
+    let session = Session::new();
+    // 16 layers of 384 × 384 noise: a file of several blocks
+    let bytes = psd(16, 384);
+    assert!(bytes.len() > 4 * BLOCK, "{} bytes", bytes.len());
+    let file = dir.file("Poster.psd", &bytes);
+    assert!(l.progress_sheet().is_none() && !l.importing());
+    assert!(Arc::clone(&l).start_import(Arc::clone(&session), vec![file.clone()]));
+    assert!(l.importing());
+    assert!(!Arc::clone(&l).start_import(Arc::clone(&session), vec![file]), "one at a time");
+    let (seen, report) = watch(&l);
+    // "Importing PSD" throughout, the bar only going on, through the reading's half and on as
+    // the layers are taken in
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|(t, _)| t == IMPORTING_PSD), "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "{seen:?}");
+    let reading = seen.iter().filter(|(_, f)| *f <= PSD_READ_SHARE).count();
+    let layers = seen.iter().filter(|(_, f)| *f > PSD_READ_SHARE).count();
+    eprintln!("sheets seen: {} ({reading} reading, {layers} with the layers)", seen.len());
+    assert!(layers >= 2, "the layers fill the bar's second half: {seen:?}");
+    let path = dir.0.join("library").join("Poster.tsproj");
+    assert_eq!(
+        report,
+        ProjectsImportReport { open: Some(path.to_string_lossy().into_owned()), message: None, taken: 1 }
+    );
+    assert!(!l.importing() && l.import_done().is_none(), "told once");
+    assert_eq!(l.view().items[0].name, "Poster");
+}
+
+#[test]
+fn several_files_are_taken_in_turn_and_the_first_failure_is_told() {
+    let dir = Scratch::new("several");
+    let l = dir.library();
+    let session = Session::new();
+    let files = vec![
+        dir.file("Broken.tsproj", b"not a project"),
+        dir.file("Small.psd", &psd(2, 16)),
+        dir.file("Also Broken.tsproj", b"nor this"),
+        // a PSD by how it starts, whatever its name
+        dir.file("noname", &psd(1, 8)),
+    ];
+    assert!(Arc::clone(&l).start_import(session, files));
+    let (seen, report) = watch(&l);
+    // made, not opened (more than one picked); the first failure told
+    assert_eq!(report.taken, 2);
+    assert_eq!(report.open, None);
+    let message = report.message.unwrap();
+    assert!(message.starts_with("Broken.tsproj couldn't be imported"), "{message}");
+    let mut names: Vec<String> = l.view().items.iter().map(|i| i.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Small", "noname"]);
+    // the titles by kind, the bar's quarters filled in turn
+    assert!(seen.iter().any(|(t, _)| t == IMPORTING_PSD));
+    assert!(seen.iter().all(|(t, _)| t == IMPORTING || t == IMPORTING_PSD));
+    assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "{seen:?}");
+}
+
+#[test]
+fn a_psd_s_note_is_told_when_nothing_failed() {
+    let dir = Scratch::new("note");
+    let l = dir.library();
+    let session = Session::new();
+    // Single Image of a file without its flattened picture: its layers, and the note
+    session.with(|st| st.prefs.set(crate::settings::Pref::PsdMode, 1.0));
+    assert!(Arc::clone(&l).start_import(Arc::clone(&session), vec![dir.file("Layers.psd", &psd(2, 8))]));
+    let (_, report) = watch(&l);
+    assert_eq!(report.message.as_deref(), Some(crate::psd_import::NO_FLATTENED_PICTURE));
+    assert_eq!(report.taken, 1);
+    assert!(report.open.is_some());
+}
+
+#[test]
+fn cancel_stops_before_the_next_file_or_layer_and_tells_nothing() {
+    let dir = Scratch::new("cancel");
+    let l = dir.library();
+    let session = Session::new();
+    // called off before it starts: nothing
+    let job = Job::new(&[]);
+    job.cancelled.store(true, Ordering::SeqCst);
+    let files = vec![dir.file("A.psd", &psd(2, 8)), dir.file("B.psd", &psd(2, 8))];
+    assert_eq!(run(&job, &l, &session, &files), ProjectsImportReport::default());
+    assert!(l.view().items.is_empty());
+    // called off at a PSD's third layer: no project made, nothing told
+    let calls = std::cell::Cell::new(0);
+    let told = std::cell::RefCell::new(Vec::new());
+    let hook = |f: f32| {
+        told.borrow_mut().push(f);
+        calls.set(calls.get() + 1);
+        calls.get() < 3
+    };
+    let made = l.import_told(&session, "Twelve.psd", psd(12, 8), 1, Some(&hook));
+    assert!(matches!(made, Err(FileError::NotAProject { ref reason }) if reason == "the import was called off"));
+    assert_eq!(told.borrow().as_slice(), [0.0, 1.0 / 12.0, 2.0 / 12.0]);
+    assert!(l.view().items.is_empty());
+    assert!(!dir.0.join("library").join("Twelve.tsproj").exists());
+    // heard to the end: each layer begun told, from 0 to 11/12
+    told.borrow_mut().clear();
+    let all = |f: f32| {
+        told.borrow_mut().push(f);
+        true
+    };
+    l.import_told(&session, "Twelve.psd", psd(12, 8), 1, Some(&all)).unwrap();
+    let expected: Vec<f32> = (0..12).map(|i| i as f32 / 12.0).collect();
+    assert_eq!(told.borrow().as_slice(), expected.as_slice());
+    // the sheet's Cancel while a large PSD is read: the Import ends with nothing made or told
+    let big = dir.file("Big.psd", &psd(24, 512));
+    assert!(Arc::clone(&l).start_import(Arc::clone(&session), vec![big]));
+    l.cancel_import();
+    let (_, report) = watch(&l);
+    assert_eq!(report, ProjectsImportReport::default());
+    assert_eq!(l.view().items.len(), 1, "only the earlier Twelve");
+}

@@ -110,6 +110,9 @@ pub struct Placement {
 /// Reads an embedded picture that isn't a PSD: its size and straight RGBA (none when it can't).
 pub type PictureReader<'h> = &'h dyn Fn(&[u8]) -> Option<(u32, u32, Vec<u8>)>;
 
+/// Told how far an import is (0 to 1) as it takes the PSD's layers in; false calls it off.
+pub type Progress<'h> = &'h dyn Fn(f32) -> bool;
+
 /// What a whole import shares, PSDs inside it too.
 struct Shared<'h> {
     options: PsdOptions,
@@ -120,6 +123,10 @@ struct Shared<'h> {
     folder: Option<Id>,
     adjustment: Adjustment,
     depth: usize,
+    /// Told how far the import is, by the top PSD's records begun of all of them.
+    progress: Option<Progress<'h>>,
+    begun: usize,
+    records: usize,
 }
 
 /// Whether a block of `key` makes its record an adjustment layer (left out).
@@ -174,6 +181,18 @@ pub fn new_project(
     pictures: PictureReader<'_>,
     now_ms: i64,
 ) -> Result<(Project, Imported), PsdError> {
+    new_project_told(bytes, name, (options, pictures), now_ms, None)
+}
+
+/// As [`new_project`], `progress` told how far it is as it goes (and heard: false calls the import
+/// off, [`PsdError::Cancelled`]).
+pub fn new_project_told(
+    bytes: &[u8],
+    name: &str,
+    (options, pictures): (PsdOptions, PictureReader<'_>),
+    now_ms: i64,
+    progress: Option<Progress<'_>>,
+) -> Result<(Project, Imported), PsdError> {
     let psd = Psd::read(bytes)?;
     check(&psd)?;
     let title = stem(name);
@@ -189,6 +208,9 @@ pub fn new_project(
         folder: None,
         adjustment: Adjustment::None,
         depth: 0,
+        progress,
+        begun: 0,
+        records: psd.records.len(),
     };
     let mut imported = import(&mut project, &mut scene, (w, h), &psd, &title, None, &mut shared)?;
     project.scenes.push(scene);
@@ -220,6 +242,9 @@ pub fn import_into(
         folder: None,
         adjustment: Adjustment::None,
         depth: 0,
+        progress: None,
+        begun: 0,
+        records: psd.records.len(),
     };
     let mut imported = import(project, clip, canvas, &psd, &stem(name), Some(placement), &mut shared)?;
     imported.adjustment = shared.adjustment;
@@ -627,8 +652,21 @@ impl<'a> Job<'a, '_, '_> {
         o.opacity.unwrap_or(f64::from(r.opacity) / 255.0).clamp(0.0, 1.0)
     }
 
+    /// A record is begun: how far the import is told (the records of a PSD inside it tell how
+    /// far the top one is); called off, [`PsdError::Cancelled`].
+    fn begin_record(&mut self) -> Result<(), PsdError> {
+        let s = &mut *self.shared;
+        let Some(progress) = s.progress else { return Ok(()) };
+        let told = (s.begun as f32 / s.records.max(1) as f32).min(1.0);
+        if s.depth == 0 {
+            s.begun += 1;
+        }
+        if progress(told) { Ok(()) } else { Err(PsdError::Cancelled) }
+    }
+
     /// The drawing layer record `i` makes (none for one left out).
     fn layer(&mut self, i: usize, o: &Override) -> Result<Option<DrawingLayer>, PsdError> {
+        self.begin_record()?;
         let Some(r) = self.record(i).cloned() else { return Ok(None) };
         if r.blocks.iter().any(|b| adjustment_key(&b.key)) {
             return Ok(None);

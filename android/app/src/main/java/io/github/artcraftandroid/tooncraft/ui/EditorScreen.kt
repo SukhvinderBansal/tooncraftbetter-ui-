@@ -72,13 +72,13 @@ import io.github.artcraftandroid.tooncraft.core.moreWidth
 import io.github.artcraftandroid.tooncraft.core.sliderWidth
 import io.github.artcraftandroid.tooncraft.core.otherBarContent
 import io.github.artcraftandroid.tooncraft.core.scrollWithin
-import io.github.artcraftandroid.tooncraft.core.timelineHeightWithKeys
+import io.github.artcraftandroid.tooncraft.core.timelineHeightWithMarkers
 import io.github.artcraftandroid.tooncraft.core.toolBarContent
 import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU, CURSOR_MENU, MARKER_INFO, EFFECT_MENU }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -114,6 +114,15 @@ fun EditorScreen(vm: CanvasViewModel) {
     // the timeline's hierarchy button's top middle, where the Transform Hierarchy popover points
     var hierarchyButton by remember { mutableStateOf(Offset.Zero) }
     var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    // the frame markers' popovers: the marker whose info is open and where it points (it stays
+    // there), one Set Marker just made (waiting to be laid out, and whether it is the scene's first),
+    // the info to open again once the colour picker from its swatch closes
+    var markerIndex by remember { mutableStateOf<UInt?>(null) }
+    var markerAnchor by remember { mutableStateOf(Offset.Zero) }
+    var pendingInfo by remember { mutableStateOf<Pair<UInt, Boolean>?>(null) }
+    var markerBack by remember { mutableStateOf<UInt?>(null) }
+    // the Effects card's menu: the row's or the drawing layer's effects, from the header or a row
+    var effectMenu by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
     val t = Look.theme
     val z = Look.sizes
     // the system's Back: an open popover closes, else the editor goes back to the projects (the
@@ -129,6 +138,13 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (colourWasOpen && popover != Popover.COLOUR) {
             s.colourPickerClosed()
             vm.changed()
+            // opened from a marker's info: back to it
+            val back = markerBack
+            markerBack = null
+            if (back != null && popover == null) {
+                markerIndex = back
+                popover = Popover.MARKER_INFO
+            }
         }
         colourWasOpen = popover == Popover.COLOUR
     }
@@ -169,7 +185,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         val h = maxHeight.value
         val density = LocalDensity.current.density
         val keyRows = remember(version, tl.keyframeMode) { if (tl.keyframeMode) s.keyLines().toInt() else 0 }
-        val timelineH = if (fullscreen) 0f else timelineHeightWithKeys((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.expanded)
+        val timelineH = if (fullscreen) 0f else timelineHeightWithMarkers((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.markers.isNotEmpty(), tl.expanded)
         val bar = if (fullscreen) 0f else z.topBar
         val side = if (fullscreen) 0f else z.sideBar
         SideEffect {
@@ -318,7 +334,11 @@ fun EditorScreen(vm: CanvasViewModel) {
         Box(Modifier.offset(panelShift.dp, 0.dp)) {
             if (layersOpen) LayersPanel(s, vm, w, panelTop, split)
             if (propertiesOpen) {
-                PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }) { x, y ->
+                PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }, onEffectMenu = { row, header, x, y ->
+                    effectMenu = row to header
+                    popover = Popover.EFFECT_MENU
+                    anchor = Offset(x + panelShift, y)
+                }) { x, y ->
                     popover = Popover.COLOUR
                     anchor = Offset(x + panelShift, y)
                 }
@@ -340,7 +360,18 @@ fun EditorScreen(vm: CanvasViewModel) {
             anchor = Offset(x, y)
         }, hierarchyOpen = popover == Popover.HIERARCHY, onHierarchy = {
             popover = if (popover == Popover.HIERARCHY) null else Popover.HIERARCHY
-        }, onHierarchyButton = { hierarchyButton = it })
+        }, onHierarchyButton = { hierarchyButton = it }, onCursorMenu = { x, y ->
+            popover = Popover.CURSOR_MENU
+            anchor = Offset(x, y)
+        }, onMarkerInfo = { i, x, y ->
+            markerIndex = i
+            markerAnchor = Offset(x, y)
+            pendingInfo = null
+            popover = Popover.MARKER_INFO
+        }, pendingInfo = pendingInfo, onInfoAnchor = { x, y ->
+            markerAnchor = Offset(x, y)
+            pendingInfo = null
+        })
         // the hierarchy popover points at a button the folded timeline no longer shows
         LaunchedEffect(tl.expanded) { if (!tl.expanded && popover == Popover.HIERARCHY) popover = null }
 
@@ -443,6 +474,31 @@ fun EditorScreen(vm: CanvasViewModel) {
                         popover = Popover.HIERARCHY
                     }
                 }
+            }
+            Popover.CURSOR_MENU -> CursorMenuPopover(s, vm, w, anchor.x, anchor.y, onInfo = { i, first ->
+                markerIndex = i
+                pendingInfo = i to first
+                popover = Popover.MARKER_INFO
+            }) { popover = null }
+            Popover.MARKER_INFO -> {
+                val i = markerIndex
+                // shown once its marker is laid out (Set Marker's waits a frame)
+                if (i == null) {
+                    popover = null
+                } else if (pendingInfo == null) {
+                    MarkerInfoPopover(s, vm, w, markerAnchor.x, markerAnchor.y, i, onColour = { x, y ->
+                        if (s.editMarkerColour(i)) {
+                            markerBack = i
+                            popover = Popover.COLOUR
+                            anchor = Offset(x, y)
+                            vm.changed()
+                        }
+                    }) { popover = null }
+                }
+            }
+            Popover.EFFECT_MENU -> {
+                val m = effectMenu
+                if (m == null) popover = null else EffectMenuPopover(s, vm, h, m.first, m.second, anchor.x, anchor.y) { popover = null }
             }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.LIQUIFY -> LiquifyPopover(s, vm, h, anchor.y) { popover = null }

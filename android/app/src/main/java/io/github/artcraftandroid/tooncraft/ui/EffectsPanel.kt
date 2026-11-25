@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -99,6 +100,7 @@ fun EffectsCards(
     onAdd: () -> Unit,
     onColourWell: (Float, Float) -> Unit,
     onLink: (EffectControl) -> Unit = {},
+    onMenu: (Boolean, Boolean, Float, Float) -> Unit = { _, _, _, _ -> },
 ): Float {
     val t = Look.theme
     val version = vm.version
@@ -106,6 +108,8 @@ fun EffectsCards(
     val height = effectsCardHeight(list.size)
     CardBack(x, y, w, height, "Effects")
     val k = cardMetrics
+    // a tap on the header (beside the "+"): its menu, pointing at the title
+    Box(Modifier.offset(x.dp, y.dp).size((w - k.addRight - k.addBox / 2f).dp, HEADER.dp).clickable { onMenu(row, true, x + effectMenuHeaderX, y + HEADER / 2f) })
     At(x + w - k.addRight - k.addBox / 2f, y + HEADER / 2f - k.addBox / 2f, k.addBox, k.addBox) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onAdd)) { drawIcon(Icon.ADD, rgb(t.cardGlyph), rgb(t.card)) }
     }
@@ -120,8 +124,13 @@ fun EffectsCards(
         Box(
             Modifier.offset(x.dp, ry.dp).size((w - 50f).dp, ROW.dp)
                 .clickable {
-                    s.selectEffect(if (e.selected) null else e.id)
-                    vm.changed()
+                    // a tap on the selected effect opens its menu, pointing at the row's left edge
+                    if (e.selected) {
+                        onMenu(row, false, x, ry + ROW / 2f)
+                    } else {
+                        s.selectEffect(e.id)
+                        vm.changed()
+                    }
                 }
                 .pointerInput(e.id, list.size) {
                     detectDragGesturesAfterLongPress(
@@ -138,9 +147,33 @@ fun EffectsCards(
                 },
         )
         Badge(x + 26f, ry + ROW / 2f, e.kind)
-        At(x + 48f, ry, w - 100f, ROW) {
+        At(x + cardMetrics.effectNameX, ry, w - 104f, ROW) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                Label(e.name, 15f, if (e.visible) ink else ink.copy(alpha = 0.5f))
+                if (vm.renamingEffect == (row to e.id)) {
+                    // Rename: typed in place, kept when typing ends
+                    var typed by remember(e.id) { mutableStateOf(e.name) }
+                    var wasFocused by remember(e.id) { mutableStateOf(false) }
+                    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                    fun keep() {
+                        if (vm.renamingEffect == (row to e.id)) {
+                            vm.renamingEffect = null
+                            if (s.renameEffect(row, e.id, typed)) vm.changed()
+                        }
+                    }
+                    BasicTextField(
+                        typed,
+                        onValueChange = { typed = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
+                        cursorBrush = SolidColor(ink),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { keep() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) wasFocused = true else if (wasFocused) keep() },
+                    )
+                    androidx.compose.runtime.LaunchedEffect(e.id) { focus.requestFocus() }
+                } else {
+                    Label(e.name, 15f, if (e.visible) ink else ink.copy(alpha = 0.5f))
+                }
             }
         }
         At(x + w - 44f, ry + 1f, 38f, 38f) {
@@ -158,6 +191,74 @@ fun EffectsCards(
     val cards = remember(version, row) { s.effectCards(row) }
     cards.forEach { card -> bottom = SettingsCard(s, vm, x, nextCardTop(bottom), w, row, card, onColourWell, onLink = onLink) }
     return bottom
+}
+
+/** The Effects card's menu's measures, the core's. */
+private val effectMenuHeaderX get() = io.github.artcraftandroid.tooncraft.core.effectMenuSizes().headerX
+
+/**
+ * The Effects card's menu left of the Properties panel, its arrow's tip at ([ax], [ay]): Rename,
+ * Copy, Paste, Deselect | Delete | Rasterize Effects from the selected effect's row ([header]
+ * false), Paste | Rasterize Effects from the header (what applies, the core's), each with its icon.
+ */
+@Composable
+fun EffectMenuPopover(s: Session, vm: CanvasViewModel, screenH: Float, row: Boolean, header: Boolean, ax: Float, ay: Float, onClose: () -> Unit) {
+    val t = Look.theme
+    val z = Look.sizes
+    val groups = remember(vm.version, row, header) { s.effectMenu(row, header) }
+    val rows = groups.sumOf { it.size }
+    if (rows == 0) {
+        onClose()
+        return
+    }
+    val m = io.github.artcraftandroid.tooncraft.core.effectMenuSizes()
+    val card = io.github.artcraftandroid.tooncraft.core.effectMenuCard(ax, ay, groups.size.toUInt(), rows.toUInt(), 0f, screenH)
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+    Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).popoverCard().blockTouches())
+    // the arrow, pointing right at the row
+    val tipY = ay.coerceIn(card.y + 20f, card.y + card.height - 20f)
+    At(card.x + card.width - 1f, tipY - 13f, ax - (card.x + card.width - 1f), 26f) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawPath(androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, 0f)
+                lineTo(size.width, size.height / 2f)
+                lineTo(0f, size.height)
+                close()
+            }, rgb(t.background3))
+        }
+    }
+    var y = card.y + z.menuPad
+    groups.forEachIndexed { g, group ->
+        if (g > 0) {
+            Box(Modifier.offset(card.x.dp, (y + z.menuGap).dp).size(card.width.dp, 1.dp).background(rgb(t.separator)))
+            y += 2f * z.menuGap + 1f
+        }
+        for (action in group) {
+            At(card.x, y, card.width, m.row) {
+                Box(
+                    Modifier.fillMaxSize().clickable {
+                        onClose()
+                        if (action == io.github.artcraftandroid.tooncraft.core.EffectAction.RENAME) {
+                            vm.renamingEffect = s.effects(row).firstOrNull { it.selected }?.let { row to it.id }
+                        } else if (s.effectAction(row, action)) {
+                            vm.changed()
+                        }
+                    },
+                ) {
+                    At(z.editorMenuIconX - m.icon / 2f, (m.row - m.icon) / 2f, m.icon, m.icon) {
+                        Canvas(Modifier.fillMaxSize()) { drawIcon(io.github.artcraftandroid.tooncraft.core.effectActionIcon(action), rgb(t.menuLabel), rgb(t.background3)) }
+                    }
+                    At(z.menuLabelX, 0f, card.width - z.menuLabelX, m.row) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                            Label(io.github.artcraftandroid.tooncraft.core.effectActionLabel(action), 16.5f, rgb(t.menuLabel))
+                        }
+                    }
+                }
+            }
+            y += m.row
+        }
+    }
 }
 
 /** The height of a card of settings rows: its header and rows (an untitled one a little room round its rows). */

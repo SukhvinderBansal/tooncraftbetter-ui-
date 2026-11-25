@@ -61,6 +61,7 @@ import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.brushSizes
 import io.github.artcraftandroid.tooncraft.core.nextCardTop
+import io.github.artcraftandroid.tooncraft.core.timeCardHeight
 import io.github.artcraftandroid.tooncraft.core.firstCardTop
 import io.github.artcraftandroid.tooncraft.core.firstCardTopUntabbed
 import io.github.artcraftandroid.tooncraft.core.cardHeight
@@ -101,11 +102,13 @@ fun PropertiesPanel(
     bottom: Float,
     tab: Int,
     onTab: (Int) -> Unit,
+    onEffectMenu: (Boolean, Boolean, Float, Float) -> Unit = { _, _, _, _ -> },
     onColourWell: (Float, Float) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
     var adding by remember { mutableStateOf(false) }
+    var markerPicking by remember { mutableStateOf(false) }
     var blending by remember { mutableStateOf(false) }
     var looping by remember { mutableStateOf(false) }
     var symbolLooping by remember { mutableStateOf(false) }
@@ -162,6 +165,14 @@ fun PropertiesPanel(
         PickerPage(vm, left, top, z.panelWidth, bottom - top, "symbol clip", load = { s.symbolClipPicker() }, pick = { s.chooseSymbolClip(it) }) { clips = false }
         return
     }
+    if (markerPicking) {
+        // the symbol let go (or its clip's last marker gone): the page goes with it
+        if (remember(version) { s.symbolCard()?.markers == true }) {
+            MarkerPickerPage(s, vm, left, top, z.panelWidth, bottom - top) { markerPicking = false }
+            return
+        }
+        markerPicking = false
+    }
     if (typefacing) {
         TypefacePage(s, vm, left, top, z.panelWidth, bottom - top, w, bottom) { typefacing = false }
         return
@@ -195,7 +206,7 @@ fun PropertiesPanel(
         // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
         // (with a parallax in the scene) Parallax
         if (camera) {
-            val effectsEnd = EffectsCards(s, vm, left + 7f, top0, cw, true, onAdd = { adding = true }, onColourWell = onColourWell)
+            val effectsEnd = EffectsCards(s, vm, left + 7f, top0, cw, true, onAdd = { adding = true }, onColourWell = onColourWell, onMenu = onEffectMenu)
             far = maxOf(far, effectsEnd)
             var cy = nextCardTop(effectsEnd)
             // a picked effect: its own cards close the panel
@@ -242,7 +253,7 @@ fun PropertiesPanel(
                 else -> {}
             }
         }
-        val effectsEnd = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink)
+        val effectsEnd = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink, onMenu = onEffectMenu)
         far = maxOf(far, effectsEnd)
         var y = nextCardTop(effectsEnd)
         // a picked effect: its own cards close the panel (Blending and Transform come back without)
@@ -307,11 +318,17 @@ fun PropertiesPanel(
                 }
             }
             val ty = nextCardTop(sy + symbolH)
-            val timeH = cardHeight(k.sliderRow)
+            val timeH = timeCardHeight(symbol.markers)
             if (ty + timeH <= limit) {
                 CardBack(left + 7f, ty, cw, timeH, "Time")
                 far = maxOf(far, ty + timeH)
-                NumberRow(left + 7f, ty + k.header, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
+                // while the clip has frame markers: Select From Markers first, opening its picker
+                var sliderTop = ty + k.header
+                if (symbol.markers) {
+                    PickerRow(left + 7f, sliderTop, cw, "Select From Markers") { markerPicking = true }
+                    sliderTop += k.pickerRow
+                }
+                NumberRow(left + 7f, sliderTop, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
                     if (it != symbol.time && s.setSymbolTime(it)) vm.changed()
                 }
             }

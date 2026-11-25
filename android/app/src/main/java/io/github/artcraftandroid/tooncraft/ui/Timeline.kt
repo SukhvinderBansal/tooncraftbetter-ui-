@@ -79,6 +79,11 @@ import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.gridLooks
 import io.github.artcraftandroid.tooncraft.core.paperCell
+import io.github.artcraftandroid.tooncraft.core.RulerTap
+import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
+import io.github.artcraftandroid.tooncraft.core.markerLooks
+import io.github.artcraftandroid.tooncraft.core.rulerHeight
+import io.github.artcraftandroid.tooncraft.core.rulerNumbersTop
 import io.github.artcraftandroid.tooncraft.core.bottomBarFit
 import io.github.artcraftandroid.tooncraft.core.timelineHeader
 import io.github.artcraftandroid.tooncraft.core.listIndent
@@ -154,6 +159,10 @@ fun Timeline(
     hierarchyOpen: Boolean,
     onHierarchy: () -> Unit,
     onHierarchyButton: (Offset) -> Unit,
+    onCursorMenu: (Float, Float) -> Unit = { _, _ -> },
+    onMarkerInfo: (UInt, Float, Float) -> Unit = { _, _, _ -> },
+    pendingInfo: Pair<UInt, Boolean>? = null,
+    onInfoAnchor: (Float, Float) -> Unit = { _, _ -> },
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -161,7 +170,11 @@ fun Timeline(
     Header(s, vm, w, top, tl, onFps, onSettings)
     if (!tl.expanded) return
     val rulerTop = top + z.timelineHeader
-    val rowsTop = rulerTop + z.timelineRuler
+    // with frame markers the ruler is taller: a strip of them over its numbers
+    val hasMarkers = tl.markers.isNotEmpty()
+    val rulerH = rulerHeight(hasMarkers)
+    val numbersTop = rulerNumbersTop(hasMarkers)
+    val rowsTop = rulerTop + rulerH
     val bottomTop = top + height - z.timelineBottom
     var scroll by remember { mutableFloatStateOf(0f) }
     // the rows' area scrolls up and down once they don't fit (past the cap)
@@ -259,6 +272,24 @@ fun Timeline(
     val gridView: GridView? = remember(gridClock, vm.version) { s.gridView(gridClock) }
     val latestWindow by rememberUpdatedState(GridWindow(scroll, cellsWidth, bottomTop - rowsTop))
     val unit = LocalDensity.current.density
+    val fontScale = LocalDensity.current.fontScale
+    // the markers' strip: their comments measured here, laid out by the core
+    val markerWidths = remember(tl.markers, fontScale) { markerTextWidths(measurer, tl.markers, unit, fontScale) }
+    val markerViews = remember(vm.version, scroll, markerWidths, cellsWidth) { s.markerStrip(frameWidth, scroll, cellsWidth, markerWidths) }
+    val markerLooks = remember(Look.light) { markerLooks(Look.light) }
+    val latestRulerH by rememberUpdatedState(rulerH)
+    val latestWidths by rememberUpdatedState(markerWidths)
+    val latestViews by rememberUpdatedState(markerViews)
+    val latestNumbersTop by rememberUpdatedState(numbersTop)
+    val latestRulerTop by rememberUpdatedState(rulerTop)
+    val latestCellsWidth by rememberUpdatedState(cellsWidth)
+    // a marker Set Marker just made: its info points at it once laid out
+    LaunchedEffect(pendingInfo, markerViews) {
+        val (i, first) = pendingInfo ?: return@LaunchedEffect
+        val v = markerViews.firstOrNull { it.index == i } ?: return@LaunchedEffect
+        val a = markerInfoAnchor(v.hit, cellsWidth, first)
+        onInfoAnchor(z.layerColumn + a[0], rulerTop + a[1])
+    }
     LaunchedEffect(gridView != null) {
         var last = nowSeconds()
         while (gridView != null) {
@@ -269,7 +300,7 @@ fun Timeline(
             // near the sides the grid scrolls by itself, the pointer staying put
             if (v.autoScroll != 0f) {
                 scroll = (scroll + v.autoScroll * dt).coerceAtLeast(0f)
-                gridPointer?.let { p -> s.gridMove(p.x / unit + scroll, p.y / unit - z.timelineRuler + latestVs, gridClock) }
+                gridPointer?.let { p -> s.gridMove(p.x / unit + scroll, p.y / unit - latestRulerH + latestVs, gridClock) }
             }
         }
     }
@@ -279,8 +310,9 @@ fun Timeline(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val u = density
-                    if (down.position.y / u < z.timelineRuler) {
-                        // the ruler
+                    if (down.position.y / u < latestRulerH) {
+                        // the ruler: a tap reaches the play cursor (its menu), a marker (its info) or
+                        // a frame (the core goes there); a drag scrolls
                         var moved = 0f
                         while (true) {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -288,7 +320,18 @@ fun Timeline(
                             change.consume()
                             if (!change.pressed) {
                                 if (moved < 10f * u) {
-                                    s.goToFrame(frameAt(down.position.x / u, frameWidth, scroll))
+                                    val x = down.position.x / u
+                                    when (val tap = s.rulerTap(x, down.position.y / u, frameWidth, scroll, latestCellsWidth, latestWidths)) {
+                                        is RulerTap.Cursor -> {
+                                            val tab = currentFrameBox(frameX(latest.frame, frameWidth, scroll), frameWidth, 0f)
+                                            onCursorMenu(z.layerColumn + tab.x + tab.width / 2f, latestRulerTop + latestNumbersTop)
+                                        }
+                                        is RulerTap.Marker -> latestViews.firstOrNull { it.index == tap.index }?.let { v ->
+                                            val a = markerInfoAnchor(v.hit, latestCellsWidth, false)
+                                            onMarkerInfo(tap.index, z.layerColumn + a[0], latestRulerTop + a[1])
+                                        }
+                                        is RulerTap.Frame -> {}
+                                    }
                                     vm.changed()
                                 }
                                 break
@@ -298,7 +341,7 @@ fun Timeline(
                         }
                         return@awaitEachGesture
                     }
-                    val grid = { p: Offset -> Pair(p.x / u + scroll, p.y / u - z.timelineRuler + latestVs) }
+                    val grid = { p: Offset -> Pair(p.x / u + scroll, p.y / u - latestRulerH + latestVs) }
                     val (x, y) = grid(down.position)
                     s.gridPress(x, y, frameWidth, latestWindow, nowSeconds())
                     down.consume()
@@ -345,7 +388,8 @@ fun Timeline(
                 }
             },
     ) {
-        drawCells(s, tl, thumbs, measurer, scroll, vs, frameWidth, keys, gridView)
+        drawCells(s, tl, thumbs, measurer, scroll, vs, frameWidth, keys, gridView, rulerH, numbersTop)
+        drawMarkerStrip(markerViews, markerLooks, measurer)
     }
 
     // the grips of the chosen drawing and those selected beside it (or of a selected group of rows'
@@ -528,11 +572,12 @@ private fun RowCell(
     }
 }
 
-private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, vs: Float, fw: Float, keys: List<KeyRowInfo>, grid: GridView?) {
+private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, vs: Float, fw: Float, keys: List<KeyRowInfo>, grid: GridView?, ruler: Float, numbersTop: Float) {
     val t = Look.theme
     val z = Look.sizes
     val u = density
-    val rulerH = z.timelineRuler * u
+    val rulerH = ruler * u
+    val numbers = numbersTop * u
     val rowH = z.timelineRow * u
     val selRow = tl.rows.indexOfFirst { it.selected }
     val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow * u
@@ -557,7 +602,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         val current = f == tl.frame
         if (current) {
             val tab = currentFrameBox(frameX(f, fw, scroll), fw, 0f)
-            drawRoundRect(rgb(t.accent1), topLeft = Offset(tab.x * u, 0f), size = Size(tab.width * u, rulerH + 2 * u), cornerRadius = CornerRadius(4 * u))
+            drawRoundRect(rgb(t.accent1), topLeft = Offset(tab.x * u, numbers), size = Size(tab.width * u, rulerH - numbers + 2 * u), cornerRadius = CornerRadius(4 * u))
         }
         // 14 interface units, whatever the system's font size
         val style = TextStyle(
@@ -567,7 +612,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             fontWeight = if (current) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
         )
         val text = measurer.measure(f.toString(), style)
-        drawText(text, topLeft = Offset(fx + fw * u / 2 - text.size.width / 2, 15 * u - text.size.height / 2))
+        drawText(text, topLeft = Offset(fx + fw * u / 2 - text.size.width / 2, numbers + 15 * u - text.size.height / 2))
     }
     val hidden = grid?.hidden.orEmpty()
     // the rows scrolled up by vs: what spans the area (the column, its tint) spans it scrolled too

@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,6 +139,21 @@ fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String, onTap:
     RowLabel(x, y, w, k.middle, label)
     RightText(x + w - k.choiceValueRight, y + k.middle, w * 0.6f, value, k.choiceValue, rgb(Look.theme.foreground))
     Chevron(x + w, y + k.middle)
+}
+
+/** A row of a card at [x], [y], [w] wide that opens a page: [label] and the list's chevron, its ground lit while pressed. */
+@Composable
+fun PickerRow(x: Float, y: Float, w: Float, label: String, onTap: () -> Unit) {
+    val k = cardMetrics
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    Box(
+        Modifier.offset(x.dp, y.dp).size(w.dp, k.pickerRow.dp)
+            .background(if (pressed) rgb(Look.theme.foreground).copy(alpha = k.pickerPressedAlpha) else Color.Transparent)
+            .clickable(interactionSource = source, indication = null, onClick = onTap),
+    )
+    RowLabel(x, y, w, k.pickerRowMiddle, label)
+    Chevron(x + w, y + k.pickerRowMiddle)
 }
 
 /** The app's switch in a row of a card at [x], [y], [w] wide: off grey, on the accent, a white knob. */

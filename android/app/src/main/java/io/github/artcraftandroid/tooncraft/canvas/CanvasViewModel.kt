@@ -60,6 +60,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** The Export page shows. */
     var exporting by mutableStateOf(false)
 
+    /** The effect being renamed in place: the row's (or the drawing layer's) effects, its id. */
+    var renamingEffect by mutableStateOf<Pair<Boolean, ULong>?>(null)
+
     /** The Library sheet shows. */
     var clipLibrary by mutableStateOf(false)
         private set

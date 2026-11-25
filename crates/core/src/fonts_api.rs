@@ -1,11 +1,12 @@
 //! The fonts text layers can name beside the built-in one: the app's Fonts folder (the fonts the
 //! user imported, read at start), the system's fonts where the platform lets us read them, Import
 //! Font (files copied into the Fonts folder and taken in at once), and the Typeface list pushed
-//! over the Properties panel, each row's name drawn in its own font.
+//! over the Properties panel, each row's name drawn in its own font. With the system's fonts come
+//! the platform's fallback families, which draw the characters a text's font lacks.
 
 use std::path::{Path, PathBuf};
 
-use tooncraft_engine::text::fonts;
+use tooncraft_engine::text::fonts::{self, Fallback, FallbackFaces};
 use tooncraft_engine::text::layout::draw_name;
 
 use crate::editor::text::typeface_face;
@@ -137,6 +138,189 @@ pub fn system_font_folders() -> Vec<PathBuf> {
     out
 }
 
+/// The platform's fallback families, in its order: Android's from its font configuration, else
+/// the families each desktop system falls back to (those for one language marked so).
+pub fn system_fallbacks() -> Vec<Fallback> {
+    if cfg!(target_os = "android") {
+        for config in ["/system/etc/fonts.xml", "/system/etc/font_fallback.xml"] {
+            if let Ok(xml) = std::fs::read_to_string(config) {
+                let list = android_fallbacks(&xml, Path::new("/system/fonts"));
+                if !list.is_empty() {
+                    return list;
+                }
+            }
+        }
+        return Vec::new();
+    }
+    let families: &[(&str, &[&str])] = if cfg!(target_os = "windows") {
+        &[
+            ("Segoe UI", &[]),
+            ("Segoe UI Emoji", &[]),
+            ("Segoe UI Symbol", &[]),
+            ("Segoe UI Historic", &[]),
+            ("Nirmala UI", &[]),
+            ("Ebrima", &[]),
+            ("Gadugi", &[]),
+            ("Leelawadee UI", &[]),
+            ("Myanmar Text", &[]),
+            ("Javanese Text", &[]),
+            ("Mongolian Baiti", &[]),
+            ("Microsoft Himalaya", &[]),
+            ("Microsoft New Tai Lue", &[]),
+            ("Microsoft PhagsPa", &[]),
+            ("Microsoft Tai Le", &[]),
+            ("Microsoft Yi Baiti", &[]),
+            ("Sylfaen", &[]),
+            ("Microsoft YaHei UI", &["zh-Hans"]),
+            ("Microsoft JhengHei UI", &["zh-Hant"]),
+            ("Yu Gothic UI", &["ja"]),
+            ("Malgun Gothic", &["ko"]),
+            ("SimSun-ExtB", &["zh-Hans"]),
+            ("SimSun-ExtG", &["zh-Hans"]),
+            ("Cambria Math", &[]),
+            ("Arial", &[]),
+            ("Tahoma", &[]),
+            ("Arial Unicode MS", &[]),
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            ("Helvetica Neue", &[]),
+            ("Helvetica", &[]),
+            ("Lucida Grande", &[]),
+            ("Arial Hebrew", &[]),
+            ("Geeza Pro", &[]),
+            ("Thonburi", &[]),
+            ("Kohinoor Devanagari", &[]),
+            ("PingFang SC", &["zh-Hans"]),
+            ("PingFang TC", &["zh-Hant"]),
+            ("PingFang HK", &["zh-Hant"]),
+            ("Hiragino Sans", &["ja"]),
+            ("Hiragino Kaku Gothic ProN", &["ja"]),
+            ("Apple SD Gothic Neo", &["ko"]),
+            ("Apple Symbols", &[]),
+            ("STIXGeneral", &[]),
+            ("Arial Unicode MS", &[]),
+        ]
+    } else {
+        &[
+            ("Noto Sans", &[]),
+            ("DejaVu Sans", &[]),
+            ("Liberation Sans", &[]),
+            ("Noto Sans Hebrew", &[]),
+            ("Noto Sans Arabic", &[]),
+            ("Noto Sans Devanagari", &[]),
+            ("Noto Sans Thai", &[]),
+            ("Noto Sans CJK SC", &["zh-Hans"]),
+            ("Noto Sans CJK TC", &["zh-Hant"]),
+            ("Noto Sans CJK JP", &["ja"]),
+            ("Noto Sans CJK KR", &["ko"]),
+            ("WenQuanYi Zen Hei", &["zh-Hans"]),
+            ("Droid Sans Fallback", &[]),
+            ("Noto Sans Symbols", &[]),
+            ("Noto Sans Symbols2", &[]),
+            ("Noto Sans Math", &[]),
+            ("FreeSans", &[]),
+            ("Unifont", &[]),
+        ]
+    };
+    families.iter().map(|(name, langs)| Fallback::family(name, langs)).collect()
+}
+
+/// The text of `xml` with its comments left out.
+fn without_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(at) = rest.find("<!--") {
+        out.push_str(rest.get(..at).unwrap_or_default());
+        let after = rest.get(at..).unwrap_or_default();
+        rest = after.find("-->").and_then(|end| after.get(end + 3..)).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The value of attribute `name` in a tag's attributes `attrs` (`a="b" c="d"`).
+fn attribute<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = attrs;
+    while let Some(eq) = rest.find('=') {
+        let key = rest.get(..eq)?.split_whitespace().last().unwrap_or_default();
+        let after = rest.get(eq + 1..)?.trim_start();
+        let quote = after.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+        let body = after.get(1..)?;
+        let end = body.find(quote)?;
+        if key == name {
+            return body.get(..end);
+        }
+        rest = body.get(end + 1..)?;
+    }
+    None
+}
+
+/// Whether a tag's name ends where `tail` (the text after the name looked for) starts.
+fn name_ends(tail: &str) -> bool {
+    tail.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/')
+}
+
+/// The fallback families of an Android font configuration (`fonts.xml`): its families without a
+/// name, in order, each with its font files (in folder `dir`) and their places in them and its
+/// languages; faces only for serif fonts left out, and the named families (and lists of them).
+pub fn android_fallbacks(xml: &str, dir: &Path) -> Vec<Fallback> {
+    let xml = without_comments(xml);
+    let mut out = Vec::new();
+    let mut rest = xml.as_str();
+    while let Some(at) = rest.find("<family") {
+        let tail = rest.get(at + "<family".len()..).unwrap_or_default();
+        // a list of families (a named family made of others): passed over whole
+        if let Some(list) = tail.strip_prefix("-list") {
+            rest = list.find("</family-list>").and_then(|e| list.get(e..)).unwrap_or_default();
+            continue;
+        }
+        if !name_ends(tail) {
+            rest = tail;
+            continue;
+        }
+        let Some(close) = tail.find('>') else { break };
+        let attrs = tail.get(..close).unwrap_or_default();
+        let opened = tail.get(close + 1..).unwrap_or_default();
+        let (body, after) = match opened.find("</family>") {
+            Some(end) => (opened.get(..end).unwrap_or_default(), opened.get(end..).unwrap_or_default()),
+            None => (opened, ""),
+        };
+        rest = after;
+        if attrs.trim_end().ends_with('/') || attribute(attrs, "name").is_some() {
+            continue;
+        }
+        let langs: Vec<String> = attribute(attrs, "lang")
+            .map(|l| l.split([',', ' ']).filter(|t| !t.is_empty()).map(str::to_owned).collect())
+            .unwrap_or_default();
+        let mut files: Vec<(PathBuf, u32)> = Vec::new();
+        let mut fonts = body;
+        while let Some(f) = fonts.find("<font") {
+            let ftail = fonts.get(f + "<font".len()..).unwrap_or_default();
+            let Some(fclose) = ftail.find('>') else { break };
+            let fattrs = ftail.get(..fclose).unwrap_or_default();
+            let text = ftail.get(fclose + 1..).unwrap_or_default();
+            let name = text.get(..text.find('<').unwrap_or(text.len())).unwrap_or_default().trim();
+            fonts = text;
+            if !name_ends(ftail) || name.is_empty() {
+                continue;
+            }
+            if attribute(fattrs, "fallbackFor").is_some_and(|f| f != "sans-serif") {
+                continue;
+            }
+            let index = attribute(fattrs, "index").and_then(|i| i.trim().parse().ok()).unwrap_or(0);
+            let file = (dir.join(name), index);
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        if !files.is_empty() {
+            out.push(Fallback { faces: FallbackFaces::Files(files), langs });
+        }
+    }
+    out
+}
+
 /// The ending a font file of `bytes` takes: a collection's, OpenType's with CFF outlines, else
 /// TrueType's.
 fn sniffed_ending(bytes: &[u8]) -> &'static str {
@@ -223,10 +407,23 @@ impl Session {
     pub fn use_system_fonts(&self) -> u32 {
         let before = fonts::generation();
         let n: usize = system_font_folders().iter().map(|d| fonts::register_folder(d, SYSTEM_DEPTH)).sum();
+        fonts::set_fallbacks(system_fallbacks());
+        log::info!("{n} system font faces, {} fallback families", fonts::fallback_list().len());
         if fonts::generation() != before {
             self.edit(|e| e.redraw_texts());
         }
         u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// The reader's languages, the first preferred (BCP 47 tags such as "ja-JP"): where several
+    /// of the platform's fallback families have a character a text's font lacks, the one for the
+    /// reader's language draws it. Texts are drawn again when it changes anything.
+    pub fn set_languages(&self, languages: Vec<String>) {
+        let before = fonts::generation();
+        fonts::set_languages(languages);
+        if fonts::generation() != before {
+            self.edit(|e| e.redraw_texts());
+        }
     }
 
     /// Import Font: the font files a picker handed over (TrueType, OpenType, collections),
@@ -447,6 +644,162 @@ mod tests {
         assert!(!dirs.is_empty());
         if cfg!(target_os = "windows") {
             assert!(dirs[0].ends_with("Fonts"));
+            let list = system_fallbacks();
+            assert_eq!(list[0], Fallback::family("Segoe UI", &[]));
+            assert!(list.contains(&Fallback::family("Yu Gothic UI", &["ja"])));
         }
+    }
+
+    #[test]
+    fn android_s_fallback_families_are_read_from_its_font_configuration() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<familyset version="23">
+    <!-- the first is the default; named families aren't fallbacks -->
+    <family name="sans-serif">
+        <font weight="400" style="normal">Sans-Regular.ttf</font>
+    </family>
+    <alias name="arial" to="sans-serif" />
+    <family-list name="cursive">
+        <family><font weight="400" style="normal">Hand.ttf</font></family>
+    </family-list>
+    <!-- <family lang="und-Xxxx"><font>Commented.ttf</font></family> -->
+    <family lang="und-Arab" variant="elegant">
+        <font weight="400" style="normal" postScriptName="ArabicSans">
+            Arabic-Regular.ttf
+        </font>
+        <font weight="700" style="normal">Arabic-Bold.ttf</font>
+        <font weight="400" style="normal" fallbackFor="serif">ArabicSerif-Regular.ttf</font>
+    </family>
+    <family lang="und-Geor,und-Geok">
+        <font weight="400" style="normal">Georgian-VF.ttf
+            <axis tag="wght" stylevalue="400"/>
+        </font>
+        <font weight="700" style="normal">Georgian-VF.ttf
+            <axis tag="wght" stylevalue="700"/>
+        </font>
+    </family>
+    <family lang="zh-Hans">
+        <font weight="400" style="normal" index="2">CJK-Regular.ttc</font>
+    </family>
+    <family lang="ja">
+        <font weight="400" style="normal" index='0'>CJK-Regular.ttc</font>
+    </family>
+    <family><font weight="400" style="normal">Emoji.ttf</font></family>
+</familyset>
+"#;
+        let dir = Path::new("/system/fonts");
+        let list = android_fallbacks(xml, dir);
+        let files = |f: &Fallback| match &f.faces {
+            FallbackFaces::Files(files) => files
+                .iter()
+                .map(|(p, i)| (p.file_name().unwrap().to_string_lossy().into_owned(), *i))
+                .collect::<Vec<_>>(),
+            FallbackFaces::Family(_) => panic!("by file"),
+        };
+        type Family = (Vec<(String, u32)>, Vec<String>);
+        let got: Vec<Family> = list.iter().map(|f| (files(f), f.langs.clone())).collect();
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            [
+                (vec![("Arabic-Regular.ttf".into(), 0), ("Arabic-Bold.ttf".into(), 0)], s(&["und-Arab"])),
+                (vec![("Georgian-VF.ttf".into(), 0)], s(&["und-Geor", "und-Geok"])),
+                (vec![("CJK-Regular.ttc".into(), 2)], s(&["zh-Hans"])),
+                (vec![("CJK-Regular.ttc".into(), 0)], s(&["ja"])),
+                (vec![("Emoji.ttf".into(), 0)], vec![]),
+            ]
+        );
+        let FallbackFaces::Files(f) = &list[0].faces else { panic!() };
+        assert_eq!(f[0].0, dir.join("Arabic-Regular.ttf"));
+        // nothing to read: none
+        assert!(android_fallbacks("", dir).is_empty());
+        assert!(android_fallbacks("<family lang=\"x\"><font>", dir).is_empty());
+    }
+
+    #[test]
+    fn a_text_in_a_font_without_latin_letters_draws_them_in_the_interface_font() {
+        // a font of our own holding Greek letters alone (as a Hebrew-only font holds no Latin)
+        let dir = temp_dir("nolatin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let greek: Vec<(u32, char)> = ('Α'..='Ω').filter(|c| *c != '\u{03A2}').map(|c| (u32::from(c), c)).collect();
+        let bytes = fonts::remapped_copy(BUILT_IN[0], &greek, ("Tc No Latin", "Regular", "TcNoLatin-Regular")).unwrap();
+        std::fs::write(dir.join("TcNoLatin-Regular.ttf"), bytes).unwrap();
+        let s = with_text();
+        s.set_font_folder(dir.to_string_lossy().into_owned());
+        let i = s.edit(|e| e.selected_drawing_layer());
+        let set_font = |name: &str| {
+            s.edit(|e| {
+                let d = e.current_drawing_mut().unwrap();
+                d.layers[i].text.as_mut().unwrap().font = name.into();
+                d.layers[i].redraw();
+                (d.layers[i].pixels.clone(), d.layers[i].text.as_ref().unwrap().laid.clone())
+            })
+        };
+        let (ours, laid) = set_font("TcNoLatin-Regular");
+        let (inter, _) = set_font("Inter-Regular");
+        // "Hi" in the interface font, pixel for pixel; no glyph the font's missing one
+        assert!(!ours.is_clear());
+        assert_eq!(ours, inter);
+        assert!(laid.lines[0].glyphs.iter().all(|g| g.id != 0 && g.face == 1));
+        assert_eq!(laid.faces[0].entry.family, "Tc No Latin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fallback on this machine's own fonts (`cargo test -p tooncraft-core --lib --
+    /// --ignored fallback_on_this_machine --nocapture`): a Hebrew-only system font and text in
+    /// several scripts, the face each character came from and the missing-glyph boxes left.
+    #[test]
+    #[ignore = "reads the machine's own fonts"]
+    fn fallback_on_this_machine() {
+        let s = Session::new();
+        let started = std::time::Instant::now();
+        let n = s.use_system_fonts();
+        println!("{n} system faces in {:?}; {} fallback families", started.elapsed(), fonts::fallback_list().len());
+        let primary = ["MiriamCLM-Book", "Miriam CLM", "Inter-Regular"]
+            .iter()
+            .find_map(|name| fonts::find(name).or_else(|| fonts::family_faces(name).into_iter().next()))
+            .unwrap();
+        let latin = ('A'..='Z').chain('a'..='z').filter(|c| primary.covers(*c)).count();
+        let total: u32 = primary.coverage().iter().map(|(a, b)| b - a + 1).sum();
+        println!("{} ({}): {total} characters, {latin} of 52 Latin letters", primary.postscript, primary.family);
+        let font = fonts::resolve(&primary.postscript).unwrap();
+        let text = "Hello שלום 123 Привет Ελληνικά 日本語 中文 한국어 ไทย العربية हिन्दी ✓→ 😀";
+        for langs in [vec![], vec!["ja-JP".to_owned()], vec!["zh-TW".to_owned()]] {
+            fonts::set_languages(langs.clone());
+            let started = std::time::Instant::now();
+            let l = tooncraft_engine::text::layout::lay_out(
+                text,
+                &font,
+                &tooncraft_engine::text::layout::Setting {
+                    size: 40.0,
+                    letter_spacing: 0.0,
+                    line_spacing: 1.0,
+                    wrap: None,
+                    align: tooncraft_engine::text::TextAlign::Left,
+                    stroke: 0.0,
+                },
+            );
+            let took = started.elapsed();
+            let glyphs: Vec<_> = l.lines.iter().flat_map(|l| l.glyphs.clone()).collect();
+            let boxes: Vec<char> = glyphs
+                .iter()
+                .filter(|g| g.id == 0 && g.face != tooncraft_engine::text::layout::NO_FACE)
+                .filter_map(|g| text.get(g.byte..).and_then(|t| t.chars().next()))
+                .collect();
+            println!("languages {langs:?}: laid out in {took:?}; {} glyphs, boxes {boxes:?}", glyphs.len());
+            let mut runs: Vec<(String, String)> = Vec::new();
+            for g in &glyphs {
+                let c = text.get(g.byte..).and_then(|t| t.chars().next()).unwrap_or(' ');
+                let face = l.faces.get(usize::from(g.face)).map_or("(none)".to_owned(), |f| f.entry.family.clone());
+                match runs.last_mut() {
+                    Some((f, chars)) if *f == face => chars.push(c),
+                    _ => runs.push((face, c.to_string())),
+                }
+            }
+            for (face, chars) in runs {
+                println!("  {face}: {chars}");
+            }
+        }
+        fonts::set_languages(Vec::new());
     }
 }

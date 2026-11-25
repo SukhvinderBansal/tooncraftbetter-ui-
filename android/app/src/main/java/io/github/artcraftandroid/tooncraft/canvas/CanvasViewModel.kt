@@ -179,6 +179,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
         if (memory.availMem > 0) session.setDeviceMemory(memory.availMem.toULong())
         session.setFontFolder(File(app.filesDir, "Fonts").absolutePath)
+        // the reader's languages: which of the system's fallback fonts draws characters a font lacks
+        session.setLanguages(android.os.LocaleList.getDefault().toLanguageTags().split(",").filter { it.isNotBlank() })
         Thread {
             if (session.useSystemFonts() > 0u) android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
         }.start()

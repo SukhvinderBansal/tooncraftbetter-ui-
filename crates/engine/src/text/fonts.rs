@@ -9,11 +9,16 @@
 //! system's fonts where the platform lets us read them. A registered file's names are read from
 //! its header and name tables alone; the rest of it only when the face is first drawn. The name a
 //! layer keeps is never changed, so files keep it.
+//!
+//! A character the font lacks is drawn by another face, as the system's text engine falls back:
+//! the interface font (Inter, at the weight asked for) first, then the platform's own fallback
+//! faces in its order (those for the reader's languages first where several have it), then any
+//! face we have that holds it. Only when none does is the font's own missing-glyph box drawn.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 use ttf_parser::{Face, GlyphId, PlatformId, Tag, name_id};
@@ -73,6 +78,8 @@ const MOST_TABLE: u32 = 1 << 20;
 const MOST_FILE: u64 = 512 << 20;
 /// The most files looked at in one folder's tree.
 const MOST_FILES: usize = 20_000;
+/// The most bytes read of a character map while finding what a face holds.
+const MOST_CMAP: u32 = 16 << 20;
 
 /// Where a face's file is.
 enum Source {
@@ -96,6 +103,16 @@ pub struct FaceEntry {
     /// Its pair kerning's lookups (the `kern` feature's), in the order they apply; read when it
     /// is first kerned.
     kern_lookups: OnceLock<Vec<u16>>,
+    /// The characters it has a glyph for, as ranges of codes (first, last), in order; read from
+    /// its character map when first asked (its file isn't read whole for it).
+    coverage: OnceLock<Box<[(u32, u32)]>>,
+}
+
+/// Faces are the same face only as the same entry (each is registered once).
+impl PartialEq for FaceEntry {
+    fn eq(&self, o: &FaceEntry) -> bool {
+        std::ptr::eq(self, o)
+    }
 }
 
 impl std::fmt::Debug for FaceEntry {
@@ -123,6 +140,7 @@ impl FaceEntry {
             weight: info.weight,
             italic: info.italic,
             kern_lookups: OnceLock::new(),
+            coverage: OnceLock::new(),
         }
     }
 
@@ -173,6 +191,30 @@ impl FaceEntry {
     /// The pair kerning between glyphs `a` and `b` in font units: what moves `b` after `a`.
     pub fn kerning(&self, face: &Face, a: GlyphId, b: GlyphId) -> i32 {
         pair_kerning(face, self.kern_lookups.get_or_init(|| kern_lookups(face)), a, b)
+    }
+
+    /// The characters it has a glyph for, as ranges of codes (first, last), in order.
+    pub fn coverage(&self) -> &[(u32, u32)] {
+        self.coverage.get_or_init(|| {
+            let ranges = match &self.source {
+                Source::Built(b) => read_coverage(&mut &b[..], self.index),
+                Source::File { path, loaded } => match loaded.get().and_then(|b| b.as_deref()) {
+                    Some(b) => read_coverage(&mut &b[..], self.index),
+                    None => {
+                        std::fs::File::open(path).map(|mut f| read_coverage(&mut f, self.index)).unwrap_or_default()
+                    }
+                },
+            };
+            ranges.into_boxed_slice()
+        })
+    }
+
+    /// Whether it has a glyph for `c`.
+    pub fn covers(&self, c: char) -> bool {
+        let c = u32::from(c);
+        let ranges = self.coverage();
+        let i = ranges.partition_point(|&(_, last)| last < c);
+        ranges.get(i).is_some_and(|&(first, _)| first <= c)
     }
 }
 
@@ -359,6 +401,53 @@ fn pick_name(names: ttf_parser::name::Names, ids: &[u16]) -> Option<String> {
     })
 }
 
+/// The characters face `index` of a font file has a glyph for (in its Unicode character maps), as
+/// ranges of codes (first, last), in order: read from its table directory and character map alone.
+fn read_coverage(src: &mut impl Parts, index: u32) -> Vec<(u32, u32)> {
+    let Some(head) = src.part(0, 12) else { return Vec::new() };
+    let at = if head.get(..4) == Some(b"ttcf".as_slice()) {
+        match src.part(12 + index.min(MOST_FACES) * 4, 4).and_then(|b| be32(&b, 0)) {
+            Some(at) => at,
+            None => return Vec::new(),
+        }
+    } else {
+        0
+    };
+    let Some(dir) = src.part(at, 12) else { return Vec::new() };
+    let tables = u32::from(be16(&dir, 4).unwrap_or(0));
+    let Some(records) = at.checked_add(12).and_then(|r| src.part(r, tables * 16)) else { return Vec::new() };
+    let Some((offset, len)) = records
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find(|r| r.starts_with(b"cmap"))
+        .and_then(|r| Some((be32(r, 8)?, be32(r, 12)?.min(MOST_CMAP))))
+    else {
+        return Vec::new();
+    };
+    let Some(data) = src.part(offset, len) else { return Vec::new() };
+    let Some(cmap) = ttf_parser::cmap::Table::parse(&data) else { return Vec::new() };
+    let mut codes: Vec<u32> = Vec::new();
+    for sub in cmap.subtables.into_iter().filter(ttf_parser::cmap::Subtable::is_unicode) {
+        sub.codepoints(|c| {
+            // listed codes may still map to the missing glyph
+            if sub.glyph_index(c).is_some() && codes.len() < 0x11_0000 {
+                codes.push(c);
+            }
+        });
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for c in codes {
+        match ranges.last_mut() {
+            Some(last) if last.1.checked_add(1) == Some(c) => last.1 = c,
+            _ => ranges.push((c, c)),
+        }
+    }
+    ranges
+}
+
 /// The faces font file `bytes` holds that we can draw (none: not a font of ours).
 pub fn faces_in(bytes: &[u8]) -> Vec<FaceInfo> {
     let mut src = bytes;
@@ -541,6 +630,49 @@ pub fn renamed_copy(bytes: &[u8], family: &str, style: &str, postscript: &str) -
     Some(out)
 }
 
+/// A copy of font file `bytes` (of one face) named otherwise (see [`renamed_copy`]) whose character
+/// map holds only `map`: each code drawn by the glyph the file draws its character with. For tests
+/// and sample files: a face of our own that lacks Latin letters, or has a script of its own.
+pub fn remapped_copy(
+    bytes: &[u8],
+    map: &[(u32, char)],
+    (family, style, postscript): (&str, &str, &str),
+) -> Option<Vec<u8>> {
+    let face = Face::parse(bytes, 0).ok()?;
+    let mut groups: Vec<(u32, u16)> =
+        map.iter().filter_map(|&(code, c)| Some((code, face.glyph_index(c)?.0))).collect();
+    groups.sort_unstable();
+    groups.dedup_by_key(|g| g.0);
+    // a character map of one subtable: Windows, Unicode's full range, format 12, a group a code
+    let mut table = Vec::new();
+    for v in [0u16, 1, 3, 10] {
+        table.extend(v.to_be_bytes());
+    }
+    table.extend(12u32.to_be_bytes());
+    let count = u32::try_from(groups.len()).ok()?;
+    table.extend(12u16.to_be_bytes());
+    table.extend(0u16.to_be_bytes());
+    table.extend((16 + 12 * count).to_be_bytes());
+    table.extend(0u32.to_be_bytes());
+    table.extend(count.to_be_bytes());
+    for (code, glyph) in groups {
+        for v in [code, code, u32::from(glyph)] {
+            table.extend(v.to_be_bytes());
+        }
+    }
+    let mut out = renamed_copy(bytes, family, style, postscript)?;
+    let tables = usize::from(be16(&out, 4)?);
+    let record = (0..tables).map(|i| 12 + i * 16).find(|&r| out.get(r..r + 4) == Some(b"cmap".as_slice()))?;
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+    let offset = u32::try_from(out.len()).ok()?;
+    out.extend(&table);
+    out.get_mut(record + 8..record + 12)?.copy_from_slice(&offset.to_be_bytes());
+    out.get_mut(record + 12..record + 16)?.copy_from_slice(&u32::try_from(table.len()).ok()?.to_be_bytes());
+    Some(out)
+}
+
 /// What a font name draws with.
 #[derive(Clone, Copy, Debug)]
 pub struct Font {
@@ -686,6 +818,200 @@ pub fn legacy_name(typeface: &str, weight: i64, italic: bool) -> String {
         .into_iter()
         .find(|f| i64::from(f.weight) == w && f.italic == italic)
         .map_or_else(|| typeface.to_owned(), |f| f.postscript.clone())
+}
+
+/// The faces of one of the platform's fallback families: a family by its name, or font files'
+/// faces (each a file and its place in it; one family's weights and slants).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FallbackFaces {
+    Family(String),
+    Files(Vec<(PathBuf, u32)>),
+}
+
+/// One of the platform's fallback families, and the languages it is for (BCP 47 tags such as
+/// "ja" or "zh-Hans"; none, or only script tags such as "und-Arab": any reader's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fallback {
+    pub faces: FallbackFaces,
+    pub langs: Vec<String>,
+}
+
+impl Fallback {
+    pub fn family(name: &str, langs: &[&str]) -> Fallback {
+        Fallback {
+            faces: FallbackFaces::Family(name.to_owned()),
+            langs: langs.iter().map(|l| (*l).to_owned()).collect(),
+        }
+    }
+}
+
+/// The platform's fallback families and the reader's languages, the faces they come to, and what
+/// each character asked for came to (at a weight and slant), for the registry's generation.
+#[derive(Default)]
+struct Fallbacks {
+    list: Vec<Fallback>,
+    languages: Vec<String>,
+    generation: Option<u64>,
+    resolved: Vec<(Vec<&'static FaceEntry>, usize)>,
+    found: HashMap<(char, u16, bool), Option<&'static FaceEntry>>,
+}
+
+/// The most characters whose fallback is remembered.
+const MOST_FOUND: usize = 200_000;
+
+fn fallbacks() -> std::sync::MutexGuard<'static, Fallbacks> {
+    static FALLBACKS: OnceLock<Mutex<Fallbacks>> = OnceLock::new();
+    FALLBACKS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sets the platform's fallback families, in its order: what draws a character a font lacks
+/// (after the interface font). Texts laid out already may draw otherwise (see [`generation`]).
+pub fn set_fallbacks(list: Vec<Fallback>) {
+    let mut fb = fallbacks();
+    if fb.list == list {
+        return;
+    }
+    fb.list = list;
+    drop(fb);
+    write().generation += 1;
+}
+
+/// The platform's fallback families, as set.
+pub fn fallback_list() -> Vec<Fallback> {
+    fallbacks().list.clone()
+}
+
+/// Sets the reader's languages, the first preferred (BCP 47 tags, "ja-JP", "zh-Hant-TW"): where
+/// several fallback families have a character, the one for the reader's language draws it (Han
+/// characters are drawn as the reader's language writes them).
+pub fn set_languages(languages: Vec<String>) {
+    let mut fb = fallbacks();
+    if fb.languages == languages {
+        return;
+    }
+    fb.languages = languages;
+    drop(fb);
+    write().generation += 1;
+}
+
+/// A language tag as compared: lower case with hyphens, a Chinese one with its script ("zh-TW" is
+/// "zh-hant", "zh-CN" and "zh" are "zh-hans").
+fn language_key(tag: &str) -> String {
+    let t = tag.trim().replace('_', "-").to_lowercase();
+    let mut parts = t.split('-');
+    let base = parts.next().unwrap_or_default();
+    if base != "zh" {
+        return t;
+    }
+    let rest: Vec<&str> = parts.collect();
+    let script =
+        if rest.contains(&"hant") || rest.iter().any(|p| matches!(*p, "tw" | "hk" | "mo")) { "hant" } else { "hans" };
+    format!("zh-{script}")
+}
+
+/// How well a family for languages `langs` suits a reader of `preferred` (lower is better):
+/// 2k for the reader's k-th language exactly, 2k + 1 for its language alone; past them all for
+/// a family for no language of the reader's.
+fn language_score(langs: &[String], preferred: &[String]) -> usize {
+    let mut best = usize::MAX;
+    for (k, p) in preferred.iter().enumerate().take(32) {
+        let p = language_key(p);
+        let p_base = p.split('-').next().unwrap_or_default();
+        for l in langs {
+            let l = language_key(l);
+            let l_base = l.split('-').next().unwrap_or_default();
+            if l_base == "und" || l_base.is_empty() {
+                continue;
+            }
+            if l == p {
+                best = best.min(2 * k);
+            } else if l_base == p_base {
+                best = best.min(2 * k + 1);
+            }
+        }
+    }
+    best
+}
+
+/// The face of `faces` nearest a weight and slant: the slant asked for first, then the nearest
+/// weight (the lighter of two as near), then the first.
+fn nearest_of(faces: &[&'static FaceEntry], weight: u16, italic: bool) -> Option<&'static FaceEntry> {
+    faces
+        .iter()
+        .copied()
+        .min_by_key(|f| (f.italic != italic, (i32::from(f.weight) - i32::from(weight)).abs(), f.weight))
+}
+
+/// The face that draws character `c` when the font drawing a text lacks it, near weight `weight`
+/// and slant `italic`: the interface font (Inter) if it has it; else the platform's fallback
+/// families that have it, the one for the reader's first language among them, else the first;
+/// else any face registered that has it (the face of its family nearest the weight). None when
+/// no face has it.
+pub fn fallback_face(c: char, weight: u16, italic: bool) -> Option<&'static FaceEntry> {
+    let generation = generation();
+    let mut fb = fallbacks();
+    if fb.generation != Some(generation) {
+        let r = read();
+        let resolved = fb
+            .list
+            .iter()
+            .map(|f| {
+                let faces: Vec<&'static FaceEntry> = match &f.faces {
+                    FallbackFaces::Family(name) => r.faces.iter().copied().filter(|e| e.family == *name).collect(),
+                    FallbackFaces::Files(files) => r
+                        .faces
+                        .iter()
+                        .copied()
+                        .filter(|e| files.iter().any(|(p, i)| e.path() == Some(p.as_path()) && e.index == *i))
+                        .collect(),
+                };
+                (faces, language_score(&f.langs, &fb.languages))
+            })
+            .filter(|(faces, _)| !faces.is_empty())
+            .collect();
+        drop(r);
+        fb.resolved = resolved;
+        fb.found.clear();
+        fb.generation = Some(generation);
+    }
+    if let Some(found) = fb.found.get(&(c, weight, italic)) {
+        return *found;
+    }
+    let found = choose_fallback(c, weight, italic, &fb.resolved);
+    if fb.found.len() < MOST_FOUND {
+        fb.found.insert((c, weight, italic), found);
+    }
+    found
+}
+
+fn choose_fallback(
+    c: char,
+    weight: u16,
+    italic: bool,
+    resolved: &[(Vec<&'static FaceEntry>, usize)],
+) -> Option<&'static FaceEntry> {
+    if let Some(inter) = nearest(weight).filter(|f| f.covers(c)) {
+        return Some(inter);
+    }
+    let mut best: Option<(usize, &'static FaceEntry)> = None;
+    for (faces, score) in resolved {
+        if best.is_some_and(|(s, _)| s <= *score) {
+            continue;
+        }
+        if let Some(face) = nearest_of(faces, weight, italic).filter(|f| f.covers(c)) {
+            best = Some((*score, face));
+        } else if let Some(face) = faces.iter().copied().find(|f| f.covers(c)) {
+            // a weight of the family that has it, where the nearest doesn't
+            best = Some((*score, face));
+        }
+    }
+    if let Some((_, face)) = best {
+        return Some(face);
+    }
+    let r = read();
+    let first = r.faces.iter().copied().find(|f| f.covers(c))?;
+    let family: Vec<&'static FaceEntry> = r.faces.iter().copied().filter(|f| f.family == first.family).collect();
+    Some(nearest_of(&family, weight, italic).filter(|f| f.covers(c)).unwrap_or(first))
 }
 
 #[cfg(test)]
@@ -907,6 +1233,108 @@ mod tests {
         assert_eq!(legacy_name("Tc Folder", 500, false), "TcFolder-Medium");
         assert_eq!(register_folder(&dir, 2), 0, "nothing new the second time");
         assert_eq!(register_folder(&dir.join("missing"), 3), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes a copy of built-in face `src` named `postscript` (family `family`, style `style`)
+    /// holding only `map` into a file of `dir` and registers it.
+    fn remapped(dir: &Path, src: &[u8], map: &[(u32, char)], names: (&str, &str, &str)) -> &'static FaceEntry {
+        let path = dir.join(format!("{}.ttf", names.2));
+        std::fs::write(&path, remapped_copy(src, map, names).unwrap()).unwrap();
+        register_file(&path)[0]
+    }
+
+    #[test]
+    fn a_face_s_characters_are_read_from_its_character_map_alone() {
+        let inter = &built_in()[0];
+        assert!(inter.covers('A') && inter.covers('é') && inter.covers('Ж') && inter.covers('Ω'));
+        assert!(!inter.covers('\u{05D0}') && !inter.covers('\u{4E00}'), "no Hebrew, no Han");
+        let count: u32 = inter.coverage().iter().map(|(a, b)| b - a + 1).sum();
+        assert!(count > 2000, "{count} characters");
+        assert!(inter.coverage().windows(2).all(|w| w[0].1 + 1 < w[1].0), "ranges in order, apart");
+        // a registered file's character map is read without the rest of the file
+        let dir = temp_dir("coverage");
+        let map = [(0x0531, 'A'), (0x0532, 'B'), (0x0534, 'C')];
+        let entry = remapped(&dir, INTER_REGULAR, &map, ("Tc Cover", "Regular", "TcCover-Regular"));
+        assert_eq!(entry.coverage(), &[(0x0531, 0x0532), (0x0534, 0x0534)]);
+        assert!(!entry.is_loaded());
+        assert!(entry.covers('\u{0532}') && !entry.covers('\u{0533}') && !entry.covers('A'));
+        // a collection's second face, by its own map
+        let both = collection(&[
+            remapped_copy(INTER_REGULAR, &[(0x0535, 'A')], ("Tc Cover Two", "Regular", "TcCoverTwo-Regular")).unwrap(),
+            remapped_copy(INTER_BOLD, &[(0x0536, 'A')], ("Tc Cover Two", "Bold", "TcCoverTwo-Bold")).unwrap(),
+        ]);
+        let path = dir.join("two.ttc");
+        std::fs::write(&path, both).unwrap();
+        let faces = register_file(&path);
+        assert_eq!(faces[1].coverage(), &[(0x0536, 0x0536)]);
+        assert_eq!(faces[0].coverage(), &[(0x0535, 0x0535)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn languages_are_matched_by_tag_then_by_language() {
+        let s = |langs: &[&str], preferred: &[&str]| {
+            let l: Vec<String> = langs.iter().map(|x| (*x).to_owned()).collect();
+            let p: Vec<String> = preferred.iter().map(|x| (*x).to_owned()).collect();
+            language_score(&l, &p)
+        };
+        assert_eq!(s(&["ja"], &["ja"]), 0);
+        assert_eq!(s(&["ja"], &["ja-JP"]), 1);
+        assert_eq!(s(&["ko"], &["en-US", "ko-KR"]), 3);
+        assert_eq!(s(&["zh-Hant"], &["zh-TW"]), 0, "Taiwan writes traditional characters");
+        assert_eq!(s(&["zh-Hant"], &["zh-Hant-HK"]), 0);
+        assert_eq!(s(&["zh-Hans"], &["zh_CN"]), 0);
+        assert_eq!(s(&["zh-Hans"], &["zh"]), 0);
+        assert_eq!(s(&["zh-Hans"], &["zh-TW"]), 1);
+        // script-only families and families for no language of the reader's: past them all
+        assert_eq!(s(&["und-Arab"], &["ar"]), usize::MAX);
+        assert_eq!(s(&[], &["ja"]), usize::MAX);
+        assert_eq!(s(&["ja"], &[]), usize::MAX);
+    }
+
+    #[test]
+    fn a_character_a_font_lacks_comes_from_the_interface_font_then_the_platform_s_families() {
+        // Latin from Inter, at the weight asked for (the lighter of two as near)
+        assert_eq!(fallback_face('A', 400, false), Some(&built_in()[0]));
+        assert_eq!(fallback_face('A', 700, true), Some(&built_in()[3]));
+        assert_eq!(fallback_face('A', 650, false), Some(&built_in()[2]));
+        assert_eq!(fallback_face('A', 100, false), Some(&built_in()[0]));
+        // a character no face has: none
+        assert_eq!(fallback_face('\u{10FFFD}', 400, false), None);
+        // Thai letters in three faces of two families: one for Japanese readers (two weights),
+        // one for Korean ones; the second family lacks one of them
+        let dir = temp_dir("fallbacks");
+        let thai = |n: u32| (0x0E00 + 1..=0x0E00 + n).map(|c| (c, 'A')).collect::<Vec<_>>();
+        let ja = remapped(&dir, INTER_REGULAR, &thai(3), ("Tc Fall Ja", "Regular", "TcFallJa-Regular"));
+        let ja_bold = remapped(&dir, INTER_BOLD, &thai(3), ("Tc Fall Ja", "Bold", "TcFallJa-Bold"));
+        let ko = remapped(&dir, INTER_REGULAR, &thai(2), ("Tc Fall Ko", "Regular", "TcFallKo-Regular"));
+        let (k1, k3) = ('\u{0E01}', '\u{0E03}');
+        // no families set: the first face registered that has it (of its family, the nearest weight)
+        assert_eq!(fallback_face(k1, 400, false), Some(ja));
+        assert_eq!(fallback_face(k1, 800, false), Some(ja_bold));
+        // the platform's families in their order
+        let g = generation();
+        set_fallbacks(vec![Fallback::family("Tc Fall Ko", &["ko"]), Fallback::family("Tc Fall Ja", &["ja"])]);
+        assert!(generation() > g, "texts laid out before may draw otherwise");
+        assert_eq!(fallback_list().len(), 2);
+        assert_eq!(fallback_face(k1, 400, false), Some(ko));
+        assert_eq!(fallback_face(k3, 400, false), Some(ja), "only the second has it");
+        // the reader's languages first
+        set_languages(vec!["ja-JP".into()]);
+        assert_eq!(fallback_face(k1, 400, false), Some(ja));
+        assert_eq!(fallback_face(k1, 700, false), Some(ja_bold));
+        set_languages(vec!["fr-FR".into(), "ko".into()]);
+        assert_eq!(fallback_face(k1, 400, false), Some(ko));
+        assert_eq!(fallback_face(k3, 400, false), Some(ja));
+        // a family by its files
+        set_languages(Vec::new());
+        let file = ja.path().unwrap().to_path_buf();
+        set_fallbacks(vec![Fallback { faces: FallbackFaces::Files(vec![(file, 0)]), langs: Vec::new() }]);
+        assert_eq!(fallback_face(k1, 700, false), Some(ja), "only that file is in the list");
+        // Latin still from Inter
+        assert_eq!(fallback_face('Q', 400, false), Some(&built_in()[0]));
+        set_fallbacks(Vec::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

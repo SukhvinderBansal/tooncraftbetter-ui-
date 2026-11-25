@@ -130,6 +130,40 @@ fn fonts_folder() -> PathBuf {
     projects_folder().with_file_name("Fonts")
 }
 
+/// The reader's languages as the system gives them (BCP 47 tags, the first preferred): Windows'
+/// locale; elsewhere `LANGUAGE`'s list, else `LC_ALL`, `LC_MESSAGES` or `LANG`.
+fn system_languages() -> Vec<String> {
+    #[cfg(windows)]
+    if let Some(tag) = windows_locale() {
+        return vec![tag];
+    }
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let tag = |v: &str| {
+        let t = v.split(['.', '@']).next().unwrap_or_default().replace('_', "-");
+        (!t.is_empty() && t != "C" && t != "POSIX").then_some(t)
+    };
+    if let Some(list) = var("LANGUAGE") {
+        let tags: Vec<String> = list.split(':').filter_map(tag).collect();
+        if !tags.is_empty() {
+            return tags;
+        }
+    }
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| var(k).and_then(|v| tag(&v))).into_iter().collect()
+}
+
+/// The user's locale on Windows ("ja-JP").
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_locale() -> Option<String> {
+    let mut name = [0u16; 85];
+    // SAFETY: the buffer is LOCALE_NAME_MAX_LENGTH long; the call writes at most that, and says
+    // how many characters it wrote (with the ending zero), 0 on failure
+    let n = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut name) };
+    let n = usize::try_from(n).ok().filter(|&n| n > 1)?;
+    let tag = String::from_utf16_lossy(name.get(..n - 1)?);
+    (!tag.is_empty()).then_some(tag)
+}
+
 /// Where movies are written for the system's decoder to read.
 fn video_cache_folder() -> PathBuf {
     std::env::temp_dir().join("tooncraft-videos")
@@ -258,6 +292,7 @@ impl ApplicationHandler for App {
         // the fonts text layers can name: those imported, then the system's (only their names
         // are read now), before a project is opened
         session.set_font_folder(fonts_folder().to_string_lossy().into_owned());
+        session.set_languages(system_languages());
         session.use_system_fonts();
         session.set_video_decoder(
             Arc::new(video_decode::Decoder::default()),

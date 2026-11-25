@@ -4,6 +4,10 @@
 //! the last word that fits, a word too long for a line broken between characters. Each line is a
 //! font line high (ascent, descent and gap) and the next starts that times the line spacing lower;
 //! the box is the width set, or the widest line's; lines sit left, centred or right in it.
+//!
+//! A character the font lacks is drawn by the face the fallback gives (see
+//! [`fonts::fallback_face`]) at the same size, on the same baseline; the lines keep the font's own
+//! height. Characters that only steer others (joiners, variation selectors) take no room.
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
@@ -93,10 +97,49 @@ fn hangs(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\u{3000}')
 }
 
+/// Whether `c` is drawn as nothing when no face has it: a control, or a character that only
+/// steers others (joiners, marks of direction, variation selectors, tags).
+pub fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            u32::from(c),
+            0x00AD
+                | 0x034F
+                | 0x061C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x206F
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFF8
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
+        )
+}
+
+/// The place in a layout's faces of a glyph that draws nothing.
+pub const NO_FACE: u16 = u16::MAX;
+
+/// A face a layout draws glyphs in: the font's own first, then the fallbacks it took, each with
+/// the slant it is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaidFace {
+    pub entry: &'static FaceEntry,
+    pub slant: f32,
+}
+
 /// One glyph placed on a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     pub id: u16,
+    /// The face it is drawn in: its place in the layout's faces ([`NO_FACE`] for none).
+    pub face: u16,
     /// Where it starts along its line, from the line's left.
     pub x: f32,
     /// How far on the next one starts (with the kerning and letter spacing).
@@ -138,6 +181,8 @@ pub struct TextLayout {
     pub pad: f32,
     /// The font size laid out with.
     pub size: f32,
+    /// The faces its glyphs are drawn in: the font's own first, then its fallbacks.
+    pub faces: Vec<LaidFace>,
 }
 
 impl TextLayout {
@@ -238,6 +283,8 @@ pub struct Setting {
 /// One character of a paragraph as shaped.
 struct Shaped {
     id: GlyphId,
+    /// Its face's place in the layout's faces ([`NO_FACE`] for none).
+    face: u16,
     c: char,
     byte: usize,
     /// Its own advance and the letter spacing.
@@ -248,21 +295,100 @@ struct Shaped {
     starts: bool,
 }
 
-fn shape(text: &str, from: usize, font: &Font, size: f32, tracking: f32, starts: &[usize]) -> Vec<Shaped> {
-    let Some(face) = font.face.face() else { return Vec::new() };
-    let scale = size / f32::from(face.units_per_em().max(1));
-    let mut out: Vec<Shaped> = text
-        .char_indices()
-        .map(|(i, c)| {
-            let id = face.glyph_index(c).unwrap_or(GlyphId(0));
-            let own = face.glyph_hor_advance(id).map_or(0.0, f32::from) * scale;
-            let byte = from + i;
-            Shaped { id, c, byte, advance: own + tracking, kern: 0.0, starts: starts.binary_search(&byte).is_ok() }
-        })
-        .collect();
+/// The faces a layout draws in, parsed, as they are taken: the font's own first.
+struct Faces {
+    laid: Vec<LaidFace>,
+    parsed: Vec<Face<'static>>,
+}
+
+impl Faces {
+    fn new(font: &Font) -> Option<Faces> {
+        let face = font.face.face()?;
+        Some(Faces { laid: vec![LaidFace { entry: font.face, slant: font.slant }], parsed: vec![face] })
+    }
+
+    /// The place of face `entry` among them, taken in now if it isn't (none if it can't be read).
+    fn place(&mut self, entry: &'static FaceEntry, slant: f32) -> Option<u16> {
+        if let Some(i) = self.laid.iter().position(|l| std::ptr::eq(l.entry, entry)) {
+            return u16::try_from(i).ok();
+        }
+        let i = u16::try_from(self.laid.len()).ok().filter(|&i| i < NO_FACE)?;
+        self.parsed.push(entry.face()?);
+        self.laid.push(LaidFace { entry, slant });
+        Some(i)
+    }
+
+    fn get(&self, i: u16) -> Option<&Face<'static>> {
+        self.parsed.get(usize::from(i))
+    }
+}
+
+/// The face and glyph that draw character `c` (after characters drawn in face `prev`): the font's
+/// own; else the fallback face the characters before it took, where it has it (a run the font
+/// lacks stays in one face, marks with their letters); else the fallback's; else a space's glyph
+/// for a tab, nothing for another invisible character, and the font's own missing glyph for any
+/// other.
+fn glyph_for(c: char, prev: Option<u16>, font: &Font, faces: &mut Faces) -> (u16, GlyphId) {
+    let own = |faces: &Faces, i: u16| faces.get(i).and_then(|f| f.glyph_index(c)).filter(|g| g.0 != 0);
+    if let Some(g) = own(faces, 0) {
+        return (0, g);
+    }
+    if let Some(p) = prev.filter(|&p| p != 0 && p != NO_FACE)
+        && let Some(g) = own(faces, p)
+    {
+        return (p, g);
+    }
+    if let Some(entry) = fonts::fallback_face(c, font.weight, font.italic) {
+        let slant = if font.italic && !entry.italic { fonts::STAND_IN_SLANT } else { 0.0 };
+        if let Some(i) = faces.place(entry, slant)
+            && let Some(g) = own(faces, i)
+        {
+            return (i, g);
+        }
+    }
+    if c == '\t' {
+        let space = faces.get(0).and_then(|f| f.glyph_index(' '));
+        return (0, space.unwrap_or(GlyphId(0)));
+    }
+    if is_invisible(c) {
+        return (NO_FACE, GlyphId(0));
+    }
+    (0, GlyphId(0))
+}
+
+fn shape(
+    text: &str,
+    from: usize,
+    (font, faces): (&Font, &mut Faces),
+    size: f32,
+    tracking: f32,
+    starts: &[usize],
+) -> Vec<Shaped> {
+    let mut out: Vec<Shaped> = Vec::with_capacity(text.len());
+    let mut prev: Option<u16> = None;
+    for (i, c) in text.char_indices() {
+        let (face, id) = glyph_for(c, prev, font, faces);
+        let own = faces.get(face).map_or(0.0, |f| {
+            let scale = size / f32::from(f.units_per_em().max(1));
+            f.glyph_hor_advance(id).map_or(0.0, f32::from) * scale
+        });
+        let byte = from + i;
+        // what draws nothing takes no room (nor any spacing)
+        let advance = if face == NO_FACE { 0.0 } else { own + tracking };
+        out.push(Shaped { id, face, c, byte, advance, kern: 0.0, starts: starts.binary_search(&byte).is_ok() });
+        if face != NO_FACE {
+            prev = Some(face);
+        }
+    }
+    // kerning between glyphs of one face
     for i in 1..out.len() {
-        let (Some(a), Some(b)) = (out.get(i - 1).map(|s| s.id), out.get(i).map(|s| s.id)) else { continue };
-        let k = font.face.kerning(&face, a, b) as f32 * scale;
+        let (Some(a), Some(b)) = (out.get(i - 1), out.get(i)) else { continue };
+        if a.face != b.face || a.face == NO_FACE {
+            continue;
+        }
+        let (Some(laid), Some(face)) = (faces.laid.get(usize::from(a.face)), faces.get(a.face)) else { continue };
+        let scale = size / f32::from(face.units_per_em().max(1));
+        let k = laid.entry.kerning(face, a.id, b.id) as f32 * scale;
         if let Some(prev) = out.get_mut(i - 1) {
             prev.kern = k;
         }
@@ -328,6 +454,7 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
         None => text,
     };
     let starts = characters(text);
+    let mut faces = Faces::new(font);
     // paragraphs: the runs between hard breaks (a CR LF one break), each but the last ending in one
     let mut paragraphs: Vec<(usize, usize, bool)> = Vec::new();
     let mut from = 0;
@@ -347,7 +474,10 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
     let mut lines = Vec::new();
     for (start, end, hard) in paragraphs {
         let para = text.get(start..end).unwrap_or_default();
-        let shaped = shape(para, start, font, size, tracking, &starts);
+        let shaped = match faces.as_mut() {
+            Some(faces) => shape(para, start, (font, faces), size, tracking, &starts),
+            None => Vec::new(),
+        };
         let ends = match wrap {
             Some(w) if !shaped.is_empty() => breaks(&shaped, w),
             _ => vec![shaped.len()],
@@ -363,7 +493,7 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
                 .map(|(j, s)| {
                     // the kerning toward a character on the next line doesn't count
                     let advance = s.advance + if j + 1 < run.len() { s.kern } else { 0.0 };
-                    let g = Glyph { id: s.id.0, x, advance, byte: s.byte };
+                    let g = Glyph { id: s.id.0, face: s.face, x, advance, byte: s.byte };
                     x += advance;
                     g
                 })
@@ -400,7 +530,8 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
     }
     let height = n.saturating_sub(1) as f32 * line_advance + line_height;
     let pad = if setting.stroke > 0.0 && setting.stroke.is_finite() { setting.stroke / 2.0 } else { 0.0 };
-    TextLayout { lines, width, height, line_height, line_advance, widest, pad, size }
+    let faces = faces.map(|f| f.laid).unwrap_or_default();
+    TextLayout { lines, width, height, line_height, line_advance, widest, pad, size, faces }
 }
 
 /// Collects a glyph's outline as closed subpaths, placed at `origin` (its baseline's start),
@@ -476,15 +607,18 @@ impl OutlineBuilder for Outline {
     }
 }
 
-/// Each glyph's outline of a laid-out text, placed in the box, in order.
-pub fn outlines(layout: &TextLayout, font: &Font) -> Vec<Vec<Subpath>> {
-    let Some(face) = font.face.face() else { return Vec::new() };
-    let scale = layout.size / f32::from(face.units_per_em().max(1));
+/// Each glyph's outline of a laid-out text, placed in the box, in order (in the face it was laid
+/// out in).
+pub fn outlines(layout: &TextLayout) -> Vec<Vec<Subpath>> {
+    let parsed: Vec<Option<Face<'static>>> = layout.faces.iter().map(|f| f.entry.face()).collect();
     let mut out = Vec::new();
     for line in &layout.lines {
         for g in &line.glyphs {
+            let at = usize::from(g.face);
+            let (Some(Some(face)), Some(laid)) = (parsed.get(at), layout.faces.get(at)) else { continue };
+            let scale = layout.size / f32::from(face.units_per_em().max(1));
             let origin = Vec2::new(line.x + g.x, line.baseline);
-            let mut o = Outline { origin, scale, slant: font.slant, subpaths: Vec::new(), run: Vec::new(), at: origin };
+            let mut o = Outline { origin, scale, slant: laid.slant, subpaths: Vec::new(), run: Vec::new(), at: origin };
             if face.outline_glyph(GlyphId(g.id), &mut o).is_some() {
                 o.close_run();
                 if !o.subpaths.is_empty() {
@@ -503,18 +637,18 @@ pub fn shows(c: Rgba) -> bool {
 
 /// Draws a laid-out text into `target`: each glyph filled with `fill` (none when it is clear) and
 /// then stroked with `stroke` along its outline, `layout.pad` × 2 wide, centred on it.
-pub fn draw(target: &mut Raster, layout: &TextLayout, font: &Font, fill: Rgba, stroke: Rgba) {
-    draw_mapped(target, layout, font, (fill, stroke), Affine::IDENTITY);
+pub fn draw(target: &mut Raster, layout: &TextLayout, fill: Rgba, stroke: Rgba) {
+    draw_mapped(target, layout, (fill, stroke), Affine::IDENTITY);
 }
 
 /// As [`draw`], the text moved, turned or scaled by `m` on its way into `target` (its stroke's
 /// width scaled with it).
-pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, font: &Font, (fill, stroke): (Rgba, Rgba), m: Affine) {
+pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, (fill, stroke): (Rgba, Rgba), m: Affine) {
     let clip = IRect::from_size(target.width(), target.height());
     let width = layout.pad * 2.0 * m.scale_factor();
     let stroked = width > 0.0 && shows(stroke);
     let identity = m == Affine::IDENTITY;
-    for subpaths in outlines(layout, font) {
+    for subpaths in outlines(layout) {
         let subpaths: Vec<Subpath> = if identity { subpaths } else { subpaths.iter().map(|p| p.mapped(m)).collect() };
         if shows(fill) {
             let cov = coverage(&flatten_all(&subpaths, FLATNESS), FillRule::NonZero, clip);
@@ -535,24 +669,25 @@ pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, font: &Font, (fill,
 }
 
 /// A name drawn in white on one line in face `entry` at `size` pixels, the characters it lacks in
-/// the first built-in face (as a list shows each typeface's name in its own): the picture
+/// the faces the fallback gives (as a list shows each typeface's name in its own): the picture
 /// (premultiplied RGBA, row by row) as wide as the line and as tall as the face's ascent and
 /// descent. Reads the face's file without keeping it.
 pub fn draw_name(entry: &FaceEntry, text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
     let size = if size.is_finite() { size.clamp(1.0, 512.0) } else { return None };
-    let spare = fonts::built_in().first()?;
-    entry.with_face(|face| spare.with_face(|spare| name_picture(face, spare, text, size)).flatten()).flatten()
+    entry.with_face(|face| name_picture(face, (entry.weight, entry.italic), text, size)).flatten()
 }
 
-fn name_picture(face: &Face, spare: &Face, text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+fn name_picture(face: &Face, (weight, italic): (u16, bool), text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
     let scale_of = |f: &Face| size / f32::from(f.units_per_em().max(1));
     let scale = scale_of(face);
     let ascent = f32::from(face.ascender()) * scale;
     let descent = -f32::from(face.descender()) * scale;
     let (ascent, descent) = if ascent + descent > size * 0.5 { (ascent, descent) } else { (size * 0.8, size * 0.2) };
     let lookups = fonts::kern_lookups(face);
-    // each character's glyph and where it starts: the face's own, else the spare's
-    let mut placed: Vec<(bool, GlyphId, f32)> = Vec::new();
+    // each character's glyph and where it starts: the face's own (none: `spares`' place), else the
+    // fallback's
+    let mut spares: Vec<(&'static FaceEntry, Face<'static>)> = Vec::new();
+    let mut placed: Vec<(Option<usize>, GlyphId, f32)> = Vec::new();
     let mut x = 0.0f32;
     let mut prev: Option<GlyphId> = None;
     for c in text.chars().take(200) {
@@ -560,22 +695,42 @@ fn name_picture(face: &Face, spare: &Face, text: &str, size: f32) -> Option<(u32
             if let Some(p) = prev {
                 x += fonts::pair_kerning(face, &lookups, p, g) as f32 * scale;
             }
-            placed.push((true, g, x));
+            placed.push((None, g, x));
             x += face.glyph_hor_advance(g).map_or(0.0, f32::from) * scale;
             prev = Some(g);
-        } else {
-            let g = spare.glyph_index(c).unwrap_or(GlyphId(0));
-            placed.push((false, g, x));
-            x += spare.glyph_hor_advance(g).map_or(0.0, f32::from) * scale_of(spare);
-            prev = None;
+            continue;
+        }
+        prev = None;
+        let spare = fonts::fallback_face(c, weight, italic).and_then(|entry| {
+            if let Some(i) = spares.iter().position(|(e, _)| std::ptr::eq(*e, entry)) {
+                return Some(i);
+            }
+            spares.push((entry, entry.face()?));
+            Some(spares.len() - 1)
+        });
+        let found = spare.and_then(|i| Some((i, spares.get(i)?.1.glyph_index(c).filter(|g| g.0 != 0)?)));
+        match found {
+            Some((i, g)) => {
+                placed.push((Some(i), g, x));
+                let f = spares.get(i).map(|(_, f)| f);
+                x += f.map_or(0.0, |f| f.glyph_hor_advance(g).map_or(0.0, f32::from) * scale_of(f));
+            }
+            None if is_invisible(c) => {}
+            None => {
+                placed.push((None, GlyphId(0), x));
+                x += face.glyph_hor_advance(GlyphId(0)).map_or(0.0, f32::from) * scale;
+            }
         }
     }
     let width = x.ceil().clamp(1.0, 4096.0) as u32;
     let height = (ascent + descent).ceil().clamp(1.0, 2048.0) as u32;
     let mut r = Raster::new(width, height);
     let clip = IRect::from_size(width, height);
-    for (own, g, gx) in placed {
-        let (f, s) = if own { (face, scale) } else { (spare, scale_of(spare)) };
+    for (spare, g, gx) in placed {
+        let (f, s) = match spare.and_then(|i| spares.get(i)) {
+            Some((_, f)) => (f, scale_of(f)),
+            None => (face, scale),
+        };
         let origin = Vec2::new(gx, ascent);
         let mut o = Outline { origin, scale: s, slant: 0.0, subpaths: Vec::new(), run: Vec::new(), at: origin };
         if f.outline_glyph(g, &mut o).is_some() {
@@ -723,7 +878,7 @@ mod tests {
         let font = resolve("Inter-Bold").unwrap();
         let l = lay_out("I", &font, &setting(100.0));
         let mut r = Raster::new(120, 140);
-        draw(&mut r, &l, &font, Rgba::BLACK, Rgba::TRANSPARENT);
+        draw(&mut r, &l, Rgba::BLACK, Rgba::TRANSPARENT);
         // the stem's middle is ink; above the cap height and right of the glyph are not
         let (x, y) = ((l.width / 2.0) as u32, (l.lines[0].baseline - 30.0) as u32);
         assert_eq!(r.pixel(x, y), [0, 0, 0, 255]);
@@ -732,7 +887,7 @@ mod tests {
         // a clear fill with a stroke: hollow, the outline drawn
         let stroked = lay_out("I", &font, &Setting { stroke: 6.0, ..setting(100.0) });
         let mut hollow = Raster::new(120, 140);
-        draw(&mut hollow, &stroked, &font, Rgba::TRANSPARENT, Rgba::new(1.0, 0.0, 0.0, 1.0));
+        draw(&mut hollow, &stroked, Rgba::TRANSPARENT, Rgba::new(1.0, 0.0, 0.0, 1.0));
         assert_eq!(hollow.pixel(x, y), [0, 0, 0, 0]);
         let edge = (0..120).find(|&px| hollow.pixel(px, y)[0] > 200).unwrap();
         assert!(edge > 0 && (edge as f32) < l.width / 2.0);
@@ -740,7 +895,7 @@ mod tests {
         let italic = resolve("System Font Bold Italic").unwrap();
         let li = lay_out("I", &italic, &setting(100.0));
         let mut ri = Raster::new(160, 140);
-        draw(&mut ri, &li, &italic, Rgba::BLACK, Rgba::TRANSPARENT);
+        draw(&mut ri, &li, Rgba::BLACK, Rgba::TRANSPARENT);
         let ink_left = |y: u32| (0..160).find(|&px| ri.pixel(px, y)[3] > 128).unwrap();
         let base = li.lines[0].baseline as u32;
         assert!(ink_left(base - 60) > ink_left(base - 5) + 5);
@@ -751,7 +906,7 @@ mod tests {
         let font = resolve("Inter-Bold").unwrap();
         let l = lay_out("O", &font, &setting(100.0));
         let mut r = Raster::new(120, 140);
-        draw(&mut r, &l, &font, Rgba::BLACK, Rgba::TRANSPARENT);
+        draw(&mut r, &l, Rgba::BLACK, Rgba::TRANSPARENT);
         let (cx, cy) = ((l.width / 2.0) as u32, (l.lines[0].baseline - 36.0) as u32);
         assert_eq!(r.pixel(cx, cy)[3], 0, "the O's middle is clear");
         let ring = (0..cx).any(|x| r.pixel(x, cy)[3] == 255);
@@ -848,5 +1003,117 @@ mod name_tests {
         assert_eq!(px, same, "drawn by the face it names");
         assert!(!entry.is_loaded());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use crate::text::fonts::{BUILT_IN, built_in, register_file, remapped_copy, resolve};
+
+    fn setting(size: f32) -> Setting {
+        Setting { size, letter_spacing: 0.0, line_spacing: 1.0, wrap: None, align: TextAlign::Left, stroke: 0.0 }
+    }
+
+    /// A face of our own holding only `map` (codes drawn by the glyphs of characters of built-in
+    /// face `src`), registered from a file under the system's temporary folder.
+    fn register(name: &str, src: &[u8], map: &[(u32, char)]) -> &'static FaceEntry {
+        let dir = std::env::temp_dir().join(format!("tooncraft-fallback-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.ttf"));
+        std::fs::write(&path, remapped_copy(src, map, (name, "Regular", &format!("{name}-Regular"))).unwrap()).unwrap();
+        register_file(&path)[0]
+    }
+
+    /// The missing-glyph boxes a layout draws: glyphs that are the font's own missing glyph.
+    fn boxes(l: &TextLayout) -> usize {
+        l.lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.id == 0 && g.face != NO_FACE).count()
+    }
+
+    fn render(l: &TextLayout, w: u32, h: u32) -> Raster {
+        let mut r = Raster::new(w, h);
+        draw(&mut r, l, Rgba::BLACK, Rgba::TRANSPARENT);
+        r
+    }
+
+    #[test]
+    fn letters_a_font_lacks_are_drawn_in_the_interface_font_with_no_boxes() {
+        // a font of Greek letters alone (no Latin, no space), as a Hebrew-only font is
+        let greek: Vec<(u32, char)> = ('Α'..='Ω').filter(|c| *c != '\u{03A2}').map(|c| (u32::from(c), c)).collect();
+        let entry = register("TcGreekOnly", BUILT_IN[0], &greek);
+        let font = resolve("TcGreekOnly-Regular").unwrap();
+        assert!(!font.stand_in && std::ptr::eq(font.face, entry));
+        assert!(!entry.covers('H'));
+        let text = "Hi ΑΩ";
+        let l = lay_out(text, &font, &setting(100.0));
+        assert_eq!(boxes(&l), 0);
+        let faces: Vec<u16> = l.lines[0].glyphs.iter().map(|g| g.face).collect();
+        assert_eq!(faces, [1, 1, 1, 0, 0], "H, i and the space from the fallback, the Greek from the font");
+        assert_eq!(l.faces.len(), 2);
+        assert!(std::ptr::eq(l.faces[0].entry, entry) && std::ptr::eq(l.faces[1].entry, &built_in()[0]));
+        // the Latin drawn just as Inter draws it: the same pixels
+        let inter = resolve("Inter-Regular").unwrap();
+        let ours = render(&lay_out("Hi", &font, &setting(100.0)), 200, 140);
+        let theirs = render(&lay_out("Hi", &inter, &setting(100.0)), 200, 140);
+        assert!(!ours.is_clear());
+        assert_eq!(ours, theirs);
+        // before, each of those letters was the font's missing glyph: a box with ink of its own
+        let face = entry.face().unwrap();
+        assert!(face.glyph_index('H').is_none());
+        assert!(face.glyph_hor_advance(GlyphId(0)).unwrap_or(0) > 0);
+        // its own width: the fallback's advances at the same size
+        let w = lay_out("Hi", &inter, &setting(100.0)).width;
+        assert!((lay_out("Hi", &font, &setting(100.0)).width - w).abs() < 1e-3);
+        // a bold font's fallback is bold, an italic one's slanted
+        let bold = Font { weight: 700, ..font };
+        let lb = lay_out("H", &bold, &setting(100.0));
+        assert!(std::ptr::eq(lb.faces[1].entry, &built_in()[3]));
+        let italic = Font { italic: true, ..font };
+        let li = lay_out("H", &italic, &setting(100.0));
+        assert!((li.faces[1].slant - fonts::STAND_IN_SLANT).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_script_a_font_lacks_comes_from_a_face_that_has_it_and_stays_in_it() {
+        // Hebrew letters and a point in a face of their own (drawn by Inter's capitals here)
+        let hebrew = [(0x05D0, 'A'), (0x05D1, 'B'), (0x05D2, 'C'), (0x05B4, 'D'), (0x0030, 'E')];
+        let entry = register("TcHebrewOnly", BUILT_IN[1], &hebrew);
+        let inter = resolve("Inter-Regular").unwrap();
+        let text = "a\u{05D0}\u{05B4}\u{05D1}0\u{05D2}";
+        let l = lay_out(text, &inter, &setting(80.0));
+        assert_eq!(boxes(&l), 0);
+        let faces: Vec<u16> = l.lines[0].glyphs.iter().map(|g| g.face).collect();
+        // the digit is the font's own; the point stays with its letter
+        assert_eq!(faces, [0, 1, 1, 1, 0, 1]);
+        assert!(std::ptr::eq(l.faces[1].entry, entry));
+        // drawn: ink for every glyph, none of it a box
+        let r = render(&l, 600, 120);
+        assert!(r.painted_bounds().width() > 300);
+    }
+
+    #[test]
+    fn joiners_and_selectors_take_no_room_and_tabs_are_spaces() {
+        let inter = resolve("Inter-Regular").unwrap();
+        let plain = lay_out("HH", &inter, &setting(50.0));
+        let joined = lay_out("H\u{200D}H\u{FE0F}\u{200B}", &inter, &setting(50.0));
+        assert_eq!(boxes(&joined), 0);
+        assert!((joined.width - plain.width).abs() < 1e-3, "{} vs {}", joined.width, plain.width);
+        // (a face may have a glyph of its own for one, as wide as nothing)
+        let advances: Vec<f32> = joined.lines[0].glyphs.iter().map(|g| g.advance).collect();
+        assert!(advances.len() == 5 && [1, 3, 4].iter().all(|&i| advances[i] == 0.0), "{advances:?}");
+        assert!(joined.lines[0].glyphs.iter().any(|g| g.face == NO_FACE));
+        assert_eq!(render(&joined, 120, 70), render(&plain, 120, 70));
+        // letter spacing isn't added after what takes no room
+        let spaced = lay_out("H\u{200D}H", &inter, &Setting { letter_spacing: 0.5, ..setting(50.0) });
+        let spaced_plain = lay_out("HH", &inter, &Setting { letter_spacing: 0.5, ..setting(50.0) });
+        assert!((spaced.width - spaced_plain.width).abs() < 1e-3);
+        // a tab is as wide as a space, not a box
+        let tab = lay_out("a\tb", &inter, &setting(50.0));
+        let space = lay_out("a b", &inter, &setting(50.0));
+        assert_eq!(boxes(&tab), 0);
+        assert!((tab.width - space.width).abs() < 1e-3);
+        // a character no face has keeps the font's missing glyph
+        let none = lay_out("\u{10FFFD}", &inter, &setting(50.0));
+        assert_eq!(boxes(&none), 1);
     }
 }

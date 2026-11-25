@@ -296,11 +296,11 @@ impl TextArt {
     pub fn draw(&mut self, keys: &Keyframes, local: i64, width: u32, height: u32) -> Raster {
         let mut r = Raster::new(width, height);
         self.drawn_at = local;
-        let Some((laid, style, font)) = self.lay_out(keys, local) else {
+        let Some((laid, style, _)) = self.lay_out(keys, local) else {
             self.laid = TextLayout::default();
             return r;
         };
-        layout::draw(&mut r, &laid, &font, style.colour, style.stroke_colour);
+        layout::draw(&mut r, &laid, style.colour, style.stroke_colour);
         self.laid = laid;
         r
     }
@@ -315,8 +315,8 @@ impl TextArt {
         (width, height): (u32, u32),
     ) -> Raster {
         let mut r = Raster::new(width, height);
-        if let Some((laid, style, font)) = self.lay_out(keys, local) {
-            layout::draw_mapped(&mut r, &laid, &font, (style.colour, style.stroke_colour), m);
+        if let Some((laid, style, _)) = self.lay_out(keys, local) {
+            layout::draw_mapped(&mut r, &laid, (style.colour, style.stroke_colour), m);
         }
         r
     }

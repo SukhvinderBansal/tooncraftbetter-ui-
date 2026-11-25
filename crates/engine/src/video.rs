@@ -240,6 +240,7 @@ impl Project {
             background: Rgba::WHITE,
             background_visible: false,
             thumbnail_frame: 1,
+            hierarchy: Default::default(),
         };
         self.symbols.push(Symbol { clip, width: size.0, height: size.1 });
         let name = format!("{}/{}", self.file.uuid(Kind::Object, video), random_uuid());

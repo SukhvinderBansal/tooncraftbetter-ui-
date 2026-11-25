@@ -218,6 +218,7 @@ impl Project {
             background: Rgba::WHITE,
             background_visible: true,
             thumbnail_frame: 1,
+            hierarchy: Default::default(),
         };
         let (width, height) = size;
         self.symbols.push(Symbol { clip, width, height });
@@ -622,6 +623,7 @@ fn empty_clip(id: Id) -> Clip {
         background: Rgba::WHITE,
         background_visible: false,
         thumbnail_frame: 1,
+        hierarchy: Default::default(),
     }
 }
 

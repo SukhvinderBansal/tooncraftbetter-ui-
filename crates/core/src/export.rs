@@ -653,6 +653,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         background: tooncraft_engine::colour::Rgba::WHITE,
         background_visible: false,
         thumbnail_frame: 1,
+        hierarchy: Default::default(),
     };
     let mut drawing = d.clone();
     drawing.start = 1;
@@ -679,6 +680,8 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         muted: false,
         video: None,
         parallax: tooncraft_engine::parallax::ParallaxLink::default(),
+        transform_layer: None,
+        followed: None,
     });
     let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
     render::frame(&clip, &project.file, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)

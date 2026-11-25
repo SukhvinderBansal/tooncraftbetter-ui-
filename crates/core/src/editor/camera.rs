@@ -24,6 +24,7 @@ pub enum RowAddItem {
     /// Opens the file picker for several pictures, then `Session::import_image_sequence`.
     ImageSequence,
     Camera,
+    TransformLayer,
     Group,
     Layer,
 }
@@ -37,6 +38,7 @@ pub fn row_add_label(item: RowAddItem) -> String {
         RowAddItem::Image => "Image",
         RowAddItem::ImageSequence => "Image Sequence",
         RowAddItem::Camera => "Camera",
+        RowAddItem::TransformLayer => "Transform Layer",
         RowAddItem::Group => "Group",
         RowAddItem::Layer => "Layer",
     }
@@ -66,20 +68,22 @@ pub struct CameraOverlay {
 }
 
 impl Editor {
-    /// Whether the selected row is the scene's camera.
+    /// Whether the selected row is placed by its own transform and holds no drawings: the scene's
+    /// camera or a transform layer (the Properties panel shows its Effects and Transform cards,
+    /// then the camera's own; keyframe mode shows its transform's rows).
     pub fn camera_selected(&self) -> bool {
-        self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(AnimationLayer::is_camera)
+        self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| r.is_camera() || r.is_transform_layer())
     }
 
     /// The timeline's "+" menu: Audio, Video, Image, Image Sequence; Camera while the scene has
-    /// none, Group, Layer.
+    /// none, Transform Layer, Group, Layer.
     pub fn row_add_menu(&self) -> Vec<Vec<RowAddItem>> {
         let camera = self.clip().is_some_and(|c| c.camera_row().is_none());
         let mut items = Vec::with_capacity(3);
         if camera {
             items.push(RowAddItem::Camera);
         }
-        items.extend([RowAddItem::Group, RowAddItem::Layer]);
+        items.extend([RowAddItem::TransformLayer, RowAddItem::Group, RowAddItem::Layer]);
         vec![vec![RowAddItem::Audio, RowAddItem::Video, RowAddItem::Image, RowAddItem::ImageSequence], items]
     }
 
@@ -334,7 +338,7 @@ mod tests {
             e.row_add_menu(),
             vec![
                 vec![RowAddItem::Audio, RowAddItem::Video, RowAddItem::Image, RowAddItem::ImageSequence],
-                vec![RowAddItem::Camera, RowAddItem::Group, RowAddItem::Layer]
+                vec![RowAddItem::Camera, RowAddItem::TransformLayer, RowAddItem::Group, RowAddItem::Layer]
             ]
         );
         assert!(e.add_camera());
@@ -348,7 +352,7 @@ mod tests {
         assert_eq!((cam.width, cam.height), (200, 100));
         assert_eq!(row.transform.position, Vec2::new(100.0, 50.0));
         // one camera only
-        assert_eq!(e.row_add_menu()[1], vec![RowAddItem::Group, RowAddItem::Layer]);
+        assert_eq!(e.row_add_menu()[1], vec![RowAddItem::TransformLayer, RowAddItem::Group, RowAddItem::Layer]);
         assert!(!e.add_camera());
         // one undo step
         assert!(e.undo());

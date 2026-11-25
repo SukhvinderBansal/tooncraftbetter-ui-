@@ -425,6 +425,12 @@ pub struct AnimationLayer {
     /// The scene's camera as parallax reads it (kept by `Clip::settle_groups`; see
     /// [`crate::parallax`]).
     pub parallax: ParallaxLink,
+    /// A transform layer (it has no drawings and draws nothing): its box; its place is the row's
+    /// transform.
+    pub transform_layer: Option<crate::hierarchy::TransformLayer>,
+    /// What it follows through the scene's transform hierarchy, in place of its groups (kept by
+    /// `Clip::settle_groups`; none when the hierarchy doesn't reach it).
+    pub followed: Option<crate::hierarchy::Followed>,
 }
 
 impl AnimationLayer {
@@ -436,9 +442,10 @@ impl AnimationLayer {
         self.camera.is_some()
     }
 
-    /// Whether drawings go on it (not a group of rows, not the camera, not a video).
+    /// Whether drawings go on it (not a group of rows, not the camera, not a video, not a
+    /// transform layer).
     pub fn holds_drawings(&self) -> bool {
-        self.group.is_none() && self.camera.is_none() && self.video.is_none()
+        self.group.is_none() && self.camera.is_none() && self.video.is_none() && self.transform_layer.is_none()
     }
 
     pub fn is_video(&self) -> bool {
@@ -450,10 +457,17 @@ impl AnimationLayer {
     /// Along Motion Path) with `modifiers` (while effects show).
     pub fn camera_matrix_at(&self, frame: u32, fps: u32, modifiers: bool) -> Affine {
         let local = i64::from(frame) - 1;
-        if !modifiers {
-            return crate::camera::matrix_at(&self.transform, &self.keyframes, frame);
+        let own = if modifiers {
+            crate::effects::modifiers::transform_at(&self.effects, &self.transform, &self.keyframes, local, fps)
+                .matrix()
+        } else {
+            crate::camera::matrix_at(&self.transform, &self.keyframes, frame)
+        };
+        // then what it follows in the transform hierarchy
+        match &self.followed {
+            Some(f) => own.then(f.matrix_at(frame, modifiers)),
+            None => own,
         }
-        crate::effects::modifiers::transform_at(&self.effects, &self.transform, &self.keyframes, local, fps).matrix()
     }
 
     /// Whether it shows at scene frame `frame` (from 1): a group only within its frames.
@@ -470,8 +484,22 @@ impl AnimationLayer {
     /// transform there, then its groups', then (with `parallax`, while effects show) its parallax.
     pub fn group_matrix_at(&self, frame: u32, parallax: bool) -> Affine {
         let local = i64::from(frame) - 1;
-        let m = self.transform.tweened(&self.keyframes, local).matrix().then(parents_at(&self.groups, local));
+        let m = self.transform.tweened(&self.keyframes, local).matrix().then(self.parents_at_frame(frame, parallax));
         m.then(self.parallax_at(frame, 0.0, parallax))
+    }
+
+    /// The map from its own space to the canvas at scene frame `frame` (from 1), parallax left
+    /// out: its groups' maps (each read at `frame`), or what it follows in the transform
+    /// hierarchy instead (its modifiers with `modifiers`).
+    pub fn parents_at_frame(&self, frame: u32, modifiers: bool) -> Affine {
+        match &self.followed {
+            Some(f) => {
+                let n = self.groups.len();
+                let inner = self.groups.get(n.saturating_sub(f.inner_groups)..).unwrap_or_default();
+                parents_at(inner, i64::from(frame) - 1).then(f.matrix_at(frame, modifiers))
+            }
+            None => parents_at(&self.groups, i64::from(frame) - 1),
+        }
     }
 
     /// The map from drawing layer `layer`'s content to the canvas at scene frame `frame` (from 1),
@@ -480,7 +508,11 @@ impl AnimationLayer {
     /// then (with `modifiers`, while effects show) the parallax of its chain.
     pub fn world_of(&self, layer: &DrawingLayer, frame: u32, local: i64, fps: u32, modifiers: bool) -> Affine {
         let m = layer.matrix_at(local, fps, modifiers);
-        let m = if self.groups.is_empty() { m } else { m.then(parents_at(&self.groups, i64::from(frame) - 1)) };
+        let m = if self.groups.is_empty() && self.followed.is_none() {
+            m
+        } else {
+            m.then(self.parents_at_frame(frame, modifiers))
+        };
         m.then(self.parallax_at(frame, layer.parallax_depth(), modifiers))
     }
 
@@ -488,7 +520,7 @@ impl AnimationLayer {
     /// frames into its drawing: the layer's own, then each of its row's groups' at the frame that
     /// group sees, then (with `modifiers`) the parallax of its chain.
     pub fn world_at(&self, layer: &DrawingLayer, time: &RowTime, local: i64, fps: u32, modifiers: bool) -> Affine {
-        let m = layer.matrix_at(local, fps, modifiers).then(self.parents_matrix(time));
+        let m = layer.matrix_at(local, fps, modifiers).then(self.parents_matrix(time, modifiers));
         m.then(self.parallax_at(time.scene_frame(), layer.parallax_depth(), modifiers))
     }
 
@@ -497,14 +529,14 @@ impl AnimationLayer {
     /// parallax.
     pub fn group_matrix_in(&self, time: &RowTime, parallax: bool) -> Affine {
         let own = self.transform.tweened(&self.keyframes, i64::from(time.frame) - 1).matrix();
-        own.then(self.parents_matrix(time)).then(self.parallax_at(time.scene_frame(), 0.0, parallax))
+        own.then(self.parents_matrix(time, parallax)).then(self.parallax_at(time.scene_frame(), 0.0, parallax))
     }
 
     /// The map from its own space (its drawings' layers' parent space) to the canvas with it at
     /// `time`: its groups' maps (rows themselves aren't moved), then (with `parallax`) its
     /// parallax.
     pub fn space_at(&self, time: &RowTime, parallax: bool) -> Affine {
-        self.parents_matrix(time).then(self.parallax_at(time.scene_frame(), 0.0, parallax))
+        self.parents_matrix(time, parallax).then(self.parallax_at(time.scene_frame(), 0.0, parallax))
     }
 
     /// The parallax depth the row itself brings (see [`crate::parallax`]): the top-level row's or
@@ -512,6 +544,9 @@ impl AnimationLayer {
     pub fn parallax_root_depth(&self) -> f32 {
         if self.is_camera() {
             return 0.0;
+        }
+        if let Some(f) = &self.followed {
+            return f.root_depth;
         }
         self.groups.first().map_or_else(|| crate::parallax::depth_of(&self.effects), |g| g.parallax)
     }
@@ -525,14 +560,23 @@ impl AnimationLayer {
         }
     }
 
-    /// Its groups' maps, the innermost first, each at the frame it sees in `time`.
-    fn parents_matrix(&self, time: &RowTime) -> Affine {
+    /// Its groups' maps, the innermost first, each at the frame it sees in `time`; for a row the
+    /// transform hierarchy reaches, the groups inside the one it follows by, then what it follows
+    /// (at the scene's frame, its modifiers with `modifiers`).
+    fn parents_matrix(&self, time: &RowTime, modifiers: bool) -> Affine {
         let n = self.groups.len();
-        self.groups
+        let from = self.followed.as_ref().map_or(0, |f| n.saturating_sub(f.inner_groups));
+        let m = self
+            .groups
             .iter()
             .enumerate()
+            .skip(from)
             .rev()
-            .fold(Affine::IDENTITY, |m, (k, p)| m.then(p.matrix_at(i64::from(time.group_frame(k, n)) - 1)))
+            .fold(Affine::IDENTITY, |m, (k, p)| m.then(p.matrix_at(i64::from(time.group_frame(k, n)) - 1)));
+        match &self.followed {
+            Some(f) => m.then(f.matrix_at(time.scene_frame(), modifiers)),
+            None => m,
+        }
     }
 }
 
@@ -549,6 +593,8 @@ pub struct Clip {
     pub background_visible: bool,
     /// The frame (from 1) the project's thumbnail shows of it.
     pub thumbnail_frame: u32,
+    /// Its transform hierarchy: rows parented to rows (see [`crate::hierarchy`]).
+    pub hierarchy: crate::hierarchy::Hierarchy,
 }
 
 impl Clip {
@@ -623,6 +669,11 @@ impl Clip {
         let camera = self.parallax_camera();
         for (r, p) in self.layers.iter_mut().zip(parents) {
             r.groups = p;
+        }
+        // what each row follows in the transform hierarchy, from the groups just kept
+        let followed = self.followed();
+        for (r, f) in self.layers.iter_mut().zip(followed) {
+            r.followed = f;
             r.parallax = ParallaxLink(camera.clone());
             for d in &mut r.drawings {
                 d.settle_groups();
@@ -746,6 +797,7 @@ impl Project {
             background: Rgba::WHITE,
             background_visible: true,
             thumbnail_frame: 1,
+            hierarchy: Default::default(),
         }
     }
 
@@ -775,6 +827,8 @@ impl Project {
             muted: false,
             video: None,
             parallax: crate::parallax::ParallaxLink::default(),
+            transform_layer: None,
+            followed: None,
         }
     }
 

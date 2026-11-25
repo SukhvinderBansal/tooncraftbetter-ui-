@@ -15,7 +15,6 @@ use tooncraft_engine::effects::mesh::{self, Mesh};
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::keyframes::{KeyValue, Keyframes};
 use tooncraft_engine::project::Id;
-use tooncraft_engine::transform::parents_at;
 
 use super::transform::{GizmoLine, GizmoPoint};
 use super::{Editor, Snapshot, Tool};
@@ -179,7 +178,7 @@ impl Editor {
             if row.is_group() {
                 row.group_matrix_at(self.frame, self.effects_shown())
             } else {
-                parents_at(&row.groups, i64::from(self.frame) - 1)
+                row.parents_at_frame(self.frame, self.effects_shown())
             }
         } else {
             self.drawing_layer_world(self.selected_drawing_layer())?

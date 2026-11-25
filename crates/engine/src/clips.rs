@@ -150,6 +150,7 @@ impl Project {
             background: Rgba::WHITE,
             background_visible: true,
             thumbnail_frame: 1,
+            hierarchy: Default::default(),
         };
         let (w, h) = size;
         let side = |v: u32| v.clamp(crate::project::MIN_SIDE, crate::project::MAX_SIDE);

@@ -914,8 +914,8 @@ fn moved_rows_and_layers_are_written_in_their_new_order() {
     let opened = read(&pack(&files)).unwrap();
     let mut p = opened.project.clone();
     let names = |p: &Project| p.scenes[0].layers.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&p), ["Top", "Group", "Body", "Audio"]);
-    assert!(crate::groups::move_block(&mut p.scenes[0].layers, 0, crate::groups::Drop::End).is_some());
+    assert_eq!(names(&p), ["Move", "Top", "Group", "Body", "Audio"]);
+    assert!(crate::groups::move_block(&mut p.scenes[0].layers, 1, crate::groups::Drop::End).is_some());
     let bytes = write(&p, &opened.state, NOW).unwrap();
     let order = records(&unpack(&bytes).1["Animations/SCN-1.tsanim"]).clip["lO"].clone();
     let order: Vec<&str> = order.as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -924,7 +924,7 @@ fn moved_rows_and_layers_are_written_in_their_new_order() {
     let mut sorted = order.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, ["BG1", "CAM-1", "G1", "ROW-B", "SND-1", "SYM-L", "TRF-1"]);
-    assert_eq!(names(&read(&bytes).unwrap().project), ["Group", "Body", "Audio", "Top"]);
+    assert_eq!(names(&read(&bytes).unwrap().project), ["Move", "Group", "Body", "Audio", "Top"]);
 }
 
 fn tooncraft_point(x: f32, y: f32) -> crate::geom::Vec2 {
@@ -1490,9 +1490,10 @@ fn everything_a_file_holds_comes_back_as_it_was() {
     assert_eq!(p.scenes.len(), 2);
     let rows: Vec<(&str, f32, usize)> =
         p.scenes[0].layers.iter().map(|r| (r.name.as_str(), r.opacity, r.depth)).collect();
-    assert_eq!(rows, [("Top", 1.0, 0), ("Group", 0.5, 0), ("Body", 0.8, 1), ("Audio", 1.0, 0)]);
+    assert_eq!(rows, [("Move", 1.0, 0), ("Top", 1.0, 0), ("Group", 0.5, 0), ("Body", 0.8, 1), ("Audio", 1.0, 0)]);
     let skipped: HashMap<&str, usize> = opened.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    for what in ["symbol layer", "camera", "transform layer", "drawing from a newer version"] {
+    assert!(!skipped.contains_key("transform layer"));
+    for what in ["symbol layer", "camera", "drawing from a newer version"] {
         assert_eq!(skipped.get(what), Some(&1), "{what}");
     }
     assert_eq!(skipped.get("video layer"), Some(&2));
@@ -1619,12 +1620,13 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     let mut state = opened.state.clone();
     {
         let scene = &mut p.scenes[0];
-        // the top row deleted, with its drawing
-        assert_eq!(scene.layers[0].name, "Top");
-        scene.layers.remove(0);
+        // the transform layer on top read as a row; the row under it deleted, with its drawing
+        assert_eq!((scene.layers[0].name.as_str(), scene.layers[0].is_transform_layer()), ("Move", true));
+        assert_eq!(scene.layers[1].name, "Top");
+        scene.layers.remove(1);
         // the row in the group renamed; its second drawing deleted, its first painted on
-        assert!(scene.layers[0].is_group());
-        let body = &mut scene.layers[1];
+        assert!(scene.layers[1].is_group());
+        let body = &mut scene.layers[2];
         body.name = "Torso".into();
         assert_eq!(body.drawings.len(), 2);
         body.drawings.remove(1);
@@ -1713,8 +1715,8 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
     // read back: the edits show, and what isn't shown is still there
     let back = read(&bytes).unwrap();
     let rows: Vec<&str> = back.project.scenes[0].layers.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(rows, ["New", "Group", "Torso", "Audio"]);
-    let painted = |p: &Project| p.scenes[0].layers[2].drawings[0].layers[0].pixels.clone();
+    assert_eq!(rows, ["New", "Move", "Group", "Torso", "Audio"]);
+    let painted = |p: &Project| p.scenes[0].layers[3].drawings[0].layers[0].pixels.clone();
     assert_eq!(painted(&back.project), painted(&p));
     assert_eq!(back.project.scenes[1].background, Rgba::new(0.5, 0.5, 0.5, 1.0));
     assert!(!back.state.onion_enabled);
@@ -1770,7 +1772,7 @@ fn groups_are_read_as_groups_and_written_with_their_members() {
         d.layers[0].group = Some(crate::groups::Group { collapsed: true, ..Default::default() });
         d.layers[0].blend = Blend::Mode(crate::brush::BlendMode::Multiply);
     }
-    p.scenes[0].layers[2].opacity = 0.2;
+    p.scenes[0].layers[3].opacity = 0.2;
     let bytes = write(&p, &opened.state, NOW).unwrap();
     let written = unpack(&bytes).1;
     let second = records(&written["Animations/SCN-2.tsanim"]);
@@ -1788,7 +1790,7 @@ fn groups_are_read_as_groups_and_written_with_their_members() {
     let again = layers(&back.project);
     assert_eq!((again[1].opacity, again[0].opacity, again[0].is_collapsed()), (0.25, 0.75, true));
     assert_eq!(again[0].blend, Blend::Mode(crate::brush::BlendMode::Multiply));
-    assert!((back.project.scenes[0].layers[2].opacity - 0.2).abs() < 1e-6);
+    assert!((back.project.scenes[0].layers[3].opacity - 0.2).abs() < 1e-6);
 }
 
 #[test]
@@ -3292,4 +3294,87 @@ fn a_scenes_thumbnail_shows_what_its_camera_frames_filling_the_picture() {
     for x in [0, 25, 49] {
         assert_eq!(at(&through, 50, x, 20), [0, 255, 0], "{x}");
     }
+}
+
+#[test]
+fn transform_layers_and_the_transform_hierarchy_are_written_and_read_back() {
+    let (mut p, state) = sample();
+    let (w, h) = (p.width, p.height);
+    let mut t = p.new_transform_row((w, h));
+    t.transform.position = crate::geom::Vec2::new(30.0, 20.0);
+    let (tid, rid) = (t.id, p.scenes[0].layers[0].id);
+    p.scenes[0].layers.insert(0, t);
+    p.scenes[0].hierarchy.add(tid, None, 0);
+    p.scenes[0].hierarchy.add(rid, Some(tid), 0);
+    p.scenes[0].settle_groups();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let ts = kind_records(&bytes, 8);
+    assert_eq!(ts.len(), 1);
+    let r = &ts[0];
+    // version 2, "Transform", its short transform, its box: 0.4 of the 90-pixel side round its origin
+    assert_eq!((&r["v"], &r["Na"], &r["tf"]["p"]), (&json!(2), &json!("Transform"), &json!([30, 20])));
+    assert_eq!(r["bo"], json!({"o": [-18, -18], "s": [36, 36]}));
+    // the scene's hierarchy: the transform layer a root, the row under it, by UUID
+    let scene = first_scene(&p, &bytes);
+    let (tu, ru) = (p.file.uuid(Kind::Object, tid), p.file.uuid(Kind::Object, rid));
+    assert_eq!(scene.clip["tH"], json!({"v": 1, "r": [tu], "c": [tu, [ru]]}));
+    // read back: the same layer and links; the row follows it; written again, untouched
+    let back = read(&bytes).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let c = &back.project.scenes[0];
+    let (bt, br) = (&c.layers[0], &c.layers[1]);
+    assert_eq!(
+        (bt.transform_layer, bt.transform),
+        (p.scenes[0].layers[0].transform_layer, p.scenes[0].layers[0].transform)
+    );
+    assert_eq!((c.hierarchy.roots.clone(), c.hierarchy.children_of(bt.id).to_vec()), (vec![bt.id], vec![br.id]));
+    assert!(br.followed.is_some() && bt.drawings.is_empty());
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(kind_records(&again, 8), ts);
+    assert_eq!(first_scene(&back.project, &again).clip["tH"], scene.clip["tH"]);
+    // the older record (version 1, its transform in channels) reads too
+    let older = with_kind_records(&bytes, 8, |j| {
+        let m = j.as_object_mut().unwrap();
+        m.insert("v".into(), json!(1));
+        m.insert(
+            "tf".into(),
+            json!({"v": 1, "pX": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 12.0}]}, "pY": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 8.0}]},
+                   "r": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 0.0}]}, "sX": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 1.0}]},
+                   "sY": {"v": 1, "k": [{"v": 1, "f": 0, "vl": 1.0}]}, "pi": [0, 0], "aU": true}),
+        );
+    });
+    let old = read(&older).unwrap();
+    let ot = &old.project.scenes[0].layers[0];
+    assert_eq!(
+        (ot.transform.position, ot.transform_layer.map(|t| t.bounds)),
+        (crate::geom::Vec2::new(12.0, 8.0), Some([-18.0, -18.0, 36.0, 36.0]))
+    );
+    // a parent the file names but doesn't hold takes its list along
+    let gone = with_clip_record(&bytes, |c| {
+        c["tH"] = json!({"v": 1, "r": ["NOT-THERE"], "c": ["NOT-THERE", [ru], tu, []]});
+    });
+    let g = read(&gone).unwrap();
+    assert!(
+        g.project.scenes[0].hierarchy.is_empty() && g.project.scenes[0].layers.iter().all(|r| r.followed.is_none())
+    );
+}
+
+/// `bytes` with every scene's record changed by `f`.
+fn with_clip_record(bytes: &[u8], f: impl Fn(&mut Value)) -> Vec<u8> {
+    let (folder, mut files) = unpack(bytes);
+    for (_, file) in files.iter_mut().filter(|(k, _)| k.ends_with(".tsanim")) {
+        let all = tables(file);
+        let mut clip: Value = serde_json::from_slice(all["animationClip"][0][1].as_bytes().unwrap()).unwrap();
+        f(&mut clip);
+        let layers = all["layers"].clone();
+        *file = scene_database(&clip, layers, all["drawings"].clone(), Vec::new(), Vec::new());
+    }
+    let mut zip = ZipWriter::new(NOW);
+    zip.folder(&folder);
+    let mut paths: Vec<&String> = files.keys().collect();
+    paths.sort();
+    for path in paths {
+        zip.file(&format!("{folder}/{path}"), &files[path]);
+    }
+    zip.finish()
 }

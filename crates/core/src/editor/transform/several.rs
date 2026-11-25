@@ -13,7 +13,7 @@ use std::f32::consts::{PI, TAU};
 
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::project::Id;
-use tooncraft_engine::transform::{Transform, parents_at};
+use tooncraft_engine::transform::Transform;
 
 use super::{Framed, Rule, aabb, content_bounds, flipped, middle};
 use crate::editor::Editor;
@@ -106,7 +106,7 @@ impl Editor {
         let at = i64::from(self.frame) - 1;
         let Some(id) = p.layer else {
             let now = row.transform.tweened(&row.keyframes, at);
-            return Some(PartNow { now, parent: parents_at(&row.groups, at), local: at });
+            return Some(PartNow { now, parent: row.parents_at_frame(self.frame, false), local: at });
         };
         let d = row.drawings.get(row.drawing_at(self.frame)?)?;
         let l = d.layers.iter().find(|l| l.id == id)?;

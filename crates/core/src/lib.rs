@@ -28,6 +28,7 @@ mod fonts_api;
 mod gesture_api;
 mod grid_api;
 mod guides_api;
+mod hierarchy_api;
 pub mod icons;
 mod keyframe_api;
 pub mod keys;
@@ -1239,10 +1240,22 @@ impl Session {
         self.edit(|e| {
             let i = index as usize;
             let row = e.timeline().rows.into_iter().find(|r| r.index == index);
-            let (locked, onion, alpha, fill, group) = row.map_or((false, false, false, false, false), |r| {
-                (r.locked, r.onion_skin, r.alpha_lock, r.fill_reference, r.group)
-            });
-            row_actions(locked, onion, alpha, fill, e.row_mask_menu(i), group, e.can_paste_rows())
+            let (locked, onion, alpha, fill, group, placed) = row
+                .map_or((false, false, false, false, false, false), |r| {
+                    (r.locked, r.onion_skin, r.alpha_lock, r.fill_reference, r.group, r.transform_layer)
+                });
+            let mut groups =
+                row_actions(locked, onion, alpha, fill, e.row_mask_menu(i), group || placed, e.can_paste_rows());
+            // a transform layer draws nothing: no fill reference, symbol, rasterizing or masks
+            if placed {
+                use RowAction as A;
+                let keep = [A::Rename, A::Lock, A::Unlock, A::Copy, A::PasteAbove, A::Duplicate, A::Delete];
+                for g in &mut groups {
+                    g.retain(|a| keep.contains(a));
+                }
+                groups.retain(|g| !g.is_empty());
+            }
+            groups
         })
     }
 
@@ -1484,6 +1497,7 @@ impl Session {
             // the interface opens the Add Audio alert
             RowAddItem::Audio | RowAddItem::Video | RowAddItem::Image | RowAddItem::ImageSequence => false,
             RowAddItem::Camera => e.add_camera(),
+            RowAddItem::TransformLayer => e.add_transform_layer(),
             RowAddItem::Group => e.add_row_group(),
             RowAddItem::Layer => e.add_layer(),
         })

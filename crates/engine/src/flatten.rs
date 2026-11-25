@@ -60,6 +60,8 @@ fn bare_row(id: Id, drawings: Vec<Drawing>) -> AnimationLayer {
         muted: false,
         video: None,
         parallax: crate::parallax::ParallaxLink::default(),
+        transform_layer: None,
+        followed: None,
     }
 }
 
@@ -73,6 +75,7 @@ fn bare_clip(fps: u32, layers: Vec<AnimationLayer>) -> Clip {
         background: Rgba::WHITE,
         background_visible: false,
         thumbnail_frame: 1,
+        hierarchy: Default::default(),
     }
 }
 

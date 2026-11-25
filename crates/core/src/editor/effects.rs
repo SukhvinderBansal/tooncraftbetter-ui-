@@ -494,17 +494,30 @@ fn key_value(k: &EffectKind, c: EffectControl) -> Option<KeyValue> {
     })
 }
 
-/// Whether a layer of the kind shown (`row`: a row, else a drawing layer; `camera`: the row is the
-/// camera) takes effects of `kind` at all: the camera only the modifiers that move it, other rows
-/// everything else.
-fn accepts(kind: i64, row: bool, camera: bool) -> bool {
+/// What a row shown in the Effects card is, for what it takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// A drawing layer, or a row of drawings or a group.
+    Plain,
+    Camera,
+    TransformLayer,
+}
+
+/// Whether a layer of the kind shown (`row`: a row, else a drawing layer; `host`: what the row
+/// is) takes effects of `kind` at all: the camera only the modifiers that move it, a transform
+/// layer those and Parallax, other rows everything else.
+fn accepts(kind: i64, row: bool, host: Host) -> bool {
     let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
-    if row && camera { modifier_of_points } else { !(row && modifier_of_points) }
+    match host {
+        Host::Camera if row => modifier_of_points,
+        Host::TransformLayer if row => modifier_of_points || kind == effects::PARALLAX,
+        _ => !(row && modifier_of_points),
+    }
 }
 
 /// Whether an effect of `kind` can go on the layer shown (see [`accepts`]) holding `list`: one
 /// rig a layer.
-fn addable(kind: i64, row: bool, camera: bool, list: &[Effect]) -> bool {
+fn addable(kind: i64, row: bool, camera: Host, list: &[Effect]) -> bool {
     let unmade = matches!(EffectKind::new(kind), EffectKind::Other { .. });
     let bones = kind == effects::BONES;
     let second_bones = bones && list.iter().any(|e| e.kind.file_kind() == effects::BONES);
@@ -517,6 +530,15 @@ impl Editor {
     pub(super) fn effect_frame(&self, row: bool) -> i64 {
         let start = if row { 1 } else { self.current_drawing().map_or(1, |d| d.start) };
         i64::from(self.frame) - i64::from(start)
+    }
+
+    /// What the selected row is, for the effects it takes.
+    fn effect_host(&self) -> Host {
+        match self.clip().and_then(|c| c.layers.get(self.layer)) {
+            Some(r) if r.is_camera() => Host::Camera,
+            Some(r) if r.is_transform_layer() => Host::TransformLayer,
+            _ => Host::Plain,
+        }
     }
 
     pub(super) fn effect_list(&self, row: bool) -> Option<&Vec<Effect>> {
@@ -559,7 +581,7 @@ impl Editor {
         let none = Vec::new();
         let list = self.effect_list(row).unwrap_or(&none);
         let has_layer = self.effect_list(row).is_some();
-        let camera = self.camera_selected();
+        let camera = self.effect_host();
         // a kind the layer doesn't take isn't listed (nor a group left empty)
         GROUPS
             .iter()
@@ -582,7 +604,7 @@ impl Editor {
     /// Adds an effect of `kind` after the layer's others and selects it: one undo step. A rig
     /// picks the bone tool to lay its bones.
     pub fn add_effect(&mut self, row: bool, kind: i64) -> bool {
-        let camera = self.camera_selected();
+        let camera = self.effect_host();
         let ok = self.effect_list(row).is_some_and(|list| addable(kind, row, camera, list));
         if !ok {
             return false;

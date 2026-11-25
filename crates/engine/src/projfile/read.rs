@@ -47,6 +47,8 @@ pub(super) const CLIP_VERSION: i64 = 5;
 const DRAWING_VERSION: i64 = 3;
 const LAYER_VERSION: i64 = 3;
 pub(super) const CAMERA_VERSION: i64 = 2;
+/// The transform layer record's version (1 the older one, its transform in channels).
+pub(super) const TRANSFORM_LAYER_VERSION: i64 = 2;
 pub(super) const VECTOR_VERSION: i64 = 3;
 pub(super) const SYMBOL_VERSION: i64 = 2;
 pub(super) const AUDIO_VERSION: i64 = 2;
@@ -670,6 +672,9 @@ impl Reader {
         }
         self.kept.scenes.insert(id, raw.kept.clone());
         self.owner_of.extend(cx.owners);
+        let row_ids: HashMap<String, Id> =
+            rows.iter().filter_map(|r| Some((self.uuids.get(&(Kind::Object, r.id))?.clone(), r.id))).collect();
+        let hierarchy = Self::hierarchy(get(&raw.clip, "tH"), &row_ids);
         if named {
             let size = self.canvas;
             let snap = Snap::Clip {
@@ -681,10 +686,11 @@ impl Reader {
                 background_visible,
                 thumbnail_frame,
                 camera: rows.iter().find(|r| r.is_camera()).map(|r| r.id),
+                hierarchy: hierarchy.clone(),
             };
             self.record((Kind::Object, id), &raw.clip, 0, &[], Inherit::NONE, snap);
         }
-        let mut clip = Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame };
+        let mut clip = Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame, hierarchy };
         clip.settle_groups();
         clip
     }
@@ -807,6 +813,10 @@ impl Reader {
                     rows.push(row);
                 }
             }
+            8 if i64_at(layer, "v").is_none_or(|v| v <= TRANSFORM_LAYER_VERSION) => {
+                let row = self.transform_layer(cx, uuid, layer, inherit, path);
+                rows.push(row);
+            }
             5 => {
                 let inner = [path, &[uuid.to_owned()]].concat();
                 for child in array_at(layer, "ch").iter().filter_map(Value::as_str) {
@@ -837,6 +847,8 @@ impl Reader {
                     muted: false,
                     video: None,
                     parallax: crate::parallax::ParallaxLink::default(),
+                    transform_layer: None,
+                    followed: None,
                 });
             }
             k => {
@@ -968,6 +980,8 @@ impl Reader {
             muted: false,
             video: None,
             parallax: crate::parallax::ParallaxLink::default(),
+            transform_layer: None,
+            followed: None,
         };
         if named {
             let snap = Snap::Camera {
@@ -983,6 +997,98 @@ impl Reader {
             self.record((Kind::Object, id), layer, 6, &[], Inherit::NONE, snap);
         }
         row
+    }
+
+    /// A transform layer from its record `layer`: a row with no drawings, its box from `bo`.
+    fn transform_layer(
+        &mut self,
+        cx: &mut Cx,
+        uuid: &str,
+        layer: &Value,
+        inherit: Inherit,
+        path: &[String],
+    ) -> AnimationLayer {
+        let id = self.project.new_id();
+        let named = self.name(Kind::Object, id, Some(uuid));
+        let owner = Owner::Row(id);
+        if named {
+            cx.owners.insert(uuid.to_owned(), owner);
+        }
+        let (transform, keyframes) = placed(layer, i64::MAX);
+        let effects = self.effects(cx, layer, owner, id);
+        let bo = get(layer, "bo");
+        let pair = |key: &str| {
+            let a = bo.map(|b| array_at(b, key)).unwrap_or_default();
+            let at = |i: usize| a.get(i).and_then(number).map(|v| v as f32).filter(|v| v.is_finite());
+            (at(0), at(1))
+        };
+        let fallback = crate::hierarchy::TransformLayer::new(self.canvas).bounds;
+        let bounds = match (pair("o"), pair("s")) {
+            ((Some(x), Some(y)), (Some(w), Some(h))) => [x, y, w.max(0.0), h.max(0.0)],
+            _ => fallback,
+        };
+        let layer_data = crate::hierarchy::TransformLayer { bounds };
+        let row = AnimationLayer {
+            id,
+            name: str_at(layer, "Na").unwrap_or(crate::hierarchy::NAME).to_owned(),
+            visible: inherit.visible && bool_at(layer, "Vi").unwrap_or(true),
+            locked: inherit.locked || bool_at(layer, "Lo").unwrap_or(false),
+            onion_skin: false,
+            opacity: 1.0,
+            fill_reference: false,
+            alpha_lock: false,
+            drawings: Vec::new(),
+            effects,
+            groups: Vec::new(),
+            masking: Masking::read(get(layer, "MD")),
+            blend: Blend::PassThrough,
+            group: None,
+            depth: path.len(),
+            transform,
+            keyframes,
+            camera: None,
+            sound: false,
+            muted: false,
+            video: None,
+            parallax: crate::parallax::ParallaxLink::default(),
+            transform_layer: Some(layer_data),
+            followed: None,
+        };
+        if named {
+            let snap = Snap::TransformLayer {
+                scene: cx.clip,
+                name: row.name.clone(),
+                visible: row.visible,
+                locked: row.locked,
+                keyframes: row.keyframes.clone(),
+                transform: row.transform,
+                effects: row.effects.iter().map(|e| e.id).collect(),
+                layer: layer_data,
+            };
+            self.record((Kind::Object, id), layer, 8, path, inherit, snap);
+        }
+        row
+    }
+
+    /// The scene's transform hierarchy from its record (`tH`), over the rows read (`uuids` names
+    /// each one's id): what names nothing read is dropped as the reference drops it.
+    fn hierarchy(th: Option<&Value>, ids: &HashMap<String, Id>) -> crate::hierarchy::Hierarchy {
+        let mut h = crate::hierarchy::Hierarchy::default();
+        let Some(th) = th else { return h };
+        let id_of = |v: &Value| v.as_str().and_then(|u| ids.get(u)).copied();
+        // a parent not read takes its whole list along; its children aren't made roots
+        h.roots = array_at(th, "r").iter().filter_map(id_of).collect();
+        let c = array_at(th, "c");
+        for pair in c.chunks(2) {
+            let (Some(p), Some(list)) = (pair.first(), pair.get(1)) else { continue };
+            let Some(p) = id_of(p) else { continue };
+            let kids: Vec<Id> = list.as_array().map(|l| l.iter().filter_map(id_of).collect()).unwrap_or_default();
+            if !h.children.iter().any(|(q, _)| *q == p) {
+                h.children.push((p, kids));
+            }
+        }
+        h.roots.dedup();
+        h
     }
 
     /// Keeps layer `uuid`'s record as it is, for `owner`.
@@ -1118,6 +1224,8 @@ impl Reader {
             muted: bool_at(layer, "mu").unwrap_or(false),
             video: None,
             parallax: crate::parallax::ParallaxLink::default(),
+            transform_layer: None,
+            followed: None,
         };
         if named {
             let snap = Snap::Row {

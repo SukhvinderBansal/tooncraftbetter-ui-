@@ -114,6 +114,8 @@ pub enum Snap {
         thumbnail_frame: u32,
         /// Its camera's row as read, if `cL` named one we read.
         camera: Option<Id>,
+        /// Its transform hierarchy as read (over the rows we read).
+        hierarchy: crate::hierarchy::Hierarchy,
     },
     Background {
         colour: Rgba,
@@ -264,6 +266,17 @@ pub enum Snap {
         effects: Vec<Id>,
     },
     /// The camera of scene `scene`.
+    /// A transform layer (a row).
+    TransformLayer {
+        scene: Id,
+        name: String,
+        visible: bool,
+        locked: bool,
+        keyframes: crate::keyframes::Keyframes,
+        transform: crate::transform::Transform,
+        effects: Vec<Id>,
+        layer: crate::hierarchy::TransformLayer,
+    },
     Camera {
         scene: Id,
         name: String,

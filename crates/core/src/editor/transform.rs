@@ -761,10 +761,11 @@ impl Editor {
     pub(super) fn transform_target(&self) -> Option<Target> {
         let row = self.clip()?.layers.get(self.layer)?;
         // a video row has no transform of its own
-        if !row.visible || row.locked || row.is_video() {
+        // a transform layer is still worked on hidden (it shows nothing anyway)
+        if (!row.visible && !row.is_transform_layer()) || row.locked || row.is_video() {
             return None;
         }
-        if row.is_group() || row.is_camera() {
+        if row.is_group() || row.is_camera() || row.is_transform_layer() {
             return Some(Target::Row(self.layer));
         }
         let i = self.selected_drawing_layer();
@@ -831,16 +832,17 @@ impl Editor {
             }
             Target::Row(i) => {
                 let r = self.clip()?.layers.get(i)?;
-                let parent = parents_at(&r.groups, i64::from(self.frame) - 1).then(r.parallax_at(
-                    self.frame,
-                    0.0,
-                    self.effects_shown(),
-                ));
-                // the camera where it shows, its modifiers applied while effects show
+                let fx = self.effects_shown();
+                // what it hangs from (its groups, or what it follows in the hierarchy)
+                let parent = r.parents_at_frame(self.frame, fx).then(r.parallax_at(self.frame, 0.0, fx));
+                // the camera and a transform layer where they show, their modifiers applied while
+                // effects show
                 let own = if r.is_camera() {
-                    r.camera_matrix_at(self.frame, self.fps(), self.effects_shown())
+                    r.camera_matrix_at(self.frame, self.fps(), fx)
+                } else if r.is_transform_layer() {
+                    r.transform_layer_matrix_at(self.frame, self.fps(), fx)
                 } else {
-                    r.group_matrix_at(self.frame, self.effects_shown())
+                    r.group_matrix_at(self.frame, fx)
                 };
                 Some((parent.then(screen), own.then(screen)))
             }
@@ -875,6 +877,11 @@ impl Editor {
                 let r = clip.layers.get(i)?;
                 let s = r.camera?.size();
                 ([0.0, 0.0, s.x, s.y], r.transform)
+            }
+            // a transform layer's box: the one it was made with
+            Target::Row(i) if clip.layers.get(i).is_some_and(AnimationLayer::is_transform_layer) => {
+                let r = clip.layers.get(i)?;
+                (r.transform_layer?.corners(), r.transform)
             }
             Target::Row(i) => {
                 let b = clip.row_group_bounds(i, frame, fx, |_, l| content_bounds(cache, l))?;
@@ -1781,7 +1788,7 @@ impl Editor {
     /// rows, else the selected layer of the current drawing (none on an empty frame).
     fn card_target(&self) -> Option<Target> {
         let row = self.clip()?.layers.get(self.layer)?;
-        if row.is_group() || row.is_camera() {
+        if row.is_group() || row.is_camera() || row.is_transform_layer() {
             return Some(Target::Row(self.layer));
         }
         self.current_drawing()?;
@@ -2142,11 +2149,11 @@ impl Editor {
 
 /// How an edit of the transform lands: a key at `local` where the property has keys or keyframe
 /// mode adds them (`auto`), with the first-frame key `first` asks for; else the plain value.
-struct Rule<'a> {
-    local: i64,
-    auto: bool,
-    first: bool,
-    easing: &'a tooncraft_engine::easing::Easing,
+pub(super) struct Rule<'a> {
+    pub(super) local: i64,
+    pub(super) auto: bool,
+    pub(super) first: bool,
+    pub(super) easing: &'a tooncraft_engine::easing::Easing,
 }
 
 impl Rule<'_> {
@@ -2196,7 +2203,7 @@ impl Rule<'_> {
 
     /// Writes `new` over the transform `t` with keys `k` (which showed `was` at the frame), part
     /// by part: only the parts that changed.
-    fn apply(&self, t: &mut Transform, k: &mut Keyframes, was: &Transform, new: &Transform) {
+    pub(super) fn apply(&self, t: &mut Transform, k: &mut Keyframes, was: &Transform, new: &Transform) {
         if new.pivot != was.pivot || new.auto_pivot != was.auto_pivot {
             // the pivot is never keyed
             t.pivot = new.pivot;

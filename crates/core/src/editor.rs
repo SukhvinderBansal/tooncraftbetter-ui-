@@ -44,6 +44,7 @@ pub mod grid;
 mod group_loop;
 mod groups;
 pub mod guides;
+pub mod hierarchy;
 mod keys;
 pub mod liquify;
 mod masks;
@@ -315,6 +316,9 @@ pub struct RowInfo {
     /// The scene's camera: one cell over the whole scene (`span_start` 1, `span_end` 0), a camera
     /// in every frame of it.
     pub camera: bool,
+    /// A transform layer: one cell over the whole scene (`span_start` 1, `span_end` 0), its
+    /// pattern over it; a tap on it opens its menu (`Session::row_cell_menu`).
+    pub transform_layer: bool,
     /// A video row: one cell over its clip (`span_start` 1, `span_end` 0), the video's pattern in
     /// it; no drawings shown.
     pub video: bool,
@@ -3429,6 +3433,7 @@ impl Editor {
                     group_selected: selected_group == Some(row.id),
                     group_version: if row.is_group() { tooncraft_engine::thumbnail::group_version(c, i) } else { 0 },
                     camera: row.is_camera(),
+                    transform_layer: row.is_transform_layer(),
                     video: row.is_video(),
                     sound: row.sound,
                     muted: row.muted,

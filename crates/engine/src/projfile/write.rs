@@ -15,7 +15,9 @@ use serde_json::{Map, Value, json};
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
-use super::read::{AUDIO_VERSION, CAMERA_VERSION, SYMBOL_VERSION, VECTOR_VERSION, VIDEO_VERSION};
+use super::read::{
+    AUDIO_VERSION, CAMERA_VERSION, SYMBOL_VERSION, TRANSFORM_LAYER_VERSION, VECTOR_VERSION, VIDEO_VERSION,
+};
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::zip::ZipWriter;
@@ -519,6 +521,22 @@ fn no_others() -> Value {
     json!({"v": 1, "dRI": [], "txD": [], "tSD": [], "anD": [], "viD": [], "auD": []})
 }
 
+/// A scene's transform hierarchy as files keep it: the roots, then each parent and its children
+/// (a parent and its list, one after another), by UUID; rows no longer in the scene left out.
+fn hierarchy_json(clip: &Clip, ids: &FileIds) -> Value {
+    let mut h = clip.hierarchy.clone();
+    h.sanitize(|id| clip.layers.iter().any(|r| r.id == id));
+    let uuid = |id: &Id| json!(ids.uuid(Kind::Object, *id));
+    let roots: Vec<Value> = h.roots.iter().map(uuid).collect();
+    let children: Vec<Value> = h
+        .children
+        .iter()
+        .filter(|(_, c)| !c.is_empty())
+        .flat_map(|(p, c)| [uuid(p), Value::Array(c.iter().map(uuid).collect())])
+        .collect();
+    json!({"v": 1, "r": roots, "c": children})
+}
+
 /// The transform hierarchy without what is gone.
 fn prune_hierarchy(th: &Value, gone: &HashSet<String>) -> Value {
     let mut th = th.clone();
@@ -753,6 +771,7 @@ impl<'a> Writer<'a> {
                     | Snap::Text { .. }
                     | Snap::Audio { .. }
                     | Snap::Camera { .. }
+                    | Snap::TransformLayer { .. }
                     | Snap::VideoRow { .. }
             ) {
                 w.ours.insert(uuid.clone());
@@ -1017,6 +1036,54 @@ impl<'a> Writer<'a> {
             patch.set("cl", handle);
         }
         set_masking(&mut patch, *masking, row.masking);
+        self.patch_effects(&mut patch, original, effects, &row.effects);
+        let (json, changed) = patch.done(&["LD"], &self.now);
+        (uuid, json, changed)
+    }
+
+    /// A transform layer's record: its record as read with what changed written over it, or a new
+    /// one as the app writes it (`v` 2, its transform and box).
+    fn transform_layer_record(
+        &self,
+        row: &AnimationLayer,
+        t: &crate::hierarchy::TransformLayer,
+    ) -> (String, Value, bool) {
+        let uuid = self.ids.uuid(Kind::Object, row.id);
+        let [x, y, w, h] = t.bounds;
+        let bo = json!({"o": [num(x), num(y)], "s": [num(w), num(h)]});
+        let Some(Record {
+            json: original,
+            snap: Snap::TransformLayer { name, visible, locked, keyframes, transform, effects, layer: was, .. },
+            ..
+        }) = self.kept.records.get(&(Kind::Object, row.id))
+        else {
+            let mut json = with(
+                base(&uuid, None, &row.name, (row.visible, row.locked, false), row.masking, &self.now),
+                json!({"v": TRANSFORM_LAYER_VERSION, "tf": row.transform.json(), "bo": bo}),
+            );
+            if let Some(m) = json.as_object_mut()
+                && !row.keyframes.channels.is_empty()
+            {
+                m.insert("K".into(), row.keyframes.json());
+            }
+            self.list_effects(&mut json, &row.effects);
+            return (uuid, json, true);
+        };
+        let mut patch = Patch::of(original);
+        if *name != row.name {
+            patch.set("Na", json!(row.name));
+        }
+        if *visible != row.visible {
+            patch.set("Vi", json!(row.visible));
+        }
+        if *locked != row.locked {
+            patch.set("Lo", json!(row.locked));
+        }
+        if was != t {
+            patch.set("bo", bo);
+        }
+        let short = short_transform(original);
+        set_transform(&mut patch, (transform, keyframes), (&row.transform, &row.keyframes), short);
         self.patch_effects(&mut patch, original, effects, &row.effects);
         let (json, changed) = patch.done(&["LD"], &self.now);
         (uuid, json, changed)
@@ -2160,6 +2227,16 @@ impl<'a> Writer<'a> {
                 layer_rows.extend(fx);
                 continue;
             }
+            if let Some(t) = &row.transform_layer {
+                let (uuid, mut json, ch) = self.transform_layer_record(row, t);
+                changed |= ch;
+                changed |= self.place_in_group(&mut json, row.id, path);
+                layer_rows.push(layer_row(&uuid, 8, &json));
+                let (fx, fx_changed) = self.effect_rows(row.id, &uuid, &row.effects);
+                changed |= fx_changed;
+                layer_rows.extend(fx);
+                continue;
+            }
             if row.is_group() {
                 let g = GroupOf::row(row);
                 let (uuid, json, ch) = self.group_record(&g, None, path, (&placed_then, &placed_now));
@@ -2268,8 +2345,16 @@ impl<'a> Writer<'a> {
                 if let Some(list) = order {
                     patch.set("lO", Value::Array(list));
                 }
-                if let Some(th) = r.json.get("tH") {
-                    patch.set("tH", prune_hierarchy(th, &self.gone));
+                // the hierarchy as read (less what is gone), or ours once it changed
+                match &r.snap {
+                    Snap::Clip { hierarchy, .. } if *hierarchy != clip.hierarchy => {
+                        patch.set("tH", hierarchy_json(clip, ids));
+                    }
+                    _ => {
+                        if let Some(th) = r.json.get("tH") {
+                            patch.set("tH", prune_hierarchy(th, &self.gone));
+                        }
+                    }
                 }
                 // the camera: named when it changed from the one read (a camera we didn't read is
                 // left named)
@@ -2296,7 +2381,7 @@ impl<'a> Writer<'a> {
                     "re": resolution(size.0, size.1),
                     // a video's clip runs at the video's own rate, whole or not
                     "fr": self.p.video_of_clip(clip.id).and_then(|v| self.p.video(v)).map_or(json!(clip.fps), |v| json!(f64::from(v.fps))),
-                    "tH": {"v": 1, "r": [], "c": []},
+                    "tH": hierarchy_json(clip, ids),
                     "cL": camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))),
                     "lO": order,
                     "tF": clip.thumbnail_frame.max(1),

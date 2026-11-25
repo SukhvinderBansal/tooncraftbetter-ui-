@@ -20,6 +20,7 @@ pub mod geom;
 pub mod group_loop;
 pub mod groups;
 pub mod guides;
+pub mod hierarchy;
 pub mod history;
 pub mod keyframes;
 pub mod layered;

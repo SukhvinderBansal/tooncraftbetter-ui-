@@ -150,7 +150,7 @@ impl Editor {
             if row.is_group() {
                 row.group_matrix_at(self.frame, self.effects_shown())
             } else {
-                parents_at(&row.groups, i64::from(self.frame) - 1)
+                row.parents_at_frame(self.frame, self.effects_shown())
             }
         } else {
             self.drawing_layer_world(self.selected_drawing_layer())?

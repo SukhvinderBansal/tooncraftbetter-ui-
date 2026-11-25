@@ -150,9 +150,11 @@ impl Editor {
             return None;
         }
         if self.current_drawing_index().is_none() {
-            let drawing = self.project.new_drawing(self.frame, 1);
-            let (scene, layer, symbol) = (self.scene, self.layer, self.open_symbol());
-            open_clip(&mut self.project, scene, symbol)?.layers.get_mut(layer)?.insert(drawing);
+            // made as Add Drawing makes one on an empty frame
+            let drawing = self.project.new_drawing(self.frame, self.drawing_length.max(1));
+            if !self.add_on_row(self.layer, drawing) {
+                return None;
+            }
             self.drawing_layer = 0;
         }
         let names: Vec<String> = self.current_drawing()?.layers.iter().map(|l| l.name.clone()).collect();

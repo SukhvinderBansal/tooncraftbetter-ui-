@@ -199,13 +199,11 @@ impl Editor {
         let size = (NEW_SIZE_SHARE * w.min(h) as f32).clamp(text::layout::SMALLEST_SIZE, NEW_SIZE_MOST);
         self.step(|e| {
             if e.current_drawing_index().is_none() {
-                let drawing = e.project.new_drawing(e.frame, 1);
-                let (scene, layer, symbol) = (e.scene, e.layer, e.open_symbol());
-                let Some(row) = super::open_clip(&mut e.project, scene, symbol).and_then(|c| c.layers.get_mut(layer))
-                else {
+                // made as Add Drawing makes one on an empty frame
+                let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
+                if !e.add_on_row(e.layer, drawing) {
                     return false;
-                };
-                row.insert(drawing);
+                }
                 e.drawing_layer = 0;
             }
             let Some(names) = e.current_drawing().map(|d| d.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>())

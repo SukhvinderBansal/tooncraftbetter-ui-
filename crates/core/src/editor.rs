@@ -1739,23 +1739,19 @@ impl Editor {
         let chosen_before = self.drawing_layer;
         // a vector brush draws shapes; any other brush paints pixels
         let vector_brush = self.tool == Tool::Brush && self.brush().mode != BrushMode::Pixel;
-        // painting on an empty frame makes a drawing there first (erasing and smudging make none)
+        // painting on an empty frame makes a drawing there first, as Add Drawing does (erasing
+        // and smudging make none)
         if self.current_drawing_index().is_none() {
             if mode == PaintMode::Erase {
                 return false;
             }
-            let mut drawing = self.project.new_drawing(self.frame, 1);
+            let mut drawing = self.project.new_drawing(self.frame, self.drawing_length.max(1));
             if vector_brush && let Some(first) = drawing.layers.first() {
                 // its one layer, a vector one
                 let name = first.name.clone();
                 drawing.layers = vec![self.project.new_vector_layer(&name)];
             }
-            let (scene, layer) = (self.scene, self.layer);
-            if let Some(row) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))
-                .and_then(|c| c.layers.get_mut(layer))
-            {
-                row.insert(drawing);
-            }
+            self.add_on_row(self.layer, drawing);
         }
         let Some(d) = self.current_drawing_index() else { return false };
         let Some(drawing) = self.clip().and_then(|c| c.layers.get(self.layer)).and_then(|r| r.drawings.get(d)) else {
@@ -2358,18 +2354,13 @@ impl Editor {
             return false;
         }
         let erasing = self.fill.blend == FillBlend::Erase;
-        // filling an empty frame makes a drawing there first
+        // filling an empty frame makes a drawing there first, as Add Drawing does
         if self.current_drawing_index().is_none() {
             if erasing {
                 return false;
             }
-            let drawing = self.project.new_drawing(self.frame, 1);
-            let (scene, layer) = (self.scene, self.layer);
-            if let Some(row) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip))
-                .and_then(|c| c.layers.get_mut(layer))
-            {
-                row.insert(drawing);
-            }
+            let drawing = self.project.new_drawing(self.frame, self.drawing_length.max(1));
+            self.add_on_row(self.layer, drawing);
         }
         // a path layer or a vector group: the vector fill's path layers
         let k = self.selected_drawing_layer();
@@ -3790,7 +3781,8 @@ mod tests {
         e.go_to_frame(4);
         assert!(!e.timeline().has_drawing);
         scribble(&mut e);
-        assert_eq!(spans(&e), vec![(1, 1), (4, 1)]);
+        // made as Add Drawing makes one: the magnet stretches the drawing before to meet it
+        assert_eq!(spans(&e), vec![(1, 3), (4, 1)]);
         assert!(painted(&e));
         e.undo();
         assert_eq!(spans(&e), vec![(1, 1)]);
@@ -4074,6 +4066,37 @@ mod tests {
         assert!(!e.timeline().rows[0].cells[0].clear);
         e.undo();
         assert_eq!(e.scenes().0.len(), 1);
+    }
+
+    #[test]
+    fn a_stroke_on_an_empty_frame_adds_its_drawing_as_add_drawing_does() {
+        // strokes on frames 1, 3 and 5 with the magnet on (the app's own project shows drawings
+        // 1-2, 3-4 and 5): each drawing before stretches to meet the new one
+        let mut e = editor();
+        for f in [1, 3, 5] {
+            e.go_to_frame(f);
+            scribble(&mut e);
+        }
+        assert_eq!(spans(&e), vec![(1, 2), (3, 2), (5, 1)]);
+        assert_eq!(e.frame(), 5);
+        // the stretch is part of the stroke's undo step
+        assert!(e.undo());
+        assert_eq!(spans(&e), vec![(1, 2), (3, 1)]);
+        // with the magnet off the gaps stay
+        let mut e = editor();
+        e.set_magnetic(false);
+        for f in [1, 3, 5] {
+            e.go_to_frame(f);
+            scribble(&mut e);
+        }
+        assert_eq!(spans(&e), vec![(1, 1), (3, 1), (5, 1)]);
+        // the new drawing takes the default drawing length
+        let mut e = editor();
+        e.set_drawing_length(2);
+        scribble(&mut e);
+        e.go_to_frame(5);
+        scribble(&mut e);
+        assert_eq!(spans(&e), vec![(1, 4), (5, 2)]);
     }
 
     #[test]

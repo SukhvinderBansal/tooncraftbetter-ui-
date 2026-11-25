@@ -46,6 +46,27 @@ pub const HINT_HEIGHT: f32 = 100.0;
 pub const HINT_SIZE: f32 = 14.0;
 /// A transform row's cell menu's width.
 pub const CELL_MENU_WIDTH: f32 = 280.0;
+/// The title's and the labels' heights: each line of text is centred in its height from its top.
+pub const TITLE_HEIGHT: f32 = 21.0;
+pub const LABEL_HEIGHT: f32 = 18.0;
+/// The lists' rows: a name's left and size, the tree's arrow (its side, its middle's left and how
+/// far above the row's middle it sits) and the name after it (from the row's ground's left), and
+/// the ground's corners.
+pub const NAME_INSET: f32 = 14.0;
+pub const NAME_SIZE: f32 = 15.0;
+pub const ARROW_BOX: f32 = 38.0;
+pub const ARROW_X: f32 = 31.5;
+pub const ARROW_RISE: f32 = 3.5;
+pub const TREE_NAME_X: f32 = 68.5;
+pub const ROW_RADIUS: f32 = 4.0;
+/// The foreground's alpha in the lists' labels, and in the empty tree's icon and hint.
+pub const LABEL_ALPHA: f32 = 0.7;
+pub const HINT_ALPHA: f32 = 0.3;
+/// A transform row's cell: its pattern's tile (one frame wide at the timeline's width) and the
+/// pattern's alpha over the cell.
+pub const PATTERN_WIDTH: f32 = 80.0;
+pub const PATTERN_HEIGHT: f32 = 50.0;
+pub const PATTERN_ALPHA: f32 = 0.2;
 
 /// A row of either list: the row's id and name, how deep it is in the tree (0 in the first list)
 /// and its ground's indent.

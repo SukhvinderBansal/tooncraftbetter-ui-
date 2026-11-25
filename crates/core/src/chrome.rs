@@ -159,6 +159,11 @@ pub struct Theme {
     /// theme) and their waveforms (the first accent).
     pub sound_cell: u32,
     pub sound_wave: u32,
+    /// The Transform Hierarchy popover's rows (the foreground at 5 % over the popover in the dark
+    /// theme, the fourth background in the light), and what shows round them in its tree (the
+    /// popover's ground in the dark theme, the tree's own in the light).
+    pub hierarchy_row: u32,
+    pub hierarchy_tree_ground: u32,
 }
 
 pub const DARK: Theme = Theme {
@@ -253,6 +258,8 @@ pub const DARK: Theme = Theme {
     camera_glyph: 0x575757,
     sound_cell: 0x242E31,
     sound_wave: 0x7EC1D2,
+    hierarchy_row: 0x2D2D2D,
+    hierarchy_tree_ground: 0x232323,
 };
 
 /// The light theme: the same frame in light greys, the foreground near black, and a chosen thing
@@ -349,6 +356,8 @@ pub const LIGHT: Theme = Theme {
     sound_cell: 0xA2ADBB,
     sound_wave: 0x016EFA,
     camera_glyph: 0xA8A8A8,
+    hierarchy_row: 0xE7E7E7,
+    hierarchy_tree_ground: 0xC8C8C8,
 };
 
 /// The theme for Settings' Theme row: Light, or else Dark.

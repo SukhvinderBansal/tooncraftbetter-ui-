@@ -430,6 +430,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     cells_scene(&session, scene, (pw as f32, ph as f32));
     sound_scene(&session, &mut state, scene);
     video_scene(&session, &mut state, scene);
+    hierarchy_scene(&session, &mut state, scene, (w, h));
     gesture_scene(&session, scene, scale);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
@@ -1584,6 +1585,59 @@ fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw
     }
     session.set_keyframe_mode(true);
     state.properties_open = true;
+}
+
+/// The Transform Hierarchy popover over a new project: `hierarchy-empty` (nothing in it yet, as it
+/// first opens); `hierarchy` (a second row and a transform layer added, the transform layer a root
+/// of the tree with "Layer 1" under it, the second row left in the first list; the transform row's
+/// cell along the timeline's eight frames); `hierarchy-menu` (the transform row's cell tapped on the current
+/// frame: its menu).
+fn hierarchy_scene(session: &Session, state: &mut UiState, scene: &str, (w, h): (f32, f32)) {
+    use tooncraft_core::chrome::{
+        FRAME_WIDTH, LAYER_COLUMN, TIMELINE_HEADER, TIMELINE_RULER, frame_x, timeline_height,
+    };
+    if !scene.starts_with("hierarchy") {
+        return;
+    }
+    open_new_project(session);
+    session.set_timeline_expanded(true);
+    if scene != "hierarchy-empty" {
+        // eight frames long (a drawing held over them), so the transform row's cell shows past the
+        // popover
+        if session.timeline().rows.iter().all(|r| r.cells.is_empty()) {
+            session.add_drawing();
+        }
+        for _ in 0..7 {
+            session.extend_drawing();
+        }
+        session.row_add(tooncraft_core::RowAddItem::Layer);
+        session.row_add(tooncraft_core::RowAddItem::TransformLayer);
+        let lists = session.hierarchy_lists();
+        let id = |name: &str| lists.all.iter().find(|r| r.name == name).map(|r| r.id);
+        if let (Some(t), Some(l)) = (id("Transform"), id("Layer 1")) {
+            session.hierarchy_drop(t, tooncraft_core::HierarchyDrop::Root);
+            session.hierarchy_drop(l, tooncraft_core::HierarchyDrop::Into { id: t });
+        }
+    }
+    if scene == "hierarchy-menu" {
+        // the transform row is on top, selected, on frame 1: one tap there opens its menu
+        let window = tooncraft_core::GridWindow { left: 0.0, width: w - LAYER_COLUMN, height: h };
+        session.grid_press(frame_x(1, FRAME_WIDTH, 0.0) + 10.0, 10.0, FRAME_WIDTH, window, 0.0);
+        if let Some(menu) = session.grid_release(0.05)
+            && let Some(row) = menu.cell_menu
+        {
+            let rows = session.timeline().rows.len() as u32 + 1;
+            let rows_top = h - timeline_height(rows, true) + TIMELINE_HEADER + TIMELINE_RULER;
+            state.popover = Some(crate::ui::Popover::CellMenu);
+            state.menu_row = row as usize;
+            state.popover_anchor = egui::pos2(
+                LAYER_COLUMN + frame_x(menu.frame, FRAME_WIDTH, 0.0) + (FRAME_WIDTH - 1.0) / 2.0,
+                rows_top + menu.y,
+            );
+        }
+        return;
+    }
+    state.popover = Some(crate::ui::Popover::Hierarchy);
 }
 
 /// The bone tool's scenes over a thick blue stroke: `bones` (a rig added, B1 and B2 laid along the

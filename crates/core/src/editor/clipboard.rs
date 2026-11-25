@@ -612,7 +612,10 @@ mod tests {
         // the first tap moves there, the second opens the menu at the cell's middle
         assert!(tap(&mut e, at(0, 4), 0.0).is_none());
         assert_eq!(e.frame(), 4);
-        assert_eq!(tap(&mut e, at(0, 4), 1.0), Some(DrawingMenuAt { frame: 4, y: chrome::TIMELINE_ROW / 2.0 }));
+        assert_eq!(
+            tap(&mut e, at(0, 4), 1.0),
+            Some(DrawingMenuAt { frame: 4, y: chrome::TIMELINE_ROW / 2.0, cell_menu: None })
+        );
         assert_eq!(e.drawing_menu(), vec![vec![A::SelectMultiple], vec![A::AddDrawing, A::Duplicate]]);
         // with drawings copied, Paste comes first, and pastes on the empty frame
         e.select_layer(1);

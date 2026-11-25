@@ -2,6 +2,7 @@
 
 use crate::Session;
 use crate::editor::hierarchy::{self as h, HierarchyDrop, HierarchyLists};
+use crate::editor::reorder;
 
 /// The popover's measures (points; see `editor::hierarchy`), for an interface that can't read the
 /// constants.
@@ -26,6 +27,29 @@ pub struct HierarchySizes {
     pub hint_height: f32,
     pub hint_size: f32,
     pub cell_menu_width: f32,
+    /// The title's and the labels' heights (each line centred in its height from its top).
+    pub title_height: f32,
+    pub label_height: f32,
+    pub name_inset: f32,
+    pub name_size: f32,
+    pub arrow_box: f32,
+    pub arrow_x: f32,
+    pub arrow_rise: f32,
+    pub tree_name_x: f32,
+    pub row_radius: f32,
+    pub label_alpha: f32,
+    pub hint_alpha: f32,
+    /// A held row lifts `lift_scale` times its size over `lift_seconds`; a press moved `hold_slop`
+    /// before the hold scrolls its list instead; a lifted row follows the pointer once it moved
+    /// `drag_start`.
+    pub lift_scale: f32,
+    pub lift_seconds: f32,
+    pub hold_slop: f32,
+    pub drag_start: f32,
+    /// A transform row's cell's pattern: its tile and alpha.
+    pub pattern_width: f32,
+    pub pattern_height: f32,
+    pub pattern_alpha: f32,
 }
 
 /// The popover's measures.
@@ -51,6 +75,24 @@ pub fn hierarchy_sizes() -> HierarchySizes {
         hint_height: h::HINT_HEIGHT,
         hint_size: h::HINT_SIZE,
         cell_menu_width: h::CELL_MENU_WIDTH,
+        title_height: h::TITLE_HEIGHT,
+        label_height: h::LABEL_HEIGHT,
+        name_inset: h::NAME_INSET,
+        name_size: h::NAME_SIZE,
+        arrow_box: h::ARROW_BOX,
+        arrow_x: h::ARROW_X,
+        arrow_rise: h::ARROW_RISE,
+        tree_name_x: h::TREE_NAME_X,
+        row_radius: h::ROW_RADIUS,
+        label_alpha: h::LABEL_ALPHA,
+        hint_alpha: h::HINT_ALPHA,
+        lift_scale: reorder::LIFT_SCALE,
+        lift_seconds: reorder::ANIMATION_SECONDS as f32,
+        hold_slop: reorder::HOLD_SLOP,
+        drag_start: reorder::START_DISTANCE,
+        pattern_width: h::PATTERN_WIDTH,
+        pattern_height: h::PATTERN_HEIGHT,
+        pattern_alpha: h::PATTERN_ALPHA,
     }
 }
 

@@ -16,6 +16,7 @@ mod effects;
 mod export;
 mod gestures;
 mod guides;
+mod hierarchy;
 mod icons;
 mod layers;
 mod liquify;

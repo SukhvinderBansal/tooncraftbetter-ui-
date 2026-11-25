@@ -119,11 +119,14 @@ pub struct GridView {
 }
 
 /// Where to open the drawing menu after a tap: over frame `frame`'s column, at height `y` (grid
-/// units): the tapped drawing's row's top, or the middle of a tapped empty frame.
+/// units): the tapped drawing's row's top, or the middle of a tapped empty frame. `cell_menu`: a
+/// transform row's cell was tapped, so its own one-item menu opens instead (the row's place among
+/// the scene's rows, for `Session::row_cell_menu`).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct DrawingMenuAt {
     pub frame: u32,
     pub y: f32,
+    pub cell_menu: Option<u32>,
 }
 
 /// What lies under a point of the grid.
@@ -303,8 +306,8 @@ impl Editor {
             let (start, end) = group_span(clip, r);
             return (start..=end).contains(&frame);
         }
-        // the camera's and a video row's one cell spans the clip
-        if r.is_camera() || r.is_video() {
+        // the camera's, a transform row's and a video row's one cell spans the clip
+        if r.is_camera() || r.is_transform_layer() || r.is_video() {
             return (1..=clip.length()).contains(&frame);
         }
         r.drawing_at(frame).is_some()
@@ -355,7 +358,17 @@ impl Editor {
                 {
                     self.grid.menu = Some((row, id));
                     let frame = if span.contains(&self.frame) { self.frame } else { frame };
-                    return Some(DrawingMenuAt { frame, y: top });
+                    return Some(DrawingMenuAt { frame, y: top, cell_menu: None });
+                }
+                // a transform row's cell selected beside, or the selected one tapped on the current
+                // frame: its own menu, over the current frame's column
+                let placed =
+                    self.clip().and_then(|c| c.layers.get(row)).filter(|r| r.is_transform_layer()).map(|r| r.id);
+                if let Some(id) = placed
+                    && (self.secondary_rows.contains(&id) || (row == self.layer && frame == self.frame))
+                {
+                    self.grid.menu = None;
+                    return Some(DrawingMenuAt { frame: self.frame, y: top, cell_menu: Some(row as u32) });
                 }
                 let tapped = self.drawing_on(row, frame);
                 let current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
@@ -365,7 +378,7 @@ impl Editor {
                     // over the tapped drawing: the current frame's column on the current one, else
                     // the tapped frame's
                     let frame = if current { self.frame } else { frame };
-                    return Some(DrawingMenuAt { frame, y: top });
+                    return Some(DrawingMenuAt { frame, y: top, cell_menu: None });
                 }
                 // a tap that changes nothing on an empty frame: its menu, at the cell's middle
                 let unchanged = row == self.layer && frame == self.frame;
@@ -373,7 +386,7 @@ impl Editor {
                 self.go_to_frame(frame);
                 if unchanged && !self.cell_on(row, frame) {
                     self.grid.menu = None;
-                    return Some(DrawingMenuAt { frame, y: top + chrome::TIMELINE_ROW / 2.0 });
+                    return Some(DrawingMenuAt { frame, y: top + chrome::TIMELINE_ROW / 2.0, cell_menu: None });
                 }
                 None
             }
@@ -1206,7 +1219,7 @@ mod tests {
     #[test]
     fn a_double_tap_and_drag_selects_every_cell_the_rectangle_meets_beside_the_current_one() {
         let mut e = editor();
-        assert_eq!(tap(&mut e, at(0, 1), 0.0), Some(DrawingMenuAt { frame: 1, y: 0.0 }));
+        assert_eq!(tap(&mut e, at(0, 1), 0.0), Some(DrawingMenuAt { frame: 1, y: 0.0, cell_menu: None }));
         e.grid_press(at(0, 1) + Vec2::new(4.0, 4.0), FW, WIN, 0.2);
         e.grid_move(at(1, 4), 0.25);
         let view = e.grid_view(0.0).unwrap();
@@ -1281,7 +1294,10 @@ mod tests {
         e.grid_move(at(1, 4), 0.1);
         e.grid_release(0.2);
         assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
-        assert_eq!(tap(&mut e, at(1, 3), 1.0), Some(DrawingMenuAt { frame: 3, y: chrome::TIMELINE_ROW }));
+        assert_eq!(
+            tap(&mut e, at(1, 3), 1.0),
+            Some(DrawingMenuAt { frame: 3, y: chrome::TIMELINE_ROW, cell_menu: None })
+        );
         assert_eq!(e.frame(), 1);
         assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
         assert_eq!(tap(&mut e, at(2, 2), 2.0), None);

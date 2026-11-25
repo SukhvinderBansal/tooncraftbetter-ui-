@@ -173,6 +173,8 @@ pub struct UiState {
     pub text_menu: Option<Rect>,
     /// How far the Liquify popover's rows are scrolled.
     pub liquify_scroll: f32,
+    /// The Transform Hierarchy popover's own state.
+    pub hierarchy: crate::hierarchy::HierarchyUi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +211,10 @@ pub enum Popover {
     PathMode,
     /// The smudge tool's second tap while it liquifies: Liquify's modes and settings.
     Liquify,
+    /// The Transform Hierarchy popover (the timeline's hierarchy button), and a transform row's
+    /// cell menu (`menu_row`'s), whose one item opens it.
+    Hierarchy,
+    CellMenu,
 }
 
 /// Sound's part of the interface's state lives in `audio_ui`.
@@ -1042,6 +1048,24 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
         },
         Popover::Loop => crate::popovers::looping(ui, session, state.popover_anchor),
+        Popover::Hierarchy => {
+            let anchor = state.hierarchy.button;
+            crate::hierarchy::popover(ui, session, &mut state.hierarchy, anchor)
+        }
+        Popover::CellMenu => {
+            let Some(words) = session.row_cell_menu(state.menu_row as u32) else {
+                state.popover = None;
+                return;
+            };
+            let width = tooncraft_core::hierarchy_sizes().cell_menu_width;
+            let (picked, r) =
+                crate::popovers::menu_above(ui, "cell menu", state.popover_anchor, width, &[vec![((), words)]]);
+            if picked.is_some() {
+                state.popover = Some(Popover::Hierarchy);
+                return;
+            }
+            r
+        }
         Popover::Fps => {
             let r = Rect::from_min_size(
                 pos2(screen.right() - 310.0, screen.bottom() - 50.0 - 80.0 - 14.0),

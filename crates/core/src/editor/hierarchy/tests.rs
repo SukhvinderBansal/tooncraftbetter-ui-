@@ -175,3 +175,50 @@ fn a_transform_rows_cell_menu_opens_the_popover_and_its_row_menu_is_short() {
     use crate::RowAction as A;
     assert_eq!(menu, [A::Rename, A::Lock, A::Copy, A::Duplicate, A::Delete]);
 }
+
+#[test]
+fn a_tap_on_a_transform_rows_cell_picks_it_and_a_second_opens_its_menu() {
+    let mut e = editor();
+    assert!(e.add_transform_layer());
+    e.select_layer(1);
+    let fw = crate::chrome::FRAME_WIDTH;
+    // the transform row is on top: its cell's frames along the grid's first row
+    let at = |frame: u32| Vec2::new(crate::chrome::frame_x(frame, fw, 0.0) + 10.0, 10.0);
+    // the first tap picks the row and the frame; the second there opens its own menu over the
+    // current frame's column, at the row's top
+    assert_eq!(e.grid_tap(at(4), fw), None);
+    assert_eq!((e.selected_layer(), e.frame()), (0, 4));
+    let menu = e.grid_tap(at(4), fw).unwrap();
+    assert_eq!((menu.frame, menu.y, menu.cell_menu), (4, 0.0, Some(0)));
+    // a tap on another frame of it only goes there; no empty frame's menu on it
+    assert_eq!(e.grid_tap(at(7), fw), None);
+    assert_eq!((e.selected_layer(), e.frame()), (0, 7));
+    // a drawing's menu is still the drawing menu
+    e.select_layer(1);
+    assert_eq!(
+        e.grid_tap(Vec2::new(crate::chrome::frame_x(7, fw, 0.0) + 10.0, 60.0), fw).map(|m| m.cell_menu),
+        Some(None)
+    );
+}
+
+#[test]
+fn the_popovers_measures_and_colours_are_the_lists_and_themes() {
+    use crate::chrome::{DARK, LIGHT};
+    let z = crate::hierarchy_api::hierarchy_sizes();
+    // held 0.2 s (not the other lists' 0.5) a row lifts as theirs do
+    assert_eq!((z.hold, z.lift_scale, z.lift_seconds, z.hold_slop, z.drag_start), (0.2, 1.1, 0.2, 10.0, 4.0));
+    // the tree's arrow and name fit its rows; the cell's pattern is a frame wide and a row tall
+    assert!(z.arrow_x + z.arrow_box / 2.0 < z.tree_name_x && z.tree_name_x < z.width - z.all_width);
+    assert_eq!((z.pattern_width, z.pattern_height), (crate::chrome::FRAME_WIDTH, z.row));
+    // the rows: the foreground at 5 % over the popover (dark), the fourth background (light);
+    // round them in the tree, the popover's ground (dark) or none (light: the tree's own)
+    let over = |under: u32, ink: u32, a: f32| -> u32 {
+        [16, 8, 0].iter().fold(0, |out, s| {
+            let (u, i) = ((under >> s) & 0xFF, (ink >> s) & 0xFF);
+            out | (((u as f32 + (i as f32 - u as f32) * a).round() as u32) << s)
+        })
+    };
+    assert_eq!(DARK.hierarchy_row, over(DARK.background3, DARK.foreground, 0.05));
+    assert_eq!(DARK.hierarchy_tree_ground, DARK.background3);
+    assert_eq!((LIGHT.hierarchy_row, LIGHT.hierarchy_tree_ground), (LIGHT.background4, LIGHT.background2));
+}

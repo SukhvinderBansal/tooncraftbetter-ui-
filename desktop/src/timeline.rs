@@ -17,6 +17,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), chrome::TIMELINE_HEADER));
     header_bar(ui, session, state, header, tl);
     if !tl.expanded {
+        // the hierarchy popover points at a button no longer shown
+        if state.popover == Some(Popover::Hierarchy) {
+            state.popover = None;
+        }
         return;
     }
     let ruler = Rect::from_min_size(pos2(rect.left(), header.bottom()), vec2(rect.width(), chrome::TIMELINE_RULER));
@@ -192,6 +196,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         // the cells
         match tl.rows.get(i) {
             Some(r) if r.camera => camera_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y, fw),
+            Some(r) if r.transform_layer => {
+                crate::hierarchy::transform_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y)
+            }
             Some(r) if r.video => crate::media::video_cell(&clip, x_of(1), x_of(tl.length + 1) - 1.0, y),
             Some(r) if r.sound => {
                 for cell in r.cells.iter().filter(|c| !hidden(c.id)) {
@@ -792,7 +799,14 @@ fn grid_input(
         if released || !down {
             state.grid_press = false;
             if let Some(menu) = session.grid_release(now) {
-                state.popover = Some(Popover::DrawingMenu);
+                // a transform row's cell: its own menu
+                state.popover = Some(match menu.cell_menu {
+                    Some(row) => {
+                        state.menu_row = row as usize;
+                        Popover::CellMenu
+                    }
+                    None => Popover::DrawingMenu,
+                });
                 state.popover_anchor =
                     pos2(grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0, grid.top() + menu.y);
             }
@@ -934,7 +948,13 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
     if icon_button(ui, sq(220.0), Icon::Magnet, tl.magnetic, true, "magnetic").clicked() {
         session.set_magnetic(!tl.magnetic);
     }
-    icon_button(ui, sq(264.0), Icon::Hierarchy, false, true, "hierarchy");
+    // the Transform Hierarchy popover, pointing at its button where the bar shows it
+    let tree = sq(264.0);
+    state.hierarchy.button = pos2(tree.center().x, bar.top());
+    let open = state.popover == Some(Popover::Hierarchy);
+    if icon_button(ui, tree, Icon::Hierarchy, open, true, "hierarchy").clicked() {
+        state.popover = if open { None } else { Some(Popover::Hierarchy) };
+    }
     if icon_button(ui, sq(308.0), Icon::Keyframe, tl.keyframe_mode, true, "keyframes").clicked() {
         session.set_keyframe_mode(!tl.keyframe_mode);
     }

@@ -202,15 +202,25 @@ pub enum ProjectImport {
     Project {
         id: String,
     },
+    /// A new project made of a PSD, at the library's top: its file's path to open now (when it was
+    /// the only file picked), and a note to tell (none when all went as asked).
+    Psd {
+        id: String,
+        path: Option<String>,
+        note: Option<String>,
+    },
     Brushes,
     Fonts,
 }
 
 /// The file endings the projects screen's Import takes: projects, brushes, brush collections,
-/// `.abr` brushes and fonts.
+/// `.abr` brushes, fonts and PSDs.
 #[uniffi::export]
 pub fn projects_import_endings() -> Vec<String> {
-    [projfile::EXTENSION, "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc"].iter().map(|e| (*e).to_owned()).collect()
+    [projfile::EXTENSION, "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc", "psd", "psb"]
+        .iter()
+        .map(|e| (*e).to_owned())
+        .collect()
 }
 
 /// A project file to hand out, and the name to give it.
@@ -1322,17 +1332,23 @@ impl ProjectLibrary {
         self.inner.lock().settings.recent.clone()
     }
 
-    /// Import: a project file becomes a project in the open folder (its name as it is; an id the
-    /// library already has gets one of its own), opened now as far as Last Modified goes; brushes,
-    /// brush collections and `.abr` files go to the brush library, fonts to the fonts the app
-    /// keeps. Anything else is refused.
+    /// Import of one of `picked` files: a project file becomes a project in the open folder (its
+    /// name as it is; an id the library already has gets one of its own), opened now as far as Last
+    /// Modified goes; brushes, brush collections and `.abr` files go to the brush library, fonts to
+    /// the fonts the app keeps; a PSD becomes a new project at the library's top as Settings'
+    /// Import › PSD say, opened when it was the only file picked (and opening a PSD from another
+    /// app is one file picked). Anything else is refused.
     pub fn import_file(
         &self,
         session: Arc<crate::Session>,
         file_name: String,
         bytes: Vec<u8>,
+        picked: u32,
     ) -> Result<ProjectImport, FileError> {
         let ending = Path::new(&file_name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if crate::psd_import::is_psd(&file_name, &bytes) {
+            return self.import_psd(&session, &file_name, &bytes, picked == 1);
+        }
         match ending.as_str() {
             "tsbrush" | "tsbrushes" | "abr" => {
                 return session
@@ -1370,6 +1386,44 @@ impl ProjectLibrary {
         st.settings.opened.insert(id.clone(), unix_now());
         st.save_settings();
         Ok(ProjectImport::Project { id })
+    }
+
+    /// PSD `bytes` (a file named `file_name`) as a new project at the library's top: named after the
+    /// file, its size the PSD's shrunk to fit the largest canvas, its rate the PSD's; a frame
+    /// animation's scene looping. Opened now when `open` (its path returned).
+    fn import_psd(
+        &self,
+        session: &crate::Session,
+        file_name: &str,
+        bytes: &[u8],
+        open: bool,
+    ) -> Result<ProjectImport, FileError> {
+        use tooncraft_engine::psdfile::build::new_project;
+        let options = session.psd_options();
+        let pictures = |b: &[u8]| crate::psd_import::picture(b);
+        let (project, imported) = new_project(bytes, file_name, options, &pictures, unix_now().saturating_mul(1000))
+            .map_err(|e| FileError::NotAProject { reason: crate::psd_import::reason(&e) })?;
+        let mut state = EditState::default();
+        state.looping.enabled = imported.frames;
+        let file = projfile::write(&project, &state, unix_now())?;
+        let mut st = self.inner.lock();
+        let root = st.root.clone();
+        std::fs::create_dir_all(&root).map_err(|e| io(e, &root))?;
+        let to = unused(&root, &safe_stem(&project.name), Some(projfile::EXTENSION), None)
+            .ok_or_else(|| FileError::Io { reason: "no free file name".into() })?;
+        write_whole(&to, &file).map_err(|e| io(e, &to))?;
+        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = st.id_in(&[], &name);
+        st.settings.opened.insert(id.clone(), unix_now());
+        st.save_settings();
+        let path = if open {
+            st.leave_select_mode();
+            st.opened(&id)
+        } else {
+            None
+        };
+        let note = imported.missing_image.then(|| crate::psd_import::NO_FLATTENED_PICTURE.to_owned());
+        Ok(ProjectImport::Psd { id, path, note })
     }
 
     /// The project open in the editor when the app last closed, if it is still there: the app
@@ -1838,22 +1892,110 @@ mod tests {
         let session = crate::Session::new();
         let bytes = std::fs::read(&reopen).unwrap();
         let first = projfile::peek(&bytes).unwrap().id;
-        let made = l.import_file(Arc::clone(&session), "Walk.tsproj".into(), bytes).unwrap();
+        let made = l.import_file(Arc::clone(&session), "Walk.tsproj".into(), bytes, 1).unwrap();
         assert_eq!(made, ProjectImport::Project { id: "Unnamed 2.tsproj".into() });
         let again = projfile::peek(&std::fs::read(dir.0.join("Unnamed 2.tsproj")).unwrap()).unwrap();
         assert_ne!(again.id, first);
         assert_eq!(l.view().items[0].id, "Unnamed 2.tsproj", "an import is opened now as far as Last Modified goes");
         assert!(matches!(
-            l.import_file(Arc::clone(&session), "x.tsproj".into(), b"nope".to_vec()),
+            l.import_file(Arc::clone(&session), "x.tsproj".into(), b"nope".to_vec(), 1),
             Err(FileError::NotAProject { .. })
         ));
-        assert!(l.import_file(Arc::clone(&session), "x.tsbrush".into(), b"nope".to_vec()).is_err());
-        assert!(l.import_file(Arc::clone(&session), "x.ttf".into(), b"nope".to_vec()).is_err());
-        assert!(l.import_file(session, "x.png".into(), vec![0x89, b'P', b'N', b'G']).is_err());
-        assert_eq!(projects_import_endings(), ["tsproj", "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc"]);
+        assert!(l.import_file(Arc::clone(&session), "x.tsbrush".into(), b"nope".to_vec(), 1).is_err());
+        assert!(l.import_file(Arc::clone(&session), "x.ttf".into(), b"nope".to_vec(), 1).is_err());
+        assert!(l.import_file(Arc::clone(&session), "x.png".into(), vec![0x89, b'P', b'N', b'G'], 1).is_err());
+        assert!(matches!(
+            l.import_file(session, "x.psd".into(), b"8BPS".to_vec(), 1),
+            Err(FileError::NotAProject { .. })
+        ));
+        assert_eq!(
+            projects_import_endings(),
+            ["tsproj", "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc", "psd", "psb"]
+        );
         // damaged settings read as the defaults
         std::fs::write(dir.0.join(SETTINGS), b"{broken").unwrap();
         assert_eq!(dir.library().view().sort, SortOrder::LastModified);
+    }
+
+    /// A PSD 6 x 4 of one layer "Red" (a block at 1, 1) over its paper, its flattened picture
+    /// kept or not.
+    fn psd(flattened: bool) -> Vec<u8> {
+        use tooncraft_engine::export::psd::{PsdFile, PsdKind, PsdLayer, PsdTimeline, psd_file};
+        let mut red = tooncraft_engine::raster::Raster::new(6, 4);
+        red.paste(1, 1, 2, 2, &[255, 0, 0, 255].repeat(4));
+        let layer = |name, kind| PsdLayer {
+            name,
+            kind,
+            opacity: 1.0,
+            visible: true,
+            blend: Some(tooncraft_engine::brush::BlendMode::Normal),
+            clipped: false,
+            alpha_locked: false,
+            timing: None,
+        };
+        let layers = [layer("Red", PsdKind::Pixels(&red)), layer("Background", PsdKind::Solid([255; 3]))];
+        let composite = vec![255u8; 6 * 4 * 4];
+        psd_file(&PsdFile {
+            width: 6,
+            height: 4,
+            app: "Test",
+            layers: &layers,
+            composite: flattened.then_some(composite.as_slice()),
+            timeline: PsdTimeline::Still,
+            linked: &[],
+        })
+    }
+
+    #[test]
+    fn a_psd_becomes_a_project_at_the_top_opened_when_it_was_the_only_file() {
+        let dir = Scratch::new("psd");
+        let l = dir.library();
+        let session = crate::Session::new();
+        // with a folder open, the project still goes to the top
+        let folder = l.add_folder().unwrap();
+        assert_eq!(l.tap(folder.clone()), TapOutcome::OpenedFolder);
+        let made = l.import_file(Arc::clone(&session), "Poster.psd".into(), psd(true), 1).unwrap();
+        let path = dir.0.join("Poster.tsproj");
+        assert_eq!(
+            made,
+            ProjectImport::Psd {
+                id: "Poster.tsproj".into(),
+                path: Some(path.to_string_lossy().into_owned()),
+                note: None
+            }
+        );
+        assert!(l.view().items.is_empty(), "nothing went into the open folder");
+        assert_eq!(l.reopen().as_deref(), Some(path.to_string_lossy().as_ref()));
+        let opened = projfile::read(&std::fs::read(&path).unwrap()).unwrap();
+        let p = &opened.project;
+        assert_eq!((p.name.as_str(), p.width, p.height, p.scenes[0].fps), ("Poster", 6, 4, 24));
+        let names: Vec<&str> = p.scenes[0].layers[0].drawings[0].layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Red", "Background"]);
+        // one of several files: made, not opened; Single Image of a file with no flattened picture:
+        // its layers, and the note
+        session.with(|st| st.prefs.set(crate::settings::Pref::PsdMode, 1.0));
+        let made = l.import_file(Arc::clone(&session), "Layers.psd".into(), psd(false), 2).unwrap();
+        assert_eq!(
+            made,
+            ProjectImport::Psd {
+                id: "Layers.tsproj".into(),
+                path: None,
+                note: Some(crate::psd_import::NO_FLATTENED_PICTURE.to_owned())
+            }
+        );
+        // Single Image of one with its picture: one layer named after the file
+        l.import_file(Arc::clone(&session), "Flat.psd".into(), psd(true), 2).unwrap();
+        let flat = projfile::read(&std::fs::read(dir.0.join("Flat.tsproj")).unwrap()).unwrap();
+        let names: Vec<&str> =
+            flat.project.scenes[0].layers[0].drawings[0].layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Flat"]);
+        // a CMYK file is refused with why
+        let mut cmyk = psd(true);
+        cmyk[25] = 4;
+        let Err(FileError::NotAProject { reason }) = l.import_file(session, "Print.psd".into(), cmyk, 1) else {
+            panic!()
+        };
+        assert_eq!(reason, "only RGB PSDs can be imported");
     }
 
     #[test]

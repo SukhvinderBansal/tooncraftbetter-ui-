@@ -17,9 +17,10 @@ pub struct ImportFile {
     pub bytes: Vec<u8>,
 }
 
-/// What an import took in: the clips made (or pictures placed), the brushes and palettes taken,
-/// the movies and sounds; the line to tell of the first file it couldn't take (none or one); and
-/// whether the Library closes (one file picked there and taken in).
+/// What an import took in: the clips made (or pictures placed, PSDs put in), the brushes and
+/// palettes taken, the movies and sounds; the line to tell of the first file it couldn't take (none
+/// or one); notes to tell of files taken otherwise than asked; and whether the Library closes (one
+/// file picked there and taken in).
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct ImportReport {
     pub clips: u32,
@@ -27,6 +28,7 @@ pub struct ImportReport {
     pub videos: u32,
     pub sounds: u32,
     pub failed: Vec<String>,
+    pub notes: Vec<String>,
     pub close_library: bool,
 }
 
@@ -52,7 +54,7 @@ pub fn library_import_types(photos: bool) -> Vec<String> {
 }
 
 /// The same as the endings of the files' names, for a file dialog's filter: pictures and movies
-/// for Photos; with sounds, brushes and palettes for Files.
+/// for Photos; with sounds, brushes, palettes and PSDs for Files.
 #[uniffi::export]
 pub fn library_import_endings(photos: bool) -> Vec<String> {
     let mut endings: Vec<&str> = PICTURE_ENDINGS.to_vec();
@@ -61,6 +63,7 @@ pub fn library_import_endings(photos: bool) -> Vec<String> {
         endings.extend(crate::media_import::SOUND_ENDINGS);
         endings.extend(BRUSH_ENDINGS);
         endings.extend(PALETTE_ENDINGS);
+        endings.extend(crate::psd_import::PSD_ENDINGS);
     }
     endings.into_iter().map(str::to_owned).collect()
 }

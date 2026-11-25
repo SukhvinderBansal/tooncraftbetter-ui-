@@ -73,6 +73,7 @@ pub const IMPORTING_AUDIO: &str = "Importing Audio Clip";
 pub const IMPORTING_IMAGE: &str = "Importing Image";
 pub const IMPORTING_GIF: &str = "Importing GIF";
 pub const IMPORTING_SEQUENCE: &str = "Importing Image Sequence";
+pub const IMPORTING_PSD: &str = "Importing PSD";
 
 /// The sheet's title for an import as a whole.
 fn import_title(target: ImportFor) -> &'static str {
@@ -140,6 +141,7 @@ pub(crate) enum Taken {
     Sound(String, Pcm),
     Brushes(String, Vec<u8>),
     Palette(Vec<u8>),
+    Psd(String, Vec<u8>),
 }
 
 fn ending(name: &str) -> String {
@@ -236,12 +238,19 @@ fn take(
             Taken::Palette(bytes)
         });
     }
+    if target == ImportFor::Library && crate::psd_import::PSD_ENDINGS.contains(&end.as_str()) {
+        nested(IMPORTING_PSD);
+        let bytes = read_file(job, &f.path, base, share)?;
+        return Ok(Taken::Psd(f.name.clone(), bytes));
+    }
     nested(if end == "gif" { IMPORTING_GIF } else { IMPORTING_IMAGE });
     let bytes = read_file(job, &f.path, base, share)?;
+    if target == ImportFor::Library && crate::psd_import::is_psd(&f.name, &bytes) {
+        return Ok(Taken::Psd(f.name.clone(), bytes));
+    }
     match decode_picture(&bytes) {
         Ok(p) => Ok(Taken::Picture(f.name.clone(), p)),
         Err(why) => Err(match end.as_str() {
-            "psd" => "layered pictures can't be taken in".to_owned(),
             "ttf" | "otf" => "fonts can't be taken into the Library".to_owned(),
             "tsproj" => "projects open from the projects screen".to_owned(),
             _ => why,
@@ -302,6 +311,19 @@ impl Session {
                     Ok(_) => report.others += 1,
                     Err(e) => report.failed.push(e.to_string()),
                 },
+                // into the open clip, each one an undo step
+                Taken::Psd(name, bytes) => {
+                    let options = self.psd_options();
+                    match self.edit(|e| e.import_psd(&name, &bytes, options)) {
+                        Ok(made) => {
+                            report.clips += 1;
+                            if made.missing_image {
+                                report.notes.push(format!("{name}: {}", crate::psd_import::NO_FLATTENED_PICTURE));
+                            }
+                        }
+                        Err(why) => report.failed.push(format!("{name}: {why}")),
+                    }
+                }
             }
         }
         match target {

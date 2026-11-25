@@ -57,6 +57,7 @@ mod path_tool;
 mod paths;
 pub mod perspective_effect;
 pub mod pipette;
+mod psd;
 pub mod reorder;
 pub mod row_merge;
 mod select_tool;

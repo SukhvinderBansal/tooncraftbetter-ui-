@@ -237,3 +237,63 @@ fn add_layer_video_and_add_audio_go_through_the_sheet_too() {
     let report = done(&s);
     assert_eq!(report.failed, ["notes.mov: The file isn't a video that can be imported, or it is damaged."]);
 }
+
+/// A PSD 1920 x 1080 holding a red block (layer "Red") over its paper.
+fn psd_file() -> Vec<u8> {
+    use tooncraft_engine::export::psd::{PsdFile, PsdKind, PsdLayer, PsdTimeline, psd_file};
+    let mut red = tooncraft_engine::raster::Raster::new(1920, 1080);
+    red.paste(10, 10, 4, 4, &[255, 0, 0, 255].repeat(16));
+    let layer = |name, kind| PsdLayer {
+        name,
+        kind,
+        opacity: 1.0,
+        visible: true,
+        blend: Some(tooncraft_engine::brush::BlendMode::Normal),
+        clipped: false,
+        alpha_locked: false,
+        timing: None,
+    };
+    let layers = [layer("Red", PsdKind::Pixels(&red)), layer("Background", PsdKind::Solid([255; 3]))];
+    psd_file(&PsdFile {
+        width: 1920,
+        height: 1080,
+        app: "Test",
+        layers: &layers,
+        composite: None,
+        timeline: PsdTimeline::Still,
+        linked: &[],
+    })
+}
+
+#[test]
+fn a_psd_from_the_library_goes_into_the_open_clip_as_one_undo_step() {
+    let s = session(Arc::new(Fake::default()));
+    s.open_clip_library();
+    let dir = folder("psd");
+    let before = row_names(&s);
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Poster.psd", &psd_file())]));
+    let report = done(&s);
+    assert_eq!((report.clips, report.failed.len(), report.notes.len()), (1, 0, 0));
+    assert!(report.close_library);
+    // the selected row has a drawing at frame 1: a new row at the top, one frame long, holding the
+    // file's layers, selected
+    let mut rows = vec!["Layer 2".to_owned()];
+    rows.extend(before.iter().cloned());
+    assert_eq!(row_names(&s), rows);
+    let (span, layers, selected): ((u32, u32), Vec<String>, usize) = s.edit(|e| {
+        let d = &e.clip().unwrap().layers[0].drawings[0];
+        ((d.start, d.length), d.layers.iter().map(|l| l.name.clone()).collect(), e.selected_layer())
+    });
+    assert_eq!(
+        (span, layers.as_slice(), selected),
+        ((1, 1), ["Red".to_owned(), "Background".to_owned()].as_slice(), 0)
+    );
+    // one undo step takes it all away
+    s.undo();
+    assert_eq!(row_names(&s), before);
+    // a file that isn't one the app reads: told why
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Bad.psd", b"8BPS\0\x01 not really")]));
+    let report = done(&s);
+    assert_eq!(report.failed, ["Bad.psd: the file is damaged, or isn't a PSD the app reads"]);
+    assert!(crate::library_import::library_import_endings(false).contains(&"psd".to_owned()));
+}

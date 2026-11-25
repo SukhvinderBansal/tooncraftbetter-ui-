@@ -48,6 +48,7 @@ pub mod page_flip;
 pub mod palettes;
 mod path_api;
 pub mod projects;
+pub mod psd_import;
 pub mod quick_guides;
 mod reorder_api;
 mod selection_api;

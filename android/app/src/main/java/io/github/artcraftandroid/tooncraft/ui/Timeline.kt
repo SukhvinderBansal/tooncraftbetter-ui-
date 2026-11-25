@@ -181,8 +181,9 @@ fun Timeline(
     var vscroll by remember { mutableFloatStateOf(0f) }
     val thumbs = remember { Thumbs() }
     val measurer = rememberTextMeasurer()
-    // the scene's own frame width
+    // the open clip's own frame width (the gestures read it as it is now: a pinch changes it)
     val frameWidth = tl.frameWidth
+    val latestFrameWidth by rememberUpdatedState(frameWidth)
     val latest by rememberUpdatedState(tl)
     val rowCount = tl.rows.size + 1
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
@@ -321,9 +322,9 @@ fun Timeline(
                             if (!change.pressed) {
                                 if (moved < 10f * u) {
                                     val x = down.position.x / u
-                                    when (val tap = s.rulerTap(x, down.position.y / u, frameWidth, scroll, latestCellsWidth, latestWidths)) {
+                                    when (val tap = s.rulerTap(x, down.position.y / u, latestFrameWidth, scroll, latestCellsWidth, latestWidths)) {
                                         is RulerTap.Cursor -> {
-                                            val tab = currentFrameBox(frameX(latest.frame, frameWidth, scroll), frameWidth, 0f)
+                                            val tab = currentFrameBox(frameX(latest.frame, latestFrameWidth, scroll), latestFrameWidth, 0f)
                                             onCursorMenu(z.layerColumn + tab.x + tab.width / 2f, latestRulerTop + latestNumbersTop)
                                         }
                                         is RulerTap.Marker -> latestViews.firstOrNull { it.index == tap.index }?.let { v ->
@@ -343,14 +344,46 @@ fun Timeline(
                     }
                     val grid = { p: Offset -> Pair(p.x / u + scroll, p.y / u - latestRulerH + latestVs) }
                     val (x, y) = grid(down.position)
-                    s.gridPress(x, y, frameWidth, latestWindow, nowSeconds())
+                    s.gridPress(x, y, latestFrameWidth, latestWindow, nowSeconds())
                     down.consume()
                     gridPointer = down.position
                     gridClock = nowSeconds()
                     var ended = false
                     try {
                         while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val event = awaitPointerEvent()
+                            val fingers = event.changes.filter { it.pressed }
+                            // a second finger: the two pinch the frames (the press under the first
+                            // is called off), until one lifts; then nothing until all have
+                            if (fingers.size >= 2 && s.timelinePinchBegin()) {
+                                event.changes.forEach { it.consume() }
+                                gridPointer = null
+                                val (ia, ib) = fingers[0].id to fingers[1].id
+                                val spread = (fingers[0].position - fingers[1].position).getDistance().coerceAtLeast(1f)
+                                while (true) {
+                                    val e = awaitPointerEvent()
+                                    e.changes.forEach { it.consume() }
+                                    val a = e.changes.firstOrNull { it.id == ia }
+                                    val b = e.changes.firstOrNull { it.id == ib }
+                                    if (a == null || b == null || !a.pressed || !b.pressed) break
+                                    val middle = (a.position.x + b.position.x) / 2f / u
+                                    val scale = (a.position - b.position).getDistance() / spread
+                                    scroll = s.timelinePinch(scale, middle, scroll, nowSeconds())
+                                    vm.changed()
+                                }
+                                s.timelinePinchEnd()
+                                s.gridCancel(nowSeconds())
+                                ended = true
+                                gridClock = nowSeconds()
+                                vm.changed()
+                                while (true) {
+                                    val e = awaitPointerEvent()
+                                    e.changes.forEach { it.consume() }
+                                    if (e.changes.none { it.pressed }) break
+                                }
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             change.consume()
                             gridPointer = change.position
                             val (mx, my) = grid(change.position)
@@ -367,7 +400,8 @@ fun Timeline(
                                 gridClock = nowSeconds()
                                 vm.changed()
                                 if (menu != null) {
-                                    val cx = z.layerColumn + frameX(menu.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
+                                    val fw = latestFrameWidth
+                                    val cx = z.layerColumn + frameX(menu.frame, fw, scroll) + (fw - 1f) / 2f
                                     // a transform row's cell: its own menu
                                     val row = menu.cellMenu
                                     val my = rowsTop + menu.y - latestVs
@@ -422,7 +456,7 @@ fun Timeline(
                     ) { change, delta ->
                         change.consume()
                         moved += delta / density
-                        s.retimeTo(kotlin.math.round(moved / frameWidth).toInt())
+                        s.retimeTo(kotlin.math.round(moved / latestFrameWidth).toInt())
                         vm.changed()
                     }
                 },

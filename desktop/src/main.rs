@@ -22,6 +22,7 @@ mod hierarchy;
 mod icons;
 mod layers;
 mod liquify;
+mod logfile;
 mod markers;
 mod media;
 mod mesh;
@@ -55,10 +56,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    log::info!("ToonCraft {} (core {})", env!("TOONCRAFT_VERSION"), tooncraft_core::core_version());
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "--snapshot") {
+    let snapshot = args.first().is_some_and(|a| a == "--snapshot");
+    if snapshot {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    } else {
+        // the app's own runs keep their log beside the projects (a crash's last lines with it)
+        logfile::start(&projects_folder().with_file_name("tooncraft.log"));
+    }
+    log::info!("ToonCraft {} (core {})", env!("TOONCRAFT_VERSION"), tooncraft_core::core_version());
+    if snapshot {
         if let Err(e) = snapshot::run(args.get(1..).unwrap_or_default()) {
             log::error!("snapshot: {e}");
         }

@@ -1,6 +1,7 @@
 //! Frame markers and Select From Markers, for the interfaces.
 
 use crate::Session;
+use crate::chrome::markers::{MarkerView, RulerTap};
 use crate::editor::markers::{self as m, CursorAction, CursorMenu, MarkerEdit, MarkerInfo};
 
 /// The markers' measures (points; see `editor::markers`), for an interface that can't read the
@@ -41,6 +42,41 @@ pub fn marker_sizes() -> MarkerSizes {
 
 #[uniffi::export]
 impl Session {
+    /// The ruler's strip of the scene's markers for cells `width` wide, frames `frame_width` wide,
+    /// scrolled by `scroll`; `text_widths`: the timeline's markers' comments' widths, in its order
+    /// (see [`crate::chrome::markers::marker_strip`]).
+    pub fn marker_strip(&self, frame_width: f32, scroll: f32, width: f32, text_widths: Vec<f32>) -> Vec<MarkerView> {
+        self.edit(|e| e.marker_strip(frame_width, scroll, width, text_widths))
+    }
+
+    /// A tap at `x`, `y` on the ruler (from the cells' left and the ruler's top), the strip laid as
+    /// [`Session::marker_strip`] lays it: the play cursor (its menu opens), a marker (its info
+    /// opens), or a frame, which the playhead goes to.
+    pub fn ruler_tap(
+        &self,
+        x: f32,
+        y: f32,
+        frame_width: f32,
+        scroll: f32,
+        width: f32,
+        text_widths: Vec<f32>,
+    ) -> RulerTap {
+        self.edit(|e| {
+            let markers = !e.markers().is_empty();
+            let views = e.marker_strip(frame_width, scroll, width, text_widths);
+            let tap = crate::chrome::markers::ruler_tap(x, y, e.frame(), frame_width, scroll, markers, views);
+            if let RulerTap::Frame { frame } = tap {
+                e.go_to_frame(frame);
+            }
+            tap
+        })
+    }
+
+    /// Opens marker `index`'s colour well: the colour picker edits its colour until it closes.
+    pub fn edit_marker_colour(&self, index: u32) -> bool {
+        self.edit(|e| e.edit_marker_colour(index))
+    }
+
     /// The play cursor's menu at the current frame.
     pub fn cursor_menu(&self) -> CursorMenu {
         self.edit(|e| e.cursor_menu())
@@ -59,6 +95,11 @@ impl Session {
     /// The selected symbol layer's clip's markers, for Select From Markers' picker.
     pub fn marker_picker(&self) -> Vec<MarkerInfo> {
         self.edit(|e| e.marker_picker())
+    }
+
+    /// The picker's markers whose comment holds `search` (its search field; all when empty).
+    pub fn marker_picker_matching(&self, search: String) -> Vec<MarkerInfo> {
+        self.edit(|e| e.marker_picker_matching(&search))
     }
 
     /// The picker's cell picture of marker `index`: the clip at its first frame, cut to fill

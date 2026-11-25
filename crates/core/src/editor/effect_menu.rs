@@ -38,9 +38,68 @@ pub fn effect_action_label(action: EffectAction) -> String {
     .to_owned()
 }
 
-/// The menu's width and its rows' height (points).
+/// Each action's icon in the menu.
+#[uniffi::export]
+pub fn effect_action_icon(action: EffectAction) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    match action {
+        EffectAction::Rename => Icon::ActionRename,
+        EffectAction::Copy => Icon::ActionCopy,
+        EffectAction::Paste => Icon::ActionPaste,
+        EffectAction::Deselect => Icon::ClearSelection,
+        EffectAction::Delete => Icon::Trash,
+        EffectAction::RasterizeEffects => Icon::BadgePixel,
+    }
+}
+
+/// The menu's width and its rows' height (points); it opens left of the Properties panel, its
+/// arrow's tip on the tapped row's left edge (the header's: this far into the card, at its title),
+/// its card this far left of the tip, centred on the row's (or header's) middle.
 pub const EFFECT_MENU_WIDTH: f32 = 230.0;
 pub const EFFECT_MENU_ROW: f32 = 38.0;
+pub const EFFECT_MENU_HEADER_X: f32 = 9.0;
+pub const EFFECT_MENU_GAP: f32 = 12.0;
+/// The box each action's icon is drawn in (the captures' icons about 20 across).
+pub const EFFECT_MENU_ICON: f32 = 42.0;
+
+/// The menu's measures, for an interface that can't read the constants.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct EffectMenuSizes {
+    pub width: f32,
+    pub row: f32,
+    pub header_x: f32,
+    pub gap: f32,
+    pub icon: f32,
+}
+
+#[uniffi::export]
+pub fn effect_menu_sizes() -> EffectMenuSizes {
+    EffectMenuSizes {
+        width: EFFECT_MENU_WIDTH,
+        row: EFFECT_MENU_ROW,
+        header_x: EFFECT_MENU_HEADER_X,
+        gap: EFFECT_MENU_GAP,
+        icon: EFFECT_MENU_ICON,
+    }
+}
+
+/// The menu's card for `groups` groups of `rows` rows in all, its arrow's tip at `anchor_x`,
+/// `anchor_y` (see [`EFFECT_MENU_GAP`]), kept 10 inside the screen's `top` and `bottom`.
+#[uniffi::export]
+pub fn effect_menu_card(
+    anchor_x: f32,
+    anchor_y: f32,
+    groups: u32,
+    rows: u32,
+    top: f32,
+    bottom: f32,
+) -> crate::alert::Bounds {
+    use crate::chrome::{MENU_GAP, MENU_PAD};
+    let height =
+        2.0 * MENU_PAD + rows as f32 * EFFECT_MENU_ROW + groups.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
+    let y = (anchor_y - height / 2.0).min(bottom - height - 10.0).max(top + 10.0);
+    crate::alert::Bounds { x: anchor_x - EFFECT_MENU_GAP - EFFECT_MENU_WIDTH, y, width: EFFECT_MENU_WIDTH, height }
+}
 
 impl Editor {
     /// The actions on the shown layer's (`row`: the selected row's) effects: from the selected

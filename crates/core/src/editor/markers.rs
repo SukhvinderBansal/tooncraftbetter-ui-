@@ -83,13 +83,18 @@ pub enum MarkerEdit {
 }
 
 impl Editor {
+    /// A marker's colour when it has none of its own: the theme's accent at full strength.
+    fn marker_accent(&self) -> u32 {
+        crate::chrome::theme_of(self.light).accent1
+    }
+
     fn markers_of_scene(&self) -> &[FrameMarker] {
         self.clip().map_or(&[], |c| c.markers.as_slice())
     }
 
     /// The scene's markers, sorted by their first frame, as the ruler shows them.
     pub fn markers(&self) -> Vec<MarkerInfo> {
-        let accent = crate::chrome::theme_of(self.light).accent2;
+        let accent = self.marker_accent();
         let list = self.markers_of_scene();
         markers::by_start(list)
             .into_iter()
@@ -106,6 +111,17 @@ impl Editor {
                 })
             })
             .collect()
+    }
+
+    /// The ruler's strip of the scene's markers (see [`crate::chrome::markers::marker_strip`]).
+    pub fn marker_strip(
+        &self,
+        frame_width: f32,
+        scroll: f32,
+        width: f32,
+        text_widths: Vec<f32>,
+    ) -> Vec<crate::chrome::markers::MarkerView> {
+        crate::chrome::markers::marker_strip(self.markers(), text_widths, frame_width, scroll, width)
     }
 
     /// The play cursor's menu at the current frame.
@@ -191,7 +207,7 @@ impl Editor {
         {
             return false;
         }
-        self.step(|e| {
+        let apply = |e: &mut Editor| {
             let Some(c) = e.clip_mut() else { return false };
             match new {
                 Some(n) => match c.markers.get_mut(i) {
@@ -204,13 +220,42 @@ impl Editor {
                 None => return false,
             }
             true
-        })
+        };
+        match edit {
+            // the colour picker's changes to one marker make one undo step
+            MarkerEdit::Colour { .. } => self.step_merging(("marker colour", u64::from(index)), apply),
+            _ => self.step(apply),
+        }
+    }
+
+    /// Opens marker `index`'s colour well: the colour picker shows and changes its colour (the
+    /// accent's while it has none) until it closes. False when there is no such marker.
+    pub fn edit_marker_colour(&mut self, index: u32) -> bool {
+        if self.markers_of_scene().get(index as usize).is_none() {
+            return false;
+        }
+        let brush_hue = self.colour_target.map_or(self.hue, |(_, h)| h);
+        self.colour_target = Some((super::effects::Well::Marker { index }, brush_hue));
+        if let Some(c) = self.marker_colour(index) {
+            let (h, s, _) = c.to_hsv();
+            if s > 0.0 {
+                self.hue = h;
+            }
+        }
+        self.changed();
+        true
+    }
+
+    /// Marker `index`'s colour as its well shows it (the accent's while it has none).
+    pub(super) fn marker_colour(&self, index: u32) -> Option<Rgba> {
+        let m = self.markers_of_scene().get(index as usize)?;
+        Some(m.colour.map_or_else(|| Rgba::from_rgb_hex(self.marker_accent()), |c| c.with_alpha(1.0)))
     }
 
     /// The selected symbol layer's clip's markers, sorted by their first frame, for Select From
     /// Markers (none for another layer).
     pub fn marker_picker(&self) -> Vec<MarkerInfo> {
-        let accent = crate::chrome::theme_of(self.light).accent2;
+        let accent = self.marker_accent();
         let Some((_, u)) = self.symbol_layer(self.selected_drawing_layer()) else { return Vec::new() };
         let Some(s) = self.project.symbol(u.clip) else { return Vec::new() };
         let list = &s.clip.markers;
@@ -229,6 +274,16 @@ impl Editor {
                 })
             })
             .collect()
+    }
+
+    /// The picker's markers whose comment holds `search` (any case; all when it is empty).
+    pub fn marker_picker_matching(&self, search: &str) -> Vec<MarkerInfo> {
+        let needle = search.trim().to_lowercase();
+        let mut list = self.marker_picker();
+        if !needle.is_empty() {
+            list.retain(|m| m.comment.to_lowercase().contains(&needle));
+        }
+        list
     }
 
     /// The picker's cell picture of marker `index` of the selected symbol layer's clip: the clip at

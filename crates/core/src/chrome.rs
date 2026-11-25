@@ -5,6 +5,7 @@
 use crate::alert::Bounds;
 
 pub mod cards;
+pub mod markers;
 
 /// A theme's colours, `0xRRGGBB`: the dark one and the light one (Settings › Appearance › Theme),
 /// [`DARK`] and [`LIGHT`]. Most are the foreground at some alpha over the ground they sit on,
@@ -684,11 +685,18 @@ pub fn timeline_height(rows: u32, expanded: bool) -> f32 {
 /// As [`timeline_height`], with keyframe mode's `key_rows` property rows under the selected row.
 #[uniffi::export]
 pub fn timeline_height_with_keys(rows: u32, key_rows: u32, expanded: bool) -> f32 {
+    timeline_height_with_markers(rows, key_rows, false, expanded)
+}
+
+/// As [`timeline_height_with_keys`], the ruler taller while the scene has frame `markers` (a
+/// strip of them over its numbers).
+#[uniffi::export]
+pub fn timeline_height_with_markers(rows: u32, key_rows: u32, markers: bool, expanded: bool) -> f32 {
     if !expanded {
         return TIMELINE_HEADER;
     }
     let content = rows as f32 * TIMELINE_ROW + key_rows as f32 * KEY_ROW;
-    TIMELINE_HEADER + TIMELINE_RULER + TIMELINE_BOTTOM + content.min(ROWS_CAP)
+    TIMELINE_HEADER + markers::ruler_height(markers) + TIMELINE_BOTTOM + content.min(ROWS_CAP)
 }
 
 /// A scrolled area's offset, kept between none and how far its `content` overflows the `visible`
@@ -1361,6 +1369,13 @@ mod tests {
         // one layer and the paper: 124 + 100, as measured (889 to 1113)
         assert_eq!(timeline_height(2, true), 224.0);
         assert_eq!(timeline_height(9, true), 324.0);
+        // with frame markers the ruler is 50 (the chrome 144, not 124)
+        assert_eq!(timeline_height_with_markers(2, 0, true, true), 244.0);
+        assert_eq!(timeline_height_with_markers(2, 0, true, false), 50.0);
+        assert_eq!(
+            timeline_height_with_markers(0, 0, true, true) - timeline_height_with_markers(0, 0, false, true),
+            20.0
+        );
     }
 
     #[test]

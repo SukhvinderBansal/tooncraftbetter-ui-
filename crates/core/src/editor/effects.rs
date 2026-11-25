@@ -177,6 +177,10 @@ pub(super) enum Well {
     Guide {
         slot: usize,
     },
+    /// Frame marker `index`'s colour (in the scene's list).
+    Marker {
+        index: u32,
+    },
 }
 
 /// What a settings row shows.
@@ -913,6 +917,7 @@ impl Editor {
             Well::Path { id, stroke } => self.path_colour(id, stroke),
             Well::Text { id, stroke } => self.text_colour(id, stroke),
             Well::Guide { slot } => self.guide_colour(slot),
+            Well::Marker { index } => self.marker_colour(index),
         }
     }
 
@@ -934,6 +939,11 @@ impl Editor {
                 // the ruler's alpha stays as it was (the picker sets the colour)
                 let alpha = self.guide_colour(slot).map_or(1.0, |was| was.a);
                 self.set_guide_colour(slot, c.with_alpha(alpha));
+            }
+            Well::Marker { index } => {
+                // a marker's colour has no alpha
+                let rgb = c.clamped().with_alpha(1.0).rgb_hex();
+                self.edit_marker(index, super::markers::MarkerEdit::Colour { colour: Some(rgb) });
             }
         }
     }

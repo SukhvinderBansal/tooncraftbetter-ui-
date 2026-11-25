@@ -29,6 +29,9 @@ pub const CARD_ROW: f32 = 47.0;
 pub const TRANSFORM_ROW: f32 = 94.0;
 pub const EFFECT_ROW: f32 = 40.0;
 pub const EFFECTS_END: f32 = 4.0;
+/// An effect's name's left in its row, from the card's left (the capture's 843 for a card at 790,
+/// whether shown or being renamed).
+pub const EFFECT_NAME_X: f32 = 52.0;
 /// A row's sides: its label's left and its control's right edge, from the card's sides; the label's
 /// size; the middle of a row's label and control (all but a slider's).
 pub const ROW_PAD: f32 = 11.0;
@@ -62,6 +65,25 @@ pub const FIELD_HEIGHT: f32 = 32.0;
 pub const FIELD_GAP: f32 = 10.0;
 pub const FIELD_TOP: f32 = 3.0;
 pub const FIELD_LINE: f32 = 47.0;
+
+/// The Time card's Select From Markers row (a symbol whose clip has frame markers): its height,
+/// above the Time slider.
+pub const PICKER_ROW: f32 = 50.0;
+/// Its label's and chevron's middle (as measured: 8.5 above the row's middle, as the other rows'
+/// sit above theirs), and its ground while pressed (the foreground at this alpha).
+pub const PICKER_ROW_MIDDLE: f32 = 20.75;
+pub const PICKER_PRESSED_ALPHA: f32 = 0.05;
+
+/// The symbol's Time card: Select From Markers (while its clip has markers) over the Time slider.
+#[uniffi::export]
+pub fn time_card_height(markers: bool) -> f32 {
+    card_height(if markers { PICKER_ROW } else { 0.0 } + SLIDER_ROW)
+}
+
+/// The Effects card's menu (see [`crate::editor::effect_menu`]).
+pub use crate::editor::effect_menu::{
+    EFFECT_MENU_GAP, EFFECT_MENU_HEADER_X, EFFECT_MENU_ICON, EFFECT_MENU_ROW, EFFECT_MENU_WIDTH,
+};
 
 /// A card's height: its header and the rows under it.
 #[uniffi::export]
@@ -166,6 +188,11 @@ pub struct CardSizes {
     pub field_height: f32,
     pub field_top: f32,
     pub field_line: f32,
+    /// The Time card's Select From Markers row: its height, its label's middle, its pressed ground.
+    pub picker_row: f32,
+    pub picker_row_middle: f32,
+    pub picker_pressed_alpha: f32,
+    pub effect_name_x: f32,
 }
 
 #[uniffi::export]
@@ -203,6 +230,10 @@ pub fn card_sizes() -> CardSizes {
         field_height: FIELD_HEIGHT,
         field_top: FIELD_TOP,
         field_line: FIELD_LINE,
+        picker_row: PICKER_ROW,
+        picker_row_middle: PICKER_ROW_MIDDLE,
+        picker_pressed_alpha: PICKER_PRESSED_ALPHA,
+        effect_name_x: EFFECT_NAME_X,
     }
 }
 
@@ -234,6 +265,13 @@ mod tests {
         // effects listed: 40 a row and 4 under them
         assert_eq!(effects_card_height(3), 38.0 + 124.0);
         assert_eq!(card_height(-5.0), CARD_HEADER);
+    }
+
+    #[test]
+    fn the_time_card_grows_by_select_from_markers() {
+        // 38 + 50 + 63 with markers, 38 + 63 without
+        assert_eq!(time_card_height(true), 151.0);
+        assert_eq!(time_card_height(false), 101.0);
     }
 
     #[test]

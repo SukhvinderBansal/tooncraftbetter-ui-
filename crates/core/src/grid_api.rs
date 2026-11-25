@@ -82,6 +82,24 @@ impl Session {
         self.edit(|e| e.grid_cancel(now));
     }
 
+    /// Two fingers (or the desktop's trackpad pinch or ctrl and the wheel) begin pinching the
+    /// frames. False while a drawing's grip is dragged: then there is no pinch.
+    pub fn timeline_pinch_begin(&self) -> bool {
+        self.edit(|e| e.timeline_pinch_begin())
+    }
+
+    /// The pinch at `scale` of its first spread, its middle `x` from the cells' left, the cells
+    /// scrolled by `scroll`: the open clip's frame width changes with it; gives the cells' new
+    /// scroll (what was under the middle stays there).
+    pub fn timeline_pinch(&self, scale: f32, x: f32, scroll: f32, now: f64) -> f32 {
+        self.edit(|e| e.timeline_pinch(scale, x, scroll, now))
+    }
+
+    /// The pinch is over.
+    pub fn timeline_pinch_end(&self) {
+        self.edit(|e| e.timeline_pinch_end());
+    }
+
     /// What the grid shows at `now` while it is pressed (and while what the press did settles): the
     /// selecting rectangle, a lifted cell, dragged cells where they would land, the picture
     /// following the pointer, or that the press scrolls it.

@@ -220,7 +220,12 @@ pub(crate) struct GridState {
     /// Settings › Gestures › double tap and drag selects drawings.
     pub double_tap: bool,
     pub menu: Option<(usize, Id)>,
+    /// A pinch on the frames: the frame width it started from.
+    pub pinch: Option<f32>,
 }
+
+/// The least share of its starting frame width a pinch on the frames scales it to.
+pub const PINCH_LEAST_SCALE: f32 = 0.05;
 
 /// The frames `[first, last]` the grid's x range `x0..=x1` covers.
 fn frames_of(x0: f32, x1: f32, fw: f32) -> (u32, u32) {
@@ -251,6 +256,41 @@ impl Editor {
     /// Settings › Gestures: whether a double tap and drag draws the selecting rectangle.
     pub fn set_double_tap_select(&mut self, on: bool) {
         self.grid.double_tap = on;
+    }
+
+    /// Two fingers pinch the frames: the frame width they scale from is the open clip's now. False
+    /// (no pinch) while a drawing's grip is dragged.
+    pub fn timeline_pinch_begin(&mut self) -> bool {
+        if self.retime.is_some() {
+            self.grid.pinch = None;
+            return false;
+        }
+        self.grid.pinch = Some(self.frame_width.max(chrome::MIN_FRAME_WIDTH));
+        true
+    }
+
+    /// The pinch moved: `scale` is the fingers' distance against their first, `x` their middle from
+    /// the cells' left with the cells scrolled by `scroll`. The open clip's frame width becomes the
+    /// starting one × `scale` (at least [`PINCH_LEAST_SCALE`] of it, kept within the timeline's
+    /// least and most) and a drag in the frames is called off. Gives the scroll that keeps what was
+    /// under the fingers' middle there (never below 0); without a pinch begun, `scroll` as it was.
+    pub fn timeline_pinch(&mut self, scale: f32, x: f32, scroll: f32, now: f64) -> f32 {
+        let Some(start) = self.grid.pinch else { return scroll };
+        if self.grid.press.is_some() {
+            self.grid_cancel(now);
+        }
+        let was = self.frame_width.max(chrome::MIN_FRAME_WIDTH);
+        let scale = if scale.is_finite() { scale.max(PINCH_LEAST_SCALE) } else { 1.0 };
+        self.set_frame_width(start * scale);
+        let ratio = self.frame_width / was;
+        let under = scroll + x;
+        let to = under * ratio - x;
+        if to.is_finite() { to.max(0.0) } else { scroll.max(0.0) }
+    }
+
+    /// The pinch is over.
+    pub fn timeline_pinch_end(&mut self) {
+        self.grid.pinch = None;
     }
 
     /// The grid's rows laid out: each shown row's place and top (keyframe mode's property rows under
@@ -1240,6 +1280,49 @@ mod tests {
         assert_eq!(beside(&e), vec![vec![2, 4], vec![], vec![]]);
         e.go_to_frame(1);
         assert_eq!(beside(&e), none());
+    }
+
+    #[test]
+    fn a_pinch_scales_the_frame_width_from_its_start_about_the_fingers_middle() {
+        let mut e = editor();
+        assert!(e.timeline_pinch_begin());
+        // twice as wide about x 200 with nothing scrolled: what was under x 200 is at 400, so the
+        // cells scroll by 200; frame 3's left (161) ends at 121 (1 + 2 × 160 − 200)
+        let scroll = e.timeline_pinch(2.0, 200.0, 0.0, 0.0);
+        assert_eq!(e.frame_width(), 160.0);
+        assert_eq!(scroll, 200.0);
+        let fx = |e: &Editor, s: f32| chrome::frame_x(3, e.frame_width(), s);
+        assert_eq!(fx(&e, scroll), 121.0);
+        // the scale counts from the start, not the last step: 1.5 gives 120, the middle moved to 300
+        let scroll = e.timeline_pinch(1.5, 300.0, scroll, 0.1);
+        assert_eq!(e.frame_width(), 120.0);
+        assert!((scroll - ((200.0 + 300.0) * 0.75 - 300.0)).abs() < 1e-3, "{scroll}");
+        e.timeline_pinch_end();
+        // the most is 160; a pinch in to nothing stops at 0.05 of the start; never scrolled below 0
+        assert!(e.timeline_pinch_begin());
+        assert_eq!(e.timeline_pinch(5.0, 0.0, 0.0, 0.2), 0.0);
+        assert_eq!(e.frame_width(), 160.0);
+        assert_eq!(e.timeline_pinch(0.0, 100.0, 0.0, 0.3), 0.0);
+        assert!((e.frame_width() - 6.0).abs() < 1e-4, "{}", e.frame_width());
+        e.timeline_pinch_end();
+        // the width kept is the open scene's own
+        assert!((e.timeline().frame_width - 6.0).abs() < 1e-4);
+        assert!((e.edit_state().scene_views[0].frame_width - 6.0).abs() < 1e-4);
+        // without a pinch begun nothing changes; none while a grip is dragged
+        assert_eq!(e.timeline_pinch(2.0, 10.0, 33.0, 0.4), 33.0);
+        assert!((e.frame_width() - 6.0).abs() < 1e-4);
+        assert!(e.retime_begin(true));
+        assert!(!e.timeline_pinch_begin());
+        e.retime_end();
+        // a drag in the frames is called off by the pinch
+        assert!(e.timeline_pinch_begin());
+        e.grid_press(at(0, 1), FW, WIN, 1.0);
+        e.timeline_pinch(1.1, 50.0, 0.0, 1.1);
+        assert_eq!(e.grid_release(1.15), None);
+        // the same press without a pinch is a tap on the current drawing: its menu
+        e.timeline_pinch_end();
+        e.grid_press(at(0, 1), FW, WIN, 3.0);
+        assert!(e.grid_release(3.05).is_some());
     }
 
     #[test]

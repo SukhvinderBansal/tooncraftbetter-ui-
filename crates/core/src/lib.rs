@@ -1698,6 +1698,12 @@ impl Session {
         self.edit(|e| e.set_frame_width(width));
     }
 
+    /// The open clip's timeline frame width (interface units), as the timeline's `frame_width`
+    /// gives it (read alone while a pinch changes it).
+    pub fn timeline_frame_width(&self) -> f32 {
+        self.edit(|e| e.frame_width())
+    }
+
     pub fn set_timeline_expanded(&self, on: bool) {
         self.edit(|e| e.set_timeline_expanded(on));
     }

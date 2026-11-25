@@ -430,6 +430,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     cells_scene(&session, scene, (pw as f32, ph as f32));
     sound_scene(&session, &mut state, scene);
     video_scene(&session, &mut state, scene);
+    markers_scene(&session, &mut state, scene, (w, h), (pw as f32, ph as f32));
     let pointer_frames = hierarchy_scene(&session, &mut state, scene, (w, h));
     gesture_scene(&session, scene, scale);
     if scene == "onion" || scene == "loop" {
@@ -1602,6 +1603,118 @@ fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw
     }
     session.set_keyframe_mode(true);
     state.properties_open = true;
+}
+
+/// A pen line from `a` to `b` (shares of the picture's width and height `pw` × `ph`).
+fn pen_line(session: &Session, a: (f32, f32), b: (f32, f32), (pw, ph): (f32, f32)) {
+    for (i, phase) in [Phase::Down, Phase::Move, Phase::Move, Phase::Up].into_iter().enumerate() {
+        let t = i as f32 / 3.0;
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: pw * (a.0 + (b.0 - a.0) * t),
+            y: ph * (a.1 + (b.1 - a.1) * t),
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    }
+}
+
+/// Frame markers and the Effects card's menu over a new project with a line drawn on frame 1, as
+/// the captures were made (landscape): `markers-cursor` (the play cursor's menu on frame 1, no
+/// marker yet); `markers-info-first` (Set Marker there: the scene's first marker, its info 20 lower
+/// as the ruler grows); `markers-info` (that marker tapped: its info at the strip's top);
+/// `markers` (markers on frame 1 "Walk cycle", 4 "Jump higher now" and 7–10 looped, the playhead on
+/// 7); `markers-info-range` (the same, 7–10's info open); `markers-time` (the line made a symbol
+/// whose clip has frames 1–3 and markers 5 "Far", 1 "Idle" and 2–4 "Wave" looped: the Time card
+/// with Select From Markers, portrait); `markers-picker` (its picker page); `effect-menu` (a Gaussian
+/// Blur on the layer, selected, its menu open), `effect-menu-header` (the card's header's menu, a
+/// copied effect to paste), `effect-rename` (the effect renamed in place, "Soft" typed).
+fn markers_scene(session: &Session, state: &mut UiState, scene: &str, (w, _h): (f32, f32), (pw, ph): (f32, f32)) {
+    use tooncraft_core::editor::markers::{CursorAction, MarkerEdit};
+    let markers = scene.starts_with("markers");
+    let effects = scene.starts_with("effect-menu") || scene == "effect-rename";
+    if !markers && !effects {
+        return;
+    }
+    open_new_project(session);
+    session.set_timeline_expanded(true);
+    pen_line(session, (0.35, 0.27), (0.62, 0.51), (pw, ph));
+    let one = |frame: u32, comment: &str| {
+        session.go_to_frame(frame);
+        let made = session.cursor_action(CursorAction::Marker);
+        if let Some(i) = made
+            && !comment.is_empty()
+        {
+            session.edit_marker(i, MarkerEdit::Comment { text: comment.into() });
+        }
+        made
+    };
+    match scene {
+        "markers-cursor" => state.popover = Some(crate::ui::Popover::CursorMenu),
+        "markers-info-first" | "markers-info" => {
+            if let Some(i) = one(1, "") {
+                crate::markers::open_info(state, i, scene == "markers-info-first");
+            }
+        }
+        "markers" | "markers-info-range" => {
+            one(1, "Walk cycle");
+            one(4, "Jump higher now");
+            if let Some(i) = one(7, "") {
+                session.edit_marker(i, MarkerEdit::To { frame: 10 });
+                session.edit_marker(i, MarkerEdit::Looped { on: true });
+                if scene == "markers-info-range" {
+                    crate::markers::open_info(state, i, false);
+                }
+            }
+        }
+        "markers-time" | "markers-picker" => {
+            // the row's drawing made a symbol; in its clip lines on frames 2 and 3 and the markers
+            session.row_action(0, tooncraft_core::RowAction::CreateSymbol);
+            session.layer_action(0, tooncraft_core::LayerAction::EditClip);
+            session.go_to_frame(2);
+            pen_line(session, (0.49, 0.2), (0.49, 0.56), (pw, ph));
+            session.go_to_frame(3);
+            pen_line(session, (0.28, 0.4), (0.7, 0.4), (pw, ph));
+            one(5, "Far");
+            one(1, "Idle");
+            if let Some(i) = one(2, "Wave") {
+                session.edit_marker(i, MarkerEdit::To { frame: 4 });
+                session.edit_marker(i, MarkerEdit::Looped { on: true });
+            }
+            session.leave_symbol();
+            session.go_to_frame(1);
+            session.select_drawing_layer(0);
+            state.properties_open = true;
+            state.markers.picker_page = scene == "markers-picker";
+        }
+        _ => {
+            // the Effects card: a blur on the layer, selected
+            state.properties_open = true;
+            session.add_effect(false, 100);
+            // its quick guide (shown the first time) out of the way
+            session.quick_guide_skip();
+            let id = session.effects(false).first().map(|e| e.id);
+            session.select_effect(id);
+            use tooncraft_core::chrome::{PANEL_WIDTH, SIDE_BAR, cards as k};
+            let card_left = w - SIDE_BAR - PANEL_WIDTH + k::CARD_INSET;
+            let card_top = k::first_card_top(tooncraft_core::chrome::TOP_BAR + 50.0 + 32.0);
+            if scene == "effect-menu" {
+                let at = egui::pos2(card_left, card_top + k::CARD_HEADER + k::EFFECT_ROW / 2.0);
+                state.effect_menu = Some(crate::effects::EffectMenuAt { row: false, header: false, anchor: at });
+            } else if scene == "effect-menu-header" {
+                session.effect_action(false, tooncraft_core::editor::effect_menu::EffectAction::Copy);
+                let at = egui::pos2(card_left + k::EFFECT_MENU_HEADER_X, card_top + k::CARD_HEADER / 2.0);
+                state.effect_menu = Some(crate::effects::EffectMenuAt { row: false, header: true, anchor: at });
+            } else if let Some(id) = id {
+                state.effect_rename = Some((false, id, "Soft".into()));
+            }
+        }
+    }
 }
 
 /// The Transform Hierarchy popover over a new project: `hierarchy-empty` (nothing in it yet, as it

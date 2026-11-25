@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.Text
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.runtime.withFrameNanos
@@ -85,7 +87,8 @@ import io.github.artcraftandroid.tooncraft.core.markerLooks
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.rulerNumbersTop
 import io.github.artcraftandroid.tooncraft.core.bottomBarFit
-import io.github.artcraftandroid.tooncraft.core.timelineHeader
+import io.github.artcraftandroid.tooncraft.core.sceneButtonWidth
+import io.github.artcraftandroid.tooncraft.core.timelineHeaderTitled
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.rowsScroll
@@ -914,7 +917,12 @@ private fun ScrolledBar(x: Float, y: Float, w: Float, h: Float, content: Float, 
 private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
-    val laid = remember(w, tl.hasEffects) { timelineHeader(w, tl.hasEffects) }
+    // the scene button as wide as its title (as drawn here) and the core's padding
+    val measurer = rememberTextMeasurer()
+    val titleStyle = TextStyle(fontSize = units(17f), fontFamily = Look.family)
+    val titleW = measurer.measure(tl.sceneName, titleStyle).size.width / LocalDensity.current.density
+    val sceneW = sceneButtonWidth(titleW)
+    val laid = remember(w, tl.hasEffects, titleW) { timelineHeaderTitled(w, tl.hasEffects, titleW) }
     val xs = laid.xs
     // too narrow for its buttons, the header scrolls; popovers point at the buttons where they show
     val scroll = rememberScrollState()
@@ -947,9 +955,10 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
                 }
             }
         }
-        At(xs[7], 0f, z.sceneWidth, z.timelineHeader) {
-            Box(Modifier.fillMaxSize().clickable { onSettings(Popover.SCENES, shown(xs[7] + z.sceneWidth / 2f), top) }, contentAlignment = Alignment.Center) {
-                Label(tl.sceneName, 17f, rgb(t.icon))
+        At(xs[7], 0f, sceneW, z.timelineHeader) {
+            Box(Modifier.fillMaxSize().clickable { onSettings(Popover.SCENES, shown(xs[7] + sceneW / 2f), top) }, contentAlignment = Alignment.Center) {
+                // a title past the button's most is cut in its middle
+                Text(tl.sceneName, color = rgb(t.icon), fontSize = units(17f), fontFamily = Look.family, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, softWrap = false)
             }
         }
         At(xs[8], 0f, z.fpsWidth, z.timelineHeader) {

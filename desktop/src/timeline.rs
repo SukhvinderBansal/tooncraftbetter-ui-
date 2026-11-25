@@ -897,7 +897,11 @@ fn scrolled_bar(ui: &mut Ui, scroll: &mut f32, rect: Rect, content: f32, id: &st
 }
 
 fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, tl: &TimelineInfo) {
-    let laid = chrome::timeline_header(header.width(), tl.has_effects);
+    // the scene button as wide as its title (as drawn here) and the core's padding
+    let title = ui.painter().layout_no_wrap(tl.scene_name.clone(), egui::FontId::proportional(17.0), Color32::WHITE);
+    let title_w = title.size().x;
+    let scene_w = chrome::scene_button_width(title_w);
+    let laid = chrome::timeline_header_titled(header.width(), tl.has_effects, title_w);
     let xs = laid.xs;
     // too narrow for its buttons, the header scrolls
     let (mut bar, off) = scrolled_bar(ui, &mut state.header_scroll, header, laid.content, "header");
@@ -941,8 +945,15 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         session.fast_forward();
     }
     let p = ui.painter().clone();
-    let scene = at(7, chrome::SCENE_WIDTH);
-    label(&p, scene.center(), Align2::CENTER_CENTER, &tl.scene_name, 17.0, c(theme().icon));
+    let scene = at(7, scene_w);
+    // a title past the button's most is cut (it stays inside the button)
+    p.with_clip_rect(scene.intersect(p.clip_rect())).text(
+        scene.center(),
+        Align2::CENTER_CENTER,
+        &tl.scene_name,
+        egui::FontId::proportional(17.0),
+        c(theme().icon),
+    );
     if ui.interact(scene, ui.scope_id().with("scenes"), Sense::click()).clicked() {
         state.popover = if state.popover == Some(Popover::Scenes) { None } else { Some(Popover::Scenes) };
         state.popover_anchor = pos2(scene.center().x, scene.top());

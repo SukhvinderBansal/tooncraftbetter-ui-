@@ -670,8 +670,12 @@ pub const ROWS_CAP: f32 = 200.0;
 /// The cells' corners, at most.
 pub const CELL_RADIUS: f32 = 4.0;
 /// The header's icon buttons' width, its scene and fps buttons' widths and the space between them.
+/// The scene button is as wide as its title and [`TITLE_PAD`], at most [`SCENE_MOST`] ("Scene 1"
+/// 70); the fps button's width is fixed.
 pub const HEADER_BUTTON: f32 = 50.0;
 pub const SCENE_WIDTH: f32 = 70.0;
+pub const TITLE_PAD: f32 = 12.0;
+pub const SCENE_MOST: f32 = 200.0;
 pub const FPS_WIDTH: f32 = 55.0;
 pub const TITLES_SPACE: f32 = 25.0;
 
@@ -927,10 +931,24 @@ pub fn lay_out_bar(width: f32, items: &[BarItem]) -> BarLayout {
 /// onion skin, loop, fast reverse, play, fast forward, scene, fps and eject, then the FX button's
 /// when `fx` shows it; and the width they take (more than `width` when the header scrolls).
 ///
+/// The scene button's width for a title `text` wide (as the interface draws it): the title and
+/// [`TITLE_PAD`], at most [`SCENE_MOST`] (a longer title is cut in its middle).
+#[uniffi::export]
+pub fn scene_button_width(text: f32) -> f32 {
+    if text.is_finite() { (text.max(0.0) + TITLE_PAD).min(SCENE_MOST) } else { SCENE_WIDTH }
+}
+
 /// On screen: previous and next; FX, onion skin and loop; the transport, play kept in the middle;
-/// scene and fps; the eject at the end; a gap between each group.
+/// scene and fps; the eject at the end; a gap between each group. The scene's title is taken as
+/// "Scene 1"'s (see [`timeline_header_titled`]).
 #[uniffi::export]
 pub fn timeline_header(width: f32, fx: bool) -> BarLayout {
+    timeline_header_titled(width, fx, SCENE_WIDTH - TITLE_PAD)
+}
+
+/// As [`timeline_header`], the scene button [`scene_button_width`] for its title `scene_text` wide.
+#[uniffi::export]
+pub fn timeline_header_titled(width: f32, fx: bool, scene_text: f32) -> BarLayout {
     use BarItem::{Fixed, Gap, Middle};
     let b = HEADER_BUTTON;
     let mut items = vec![Fixed(b), Fixed(b), Gap];
@@ -945,7 +963,7 @@ pub fn timeline_header(width: f32, fx: bool) -> BarLayout {
         Middle(b),
         Fixed(b),
         Gap,
-        Fixed(SCENE_WIDTH),
+        Fixed(scene_button_width(scene_text)),
         Fixed(TITLES_SPACE),
         Fixed(FPS_WIDTH),
         Gap,
@@ -1431,6 +1449,24 @@ mod tests {
         let fx = timeline_header(744.0, true);
         near(&fx.xs, &[(10, 123.0), (2, 174.0), (5, 347.0), (9, 694.0)]);
         assert_eq!((slider_width(744.0), slider_width(1133.0)), (165.0, 206.0));
+    }
+
+    #[test]
+    fn the_scene_button_is_as_wide_as_its_title() {
+        // "Scene 1" measured 70 wide (its title 58 and 12); "Unnamed" (about 64 in our type) gets
+        // the room it needs; a long title stops at 200
+        assert_eq!(scene_button_width(58.0), SCENE_WIDTH);
+        assert_eq!(scene_button_width(64.5), 76.5);
+        assert_eq!(scene_button_width(400.0), SCENE_MOST);
+        assert_eq!(scene_button_width(f32::NAN), SCENE_WIDTH);
+        // the fps button and what follows move over for it: at 1133 the gaps take it up
+        let short = timeline_header_titled(1133.0, false, 58.0);
+        let long = timeline_header_titled(1133.0, false, 64.5);
+        assert_eq!(short.xs, timeline_header(1133.0, false).xs);
+        assert!((long.xs[8] - long.xs[7] - (76.5 + TITLES_SPACE)).abs() < 1e-3);
+        assert_eq!(long.xs[9], short.xs[9]);
+        // at 550 (the controls alone) the header grows by the difference and scrolls
+        assert_eq!(timeline_header_titled(550.0, false, 64.5).content, 556.5);
     }
 
     #[test]

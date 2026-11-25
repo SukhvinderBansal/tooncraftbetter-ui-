@@ -229,9 +229,11 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
             Modifier.offset((left + 1f).dp, y.dp).size(Z.collectionWidth.dp, Z.collectionRow.dp).combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onLongClick = { collectionMenu = i.toUInt() to Offset(left + 1f + Z.collectionWidth - 4f, y + Z.collectionRow / 2f) },
             ) {
-                s.showBrushCollection(i.toUInt())
+                // a second tap on the collection shown opens its menu
+                if (s.showBrushCollection(i.toUInt())) {
+                    collectionMenu = i.toUInt() to Offset(left + 1f + Z.collectionWidth - 4f, y + Z.collectionRow / 2f)
+                }
                 vm.changed()
             },
         )
@@ -266,9 +268,11 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onLongClick = { brushMenu = Triple(view.shown, i.toUInt(), Offset(x + Z.brushCellWidth - 4f, y + Z.brushCellHeight / 2f)) },
                 ) {
-                    s.pickBrush(i.toUInt())
+                    // a second tap on the chosen brush opens its menu
+                    if (s.pickBrush(i.toUInt())) {
+                        brushMenu = Triple(view.shown, i.toUInt(), Offset(x + Z.brushCellWidth - 4f, y + Z.brushCellHeight / 2f))
+                    }
                     vm.changed()
                 },
         ) {

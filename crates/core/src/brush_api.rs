@@ -562,16 +562,24 @@ impl Session {
         })
     }
 
-    pub fn show_brush_collection(&self, index: u32) {
-        self.edit(|e| e.show_collection(index as usize));
+    /// Collection `index` shown; true when it was already: a second tap on it opens its menu.
+    pub fn show_brush_collection(&self, index: u32) -> bool {
+        self.edit(|e| {
+            let again = e.shown_collection() == index as usize;
+            e.show_collection(index as usize);
+            again
+        })
     }
 
-    /// The tool takes brush `index` of the shown collection.
-    pub fn pick_brush(&self, index: u32) {
+    /// The tool takes brush `index` of the shown collection; true when it already held it: a
+    /// second tap on the chosen brush opens its menu.
+    pub fn pick_brush(&self, index: u32) -> bool {
         self.with(|st| {
+            let again = st.editor.brush_place() == Some((st.editor.shown_collection(), index as usize));
             st.editor.pick_brush(index as usize);
             keep_library(st);
-        });
+            again
+        })
     }
 
     /// Brush `index` of collection `collection` drawn across a `width` × `height` picture.
@@ -1169,6 +1177,24 @@ mod tests {
         let mine = back.textures.iter().find(|p| p.id == id).unwrap();
         assert_eq!((mine.width, mine.height, &mine.grey), (6, 2, &blot));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_tap_on_the_chosen_brush_or_the_shown_collection_opens_its_menu() {
+        // as the app: the first tap picks (shows), the second on the same opens the menu
+        let s = Session::new();
+        s.open_brush_library();
+        let shown = s.brush_library().shown;
+        let chosen = s.brush_library().selected.unwrap();
+        let other = if chosen == 0 { 1 } else { 0 };
+        assert!(!s.pick_brush(other));
+        assert!(s.pick_brush(other));
+        assert!(s.show_brush_collection(shown));
+        let next = (shown + 1) % s.brush_library().collections.len() as u32;
+        assert!(!s.show_brush_collection(next));
+        assert!(s.show_brush_collection(next));
+        // a brush of another collection than the tool's, tapped once, is picked, not opened
+        assert!(!s.pick_brush(0));
     }
 
     #[test]

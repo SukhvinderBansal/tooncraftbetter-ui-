@@ -241,8 +241,9 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         let response = area(row, &format!("collection {i}"));
         if response.secondary_clicked() || response.long_touched() {
             st.collection_menu = Some((i as u32, pos2(row.right() - 4.0, row.center().y)));
-        } else if response.clicked() {
-            session.show_brush_collection(i as u32);
+        } else if response.clicked() && session.show_brush_collection(i as u32) {
+            // a second tap on the collection shown opens its menu
+            st.collection_menu = Some((i as u32, pos2(row.right() - 4.0, row.center().y)));
         }
     }
     let edit = Rect::from_min_max(
@@ -318,8 +319,9 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             let response = area(cell, &format!("brush cell {i}"));
             if response.secondary_clicked() || response.long_touched() {
                 st.brush_menu = Some((view.shown, i as u32, pos2(cell.right() - 4.0, cell.center().y)));
-            } else if response.clicked() {
-                session.pick_brush(i as u32);
+            } else if response.clicked() && session.pick_brush(i as u32) {
+                // a second tap on the chosen brush opens its menu
+                st.brush_menu = Some((view.shown, i as u32, pos2(cell.right() - 4.0, cell.center().y)));
             }
         }
     }

@@ -26,6 +26,7 @@ pub mod zip;
 use std::path::Path;
 
 pub use ids::{FileIds, Kind, is_clip_name, random_uuid};
+pub use json::parse_date;
 pub use zip::{ZipReader, ZipWriter};
 
 use crate::onion::OnionSkin;
@@ -86,6 +87,9 @@ pub struct EditState {
     pub secondary_rows: Vec<crate::project::Id>,
     pub secondary_layers: Vec<crate::project::Id>,
     pub secondary_drawings: Vec<crate::project::Id>,
+    /// Whole minutes the project has been open in the editor since it was last backed up (the
+    /// project record's `mO`; none written while 0).
+    pub minutes_open: u32,
 }
 
 /// The export settings a project keeps: the size (none: the canvas's), whether a video takes the
@@ -121,6 +125,7 @@ impl Default for EditState {
             secondary_rows: Vec::new(),
             secondary_layers: Vec::new(),
             secondary_drawings: Vec::new(),
+            minutes_open: 0,
         }
     }
 }

@@ -2537,7 +2537,7 @@ impl<'a> Writer<'a> {
     }
 
     /// The project record over the file's.
-    fn project_record(&self, pk: &ProjectKept, scenes: &[String], clips: &HashSet<String>) -> Value {
+    fn project_record(&self, pk: &ProjectKept, scenes: &[String], clips: &HashSet<String>, minutes: u32) -> Value {
         let p = self.p;
         let mut patch = Patch::of(&pk.record);
         if !patch.has("v") {
@@ -2557,6 +2557,9 @@ impl<'a> Writer<'a> {
             patch.settle("cD", json!(self.created));
         }
         patch.settle("oD", json!(self.now));
+        if minutes > 0 || patch.has("mO") {
+            patch.set("mO", json!(minutes));
+        }
         // the clip showing as the project's thumbnail: as it was while there is that clip
         if !patch.m.get("tC").and_then(Value::as_str).is_some_and(|c| clips.contains(c)) {
             patch.settle("tC", scenes.first().map_or(Value::Null, |s| json!(s)));
@@ -2593,10 +2596,17 @@ impl<'a> Writer<'a> {
         NewTable { sql: Some(kept::FOLDERS_SQL), ..NewTable::new("folders", &kept::FOLDERS, &[0], self.folder_rows()) }
     }
 
-    fn fresh_data(&self, view: &EditView, scenes: &[String], symbols: &[String], shared: Vec<Vec<Cell>>) -> Vec<u8> {
+    fn fresh_data(
+        &self,
+        view: &EditView,
+        scenes: &[String],
+        symbols: &[String],
+        shared: Vec<Vec<Cell>>,
+        minutes: u32,
+    ) -> Vec<u8> {
         let p = self.p;
         let fps = p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps);
-        let record = json!({
+        let mut record = json!({
             "v": 1,
             "id": self.ids.project,
             "na": p.name,
@@ -2606,6 +2616,11 @@ impl<'a> Writer<'a> {
             "oD": self.now,
             "tC": scenes.first(),
         });
+        if minutes > 0
+            && let Some(m) = record.as_object_mut()
+        {
+            m.insert("mO".into(), json!(minutes));
+        }
         sqlitewrite::write(&[
             NewTable::new(
                 "meta_i",
@@ -2697,7 +2712,7 @@ impl<'a> Writer<'a> {
             }
         }
         let Some(pk) = kept.project.as_ref() else {
-            return self.fresh_data(&view, scenes, symbols, shared);
+            return self.fresh_data(&view, scenes, symbols, shared, state.minutes_open);
         };
         // every clip: our scenes, and those listed we don't read (symbols' own, scenes not read)
         let mut clips: Vec<Vec<Cell>> = pk
@@ -2713,7 +2728,7 @@ impl<'a> Writer<'a> {
         }
         let clip_ids: HashSet<String> =
             clips.iter().filter_map(|r| r.first().and_then(Cell::as_text)).map(str::to_owned).collect();
-        let record = self.project_record(pk, scenes, &clip_ids);
+        let record = self.project_record(pk, scenes, &clip_ids, state.minutes_open);
         let edit = self.edit_state(pk, &view, scenes);
         let mut meta_d = Vec::new();
         let (mut has_record, mut has_edit, mut has_others, mut has_guides) = (false, false, false, false);

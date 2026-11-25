@@ -3278,6 +3278,8 @@ impl Editor {
             secondary_rows: self.secondary_rows.clone(),
             secondary_layers: self.secondary_layers.clone(),
             secondary_drawings: self.secondary_drawings.clone(),
+            // the session's own (the backup reminder's), set as it saves
+            minutes_open: 0,
         }
     }
 

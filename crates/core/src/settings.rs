@@ -510,6 +510,8 @@ pub struct AppSettings {
     pub bones: BoneToolPrefs,
     /// The smudge tool's Liquify.
     pub liquify: LiquifyPrefs,
+    /// The quick guides already shown, one bit each (see [`crate::quick_guides::QuickGuide::bit`]).
+    pub guides: u64,
 }
 
 /// The smudge tool's Liquify kept between runs: whether it is on, its mode (0 Push … 5
@@ -667,6 +669,7 @@ impl AppSettings {
             d.size = int(l.get("size")).map_or(d.size, |x| x.clamp(0.0, 1.0) as f32);
             d.strength = int(l.get("strength")).map_or(d.strength, |x| x.clamp(0.0, 1.0) as f32);
         }
+        s.guides = v.get("shownGuides").and_then(Value::as_u64).unwrap_or(0);
         s
     }
 
@@ -718,6 +721,7 @@ impl AppSettings {
                 "size": self.liquify.size,
                 "strength": self.liquify.strength,
             },
+            "shownGuides": self.guides,
         })
     }
 

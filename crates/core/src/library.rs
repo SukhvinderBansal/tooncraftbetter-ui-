@@ -9,7 +9,7 @@
 //! (beside, then moved over) and read leniently: a file that isn't a project shows as damaged,
 //! never as an error.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -36,9 +36,10 @@ pub const UNNAMED: &str = "Unnamed";
 const COPY: &str = "Copy";
 
 /// The orders the view popover offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum SortOrder {
     Name,
+    #[default]
     LastModified,
     LastCreated,
     /// Folders first, then projects, each by name.
@@ -131,6 +132,87 @@ pub enum TapOutcome {
     Nothing,
 }
 
+/// What a drag over the screen is over.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DropTarget {
+    /// A cell: a folder or a project.
+    Item { id: String },
+    /// The open folder's title (its back button).
+    Back,
+    /// The ground among the cells.
+    Ground,
+    /// Off the cells (the header, the search field).
+    Nowhere,
+}
+
+/// What a drop did.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DropOutcome {
+    Nothing,
+    /// The dragged items moved into a folder (or the open one).
+    Moved,
+    /// Dropped onto a project: a new folder holds it and them, its name to be edited at once.
+    NewFolder {
+        id: String,
+    },
+}
+
+/// The drag under way, as the screen draws it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DragView {
+    /// What is dragged (the cell held first).
+    pub ids: Vec<String>,
+    /// The folder the drag rests on, and its picture's opacity (it flickers before it opens).
+    pub target: Option<String>,
+    pub target_alpha: f32,
+    /// Seconds until resting there does something by itself (a folder opens, or the open one is
+    /// left, or the flicker turns), for the interface to look again then.
+    pub due: Option<f64>,
+}
+
+/// Resting a drag on a folder this long opens it (on the open folder's title, leaves it); for the
+/// last part of that its picture flickers, each phase this long, between this opacity and full.
+pub const DRAG_OPEN_SECONDS: f64 = 1.8;
+pub const DRAG_FLICKER_SECONDS: f64 = 0.8;
+pub const DRAG_FLICKER_PHASE: f64 = 0.15;
+pub const DRAG_FLICKER_ALPHA: f32 = 0.5;
+
+/// A drag: what is dragged, what it rests on, since when; what was checked before it (select mode
+/// ends while it lasts and comes back with them if it is called off).
+#[derive(Clone, Debug, PartialEq)]
+struct Drag {
+    ids: Vec<String>,
+    over: DropTarget,
+    since: f64,
+    checked: BTreeSet<String>,
+}
+
+/// What Delete in the select bar asks first, and the items it is about.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DeletePrompt {
+    pub title: String,
+    pub message: String,
+    pub ids: Vec<String>,
+}
+
+/// What an import on the projects screen took in.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ProjectImport {
+    /// A new project in the open folder.
+    Project {
+        id: String,
+    },
+    Brushes,
+    Fonts,
+}
+
+/// The file endings the projects screen's Import takes: projects, brushes, brush collections,
+/// `.abr` brushes and fonts.
+#[uniffi::export]
+pub fn projects_import_endings() -> Vec<String> {
+    [projfile::EXTENSION, "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc"].iter().map(|e| (*e).to_owned()).collect()
+}
+
 /// A project file to hand out, and the name to give it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ExportFile {
@@ -211,19 +293,18 @@ pub(crate) fn folder_detail(count: usize) -> String {
 }
 
 /// The settings the library keeps.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 struct Settings {
     sort: SortOrder,
-    view: ViewMode,
     recent: Vec<ProjectConfig>,
     /// The project open in the editor when the app last closed, from the library's folder.
     last: Option<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Settings {
-        Settings { sort: SortOrder::LastModified, view: ViewMode::Grid, recent: Vec::new(), last: None }
-    }
+    /// When each project was last opened from the screen (seconds since 1970), by its id.
+    opened: BTreeMap<String, i64>,
+    /// Where the demo project is (its id) while it is there.
+    demo: Option<String>,
+    /// The demo was deleted: it isn't put back.
+    demo_hidden: bool,
 }
 
 impl Settings {
@@ -236,7 +317,6 @@ impl Settings {
             Some("kind") => SortOrder::Kind,
             _ => SortOrder::LastModified,
         };
-        let view = if text("view") == Some("list") { ViewMode::List } else { ViewMode::Grid };
         let num = |c: &Value, k: &str, d: u32| {
             c.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d)
         };
@@ -259,7 +339,19 @@ impl Settings {
             })
             .unwrap_or_default();
         let last = text("last").filter(|p| parts(p).is_some()).map(str::to_owned);
-        Settings { sort, view, recent, last }
+        let opened = v
+            .get("opened")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(id, _)| parts(id).is_some())
+                    .filter_map(|(id, t)| Some((id.clone(), t.as_i64()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let demo = text("demo").filter(|p| parts(p).is_some()).map(str::to_owned);
+        let demo_hidden = v.get("demoHidden").and_then(Value::as_bool).unwrap_or(false);
+        Settings { sort, recent, last, opened, demo, demo_hidden }
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -277,9 +369,11 @@ impl Settings {
         let v = json!({
             "v": 1,
             "sort": sort,
-            "view": if self.view == ViewMode::List { "list" } else { "grid" },
             "recent": recent,
             "last": self.last,
+            "opened": self.opened,
+            "demo": self.demo,
+            "demoHidden": self.demo_hidden,
         });
         serde_json::to_vec_pretty(&v).unwrap_or_default()
     }
@@ -374,7 +468,10 @@ struct Inner {
     selecting: bool,
     selected: BTreeSet<String>,
     settings: Settings,
+    /// Grid or list: grid at every launch, kept while the app runs.
+    view: ViewMode,
     cache: HashMap<PathBuf, Cached>,
+    drag: Option<Drag>,
 }
 
 /// The projects in a folder, for the projects screen.
@@ -469,6 +566,9 @@ impl Inner {
         match self.summary(&e.path, &e.meta) {
             Some(s) => {
                 item.kind = ItemKind::Project;
+                // last opened: from the screen, or as the file says
+                let opened = self.settings.opened.get(&e.id).copied().max(s.opened);
+                item.modified = opened.unwrap_or(modified);
                 item.name = s.name.clone();
                 item.detail = format!("{} x {}px {}fps", s.width, s.height, s.fps);
                 (item.width, item.height, item.fps) = (s.width, s.height, s.fps);
@@ -490,6 +590,7 @@ impl Inner {
         let folder = self.folder.clone();
         let entries = self.entries(&dir, &folder);
         let mut items: Vec<LibraryItem> = entries.iter().map(|e| self.item(e)).collect();
+        // the open folder's names that hold the search, in any case (accents count)
         let search = self.search.trim().to_lowercase();
         if !search.is_empty() {
             items.retain(|i| i.name.to_lowercase().contains(&search));
@@ -508,12 +609,13 @@ impl Inner {
     fn actions(items: &[LibraryItem]) -> SelectActions {
         let picked: Vec<&LibraryItem> = items.iter().filter(|i| i.selected).collect();
         let n = picked.len();
-        let all = |k: ItemKind| picked.iter().all(|i| i.kind == k);
+        let damaged = picked.iter().any(|i| i.kind == ItemKind::Damaged);
+        let folder = picked.iter().any(|i| i.kind == ItemKind::Folder);
         SelectActions {
-            edit: n == 1 && all(ItemKind::Project),
-            rename: n == 1 && !picked.iter().any(|i| i.kind == ItemKind::Damaged),
-            export: n == 1 && all(ItemKind::Project),
-            duplicate: n >= 1 && !picked.iter().any(|i| i.kind == ItemKind::Damaged),
+            edit: n == 1 && !folder,
+            rename: n == 1 && !damaged,
+            export: n == 1 && !folder,
+            duplicate: n >= 1 && !damaged,
             delete: n >= 1,
         }
     }
@@ -523,10 +625,11 @@ impl Inner {
         self.selected.clear();
     }
 
-    /// Remembers `id` as the project open in the editor.
+    /// Remembers `id` as the project open in the editor, opened now (first under Last Modified).
     fn opened(&mut self, id: &str) -> Option<String> {
         let path = self.path_of(id)?;
         self.settings.last = Some(id.to_owned());
+        self.settings.opened.insert(id.to_owned(), unix_now());
         self.save_settings();
         Some(path.to_string_lossy().into_owned())
     }
@@ -541,10 +644,27 @@ impl Inner {
             }
         };
         self.selected = self.selected.iter().map(|s| follow(s).unwrap_or_else(|| s.clone())).collect();
+        let mut changed = false;
         if let Some(last) = self.settings.last.clone()
             && let Some(to) = follow(&last)
         {
             self.settings.last = Some(to);
+            changed = true;
+        }
+        if let Some(demo) = self.settings.demo.clone()
+            && let Some(to) = follow(&demo)
+        {
+            self.settings.demo = Some(to);
+            changed = true;
+        }
+        let moved: Vec<(String, String, i64)> =
+            self.settings.opened.iter().filter_map(|(id, t)| follow(id).map(|to| (id.clone(), to, *t))).collect();
+        for (from, to, t) in moved {
+            self.settings.opened.remove(&from);
+            self.settings.opened.insert(to, t);
+            changed = true;
+        }
+        if changed {
             self.save_settings();
         }
     }
@@ -607,10 +727,113 @@ impl Inner {
         first_error.map_or(Ok(()), Err)
     }
 
+    /// Moves the items `ids` into the folder `into` (its names from the library's folder): each
+    /// keeps its file name (made its own beside what is there). Skipped: what is there already, a
+    /// folder into itself or into what it holds, what isn't there. How many moved.
+    fn move_into(&mut self, ids: &[String], into: &[String]) -> Result<usize, FileError> {
+        let dest = into.iter().fold(self.root.clone(), |p, n| p.join(n));
+        let mut moved = 0;
+        let mut first_error = None;
+        for id in ids {
+            let Some(path) = self.path_of(id) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if path.parent() == Some(dest.as_path()) || dest.starts_with(&path) {
+                continue;
+            }
+            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let to = if meta.is_dir() {
+                unused(&dest, &file, None, None)
+            } else {
+                let stem = Path::new(&file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                unused(&dest, &stem, Some(projfile::EXTENSION), None)
+            };
+            let Some(to) = to else { continue };
+            match std::fs::rename(&path, &to) {
+                Ok(()) => {
+                    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let new_id = self.id_in(into, &name);
+                    self.moved(id, &new_id);
+                    moved += 1;
+                }
+                Err(e) => {
+                    log::error!("moving {id}: {e}");
+                    first_error.get_or_insert(io(e, &path));
+                }
+            }
+        }
+        match first_error {
+            Some(e) if moved == 0 => Err(e),
+            _ => Ok(moved),
+        }
+    }
+
+    /// The opacity of the folder a drag has rested on for `held` seconds.
+    fn flicker(held: f64) -> f32 {
+        let from = DRAG_OPEN_SECONDS - DRAG_FLICKER_SECONDS;
+        if held < from {
+            return 1.0;
+        }
+        if ((held - from) / DRAG_FLICKER_PHASE).floor() as i64 % 2 == 0 { DRAG_FLICKER_ALPHA } else { 1.0 }
+    }
+
+    /// The folder `target` is, if a drag may rest on it to open it (shown, not dragged).
+    fn openable(&mut self, target: &DropTarget, dragged: &[String]) -> Option<String> {
+        let DropTarget::Item { id } = target else { return None };
+        if dragged.contains(id) {
+            return None;
+        }
+        let items = self.items();
+        items.iter().find(|i| i.id == *id && i.kind == ItemKind::Folder).map(|i| i.id.clone())
+    }
+
     /// Takes `path` (a project file or a folder) away for good.
     fn delete_for_good(&self, path: &Path) -> Result<(), FileError> {
         let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         gone.map_err(|e| io(e, path))
+    }
+
+    /// The demo project is put in at the top of the library whenever it isn't there, unless it was
+    /// deleted. It says it was last opened long ago, so it sorts after what is opened since.
+    fn put_in_demo(&mut self) {
+        if self.settings.demo_hidden
+            || self.settings.demo.as_deref().and_then(|d| self.path_of(d)).is_some_and(|p| p.is_file())
+        {
+            return;
+        }
+        let made = projfile::write(&crate::demo::project(), &EditState::default(), crate::demo::OPENED)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                let to = unused(&self.root, &safe_stem(crate::demo::NAME), Some(projfile::EXTENSION), None)
+                    .ok_or_else(|| "no free name".to_owned())?;
+                write_whole(&to, &bytes).map_err(|e| e.to_string())?;
+                Ok(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            });
+        match made {
+            Ok(id) => {
+                self.settings.demo = Some(id);
+                self.save_settings();
+            }
+            Err(e) => log::warn!("the demo project wasn't put in: {e}"),
+        }
+    }
+
+    /// The ids of every project in the library (in every folder), as their files say.
+    fn project_ids(&mut self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut dirs = vec![(self.root.clone(), Vec::<String>::new())];
+        while let Some((dir, names)) = dirs.pop() {
+            if names.len() > MOST_DEPTH {
+                continue;
+            }
+            for e in self.entries(&dir, &names) {
+                if e.folder {
+                    dirs.push((e.path.clone(), e.id.split('/').map(str::to_owned).collect()));
+                } else if let Some(s) = self.summary(&e.path, &e.meta) {
+                    out.insert(s.id.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Empties the deleted items earlier versions kept for a while.
@@ -649,19 +872,65 @@ impl Inner {
     }
 }
 
-/// Sorts `items` in `order`.
+/// Two names as a file browser orders them: without regard to case, runs of digits by their
+/// value ("Shot 2" before "Shot 10").
+pub(crate) fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (m, n) = (run(&mut x), run(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let by = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if by != Ordering::Equal {
+                    return by;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let by = c.to_lowercase().cmp(d.to_lowercase());
+                if by != Ordering::Equal {
+                    return by;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+/// Sorts `items` in `order`: damaged files last (by id); otherwise by name, by when last opened
+/// (projects) or changed (folders), by when made, or folders first; newest first, ties by name,
+/// then by id.
 fn sort(items: &mut [LibraryItem], order: SortOrder) {
     let by_name = |a: &LibraryItem, b: &LibraryItem| {
-        a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id))
+        if a.name == b.name { a.id.cmp(&b.id) } else { natural_order(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)) }
     };
-    match order {
-        SortOrder::Name => items.sort_by(by_name),
-        SortOrder::LastModified => items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| by_name(a, b))),
-        SortOrder::LastCreated => items.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| by_name(a, b))),
-        SortOrder::Kind => items.sort_by(|a, b| {
-            (a.kind != ItemKind::Folder).cmp(&(b.kind != ItemKind::Folder)).then_with(|| by_name(a, b))
-        }),
-    }
+    items.sort_by(|a, b| {
+        let (da, db) = (a.kind == ItemKind::Damaged, b.kind == ItemKind::Damaged);
+        if da || db {
+            return da.cmp(&db).then_with(|| a.id.cmp(&b.id));
+        }
+        match order {
+            SortOrder::Name => by_name(a, b),
+            SortOrder::LastModified => b.modified.cmp(&a.modified).then_with(|| by_name(a, b)),
+            SortOrder::LastCreated => b.created.cmp(&a.created).then_with(|| by_name(a, b)),
+            SortOrder::Kind => {
+                (a.kind != ItemKind::Folder).cmp(&(b.kind != ItemKind::Folder)).then_with(|| by_name(a, b))
+            }
+        }
+    });
 }
 
 /// `rgba` (`sw` × `sh`, straight alpha) cut to fill `w` × `h` (scaled to cover it, centred, the
@@ -703,8 +972,9 @@ pub(crate) fn cover(sw: u32, sh: u32, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
 #[uniffi::export]
 impl ProjectLibrary {
     /// The library in the folder at `root` (made if it isn't there). The project file the apps
-    /// kept before there was a library becomes one of its projects; what was deleted more than 30
-    /// days ago goes for good.
+    /// kept before there was a library becomes one of its projects; what earlier versions kept of
+    /// deleted projects goes for good; the demo project is put in when it isn't there (unless it
+    /// was deleted).
     #[uniffi::constructor]
     pub fn new(root: String) -> Arc<ProjectLibrary> {
         let root = PathBuf::from(root);
@@ -719,9 +989,12 @@ impl ProjectLibrary {
             selecting: false,
             selected: BTreeSet::new(),
             settings,
+            view: ViewMode::Grid,
             cache: HashMap::new(),
+            drag: None,
         };
         inner.take_in_former_project();
+        inner.put_in_demo();
         inner.empty_old_deleted();
         Arc::new(ProjectLibrary { inner: Mutex::new(inner) })
     }
@@ -735,7 +1008,7 @@ impl ProjectLibrary {
             in_folder: !st.folder.is_empty(),
             selecting: st.selecting,
             sort: st.settings.sort,
-            view: st.settings.view,
+            view: st.view,
             search: st.search.clone(),
             actions: Inner::actions(&items),
             items,
@@ -779,12 +1052,9 @@ impl ProjectLibrary {
         }
     }
 
+    /// Grid or list (not kept: every launch starts with the grid).
     pub fn set_view_mode(&self, mode: ViewMode) {
-        let mut st = self.inner.lock();
-        if st.settings.view != mode {
-            st.settings.view = mode;
-            st.save_settings();
-        }
+        self.inner.lock().view = mode;
     }
 
     pub fn set_search(&self, text: String) {
@@ -910,15 +1180,16 @@ impl ProjectLibrary {
         Ok(new_id)
     }
 
-    /// Duplicate in the select bar: a copy of each checked project ("… Copy", an id of its own)
-    /// and folder, beside it. Leaves select mode.
+    /// Duplicate in the select bar: a copy of the first checked item, however many are checked (a
+    /// project "… Copy" with an id of its own; a folder "… Copy" holding copies of what it holds
+    /// under their own names), beside it. Leaves select mode.
     pub fn duplicate_selected(&self) -> Result<(), FileError> {
         let mut st = self.inner.lock();
         let picked = st.selected_items();
         st.leave_select_mode();
         let dir = st.dir();
         let mut first_error = None;
-        for item in picked {
+        for item in picked.into_iter().take(1) {
             let Some(path) = st.path_of(&item.id) else { continue };
             let result = match item.kind {
                 ItemKind::Project => st.duplicate_project(&path, &dir).map(|_| ()),
@@ -936,25 +1207,55 @@ impl ProjectLibrary {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Delete in the select bar (after the screen's alert): the checked items go for good.
-    /// Leaves select mode.
-    pub fn delete_selected(&self) -> Result<(), FileError> {
+    /// Delete in the select bar: select mode ends at once; what the alert asks (naming the one
+    /// item, or the selected projects) and the items it is about. None with nothing checked.
+    pub fn delete_prompt(&self) -> Option<DeletePrompt> {
         let mut st = self.inner.lock();
         let picked = st.selected_items();
         st.leave_select_mode();
+        let title = match picked.as_slice() {
+            [] => return None,
+            [one] => format!(
+                "Delete \u{201c}{}\u{201d}?",
+                if one.kind == ItemKind::Damaged { &one.detail } else { &one.name }
+            ),
+            _ => "Delete the Selected Projects?".to_owned(),
+        };
+        let folders = picked.iter().any(|i| i.kind == ItemKind::Folder);
+        let message = match (picked.len(), folders) {
+            (1, false) => "It will be gone for good. This can't be undone.",
+            (1, true) => "It will be gone for good, with everything in it. This can't be undone.",
+            (_, false) => "They will be gone for good. This can't be undone.",
+            (_, true) => "They will be gone for good, with everything in the folders. This can't be undone.",
+        };
+        Some(DeletePrompt { title, message: message.to_owned(), ids: picked.iter().map(|i| i.id.clone()).collect() })
+    }
+
+    /// The alert's Delete: the items `ids` (and all a folder holds) go for good. Deleting the demo
+    /// project keeps it from coming back.
+    pub fn delete_items(&self, ids: Vec<String>) -> Result<(), FileError> {
+        let mut st = self.inner.lock();
         let mut first_error = None;
-        for item in picked {
-            let Some(path) = st.path_of(&item.id) else { continue };
+        for id in ids {
+            let Some(path) = st.path_of(&id) else { continue };
+            if !path.exists() {
+                continue;
+            }
+            let within = |l: &str| l == id || l.starts_with(&format!("{id}/"));
             match st.delete_for_good(&path) {
                 Ok(()) => {
-                    let last = st.settings.last.clone();
-                    if last.is_some_and(|l| l == item.id || l.starts_with(&format!("{}/", item.id))) {
+                    if st.settings.last.as_deref().is_some_and(within) {
                         st.settings.last = None;
-                        st.save_settings();
                     }
+                    if st.settings.demo.as_deref().is_some_and(within) {
+                        st.settings.demo = None;
+                        st.settings.demo_hidden = true;
+                    }
+                    st.settings.opened.retain(|o, _| !within(o));
+                    st.save_settings();
                 }
                 Err(e) => {
-                    log::error!("deleting {}: {e}", item.id);
+                    log::error!("deleting {id}: {e}");
                     first_error.get_or_insert(e);
                 }
             }
@@ -970,12 +1271,14 @@ impl ProjectLibrary {
         st.leave_select_mode();
         picked
             .iter()
-            .filter(|i| i.kind == ItemKind::Project)
+            .filter(|i| i.kind != ItemKind::Folder)
             .filter_map(|i| {
-                Some(ExportFile {
-                    path: st.path_of(&i.id)?.to_string_lossy().into_owned(),
-                    file_name: projfile::file_name(&i.name),
-                })
+                let path = st.path_of(&i.id)?;
+                let file_name = match i.kind {
+                    ItemKind::Damaged => path.file_name()?.to_string_lossy().into_owned(),
+                    _ => projfile::file_name(&i.name),
+                };
+                Some(ExportFile { path: path.to_string_lossy().into_owned(), file_name })
             })
             .collect()
     }
@@ -1019,17 +1322,54 @@ impl ProjectLibrary {
         self.inner.lock().settings.recent.clone()
     }
 
-    /// Import: the project file in `bytes` becomes a project in the open folder; returns its id.
-    /// Anything that isn't a project file is refused.
-    pub fn import(&self, bytes: Vec<u8>) -> Result<String, FileError> {
+    /// Import: a project file becomes a project in the open folder (its name as it is; an id the
+    /// library already has gets one of its own), opened now as far as Last Modified goes; brushes,
+    /// brush collections and `.abr` files go to the brush library, fonts to the fonts the app
+    /// keeps. Anything else is refused.
+    pub fn import_file(
+        &self,
+        session: Arc<crate::Session>,
+        file_name: String,
+        bytes: Vec<u8>,
+    ) -> Result<ProjectImport, FileError> {
+        let ending = Path::new(&file_name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match ending.as_str() {
+            "tsbrush" | "tsbrushes" | "abr" => {
+                return session
+                    .import_brushes(bytes, file_name)
+                    .map(|()| ProjectImport::Brushes)
+                    .map_err(|e| FileError::NotAProject { reason: e.to_string() });
+            }
+            "otf" | "ttf" | "ttc" => {
+                let report = session.import_fonts(vec![crate::ImportFile { name: file_name, bytes }]);
+                return match report.failed.first() {
+                    Some(why) if report.families.is_empty() => Err(FileError::NotAProject { reason: why.clone() }),
+                    _ => Ok(ProjectImport::Fonts),
+                };
+            }
+            _ => {}
+        }
         let summary = projfile::peek(&bytes)?;
-        let st = self.inner.lock();
+        let mut st = self.inner.lock();
+        let taken = st.project_ids().contains(&summary.id);
+        let bytes = if taken {
+            // a second copy of a project the library holds: an id of its own
+            let mut opened = projfile::read(&bytes)?;
+            opened.project.file.project = projfile::random_uuid();
+            projfile::write(&opened.project, &opened.state, unix_now())?
+        } else {
+            bytes
+        };
         let dir = st.dir();
+        std::fs::create_dir_all(&dir).map_err(|e| io(e, &dir))?;
         let to = unused(&dir, &safe_stem(&summary.name), Some(projfile::EXTENSION), None)
             .ok_or_else(|| FileError::Io { reason: "no free file name".into() })?;
         write_whole(&to, &bytes).map_err(|e| io(e, &to))?;
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(st.id_in(&st.folder, &name))
+        let id = st.id_in(&st.folder, &name);
+        st.settings.opened.insert(id.clone(), unix_now());
+        st.save_settings();
+        Ok(ProjectImport::Project { id })
     }
 
     /// The project open in the editor when the app last closed, if it is still there: the app
@@ -1048,6 +1388,163 @@ impl ProjectLibrary {
         }
     }
 
+    /// A held cell starts a drag (as its long press puts the screen in select mode with it
+    /// checked): every checked cell goes along, the held one first. False if `id` isn't shown.
+    /// Times are seconds by any clock the interface keeps.
+    pub fn drag_start(&self, id: String, now: f64) -> bool {
+        let mut st = self.inner.lock();
+        let items = st.items();
+        if !items.iter().any(|i| i.id == id) {
+            return false;
+        }
+        if !st.selecting {
+            st.selecting = true;
+            st.selected.clear();
+        }
+        st.selected.insert(id.clone());
+        let mut ids = vec![id.clone()];
+        ids.extend(items.iter().filter(|i| st.selected.contains(&i.id) && i.id != id).map(|i| i.id.clone()));
+        let checked = std::mem::take(&mut st.selected);
+        st.selecting = false;
+        st.drag = Some(Drag { ids, over: DropTarget::Nowhere, since: now, checked });
+        true
+    }
+
+    /// The drag is over `target` at `now`: resting on a folder long enough opens it; on the open
+    /// folder's title, leaves it. What to draw (none without a drag).
+    pub fn drag_over(&self, target: DropTarget, now: f64) -> Option<DragView> {
+        let mut st = self.inner.lock();
+        let mut drag = st.drag.clone()?;
+        if drag.over != target {
+            drag.over = target;
+            drag.since = now;
+        }
+        let held = now - drag.since;
+        let folder = st.openable(&drag.over, &drag.ids);
+        let leaves = drag.over == DropTarget::Back && !st.folder.is_empty();
+        let mut due = None;
+        if held >= DRAG_OPEN_SECONDS && (folder.is_some() || leaves) {
+            match &folder {
+                Some(f) => st.folder = f.split('/').map(str::to_owned).collect(),
+                None => {
+                    st.folder.pop();
+                }
+            }
+            st.search.clear();
+            drag.over = DropTarget::Nowhere;
+            drag.since = now;
+        } else if folder.is_some() || leaves {
+            let from = DRAG_OPEN_SECONDS - DRAG_FLICKER_SECONDS;
+            let next = if held < from {
+                from
+            } else {
+                (from + (((held - from) / DRAG_FLICKER_PHASE).floor() + 1.0) * DRAG_FLICKER_PHASE)
+                    .min(DRAG_OPEN_SECONDS)
+            };
+            due = Some((next - held).max(0.0));
+        }
+        let target = st.openable(&drag.over, &drag.ids);
+        let target_alpha = if target.is_some() { Inner::flicker(now - drag.since) } else { 1.0 };
+        let view = DragView { ids: drag.ids.clone(), target, target_alpha, due };
+        st.drag = Some(drag);
+        Some(view)
+    }
+
+    /// The drag is let go over `target`: onto a folder the dragged items move into it; onto a
+    /// project a new folder ("Unnamed", in the open folder) takes them and it, when all of them are
+    /// projects from the open folder (else they move into the open folder); onto the ground they
+    /// move into the open folder. When nothing moved the drag was called off.
+    pub fn drag_drop(&self, target: DropTarget) -> Result<DropOutcome, FileError> {
+        let mut st = self.inner.lock();
+        let Some(drag) = st.drag.take() else { return Ok(DropOutcome::Nothing) };
+        let open = st.folder.clone();
+        let items = st.items();
+        let outcome = match &target {
+            DropTarget::Item { id } if drag.ids.contains(id) => DropOutcome::Nothing,
+            DropTarget::Item { id } => match items.iter().find(|i| i.id == *id).map(|i| i.kind) {
+                Some(ItemKind::Folder) => {
+                    let into: Vec<String> = id.split('/').map(str::to_owned).collect();
+                    if st.move_into(&drag.ids, &into)? > 0 { DropOutcome::Moved } else { DropOutcome::Nothing }
+                }
+                Some(ItemKind::Project | ItemKind::Damaged) => {
+                    let here = |d: &String| {
+                        let parent: Vec<&str> = d.split('/').collect();
+                        parent.len() == open.len() + 1 && parent.iter().zip(&open).all(|(a, b)| a == b)
+                    };
+                    let all_projects = drag.ids.iter().all(|d| here(d) && st.path_of(d).is_some_and(|p| p.is_file()));
+                    if !all_projects {
+                        if st.move_into(&drag.ids, &open)? > 0 { DropOutcome::Moved } else { DropOutcome::Nothing }
+                    } else {
+                        let dir = st.dir();
+                        let to = unused(&dir, UNNAMED, None, None)
+                            .ok_or_else(|| FileError::Io { reason: "no free folder name".into() })?;
+                        std::fs::create_dir_all(&to).map_err(|e| io(e, &to))?;
+                        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let folder_id = st.id_in(&open, &name);
+                        let mut both = drag.ids.clone();
+                        both.push(id.clone());
+                        let into: Vec<String> = folder_id.split('/').map(str::to_owned).collect();
+                        st.move_into(&both, &into)?;
+                        DropOutcome::NewFolder { id: folder_id }
+                    }
+                }
+                None => DropOutcome::Nothing,
+            },
+            DropTarget::Ground => {
+                if st.move_into(&drag.ids, &open)? > 0 {
+                    DropOutcome::Moved
+                } else {
+                    DropOutcome::Nothing
+                }
+            }
+            DropTarget::Back | DropTarget::Nowhere => DropOutcome::Nothing,
+        };
+        if outcome == DropOutcome::Nothing {
+            st.selecting = true;
+            st.selected = drag.checked;
+        }
+        Ok(outcome)
+    }
+
+    /// The drag is called off: nothing moves, select mode comes back with what was checked.
+    pub fn drag_cancel(&self) {
+        let mut st = self.inner.lock();
+        if let Some(drag) = st.drag.take() {
+            st.selecting = true;
+            st.selected = drag.checked;
+        }
+    }
+
+    /// What a drag at `x`, `y` is over, the point from the cells' area's top left (`width` ×
+    /// `height`), the area scrolled by `scroll`: above it the open folder's title (its back
+    /// button); in it a cell (a folder only by its middle part, else the ground) or the ground;
+    /// elsewhere nothing.
+    pub fn drop_target(&self, width: f32, height: f32, x: f32, y: f32, scroll: f32) -> DropTarget {
+        let mut st = self.inner.lock();
+        let p = crate::projects::title_hit(width, x, y);
+        if y < 0.0 {
+            return if p && !st.folder.is_empty() { DropTarget::Back } else { DropTarget::Nowhere };
+        }
+        if y > height || x < 0.0 || x > width {
+            return DropTarget::Nowhere;
+        }
+        let items = st.items();
+        let list = st.view == ViewMode::List;
+        match crate::projects::cell_at(width, list, items.len() as u32, x, y + scroll) {
+            Some(hit) => match items.get(hit.index as usize) {
+                Some(i) if i.kind == ItemKind::Folder && !hit.middle => DropTarget::Ground,
+                Some(i) => DropTarget::Item { id: i.id.clone() },
+                None => DropTarget::Ground,
+            },
+            None => DropTarget::Ground,
+        }
+    }
+
+    /// What is being dragged (nothing without a drag).
+    pub fn dragging(&self) -> Vec<String> {
+        self.inner.lock().drag.as_ref().map(|d| d.ids.clone()).unwrap_or_default()
+    }
+
     /// The library's folder.
     pub fn root(&self) -> String {
         self.inner.lock().root.to_string_lossy().into_owned()
@@ -1062,7 +1559,15 @@ mod tests {
     struct Scratch(PathBuf);
 
     impl Scratch {
+        /// A library that has been used before (its demo given).
         fn new(name: &str) -> Scratch {
+            let s = Scratch::fresh(name);
+            std::fs::write(s.0.join(SETTINGS), br#"{"v": 1, "demoHidden": true}"#).unwrap();
+            s
+        }
+
+        /// A library never opened: the first launch.
+        fn fresh(name: &str) -> Scratch {
             let dir = std::env::temp_dir().join(format!("tooncraft-library-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1086,6 +1591,13 @@ mod tests {
 
     fn names(l: &ProjectLibrary) -> Vec<String> {
         l.view().items.iter().map(|i| i.name.clone()).collect()
+    }
+
+    impl ProjectLibrary {
+        /// Moves `ids` into `into` as a drop does; how many moved.
+        fn with_inner_move(&self, ids: &[String], into: &[String]) -> usize {
+            self.inner.lock().move_into(ids, into).unwrap()
+        }
     }
 
     #[test]
@@ -1164,17 +1676,18 @@ mod tests {
             l.create(config(name, 64, 64, 24)).unwrap();
         }
         let folder = l.add_folder().unwrap();
-        // dates as the files would have them, oldest first
-        let set = |name: &str, t: u64| {
-            let f = std::fs::File::options().write(true).open(dir.0.join(name)).unwrap();
-            f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(t)).unwrap();
-        };
-        set("gamma.tsproj", 1_000);
-        set("Alpha.tsproj", 2_000);
-        set("beta.tsproj", 3_000);
         assert_eq!(folder, "Unnamed");
-        // last modified: the new folder, then beta, Alpha, gamma
-        assert_eq!(names(&l), ["Unnamed", "beta", "Alpha", "gamma"]);
+        // when each was last opened, oldest first (a project by when it was opened, a folder by
+        // when what it holds changed: now)
+        let later = 4_000_000_000;
+        for (i, name) in ["gamma.tsproj", "Alpha.tsproj", "beta.tsproj"].iter().enumerate() {
+            l.inner.lock().settings.opened.insert((*name).to_owned(), later + i as i64);
+        }
+        // last modified: beta, Alpha, gamma, then the folder
+        assert_eq!(names(&l), ["beta", "Alpha", "gamma", "Unnamed"]);
+        // opening one, even without a change, takes it to the front
+        l.inner.lock().settings.opened.insert("gamma.tsproj".into(), later + 10);
+        assert_eq!(names(&l)[0], "gamma");
         l.set_sort(SortOrder::Name);
         assert_eq!(names(&l), ["Alpha", "beta", "gamma", "Unnamed"]);
         l.set_sort(SortOrder::Kind);
@@ -1182,15 +1695,28 @@ mod tests {
         l.set_sort(SortOrder::LastCreated);
         assert_eq!(l.view().items.len(), 4);
         l.set_view_mode(ViewMode::List);
-        // kept between runs
+        assert_eq!(l.view().view, ViewMode::List);
+        // the order is kept between runs, the grid comes back at every launch
         let again = dir.library().view();
-        assert_eq!((again.sort, again.view), (SortOrder::LastCreated, ViewMode::List));
+        assert_eq!((again.sort, again.view), (SortOrder::LastCreated, ViewMode::Grid));
         l.set_sort(SortOrder::Name);
         l.set_search("A".into());
         assert_eq!(names(&l), ["Alpha", "beta", "gamma", "Unnamed"]);
         l.set_search(" GAM ".into());
         assert_eq!(names(&l), ["gamma"]);
         l.set_search(String::new());
+        // names in a file browser's order: numbers by value, case aside; damaged files last
+        use std::cmp::Ordering::{Greater, Less};
+        assert_eq!(natural_order("Shot 2", "Shot 10"), Less);
+        assert_eq!(natural_order("shot 10", "Shot 9b"), Greater);
+        assert_eq!(natural_order("a", "B"), Less);
+        assert_eq!(natural_order("Walk 007", "Walk 7a"), Less);
+        std::fs::write(dir.0.join("aaa.tsproj"), b"not a project").unwrap();
+        l.create(config("Shot 10", 32, 32, 24)).unwrap();
+        l.create(config("Shot 2", 32, 32, 24)).unwrap();
+        assert_eq!(names(&l), ["Alpha", "beta", "gamma", "Shot 2", "Shot 10", "Unnamed", "Corrupted"]);
+        l.set_sort(SortOrder::LastModified);
+        assert_eq!(names(&l).last().map(String::as_str), Some("Corrupted"));
         // the folder says how much it holds
         assert_eq!(l.view().items.iter().find(|i| i.kind == ItemKind::Folder).unwrap().detail, "0 items");
     }
@@ -1242,9 +1768,12 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert!(files.iter().any(|f| f.file_name == "One.tsproj"));
         assert!(!l.view().selecting);
-        // duplicate: a copy beside it, an id of its own
+        // duplicate: one copy (of the first checked, however many are), beside it, an id of its own
         l.long_press("One.tsproj".into());
+        l.tap("Two.tsproj".into());
         l.duplicate_selected().unwrap();
+        assert!(!dir.0.join("Two Copy.tsproj").exists());
+        assert!(!l.view().selecting);
         let copy = dir.0.join("One Copy.tsproj");
         let a = projfile::peek(&std::fs::read(dir.0.join("One.tsproj")).unwrap()).unwrap();
         let b = projfile::peek(&std::fs::read(&copy).unwrap()).unwrap();
@@ -1262,9 +1791,21 @@ mod tests {
         let path = l.edit_selected().unwrap();
         assert!(path.ends_with("Three.tsproj"));
         assert!(!l.view().selecting);
-        // delete: gone for good, and no longer the one to reopen
+        // delete: the alert names the one item (several: the selected projects), select mode ends
+        // at once; then gone for good, and no longer the one to reopen
+        l.long_press(id.clone());
+        l.tap("Two.tsproj".into());
+        assert_eq!(l.delete_prompt().unwrap().title, "Delete the Selected Projects?");
+        assert!(!l.view().selecting);
         l.long_press(id);
-        l.delete_selected().unwrap();
+        let ask = l.delete_prompt().unwrap();
+        assert_eq!(
+            (ask.title.as_str(), ask.ids.as_slice()),
+            ("Delete \u{201c}Three\u{201d}?", &["Three.tsproj".to_owned()][..])
+        );
+        assert_eq!(ask.message, "It will be gone for good. This can't be undone.");
+        assert!(l.delete_prompt().is_none());
+        l.delete_items(ask.ids).unwrap();
         assert!(!names(&l).contains(&"Three".to_owned()));
         assert!(!dir.0.join("Three.tsproj").exists() && !dir.0.join(DELETED).exists());
         assert_eq!(l.reopen(), None);
@@ -1292,13 +1833,209 @@ mod tests {
         assert_eq!(kinds, [(ItemKind::Damaged, "Corrupted".to_owned()), (ItemKind::Project, "Unnamed".to_owned())]);
         assert_eq!(l.tap("Broken.tsproj".into()), TapOutcome::Nothing);
         assert!(l.thumbnail("Broken.tsproj".into(), 8, 8).is_none());
-        // imports take project files only
+        // imports: a project file in the open folder, under its name; the same project again gets an
+        // id of its own; what isn't a project, a brush or a font is refused
+        let session = crate::Session::new();
         let bytes = std::fs::read(&reopen).unwrap();
-        assert_eq!(l.import(bytes).unwrap(), "Unnamed 2.tsproj");
-        assert!(matches!(l.import(b"nope".to_vec()), Err(FileError::NotAProject { .. })));
+        let first = projfile::peek(&bytes).unwrap().id;
+        let made = l.import_file(Arc::clone(&session), "Walk.tsproj".into(), bytes).unwrap();
+        assert_eq!(made, ProjectImport::Project { id: "Unnamed 2.tsproj".into() });
+        let again = projfile::peek(&std::fs::read(dir.0.join("Unnamed 2.tsproj")).unwrap()).unwrap();
+        assert_ne!(again.id, first);
+        assert_eq!(l.view().items[0].id, "Unnamed 2.tsproj", "an import is opened now as far as Last Modified goes");
+        assert!(matches!(
+            l.import_file(Arc::clone(&session), "x.tsproj".into(), b"nope".to_vec()),
+            Err(FileError::NotAProject { .. })
+        ));
+        assert!(l.import_file(Arc::clone(&session), "x.tsbrush".into(), b"nope".to_vec()).is_err());
+        assert!(l.import_file(Arc::clone(&session), "x.ttf".into(), b"nope".to_vec()).is_err());
+        assert!(l.import_file(session, "x.png".into(), vec![0x89, b'P', b'N', b'G']).is_err());
+        assert_eq!(projects_import_endings(), ["tsproj", "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc"]);
         // damaged settings read as the defaults
         std::fs::write(dir.0.join(SETTINGS), b"{broken").unwrap();
         assert_eq!(dir.library().view().sort, SortOrder::LastModified);
+    }
+
+    #[test]
+    fn dragging_projects_onto_a_folder_moves_them_in_and_onto_a_project_makes_a_folder() {
+        let dir = Scratch::new("drag");
+        let l = dir.library();
+        for name in ["One", "Two", "Three", "Four"] {
+            l.create(config(name, 32, 32, 24)).unwrap();
+        }
+        let shots = l.rename(l.add_folder().unwrap(), "Shots".into()).unwrap();
+        // a long press starts a drag of the held cell; select mode ends while it lasts
+        assert!(l.drag_start("One.tsproj".into(), 0.0));
+        assert!(!l.view().selecting);
+        assert_eq!(l.dragging(), ["One.tsproj"]);
+        assert!(l.drag_over(DropTarget::Item { id: shots.clone() }, 0.1).is_some());
+        assert_eq!(l.drag_drop(DropTarget::Item { id: shots.clone() }).unwrap(), DropOutcome::Moved);
+        assert!(dir.0.join("Shots").join("One.tsproj").is_file() && !dir.0.join("One.tsproj").exists());
+        let v = l.view();
+        assert!(!v.selecting && l.dragging().is_empty());
+        assert_eq!(v.items.iter().find(|i| i.id == shots).unwrap().detail, "1 item");
+        // two checked, dragged onto a third: a new folder holding the three, to be named
+        l.long_press("Two.tsproj".into());
+        l.tap("Three.tsproj".into());
+        assert!(l.drag_start("Two.tsproj".into(), 0.0));
+        assert_eq!(l.dragging(), ["Two.tsproj", "Three.tsproj"]);
+        let made = l.drag_drop(DropTarget::Item { id: "Four.tsproj".into() }).unwrap();
+        assert_eq!(made, DropOutcome::NewFolder { id: "Unnamed".into() });
+        let mut inside: Vec<String> = std::fs::read_dir(dir.0.join("Unnamed"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        inside.sort();
+        assert_eq!(inside, ["Four.tsproj", "Three.tsproj", "Two.tsproj"]);
+        // a folder among the dragged onto a project: they go to the open folder (here already), so
+        // the drag is called off: select mode comes back with what was checked
+        l.create(config("Five", 32, 32, 24)).unwrap();
+        l.long_press("Shots".into());
+        assert!(l.drag_start("Shots".into(), 0.0));
+        assert_eq!(l.drag_drop(DropTarget::Item { id: "Five.tsproj".into() }).unwrap(), DropOutcome::Nothing);
+        assert!(dir.0.join("Shots").is_dir());
+        let v = l.view();
+        assert!(v.selecting && v.items.iter().any(|i| i.id == "Shots" && i.selected));
+        assert!(l.drag_start("Shots".into(), 0.0));
+        l.drag_cancel();
+        assert!(l.view().selecting);
+        // a folder onto itself, or into a folder it holds: refused
+        std::fs::create_dir_all(dir.0.join("Shots").join("Inner")).unwrap();
+        assert!(l.drag_start("Shots".into(), 0.0));
+        assert_eq!(l.drag_drop(DropTarget::Item { id: "Shots".into() }).unwrap(), DropOutcome::Nothing);
+        l.set_selecting(false);
+        assert!(l.drag_start("Shots".into(), 0.0));
+        assert_eq!(l.with_inner_move(&["Shots".into()], &["Shots".into(), "Inner".into()]), 0);
+        l.drag_cancel();
+        // moved beside a project of the same file name: it gets its own
+        std::fs::copy(dir.0.join("Five.tsproj"), dir.0.join("Unnamed").join("Five.tsproj")).unwrap();
+        assert!(l.drag_start("Five.tsproj".into(), 0.0));
+        assert_eq!(l.drag_drop(DropTarget::Item { id: "Unnamed".into() }).unwrap(), DropOutcome::Moved);
+        assert!(dir.0.join("Unnamed").join("Five 2.tsproj").is_file());
+    }
+
+    #[test]
+    fn resting_a_drag_on_a_folder_opens_it_and_on_the_title_leaves_it() {
+        let dir = Scratch::new("hover");
+        let l = dir.library();
+        let path = l.create(config("Walk", 32, 32, 24)).unwrap();
+        let shots = l.rename(l.add_folder().unwrap(), "Shots".into()).unwrap();
+        assert!(l.drag_start("Walk.tsproj".into(), 10.0));
+        let over = DropTarget::Item { id: shots.clone() };
+        // full opacity for a second, then flickering every 0.15 s, opened at 1.8 s
+        let v = l.drag_over(over.clone(), 10.0).unwrap();
+        assert_eq!((v.target.as_deref(), v.target_alpha), (Some("Shots"), 1.0));
+        assert!((v.due.unwrap() - 1.0).abs() < 1e-9);
+        let alpha = |t: f64| l.drag_over(over.clone(), 10.0 + t).unwrap().target_alpha;
+        assert_eq!((alpha(0.5), alpha(1.01), alpha(1.16), alpha(1.31), alpha(1.46)), (1.0, 0.5, 1.0, 0.5, 1.0));
+        let v = l.drag_over(over.clone(), 11.62).unwrap();
+        assert!(v.due.unwrap() > 0.0 && v.due.unwrap() <= 0.15 + 1e-9);
+        assert_eq!(l.view().title, "Projects");
+        let v = l.drag_over(over.clone(), 11.8).unwrap();
+        assert_eq!((v.target, v.due), (None, None));
+        assert_eq!(l.view().title, "Shots");
+        // dropped on the ground inside: it moves in, and the project to reopen follows
+        assert_eq!(l.drag_drop(DropTarget::Ground).unwrap(), DropOutcome::Moved);
+        assert_eq!(names(&l), ["Walk"]);
+        assert_eq!(dir.library().reopen(), Some(dir.0.join("Shots").join("Walk.tsproj").to_string_lossy().into()));
+        assert!(!Path::new(&path).exists());
+        // the title held 1.8 s leaves the folder; dropped there, it comes back out
+        assert!(l.drag_start("Shots/Walk.tsproj".into(), 0.0));
+        assert!(l.drag_over(DropTarget::Back, 0.0).unwrap().due.is_some());
+        l.drag_over(DropTarget::Back, 1.0);
+        assert_eq!(l.view().title, "Shots");
+        l.drag_over(DropTarget::Back, 1.8);
+        assert_eq!(l.view().title, "Projects");
+        // at the top the title does nothing
+        assert_eq!(l.drag_over(DropTarget::Back, 2.0).unwrap().due, None);
+        assert_eq!(l.drag_drop(DropTarget::Ground).unwrap(), DropOutcome::Moved);
+        assert!(dir.0.join("Walk.tsproj").is_file());
+        // a dragged folder isn't one to rest on
+        assert!(l.drag_start("Shots".into(), 0.0));
+        let v = l.drag_over(DropTarget::Item { id: "Shots".into() }, 5.0).unwrap();
+        assert_eq!((v.target, v.due), (None, None));
+        l.drag_cancel();
+        assert!(l.drag_over(DropTarget::Ground, 6.0).is_none());
+    }
+
+    #[test]
+    fn the_demo_project_is_there_until_it_is_deleted() {
+        let dir = Scratch::fresh("demo");
+        let l = dir.library();
+        let v = l.view();
+        assert_eq!(v.items.len(), 1);
+        let demo = &v.items[0];
+        assert_eq!(
+            (demo.kind, demo.name.as_str(), demo.detail.as_str()),
+            (ItemKind::Project, crate::demo::NAME, "1920 x 1080px 24fps")
+        );
+        assert!(l.thumbnail(demo.id.clone(), 64, 36).is_some());
+        // it says it was last opened long ago: anything opened since comes first
+        l.create(config("Mine", 32, 32, 24)).unwrap();
+        assert_eq!(names(&l), ["Mine", crate::demo::NAME]);
+        // it opens like any other
+        assert!(matches!(l.tap(demo.id.clone()), TapOutcome::OpenProject { .. }));
+        // moved into a folder and renamed, it is still there: not put in again
+        let folder = l.add_folder().unwrap();
+        assert!(l.drag_start(demo.id.clone(), 0.0));
+        l.drag_drop(DropTarget::Item { id: folder.clone() }).unwrap();
+        let inside = format!("{folder}/{}", demo.id);
+        let renamed = l.rename(inside, "Ball".into()).unwrap();
+        assert_eq!(dir.library().view().items.len(), 2);
+        // gone from outside the app: back at the next launch
+        std::fs::remove_file(dir.0.join(&renamed)).unwrap();
+        assert!(names(&dir.library()).contains(&crate::demo::NAME.to_owned()));
+        // deleted from the screen: it doesn't come back
+        let l = dir.library();
+        let id = l.view().items.iter().find(|i| i.name == crate::demo::NAME).unwrap().id.clone();
+        l.long_press(id);
+        let ask = l.delete_prompt().unwrap();
+        l.delete_items(ask.ids).unwrap();
+        assert!(!names(&dir.library()).contains(&crate::demo::NAME.to_owned()));
+        // a library from before the demo gets it too (beside what it holds)
+        let old = Scratch::fresh("demo-old");
+        std::fs::write(old.0.join(SETTINGS), br#"{"v": 1, "sort": "name"}"#).unwrap();
+        std::fs::create_dir_all(old.0.join("Mine")).unwrap();
+        assert_eq!(names(&old.library()), [crate::demo::NAME, "Mine"]);
+    }
+
+    #[test]
+    fn a_drag_finds_what_it_is_over() {
+        let dir = Scratch::new("target");
+        let l = dir.library();
+        l.create(config("Walk", 32, 32, 24)).unwrap();
+        let folder = l.rename(l.add_folder().unwrap(), "Shots".into()).unwrap();
+        l.set_sort(SortOrder::Name);
+        // Shots, then Walk: two cells of 332 from x 30 and 382, 20 under the area's top
+        let at = |x: f32, y: f32| l.drop_target(744.0, 900.0, x, y, 0.0);
+        assert_eq!(at(30.0 + 166.0, 20.0 + 126.0), DropTarget::Item { id: folder.clone() });
+        // a folder's edge is the ground; a project's is the project
+        assert_eq!(at(30.0 + 20.0, 20.0 + 126.0), DropTarget::Ground);
+        assert_eq!(at(382.0 + 20.0, 20.0 + 126.0), DropTarget::Item { id: "Walk.tsproj".into() });
+        assert_eq!(at(372.0, 100.0), DropTarget::Ground);
+        // scrolled 200: the same point finds the next row (none here)
+        assert_eq!(l.drop_target(744.0, 900.0, 196.0, 146.0, 200.0), DropTarget::Ground);
+        // above the area: nothing at the top; inside a folder, its title
+        assert_eq!(at(100.0, -81.5), DropTarget::Nowhere);
+        l.tap(folder);
+        assert_eq!(at(100.0, -81.5), DropTarget::Back);
+        assert_eq!(at(100.0, -20.0), DropTarget::Nowhere);
+        assert_eq!(at(100.0, 950.0), DropTarget::Nowhere);
+    }
+
+    #[test]
+    fn the_search_ignores_case_but_not_accents() {
+        let dir = Scratch::new("accents");
+        let l = dir.library();
+        l.create(config("Café Scène", 32, 32, 24)).unwrap();
+        l.create(config("Other", 32, 32, 24)).unwrap();
+        l.set_search("CAFÉ".into());
+        assert_eq!(names(&l), ["Café Scène"]);
+        l.set_search("scène".into());
+        assert_eq!(names(&l), ["Café Scène"]);
+        // accents count
+        l.set_search("cafe".into());
+        assert!(names(&l).is_empty());
     }
 
     #[test]

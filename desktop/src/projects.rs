@@ -11,7 +11,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, p
 use tooncraft_core::alert;
 use tooncraft_core::library::{self, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary};
 use tooncraft_core::projects as pj;
-use tooncraft_core::{ItemKind, SortOrder, TapOutcome, ViewMode};
+use tooncraft_core::{DropOutcome, DropTarget, ItemKind, SortOrder, TapOutcome, ViewMode};
 
 use crate::icons::{self, Icon};
 use crate::ui::{bold, c, medium, semibold};
@@ -25,8 +25,10 @@ pub struct ProjectsUi {
     /// The item whose name is being edited, and the name so far; focus it on the next frame.
     pub renaming: Option<(String, String)>,
     focus_rename: bool,
-    /// Delete was asked for: the alert shows.
-    pub confirm_delete: bool,
+    /// Delete was asked for: the alert shows what the core asks, about the items it names.
+    pub confirm_delete: Option<tooncraft_core::DeletePrompt>,
+    /// The session, for imports that go to the app's brushes and fonts.
+    pub session: Option<std::sync::Arc<tooncraft_core::Session>>,
     /// Something went wrong: the alert says what.
     pub message: Option<String>,
     search: String,
@@ -35,6 +37,9 @@ pub struct ProjectsUi {
     pub insets: (f32, f32),
     /// A press closed a popover: until it is let go, it reaches nothing under it.
     swallow: bool,
+    /// A cell is being dragged: where the pointer was last, what it was over, and the held cell
+    /// (its picture follows the pointer, also out of the folder it was in).
+    drag: Option<(Pos2, DropTarget, Option<LibraryItem>)>,
     thumbs: HashMap<String, (u64, [u32; 2], egui::TextureHandle)>,
 }
 
@@ -125,7 +130,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(looks().background));
     let top = screen.top() + top_inset;
-    let modal = st.sheet.is_some() || st.confirm_delete || st.message.is_some();
+    let modal = st.sheet.is_some() || st.confirm_delete.is_some() || st.message.is_some();
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
     }
@@ -278,6 +283,8 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
         }
     }
 
+    drag(ui, library, st, &view, screen, area, top, ppp);
+
     if view.selecting
         && let Some(path) = select_bar(ui, library, st, &view, screen, bottom_inset, modal)
     {
@@ -288,8 +295,8 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
         Some(Pop::Help) => help_card(ui, st, screen),
         None => {}
     }
-    if st.confirm_delete {
-        delete_alert(ui, library, st, screen);
+    if let Some(ask) = st.confirm_delete.clone() {
+        delete_alert(ui, library, st, screen, ask);
     }
     if let Some(sheet) = st.sheet.as_mut() {
         match config_sheet(ui, sheet, screen, "New Project") {
@@ -456,9 +463,15 @@ fn name_line(
     }
 }
 
-/// What a tap or long press on a cell's picture does.
+/// What a tap, long press or drag on a cell's picture does.
 fn press(response: &egui::Response, library: &ProjectLibrary, item: &LibraryItem, modal: bool) -> Option<String> {
     if modal {
+        return None;
+    }
+    // held and moved: the cell (and every checked one) is dragged
+    if response.drag_started() {
+        let now = response.ctx.input(|i| i.time);
+        library.drag_start(item.id.clone(), now);
         return None;
     }
     if response.long_touched() || response.secondary_clicked() {
@@ -492,7 +505,7 @@ fn grid_cell(
     };
     let (tx, tw) = (thumb_w.first().copied().unwrap_or(0.0), thumb_w.get(1).copied().unwrap_or(cell.width()));
     let thumb = Rect::from_min_size(pos2(cell.left() + tx, cell.top()), vec2(tw, thumb_h));
-    let response = ui.interact(thumb, ui.scope_id().with(("cell", &item.id)), Sense::click());
+    let response = ui.interact(thumb, ui.scope_id().with(("cell", &item.id)), Sense::click_and_drag());
     picture(ui, library, st, item, thumb, pj::THUMB_RADIUS, ppp, pj::FOLDER_WIDTH);
     if view.selecting {
         if item.selected && !folder {
@@ -536,7 +549,7 @@ fn list_row(
         vec2(pj::LIST_THUMB, pj::LIST_THUMB),
     );
     let whole = Rect::from_min_max(row.min, pos2(row.right() - pj::INSET, row.bottom()));
-    let response = ui.interact(whole, ui.scope_id().with(("row", &item.id)), Sense::click());
+    let response = ui.interact(whole, ui.scope_id().with(("row", &item.id)), Sense::click_and_drag());
     picture(ui, library, st, item, thumb, pj::THUMB_RADIUS, ppp, pj::LIST_THUMB);
     if view.selecting {
         check_circle(ui.painter(), thumb.center(), item.selected);
@@ -560,6 +573,106 @@ fn list_row(
         Stroke::new(1.0, c(looks().separator)),
     );
     press(&response, library, item, modal)
+}
+
+/// A cell's box on the screen, by its place in the list.
+fn cell_rect(view: &LibraryView, screen: Rect, area: Rect, top: f32, scroll: f32, index: usize) -> Rect {
+    match view.view {
+        ViewMode::Grid => {
+            let grid = tooncraft_core::projects::grid_layout(screen.width());
+            let n = grid.columns.max(1) as usize;
+            let (col, row) = (index % n, index / n);
+            Rect::from_min_size(
+                pos2(
+                    screen.left() + pj::INSET + col as f32 * (grid.cell_width + grid.gap),
+                    top + pj::GRID_TOP + row as f32 * grid.pitch - scroll,
+                ),
+                vec2(grid.cell_width, grid.thumb_height),
+            )
+        }
+        ViewMode::List => Rect::from_min_size(
+            pos2(
+                screen.left() + pj::LIST_THUMB_X,
+                area.top() + index as f32 * pj::LIST_ROW + pj::LIST_THUMB_Y - scroll,
+            ),
+            vec2(pj::LIST_THUMB, pj::LIST_THUMB),
+        ),
+    }
+}
+
+/// A drag under way: what the pointer is over goes to the core (resting on a folder opens it, on
+/// the title leaves the open folder), the folder under it flickers as the core says, the dragged
+/// cell's picture follows the pointer (with how many go along), and letting go drops them.
+#[allow(clippy::too_many_arguments)]
+fn drag(
+    ui: &mut Ui,
+    library: &ProjectLibrary,
+    st: &mut ProjectsUi,
+    view: &LibraryView,
+    screen: Rect,
+    area: Rect,
+    top: f32,
+    ppp: f32,
+) {
+    let ids = library.dragging();
+    let Some(first) = ids.first() else {
+        st.drag = None;
+        return;
+    };
+    let (pointer, down, now) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_down(), i.time));
+    let at = pointer.or(st.drag.as_ref().map(|d| d.0)).unwrap_or(screen.center());
+    let target = library.drop_target(screen.width(), area.height(), at.x - screen.left(), at.y - area.top(), st.scroll);
+    if !down {
+        st.drag = None;
+        match library.drag_drop(target) {
+            Ok(DropOutcome::NewFolder { id }) => {
+                st.renaming = Some((id, library::UNNAMED.to_owned()));
+                st.focus_rename = true;
+            }
+            Ok(_) => {}
+            Err(e) => st.message = Some(format!("It couldn't be moved: {e}")),
+        }
+        ui.ctx().request_repaint();
+        return;
+    }
+    let held =
+        st.drag.as_ref().and_then(|d| d.2.clone()).or_else(|| view.items.iter().find(|c| c.id == *first).cloned());
+    st.drag = Some((at, target.clone(), held.clone()));
+    let Some(shown) = library.drag_over(target, now) else { return };
+    match shown.due {
+        Some(d) => ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(d.max(0.01))),
+        None => ui.ctx().request_repaint(),
+    }
+    // the folder rested on fades as it flickers
+    if let Some(t) = &shown.target
+        && let Some(i) = view.items.iter().position(|c| c.id == *t)
+        && shown.target_alpha < 1.0
+    {
+        let r = cell_rect(view, screen, area, top, st.scroll, i);
+        ui.painter().with_clip_rect(area).rect_filled(
+            r,
+            pj::THUMB_RADIUS,
+            c(looks().background).gamma_multiply(1.0 - shown.target_alpha),
+        );
+    }
+    // the dragged picture, over everything, under the pointer
+    let Some(item) = held else { return };
+    let size = match view.view {
+        ViewMode::Grid => {
+            let grid = tooncraft_core::projects::grid_layout(screen.width());
+            let w = tooncraft_core::projects::thumb_frame(grid.cell_width, item.width, item.height)
+                .get(1)
+                .copied()
+                .unwrap_or(grid.cell_width);
+            vec2(if item.kind == ItemKind::Project { w } else { grid.cell_width }, grid.thumb_height)
+        }
+        ViewMode::List => vec2(pj::LIST_THUMB, pj::LIST_THUMB),
+    };
+    let rect = Rect::from_center_size(at, size * pj::DRAG_LIFT);
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("project drag"));
+    let lifted = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(screen));
+    picture(&lifted, library, st, &item, rect, pj::THUMB_RADIUS, ppp, (size.x * pj::DRAG_LIFT).min(pj::FOLDER_WIDTH));
+    crate::reorder::count_badge(lifted.painter(), rect, ids.len() as u32);
 }
 
 /// Select mode's bar at the bottom; returns a project to open (Edit).
@@ -615,20 +728,29 @@ fn select_bar(
                     st.message = Some(format!("Not everything could be duplicated: {e}"));
                 }
             }
-            _ => st.confirm_delete = true,
+            _ => st.confirm_delete = library.delete_prompt(),
         }
     }
     open
 }
 
 /// Import: the system's file picker, then each project file picked into the open folder.
+/// Import: the system's file picker (projects, brushes, brush collections, `.abr` files, fonts),
+/// then each file picked taken in as the core says; the first that couldn't be is told.
 fn import(library: &ProjectLibrary, st: &mut ProjectsUi) {
-    let Some(files) = rfd::FileDialog::new().add_filter("Project", &["tsproj"]).pick_files() else { return };
+    let Some(session) = st.session.clone() else { return };
+    let endings = library::projects_import_endings();
+    let Some(files) = rfd::FileDialog::new().add_filter("Projects, brushes and fonts", &endings).pick_files() else {
+        return;
+    };
     for file in files {
-        let result = std::fs::read(&file)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| library.import(bytes).map_err(|e| e.to_string()));
-        if let Err(e) = result {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let result = std::fs::read(&file).map_err(|e| e.to_string()).and_then(|bytes| {
+            library.import_file(std::sync::Arc::clone(&session), name, bytes).map_err(|e| e.to_string())
+        });
+        if let Err(e) = result
+            && st.message.is_none()
+        {
             st.message = Some(format!("{} couldn't be imported: {e}", file.display()));
         }
     }
@@ -900,18 +1022,21 @@ fn alert_in(
     picked
 }
 
-fn delete_alert(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) {
-    let n = library.view().items.iter().filter(|i| i.selected).count();
-    let what = if n == 1 { "the selected item".to_owned() } else { format!("the {n} selected items") };
-    let message = format!("Are you sure you want to delete {what}? This can't be undone.");
-    match alert(ui, screen, "Delete", &message, &[("Cancel", false), ("Delete", true)]) {
+fn delete_alert(
+    ui: &mut Ui,
+    library: &ProjectLibrary,
+    st: &mut ProjectsUi,
+    screen: Rect,
+    ask: tooncraft_core::DeletePrompt,
+) {
+    match alert(ui, screen, &ask.title, &ask.message, &[("Cancel", false), ("Delete", true)]) {
         Some(1) => {
-            st.confirm_delete = false;
-            if let Err(e) = library.delete_selected() {
+            st.confirm_delete = None;
+            if let Err(e) = library.delete_items(ask.ids) {
                 st.message = Some(format!("Not everything could be deleted: {e}"));
             }
         }
-        Some(_) => st.confirm_delete = false,
+        Some(_) => st.confirm_delete = None,
         None => {}
     }
 }

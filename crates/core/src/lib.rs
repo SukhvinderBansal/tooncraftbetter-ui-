@@ -11,6 +11,9 @@
 uniffi::setup_scaffolding!();
 
 pub mod alert;
+pub mod appearance;
+pub mod backup;
+mod backup_api;
 mod blend_api;
 mod bone_api;
 mod brush_api;
@@ -20,6 +23,7 @@ pub mod chrome;
 mod clips_api;
 mod colour_api;
 pub mod colours;
+pub mod demo;
 pub mod editor;
 mod effects_api;
 pub mod export;
@@ -42,6 +46,7 @@ pub mod page_flip;
 pub mod palettes;
 mod path_api;
 pub mod projects;
+pub mod quick_guides;
 mod reorder_api;
 mod selection_api;
 pub mod settings;
@@ -74,6 +79,9 @@ use tooncraft_gpu::{Renderer, wgpu};
 
 use crate::editor::MaskMenu;
 
+pub use appearance::{AppearanceState, BrushCursor, EditorSides};
+pub use backup::BackupCard;
+pub use backup_api::BackupNotice;
 pub use blend_api::BlendPicker;
 pub use brush_api::{
     BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
@@ -126,8 +134,8 @@ pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
 pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{
-    ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary, SelectActions, SortOrder,
-    TapOutcome, ViewMode,
+    DeletePrompt, DragView, DropOutcome, DropTarget, ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig,
+    ProjectImport, ProjectLibrary, SelectActions, SortOrder, TapOutcome, ViewMode,
 };
 pub use library_import::{
     ImportFile, ImportReport, library_import_endings, library_import_types, picture_import_endings,
@@ -140,6 +148,7 @@ pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
     shape_popover_looks, shape_preset_picture, shape_presets,
 };
+pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
 pub use reorder_api::{ListLooks, list_looks};
 pub use selection_api::{
     SelectionLooks, SelectionOptions, max_soft_edge, selection_action_icon, selection_action_label, selection_looks,
@@ -739,6 +748,29 @@ pub(crate) struct State {
     pub(crate) media: video_api::Media,
     /// The import under way (or over, until what it did is told).
     pub(crate) import: Option<std::sync::Arc<media_import::Job>>,
+    /// The reminder to back the open project up, and its count of minutes.
+    pub(crate) backup: backup::Reminder,
+    /// Where the pen is for the brush's outline (drawing or hovering).
+    pub(crate) cursor: appearance::CursorState,
+    /// The quick guides already shown, and the one showing.
+    pub(crate) guides: quick_guides::Guides,
+    /// The chosen pixel layer's place as a transform press began (to tell its first move).
+    pub(crate) transform_probe: Option<(usize, usize, tooncraft_engine::transform::Transform)>,
+}
+
+impl State {
+    /// The chosen layer on the current frame, if it is a pixel layer and nothing is selected: its
+    /// row, its place in the drawing and its transform.
+    pub(crate) fn pixel_layer_place(&self) -> Option<(usize, usize, tooncraft_engine::transform::Transform)> {
+        let e = &self.editor;
+        if e.has_selection() {
+            return None;
+        }
+        let (row, index) = (e.selected_layer(), e.selected_drawing_layer());
+        let drawing = e.clip()?.layers.get(row)?.drawings.iter().find(|d| d.covers(e.frame()))?;
+        let layer = drawing.layers.get(index).filter(|l| l.is_pixel())?;
+        Some((row, index, layer.transform))
+    }
 }
 
 pub(crate) struct Shared {
@@ -795,6 +827,7 @@ impl Session {
     ) -> wgpu::CommandBuffer {
         let time = self.shared.started.elapsed().as_secs_f32();
         let mut st = self.shared.state.lock();
+        renderer.set_background_grid(appearance::background_grid(&st));
         draw(&mut st.editor, renderer, device, queue, target, size, time)
     }
 }
@@ -812,10 +845,13 @@ impl Session {
                 .collect(),
         };
         log::info!("opened project {:?}: {} scenes, not shown {:?}", report.name, report.scenes, opened.skipped);
+        let now = self.shared.now();
         self.with(|st| {
             st.editor.open(opened.project, &opened.state);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
             st.file = file;
+            let (clip, gate) = (st.editor.clip().map(|c| c.id), st.backup_gate(false));
+            st.backup.open(opened.state.minutes_open, now, clip, gate);
         });
         report
     }
@@ -887,6 +923,10 @@ impl Session {
             sound: sound::SoundSync::default(),
             media: video_api::Media::default(),
             import: None,
+            backup: backup::Reminder::default(),
+            cursor: appearance::CursorState::default(),
+            guides: quick_guides::Guides::default(),
+            transform_probe: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -942,7 +982,25 @@ impl Session {
             st.editor.set_now(now);
             // the interface's clock may not be the session's: a held pointer's time is kept in its
             st.touches.time_offset = event.time - now;
+            let transforming = st.editor.tool() == Tool::Pointer;
+            if transforming && event.phase == Phase::Down {
+                st.transform_probe = st.pixel_layer_place();
+            }
             let outcome = st.touches.handle(&mut st.editor, event);
+            let stroking = st.editor.stroking();
+            st.cursor.follow(&event, stroking);
+            // the first time the transform tool moves a pixel layer itself, its guide comes
+            if transforming && matches!(event.phase, Phase::Up) {
+                let before = st.transform_probe.take();
+                let after = st.pixel_layer_place();
+                if let (Some(b), Some(a)) = (before, after)
+                    && b.0 == a.0
+                    && b.1 == a.1
+                    && b.2 != a.2
+                {
+                    st.offer_guide(quick_guides::QuickGuide::PixelLayer, now);
+                }
+            }
             // a pipette pick adds a recent colour; a held fill's threshold is kept
             colour_api::keep_recent(st);
             if matches!(event.phase, Phase::Up | Phase::Cancel) {
@@ -1646,7 +1704,11 @@ impl Session {
     /// The open project as a project file's bytes (for the interface to write where it will).
     pub fn project_file(&self) -> Result<Vec<u8>, FileError> {
         // copied under the lock (its pictures are shared, not copied), packed outside it
-        let (project, state) = self.edit(|e| (e.project.clone(), e.edit_state()));
+        let (project, state) = self.with(|st| {
+            let mut state = st.editor.edit_state();
+            state.minutes_open = st.backup.minutes;
+            (st.editor.project.clone(), state)
+        });
         Ok(projfile::write(&project, &state, unix_now())?)
     }
 
@@ -1690,7 +1752,10 @@ impl Session {
             }
             (path, now.0, now.1)
         };
-        let bytes = projfile::write(&project, &state, unix_now())?;
+        // the minutes since the last backup go with whatever else is saved (alone, they save nothing)
+        let minutes = self.with(|st| st.backup.minutes);
+        let bytes =
+            projfile::write(&project, &projfile::EditState { minutes_open: minutes, ..state.clone() }, unix_now())?;
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
@@ -1710,6 +1775,7 @@ impl Session {
         self.with(|st| {
             st.file = None;
             st.saved = None;
+            st.backup.close();
         });
         Ok(())
     }

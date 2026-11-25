@@ -292,7 +292,15 @@ pub struct SettingsChoices {
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum SettingsOutcome {
     Nothing,
-    Alert { title: String, message: String },
+    Alert {
+        title: String,
+        message: String,
+    },
+    /// A title alone, with no message or buttons, gone by itself after `seconds`.
+    Notice {
+        title: String,
+        seconds: f32,
+    },
 }
 
 /// What Convert Vector Groups to Vector Layers tells when it is done.
@@ -433,6 +441,7 @@ impl State {
             path: self.editor.path_style().prefs(self.editor.path_mode()),
             bones: self.editor.bone_prefs(),
             liquify: self.editor.liquify_prefs(),
+            guides: self.guides.shown,
         }
     }
 
@@ -794,54 +803,6 @@ pub(crate) fn keep_settings(st: &mut State) {
     st.kept_settings = Some(now);
 }
 
-/// The backups' folder for the project at `file`, beside the settings' folder.
-fn backup_folder(settings: &Path, file: &Path) -> PathBuf {
-    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Project".into());
-    settings.with_file_name("backups").join(stem)
-}
-
-/// A date and time (UTC) from seconds since 1970, as `YYYY-MM-DD HH.MM.SS`.
-fn date_text(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rest = secs.rem_euclid(86_400);
-    // civil date from days since 1970-01-01
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}.{:02}.{:02}", rest / 3600, rest / 60 % 60, rest % 60)
-}
-
-/// Copies the project file `file` into `folder` named by `now`, keeping the newest `keep`.
-fn write_backup(file: &Path, folder: &Path, now: i64, keep: usize) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(folder)?;
-    let ext = file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut to = folder.join(format!("{}.{ext}", date_text(now)));
-    let mut n = 2;
-    while to.exists() {
-        to = folder.join(format!("{} {n}.{ext}", date_text(now)));
-        n += 1;
-    }
-    let bytes = std::fs::read(file)?;
-    crate::write_whole(&to, &bytes)?;
-    let mut kept: Vec<PathBuf> = std::fs::read_dir(folder)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map(|e| e.to_string_lossy().into_owned()) == Some(ext.clone()))
-        .collect();
-    // the names sort by their dates
-    kept.sort();
-    let extra = kept.len().saturating_sub(keep.max(1));
-    for old in kept.iter().take(extra) {
-        let _ = std::fs::remove_file(old);
-    }
-    Ok(to)
-}
-
 #[uniffi::export]
 impl Session {
     /// Reads the settings kept in `path` (a folder, made when first kept) and keeps them there
@@ -865,6 +826,7 @@ impl Session {
             st.editor.set_path_style(crate::editor::PathStyle::from_prefs(&kept.path));
             st.editor.set_bone_prefs(&kept.bones);
             st.editor.set_liquify_prefs(&kept.liquify);
+            st.guides.shown = kept.guides;
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);
@@ -1007,13 +969,10 @@ impl Session {
                 });
                 SettingsOutcome::Nothing
             }
-            SettingsButton::BackupNow => match self.backup_now() {
-                Ok(()) => SettingsOutcome::Alert {
-                    title: "Backed Up".into(),
-                    message: "A copy of the project was put with its backups.".into(),
-                },
-                Err(reason) => SettingsOutcome::Alert { title: "Couldn't Back Up".into(), message: reason },
-            },
+            SettingsButton::BackupNow => {
+                let notice = self.backup_project();
+                SettingsOutcome::Notice { title: notice.title, seconds: notice.seconds }
+            }
             SettingsButton::SetThumbnailFrame => {
                 self.with(|st| st.editor.set_thumbnail_frame());
                 SettingsOutcome::Nothing
@@ -1022,7 +981,14 @@ impl Session {
                 let made = self.with(|st| st.editor.convert_vector_groups());
                 SettingsOutcome::Alert { title: "Convert Vector Groups".into(), message: converted_groups(made) }
             }
-            // these need what isn't made yet: cropping, partial overlaps, quick guides, a cache
+            SettingsButton::ResetQuickGuides => {
+                self.with(|st| {
+                    st.guides.shown = 0;
+                    keep_settings(st);
+                });
+                SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), seconds: 1.0 }
+            }
+            // these need what isn't made yet: cropping, partial overlaps, a cache
             _ => SettingsOutcome::Nothing,
         }
     }
@@ -1137,18 +1103,6 @@ impl Session {
 }
 
 impl Session {
-    /// Settings › Backup › Backup Now: saves the project and puts a copy with its backups,
-    /// keeping as many as Settings says.
-    pub fn backup_now(&self) -> Result<(), String> {
-        self.save().map_err(|e| e.to_string())?;
-        let (file, settings, keep) =
-            self.with(|st| (st.file.clone(), st.settings_dir.clone(), st.prefs.number(Pref::BackupsKept) as usize));
-        let file = file.ok_or("The project isn't kept in a file yet.")?;
-        let settings = settings.ok_or("There's no folder to keep backups in.")?;
-        let folder = backup_folder(&settings, &file);
-        write_backup(&file, &folder, crate::unix_now(), keep).map(|_| ()).map_err(|e| e.to_string())
-    }
-
     fn change_curve<T>(&self, f: impl FnOnce(&mut Curve) -> Option<T>) -> Option<u32>
     where
         T: TryInto<u32>,
@@ -1411,31 +1365,14 @@ mod tests {
     }
 
     #[test]
-    fn backups_keep_the_newest_copies_and_info_shows_the_project() {
-        let root = std::env::temp_dir().join(format!("tooncraft-backup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("Walk.tsproj");
-        std::fs::write(&file, b"project").unwrap();
-        let folder = backup_folder(&root.join("settings"), &file);
-        assert_eq!(folder, root.join("backups").join("Walk"));
-        for t in [100, 200, 300] {
-            write_backup(&file, &folder, t, 2).unwrap();
-        }
-        let mut names: Vec<String> = std::fs::read_dir(&folder)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["1970-01-01 00.03.20.tsproj", "1970-01-01 00.05.00.tsproj"]);
-        assert_eq!(date_text(1_763_000_000), "2025-11-13 02.13.20");
+    fn info_shows_sizes_and_a_session_not_from_a_file_cannot_back_up() {
         assert_eq!(byte_text(0), "0 bytes");
         assert_eq!(byte_text(112_400), "112 KB");
         assert_eq!(byte_text(2_345_678), "2.3 MB");
-        // a session not from a file can't back up
         let s = Session::new();
-        assert!(s.backup_now().is_err());
-        let _ = std::fs::remove_dir_all(&root);
+        let button = SettingsControl::Button { button: SettingsButton::BackupNow };
+        let SettingsOutcome::Notice { title, seconds } = s.settings_button(button) else { panic!("no notice") };
+        assert_eq!((title.as_str(), seconds), (crate::backup::NOT_BACKED_UP, 1.0));
     }
 
     #[test]

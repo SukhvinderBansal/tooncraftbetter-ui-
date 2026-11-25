@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_ui;
+mod backup;
 mod bones;
 mod brushes;
 mod camera;
@@ -16,6 +17,7 @@ mod effects;
 mod export;
 mod gestures;
 mod guides;
+mod guides_card;
 mod hierarchy;
 mod icons;
 mod layers;
@@ -139,6 +141,8 @@ impl App {
                 log::info!("opened {} ({} scenes)", opened.name, opened.scenes);
                 self.showing_projects = false;
                 self.ui = ui::UiState::default();
+                // the editor comes on: its quick guide the first time
+                session.editor_shown();
                 true
             }
             Err(e) => {
@@ -254,6 +258,7 @@ impl ApplicationHandler for App {
                 if self.showing_projects {
                     let Some(library) = self.library.clone() else { return };
                     let mut picked = None;
+                    self.projects.session = Some(Arc::clone(&session));
                     screen.frame(&session, false, |ui| picked = projects::show(ui, &library, &mut self.projects));
                     if let Some(path) = picked
                         && self.open(&path)

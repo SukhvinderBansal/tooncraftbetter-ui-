@@ -81,6 +81,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
             }
             st.drawn = st.editor.revision();
             let time = shared.started.elapsed().as_secs_f32();
+            r.set_background_grid(crate::appearance::background_grid(&st));
             crate::draw(&mut st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height), time)
         };
         gpu.queue.submit([commands]);

@@ -82,6 +82,8 @@ struct Head {
     /// When it was last opened, and the scene whose picture stands for it.
     opened: Option<String>,
     thumbnail: Option<String>,
+    /// Minutes open since the last backup (`mO`).
+    minutes_open: u32,
     /// The scenes' UUIDs, in order, as listed.
     scenes: Vec<String>,
     /// Every clip's UUID (the scenes and the symbols' own).
@@ -179,6 +181,7 @@ fn head_fields(record: &Value) -> Head {
         created: str_at(record, "cD").map(str::to_owned),
         opened: str_at(record, "oD").map(str::to_owned),
         thumbnail: get(record, "tC").and_then(handle_id).map(str::to_owned),
+        minutes_open: i64_at(record, "mO").map_or(0, |m| m.clamp(0, i64::from(u32::MAX)) as u32),
         scenes: Vec::new(),
         clips: Vec::new(),
         shared: Vec::new(),
@@ -2605,7 +2608,8 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         let owner = text_of(row, 0).and_then(|o| r.owner_of.get(o)).copied().unwrap_or(Owner::Project);
         r.kept.extras.push((owner, Extra::Shared(row.clone())));
     }
-    let state = head.edit.as_ref().map(|e| r.edit_state(e, &scenes)).unwrap_or_default();
+    let mut state = head.edit.as_ref().map(|e| r.edit_state(e, &scenes)).unwrap_or_default();
+    state.minutes_open = head.minutes_open;
     let mut project = r.project;
     project.guides = head.guides.as_ref().and_then(|g| Guides::read(g, (project.width, project.height)));
     project.file = FileIds::read(head.id, head.created, r.uuids);

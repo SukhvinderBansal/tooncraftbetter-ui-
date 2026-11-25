@@ -26,7 +26,18 @@ impl Session {
 
     /// Adds an effect of record kind `kind` (from [`Session::effect_groups`]) and selects it.
     pub fn add_effect(&self, row: bool, kind: i64) -> bool {
-        self.edit(|e| e.add_effect(row, kind))
+        let now = self.shared.now();
+        self.with(|st| {
+            let added = st.editor.add_effect(row, kind);
+            // the first Parallax brings its guide; the first effect of any kind the effects' one
+            if added {
+                if kind == tooncraft_engine::effects::PARALLAX {
+                    st.offer_guide(crate::quick_guides::QuickGuide::Parallax, now);
+                }
+                st.offer_guide(crate::quick_guides::QuickGuide::Effects, now);
+            }
+            added
+        })
     }
 
     /// Selects effect `id` (its card shows below the Effects card), or none.
@@ -66,7 +77,15 @@ impl Session {
 
     /// A settings card's button tapped (the rig's warning: a notice says what it means).
     pub fn press_effect_button(&self, row: bool, id: u64, control: EffectControl) -> bool {
-        self.edit(|e| e.press_effect_button(row, id, control))
+        let pressed = self.edit(|e| e.press_effect_button(row, id, control));
+        // the bone card's warning: the IK feedback loop's guide tells what it means
+        if pressed && control == EffectControl::BoneFeedbackLoop {
+            self.edit(|e| {
+                e.take_notice();
+            });
+            self.show_quick_guide(crate::quick_guides::QuickGuide::IkLoop);
+        }
+        pressed
     }
 
     /// A slider moved or a number typed (in the setting's own units).

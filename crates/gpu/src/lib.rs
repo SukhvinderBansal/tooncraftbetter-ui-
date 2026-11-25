@@ -140,6 +140,23 @@ impl<'a> Frame<'a> {
 /// The view: the canvas-to-target map `p ↦ (a·x + c·y + e, b·x + d·y + f)` in target pixels.
 pub type ViewMap = [f32; 6];
 
+/// A grid drawn round the canvas in place of the plain surround: squares `period` target pixels
+/// a side from the target's top left, fixed on the screen, each line the last `width` pixels of
+/// its square, in `colour` (as the target encodes it, like the surround).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundGrid {
+    pub period: f32,
+    pub width: f32,
+    pub colour: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GridParams {
+    lines: [f32; 4],
+    colour: [f32; 4],
+}
+
 /// The part of the canvas plane a composite covers, in canvas pixels: the page and what of the
 /// layers shows past its edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,6 +489,11 @@ pub struct Renderer {
     hatch_pipeline: wgpu::RenderPipeline,
     hatch_bgl: wgpu::BindGroupLayout,
     hatch_params: wgpu::Buffer,
+    grid_pipeline: wgpu::RenderPipeline,
+    grid_bgl: wgpu::BindGroupLayout,
+    grid_params: wgpu::Buffer,
+    /// The background grid drawn round the canvas, if it shows.
+    grid: Option<BackgroundGrid>,
     sampler: wgpu::Sampler,
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
@@ -681,6 +703,26 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let grid_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grid"),
+            entries: &[uniform_entry(0, frag, false, size_of::<GridParams>() as u64)],
+        });
+        let grid_pipeline = pipeline(
+            device,
+            "grid",
+            include_str!("shaders/grid.wgsl"),
+            &grid_bgl,
+            ("vs_full", "fs_grid"),
+            format,
+            None,
+            list,
+        );
+        let grid_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grid"),
+            size: size_of::<GridParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let params_capacity = 16;
         let layer_params = params_buffer(device, params_capacity);
         let display_params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -726,6 +768,10 @@ impl Renderer {
             hatch_pipeline,
             hatch_bgl,
             hatch_params,
+            grid_pipeline,
+            grid_bgl,
+            grid_params,
+            grid: None,
             sampler,
             blank,
             canvas: None,
@@ -750,6 +796,11 @@ impl Renderer {
     /// Forgets the composite, so the next render makes it again.
     pub fn invalidate(&mut self) {
         self.composed = None;
+    }
+
+    /// The background grid round the canvas from the next frame on (none: the plain surround).
+    pub fn set_background_grid(&mut self, grid: Option<BackgroundGrid>) {
+        self.grid = grid;
     }
 
     /// Draws `frame` into `target` (`target_size` pixels) through `view`, over `surround` (the
@@ -1117,6 +1168,18 @@ impl Renderer {
     ) {
         let [r, g, b, a] = surround.map(f64::from);
         let mut pass = begin(encoder, "display", target, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }));
+        if let Some(grid) = self.grid.filter(|g| g.period.is_finite() && g.period >= 1.0) {
+            let p = GridParams { lines: [grid.period, grid.width.max(0.0), 0.0, 0.0], colour: grid.colour };
+            queue.write_buffer(&self.grid_params, 0, bytemuck::bytes_of(&p));
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("grid"),
+                layout: &self.grid_bgl,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.grid_params.as_entire_binding() }],
+            });
+            pass.set_pipeline(&self.grid_pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         let Some(canvas) = self.canvas.as_ref() else { return };
         if !view.iter().all(|v| v.is_finite()) {
             return;

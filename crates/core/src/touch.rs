@@ -205,6 +205,11 @@ impl Touches {
         }
     }
 
+    /// Whether a finger, the pen or the mouse is down.
+    pub fn any_down(&self) -> bool {
+        !self.fingers.is_empty() || self.drawing.is_some()
+    }
+
     /// When (the events' clock) a pointer held on the canvas takes the pipette up, if one waits.
     pub fn due(&self) -> Option<f64> {
         self.hold.map(|h| h.due)

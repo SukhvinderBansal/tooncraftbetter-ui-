@@ -437,6 +437,7 @@ pub struct ProjectsSizes {
     pub help_header: f32,
     pub help_row: f32,
     pub help_radius: f32,
+    pub drag_lift: f32,
     pub sheet_width: f32,
     pub sheet_height: f32,
     pub sheet_radius: f32,
@@ -539,6 +540,7 @@ pub fn projects_sizes() -> ProjectsSizes {
         help_header: HELP_HEADER,
         help_row: HELP_ROW,
         help_radius: HELP_RADIUS,
+        drag_lift: DRAG_LIFT,
         sheet_width: SHEET_WIDTH,
         sheet_height: SHEET_HEIGHT,
         sheet_radius: SHEET_RADIUS,
@@ -586,6 +588,62 @@ pub fn projects_sizes() -> ProjectsSizes {
     }
 }
 
+/// A drag resting on a folder opens it only over the middle of its cell: this far in from each
+/// side, as a share of the cell's width and height. The dragged picture is lifted this much larger.
+pub const DROP_MIDDLE: f32 = 0.2;
+pub const DRAG_LIFT: f32 = 1.1;
+
+/// A cell under a point: its place in the list, and whether the point is in its middle part.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct CellHit {
+    pub index: u32,
+    pub middle: bool,
+}
+
+/// Which cell is under a point `x`, `y` of a screen `width` wide, `y` from the top of the cells'
+/// area (under the search field) with the scroll taken in; none over the gaps between cells or
+/// past the last. A grid cell is its thumbnail's row and the name and line under it (its whole
+/// height); a list row its whole width less the inset at the right.
+#[uniffi::export]
+pub fn cell_at(width: f32, list: bool, count: u32, x: f32, y: f32) -> Option<CellHit> {
+    if !x.is_finite() || !y.is_finite() || y < 0.0 {
+        return None;
+    }
+    let inside = |u: f32, v: f32| {
+        (DROP_MIDDLE..=1.0 - DROP_MIDDLE).contains(&u) && (DROP_MIDDLE..=1.0 - DROP_MIDDLE).contains(&v)
+    };
+    let (index, middle) = if list {
+        let right = width - INSET;
+        if x < 0.0 || x > right {
+            return None;
+        }
+        let row = (y / LIST_ROW).floor();
+        (row as u32, inside(x / right, (y - row * LIST_ROW) / LIST_ROW))
+    } else {
+        let g = grid_layout(width);
+        let top = y - (GRID_TOP - LIST_TOP);
+        let (dx, row) = (x - INSET, (top / g.pitch).floor());
+        let dy = top - row * g.pitch;
+        if top < 0.0 || dx < 0.0 || dy > CELL_HEIGHT {
+            return None;
+        }
+        let col = (dx / (g.cell_width + g.gap)).floor();
+        let cx = dx - col * (g.cell_width + g.gap);
+        if col >= g.columns as f32 || cx > g.cell_width {
+            return None;
+        }
+        (row as u32 * g.columns + col as u32, inside(cx / g.cell_width, dy / CELL_HEIGHT))
+    };
+    (index < count).then_some(CellHit { index, middle })
+}
+
+/// Whether a point `x`, `y` (from the cells' area's top left, a screen `width` wide) is on the
+/// open folder's title: its line, from the chevron to the right inset.
+pub fn title_hit(width: f32, x: f32, y: f32) -> bool {
+    let mid = TITLE_MID - LIST_TOP;
+    (mid - HEADER / 2.0..=mid + HEADER / 2.0).contains(&y) && (TITLE_X - 10.0..=width - INSET).contains(&x)
+}
+
 /// The header's buttons' left edges on a screen `width` wide: Help, Select, Import, view mode, add
 /// folder, add.
 #[uniffi::export]
@@ -626,6 +684,39 @@ mod tests {
         assert_eq!(grid_layout(100.0).columns, 1);
         assert_eq!(grid_layout(f32::NAN).columns, 1);
         assert_eq!(grid_layout(3000.0).columns, 9);
+    }
+
+    #[test]
+    fn a_point_finds_the_cell_under_it() {
+        // portrait grid: two cells of 332 from x 30 and 382, rows 293 apart from 20 under the area
+        let at = |list, x, y| cell_at(744.0, list, if list { 3 } else { 5 }, x, y);
+        let index = |list, x, y| at(list, x, y).map(|h| h.index);
+        assert_eq!(index(false, 40.0, 25.0), Some(0));
+        assert_eq!(index(false, 400.0, 25.0), Some(1));
+        assert_eq!(index(false, 40.0, 20.0 + 293.0 + 100.0), Some(2));
+        // the name under the thumbnail is the cell's too; the gaps aren't
+        assert_eq!(index(false, 100.0, 20.0 + 250.0), Some(0));
+        assert_eq!(index(false, 100.0, 20.0 + 260.0), None);
+        assert_eq!(index(false, 372.0, 100.0), None);
+        assert_eq!(index(false, 10.0, 100.0), None);
+        assert_eq!(index(false, 100.0, 10.0), None);
+        // past the last cell
+        assert_eq!(index(false, 400.0, 20.0 + 2.0 * 293.0 + 5.0), None);
+        // the middle part: 20 % to 80 % of the cell's 332 × 253 both ways
+        let middle = |x, y| at(false, x, y).is_some_and(|h| h.middle);
+        assert!(middle(30.0 + 166.0, 20.0 + 126.5));
+        assert!(middle(30.0 + 66.5, 20.0 + 50.7) && middle(30.0 + 265.5, 20.0 + 202.3));
+        assert!(!middle(30.0 + 66.0, 20.0 + 126.5) && !middle(30.0 + 166.0, 20.0 + 50.0));
+        assert!(!middle(30.0 + 266.0, 20.0 + 126.5) && !middle(30.0 + 166.0, 20.0 + 203.0));
+        // the list: rows of 60
+        assert_eq!(index(true, 300.0, 130.0), Some(2));
+        assert_eq!(index(true, 300.0, 181.0), None);
+        assert_eq!(index(true, 720.0, 10.0), None);
+        assert_eq!(index(true, f32::NAN, 10.0), None);
+        assert!(at(true, 357.0, 150.0).is_some_and(|h| h.middle));
+        // the title: its line above the area (its middle 81.5 above it), from 20 in to the inset
+        assert!(title_hit(744.0, 100.0, -81.5) && title_hit(744.0, 20.0, -106.5) && title_hit(744.0, 714.0, -56.5));
+        assert!(!title_hit(744.0, 100.0, -50.0) && !title_hit(744.0, 10.0, -81.5) && !title_hit(744.0, 720.0, -81.5));
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub struct SettingsUi {
     curve_drag: Option<(u32, bool, bool)>,
     curve_menu: Option<(u32, Pos2)>,
     alert: Option<(String, String)>,
+    /// A title-only alert (a backup's end), when it came (the interface's clock) and how long it
+    /// stays.
+    notice: Option<(String, f64, f32)>,
 }
 
 impl SettingsUi {
@@ -106,6 +109,14 @@ fn hit(ui: &Ui, id: egui::Id, rect: Rect, sense: Sense) -> egui::Response {
 /// Draws the sheet over `screen`; None once it is closed (pulled down by its header, or Escape).
 pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) -> Option<Rect> {
     let tab = *st.tab.get_or_insert_with(|| session.settings_tab());
+    if let Some((title, since, seconds)) = st.notice.clone() {
+        draw_sheet(ui, session, st, screen, tab);
+        let now = ui.input(|i| i.time);
+        if !crate::backup::notice(ui, screen, &title, since, seconds, now) {
+            st.notice = None;
+        }
+        return Some(screen);
+    }
     if let Some((title, message)) = st.alert.clone() {
         draw_sheet(ui, session, st, screen, tab);
         if crate::projects::top_alert(ui, screen, &title, &message, &[("OK", false)]).is_some() {
@@ -382,10 +393,14 @@ fn draw_row(
                 icons::draw_on(p, at, *icon, c(theme().button_text), c(fill));
             }
             text(p, pos2(left + icon_w, b.center().y), Align2::LEFT_CENTER, &row.label, font, theme().button_text);
-            if response.clicked()
-                && let SettingsOutcome::Alert { title, message } = session.settings_button(row.control)
-            {
-                st.alert = Some((title, message));
+            if response.clicked() {
+                match session.settings_button(row.control) {
+                    SettingsOutcome::Alert { title, message } => st.alert = Some((title, message)),
+                    SettingsOutcome::Notice { title, seconds } => {
+                        st.notice = Some((title, p.ctx().input(|i| i.time), seconds));
+                    }
+                    SettingsOutcome::Nothing => {}
+                }
             }
         }
         SettingsKind::Keys { text: keys, recording } => {

@@ -449,14 +449,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
             tap_text_selection(&session, scale);
         }
     }
+    // `backup`: the backup reminder's card over a new project, as the editor lays it
+    let card = (scene == "backup").then(|| tooncraft_core::backup::backup_card_layout(0.0, false, light));
+    if card.is_some() {
+        open_new_project(&session);
+    }
+    let mut frame = |ui: &mut egui::Ui| {
+        ui::editor(ui, &session, &mut state);
+        if let Some(card) = &card {
+            crate::backup::show(ui, &session, card, egui::Pos2::ZERO);
+        }
+    };
     // a pointer's frames (a press held, moved and let go), each a second after the last
     for events in pointer_frames {
-        let mut frame = input();
-        frame.events = events;
-        textures.append(ctx.run_ui(frame, |ui| ui::editor(ui, &session, &mut state)).textures_delta);
+        let mut f = input();
+        f.events = events;
+        textures.append(ctx.run_ui(f, &mut frame).textures_delta);
     }
-    textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
-    let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
+    textures.append(ctx.run_ui(input(), &mut frame).textures_delta);
+    let mut output = ctx.run_ui(input(), &mut frame);
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
 }
@@ -2344,7 +2355,12 @@ fn projects_scene(
     let dir = std::env::temp_dir().join(format!("tooncraft-snapshot-library-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let made = sample_library(&dir, scene);
+    // `projects-demo`: a first launch, the library holding only the demo project
+    let made = if scene == "projects-demo" {
+        Ok(ProjectLibrary::new(dir.to_string_lossy().into_owned()))
+    } else {
+        sample_library(&dir, scene)
+    };
     let result = made.and_then(|library| {
         let mut st = crate::projects::ProjectsUi::default();
         // the reference's portrait screen has the status bar's 30 at the top; both have the home
@@ -2355,7 +2371,7 @@ fn projects_scene(
             "projects-select" => library.long_press("Demo.tsproj".into()),
             "projects-delete" => {
                 library.long_press("Demo.tsproj".into());
-                st.confirm_delete = true;
+                st.confirm_delete = library.delete_prompt();
             }
             "projects-selectmode" => library.set_selecting(true),
             "projects-view" => st.popover = Some(crate::projects::Pop::View),

@@ -133,6 +133,8 @@ pub struct UiState {
     pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
     pub notice: Option<(String, f64)>,
+    /// The title-only alert a backup ended in, when it came and how long it stays.
+    pub backup_notice: Option<(String, f64, f32)>,
     /// The Add Effect page shows over the Properties panel, with its search so far; the effect
     /// setting whose list is open, and the number being typed.
     pub effects_page: bool,
@@ -327,7 +329,16 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, top) } else { None };
         covered.push(labels_tab(top, liquify.map_or(first, |r| r.left())));
     }
-    let panel = crate::layers::panel_rect(screen, timeline_h, if tab_open { chrome::LABELS_TAB } else { 0.0 });
+    // left-handed, the bars change sides and the panel docks on the left (without the tab's room)
+    let sides = tooncraft_core::appearance::editor_sides(screen.width(), session.appearance().left_handed);
+    let panel = {
+        let r = crate::layers::panel_rect(
+            screen,
+            timeline_h,
+            if tab_open && !sides.left_handed { chrome::LABELS_TAB } else { 0.0 },
+        );
+        Rect::from_min_size(pos2(screen.left() + sides.panel_x, r.top()), r.size())
+    };
     if (state.layers_open || state.properties_open) && !state.fullscreen {
         covered.push(panel);
     }
@@ -336,6 +347,10 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     // the breadcrumb while a symbol is open
     let crumb = if state.fullscreen { None } else { session.symbol_path().map(|path| crumb_rect(ui, screen, path)) };
     covered.extend(crumb.as_ref().map(|c| c.0));
+    // the backup reminder's card, under the top bar (or the breadcrumb)
+    let alert_up = session.scaling_prompt().is_some() || state.backup_notice.is_some();
+    let backup = crate::backup::tick(ui, session, alert_up, 0.0).filter(|_| !state.fullscreen);
+    covered.extend(backup.as_ref().map(|b| crate::backup::card_rect(screen.min, b)));
     // both open, they share the column: the layers part as tall as its rows, at most half
     let (layers_part, properties_part) = if state.layers_open && state.properties_open {
         let rows = session.drawing_layers().len() as f32;
@@ -373,15 +388,16 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         let p = ui.painter().clone();
         let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
         p.rect_filled(top, 0, c(theme().background2));
-        let left = Rect::from_min_max(
-            pos2(screen.left(), top.bottom()),
-            pos2(screen.left() + side, screen.bottom() - timeline_h),
-        );
+        // the tool bar (left, or right when left-handed) and the other bar
+        let bar_at = |x: f32| {
+            Rect::from_min_max(
+                pos2(screen.left() + x, top.bottom()),
+                pos2(screen.left() + x + side, screen.bottom() - timeline_h),
+            )
+        };
+        let left = bar_at(sides.tools_x);
         p.rect_filled(left, 0, c(theme().background2));
-        let right = Rect::from_min_max(
-            pos2(screen.right() - side, top.bottom()),
-            pos2(screen.right(), screen.bottom() - timeline_h),
-        );
+        let right = bar_at(sides.other_x);
         p.rect_filled(right, 0, c(theme().background2));
         top_bar(ui, session, state, top, &tools);
         // while a rig is selected the bone tools take the bar
@@ -412,11 +428,23 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             state.fullscreen = false;
         }
     }
+    brush_cursor(ui, session);
     if let Some(crumb) = crumb {
         crumb_show(ui, session, crumb);
     }
+    if let Some(card) = &backup
+        && let Some(n) = crate::backup::show(ui, session, card, screen.min)
+    {
+        state.backup_notice = Some((n.title, now, n.seconds));
+    }
     notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
+    if let Some((title, since, seconds)) = state.backup_notice.clone()
+        && !crate::backup::notice(ui, screen, &title, since, seconds, now)
+    {
+        state.backup_notice = None;
+    }
+    crate::guides_card::show(ui, session, screen);
     state.transform_menu = crate::transform::menu(ui, session);
     state.text_menu = crate::text::menu(ui, session, state.clipboard.as_deref());
     // Perspective or Warp picked on a layer without a selection: edit its whole content?
@@ -502,6 +530,23 @@ fn crumb_show(ui: &mut Ui, session: &Session, (r, layout, path): Crumb) {
 }
 
 /// The notice over the top of the canvas, fading out over its time.
+/// The brush's outline over the canvas (Cursor Enabled while drawing, Cursor Hover Preview while
+/// a pen hovers): the stamp's outline in black, as the core places it.
+fn brush_cursor(ui: &Ui, session: &Session) {
+    let Some(b) = session.brush_cursor() else { return };
+    let (c0, s0) = (b.angle.cos(), b.angle.sin());
+    let points: Vec<Pos2> = (0..48)
+        .map(|i| {
+            let a = i as f32 / 48.0 * std::f32::consts::TAU;
+            let (x, y) = (a.cos() * b.width / 2.0, a.sin() * b.height / 2.0);
+            pos2(b.x + x * c0 - y * s0, b.y + x * s0 + y * c0)
+        })
+        .collect();
+    let colour = Color32::from_black_alpha((b.opacity.clamp(0.0, 1.0) * 255.0) as u8);
+    ui.painter().add(egui::Shape::closed_line(points, egui::Stroke::new(b.line, colour)));
+    ui.ctx().request_repaint();
+}
+
 fn notice(ui: &Ui, state: &mut UiState, canvas: Rect, now: f64) {
     let Some((text, since)) = &state.notice else { return };
     let gone = ((now - since) as f32 / chrome::NOTICE_SECONDS).clamp(0.0, 1.0);

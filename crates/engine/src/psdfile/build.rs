@@ -1153,4 +1153,5 @@ fn decompose(m: Affine, position: Vec2, k: f32) -> Transform {
 }
 
 #[cfg(test)]
+#[path = "build_tests.rs"]
 mod tests;

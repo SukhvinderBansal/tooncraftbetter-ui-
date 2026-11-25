@@ -377,7 +377,7 @@ impl Editor {
                 if l.is_group() || groups::hidden_by(&d.layers, i, |x: &DrawingLayer| !x.visible) {
                     continue;
                 }
-                let world = self.effects.world(row, l, time, local, clip.fps, self.effects_enabled);
+                let world = self.effects.world(row, l, time, local, clip.fps, self.effects_shown());
                 let Some(back) = world.inverse() else { continue };
                 let q = back.apply(p);
                 let shown = self.effects.get(l.id).unwrap_or(&l.pixels);
@@ -546,15 +546,15 @@ impl Editor {
             let time = times.get(g)?.as_ref()?;
             if row.is_group() {
                 (
-                    clip.row_group_bounds(g, self.frame, self.effects_enabled, |_, l| content(l))?,
-                    row.group_matrix_in(time, self.effects_enabled),
+                    clip.row_group_bounds(g, self.frame, self.effects_shown(), |_, l| content(l))?,
+                    row.group_matrix_in(time, self.effects_shown()),
                 )
             } else {
                 let d = self.drawing_shown(clip, g)?;
                 let local = i64::from(time.frame) - i64::from(d.start);
                 let mut b: Option<[f32; 4]> = None;
                 for l in d.layers.iter().filter(|l| !l.is_group()) {
-                    let world = self.effects.world(row, l, time, local, fps, self.effects_enabled);
+                    let world = self.effects.world(row, l, time, local, fps, self.effects_shown());
                     grow(&mut b, world, content(l));
                 }
                 (b?, Affine::IDENTITY)
@@ -568,15 +568,15 @@ impl Editor {
             let local = i64::from(time.frame) - i64::from(d.start);
             let l = d.layers.get(i)?;
             if l.is_group() {
-                let b = d.group_bounds(i, local, fps, self.effects_enabled, content)?;
-                (b, row.world_at(l, time, local, fps, self.effects_enabled))
+                let b = d.group_bounds(i, local, fps, self.effects_shown(), content)?;
+                (b, row.world_at(l, time, local, fps, self.effects_shown()))
             } else {
                 let r = content(l);
                 if r.is_empty() {
                     return None;
                 }
                 let b = [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32];
-                (b, self.effects.world(row, l, time, local, fps, self.effects_enabled))
+                (b, self.effects.world(row, l, time, local, fps, self.effects_shown()))
             }
         };
         let to = m.then(self.view.to_screen());

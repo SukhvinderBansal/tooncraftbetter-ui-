@@ -13,9 +13,11 @@ impl Session {
         self.edit(|e| e.mesh_bar())
     }
 
-    /// Picks the mesh tool in `mode`.
+    /// The mesh bar's `mode` button: the mesh tool in that mode, its words over the canvas for a
+    /// moment when newly picked ([`Session::tool_banner`]).
     pub fn pick_mesh_mode(&self, mode: MeshMode) {
-        self.edit(|e| e.pick_mesh_mode(mode));
+        let now = self.shared.now();
+        self.edit(|e| e.pick_mesh_mode_from_bar(mode, now));
     }
 
     /// The mesh bar's back button: the mesh let go, the transform tool picked.

@@ -205,7 +205,7 @@ impl Editor {
         let Some(s) = self.project.symbol(u.clip) else { return false };
         let local = i64::from(time.frame) - i64::from(d.start);
         let at = u.frame_at(&l.keyframes, local, clip.fps, s.clip.fps, s.clip.length());
-        let to_parent = row.world_at(l, time, local, clip.fps, self.effects_enabled);
+        let to_parent = row.world_at(l, time, local, clip.fps, self.effects_shown());
         let (target, through) = (u.clip, (l.id, to_parent));
         self.end_stroke();
         self.drop_lift();

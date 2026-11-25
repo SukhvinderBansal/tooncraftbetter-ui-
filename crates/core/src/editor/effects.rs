@@ -1142,6 +1142,8 @@ mod tests {
         clip.settle_groups();
         let group = clip.layers[0].id;
         let mut e = Editor::new(p);
+        // the transform tool shows effects (the brush wouldn't)
+        e.pick_tool(crate::editor::Tool::Pointer);
         let shown = |e: &mut Editor| -> Vec<u64> {
             e.render_frame().layers.iter().flat_map(Layered::leaves).map(|l| l.id).collect()
         };

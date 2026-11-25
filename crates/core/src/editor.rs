@@ -573,7 +573,8 @@ pub struct Editor {
     /// The smudge tool's Liquify: its settings, its session and its stroke.
     lq: liquify::LiquifyState,
     /// The tool picked from the bar whose name shows over the canvas, and when.
-    tool_banner: Option<(Tool, f64)>,
+    /// The tool just picked from the bar, when, and a bone or mesh mode's own words.
+    tool_banner: Option<(Tool, f64, Option<&'static str>)>,
     revision: u64,
 }
 
@@ -1637,7 +1638,7 @@ impl Editor {
             [0.0; 4]
         };
         // the pixels under the point, wherever the layers' transforms put them, masks laid out
-        let stack = tooncraft_engine::layered::frame_stack(clip, self.frame, None, self.effects_enabled);
+        let stack = tooncraft_engine::layered::frame_stack(clip, self.frame, None, self.effects_shown());
         let [r, g, b, a] = tooncraft_engine::layered::colour_at(&stack, under, p.x, p.y);
         Some(if a <= 0.0 { Rgba::WHITE } else { Rgba::new(r / a, g / a, b / a, 1.0) })
     }
@@ -2103,7 +2104,7 @@ impl Editor {
         let d = row.drawings.get(row.drawing_at(self.frame)?)?;
         let l = d.layers.get(index)?;
         let local = i64::from(self.frame) - i64::from(d.start);
-        Some(row.world_of(l, self.frame, local, clip.fps, self.effects_enabled))
+        Some(row.world_of(l, self.frame, local, clip.fps, self.effects_shown()))
     }
 
     fn end_stroke(&mut self) {
@@ -2205,7 +2206,7 @@ impl Editor {
             .and_then(|m| m.inverse())
             .unwrap_or(Affine::IDENTITY);
         let (w, h) = self.canvas_size();
-        let how = Under { frame, fps: clip.fps, fx: self.effects_enabled, back: target_back, size: (w, h) };
+        let how = Under { frame, fps: clip.fps, fx: self.effects_shown(), back: target_back, size: (w, h) };
         if let Some((i, row)) = clip.layers.iter().enumerate().find(|(_, r)| r.fill_reference)
             && i != self.layer
         {

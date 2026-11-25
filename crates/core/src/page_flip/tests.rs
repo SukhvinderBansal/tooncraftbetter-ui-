@@ -131,11 +131,30 @@ fn the_wheel_turns_its_rows_round_a_drum_as_measured() {
         assert_eq!(row.size, 20.0, "squashed, not shrunk");
     }
     // their strength: #808080 whole in the band, 0.36 beside it, 0.33 further (the capture's 59 and
-    // 56 over #141414, 210 and 213 over white)
+    // 56 over #141414, 210 and 213 over white), fading near the wheel's ends: the capture's rows
+    // read 0.32 three away (+85), 0.25 four away (+102.5) and 0.19 five away (+111.75) by their
+    // brightest pixel over #141414
     let alphas: Vec<f32> = w.rows.iter().map(|r| r.alpha).collect();
-    assert_eq!(alphas, [0.33, 0.33, 0.36, 1.0, 0.36, 0.33, 0.33, 0.33, 0.33]);
+    let capture = [0.32, 0.33, 0.36, 1.0, 0.36, 0.33, 0.32, 0.25, 0.19];
+    for ((row, a), c) in w.rows.iter().zip(&alphas).zip(capture) {
+        assert!((a - c).abs() <= 0.015, "{}: {a} against {c}", row.text);
+    }
+    assert_eq!(&alphas[1..6], [0.33, 0.36, 1.0, 0.36, 0.33]);
     let grey = |under: f32, a: f32| (under + (128.0 - under) * a).round();
     assert_eq!((grey(20.0, 0.36), grey(20.0, 0.33), grey(255.0, 0.36), grey(255.0, 0.33)), (59.0, 56.0, 209.0, 213.0));
+}
+
+#[test]
+fn the_rows_fade_out_near_the_wheels_ends_on_the_screen() {
+    // whole to 0.578 of half the height from the middle, gone at 0.908, whatever the height (a fit
+    // of both captures' far rows: 102.5 and 111.75 of 156, 80 and 89.75 of 112.5)
+    assert_eq!((wheel_fade(0.0, 312.0), wheel_fade(90.0, 312.0), wheel_fade(-90.0, 312.0)), (1.0, 1.0, 1.0));
+    assert!((wheel_fade(102.5, 312.0) - 0.76).abs() < 0.01);
+    assert!((wheel_fade(111.75, 312.0) - 0.58).abs() < 0.01);
+    assert!((wheel_fade(80.0, 225.0) - 0.60).abs() < 0.01);
+    assert!((wheel_fade(89.75, 225.0) - 0.33).abs() < 0.01);
+    assert_eq!((wheel_fade(142.0, 312.0), wheel_fade(200.0, 312.0)), (0.0, 0.0));
+    assert_eq!((wheel_fade(5.0, 0.0), wheel_fade(f32::NAN, 312.0)), (1.0, 1.0));
 }
 
 #[test]
@@ -154,5 +173,11 @@ fn the_wheel_with_the_timeline_open_has_a_smaller_drum() {
     for ((row, m), h) in w.rows.iter().zip(measured).zip(heights) {
         assert!((row.y - middle - m).abs() <= 1.0, "{}: {} against {m}", row.text, row.y - middle);
         assert!((28.0 * row.squash - h).abs() <= 2.0, "{}: {} px", row.text, 28.0 * row.squash);
+    }
+    // the far rows fade: the capture's 0.20 three away (+80) and 0.11 four away (+89.75) over white
+    let alphas: Vec<f32> = w.rows.iter().map(|r| r.alpha).collect();
+    let capture = [0.20, 0.33, 0.36, 1.0, 0.36, 0.33, 0.20, 0.11];
+    for ((row, a), c) in w.rows.iter().zip(&alphas).zip(capture) {
+        assert!((a - c).abs() <= 0.015, "{}: {a} against {c}", row.text);
     }
 }

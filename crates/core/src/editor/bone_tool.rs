@@ -298,7 +298,7 @@ impl Editor {
         let world = if host.row {
             let row = self.clip()?.layers.get(self.layer)?;
             if row.is_group() {
-                row.group_matrix_at(self.frame, self.effects_enabled)
+                row.group_matrix_at(self.frame, self.effects_shown())
             } else {
                 parents_at(&row.groups, i64::from(self.frame) - 1)
             }
@@ -311,7 +311,7 @@ impl Editor {
     /// The rig's bones as the tool shows them: posed at the frame while effects show, else at rest.
     fn shown_pose(&self, host: RigHost) -> Option<Pose> {
         let (rig, keys) = self.rig_of_host(host)?;
-        Some(if self.effects_enabled {
+        Some(if self.effects_shown() {
             Pose::at_within(rig, keys, self.effect_frame(host.row), ik::tolerance(self.canvas_size()))
         } else {
             Pose::rest(rig)
@@ -631,7 +631,7 @@ impl Editor {
                     .and_then(|(r, _)| r.bones.get(i)?.parent_index(i))
                     .and_then(|q| pose.posed.get(q).copied());
                 self.select_bone(Some(i));
-                if !self.effects_enabled {
+                if !self.effects_shown() {
                     self.notice = Some(REST_NOTICE.into());
                 }
                 if let Some(p) = self.bt.press.as_mut() {
@@ -687,14 +687,14 @@ impl Editor {
                 // the point taken follows the pointer; the bone turns about its head as it sweeps
                 let sweep = angle(took + delta - start.head) - angle(took - start.head);
                 let local = start.rotation + sweep - if independent { 0.0 } else { turned };
-                (vec![(ROTATION, local.rem_euclid(TAU))], !self.effects_enabled)
+                (vec![(ROTATION, local.rem_euclid(TAU))], !self.effects_shown())
             }
             (BoneMode::Transform, Some(Part::Position)) => {
                 let p = in_parent(start.head + delta);
-                (vec![(X, p.x), (Y, p.y)], !self.effects_enabled)
+                (vec![(X, p.x), (Y, p.y)], !self.effects_shown())
             }
             (BoneMode::Transform, Some(Part::Length)) => {
-                (vec![(LENGTH, (start.tail() + delta).distance(start.head))], !self.effects_enabled)
+                (vec![(LENGTH, (start.tail() + delta).distance(start.head))], !self.effects_shown())
             }
             (BoneMode::Transform, None) => return,
         };

@@ -138,7 +138,7 @@ impl Editor {
             return None;
         }
         let cam = row.camera?;
-        let modifiers = self.effects_enabled || self.playing();
+        let modifiers = self.effects_shown();
         let m = row.camera_matrix_at(self.frame, clip.fps, modifiers).then(self.shown_view());
         let corners = camera::corners(&cam, m);
         if !corners.iter().all(|c| c.is_finite()) {
@@ -207,7 +207,7 @@ impl Editor {
         let Some(clip) = self.clip() else { return false };
         let Some(i) = clip.camera_row() else { return false };
         let Some(row) = clip.layers.get(i) else { return false };
-        let m = row.camera_matrix_at(self.frame, clip.fps, self.effects_enabled);
+        let m = row.camera_matrix_at(self.frame, clip.fps, self.effects_shown());
         let origin = Vec2::new(m.e, m.f);
         if !origin.is_finite() {
             return false;
@@ -469,6 +469,8 @@ mod tests {
     fn the_camera_takes_only_its_modifiers_which_move_it_while_effects_show() {
         use tooncraft_engine::effects;
         let mut e = editor();
+        // the transform tool shows effects (the brush wouldn't)
+        e.pick_tool(crate::editor::Tool::Pointer);
         assert!(e.add_camera());
         let available = |e: &Editor, kind: i64| {
             e.effect_groups(true).iter().flat_map(|g| g.items.clone()).find(|i| i.kind == kind).map(|i| i.available)
@@ -578,8 +580,9 @@ mod tests {
         use tooncraft_engine::effects;
         use tooncraft_engine::keyframes::{POSITION, SCALE_X};
         // the iPad's test: a camera, the drawing (frames 1–3, so that playing from 2 starts there)
-        // under it with a Parallax of 50 % on its pixel layer
+        // under it with a Parallax of 50 % on its pixel layer, the transform tool in hand
         let mut e = editor();
+        e.pick_tool(crate::editor::Tool::Pointer);
         assert!(e.add_camera());
         e.select_layer(1);
         assert!(e.extend_drawing() && e.extend_drawing());

@@ -1,8 +1,11 @@
 //! The tool's name over the canvas: a tool picked from the bar shows "<name> Tool" in the
 //! foreground's colour, centred across the screen just below the top bar, with nothing behind it.
 //! It shows at full strength at once, holds a moment, then fades out. Going back to a tool by
-//! other means (the pipette's tap, a long press letting go) shows none.
+//! other means (the pipette's tap, a long press letting go) shows none. The bone and mesh bars'
+//! modes show their own words ("Add Bones Tool", "Cut Mesh Tool" …) when one is newly picked.
 
+use super::bone_tool::BoneMode;
+use super::mesh_tool::MeshMode;
 use super::{Editor, Tool};
 
 /// The label's text size, its capitals' middle below the top bar (points), how long it holds at
@@ -45,6 +48,27 @@ impl Tool {
     }
 }
 
+impl BoneMode {
+    /// What the bone bar's button for it reads as when picked.
+    pub fn banner(self) -> &'static str {
+        match self {
+            BoneMode::Add => "Add Bones Tool",
+            BoneMode::Transform => "Transform Bones Tool",
+        }
+    }
+}
+
+impl MeshMode {
+    /// What the mesh bar's button for it reads as when picked.
+    pub fn banner(self) -> &'static str {
+        match self {
+            MeshMode::Add => "Add Mesh Tool",
+            MeshMode::Cut => "Cut Mesh Tool",
+            MeshMode::Transform => "Transform Mesh Tool",
+        }
+    }
+}
+
 /// How strongly the label shows `since` seconds after the tool was picked, and in how many
 /// seconds that next changes; none once it has gone.
 pub fn banner_strength(since: f64) -> Option<(f32, f32)> {
@@ -64,23 +88,51 @@ impl Editor {
     pub fn tap_tool_from_bar(&mut self, tool: Tool, now: f64) -> bool {
         let again = self.tap_tool(tool);
         if !again && self.tool == tool {
-            self.tool_banner = Some((tool, now));
+            self.tool_banner = Some((tool, now, None));
         }
         again
     }
 
+    /// The bone bar's `mode` button at time `now`: as [`Editor::pick_bone_mode`], and the mode's
+    /// words over the canvas when the tool or the mode changes.
+    pub fn pick_bone_mode_from_bar(&mut self, mode: BoneMode, now: f64) {
+        let before = (self.tool, self.bone_mode());
+        self.pick_bone_mode(mode);
+        if self.tool == Tool::Bone && self.bone_mode() == mode && before != (Tool::Bone, mode) {
+            self.tool_banner = Some((Tool::Bone, now, Some(mode.banner())));
+        }
+    }
+
+    /// The mesh bar's `mode` button at time `now`, as [`Editor::pick_bone_mode_from_bar`].
+    pub fn pick_mesh_mode_from_bar(&mut self, mode: MeshMode, now: f64) {
+        let before = (self.tool, self.mesh_mode());
+        self.pick_mesh_mode(mode);
+        if self.tool == Tool::Mesh && self.mesh_mode() == mode && before != (Tool::Mesh, mode) {
+            self.tool_banner = Some((Tool::Mesh, now, Some(mode.banner())));
+        }
+    }
+
+    /// The words the tool in hand shows when picked (its mode's for the bone and mesh tools).
+    fn mode_banner(&self) -> Option<&'static str> {
+        match self.tool {
+            Tool::Bone => Some(self.bone_mode().banner()),
+            Tool::Mesh => Some(self.mesh_mode().banner()),
+            _ => None,
+        }
+    }
+
     /// The tool's name over the canvas at time `now`, while it shows.
     pub fn tool_banner(&self, now: f64) -> Option<ToolBanner> {
-        let (tool, since) = self.tool_banner?;
-        // another tool since (the pipette's tap, a long press) takes it away
-        if tool != self.tool {
+        let (tool, since, words) = self.tool_banner?;
+        // another tool since (the pipette's tap, a long press), or another mode, takes it away
+        if tool != self.tool || words.is_some_and(|w| Some(w) != self.mode_banner()) {
             return None;
         }
         let (alpha, redraw_in) = banner_strength(now - since)?;
         let vp = self.viewport();
         let density = vp.density.max(1e-3);
         Some(ToolBanner {
-            text: format!("{} Tool", tool.name()),
+            text: words.map_or_else(|| format!("{} Tool", tool.name()), str::to_owned),
             x: vp.width / density / 2.0,
             y: vp.insets[1] / density + TOOL_BANNER_BELOW_BAR,
             size: TOOL_BANNER_SIZE,
@@ -165,8 +217,41 @@ mod tests {
         e.stroke_end();
         assert_eq!(e.tool(), Tool::Selection);
         assert!(e.tool_banner(3.2).is_none());
-        // every tool's name
+        // every tool's name, and the bone and mesh modes' words
+        let modes: Vec<&str> = [BoneMode::Add, BoneMode::Transform].map(BoneMode::banner).into_iter().collect();
+        assert_eq!(modes, ["Add Bones Tool", "Transform Bones Tool"]);
+        let modes: Vec<&str> =
+            [MeshMode::Add, MeshMode::Cut, MeshMode::Transform].map(MeshMode::banner).into_iter().collect();
+        assert_eq!(modes, ["Add Mesh Tool", "Cut Mesh Tool", "Transform Mesh Tool"]);
         let names: Vec<&str> = Tool::ALL.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["Transform", "Selection", "Brush", "Eraser", "Smudge", "Fill", "Pipette", "Text", "Path"]);
+    }
+
+    #[test]
+    fn the_bone_and_mesh_bars_show_their_modes_words_when_one_is_newly_picked() {
+        let mut e = editor();
+        assert!(e.add_effect(false, tooncraft_engine::effects::MESH));
+        // selecting the effect took the mesh tool up in add mode: no words
+        assert_eq!((e.tool(), e.mesh_mode()), (Tool::Mesh, MeshMode::Add));
+        assert!(e.tool_banner(1.0).is_none());
+        // the mode already lit: none; another: its words, no "Tool" twice
+        e.pick_mesh_mode_from_bar(MeshMode::Add, 1.0);
+        assert!(e.tool_banner(1.0).is_none());
+        e.pick_mesh_mode_from_bar(MeshMode::Cut, 2.0);
+        assert_eq!(e.tool_banner(2.0).map(|b| b.text), Some("Cut Mesh Tool".into()));
+        // the same timing as the tools' names
+        assert!(e.tool_banner(2.0 + 0.52 + 0.45).is_none());
+        // a mode changed by other means takes the words away
+        e.pick_mesh_mode_from_bar(MeshMode::Transform, 3.0);
+        e.pick_mesh_mode(MeshMode::Add);
+        assert!(e.tool_banner(3.1).is_none());
+        // the bones' bar
+        let mut e = editor();
+        assert!(e.add_effect(false, tooncraft_engine::effects::BONES));
+        assert_eq!(e.tool(), Tool::Bone);
+        e.pick_bone_mode_from_bar(BoneMode::Transform, 4.0);
+        assert_eq!(e.tool_banner(4.0).map(|b| b.text), Some("Transform Bones Tool".into()));
+        e.pick_bone_mode_from_bar(BoneMode::Add, 5.0);
+        assert_eq!(e.tool_banner(5.0).map(|b| b.text), Some("Add Bones Tool".into()));
     }
 }

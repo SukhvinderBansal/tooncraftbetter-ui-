@@ -819,11 +819,11 @@ impl Editor {
                     } else {
                         m.then(parents_at(&row.groups, i64::from(self.frame) - 1))
                     };
-                    m.then(row.parallax_at(self.frame, l.parallax_depth(), self.effects_enabled))
+                    m.then(row.parallax_at(self.frame, l.parallax_depth(), self.effects_shown()))
                 } else {
                     self.drawing_layer_world(index)?
                 };
-                let modifiers = self.effects_enabled && !l.is_group();
+                let modifiers = self.effects_shown() && !l.is_group();
                 let own = l.transform_at(local, self.fps(), modifiers).matrix();
                 // the parent's map: the world with the layer's own transform taken off
                 let parent = own.inverse().map_or(Affine::IDENTITY, |inv| inv.then(world));
@@ -834,13 +834,13 @@ impl Editor {
                 let parent = parents_at(&r.groups, i64::from(self.frame) - 1).then(r.parallax_at(
                     self.frame,
                     0.0,
-                    self.effects_enabled,
+                    self.effects_shown(),
                 ));
                 // the camera where it shows, its modifiers applied while effects show
                 let own = if r.is_camera() {
-                    r.camera_matrix_at(self.frame, self.fps(), self.effects_enabled)
+                    r.camera_matrix_at(self.frame, self.fps(), self.effects_shown())
                 } else {
-                    r.group_matrix_at(self.frame, self.effects_enabled)
+                    r.group_matrix_at(self.frame, self.effects_shown())
                 };
                 Some((parent.then(screen), own.then(screen)))
             }
@@ -850,7 +850,7 @@ impl Editor {
     /// The target's content box and pivot (its own coordinates), its pivot set to its box's
     /// middle when it has none: a group's box takes in what is in it.
     fn target_box(&mut self, t: Target) -> Option<([f32; 4], Vec2)> {
-        let (frame, fx) = (self.frame, self.effects_enabled);
+        let (frame, fx) = (self.frame, self.effects_shown());
         let clip = crate::editor::open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip))?;
         let cache = &mut self.xf.bounds;
         let (b, transform) = match t {
@@ -1192,9 +1192,9 @@ impl Editor {
             Target::Layer(index) => {
                 let (Some(row), Some(d)) = (clip.layers.get(self.layer), self.current_drawing()) else { return none };
                 let Some(l) = d.layers.get(index) else { return none };
-                let fx = self.effects_enabled && !l.is_group();
+                let fx = self.effects_shown() && !l.is_group();
                 // a group's own effects don't move it, but its parallax does
-                let parallax = self.effects_enabled && l.is_group();
+                let parallax = self.effects_shown() && l.is_group();
                 Box::new(move |local: i64| {
                     let frame = u32::try_from(i64::from(d.start) + local).ok()?;
                     let m = row.world_of(l, frame, local, clip.fps, fx);
@@ -1203,7 +1203,7 @@ impl Editor {
             }
             Target::Row(i) => {
                 let Some(r) = clip.layers.get(i) else { return none };
-                let fx = self.effects_enabled;
+                let fx = self.effects_shown();
                 Box::new(move |local: i64| Some(pt(r.group_matrix_at(u32::try_from(local + 1).ok()?, fx).apply(pivot))))
             }
         };
@@ -1699,7 +1699,7 @@ impl Editor {
             .map(|&(x, y)| screen.apply(Vec2::new(x, y)))
             .collect();
         t.add_box(aabb(&page));
-        let (frame, fx, selected_row) = (self.frame, self.effects_enabled, self.layer);
+        let (frame, fx, selected_row) = (self.frame, self.effects_shown(), self.layer);
         // the current drawing's layer left out
         let left_out = match except {
             Some(Target::Layer(i)) => Some(i),

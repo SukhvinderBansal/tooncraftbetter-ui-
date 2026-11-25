@@ -120,7 +120,7 @@ impl Editor {
 
     /// A part's box as it shows on the canvas, upright.
     fn part_box(&mut self, p: Part) -> Option<[f32; 4]> {
-        let (frame, fx) = (self.frame, self.effects_enabled);
+        let (frame, fx) = (self.frame, self.effects_shown());
         let clip = crate::editor::open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip))?;
         let cache = &mut self.xf.bounds;
         let k = clip.layers.iter().position(|r| r.id == p.row)?;

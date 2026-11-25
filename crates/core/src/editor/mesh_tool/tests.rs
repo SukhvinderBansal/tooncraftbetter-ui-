@@ -80,6 +80,62 @@ fn a_new_mesh_picks_the_tool_in_add_mode_and_taps_lay_points_and_triangles() {
     assert!(e.effects_shown());
 }
 
+#[test]
+fn effects_show_only_while_the_tool_in_hand_works_with_them() {
+    use crate::editor::bone_tool::BoneMode;
+    let mut e = editor();
+    assert!(e.add_effect(false, effects::DROP_SHADOW));
+    // the FX switch on: by the tool's own rule
+    let shows = |e: &mut Editor, tool: Tool| {
+        e.tool = tool;
+        e.effects_shown()
+    };
+    for tool in [Tool::Pointer, Tool::Pipette] {
+        assert!(shows(&mut e, tool), "{tool:?}");
+    }
+    for tool in [Tool::Selection, Tool::Brush, Tool::Eraser, Tool::Smudge, Tool::Fill, Tool::Text, Tool::Path] {
+        assert!(!shows(&mut e, tool), "{tool:?}");
+    }
+    // the bone and mesh tools: not in their add modes
+    e.bt.mode = BoneMode::Add;
+    assert!(!shows(&mut e, Tool::Bone));
+    e.bt.mode = BoneMode::Transform;
+    assert!(shows(&mut e, Tool::Bone));
+    for (mode, on) in [(MeshMode::Add, false), (MeshMode::Cut, true), (MeshMode::Transform, true)] {
+        e.mt.mode = mode;
+        assert_eq!(shows(&mut e, Tool::Mesh), on, "{mode:?}");
+    }
+    // the FX switch off: none
+    e.set_effects_enabled(false);
+    assert!(!shows(&mut e, Tool::Pointer) && !shows(&mut e, Tool::Pipette));
+    e.set_effects_enabled(true);
+    // the canvas: the shadowed picture under the transform tool, the layer as it is under the brush
+    let own = |e: &mut Editor| -> bool {
+        let layer: *const tooncraft_engine::raster::Raster =
+            &e.project.scenes[0].layers[0].drawings[0].layers[0].pixels;
+        let frame = e.render_frame();
+        frame.layers.iter().flat_map(|l| l.leaves()).any(|l| std::ptr::eq(l.pixels, layer))
+    };
+    e.pick_tool(Tool::Pointer);
+    assert!(!own(&mut e));
+    e.pick_tool(Tool::Brush);
+    assert!(own(&mut e));
+    // the transform tool on a selection's pixels shows them as they are too
+    e.pick_tool(Tool::Selection);
+    e.set_selection_mode(crate::editor::SelectionMode::Rectangle);
+    let (a, b) = (screen(&e, 90.0, 90.0), screen(&e, 210.0, 210.0));
+    assert!(e.stroke_begin(a, 1.0));
+    e.stroke_to(a.lerp(b, 0.5), 1.0);
+    e.stroke_to(b, 1.0);
+    e.stroke_end();
+    e.pick_tool(Tool::Pointer);
+    assert!(e.has_selection() && !e.effects_shown());
+    // and playback draws them whatever the tool
+    e.pick_tool(Tool::Brush);
+    e.play_pause(0.0);
+    assert!(e.effects_shown());
+}
+
 fn mesh_id(e: &Editor) -> Id {
     e.project.scenes[0].layers[0].drawings[0].layers[0].effects[0].id
 }

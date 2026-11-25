@@ -86,7 +86,7 @@ impl Editor {
         self.drop_lift();
         let Some(area) = self.sel.area.clone().filter(|a| !a.areas.is_empty()) else { return false };
         let i = self.selected_drawing_layer();
-        let (frame, fps, fx) = (self.frame, self.fps(), self.effects_enabled);
+        let (frame, fps, fx) = (self.frame, self.fps(), self.effects_shown());
         let (w, h) = self.canvas_size();
         // where a layer in the selected one's groups shows when it isn't moved itself
         let world = (|| {

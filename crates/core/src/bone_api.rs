@@ -16,10 +16,12 @@ impl Session {
         self.edit(|e| e.bone_bar())
     }
 
-    /// Picks the bone tool in `mode` (kept with the settings).
+    /// The bone bar's `mode` button: the bone tool in that mode (kept with the settings), its
+    /// words over the canvas for a moment when newly picked ([`Session::tool_banner`]).
     pub fn pick_bone_mode(&self, mode: BoneMode) {
+        let now = self.shared.now();
         self.with(|st| {
-            st.editor.pick_bone_mode(mode);
+            st.editor.pick_bone_mode_from_bar(mode, now);
             keep_settings(st);
         });
     }

@@ -150,11 +150,26 @@ impl Editor {
         }
     }
 
-    /// Whether effects show on the canvas: always while playing (playback draws them whatever
-    /// the FX switch says, as exports do); else the FX switch on, and not the mesh tool in add
-    /// mode (which shows the layers as they are while points are laid).
+    /// Whether effects show on the canvas (and the tools work on what they make: posed bones,
+    /// moved mesh points, Noise and Spin on transforms): always while playing (playback draws them
+    /// whatever the FX switch says, as exports do); else the FX switch on and the tool in hand one
+    /// that works with them (see [`Editor::tool_shows_effects`]).
     pub(crate) fn effects_shown(&self) -> bool {
-        self.playing() || (self.effects_enabled && !(self.tool == Tool::Mesh && self.mt.mode == MeshMode::Add))
+        self.playing() || (self.effects_enabled && self.tool_shows_effects())
+    }
+
+    /// Whether the tool in hand works with effects shown: the transform tool (but not on a
+    /// selection's pixels), the pipette, the bone tool moving bones and the mesh tool cutting or
+    /// moving points; the brushes, the eraser, the smudge, the fill, the selection, text and path
+    /// tools and the bone and mesh tools' add modes show the layers as they are.
+    pub(crate) fn tool_shows_effects(&self) -> bool {
+        match self.tool {
+            Tool::Pointer => self.lift_target().is_none(),
+            Tool::Pipette => true,
+            Tool::Bone => self.bt.mode == super::bone_tool::BoneMode::Transform,
+            Tool::Mesh => self.mt.mode != MeshMode::Add,
+            Tool::Selection | Tool::Brush | Tool::Eraser | Tool::Smudge | Tool::Fill | Tool::Text | Tool::Path => false,
+        }
     }
 
     /// The map from the mesh's space (its layer's own) to the screen.
@@ -162,7 +177,7 @@ impl Editor {
         let world = if host.row {
             let row = self.clip()?.layers.get(self.layer)?;
             if row.is_group() {
-                row.group_matrix_at(self.frame, self.effects_enabled)
+                row.group_matrix_at(self.frame, self.effects_shown())
             } else {
                 parents_at(&row.groups, i64::from(self.frame) - 1)
             }

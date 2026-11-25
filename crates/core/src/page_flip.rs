@@ -32,6 +32,10 @@ pub const WHEEL_DRUM_PER_HEIGHT: f32 = 0.2575;
 pub const WHEEL_TEXT_COLOUR: u32 = 0x80_80_80;
 pub const WHEEL_NEXT_ALPHA: f32 = 0.36;
 pub const WHEEL_FAR_ALPHA: f32 = 0.33;
+/// Near the wheel's ends the rows fade out: whole up to this share of half its height from its
+/// middle, gone at the second, evenly between (on the screen, whatever the drum's radius).
+pub const WHEEL_FADE_FROM: f32 = 0.578;
+pub const WHEEL_FADE_TO: f32 = 0.908;
 /// The band behind the middle row: a capsule this wide and tall, centred in the wheel, in this
 /// colour (0xAARRGGBB: #767680 at 18 %).
 pub const WHEEL_BAND_WIDTH: f32 = 46.0;
@@ -84,6 +88,16 @@ pub fn label_size(digits: usize) -> f32 {
 /// The radius of the drum the rows of a wheel `height` tall lie round (points).
 pub fn drum_radius(height: f32) -> f32 {
     (WHEEL_DRUM_BASE + WHEEL_DRUM_PER_HEIGHT * height.max(0.0)).max(WHEEL_ROW)
+}
+
+/// How much of its strength a row keeps `off` from the middle of a wheel `height` tall (see
+/// [`WHEEL_FADE_FROM`]).
+pub fn wheel_fade(off: f32, height: f32) -> f32 {
+    let half = height / 2.0;
+    if half.is_nan() || half <= 0.0 || !off.is_finite() {
+        return 1.0;
+    }
+    ((WHEEL_FADE_TO - off.abs() / half) / (WHEEL_FADE_TO - WHEEL_FADE_FROM)).clamp(0.0, 1.0)
 }
 
 /// A number on the wheel: its text, the middle of its line (interface units), its size, how much
@@ -217,18 +231,13 @@ impl Flip {
                 let turn = away * WHEEL_ROW / radius;
                 (turn.abs() < std::f32::consts::FRAC_PI_2).then(|| {
                     let text = f.to_string();
+                    let off = radius * turn.sin();
                     let alpha = match away.abs().round() as u32 {
                         0 => 1.0,
                         1 => WHEEL_NEXT_ALPHA,
                         _ => WHEEL_FAR_ALPHA,
-                    };
-                    PageFlipRow {
-                        y: middle + radius * turn.sin(),
-                        size: label_size(text.len()),
-                        squash: turn.cos(),
-                        alpha,
-                        text,
-                    }
+                    } * wheel_fade(off, height);
+                    PageFlipRow { y: middle + off, size: label_size(text.len()), squash: turn.cos(), alpha, text }
                 })
             })
             .collect();

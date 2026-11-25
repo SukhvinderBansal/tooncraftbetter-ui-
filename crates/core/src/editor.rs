@@ -488,9 +488,13 @@ pub struct Editor {
     keyframe_mode: bool,
     /// The open scene's timeline frame width (interface units).
     frame_width: f32,
-    /// What each scene keeps of its own (by the scenes' order) while another is open: its onion
-    /// skin switch, loop, timeline mode and frame width.
+    /// What each scene keeps of its own (by the scenes' order) while another clip is open: its
+    /// onion skin switch, loop, timeline mode and frame width.
     scene_views: Vec<SceneView>,
+    /// The same for each symbol clip opened, by its clip's id.
+    symbol_views: Vec<(Id, SceneView)>,
+    /// Whose own the fields above hold: the clip open when they were last taken up.
+    viewing: ViewOf,
     /// The export settings the project keeps.
     pub(crate) export: tooncraft_engine::projfile::ProjectExport,
     timeline_expanded: bool,
@@ -604,7 +608,6 @@ pub struct Editor {
     revision: u64,
 }
 
-/// The clip open in an editor: scene `scene`, or the symbol clip `symbol` entered.
 /// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
 /// new scene's).
 fn clamp_frame_width(w: f32) -> f32 {
@@ -615,6 +618,15 @@ fn clamp_frame_width(w: f32) -> f32 {
     }
 }
 
+/// A clip that keeps its own onion skin switch, loop, timeline mode and frame width: a scene (by
+/// its place) or a symbol clip (by its id).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewOf {
+    Scene(usize),
+    Symbol(Id),
+}
+
+/// The clip open in an editor: scene `scene`, or the symbol clip `symbol` entered.
 pub(crate) fn open_clip(project: &mut Project, scene: usize, symbol: Option<Id>) -> Option<&mut Clip> {
     match symbol {
         Some(id) => project.symbol_mut(id).map(|s| &mut s.clip),
@@ -671,6 +683,8 @@ impl Editor {
             keyframe_mode: false,
             frame_width: crate::chrome::FRAME_WIDTH,
             scene_views: Vec::new(),
+            symbol_views: Vec::new(),
+            viewing: ViewOf::Scene(0),
             export: tooncraft_engine::projfile::ProjectExport::default(),
             timeline_expanded: false,
             player: Player::default(),
@@ -814,9 +828,9 @@ impl Editor {
         self.refold(&foldings);
         // a step taken in another scene takes that scene's own back with it
         if s.scene != self.scene {
-            self.stash_scene_view();
+            self.stash_view();
             self.scene = s.scene;
-            self.take_scene_view();
+            self.take_view();
         }
         // a step taken in another clip opens that clip alone
         self.reopen_after_undo(s.open);
@@ -3263,10 +3277,10 @@ impl Editor {
             let fps = e.fps();
             let scene = e.project.new_empty_scene(&name, fps);
             e.project.scenes.push(scene);
-            e.stash_scene_view();
+            e.stash_view();
             e.scene = e.project.scenes.len() - 1;
-            e.take_scene_view();
             e.entered.clear();
+            e.take_view();
             e.frame = 1;
             e.layer = 0;
             e.drawing_layer = 0;
@@ -3285,9 +3299,9 @@ impl Editor {
                 self.forget_symbol_pictures();
                 self.fit();
             }
-            self.stash_scene_view();
+            self.stash_view();
             self.scene = index;
-            self.take_scene_view();
+            self.take_view();
             self.frame = 1;
             self.layer = 0;
             self.drawing_layer = 0;
@@ -3296,28 +3310,68 @@ impl Editor {
         }
     }
 
-    /// The open scene's own kept while another opens.
-    fn stash_scene_view(&mut self) {
-        let view = SceneView {
+    /// The onion skin switch, loop, timeline mode and frame width the editor shows now.
+    fn live_view(&self) -> SceneView {
+        SceneView {
             onion_enabled: self.onion_enabled,
             looping: self.looping,
             keyframe_mode: self.keyframe_mode,
             frame_width: self.frame_width,
-        };
-        let n = self.project.scenes.len().max(self.scene + 1);
-        self.scene_views.resize(n, SceneView::default());
-        if let Some(v) = self.scene_views.get_mut(self.scene) {
-            *v = view;
         }
     }
 
-    /// The open scene's own taken up (a scene with none kept: a new scene's).
-    fn take_scene_view(&mut self) {
-        let view = self.scene_views.get(self.scene).copied().unwrap_or_default();
+    /// The clip open now, as the clip whose own the editor shows.
+    fn view_of_open(&self) -> ViewOf {
+        match self.open_symbol() {
+            Some(id) => ViewOf::Symbol(id),
+            None => ViewOf::Scene(self.scene),
+        }
+    }
+
+    /// What clip `of` keeps of its own (one with none kept: a new scene's).
+    fn kept_view(&self, of: ViewOf) -> SceneView {
+        match of {
+            ViewOf::Scene(i) => self.scene_views.get(i).copied().unwrap_or_default(),
+            ViewOf::Symbol(id) => self.symbol_views.iter().find(|(s, _)| *s == id).map(|(_, v)| *v).unwrap_or_default(),
+        }
+    }
+
+    /// The own the editor shows kept for the clip it belongs to, while another opens.
+    fn stash_view(&mut self) {
+        let view = self.live_view();
+        match self.viewing {
+            ViewOf::Scene(i) => {
+                let n = self.project.scenes.len().max(i + 1);
+                self.scene_views.resize(n, SceneView::default());
+                if let Some(v) = self.scene_views.get_mut(i) {
+                    *v = view;
+                }
+            }
+            ViewOf::Symbol(id) => match self.symbol_views.iter_mut().find(|(s, _)| *s == id) {
+                Some((_, v)) => *v = view,
+                None => self.symbol_views.push((id, view)),
+            },
+        }
+    }
+
+    /// The open clip's own taken up (a clip with none kept: a new scene's).
+    fn take_view(&mut self) {
+        self.viewing = self.view_of_open();
+        let view = self.kept_view(self.viewing);
         self.onion_enabled = view.onion_enabled;
         self.looping = view.looping;
         self.keyframe_mode = view.keyframe_mode;
         self.frame_width = clamp_frame_width(view.frame_width);
+    }
+
+    /// When the open clip changed (a symbol entered or left): the last one's own kept and the
+    /// open one's taken up, as each clip keeps its own onion skin switch, loop, timeline mode and
+    /// frame width.
+    pub(crate) fn sync_view(&mut self) {
+        if self.view_of_open() != self.viewing {
+            self.stash_view();
+            self.take_view();
+        }
     }
 
     /// The open scene's timeline frame width (interface units).
@@ -3371,8 +3425,11 @@ impl Editor {
         self.looping = state.looping;
         self.magnetic = state.magnetic;
         self.keyframe_mode = state.keyframe_mode;
-        // each scene's own as the file kept them (the open one's as above)
+        // each scene's own as the file kept them (the open one's as above), and each symbol clip's
         self.scene_views = (0..self.project.scenes.len()).map(|i| state.scene_view(i)).collect();
+        self.symbol_views =
+            state.symbol_views.iter().filter(|(id, _)| self.project.symbol(*id).is_some()).copied().collect();
+        self.viewing = ViewOf::Scene(self.scene);
         self.frame_width = clamp_frame_width(state.scene_view(self.scene).frame_width);
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
@@ -3385,16 +3442,26 @@ impl Editor {
     /// Where the editor is in its project, as the project file keeps it.
     pub fn edit_state(&self) -> EditState {
         let (frame, layer, drawing_layer) = self.scene_place();
+        // each clip's own: what the editor shows for the clip open, what was kept for the others
+        let own = |of: ViewOf| if of == self.viewing { self.live_view() } else { self.kept_view(of) };
+        let scene = own(ViewOf::Scene(self.scene));
+        let mut symbol_views = self.symbol_views.clone();
+        if let ViewOf::Symbol(id) = self.viewing {
+            match symbol_views.iter_mut().find(|(s, _)| *s == id) {
+                Some((_, v)) => *v = self.live_view(),
+                None => symbol_views.push((id, self.live_view())),
+            }
+        }
         EditState {
             scene: self.scene,
             frame,
             layer,
             drawing_layer,
             onion: self.onion,
-            onion_enabled: self.onion_enabled,
-            looping: self.looping,
+            onion_enabled: scene.onion_enabled,
+            looping: scene.looping,
             magnetic: self.magnetic,
-            keyframe_mode: self.keyframe_mode,
+            keyframe_mode: scene.keyframe_mode,
             effects_enabled: self.effects_enabled,
             export: self.export,
             secondary_rows: self.secondary_rows.clone(),
@@ -3402,20 +3469,8 @@ impl Editor {
             secondary_drawings: self.secondary_drawings.clone(),
             // the session's own (the backup reminder's), set as it saves
             minutes_open: 0,
-            scene_views: (0..self.project.scenes.len())
-                .map(|i| {
-                    if i == self.scene {
-                        SceneView {
-                            onion_enabled: self.onion_enabled,
-                            looping: self.looping,
-                            keyframe_mode: self.keyframe_mode,
-                            frame_width: self.frame_width,
-                        }
-                    } else {
-                        self.scene_views.get(i).copied().unwrap_or_default()
-                    }
-                })
-                .collect(),
+            scene_views: (0..self.project.scenes.len()).map(|i| own(ViewOf::Scene(i))).collect(),
+            symbol_views,
         }
     }
 

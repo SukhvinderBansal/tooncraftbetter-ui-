@@ -336,6 +336,44 @@ fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
 }
 
 #[test]
+fn symbol_clips_keep_their_own_loop_onion_skin_timeline_mode_and_frame_width() {
+    use crate::playback::Loop;
+    // a symbol clip opened and given its own: written beside the scenes' parts by its clip's UUID
+    let (mut p, mut state) = sample();
+    let clip = p.new_clip("Walk", (100, 50), 12);
+    let other = p.new_clip("Never opened", (100, 50), 12);
+    let looped = Loop { enabled: true, start: Some(2), end: Some(5), ..Loop::default() };
+    let own = super::SceneView { onion_enabled: false, looping: looped, keyframe_mode: true, frame_width: 120.0 };
+    state.symbol_views = vec![(clip, own)];
+    let uuid = p.file.uuid(Kind::Object, clip);
+    let bytes = write(&p, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["pCS"].as_array().unwrap().len(), 6);
+    assert_eq!(es["pCS"][4], json!(uuid));
+    assert_eq!(
+        es["pCS"][5],
+        json!({"v": 2, "dWf": 0, "dDD": 1, "nDS": 1, "oSE": false, "lo": {"v": 1, "s": 2, "e": 5, "en": true, "md": 0},
+            "tM": 1, "sFW": 120, "cTH": null})
+    );
+    // read back: the clip's own; one never opened has none (it opens as a new scene)
+    let back = read(&bytes).unwrap();
+    let ids: Vec<_> = back.project.symbols.iter().map(|s| s.clip.id).collect();
+    assert_eq!(back.state.symbol_views.len(), 1);
+    let (id, view) = back.state.symbol_views[0];
+    assert_eq!((id, view), (ids[0], own));
+    assert!(!back.state.symbol_views.iter().any(|(i, _)| *i == ids[1]));
+    // its frame width changed: written into its own part, the scenes' as read
+    let mut state2 = back.state.clone();
+    state2.symbol_views[0].1.frame_width = 33.0;
+    let again = write(&back.project, &state2, NOW + 60).unwrap();
+    let es2 = meta(&tables(&unpack(&again).1["data"]), "eS");
+    assert_eq!(es2["pCS"][5]["sFW"], json!(33));
+    assert_eq!((&es2["pCS"][1], &es2["pCS"][3]), (&es["pCS"][1], &es["pCS"][3]));
+    assert_eq!(read(&again).unwrap().state.symbol_views[0].1.frame_width, 33.0);
+    let _ = other;
+}
+
+#[test]
 fn the_export_settings_are_kept_with_the_project() {
     let (p, mut state) = sample();
     // a new file keeps the canvas's size (read back as none set) and the defaults

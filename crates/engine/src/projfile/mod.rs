@@ -93,6 +93,9 @@ pub struct EditState {
     /// What each scene keeps of its own, in the scenes' order (the open scene's as the fields above
     /// say); none read: every scene as the fields above.
     pub scene_views: Vec<SceneView>,
+    /// What each symbol clip keeps of its own, by its clip's id: those opened (one never opened
+    /// starts as a new scene does).
+    pub symbol_views: Vec<(crate::project::Id, SceneView)>,
 }
 
 /// What each scene keeps of its own in the editor: whether the onion skin shows, its loop,
@@ -168,6 +171,7 @@ impl Default for EditState {
             secondary_drawings: Vec::new(),
             minutes_open: 0,
             scene_views: Vec::new(),
+            symbol_views: Vec::new(),
         }
     }
 }

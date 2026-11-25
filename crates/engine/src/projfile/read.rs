@@ -2244,6 +2244,16 @@ impl Reader {
                 None => SceneView::default(),
             })
             .collect();
+        // symbol clips keep their own the same way (those opened have one)
+        st.symbol_views = pairs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|[clip, per]| {
+                let id = *by_uuid.get(clip.as_str()?)?;
+                (per.is_object() && self.project.symbols.iter().any(|s| s.clip.id == id)).then(|| (id, view_of(per)))
+            })
+            .collect();
         let open_view = st.scene_views.get(st.scene).copied().unwrap_or_else(|| view_of(e));
         st.onion_enabled = open_view.onion_enabled;
         st.looping = open_view.looping;

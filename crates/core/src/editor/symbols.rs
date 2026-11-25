@@ -234,8 +234,11 @@ impl Editor {
     }
 
     /// The open clip changed: at frame `frame`, its top row and that row's top layer chosen,
-    /// nothing selected beside them, fitted to the screen.
+    /// nothing selected beside them, fitted to the screen, with its own onion skin switch, loop,
+    /// timeline mode and frame width, its timeline folded.
     pub(super) fn opened_clip(&mut self, frame: u32) {
+        self.sync_view();
+        self.timeline_expanded = false;
         self.set_selection(None);
         self.frame = frame.max(1);
         self.layer = 0;
@@ -249,7 +252,8 @@ impl Editor {
     }
 
     /// Back to the clip the open symbol was entered from (the breadcrumb's left half): at the
-    /// frame, view, row and layer it was left with. A symbol opened alone leads back to the first
+    /// frame, view, row and layer it was left with, and its own onion skin switch, loop, timeline
+    /// mode and frame width, the timeline folded. A symbol opened alone leads back to the first
     /// scene. False when no symbol is open.
     pub fn leave_symbol(&mut self) -> bool {
         let Some(e) = self.entered.pop() else { return false };
@@ -262,6 +266,8 @@ impl Editor {
             self.opened_clip(1);
             return true;
         }
+        self.sync_view();
+        self.timeline_expanded = false;
         self.set_selection(None);
         self.frame = e.parent_frame;
         self.layer = e.parent_layer;
@@ -301,6 +307,7 @@ impl Editor {
         while self.entered.last().is_some_and(|e| self.project.symbol(e.clip).is_none()) {
             self.entered.pop();
         }
+        self.sync_view();
     }
 
     /// Where the editor is in the scene: the frame, row and layer it was left on when a symbol is
@@ -584,6 +591,63 @@ mod tests {
         assert_eq!(e.symbol_path().unwrap().parent, "Scene 1");
         assert!(e.leave_symbol());
         assert_eq!(e.open_symbol(), None);
+    }
+
+    #[test]
+    fn a_symbol_clip_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
+        let mut e = editor();
+        e.set_onion_skin(true);
+        e.set_looping(true);
+        e.set_frame_width(30.0);
+        assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
+        let clip = e.project.symbols[0].clip.id;
+        // entered: a clip never opened starts as a new scene, none of the scene's; the timeline
+        // folds as the clip opens
+        e.set_timeline_expanded(true);
+        assert!(e.edit_clip(0));
+        let tl = e.timeline();
+        assert!(!tl.onion_skin && !tl.looping && !tl.keyframe_mode && !tl.expanded);
+        assert_eq!(tl.frame_width, 80.0);
+        e.set_timeline_expanded(true);
+        e.set_keyframe_mode(true);
+        e.set_frame_width(120.0);
+        // left: the scene's own back, the timeline folded again
+        assert!(e.leave_symbol());
+        let tl = e.timeline();
+        assert!(tl.onion_skin && tl.looping && !tl.keyframe_mode && !tl.expanded);
+        assert_eq!(tl.frame_width, 30.0);
+        // entered again: the clip's own as it was left
+        assert!(e.edit_clip(0));
+        let tl = e.timeline();
+        assert!(!tl.onion_skin && !tl.looping && tl.keyframe_mode);
+        assert_eq!(tl.frame_width, 120.0);
+        // the project file keeps both while the symbol is open: the scene's as the open scene's
+        let st = e.edit_state();
+        assert!(st.onion_enabled && st.looping.enabled && !st.keyframe_mode);
+        assert_eq!(st.scene_views[0].frame_width, 30.0);
+        assert_eq!(st.symbol_views.len(), 1);
+        assert_eq!(st.symbol_views[0].0, clip);
+        assert!(st.symbol_views[0].1.keyframe_mode && !st.symbol_views[0].1.looping.enabled);
+        assert_eq!(st.symbol_views[0].1.frame_width, 120.0);
+        // opening the scene from the scenes' list leaves the symbol with its own kept
+        e.set_frame_width(140.0);
+        e.select_scene(0);
+        assert_eq!((e.open_symbol(), e.frame_width(), e.timeline().looping), (None, 30.0, true));
+        assert_eq!(e.edit_state().symbol_views[0].1.frame_width, 140.0);
+        // opened again from the kept state: the clip's own when it is entered
+        let mut f = editor();
+        f.open(e.project.clone(), &e.edit_state());
+        assert_eq!((f.frame_width(), f.timeline().onion_skin), (30.0, true));
+        assert!(f.edit_clip(0));
+        assert_eq!((f.frame_width(), f.timeline().keyframe_mode), (140.0, true));
+        // undoing a step taken in the scene from inside the symbol opens the scene with its own
+        let mut g = editor();
+        g.set_looping(true);
+        assert!(g.create_symbol_from_drawing(0, g.current_drawing_id().unwrap()));
+        assert!(g.edit_clip(0));
+        assert!(!g.timeline().looping);
+        assert!(g.undo());
+        assert_eq!((g.open_symbol(), g.timeline().looping), (None, true));
     }
 
     #[test]

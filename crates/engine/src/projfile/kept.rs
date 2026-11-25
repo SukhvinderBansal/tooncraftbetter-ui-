@@ -518,7 +518,7 @@ pub struct EditView {
     pub secondary_rows: Vec<String>,
     pub secondary_layers: Vec<String>,
     pub secondary_drawings: Vec<String>,
-    /// Each scene's own (by its UUID), in the scenes' order.
+    /// Each scene's own (by its UUID), in the scenes' order, then each symbol clip's kept.
     pub scene_views: Vec<(String, super::SceneView)>,
 }
 
@@ -547,7 +547,18 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
         secondary_rows: state.secondary_rows.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
         secondary_layers: state.secondary_layers.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
         secondary_drawings: state.secondary_drawings.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
-        scene_views: scenes.iter().enumerate().map(|(i, u)| (u.clone(), state.scene_view(i))).collect(),
+        scene_views: scenes
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.clone(), state.scene_view(i)))
+            .chain(
+                state
+                    .symbol_views
+                    .iter()
+                    .filter(|(id, _)| p.symbols.iter().any(|s| s.clip.id == *id))
+                    .map(|(id, v)| (ids.uuid(Kind::Object, *id), *v)),
+            )
+            .collect(),
     }
 }
 

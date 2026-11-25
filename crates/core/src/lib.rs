@@ -885,6 +885,27 @@ pub(crate) fn draw(
     )
 }
 
+/// The least a line must be to reach the system's log (without one the logger lets nothing through).
+#[cfg(any(target_os = "android", test))]
+fn log_level() -> log::LevelFilter {
+    log::LevelFilter::Info
+}
+
+/// The system's log for our lines, and a panic on one of our own threads (the renderer's, an
+/// import's) written there before the thread goes.
+#[cfg(target_os = "android")]
+fn init_android_log() {
+    android_logger::init_once(android_logger::Config::default().with_tag("tooncraft").with_max_level(log_level()));
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log::error!("panic: {info}");
+            before(info);
+        }));
+    });
+}
+
 #[uniffi::export]
 impl Session {
     /// A session on a new project: "Unnamed", 1920 × 1080 at 24 fps.
@@ -897,7 +918,7 @@ impl Session {
     #[uniffi::constructor]
     pub fn with_canvas(width: u32, height: u32, fps: u32) -> Arc<Self> {
         #[cfg(target_os = "android")]
-        android_logger::init_once(android_logger::Config::default().with_tag("tooncraft"));
+        init_android_log();
         let project = Project::new("Unnamed", width, height, fps);
         log::info!("session on a {}×{} project at {} fps", project.width, project.height, fps);
         let state = State {
@@ -1861,6 +1882,12 @@ pub fn core_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_log_gets_our_warnings_errors_and_notes() {
+        // the logger's own default lets nothing through: the app's log was empty
+        assert!(log_level() >= log::LevelFilter::Info);
+    }
 
     #[test]
     fn the_layer_menus_last_group_ends_with_the_vector_conversions() {

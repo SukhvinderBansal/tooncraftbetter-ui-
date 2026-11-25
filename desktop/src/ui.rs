@@ -1504,6 +1504,13 @@ pub fn bold(size: f32) -> FontId {
 
 /// Gives egui the interface font (Inter, regular, medium, semibold and bold) ahead of its own.
 pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions(&[]));
+}
+
+/// The interface's fonts: Inter at each weight (regular, medium, semibold and bold), then the
+/// faces taken in for characters it lacks (`fallbacks`, each at its weight, in the fallback order),
+/// then egui's own.
+pub fn font_definitions(fallbacks: &[crate::fallback_fonts::Taken]) -> egui::FontDefinitions {
     use std::sync::Arc;
     let mut fonts = egui::FontDefinitions::default();
     let faces: [(&str, &'static [u8]); 4] = [
@@ -1515,14 +1522,29 @@ pub fn install_fonts(ctx: &egui::Context) {
     for (name, bytes) in faces {
         fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
     }
-    let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        family.insert(0, "inter".to_owned());
+    let mut ranked: Vec<(usize, String, u16)> = Vec::new();
+    for t in fallbacks {
+        let key = t.face.key();
+        let data = egui::FontData::from_blob(Arc::new(t.bytes), t.face.index());
+        fonts.font_data.entry(key.clone()).or_insert_with(|| Arc::new(data));
+        ranked.push((t.face.rank(), key, t.weight));
     }
-    for (family, face) in [("medium", "inter-medium"), ("semibold", "inter-semibold"), ("bold", "inter-bold")] {
+    ranked.sort();
+    let at = |weight: u16| ranked.iter().filter(move |r| r.2 == weight).map(|r| r.1.clone());
+    let own = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    for (family, face, weight) in [
+        (egui::FontFamily::Proportional, "inter", 400),
+        (egui::FontFamily::Name("medium".into()), "inter-medium", 500),
+        (egui::FontFamily::Name("semibold".into()), "inter-semibold", 600),
+        (egui::FontFamily::Name("bold".into()), "inter-bold", 700),
+    ] {
         let mut chain = vec![face.to_owned()];
-        chain.extend(fallback.iter().cloned());
-        fonts.families.insert(egui::FontFamily::Name(family.into()), chain);
+        chain.extend(at(weight));
+        chain.extend(own.iter().cloned());
+        fonts.families.insert(family, chain);
     }
-    ctx.set_fonts(fonts);
+    if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        mono.extend(at(400));
+    }
+    fonts
 }

@@ -18,6 +18,7 @@ mod drive;
 mod easing;
 mod effects;
 mod export;
+mod fallback_fonts;
 mod gestures;
 mod guides;
 mod guides_card;
@@ -387,6 +388,10 @@ impl ApplicationHandler for App {
                     let mut picked = None;
                     self.projects.session = Some(Arc::clone(&session));
                     screen.frame(&session, false, |ui| picked = projects::show(ui, &library, &mut self.projects));
+                    // a frame asked for later (fonts being read for a project's name): woken then
+                    if let Some(after) = screen.repaint_after {
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));
+                    }
                     #[cfg(feature = "drive")]
                     if drive::active() {
                         event_loop.set_control_flow(ControlFlow::WaitUntil(

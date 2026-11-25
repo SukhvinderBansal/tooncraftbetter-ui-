@@ -129,8 +129,8 @@ pub use export_api::{
     export_tabs, zip_folder,
 };
 pub use fonts_api::{
-    FontImport, TypefaceLooks, TypefacePage, font_import_endings, font_import_types, sample_font, system_font_folders,
-    typeface_label, typeface_looks,
+    FontImport, InterfaceFace, TypefaceLooks, TypefacePage, font_import_endings, font_import_types, interface_fallback,
+    sample_font, system_font_folders, typeface_label, typeface_looks,
 };
 pub use gesture_api::pipette_looks;
 pub use grid_api::{GridLooks, fit_picture, grid_looks};

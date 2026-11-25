@@ -168,6 +168,12 @@ impl FaceEntry {
         }
     }
 
+    /// Its file's bytes, read when first asked for and kept while the app runs (shared with
+    /// whatever else draws with it).
+    pub fn data(&'static self) -> Option<&'static [u8]> {
+        self.bytes()
+    }
+
     /// The face, parsed (cheap once its file is in memory: only its table directory is read).
     pub fn face(&'static self) -> Option<Face<'static>> {
         Face::parse(self.bytes()?, self.index).ok()
@@ -948,8 +954,39 @@ fn nearest_of(faces: &[&'static FaceEntry], weight: u16, italic: bool) -> Option
 /// else any face registered that has it (the face of its family nearest the weight). None when
 /// no face has it.
 pub fn fallback_face(c: char, weight: u16, italic: bool) -> Option<&'static FaceEntry> {
-    let generation = generation();
     let mut fb = fallbacks();
+    refresh(&mut fb);
+    if let Some(found) = fb.found.get(&(c, weight, italic)) {
+        return *found;
+    }
+    let found = choose_fallback(c, weight, italic, &fb.resolved);
+    if fb.found.len() < MOST_FOUND {
+        fb.found.insert((c, weight, italic), found);
+    }
+    found
+}
+
+/// Where face `face` comes in the order [`fallback_face`] looks in (lower first): its family's
+/// place among the platform's fallback families, the reader's languages' first (then in the
+/// platform's order); past them all for a face of none of them.
+pub fn fallback_rank(face: &FaceEntry) -> usize {
+    let mut fb = fallbacks();
+    refresh(&mut fb);
+    let mut order: Vec<(usize, usize)> = Vec::new();
+    for (k, (faces, score)) in fb.resolved.iter().enumerate() {
+        if faces.iter().any(|f| std::ptr::eq(*f, face)) {
+            order.push((*score, k));
+        }
+    }
+    let mut ranked: Vec<(usize, usize)> = fb.resolved.iter().enumerate().map(|(k, (_, s))| (*s, k)).collect();
+    ranked.sort_unstable();
+    order.into_iter().min().and_then(|best| ranked.iter().position(|r| *r == best)).unwrap_or(ranked.len())
+}
+
+/// The fallback families' faces and their suit to the reader, found again when faces were
+/// registered or the list or languages changed since.
+fn refresh(fb: &mut Fallbacks) {
+    let generation = generation();
     if fb.generation != Some(generation) {
         let r = read();
         let resolved = fb
@@ -974,14 +1011,6 @@ pub fn fallback_face(c: char, weight: u16, italic: bool) -> Option<&'static Face
         fb.found.clear();
         fb.generation = Some(generation);
     }
-    if let Some(found) = fb.found.get(&(c, weight, italic)) {
-        return *found;
-    }
-    let found = choose_fallback(c, weight, italic, &fb.resolved);
-    if fb.found.len() < MOST_FOUND {
-        fb.found.insert((c, weight, italic), found);
-    }
-    found
 }
 
 fn choose_fallback(
@@ -1320,10 +1349,17 @@ mod tests {
         assert_eq!(fallback_list().len(), 2);
         assert_eq!(fallback_face(k1, 400, false), Some(ko));
         assert_eq!(fallback_face(k3, 400, false), Some(ja), "only the second has it");
+        // the order faces come in: their family's place, past them all for a face of none
+        assert_eq!([fallback_rank(ko), fallback_rank(ja), fallback_rank(ja_bold)], [0, 1, 1]);
+        assert_eq!(fallback_rank(&built_in()[0]), 2);
+        // a face's file read once, shared
+        assert_eq!(ja.data(), ja.data());
+        assert_eq!(ja.data().map(<[u8]>::to_vec), std::fs::read(ja.path().unwrap()).ok());
         // the reader's languages first
         set_languages(vec!["ja-JP".into()]);
         assert_eq!(fallback_face(k1, 400, false), Some(ja));
         assert_eq!(fallback_face(k1, 700, false), Some(ja_bold));
+        assert_eq!([fallback_rank(ja), fallback_rank(ko)], [0, 1]);
         set_languages(vec!["fr-FR".into(), "ko".into()]);
         assert_eq!(fallback_face(k1, 400, false), Some(ko));
         assert_eq!(fallback_face(k3, 400, false), Some(ja));

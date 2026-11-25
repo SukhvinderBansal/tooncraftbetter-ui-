@@ -25,6 +25,8 @@ pub struct Screen {
     format: wgpu::TextureFormat,
     /// The interface asked for a frame this much later (the text caret's blink).
     pub repaint_after: Option<Duration>,
+    /// The faces taken in for characters the interface font lacks.
+    fallbacks: crate::fallback_fonts::FallbackFonts,
 }
 
 impl Screen {
@@ -72,6 +74,7 @@ impl Screen {
             canvas,
             format,
             repaint_after: None,
+            fallbacks: crate::fallback_fonts::FallbackFonts::default(),
         })
     }
 
@@ -93,8 +96,17 @@ impl Screen {
         #[cfg(feature = "drive")]
         crate::drive::feed(&mut raw);
         let mut run = run;
-        let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| run(ui));
+        let ctx = self.egui.egui_ctx().clone();
+        // faces read since for characters the interface font lacks draw from this frame
+        self.fallbacks.take_in(&ctx);
+        let output = ctx.run_ui(raw, |ui| run(ui));
+        self.fallbacks.look(&output.shapes);
         self.draw(output, session, canvas);
+        // while characters are being looked up, a frame soon to take their faces in
+        if self.fallbacks.finding() {
+            let soon = Duration::from_millis(30);
+            self.repaint_after = Some(self.repaint_after.map_or(soon, |d| d.min(soon)));
+        }
     }
 
     fn draw(&mut self, output: egui::FullOutput, session: &Session, canvas: bool) {

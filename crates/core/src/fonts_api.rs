@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tooncraft_engine::text::fonts::{self, Fallback, FallbackFaces};
+use tooncraft_engine::text::fonts::{self, FaceEntry, Fallback, FallbackFaces};
 use tooncraft_engine::text::layout::draw_name;
 
 use crate::editor::text::typeface_face;
@@ -83,6 +83,73 @@ pub fn typeface_label(name: String, scale: f32) -> Option<Thumbnail> {
 /// family `family` and PostScript name `postscript`, its style "Regular".
 pub fn sample_font(face: usize, family: &str, postscript: &str) -> Option<Vec<u8>> {
     fonts::renamed_copy(fonts::BUILT_IN.get(face)?, family, "Regular", postscript)
+}
+
+/// A face drawing interface text in characters the interface font (Inter) lacks, such as names
+/// in other scripts: the face a text layer's fallback takes for them (the platform's fallback
+/// families, the reader's language first), for an interface laying its own text out.
+#[derive(Clone, Copy)]
+pub struct InterfaceFace(&'static FaceEntry);
+
+impl InterfaceFace {
+    /// A name no other face has: its PostScript name, its file and its place in it.
+    pub fn key(&self) -> String {
+        let file = self.0.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("{} {file}#{}", self.0.postscript, self.0.index)
+    }
+
+    /// Its family's name.
+    pub fn family(&self) -> &str {
+        &self.0.family
+    }
+
+    /// Its place in a collection file (0 in a file of one face).
+    pub fn index(&self) -> u32 {
+        self.0.index
+    }
+
+    /// Where it comes in the fallback order (lower first): the order to lay faces in after the
+    /// interface font, so each character comes from the face text layers take it from.
+    pub fn rank(&self) -> usize {
+        fonts::fallback_rank(self.0)
+    }
+
+    /// Its file's bytes, read when first asked for (a large file takes a moment: best off the
+    /// interface's thread) and kept while the app runs.
+    pub fn bytes(&self) -> Option<&'static [u8]> {
+        self.0.data()
+    }
+}
+
+impl PartialEq for InterfaceFace {
+    fn eq(&self, o: &InterfaceFace) -> bool {
+        std::ptr::eq(self.0, o.0)
+    }
+}
+
+impl Eq for InterfaceFace {}
+
+impl std::hash::Hash for InterfaceFace {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        std::ptr::hash(self.0, h);
+    }
+}
+
+impl std::fmt::Debug for InterfaceFace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("InterfaceFace").field(&self.0.postscript).field(&self.0.path()).finish()
+    }
+}
+
+/// The face drawing character `c` of interface text at weight `weight` (100 thin to 900 heavy)
+/// where Inter lacks it; none where Inter has it, where it takes no room (spaces, controls,
+/// joiners) or where no face has it.
+pub fn interface_fallback(c: char, weight: u16) -> Option<InterfaceFace> {
+    if c.is_ascii() || c.is_whitespace() || c.is_control() || tooncraft_engine::text::layout::is_invisible(c) {
+        return None;
+    }
+    // Inter, built in, is the interface's own font
+    fonts::fallback_face(c, weight, false).filter(|f| f.path().is_some()).map(InterfaceFace)
 }
 
 /// The endings of the files Import Font offers, for a file dialog's filter.
@@ -742,6 +809,30 @@ mod tests {
         assert_eq!(ours, inter);
         assert!(laid.lines[0].glyphs.iter().all(|g| g.id != 0 && g.face == 1));
         assert_eq!(laid.faces[0].entry.family, "Tc No Latin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interface_text_falls_back_to_the_face_a_text_layer_takes() {
+        // what Inter has (ASCII, accents, Cyrillic) and what takes no room: none
+        for c in ['A', 'é', 'Ж', ' ', '\u{3000}', '\u{200D}', '\u{FE0F}', '\n'] {
+            assert!(interface_fallback(c, 400).is_none(), "{c:?}");
+        }
+        // a face of ours holding three letters of a block nothing else here has (Ol Chiki)
+        let dir = temp_dir("interface");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("TcOlChiki-Regular.ttf");
+        let map: Vec<(u32, char)> = (0x1C5A..=0x1C5C).map(|c| (c, 'A')).collect();
+        let bytes = fonts::remapped_copy(BUILT_IN[0], &map, ("Tc Ol Chiki", "Regular", "TcOlChiki-Regular")).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(interface_fallback('\u{1C5A}', 400).is_none(), "not registered yet");
+        fonts::register_file(&path);
+        let face = interface_fallback('\u{1C5A}', 400).unwrap();
+        assert_eq!((face.family(), face.index()), ("Tc Ol Chiki", 0));
+        assert_eq!(interface_fallback('\u{1C5C}', 700), Some(face), "its only weight for any");
+        assert!(face.key().starts_with("TcOlChiki-Regular ") && face.key().ends_with("#0"));
+        assert_eq!(face.bytes(), Some(&bytes[..]));
+        assert!(interface_fallback('\u{1C5D}', 400).is_none(), "a letter it lacks");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

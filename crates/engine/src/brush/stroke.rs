@@ -269,6 +269,8 @@ pub struct StrokeBuilder {
     /// The load the stroke goes on with after its first stamp, when the brush doesn't reload
     /// after a stroke (what the last stroke left).
     carried: Option<f32>,
+    /// The stamp being laid is the stroke's first: laid whole, whatever the load.
+    first: bool,
     /// The first sample's roll, for a brush whose roll counts from the stroke's start.
     first_roll: Option<f32>,
     /// Pixel Perfect: the stamp held back, its pixel, and the last stamp laid's pixel.
@@ -314,6 +316,7 @@ impl StrokeBuilder {
             base,
             load: if brush.load.is_finite() { brush.load.clamp(0.0, 1.0) } else { 1.0 },
             carried: None,
+            first: false,
             first_roll: None,
             held: None,
             laid_pixel: None,
@@ -326,9 +329,8 @@ impl StrokeBuilder {
     }
 
     /// The same stroke going on with the load the brush's last stroke left (`left`; none: a full
-    /// one), when the brush doesn't reload after a stroke: its first stamp still lays as the
-    /// brush's Load gives, every stamp after it from what was left. A brush that reloads takes
-    /// no notice.
+    /// one), when the brush doesn't reload after a stroke: its first stamp lays whole (as every
+    /// stroke's), every stamp after it from what was left. A brush that reloads takes no notice.
     pub fn carrying(mut self, left: Option<f32>) -> StrokeBuilder {
         if !self.brush.load_after_stroke && self.smudge.is_none() {
             self.carried = Some(left.filter(|l| l.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0));
@@ -546,7 +548,11 @@ impl StrokeBuilder {
     fn first_stamp(&mut self, s: Sample) -> Vec<Dab> {
         let shape = self.shape_at(s);
         self.last_size = Some(shape.size);
-        vec![self.stamp(s, shape, (0.0, 0.0))]
+        // the first stamp is laid whole, however little paint is loaded
+        self.first = true;
+        let dab = self.stamp(s, shape, (0.0, 0.0));
+        self.first = false;
+        vec![dab]
     }
 
     /// The stamps laid at `s`, the first of `shape`: as many as the stamp count gives, each
@@ -590,9 +596,10 @@ impl StrokeBuilder {
         let lean = self.tilt(s);
         let v = self.speed;
         let roll = s.roll.abs() / std::f32::consts::PI;
-        // the paint running out below a fifth of the load (not for wet strokes)
+        // the paint running out below a fifth of the load (not for wet strokes, nor the stroke's
+        // first stamp, which is laid whole)
         let wet_stroke = self.smudge.is_some() || b.wetness > 0.0;
-        let load = if wet_stroke { 1.0 } else { smoothstep((self.load / 0.2).clamp(0.0, 1.0)) };
+        let load = if wet_stroke || self.first { 1.0 } else { smoothstep((self.load / 0.2).clamp(0.0, 1.0)) };
         let u = self.random.next();
         let flow_controls = [
             (u, b.flow_jitter),

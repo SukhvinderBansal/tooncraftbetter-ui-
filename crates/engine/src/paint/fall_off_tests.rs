@@ -180,11 +180,41 @@ fn a_brush_that_doesnt_reload_goes_on_with_what_the_last_stroke_left() {
     b.load_after_stroke = true;
     let (again, _) = stroke_along(&b, size, &second_path, Some(load));
     assert!(again.iter().take(150).all(|d| (d.flow - 1.0).abs() < 1e-4));
-    // the first stroke of a brush that doesn't reload lays its first stamp from its Load (a tenth:
-    // half the flow) and goes on full
+    // the first stroke of a brush that doesn't reload lays its first stamp whole (as every
+    // stroke's, whatever its Load) and goes on full
     b.load_after_stroke = false;
     b.load = 0.1;
     let (fresh, _) = stroke_along(&b, size, &second_path, None);
-    assert!((fresh[0].flow - 0.5).abs() < 1e-3, "{}", fresh[0].flow);
+    assert!((fresh[0].flow - 1.0).abs() < 1e-4, "{}", fresh[0].flow);
     assert!(fresh.iter().skip(1).take(100).all(|d| (d.flow - 1.0).abs() < 1e-4));
+}
+
+#[test]
+fn every_strokes_first_stamp_is_laid_whole_whatever_the_load() {
+    // as on the iPad (2026-11-25): round brushes spaced two sizes apart, no fall-off, reloading;
+    // a stroke with Load 1 lays every stamp whole; with Load 0.1 its first stamp whole (1.0) and the
+    // rest at half (0.50, down to 0.494 by the sixteenth); with Load 0.05 the first whole and the
+    // rest at 0.157 (the canvas's stamps, black on white)
+    let mut b = BrushSettings::new_brush();
+    b.spacing = 2.0;
+    b.smoothing = 0.0;
+    let path = through(&[(40.0, 40.0), (1000.0, 40.0)]);
+    let flows = |b: &BrushSettings| stroke_along(b, 30.0, &path, None).0.iter().map(|d| d.flow).collect::<Vec<_>>();
+    let full = flows(&b);
+    assert!(full.len() >= 16 && full.iter().all(|f| (f - 1.0).abs() < 1e-4), "{full:?}");
+    b.load = 0.1;
+    let tenth = flows(&b);
+    assert!((tenth[0] - 1.0).abs() < 1e-4, "{tenth:?}");
+    assert!((tenth[1] - 0.5).abs() < 0.003, "{tenth:?}");
+    assert!((tenth[15] - 0.494).abs() < 0.003, "{tenth:?}");
+    b.load = 0.05;
+    let twentieth = flows(&b);
+    assert!((twentieth[0] - 1.0).abs() < 1e-4, "{twentieth:?}");
+    assert!(twentieth.iter().skip(1).take(14).all(|f| (f - 0.157).abs() < 0.003), "{twentieth:?}");
+    // a brush that doesn't reload: its next stroke's first stamp whole too, then what was left
+    b.load = 0.1;
+    b.load_after_stroke = false;
+    let (_, left) = stroke_along(&b, 30.0, &path, Some(0.1));
+    let (next, _) = stroke_along(&b, 30.0, &path, Some(left));
+    assert!((next[0].flow - 1.0).abs() < 1e-4 && (next[1].flow - 0.49).abs() < 0.01, "{:?}", &next[..3]);
 }

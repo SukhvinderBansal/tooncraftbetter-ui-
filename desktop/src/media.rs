@@ -57,9 +57,26 @@ pub fn imported(state: &mut UiState, report: ImportReport) {
     }
 }
 
-/// Each frame: the progress sheet while an import runs and what it did once over, the Import
-/// Image alert and any failure to tell.
+/// Each frame: files dropped on the window taken in as the Library's Import from Files takes the
+/// files picked (one goes into the open clip as well), the progress sheet while an import runs and
+/// what it did once over, the Import Image alert and any failure to tell.
 pub fn frame(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect) {
+    let dropped: Vec<std::path::PathBuf> =
+        ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+    if !dropped.is_empty() && !session.importing() {
+        let endings = tooncraft_core::library_import_endings(false);
+        let files: Vec<ImportPath> = dropped
+            .iter()
+            .filter(|f| {
+                let ending = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                endings.contains(&ending)
+            })
+            .map(|f| import_path(f))
+            .collect();
+        if !files.is_empty() {
+            session.start_import(ImportFor::Library, files);
+        }
+    }
     if let Some(sheet) = session.progress_sheet().or_else(|| state.media.preview.clone()) {
         if crate::export::progress_sheet(ui, screen, &sheet.title, Some(sheet.fraction), sheet.cancellable) {
             session.cancel_import();

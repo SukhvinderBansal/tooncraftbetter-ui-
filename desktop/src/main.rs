@@ -308,24 +308,19 @@ impl ApplicationHandler for App {
             .skip_while(|a| a != "--open")
             .nth(1)
             .or_else(|| std::env::args().skip(1).find(|a| !a.starts_with("--") && std::path::Path::new(a).is_file()));
+        // (a PSD goes in under the projects screen's progress sheet, its project opened after)
+        self.projects.session = Some(Arc::clone(&session));
+        let mut importing = false;
         let named = named.and_then(|path| {
-            let p = std::path::Path::new(&path);
+            let p = std::path::PathBuf::from(&path);
             let ending = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             if !tooncraft_core::psd_import::PSD_ENDINGS.contains(&ending.as_str()) {
                 return Some(path);
             }
-            match projects::import_one(&library, &session, p, 1) {
-                Ok((open, note)) => {
-                    self.projects.message = note;
-                    open
-                }
-                Err(e) => {
-                    self.projects.message = Some(format!("{} couldn't be imported: {e}", p.display()));
-                    None
-                }
-            }
+            importing = projects::start_import(&library, &mut self.projects, &[p]);
+            None
         });
-        let first = named.or_else(|| library.reopen());
+        let first = if importing { None } else { named.or_else(|| library.reopen()) };
         self.library = Some(library);
         self.showing_projects = !first.is_some_and(|path| self.open(&path));
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {

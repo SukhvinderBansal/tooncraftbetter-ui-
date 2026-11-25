@@ -1,9 +1,11 @@
 //! The projects screen in egui: the header (Help, Select, Import, the view mode, add folder, add),
 //! the title or the open folder's back button, the search field, the projects and folders as a
-//! grid or a list, select mode with its bar, the view popover, the Help card and the New Project
-//! sheet. What each does, and every size and colour, is the core's (`library`, `projects`).
+//! grid or a list, select mode with its bar, the view popover, the Help card, the New Project
+//! sheet, and Import's progress sheet (files picked or dropped on the window). What each does,
+//! and every size and colour, is the core's (`library`, `projects`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::ui::looks;
 use crate::ui::theme;
@@ -123,14 +125,15 @@ fn text_button(ui: &mut Ui, rect: Rect, label: &str, size: f32, colour: Color32,
 }
 
 /// The projects screen; returns the project file to open in the editor, when one is picked.
-pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Option<String> {
+pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> Option<String> {
     let screen = ui.max_rect();
     let (top_inset, bottom_inset) = st.insets;
     let view = library.view();
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(looks().background));
     let top = screen.top() + top_inset;
-    let modal = st.sheet.is_some() || st.confirm_delete.is_some() || st.message.is_some();
+    let importing = library.importing();
+    let modal = st.sheet.is_some() || st.confirm_delete.is_some() || st.message.is_some() || importing;
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
     }
@@ -150,11 +153,7 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
             match i {
                 0 => st.popover = Some(Pop::Help),
                 1 => library.set_selecting(!view.selecting),
-                _ => {
-                    if let Some(path) = import(library, st) {
-                        open = Some(path);
-                    }
-                }
+                _ => import(library, st),
             }
         }
     }
@@ -319,6 +318,15 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
         && alert(ui, screen, "Something went wrong", &m, &[("OK", false)]).is_some()
     {
         st.message = None;
+    }
+    // files dropped on the window: taken in as Import takes the files picked
+    if !modal {
+        let dropped: Vec<std::path::PathBuf> =
+            ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        start_import(library, st, &dropped);
+    }
+    if let Some(path) = import_sheet(ui, library, st, screen) {
+        open = Some(path);
     }
     // what a tap changed shows on the next frame
     if ui.input(|i| !i.events.is_empty()) {
@@ -739,46 +747,55 @@ fn select_bar(
 }
 
 /// Import: the system's file picker (projects, brushes, brush collections, `.abr` files, fonts,
-/// PSDs), then each file picked taken in as the core says; the first that couldn't be is told, and
-/// any note. The project to open, when the core says (a PSD picked alone).
-fn import(library: &ProjectLibrary, st: &mut ProjectsUi) -> Option<String> {
-    let session = st.session.clone()?;
+/// PSDs), then the files picked taken in under the progress sheet.
+fn import(library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) {
     let endings = library::projects_import_endings();
-    let files = rfd::FileDialog::new().add_filter("Projects, brushes, fonts and PSDs", &endings).pick_files()?;
-    let picked = u32::try_from(files.len()).unwrap_or(u32::MAX);
-    let mut open = None;
-    for file in files {
-        match import_one(library, &session, &file, picked) {
-            Ok((path, note)) => {
-                open = open.or(path);
-                if st.message.is_none() {
-                    st.message = note;
-                }
-            }
-            Err(e) => {
-                if st.message.is_none() {
-                    st.message = Some(format!("{} couldn't be imported: {e}", file.display()));
-                }
-            }
-        }
-    }
-    open
+    let Some(files) = rfd::FileDialog::new().add_filter("Projects, brushes, fonts and PSDs", &endings).pick_files()
+    else {
+        return;
+    };
+    start_import(library, st, &files);
 }
 
-/// File `file` (one of `picked`) taken in as the projects screen's Import takes it: the project to
-/// open (a PSD's, when the core says) and a note to tell.
-pub(crate) fn import_one(
-    library: &ProjectLibrary,
-    session: &std::sync::Arc<tooncraft_core::Session>,
-    file: &std::path::Path,
-    picked: u32,
-) -> Result<(Option<String>, Option<String>), String> {
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
-    match library.import_file(std::sync::Arc::clone(session), name, bytes, picked).map_err(|e| e.to_string())? {
-        library::ProjectImport::Psd { path, note, .. } => Ok((path, note)),
-        _ => Ok((None, None)),
+/// Files `files` (picked, dropped on the window, or opened with the app) taken in as the projects
+/// screen's Import takes them, under the progress sheet: those of the kinds it takes (a file of
+/// another kind dropped is left alone). Whether an import started.
+pub(crate) fn start_import(library: &Arc<ProjectLibrary>, st: &mut ProjectsUi, files: &[std::path::PathBuf]) -> bool {
+    let Some(session) = st.session.clone() else { return false };
+    let endings = library::projects_import_endings();
+    let files: Vec<tooncraft_core::ImportPath> = files
+        .iter()
+        .filter(|f| {
+            let ending = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            endings.contains(&ending)
+        })
+        .map(|f| crate::media::import_path(f))
+        .collect();
+    !files.is_empty() && Arc::clone(library).start_import(session, files)
+}
+
+/// Each frame: the progress sheet while an Import runs (Cancel stopping it), and what it did once
+/// it is over: the first file it couldn't take (or a note) told, and the project to open (a PSD
+/// picked alone).
+fn import_sheet(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) -> Option<String> {
+    if let Some(sheet) = library.progress_sheet() {
+        if crate::export::progress_sheet(ui, screen, &sheet.title, Some(sheet.fraction), sheet.cancellable) {
+            library.cancel_import();
+        }
+        ui.ctx().request_repaint();
+        return None;
     }
+    let Some(report) = library.import_done() else {
+        if library.importing() {
+            ui.ctx().request_repaint();
+        }
+        return None;
+    };
+    if st.message.is_none() {
+        st.message = report.message;
+    }
+    ui.ctx().request_repaint();
+    report.open
 }
 
 /// Export: each checked project's file, saved where the user says.

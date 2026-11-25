@@ -1311,7 +1311,14 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
 
 /// Hands the canvas's pointers to the core, in screen pixels.
 fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32, covered: &[Rect]) {
-    let free = |p: Pos2| canvas.contains(p) && !covered.iter().any(|r| r.contains(p));
+    // on the canvas, clear of the bars and panels on it, and under no card of its own (a quick
+    // guide, an alert, a sheet: each an area over the editor's layer)
+    let layer = ui.layer_id();
+    let free = |p: Pos2| {
+        canvas.contains(p)
+            && !covered.iter().any(|r| r.contains(p))
+            && ui.ctx().layer_id_at(p).is_none_or(|l| l == layer)
+    };
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());
     let seen_releases = events

@@ -371,3 +371,26 @@ fn the_editor_menu_takes_a_tap_on_settings_on_any_screen() {
         assert_eq!(state.popover, Some(Popover::Settings), "{screen:?}, timeline open: {expanded}");
     }
 }
+
+#[test]
+fn taps_on_a_quick_guide_or_an_alert_over_the_canvas_leave_the_drawing_alone() {
+    let ctx = context();
+    for alert in [false, true] {
+        let session = Session::new();
+        let mut state = UiState::default();
+        if alert {
+            state.sound.add_alert = true;
+        } else {
+            // the editor's first showing brings its quick guide
+            session.editor_shown();
+        }
+        frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+        // the guide's card in the middle of the screen, or the alert's title (its buttons, below,
+        // would open a file picker): both over the canvas
+        let card = tooncraft_core::alert::alert_layout(1440.0, 900.0, 1, 0, vec![200.0; 4]).card;
+        let at = if alert { egui::pos2(card.x + card.width / 2.0, card.y + 20.0) } else { egui::pos2(720.0, 440.0) };
+        feed(&ctx, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+        assert!(!alert || state.sound.add_alert, "the alert stays up");
+        assert!(!session.tool_state().can_undo, "nothing painted under the {}", if alert { "alert" } else { "guide" });
+    }
+}

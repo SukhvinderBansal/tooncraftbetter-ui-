@@ -499,6 +499,9 @@ pub struct Editor {
     viewport: Viewport,
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
+    /// The screen changed while a press was on the canvas: the fit waits for the press to end, so a
+    /// stroke stays where it is drawn (the timeline growing under a first stroke moved the canvas).
+    refit_after_press: bool,
     stroke: Option<Stroke>,
     /// The pipette's loupe and the pointer moving it.
     pp: pipette::Pipette,
@@ -674,6 +677,7 @@ impl Editor {
             view: View::fit((1, 1), (1, 1)),
             viewport: Viewport::default(),
             fitted: true,
+            refit_after_press: false,
             stroke: None,
             pp: pipette::Pipette::default(),
             fill: FillSettings::default(),
@@ -1535,9 +1539,38 @@ impl Editor {
         if vp != self.viewport {
             self.viewport = vp;
             if self.fitted {
-                self.fit();
+                if self.canvas_pressed() {
+                    self.refit_after_press = true;
+                } else {
+                    self.fit();
+                }
             }
             self.changed();
+        }
+    }
+
+    /// A press on the canvas is under way: a stroke, a fill, or a tool's or the pipette's drag.
+    fn canvas_pressed(&self) -> bool {
+        self.stroke.is_some()
+            || self.filling.is_some()
+            || self.guide_pressing()
+            || self.liquify_pressing()
+            || self.transform_pressing()
+            || self.selection_drawing()
+            || self.path_pressing()
+            || self.bone_pressing()
+            || self.mesh_pressing()
+            || self.text_pressing()
+            || self.pipette_pressing()
+    }
+
+    /// The press has ended: a fit the screen asked for meanwhile is made now.
+    fn refit_if_due(&mut self) {
+        if self.refit_after_press && !self.canvas_pressed() {
+            self.refit_after_press = false;
+            if self.fitted {
+                self.fit();
+            }
         }
     }
 
@@ -2039,6 +2072,11 @@ impl Editor {
     /// The stroke ends: it becomes an undo step. A pipette pick ends here: its colour joins the
     /// recent ones.
     pub fn stroke_end(&mut self) {
+        self.end_press();
+        self.refit_if_due();
+    }
+
+    fn end_press(&mut self) {
         if self.guide_pressing() {
             self.guide_press_end();
             return;
@@ -2177,6 +2215,11 @@ impl Editor {
     /// The stroke is called off (a second finger came: a gesture, not a stroke): the editor goes
     /// back to how it was before it. A fill poured by that finger is taken back too.
     pub fn cancel_stroke(&mut self) {
+        self.cancel_press();
+        self.refit_if_due();
+    }
+
+    fn cancel_press(&mut self) {
         self.pipette_cancel();
         self.ge.assist = None;
         self.guide_press_cancel();
@@ -3846,6 +3889,43 @@ mod tests {
         let moved = e.view();
         e.set_viewport(Viewport { width: 700.0, height: 983.0, density: 1.0, insets: [0.0; 4] });
         assert_eq!(e.view(), moved);
+    }
+
+    #[test]
+    fn the_canvas_stays_put_under_a_stroke_while_the_screen_changes_and_fits_after() {
+        let mut e = editor();
+        let before = e.view();
+        let v = before.to_screen();
+        let (a, b, c) =
+            (v.apply(Vec2::new(40.0, 50.0)), v.apply(Vec2::new(100.0, 50.0)), v.apply(Vec2::new(160.0, 50.0)));
+        assert!(e.stroke_begin(a, 1.0));
+        e.stroke_to(b, 1.0);
+        // the timeline grows under the first stroke: 60 units off the bottom
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0, 0.0, 0.0, 60.0] });
+        assert_eq!(e.view(), before);
+        e.stroke_to(c, 1.0);
+        e.stroke_end();
+        // the stroke is one straight line along canvas row 50 (the samples after the change
+        // weren't moved by a new fit)
+        let clip = e.clip().unwrap();
+        let row = &clip.layers[e.selected_layer()];
+        let d = &row.drawings[row.drawing_at(e.frame()).unwrap()];
+        let px = &d.layers[0].pixels;
+        let ink = |x: u32, y: u32| px.pixel(x, y)[3] > 0;
+        assert!(ink(150, 50) && ink(70, 50));
+        assert!((0..200).all(|x| !ink(x, 20) && !ink(x, 80)));
+        // and the fit comes once it ends: centred in the 140 left
+        assert_ne!(e.view(), before);
+        let corner = e.view().to_screen().apply(Vec2::ZERO);
+        let top = (140.0 - 100.0 * e.view().zoom()) / 2.0;
+        assert!((corner.y - top).abs() < 1e-2, "{corner:?} {top}");
+        // a stroke called off does the same
+        assert!(e.stroke_begin(e.view().to_screen().apply(Vec2::new(40.0, 50.0)), 1.0));
+        let held = e.view();
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        assert_eq!(e.view(), held);
+        e.cancel_stroke();
+        assert_ne!(e.view(), held);
     }
 
     #[test]

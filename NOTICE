@@ -33,7 +33,14 @@ Both apps (crates/engine) use delaunator (ISC, https://github.com/mourner/delaun
 the triangles between the points of mesh effects.
 
 Both apps (crates/engine) use ttf-parser (MIT OR Apache-2.0, https://github.com/harfbuzz/ttf-parser)
-to read the fonts text layers are drawn in: their glyphs, metrics, names and pair kerning.
+to read the fonts text layers are drawn in: their glyphs, metrics, names, colour layers and
+pictures.
+
+Both apps (crates/engine) shape text layers with harfrust (MIT, https://github.com/harfbuzz/harfrust,
+the HarfBuzz shaping algorithm in Rust) with read-fonts and font-types (MIT OR Apache-2.0,
+https://github.com/googlefonts/fontations), and put right-to-left and mixed text in order with
+unicode-bidi (MIT OR Apache-2.0, https://github.com/servo/unicode-bidi) and unicode-script (MIT OR
+Apache-2.0, https://github.com/unicode-rs/unicode-script).
 
 Both apps (crates/core) use image (MIT OR Apache-2.0, https://github.com/image-rs/image) with png,
 zune-jpeg, gif, image-webp, tiff, moxcms and their own dependencies (MIT, Apache-2.0, Zlib or BSD),

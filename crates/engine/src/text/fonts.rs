@@ -13,7 +13,9 @@
 //! A character the font lacks is drawn by another face, as the system's text engine falls back:
 //! the interface font (Inter, at the weight asked for) first, then the platform's own fallback
 //! faces in its order (those for the reader's languages first where several have it), then any
-//! face we have that holds it. Only when none does is the font's own missing-glyph box drawn.
+//! face we have that holds it. Only when none does is the font's own missing-glyph box drawn. An
+//! emoji (a character shown as a picture by default, or one asked to be by its selector) is drawn
+//! by a face with colour glyphs where one has it.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -100,6 +102,10 @@ pub struct FaceEntry {
     /// 100 (thin) to 900 (heavy).
     pub weight: u16,
     pub italic: bool,
+    /// It has glyphs in colours of their own (colour layers, or colour pictures).
+    pub colour: bool,
+    /// What shaping it needs, made when it is first shaped (none if its file can't be read).
+    shaper: OnceLock<Option<harfrust::ShaperData>>,
     /// Its pair kerning's lookups (the `kern` feature's), in the order they apply; read when it
     /// is first kerned.
     kern_lookups: OnceLock<Vec<u16>>,
@@ -139,6 +145,8 @@ impl FaceEntry {
             style: info.style,
             weight: info.weight,
             italic: info.italic,
+            colour: info.colour,
+            shaper: OnceLock::new(),
             kern_lookups: OnceLock::new(),
             coverage: OnceLock::new(),
         }
@@ -177,6 +185,13 @@ impl FaceEntry {
     /// The face, parsed (cheap once its file is in memory: only its table directory is read).
     pub fn face(&'static self) -> Option<Face<'static>> {
         Face::parse(self.bytes()?, self.index).ok()
+    }
+
+    /// The face as the shaper reads it, and what shaping it needs (made once).
+    pub fn shaper(&'static self) -> Option<(harfrust::FontRef<'static>, &'static harfrust::ShaperData)> {
+        let font = harfrust::FontRef::from_index(self.bytes()?, self.index).ok()?;
+        let data = self.shaper.get_or_init(|| Some(harfrust::ShaperData::new(&font))).as_ref()?;
+        Some((font, data))
     }
 
     /// Runs `f` on the face without keeping its file in memory after (when it isn't already):
@@ -297,6 +312,8 @@ pub struct FaceInfo {
     pub style: String,
     pub weight: u16,
     pub italic: bool,
+    /// It has colour layers (`COLR`) or colour pictures (`CBDT`, `sbix`).
+    pub colour: bool,
 }
 
 /// Reads parts of a font file.
@@ -387,7 +404,8 @@ fn scan_face(src: &mut impl Parts, at: u32, index: u32) -> Option<FaceInfo> {
         // the header's style bits: bit 1 italic
         None => find(b"head").and_then(|(o, l)| src.part(o, l)).and_then(|h| be16(&h, 44)).is_some_and(|s| s & 2 != 0),
     };
-    Some(FaceInfo { index, postscript, family, style, weight, italic })
+    let colour = find(b"COLR").is_some() || find(b"CBDT").is_some() || find(b"sbix").is_some();
+    Some(FaceInfo { index, postscript, family, style, weight, italic, colour })
 }
 
 /// The first of names `ids` a face has: in English where it has one (a family named in several
@@ -679,6 +697,50 @@ pub fn remapped_copy(
     Some(out)
 }
 
+/// A copy of font file `bytes` (of one face) with tables `tables` put in (each a tag and its
+/// contents, in place of a table of that tag). For tests and sample files: a face of our own with
+/// shaping rules or colour glyphs of its own.
+pub fn with_tables(bytes: &[u8], tables: &[([u8; 4], Vec<u8>)]) -> Option<Vec<u8>> {
+    let count = usize::from(be16(bytes, 4)?);
+    let mut all: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    for i in 0..count {
+        let r = bytes.get(12 + 16 * i..28 + 16 * i)?;
+        let tag: [u8; 4] = r.get(..4)?.try_into().ok()?;
+        if tables.iter().any(|(t, _)| *t == tag) {
+            continue;
+        }
+        let (at, len) = (be32(r, 8)? as usize, be32(r, 12)? as usize);
+        all.push((tag, bytes.get(at..at.checked_add(len)?)?.to_vec()));
+    }
+    all.extend(tables.iter().cloned());
+    all.sort_by_key(|(t, _)| *t);
+    let n = u16::try_from(all.len()).ok()?;
+    let mut out = bytes.get(..4)?.to_vec();
+    let (mut power, mut log) = (1u16, 0u16);
+    while power * 2 <= n {
+        power *= 2;
+        log += 1;
+    }
+    for v in [n, power * 16, log, n * 16 - power * 16] {
+        out.extend(v.to_be_bytes());
+    }
+    let mut at = 12 + 16 * all.len();
+    let mut body = Vec::new();
+    for (tag, data) in &all {
+        out.extend(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend(u32::try_from(at).ok()?.to_be_bytes());
+        out.extend(u32::try_from(data.len()).ok()?.to_be_bytes());
+        body.extend(data);
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        at = 12 + 16 * all.len() + body.len();
+    }
+    out.extend(body);
+    Some(out)
+}
+
 /// What a font name draws with.
 #[derive(Clone, Copy, Debug)]
 pub struct Font {
@@ -859,7 +921,7 @@ struct Fallbacks {
     languages: Vec<String>,
     generation: Option<u64>,
     resolved: Vec<(Vec<&'static FaceEntry>, usize)>,
-    found: HashMap<(char, u16, bool), Option<&'static FaceEntry>>,
+    found: HashMap<(char, u16, bool, bool), Option<&'static FaceEntry>>,
 }
 
 /// The most characters whose fallback is remembered.
@@ -954,14 +1016,25 @@ fn nearest_of(faces: &[&'static FaceEntry], weight: u16, italic: bool) -> Option
 /// else any face registered that has it (the face of its family nearest the weight). None when
 /// no face has it.
 pub fn fallback_face(c: char, weight: u16, italic: bool) -> Option<&'static FaceEntry> {
+    fallback(c, weight, italic, false)
+}
+
+/// The face with colour glyphs that draws character `c` as an emoji: the first of the platform's
+/// fallback families' colour faces that has it (the reader's languages first), else any colour face
+/// registered that has it. None when no colour face has it.
+pub fn colour_face(c: char) -> Option<&'static FaceEntry> {
+    fallback(c, 400, false, true)
+}
+
+fn fallback(c: char, weight: u16, italic: bool, colour: bool) -> Option<&'static FaceEntry> {
     let mut fb = fallbacks();
     refresh(&mut fb);
-    if let Some(found) = fb.found.get(&(c, weight, italic)) {
+    if let Some(found) = fb.found.get(&(c, weight, italic, colour)) {
         return *found;
     }
-    let found = choose_fallback(c, weight, italic, &fb.resolved);
+    let found = if colour { choose_colour(c, &fb.resolved) } else { choose_fallback(c, weight, italic, &fb.resolved) };
     if fb.found.len() < MOST_FOUND {
-        fb.found.insert((c, weight, italic), found);
+        fb.found.insert((c, weight, italic, colour), found);
     }
     found
 }
@@ -1011,6 +1084,22 @@ fn refresh(fb: &mut Fallbacks) {
         fb.found.clear();
         fb.generation = Some(generation);
     }
+}
+
+fn choose_colour(c: char, resolved: &[(Vec<&'static FaceEntry>, usize)]) -> Option<&'static FaceEntry> {
+    let mut best: Option<(usize, &'static FaceEntry)> = None;
+    for (faces, score) in resolved {
+        if best.is_some_and(|(s, _)| s <= *score) {
+            continue;
+        }
+        if let Some(face) = faces.iter().copied().find(|f| f.colour && f.covers(c)) {
+            best = Some((*score, face));
+        }
+    }
+    if let Some((_, face)) = best {
+        return Some(face);
+    }
+    read().faces.iter().copied().find(|f| f.colour && f.covers(c))
 }
 
 fn choose_fallback(

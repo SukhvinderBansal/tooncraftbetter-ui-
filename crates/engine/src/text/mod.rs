@@ -3,8 +3,10 @@
 //! width lines wrap to), laid out from the layer's origin and drawn into its picture. The size,
 //! spacings, colours, stroke width and trim are keyable.
 
+pub mod colour;
 pub mod fonts;
 pub mod layout;
+pub mod shape;
 
 use serde_json::Value;
 

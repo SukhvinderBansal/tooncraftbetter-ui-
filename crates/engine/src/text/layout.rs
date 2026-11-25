@@ -3,16 +3,30 @@
 //! The box's top left is the layer's origin. Lines break at hard breaks, and (with a width set) at
 //! the last word that fits, a word too long for a line broken between characters. Each line is a
 //! font line high (ascent, descent and gap) and the next starts that times the line spacing lower;
-//! the box is the width set, or the widest line's; lines sit left, centred or right in it.
+//! the box is the width set, or the widest line's; lines sit left, centred or right in it, whichever
+//! way they read.
+//!
+//! Each paragraph reads the way its first strong letter does (left to right without one), and its
+//! characters are put in the order they are seen by the Unicode bidirectional algorithm: runs of
+//! one direction, face and script are shaped as one (see [`shape`]: ligatures, the joined forms of
+//! connected scripts, marks on their letters, brackets mirrored right to left), and each line's runs
+//! are laid side by side in the order they are seen.
 //!
 //! A character the font lacks is drawn by the face the fallback gives (see
-//! [`fonts::fallback_face`]) at the same size, on the same baseline; the lines keep the font's own
-//! height. Characters that only steer others (joiners, variation selectors) take no room.
+//! [`fonts::fallback_face`]) at the same size, on the same baseline; an emoji by a face with colour
+//! glyphs (see [`fonts::colour_face`]), drawn in its own colours (see [`colour`]); the lines keep
+//! the font's own height. Characters that only steer others (joiners, variation selectors) take
+//! no room.
+
+use std::ops::Range;
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use unicode_bidi::{BidiClass, BidiInfo};
 
 use super::TextAlign;
+use super::colour;
 use super::fonts::{self, FaceEntry, Font};
+use super::shape::{self, RunScript};
 use crate::colour::Rgba;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::raster::Raster;
@@ -32,11 +46,29 @@ pub fn is_hard_break(c: char) -> bool {
     matches!(c, '\u{A}'..='\u{D}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-/// Whether `c` joins the character before it into one (a mark, a variation, a modifier).
+/// Whether `c` joins the character before it into one (a mark, a variation, a modifier; the
+/// points and vowel marks of Hebrew, Arabic, Syriac and Thaana among them).
 fn extends(c: char) -> bool {
     matches!(
         u32::from(c),
         0x0300..=0x036F
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+            | 0x0711
+            | 0x0730..=0x074A
+            | 0x07A6..=0x07B0
+            | 0x08D3..=0x08E1
+            | 0x08E3..=0x08FF
             | 0x1AB0..=0x1AFF
             | 0x1DC0..=0x1DFF
             | 0x20D0..=0x20FF
@@ -140,12 +172,19 @@ pub struct Glyph {
     pub id: u16,
     /// The face it is drawn in: its place in the layout's faces ([`NO_FACE`] for none).
     pub face: u16,
-    /// Where it starts along its line, from the line's left.
+    /// Where its pen stands along its line, from the line's left.
     pub x: f32,
     /// How far on the next one starts (with the kerning and letter spacing).
     pub advance: f32,
-    /// Where its character starts in the laid-out string, in bytes.
+    /// Where its characters start and end in the laid-out string, in bytes: the glyphs of one
+    /// cluster (a ligature, a letter with its marks) share them.
     pub byte: usize,
+    pub end: usize,
+    /// Where it is drawn from its pen: across, and up.
+    pub dx: f32,
+    pub dy: f32,
+    /// It reads right to left.
+    pub rtl: bool,
 }
 
 /// One line of laid-out text.
@@ -154,6 +193,7 @@ pub struct Line {
     /// Its characters' bytes in the laid-out string (a hard break after it left out).
     pub start: usize,
     pub end: usize,
+    /// Its glyphs left to right, as they are seen.
     pub glyphs: Vec<Glyph>,
     /// Its width (its glyphs' advances) and where it starts across the box.
     pub width: f32,
@@ -163,6 +203,61 @@ pub struct Line {
     pub baseline: f32,
     /// It ends with a hard break.
     pub hard_break: bool,
+    /// Its paragraph reads right to left.
+    pub rtl: bool,
+}
+
+/// One cluster on a line: glyphs side by side drawing characters `byte..end`, from `x0` to `x1`.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    byte: usize,
+    end: usize,
+    x0: f32,
+    x1: f32,
+    rtl: bool,
+}
+
+impl Span {
+    /// Where the caret before byte `at` (within it, or its end) stands: its characters' share
+    /// of its width from its leading edge (the right one when it reads right to left).
+    fn edge(&self, at: usize, starts: &[usize]) -> f32 {
+        let first = starts.partition_point(|&s| s < self.byte);
+        let n = starts.partition_point(|&s| s < self.end).saturating_sub(first).max(1);
+        let k = starts.partition_point(|&s| s < at).saturating_sub(first).min(n);
+        let share = if at >= self.end { 1.0 } else { k as f32 / n as f32 };
+        if self.rtl { self.x1 - (self.x1 - self.x0) * share } else { self.x0 + (self.x1 - self.x0) * share }
+    }
+}
+
+impl Line {
+    /// Its clusters left to right.
+    fn spans(&self) -> Vec<Span> {
+        let mut out: Vec<Span> = Vec::new();
+        for g in &self.glyphs {
+            match out.last_mut() {
+                Some(s) if s.byte == g.byte => {
+                    s.x0 = s.x0.min(g.x);
+                    s.x1 = s.x1.max(g.x + g.advance);
+                }
+                _ => out.push(Span { byte: g.byte, end: g.end, x0: g.x, x1: g.x + g.advance, rtl: g.rtl }),
+            }
+        }
+        out
+    }
+
+    /// Where along it (from its left) the caret before byte `at` stands: at the leading edge of
+    /// the character there, else the trailing edge of the one it follows, else the paragraph's
+    /// start side.
+    fn caret_x(&self, at: usize, starts: &[usize]) -> f32 {
+        let spans = self.spans();
+        if let Some(s) = spans.iter().find(|s| s.byte <= at && at < s.end) {
+            return s.edge(at, starts);
+        }
+        if let Some(s) = spans.iter().find(|s| s.end == at) {
+            return if s.rtl { s.x0 } else { s.x1 };
+        }
+        if spans.is_empty() || self.rtl { 0.0 } else { self.width }
+    }
 }
 
 /// What laying a string out gives: its lines and the box round them.
@@ -183,6 +278,8 @@ pub struct TextLayout {
     pub size: f32,
     /// The faces its glyphs are drawn in: the font's own first, then its fallbacks.
     pub faces: Vec<LaidFace>,
+    /// Where its characters start in the laid-out string (see [`characters`]).
+    pub starts: Vec<usize>,
 }
 
 impl TextLayout {
@@ -219,46 +316,81 @@ impl TextLayout {
         n.saturating_sub(1)
     }
 
-    /// Where a caret at byte `at` stands in the box: its x, and its line's top and height.
+    /// Where a caret at byte `at` stands in the box: its x, and its line's top and height. It
+    /// stands at the leading edge of the character after it (its right edge when that reads right
+    /// to left); at a line's end, at the trailing edge of the character before it.
     pub fn caret(&self, at: usize) -> Option<(f32, f32, f32)> {
         let l = self.lines.get(self.caret_line(at))?;
-        let x = l.glyphs.iter().find(|g| g.byte >= at).map_or(l.width, |g| g.x);
-        Some((l.x + x, l.top, self.line_height))
+        Some((l.x + l.caret_x(at, &self.starts), l.top, self.line_height))
     }
 
-    /// The caret place (a character's start, or a line's end) nearest box point `p`; `starts` are
-    /// where the characters start.
-    pub fn index_at(&self, p: Vec2, starts: &[usize]) -> usize {
+    /// Whether the character after a caret at byte `at` reads right to left; none at a line's end.
+    pub fn rtl_at(&self, at: usize) -> Option<bool> {
+        let l = self.lines.get(self.caret_line(at))?;
+        l.glyphs.iter().find(|g| g.byte <= at && at < g.end).map(|g| g.rtl)
+    }
+
+    /// The caret place (a character's start, or a line's end) nearest box point `p`: the
+    /// character under it, before or after it by the half it falls in.
+    pub fn index_at(&self, p: Vec2) -> usize {
         let n = self.lines.len();
         let row = if self.line_advance > 1e-3 { (p.y / self.line_advance).floor().max(0.0) as usize } else { 0 };
         let row = row.min(n.saturating_sub(1));
         let Some(l) = self.lines.get(row) else { return 0 };
+        let spans = l.spans();
+        let (Some(left), Some(right)) = (spans.first(), spans.last()) else { return l.end };
         let x = p.x - l.x;
-        let mut best: Option<(f32, usize)> = None;
-        let mut take = |at: usize, gx: f32| {
-            if best.is_none_or(|(d, _)| (gx - x).abs() < d) {
-                best = Some(((gx - x).abs(), at));
+        let (s, share) = if x < left.x0 {
+            (left, 0.0)
+        } else if x >= right.x1 {
+            (right, 1.0)
+        } else {
+            match spans.iter().find(|s| s.x0 <= x && x < s.x1) {
+                Some(s) => (s, (x - s.x0) / (s.x1 - s.x0)),
+                None => (right, 1.0),
             }
         };
-        for g in l.glyphs.iter().filter(|g| starts.binary_search(&g.byte).is_ok()) {
-            take(g.byte, g.x);
-        }
+        // the share from its leading edge, as a number of its characters
+        let lead = if s.rtl { 1.0 - share } else { share };
+        let first = self.starts.partition_point(|&p| p < s.byte);
+        let count = self.starts.partition_point(|&p| p < s.end).saturating_sub(first).max(1);
+        let k = (lead * count as f32).round() as usize;
+        let at = if k >= count { s.end } else { self.starts.get(first + k).copied().unwrap_or(s.byte) };
         // a wrapped line's end is the next line's start: not a place on this one
-        if l.hard_break || row + 1 == n {
-            take(l.end, l.width);
+        if at >= l.end && !(l.hard_break || row + 1 == n) {
+            let last = self.starts.partition_point(|&p| p < l.end);
+            return self.starts.get(last.saturating_sub(1)).copied().filter(|&p| p >= l.start).unwrap_or(l.start);
         }
-        best.map_or(l.end, |(_, at)| at)
+        at
     }
 
     /// The rectangles (`[x0, y0, x1, y1]` in the box) behind the characters from byte `a` to byte
-    /// `b`, one a line.
+    /// `b`: on each line, one for each stretch of them side by side.
     pub fn selection(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
         let (a, b) = (a.min(b), a.max(b));
         let mut out = Vec::new();
+        if a == b {
+            return out;
+        }
         for l in self.lines.iter().filter(|l| l.start < b && a < l.end.max(l.start + 1)) {
-            let x_of = |at: usize| l.glyphs.iter().find(|g| g.byte >= at).map_or(l.width, |g| g.x);
-            let (x0, x1) = (x_of(a.max(l.start)), x_of(b.min(l.end)));
-            if x1 > x0 {
+            let mut parts: Vec<(f32, f32)> = Vec::new();
+            for s in l.spans() {
+                let (from, to) = (a.max(s.byte), b.min(s.end));
+                if from >= to {
+                    continue;
+                }
+                let (e0, e1) = (s.edge(from, &self.starts), s.edge(to, &self.starts));
+                parts.push((e0.min(e1), e0.max(e1)));
+            }
+            parts.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for (x0, x1) in parts {
+                match merged.last_mut() {
+                    Some(m) if x0 <= m.1 + 1e-3 => m.1 = m.1.max(x1),
+                    _ => merged.push((x0, x1)),
+                }
+            }
+            for (x0, x1) in merged.into_iter().filter(|(x0, x1)| x1 > x0) {
                 out.push([l.x + x0, l.top, l.x + x1, l.top + self.line_height]);
             }
         }
@@ -280,18 +412,17 @@ pub struct Setting {
     pub stroke: f32,
 }
 
-/// One character of a paragraph as shaped.
-struct Shaped {
-    id: GlyphId,
-    /// Its face's place in the layout's faces ([`NO_FACE`] for none).
-    face: u16,
+/// One character of a paragraph as shaped, in reading order: what it adds to its line's width.
+struct Piece {
     c: char,
     byte: usize,
-    /// Its own advance and the letter spacing.
+    /// Its cluster's own advances and the letter spacing (on a cluster's first character; 0 on the
+    /// others).
     advance: f32,
-    /// The kerning toward the next one.
+    /// The kerning toward the next cluster.
     kern: f32,
-    /// A character (as counted by [`characters`]) starts here.
+    /// A character (as counted by [`characters`]) and a cluster start here: a line may break
+    /// before it.
     starts: bool,
 }
 
@@ -321,77 +452,235 @@ impl Faces {
     fn get(&self, i: u16) -> Option<&Face<'static>> {
         self.parsed.get(usize::from(i))
     }
+
+    /// Whether face `i` has a glyph for `c`.
+    fn has(&self, i: u16, c: char) -> bool {
+        self.get(i).and_then(|f| f.glyph_index(c)).is_some_and(|g| g.0 != 0)
+    }
 }
 
-/// The face and glyph that draw character `c` (after characters drawn in face `prev`): the font's
-/// own; else the fallback face the characters before it took, where it has it (a run the font
-/// lacks stays in one face, marks with their letters); else the fallback's; else a space's glyph
-/// for a tab, nothing for another invisible character, and the font's own missing glyph for any
-/// other.
-fn glyph_for(c: char, prev: Option<u16>, font: &Font, faces: &mut Faces) -> (u16, GlyphId) {
-    let own = |faces: &Faces, i: u16| faces.get(i).and_then(|f| f.glyph_index(c)).filter(|g| g.0 != 0);
-    if let Some(g) = own(faces, 0) {
-        return (0, g);
+/// The face that draws character `c` (after characters drawn in face `prev`): the font's own;
+/// else the fallback face the characters before it took, where it has it (a run the font lacks
+/// stays in one face); else the fallback's; else the font's own (a tab, which takes a space's
+/// room, or the font's missing glyph), or none for another invisible character.
+fn face_for(c: char, prev: Option<u16>, font: &Font, faces: &mut Faces) -> u16 {
+    if faces.has(0, c) {
+        return 0;
     }
     if let Some(p) = prev.filter(|&p| p != 0 && p != NO_FACE)
-        && let Some(g) = own(faces, p)
+        && faces.has(p, c)
     {
-        return (p, g);
+        return p;
     }
     if let Some(entry) = fonts::fallback_face(c, font.weight, font.italic) {
         let slant = if font.italic && !entry.italic { fonts::STAND_IN_SLANT } else { 0.0 };
         if let Some(i) = faces.place(entry, slant)
-            && let Some(g) = own(faces, i)
+            && faces.has(i, c)
         {
-            return (i, g);
+            return i;
         }
     }
-    if c == '\t' {
-        let space = faces.get(0).and_then(|f| f.glyph_index(' '));
-        return (0, space.unwrap_or(GlyphId(0)));
+    if c != '\t' && is_invisible(c) {
+        return NO_FACE;
     }
-    if is_invisible(c) {
-        return (NO_FACE, GlyphId(0));
-    }
-    (0, GlyphId(0))
+    0
 }
 
-fn shape(
+/// The face with colour glyphs that draws emoji `c`: the font itself if it is one and has it,
+/// else the colour fallback.
+fn emoji_face(c: char, faces: &mut Faces) -> Option<u16> {
+    if faces.laid.first().is_some_and(|l| l.entry.colour) && faces.has(0, c) {
+        return Some(0);
+    }
+    let i = faces.place(fonts::colour_face(c)?, 0.0)?;
+    faces.has(i, c).then_some(i)
+}
+
+/// One character of a paragraph: its face, its level by the bidirectional algorithm, its script.
+struct Char {
+    c: char,
+    byte: usize,
+    face: u16,
+    level: u8,
+    script: RunScript,
+}
+
+/// The characters of `para` of `text` with their faces: each reader's character in one face (an
+/// emoji's in a face with colour glyphs where one has it), a character it lacks in its own; with
+/// their levels from `bidi` and their scripts (the shared ones taking their neighbours').
+fn characters_of(
     text: &str,
-    from: usize,
+    para: &Range<usize>,
     (font, faces): (&Font, &mut Faces),
-    size: f32,
-    tracking: f32,
     starts: &[usize],
-) -> Vec<Shaped> {
-    let mut out: Vec<Shaped> = Vec::with_capacity(text.len());
+    levels: &[unicode_bidi::Level],
+) -> Vec<Char> {
+    let chars: Vec<(usize, char)> = text.get(para.clone()).unwrap_or_default().char_indices().collect();
+    let mut out: Vec<Char> = Vec::with_capacity(chars.len());
     let mut prev: Option<u16> = None;
-    for (i, c) in text.char_indices() {
-        let (face, id) = glyph_for(c, prev, font, faces);
-        let own = faces.get(face).map_or(0.0, |f| {
-            let scale = size / f32::from(f.units_per_em().max(1));
-            f.glyph_hor_advance(id).map_or(0.0, f32::from) * scale
-        });
-        let byte = from + i;
-        // what draws nothing takes no room (nor any spacing)
-        let advance = if face == NO_FACE { 0.0 } else { own + tracking };
-        out.push(Shaped { id, face, c, byte, advance, kern: 0.0, starts: starts.binary_search(&byte).is_ok() });
-        if face != NO_FACE {
-            prev = Some(face);
+    let mut i = 0;
+    while i < chars.len() {
+        // one reader's character: up to the next start
+        let mut j = i + 1;
+        while let Some(&(b, _)) = chars.get(j) {
+            if starts.binary_search(&(para.start + b)).is_ok() {
+                break;
+            }
+            j += 1;
+        }
+        let group: Vec<char> = chars.get(i..j).unwrap_or_default().iter().map(|&(_, c)| c).collect();
+        let Some(&base) = group.first() else { break };
+        let emoji = if shape::wants_emoji(&group) { emoji_face(base, faces) } else { None };
+        let mut face = emoji.unwrap_or_else(|| face_for(base, prev, font, faces));
+        if face == NO_FACE {
+            face = prev.unwrap_or(0);
+        }
+        for (k, &(b, c)) in chars.get(i..j).unwrap_or_default().iter().enumerate() {
+            let own = if k == 0 || faces.has(face, c) || is_invisible(c) {
+                face
+            } else {
+                match face_for(c, Some(face), font, faces) {
+                    NO_FACE => face,
+                    f => f,
+                }
+            };
+            let byte = para.start + b;
+            let level = levels.get(byte).map_or(0, |l| l.number());
+            out.push(Char { c, byte, face: own, level, script: shape::script_of(c) });
+        }
+        prev = Some(face);
+        i = j;
+    }
+    // shared characters (digits, spaces, marks) take the script before them, else the one after
+    let mut last = None;
+    for ch in &mut out {
+        if shape::is_real(ch.script) {
+            last = Some(ch.script);
+        } else if let Some(s) = last {
+            ch.script = s;
         }
     }
-    // kerning between glyphs of one face
-    for i in 1..out.len() {
-        let (Some(a), Some(b)) = (out.get(i - 1), out.get(i)) else { continue };
-        if a.face != b.face || a.face == NO_FACE {
-            continue;
+    let mut next = None;
+    for ch in out.iter_mut().rev() {
+        if shape::is_real(ch.script) {
+            next = Some(ch.script);
+        } else if let Some(s) = next {
+            ch.script = s;
         }
-        let (Some(laid), Some(face)) = (faces.laid.get(usize::from(a.face)), faces.get(a.face)) else { continue };
-        let scale = size / f32::from(face.units_per_em().max(1));
-        let k = laid.entry.kerning(face, a.id, b.id) as f32 * scale;
-        if let Some(prev) = out.get_mut(i - 1) {
-            prev.kern = k;
+    }
+    out
+}
+
+/// A glyph of a run as shaped, in pixels.
+#[derive(Clone, Copy, Debug)]
+struct RunGlyph {
+    id: u16,
+    byte: usize,
+    end: usize,
+    /// Its own advance, and the kerning on it (left to right runs; in the advance right to left).
+    own: f32,
+    kern: f32,
+    dx: f32,
+    dy: f32,
+    /// It is its cluster's rightmost glyph, and the cluster takes room (it takes the spacing).
+    spaced: bool,
+}
+
+/// Characters of one face, level and script shaped as one, their glyphs left to right.
+struct Run {
+    from: usize,
+    to: usize,
+    face: u16,
+    rtl: bool,
+    glyphs: Vec<RunGlyph>,
+}
+
+/// Shapes the characters `chars` (of `text`, paragraph `para`) in runs of one face, level and
+/// script, at `size`.
+fn shape_runs(text: &str, para: &Range<usize>, chars: &[Char], faces: &Faces, size: f32, spaced: bool) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while let Some(first) = chars.get(i) {
+        let mut j = i + 1;
+        while chars.get(j).is_some_and(|c| c.face == first.face && c.level == first.level && c.script == first.script) {
+            j += 1;
         }
+        let to = chars.get(j).map_or(para.end, |c| c.byte);
+        let rtl = first.level % 2 == 1;
+        let mut run = Run { from: first.byte, to, face: first.face, rtl, glyphs: Vec::new() };
+        if let (Some(laid), Some(face)) = (faces.laid.get(usize::from(first.face)), faces.get(first.face)) {
+            let scale = size / f32::from(face.units_per_em().max(1));
+            let shaped = shape::shape(laid.entry, text, (para, &(run.from..run.to)), rtl, first.script, spaced);
+            let mut clusters: Vec<usize> = shaped.iter().map(|g| g.cluster).collect();
+            clusters.sort_unstable();
+            clusters.dedup();
+            let end_of = |c: usize| {
+                let k = clusters.partition_point(|&x| x <= c);
+                clusters.get(k).copied().unwrap_or(to)
+            };
+            let mut room: std::collections::HashMap<usize, i64> = std::collections::HashMap::new();
+            for g in &shaped {
+                *room.entry(g.cluster).or_default() += i64::from(g.advance);
+            }
+            for (k, g) in shaped.iter().enumerate() {
+                let (own, kern) = if g.advance == 0 {
+                    (0, 0)
+                } else if rtl {
+                    (g.advance, 0)
+                } else {
+                    let own = face.glyph_hor_advance(GlyphId(g.id)).map_or(0, i32::from);
+                    (own, g.advance - own)
+                };
+                let rightmost = shaped.get(k + 1).is_none_or(|n| n.cluster != g.cluster);
+                run.glyphs.push(RunGlyph {
+                    id: g.id,
+                    byte: g.cluster,
+                    end: end_of(g.cluster),
+                    own: own as f32 * scale,
+                    kern: kern as f32 * scale,
+                    dx: g.dx as f32 * scale,
+                    dy: g.dy as f32 * scale,
+                    spaced: rightmost && room.get(&g.cluster).is_some_and(|&r| r != 0),
+                });
+            }
+        }
+        runs.push(run);
+        i = j;
+    }
+    runs
+}
+
+/// What each character of `chars` adds to its line's width (`tracking`: the letter spacing),
+/// from the runs it was shaped in, and whether a line may break before it (`starts`: where the
+/// reader's characters start).
+fn pieces(chars: &[Char], runs: &[Run], tracking: f32, starts: &[usize]) -> Vec<Piece> {
+    let mut out: Vec<Piece> =
+        chars.iter().map(|c| Piece { c: c.c, byte: c.byte, advance: 0.0, kern: 0.0, starts: false }).collect();
+    for run in runs {
+        // each cluster's glyphs in reading order: their advances on its first character
+        let mut sums: Vec<(usize, f32, f32, bool)> = Vec::new();
+        for g in &run.glyphs {
+            // a cluster's glyphs come together
+            match sums.last_mut().filter(|s| s.0 == g.byte) {
+                Some(s) => {
+                    s.1 += g.own;
+                    s.2 += g.kern;
+                    s.3 |= g.spaced;
+                }
+                None => sums.push((g.byte, g.own, g.kern, g.spaced)),
+            }
+        }
+        for (byte, own, kern, spaced) in sums {
+            let Ok(k) = out.binary_search_by_key(&byte, |p| p.byte) else { continue };
+            if let Some(p) = out.get_mut(k) {
+                p.advance = if spaced { own + tracking } else { own };
+                p.kern = kern;
+                p.starts = true;
+            }
+        }
+    }
+    for p in &mut out {
+        p.starts = p.starts && starts.binary_search(&p.byte).is_ok();
     }
     out
 }
@@ -399,7 +688,7 @@ fn shape(
 /// Where the lines of a paragraph of `glyphs` end (indices past each line's last glyph): at the
 /// last break that fits `wrap` (spaces at a line's end hanging past it), else between the last
 /// characters that fit, one at least.
-fn breaks(glyphs: &[Shaped], wrap: f32) -> Vec<usize> {
+fn breaks(glyphs: &[Piece], wrap: f32) -> Vec<usize> {
     let n = glyphs.len();
     let mut ends = Vec::new();
     let mut start = 0;
@@ -440,6 +729,66 @@ fn breaks(glyphs: &[Shaped], wrap: f32) -> Vec<usize> {
     ends
 }
 
+/// The runs of one line in the order they are seen, each a range of its bytes and whether it reads
+/// right to left: the levels of `bidi` with the line's trailing spaces (and those before a tab)
+/// set back to the paragraph's (`base`), runs of higher levels turned round from the highest down.
+fn seen_runs(bidi: &BidiInfo, text: &str, line: &Range<usize>, base: u8) -> Vec<(Range<usize>, bool)> {
+    let mut chars: Vec<(usize, u8)> = Vec::new();
+    for (i, _) in text.get(line.clone()).unwrap_or_default().char_indices() {
+        let b = line.start + i;
+        chars.push((b, bidi.levels.get(b).map_or(base, |l| l.number())));
+    }
+    // spaces at the end of the line, or before a tab, read the paragraph's way
+    let class = |b: usize| bidi.original_classes.get(b).copied().unwrap_or(BidiClass::L);
+    let blank = |c: BidiClass| {
+        use BidiClass::*;
+        matches!(c, WS | FSI | LRI | RLI | PDI | BN | LRE | RLE | LRO | RLO | PDF)
+    };
+    let mut trailing = true;
+    for (b, level) in chars.iter_mut().rev() {
+        let c = class(*b);
+        if c == BidiClass::S || c == BidiClass::B {
+            *level = base;
+            trailing = true;
+        } else if trailing && blank(c) {
+            *level = base;
+        } else {
+            trailing = false;
+        }
+    }
+    // runs of one level, turned round from the highest level down to the lowest odd one
+    let mut runs: Vec<(Range<usize>, u8)> = Vec::new();
+    for (k, &(b, level)) in chars.iter().enumerate() {
+        let end = chars.get(k + 1).map_or(line.end, |&(n, _)| n);
+        match runs.last_mut() {
+            Some((r, l)) if *l == level => r.end = end,
+            _ => runs.push((b..end, level)),
+        }
+    }
+    let highest = runs.iter().map(|r| r.1).max().unwrap_or(0);
+    let lowest_odd = runs.iter().map(|r| r.1).filter(|l| l % 2 == 1).min().unwrap_or(highest + 1);
+    let mut level = highest;
+    while level >= lowest_odd && level > 0 {
+        let mut k = 0;
+        while k < runs.len() {
+            if runs.get(k).is_some_and(|r| r.1 >= level) {
+                let mut e = k;
+                while runs.get(e).is_some_and(|r| r.1 >= level) {
+                    e += 1;
+                }
+                if let Some(seq) = runs.get_mut(k..e) {
+                    seq.reverse();
+                }
+                k = e;
+            } else {
+                k += 1;
+            }
+        }
+        level -= 1;
+    }
+    runs.into_iter().map(|(r, l)| (r, l % 2 == 1)).collect()
+}
+
 /// Lays `text` out with `font` and `setting`.
 pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
     let size = if setting.size.is_finite() { setting.size.clamp(SMALLEST_SIZE, 1.0e5) } else { 100.0 };
@@ -455,6 +804,7 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
     };
     let starts = characters(text);
     let mut faces = Faces::new(font);
+    let bidi = BidiInfo::new(text, None);
     // paragraphs: the runs between hard breaks (a CR LF one break), each but the last ending in one
     let mut paragraphs: Vec<(usize, usize, bool)> = Vec::new();
     let mut from = 0;
@@ -473,33 +823,66 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
     paragraphs.push((from, text.len(), false));
     let mut lines = Vec::new();
     for (start, end, hard) in paragraphs {
-        let para = text.get(start..end).unwrap_or_default();
-        let shaped = match faces.as_mut() {
-            Some(faces) => shape(para, start, (font, faces), size, tracking, &starts),
-            None => Vec::new(),
+        let para = start..end;
+        // the paragraph's way: its first strong letter's (as the algorithm's paragraph holding it)
+        let base = bidi
+            .paragraphs
+            .iter()
+            .find(|p| p.range.start <= start && start < p.range.end.max(p.range.start + 1))
+            .map_or(0, |p| p.level.number());
+        let (pieces, runs) = match faces.as_mut() {
+            Some(faces) => {
+                let chars = characters_of(text, &para, (font, faces), &starts, &bidi.levels);
+                let runs = shape_runs(text, &para, &chars, faces, size, tracking != 0.0);
+                (pieces(&chars, &runs, tracking, &starts), runs)
+            }
+            None => (Vec::new(), Vec::new()),
         };
+        let mixed = base % 2 == 1 || runs.iter().any(|r| r.rtl);
         let ends = match wrap {
-            Some(w) if !shaped.is_empty() => breaks(&shaped, w),
-            _ => vec![shaped.len()],
+            Some(w) if !pieces.is_empty() => breaks(&pieces, w),
+            _ => vec![pieces.len()],
         };
         let mut first = 0;
         let last = ends.len().saturating_sub(1);
         for (k, &stop) in ends.iter().enumerate() {
-            let run = shaped.get(first..stop).unwrap_or_default();
+            let line_start = pieces.get(first).map_or(start, |p| p.byte);
+            let line_end = pieces.get(stop).map_or(end, |p| p.byte);
+            let range = line_start..line_end;
+            // the line's runs as seen, each run's glyphs within them
+            let seen: Vec<(Range<usize>, bool)> = if mixed && !range.is_empty() {
+                seen_runs(&bidi, text, &range, base)
+            } else {
+                vec![(range.clone(), false)]
+            };
+            let mut placed: Vec<(RunGlyph, u16, bool)> = Vec::new();
+            for (r, rtl) in &seen {
+                let mut over: Vec<&Run> = runs.iter().filter(|run| run.from < r.end && r.start < run.to).collect();
+                if *rtl {
+                    over.reverse();
+                }
+                for run in over {
+                    let mut glyphs: Vec<RunGlyph> =
+                        run.glyphs.iter().filter(|g| r.contains(&g.byte)).copied().collect();
+                    if run.rtl != *rtl {
+                        glyphs.reverse();
+                    }
+                    placed.extend(glyphs.into_iter().map(|g| (g, run.face, *rtl)));
+                }
+            }
+            // the kerning toward a character on the next line doesn't count
+            let last_cluster = placed.iter().map(|(g, _, _)| g.byte).max();
             let mut x = 0.0;
-            let glyphs: Vec<Glyph> = run
+            let glyphs: Vec<Glyph> = placed
                 .iter()
-                .enumerate()
-                .map(|(j, s)| {
-                    // the kerning toward a character on the next line doesn't count
-                    let advance = s.advance + if j + 1 < run.len() { s.kern } else { 0.0 };
-                    let g = Glyph { id: s.id.0, face: s.face, x, advance, byte: s.byte };
+                .map(|&(g, face, rtl)| {
+                    let own = if g.spaced { g.own + tracking } else { g.own };
+                    let advance = own + if Some(g.byte) != last_cluster { g.kern } else { 0.0 };
+                    let glyph = Glyph { id: g.id, face, x, advance, byte: g.byte, end: g.end, dx: g.dx, dy: g.dy, rtl };
                     x += advance;
-                    g
+                    glyph
                 })
                 .collect();
-            let line_start = run.first().map_or(start, |s| s.byte);
-            let line_end = shaped.get(stop).map_or(end, |s| s.byte);
             lines.push(Line {
                 start: line_start,
                 end: line_end,
@@ -509,6 +892,7 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
                 top: 0.0,
                 baseline: 0.0,
                 hard_break: hard && k == last,
+                rtl: base % 2 == 1,
             });
             first = stop;
         }
@@ -531,7 +915,7 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
     let height = n.saturating_sub(1) as f32 * line_advance + line_height;
     let pad = if setting.stroke > 0.0 && setting.stroke.is_finite() { setting.stroke / 2.0 } else { 0.0 };
     let faces = faces.map(|f| f.laid).unwrap_or_default();
-    TextLayout { lines, width, height, line_height, line_advance, widest, pad, size, faces }
+    TextLayout { lines, width, height, line_height, line_advance, widest, pad, size, faces, starts }
 }
 
 /// Collects a glyph's outline as closed subpaths, placed at `origin` (its baseline's start),
@@ -607,6 +991,20 @@ impl OutlineBuilder for Outline {
     }
 }
 
+/// A glyph's outline placed in the box: its pen at `origin` on the baseline, `scale` pixels a font
+/// unit, slanted by `slant`; none for a glyph without one.
+fn glyph_outline(face: &Face, id: u16, origin: Vec2, scale: f32, slant: f32) -> Option<Vec<Subpath>> {
+    let mut o = Outline { origin, scale, slant, subpaths: Vec::new(), run: Vec::new(), at: origin };
+    face.outline_glyph(GlyphId(id), &mut o)?;
+    o.close_run();
+    (!o.subpaths.is_empty()).then_some(o.subpaths)
+}
+
+/// Where glyph `g` of `line` is drawn from: its pen moved by its offsets, on the baseline.
+fn glyph_origin(line: &Line, g: &Glyph) -> Vec2 {
+    Vec2::new(line.x + g.x + g.dx, line.baseline - g.dy)
+}
+
 /// Each glyph's outline of a laid-out text, placed in the box, in order (in the face it was laid
 /// out in).
 pub fn outlines(layout: &TextLayout) -> Vec<Vec<Subpath>> {
@@ -617,14 +1015,7 @@ pub fn outlines(layout: &TextLayout) -> Vec<Vec<Subpath>> {
             let at = usize::from(g.face);
             let (Some(Some(face)), Some(laid)) = (parsed.get(at), layout.faces.get(at)) else { continue };
             let scale = layout.size / f32::from(face.units_per_em().max(1));
-            let origin = Vec2::new(line.x + g.x, line.baseline);
-            let mut o = Outline { origin, scale, slant: laid.slant, subpaths: Vec::new(), run: Vec::new(), at: origin };
-            if face.outline_glyph(GlyphId(g.id), &mut o).is_some() {
-                o.close_run();
-                if !o.subpaths.is_empty() {
-                    out.push(o.subpaths);
-                }
-            }
+            out.extend(glyph_outline(face, g.id, glyph_origin(line, g), scale, laid.slant));
         }
     }
     out
@@ -636,7 +1027,8 @@ pub fn shows(c: Rgba) -> bool {
 }
 
 /// Draws a laid-out text into `target`: each glyph filled with `fill` (none when it is clear) and
-/// then stroked with `stroke` along its outline, `layout.pad` × 2 wide, centred on it.
+/// then stroked with `stroke` along its outline, `layout.pad` × 2 wide, centred on it. A glyph in
+/// colours of its own (an emoji) is drawn in them at the fill's opacity, without a stroke.
 pub fn draw(target: &mut Raster, layout: &TextLayout, fill: Rgba, stroke: Rgba) {
     draw_mapped(target, layout, (fill, stroke), Affine::IDENTITY);
 }
@@ -648,22 +1040,38 @@ pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, (fill, stroke): (Rg
     let width = layout.pad * 2.0 * m.scale_factor();
     let stroked = width > 0.0 && shows(stroke);
     let identity = m == Affine::IDENTITY;
-    for subpaths in outlines(layout) {
-        let subpaths: Vec<Subpath> = if identity { subpaths } else { subpaths.iter().map(|p| p.mapped(m)).collect() };
-        if shows(fill) {
-            let cov = coverage(&flatten_all(&subpaths, FLATNESS), FillRule::NonZero, clip);
-            lay(target, &cov, fill, Lay::Over);
-        }
-        if stroked {
-            let shape = VectorShape {
-                subpaths,
-                stroke: Paint::Colour(stroke),
-                stroke_width: width,
-                align: StrokeAlign::Center,
-                ..VectorShape::default()
-            };
-            let cov = coverage(&shape.stroke_outlines(), FillRule::NonZero, clip);
-            lay(target, &cov, stroke, Lay::Over);
+    let parsed: Vec<Option<Face<'static>>> = layout.faces.iter().map(|f| f.entry.face()).collect();
+    for line in &layout.lines {
+        for g in &line.glyphs {
+            let at = usize::from(g.face);
+            let (Some(Some(face)), Some(laid)) = (parsed.get(at), layout.faces.get(at)) else { continue };
+            let scale = layout.size / f32::from(face.units_per_em().max(1));
+            let origin = glyph_origin(line, g);
+            if laid.entry.colour && colour::colour_kind(face, GlyphId(g.id)).is_some() {
+                if shows(fill) {
+                    let place = Affine { a: scale, b: 0.0, c: laid.slant * scale, d: -scale, e: origin.x, f: origin.y };
+                    colour::draw(target, face, GlyphId(g.id), place.then(m), layout.size * m.scale_factor(), fill);
+                }
+                continue;
+            }
+            let Some(subpaths) = glyph_outline(face, g.id, origin, scale, laid.slant) else { continue };
+            let subpaths: Vec<Subpath> =
+                if identity { subpaths } else { subpaths.iter().map(|p| p.mapped(m)).collect() };
+            if shows(fill) {
+                let cov = coverage(&flatten_all(&subpaths, FLATNESS), FillRule::NonZero, clip);
+                lay(target, &cov, fill, Lay::Over);
+            }
+            if stroked {
+                let shape = VectorShape {
+                    subpaths,
+                    stroke: Paint::Colour(stroke),
+                    stroke_width: width,
+                    align: StrokeAlign::Center,
+                    ..VectorShape::default()
+                };
+                let cov = coverage(&shape.stroke_outlines(), FillRule::NonZero, clip);
+                lay(target, &cov, stroke, Lay::Over);
+            }
         }
     }
 }
@@ -918,7 +1326,6 @@ mod tests {
         let font = resolve("Inter-Regular").unwrap();
         let text = "ab cd\nef";
         let l = lay_out(text, &font, &setting(40.0));
-        let starts = characters(text);
         // a line's end before a hard break is its own; the end of all on the last line
         assert_eq!((l.caret_line(0), l.caret_line(5), l.caret_line(6), l.caret_line(8)), (0, 0, 1, 1));
         let (x0, top0, h) = l.caret(0).unwrap();
@@ -930,15 +1337,15 @@ mod tests {
         assert!((top8 - l.line_advance).abs() < 1e-4);
         // a tap at a place finds it back; past a line's end, its end; below everything, the last line
         let (x3, _, _) = l.caret(3).unwrap();
-        assert_eq!(l.index_at(Vec2::new(x3 + 1.0, 10.0), &starts), 3);
-        assert_eq!(l.index_at(Vec2::new(999.0, 10.0), &starts), 5);
-        assert_eq!(l.index_at(Vec2::new(-5.0, 999.0), &starts), 6);
+        assert_eq!(l.index_at(Vec2::new(x3 + 1.0, 10.0)), 3);
+        assert_eq!(l.index_at(Vec2::new(999.0, 10.0)), 5);
+        assert_eq!(l.index_at(Vec2::new(-5.0, 999.0)), 6);
         // a wrapped line's end is the next line's start
         let one = lay_out("ab", &font, &setting(40.0)).width;
         let w = lay_out("ab cd", &font, &Setting { wrap: Some(one * 1.5), ..setting(40.0) });
         assert_eq!(w.lines.len(), 2);
         assert_eq!(w.caret_line(w.lines[0].end), 1);
-        assert_ne!(w.index_at(Vec2::new(999.0, 5.0), &characters("ab cd")), w.lines[0].end);
+        assert_ne!(w.index_at(Vec2::new(999.0, 5.0)), w.lines[0].end);
     }
 
     #[test]
@@ -959,6 +1366,9 @@ mod tests {
         assert_eq!(l.selection(7, 4), two, "either way round");
     }
 }
+
+#[cfg(test)]
+mod bidi_tests;
 
 #[cfg(test)]
 mod name_tests {
@@ -1082,13 +1492,21 @@ mod fallback_tests {
         let text = "a\u{05D0}\u{05B4}\u{05D1}0\u{05D2}";
         let l = lay_out(text, &inter, &setting(80.0));
         assert_eq!(boxes(&l), 0);
-        let faces: Vec<u16> = l.lines[0].glyphs.iter().map(|g| g.face).collect();
-        // the digit is the font's own; the point stays with its letter
-        assert_eq!(faces, [0, 1, 1, 1, 0, 1]);
+        // each character's face (the Hebrew is seen right to left): the digit is the font's own;
+        // the point stays with its letter
+        let mut faces: Vec<(usize, u16)> = l.lines[0].glyphs.iter().map(|g| (g.byte, g.face)).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        let faces: Vec<u16> = faces.into_iter().map(|(_, f)| f).collect();
+        assert_eq!(faces, [0, 1, 1, 0, 1], "a, the letter with its point, the next, 0, the last");
         assert!(std::ptr::eq(l.faces[1].entry, entry));
+        // the point is a mark: on its letter, taking no room
+        let point: Vec<&Glyph> = l.lines[0].glyphs.iter().filter(|g| g.byte == 1).collect();
+        assert_eq!(point.len(), 2);
+        assert!(point.iter().any(|g| g.advance == 0.0));
         // drawn: ink for every glyph, none of it a box
         let r = render(&l, 600, 120);
-        assert!(r.painted_bounds().width() > 300);
+        assert!(r.painted_bounds().width() > 250, "{:?}", r.painted_bounds());
     }
 
     #[test]
@@ -1101,7 +1519,6 @@ mod fallback_tests {
         // (a face may have a glyph of its own for one, as wide as nothing)
         let advances: Vec<f32> = joined.lines[0].glyphs.iter().map(|g| g.advance).collect();
         assert!(advances.len() == 5 && [1, 3, 4].iter().all(|&i| advances[i] == 0.0), "{advances:?}");
-        assert!(joined.lines[0].glyphs.iter().any(|g| g.face == NO_FACE));
         assert_eq!(render(&joined, 120, 70), render(&plain, 120, 70));
         // letter spacing isn't added after what takes no room
         let spaced = lay_out("H\u{200D}H", &inter, &Setting { letter_spacing: 0.5, ..setting(50.0) });

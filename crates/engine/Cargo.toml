@@ -16,5 +16,11 @@ miniz_oxide = { workspace = true }
 i_overlay = { workspace = true }
 # Mesh effects: the Delaunay triangles between their points.
 delaunator = { workspace = true }
-# Text layers' fonts: their glyphs, metrics, names and pair kerning.
-ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+# Text layers' fonts: their glyphs, metrics, names, colour layers and pictures. (Variable fonts on:
+# another crate of the desktop build turns it on, and it changes the colour tables' calls.)
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "variable-fonts"] }
+# Text layers' shaping (ligatures, joining forms, marks, kerning), the bidirectional algorithm and
+# each character's script.
+harfrust = { version = "0.12", default-features = false, features = ["std"] }
+unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
+unicode-script = "0.5"

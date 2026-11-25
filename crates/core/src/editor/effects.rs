@@ -602,6 +602,13 @@ impl Editor {
         done
     }
 
+    /// Whether one of the effects of the tab shown (`row`: the row's) is picked: the Properties
+    /// panel then shows only the Effects card and that effect's own cards (none for an effect with
+    /// no settings), the Blending and Transform cards and the rest coming back once none is.
+    pub fn effect_picked(&self, row: bool) -> bool {
+        self.effects(row).iter().any(|e| e.selected)
+    }
+
     /// Selects effect `id` (its settings card shows), or none. A rig picks the bone tool (which
     /// gives way to the transform tool once no rig is selected).
     pub fn select_effect(&mut self, id: Option<Id>) {
@@ -1154,5 +1161,41 @@ mod tests {
         assert_eq!(text(1.0, Format::Turns), "1 turns per second");
         assert_eq!(decimals(-10.0, 2), "-10");
         assert_eq!(decimals(0.126, 2), "0.13");
+    }
+
+    #[test]
+    fn a_picked_effect_leaves_the_panel_to_its_own_cards() {
+        let mut e = editor();
+        // added, an effect is picked: the panel shows the Effects card and its cards alone
+        assert!(e.add_effect(false, effects::ORIENT));
+        assert!(e.effect_picked(false));
+        // Orient has no settings: nothing after the Effects card at all
+        assert!(e.effect_cards(false).is_empty());
+        // the row's tab has none picked of its own
+        assert!(!e.effect_picked(true));
+        // none picked: Blending and Transform come back
+        e.select_effect(None);
+        assert!(!e.effect_picked(false));
+        let id = e.effects(false)[0].id;
+        e.select_effect(Some(id));
+        assert!(e.effect_picked(false));
+    }
+
+    #[test]
+    fn a_row_with_no_drawing_on_the_frame_shows_an_empty_panel() {
+        let mut e = editor();
+        // frame 1 holds the new project's drawing: tabs and cards
+        assert!(!e.properties_blank());
+        assert_eq!(e.property_tabs().len(), 2);
+        // frame 3 holds none: the header alone
+        e.go_to_frame(3);
+        assert!(e.properties_blank());
+        // a drawing there: back again
+        assert!(e.add_drawing());
+        assert!(!e.properties_blank());
+        // a group of rows and the camera are never blank
+        assert!(e.add_camera());
+        e.go_to_frame(9);
+        assert!(e.camera_selected() && !e.properties_blank());
     }
 }

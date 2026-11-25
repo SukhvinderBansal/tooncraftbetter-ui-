@@ -430,6 +430,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     cells_scene(&session, scene, (pw as f32, ph as f32));
     sound_scene(&session, &mut state, scene);
     video_scene(&session, &mut state, scene);
+    gesture_scene(&session, scene, scale);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
         let header = h - tooncraft_core::chrome::timeline_height(2, true);
@@ -2127,6 +2128,43 @@ fn brush_scene(session: &Session, state: &mut UiState, scene: &str) {
             session.set_editor_toggle(Control::DualEnabled, true);
         }
         _ => {}
+    }
+}
+
+/// The canvas's gestures over a new project (as the reference's landscape captures, 1133x744):
+/// `flip` (three fingers moved 30.5 points down from frame 1, the timeline folded: the wheel on
+/// frame 4), `flip-open` (the same with the timeline open), `tool-banner` (the eraser and then the
+/// brush picked from the bar: "Brush Tool" over the canvas, the timeline folded).
+fn gesture_scene(session: &Session, scene: &str, scale: f32) {
+    if !matches!(scene, "flip" | "flip-open" | "tool-banner") {
+        return;
+    }
+    open_new_project(session);
+    session.set_timeline_expanded(scene == "flip-open");
+    if scene == "tool-banner" {
+        session.tap_tool(tooncraft_core::Tool::Eraser);
+        session.tap_tool(tooncraft_core::Tool::Brush);
+        return;
+    }
+    let finger = |id: u64, phase: Phase, x: f32, y: f32| {
+        session.pointer(PointerEvent {
+            id,
+            phase,
+            kind: PointerKind::Touch,
+            x: x * scale,
+            y: y * scale,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: 0.0,
+        });
+    };
+    for (id, x) in [(1, 400.0), (2, 450.0), (3, 500.0)] {
+        finger(id, Phase::Down, x, 300.0);
+    }
+    for (id, x) in [(1, 400.0), (2, 450.0), (3, 500.0)] {
+        finger(id, Phase::Move, x, 330.5);
     }
 }
 

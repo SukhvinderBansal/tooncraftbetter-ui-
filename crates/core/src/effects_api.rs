@@ -9,6 +9,11 @@ use crate::editor::{EffectCard, EffectControl, EffectGroup, EffectInfo};
 
 #[uniffi::export]
 impl Session {
+    /// Whether an effect of the tab shown is picked: the panel then ends with its cards.
+    pub fn effect_picked(&self, row: bool) -> bool {
+        self.edit(|e| e.effect_picked(row))
+    }
+
     /// The Effects card's rows, in the order the effects run.
     pub fn effects(&self, row: bool) -> Vec<EffectInfo> {
         self.edit(|e| e.effects(row))

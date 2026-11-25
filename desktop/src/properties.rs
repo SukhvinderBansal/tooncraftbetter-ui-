@@ -619,6 +619,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     if crate::guides::page(ui, session, state, panel) {
         return;
     }
+    // a row with no drawing on the frame: the header alone
+    if session.properties_blank() {
+        return;
+    }
     let tabs =
         Rect::from_min_size(pos2(panel.left() + 7.0, panel.top() + 50.0), vec2(chrome::PANEL_WIDTH - 14.0, 32.0));
     // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs
@@ -664,12 +668,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         bone_bindings_page(ui, session, state, panel);
         return;
     }
-    let top = k::first_card_top(if alone { tabs.top() } else { tabs.bottom() });
+    let top = if alone { k::first_card_top_untabbed(tabs.top()) } else { k::first_card_top(tabs.bottom()) };
     // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
     // (with a parallax in the scene) Parallax
     if session.camera_selected() {
         let y = k::next_card_top(crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, true));
-        if y >= panel.bottom() {
+        // a picked effect: its own cards close the panel
+        if y >= panel.bottom() || session.effect_picked(true) {
             return;
         }
         let mut y = crate::transform::card(ui, session, state, panel.left() + 7.0, y, w);
@@ -687,6 +692,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         return;
     }
     let y = k::next_card_top(crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation));
+    // a picked effect: its own cards close the panel (Blending and Transform come back without)
+    if session.effect_picked(animation) {
+        return;
+    }
     let blending =
         Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, k::card_height(k::SLIDER_ROW + k::CARD_ROW)));
     if blending.top() > panel.bottom() {

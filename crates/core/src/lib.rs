@@ -94,6 +94,7 @@ pub use editor::guides::{
 };
 pub use editor::pipette::{PipetteLooks, PipetteLoupe};
 pub use editor::sound::SoundCard;
+pub use editor::tool_banner::ToolBanner;
 pub use editor::video::VideoRefusal;
 pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
@@ -979,9 +980,19 @@ impl Session {
         })
     }
 
-    /// Picks `tool`; true when it was already in hand (a second tap opens its options).
+    /// Picks `tool` from the bar; true when it was already in hand (a second tap opens its
+    /// options). A tool newly taken up shows its name over the canvas for a moment
+    /// ([`Session::tool_banner`]).
     pub fn tap_tool(&self, tool: Tool) -> bool {
-        self.edit(|e| e.tap_tool(tool))
+        let now = self.shared.now();
+        self.edit(|e| e.tap_tool_from_bar(tool, now))
+    }
+
+    /// The name of the tool just picked from the bar, over the canvas, while it shows (ask again
+    /// in its `redraw_in` seconds, every frame while it fades).
+    pub fn tool_banner(&self) -> Option<ToolBanner> {
+        let now = self.shared.now();
+        self.edit(|e| e.tool_banner(now))
     }
 
     pub fn set_brush_size(&self, slider: f32) {
@@ -1086,6 +1097,12 @@ impl Session {
     /// group of rows is selected: the panel then shows the group's cards and its Transform card.
     pub fn property_tabs(&self) -> Vec<String> {
         self.edit(|e| e.property_tabs())
+    }
+
+    /// Whether the Properties panel shows its header alone: the selected row has no drawing on
+    /// the current frame.
+    pub fn properties_blank(&self) -> bool {
+        self.edit(|e| e.properties_blank())
     }
 
     /// A notice to show over the canvas for [`chrome::NOTICE_SECONDS`] (each given once), such as

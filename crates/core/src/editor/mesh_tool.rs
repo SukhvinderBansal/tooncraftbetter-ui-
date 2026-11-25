@@ -150,10 +150,11 @@ impl Editor {
         }
     }
 
-    /// Whether effects show on the canvas: the FX switch on, and not the mesh tool in add mode
-    /// (which shows the layers as they are while points are laid).
+    /// Whether effects show on the canvas: always while playing (playback draws them whatever
+    /// the FX switch says, as exports do); else the FX switch on, and not the mesh tool in add
+    /// mode (which shows the layers as they are while points are laid).
     pub(crate) fn effects_shown(&self) -> bool {
-        self.effects_enabled && !(self.tool == Tool::Mesh && self.mt.mode == MeshMode::Add)
+        self.playing() || (self.effects_enabled && !(self.tool == Tool::Mesh && self.mt.mode == MeshMode::Add))
     }
 
     /// The map from the mesh's space (its layer's own) to the screen.

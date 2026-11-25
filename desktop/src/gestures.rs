@@ -1,10 +1,11 @@
 //! The canvas's gestures in egui beyond the pointers themselves: the clock a pointer held on the
-//! canvas waits on, the pipette's loupe while the pipette is in hand, and the page flip's number
-//! wheel. What they show and do is the core's.
+//! canvas waits on, the pipette's loupe while the pipette is in hand, the page flip's number wheel
+//! and the name of a tool picked from the bar. What they show and do is the core's.
 
 use std::time::Duration;
 
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Stroke, Ui, pos2, vec2};
+use egui::epaint::{Mesh, TessellationOptions, Tessellator, TextShape};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, Shape, Stroke, Ui, pos2, vec2};
 use tooncraft_core::{Session, pipette_looks};
 
 fn rgb(v: u32) -> Color32 {
@@ -72,17 +73,38 @@ pub fn flip_wheel(ui: &Ui, session: &Session, canvas: Rect) {
     let Some(w) = session.page_flip_wheel() else { return };
     let rect = Rect::from_min_size(pos2(w.x, w.y), vec2(w.width, w.height));
     let p = ui.painter().with_clip_rect(rect.intersect(canvas));
-    let band = Rect::from_min_size(pos2(w.x, w.band_y), vec2(w.width, w.band_height));
+    let band = Rect::from_min_size(pos2(w.band_x, w.band_y), vec2(w.band_width, w.band_height));
     p.rect_filled(band, CornerRadius::same(w.band_radius.round() as u8), argb(w.band_colour));
     let colour = rgb(w.text_colour);
     for row in &w.rows {
         let c = colour.gamma_multiply(row.alpha.clamp(0.0, 1.0));
-        p.text(
-            pos2(rect.center().x, row.y),
-            Align2::CENTER_CENTER,
-            &row.text,
-            FontId::proportional(row.size.max(1.0)),
-            c,
-        );
+        let galley = p.layout_no_wrap(row.text.clone(), FontId::proportional(row.size.max(1.0)), c);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, row.y - galley.size().y / 2.0);
+        if row.squash >= 0.999 {
+            p.galley(at, galley, c);
+            continue;
+        }
+        // turned away round the drum: squashed upright about its middle, as wide
+        let atlas = ui.ctx().fonts(|f| f.font_image_size());
+        let ppp = ui.ctx().pixels_per_point();
+        let mut mesh = Mesh::default();
+        let mut tessellator = Tessellator::new(ppp, TessellationOptions::default(), atlas, Vec::new());
+        tessellator.tessellate_text(&TextShape::new(at, galley, c), &mut mesh);
+        for v in &mut mesh.vertices {
+            v.pos.y = row.y + (v.pos.y - row.y) * row.squash.max(0.0);
+        }
+        p.add(Shape::mesh(mesh));
+    }
+}
+
+/// The name of the tool just picked from the bar, over the canvas, fading out as the core says.
+pub fn tool_banner(ui: &Ui, session: &Session) {
+    let Some(b) = session.tool_banner() else { return };
+    let c = rgb(b.colour).gamma_multiply(b.alpha.clamp(0.0, 1.0));
+    ui.painter().text(pos2(b.x, b.y), Align2::CENTER_CENTER, &b.text, FontId::proportional(b.size), c);
+    if b.redraw_in > 0.0 {
+        ui.ctx().request_repaint_after(Duration::from_secs_f32(b.redraw_in));
+    } else {
+        ui.ctx().request_repaint();
     }
 }

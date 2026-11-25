@@ -183,6 +183,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         PipetteLoupeOverlay(s, vm)
         // the page flip's number wheel while three fingers flip through the frames
         PageFlipWheelOverlay(s, vm)
+        // the name of a tool just picked from the bar
+        ToolBannerOverlay(s, vm)
 
         if (fullscreen) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {

@@ -354,6 +354,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
     crate::gestures::loupe(ui, session, canvas);
     crate::gestures::flip_wheel(ui, session, canvas);
+    crate::gestures::tool_banner(ui, session);
     let t = state.now();
     crate::selection::overlay(ui, session, canvas, t);
     keyboard(ui, session, state);

@@ -221,3 +221,37 @@ fn a_long_press_waits_for_the_tools_own_holds() {
     assert!(!e.long_press_allowed());
     e.cancel_stroke();
 }
+
+#[test]
+fn off_the_page_the_loupe_takes_the_surround_as_the_canvas_view_shows_it() {
+    let mut e = editor(1.0);
+    // the 200 × 100 page fitted in the 300 × 200 screen leaves its top edge off the page
+    let off = at(150.0, 2.0);
+    let p = e.view().screen_to_canvas(off).unwrap();
+    assert!(p.y < 0.0, "{p:?} is off the page");
+    e.tap_tool(Tool::Pipette);
+    press(&mut e, at(150.0, 150.0), 0.0);
+    drag(&mut e, at(150.0, 52.0), 0.2);
+    assert_eq!(loupe(&e), (150.0, 2.0));
+    // the dark theme's surround (#141414), as the reference's loupe takes off the page, not white
+    assert_eq!(colour(&e), 0x141414);
+    assert_eq!(e.sample(off).map(|c| c.rgb_hex()), Some(e.surround()));
+    lift(&mut e, at(150.0, 52.0), 1.0);
+    // the light theme's (#B4B4B4)
+    e.set_light_theme(true);
+    assert_eq!(e.sample(off).map(|c| c.rgb_hex()), Some(0xB4B4B4));
+    e.set_light_theme(false);
+    // a layer moved past the page shows over the surround, and the pipette sees it there
+    let mut e = editor(1.0);
+    block(&mut e, 150.0, 100.0, BLUE);
+    e.tap_tool(Tool::Pointer);
+    let x = e.transform_values().unwrap().x;
+    assert!(e.set_transform_field(crate::editor::TransformField::X, x + 150.0));
+    let moved = e.view().to_screen().apply(Vec2::new(250.0, 50.0));
+    assert!(e.view().screen_to_canvas(moved).is_some_and(|p| p.x >= 200.0));
+    assert_eq!(e.sample(moved).map(|c| c.rgb_hex()), Some(BLUE));
+    // where it was, the paper; beside it off the page, the surround
+    assert_eq!(e.sample(at(150.0, 100.0)).map(|c| c.rgb_hex()), Some(0xFFFFFF));
+    let beside = e.view().to_screen().apply(Vec2::new(250.0, 20.0));
+    assert_eq!(e.sample(beside).map(|c| c.rgb_hex()), Some(0x141414));
+}

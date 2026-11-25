@@ -61,6 +61,7 @@ pub(crate) mod sound;
 mod symbols;
 pub(crate) mod text;
 pub mod text_edit;
+pub mod tool_banner;
 pub(crate) mod transform;
 mod vector;
 pub mod video;
@@ -571,6 +572,8 @@ pub struct Editor {
     clip_library: clip_library::LibraryState,
     /// The smudge tool's Liquify: its settings, its session and its stroke.
     lq: liquify::LiquifyState,
+    /// The tool picked from the bar whose name shows over the canvas, and when.
+    tool_banner: Option<(Tool, f64)>,
     revision: u64,
 }
 
@@ -685,6 +688,7 @@ impl Editor {
             context_picture: None,
             clip_library: clip_library::LibraryState::default(),
             lq: liquify::LiquifyState::default(),
+            tool_banner: None,
             revision: 1,
         };
         e.fit();
@@ -916,6 +920,8 @@ impl Editor {
     pub fn pick_tool(&mut self, tool: Tool) -> bool {
         let again = self.tool == tool;
         if !again {
+            // the name of a tool picked before goes (the bar shows the new one's)
+            self.tool_banner = None;
             let before = self.tool;
             // the pipette's colour becomes a recent one as it is put down
             if before == Tool::Pipette {
@@ -1614,16 +1620,18 @@ impl Editor {
         self.reset_on_pause = on;
     }
 
-    /// The colour the frame shows at screen point `at`: the paper and the visible rows' drawings
-    /// (not the onion skin); white off the page or where nothing shows.
+    /// The colour the canvas view shows at screen point `at`: the paper and the visible rows'
+    /// drawings (not the onion skin) on the page; off it the surround, with whatever of the layers
+    /// reaches past the page over it; white on the page where nothing shows.
     pub fn sample(&self, at: Vec2) -> Option<Rgba> {
         let p = self.view.screen_to_canvas(at)?;
         let (w, h) = self.canvas_size();
-        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
-            return Some(Rgba::WHITE);
-        }
+        let on_page = p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32;
         let clip = self.clip()?;
-        let under = if clip.background_visible {
+        let under = if !on_page {
+            let s = Rgba::from_rgb_hex(self.surround());
+            [s.r, s.g, s.b, 1.0]
+        } else if clip.background_visible {
             [clip.background.r, clip.background.g, clip.background.b, 1.0]
         } else {
             [0.0; 4]
@@ -2840,6 +2848,13 @@ impl Editor {
 
     /// The Properties panel's segments: the selected drawing layer's kind and "Animation Layer";
     /// none for a group of rows (the panel shows the group alone, its Transform card included).
+    /// Whether the Properties panel shows its header alone (no tabs, no cards): the selected row is
+    /// a row of drawings with none on the current frame.
+    pub fn properties_blank(&self) -> bool {
+        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
+        row.holds_drawings() && !row.sound && !row.is_video() && row.drawing_at(self.frame).is_none()
+    }
+
     pub fn property_tabs(&self) -> Vec<String> {
         // a group of rows and the camera show alone
         if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| !r.holds_drawings()) {

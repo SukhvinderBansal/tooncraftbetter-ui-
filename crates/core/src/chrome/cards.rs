@@ -4,10 +4,12 @@
 //! from its right edge where a name says `_RIGHT`. A text's "middle" is the middle of its line
 //! (both interfaces centre a line there; it is where the capitals' middle falls).
 
-/// The cards' inset from the panel's sides, the first card's gap below the tabs (or below the
-/// panel's header when there are none), the gap between cards and their corners.
+/// The cards' inset from the panel's sides, the first card's gap below the tabs and below the
+/// panel's header when there are none (the camera's, a group of rows'), the gap between cards and
+/// their corners.
 pub const CARD_INSET: f32 = 7.0;
 pub const CARD_TOP: f32 = 15.0;
+pub const CARD_TOP_UNTABBED: f32 = 11.0;
 pub const CARD_GAP: f32 = 12.0;
 pub const CARD_RADIUS: f32 = 10.0;
 /// A card's header: its height (a card with nothing under it, as the Effects card with no effect,
@@ -73,10 +75,16 @@ pub fn effects_card_height(effects: u32) -> f32 {
     if effects == 0 { CARD_HEADER } else { CARD_HEADER + EFFECT_ROW * effects as f32 + EFFECTS_END }
 }
 
-/// The first card's top under the tabs' (or the panel header's) bottom.
+/// The first card's top under the tabs' bottom.
 #[uniffi::export]
 pub fn first_card_top(above: f32) -> f32 {
     above + CARD_TOP
+}
+
+/// The first card's top under the bottom of a panel's header with no tabs under it.
+#[uniffi::export]
+pub fn first_card_top_untabbed(header_bottom: f32) -> f32 {
+    header_bottom + CARD_TOP_UNTABBED
 }
 
 /// The next card's top after a card ending at `bottom`.
@@ -226,6 +234,24 @@ mod tests {
         // effects listed: 40 a row and 4 under them
         assert_eq!(effects_card_height(3), 38.0 + 124.0);
         assert_eq!(card_height(-5.0), CARD_HEADER);
+    }
+
+    #[test]
+    fn a_panel_with_no_tabs_starts_its_cards_11_under_its_header() {
+        // the camera's Properties (44-camera-props): the header to 100 points, the panel's fill to
+        // 221 pixels and the Effects card from 222 (111.0); then Transform 161, Resolution 305,
+        // Outside Darkening 402 and Parallax 562, 12 apart
+        let effects = first_card_top_untabbed(100.0);
+        assert_eq!(effects, 111.0);
+        let transform = next_card_top(effects + effects_card_height(0));
+        assert_eq!(transform, 161.0);
+        let resolution = next_card_top(transform + card_height(TRANSFORM_ROW));
+        assert_eq!(resolution, 305.0);
+        let darkening = next_card_top(resolution + card_height(CARD_ROW));
+        assert_eq!(darkening, 402.0);
+        assert_eq!(next_card_top(darkening + card_height(SLIDER_ROW + CARD_ROW)), 562.0);
+        // under tabs it stays 15
+        assert_eq!(first_card_top(312.0) - 312.0, 15.0);
     }
 
     #[test]

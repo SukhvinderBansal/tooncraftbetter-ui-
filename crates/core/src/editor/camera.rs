@@ -116,7 +116,8 @@ impl Editor {
         if !(self.follow_camera && self.playing()) {
             return own;
         }
-        let Some((cam, m)) = self.clip().and_then(|c| c.camera_with(self.frame, self.effects_enabled)) else {
+        // playing: the camera's modifiers apply whatever the FX switch says
+        let Some((cam, m)) = self.clip().and_then(|c| c.camera_with(self.frame, true)) else {
             return own;
         };
         let vp = self.viewport;
@@ -137,7 +138,8 @@ impl Editor {
             return None;
         }
         let cam = row.camera?;
-        let m = row.camera_matrix_at(self.frame, clip.fps, self.effects_enabled).then(self.shown_view());
+        let modifiers = self.effects_enabled || self.playing();
+        let m = row.camera_matrix_at(self.frame, clip.fps, modifiers).then(self.shown_view());
         let corners = camera::corners(&cam, m);
         if !corners.iter().all(|c| c.is_finite()) {
             return None;
@@ -562,5 +564,74 @@ mod tests {
         assert!(keys.channel(tooncraft_engine::keyframes::POSITION).is_some_and(|c| c.key_at(4).is_some()));
         assert!(e.delete_keyframe());
         assert!(!e.key_rows()[0].keys.contains(&5));
+    }
+
+    /// Where the canvas lays the bottom row's drawing layer across (its map's move), as drawn.
+    fn canvas_shift(e: &mut Editor) -> f32 {
+        let f = e.render_frame();
+        f.layers.iter().flat_map(|i| i.leaves()).last().map_or(f32::NAN, |l| l.transform[4])
+    }
+
+    #[test]
+    fn the_camera_keys_undoes_plays_and_drives_parallax_as_the_reference_does() {
+        use crate::editor::transform::TransformField;
+        use tooncraft_engine::effects;
+        use tooncraft_engine::keyframes::{POSITION, SCALE_X};
+        // the iPad's test: a camera, the drawing (frames 1–3, so that playing from 2 starts there)
+        // under it with a Parallax of 50 % on its pixel layer
+        let mut e = editor();
+        assert!(e.add_camera());
+        e.select_layer(1);
+        assert!(e.extend_drawing() && e.extend_drawing());
+        assert!(e.add_effect(false, effects::PARALLAX));
+        let id = e.effects(false)[0].id;
+        assert!(e.set_effect_number(false, id, EffectControl::Depth, 0.5));
+        // a first key typed on frame 2 keys frame 1 with the value before too
+        e.select_layer(0);
+        e.set_keyframe_mode(true);
+        e.go_to_frame(2);
+        assert!(e.set_transform_field(TransformField::X, 200.0));
+        let keys = &e.clip().unwrap().layers[0].keyframes;
+        let pos = keys.channel(POSITION).unwrap();
+        assert_eq!(pos.keys.iter().map(|k| k.frame).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!((pos.point_at(0), pos.point_at(1)), (Some(Vec2::new(100.0, 50.0)), Some(Vec2::new(200.0, 50.0))));
+        assert!(e.set_transform_field(TransformField::ScaleX, 2.0));
+        let sx =
+            e.clip().unwrap().layers[0].keyframes.channel(SCALE_X).map(|c| c.keys.iter().map(|k| k.frame).collect());
+        assert_eq!(sx, Some(vec![0, 1]));
+        assert!(e.undo());
+        e.set_keyframe_mode(false);
+        // undo takes the playhead back to the frame the change was made on
+        let before = e.clip().unwrap().layers[0].keyframes.clone();
+        e.go_to_frame(2);
+        assert!(e.set_transform_field(TransformField::Y, 60.0));
+        e.go_to_frame(5);
+        assert!(e.undo());
+        assert_eq!(e.frame(), 2);
+        assert_eq!(e.clip().unwrap().layers[0].keyframes, before);
+        // +100 px of camera at 50 %: +50 at frame 2, none at frame 1 (the iPad: +49.8)
+        e.select_layer(1);
+        assert!((canvas_shift(&mut e) - 50.0).abs() < 1e-3, "{}", canvas_shift(&mut e));
+        e.go_to_frame(1);
+        assert!(canvas_shift(&mut e).abs() < 1e-3);
+        // FX off: gone in the still editor ...
+        e.go_to_frame(2);
+        e.set_effects_enabled(false);
+        assert!(canvas_shift(&mut e).abs() < 1e-3);
+        let own = e.view().to_screen();
+        assert_eq!(e.shown_view(), own);
+        // ... and applied while playing, the view switched to the camera's frame
+        e.play_pause(0.0);
+        assert!(e.playing() && e.frame() == 2);
+        assert!((canvas_shift(&mut e) - 50.0).abs() < 1e-3, "{}", canvas_shift(&mut e));
+        assert_ne!(e.shown_view(), own);
+        e.play_pause(0.01);
+        e.go_to_frame(2);
+        assert!(canvas_shift(&mut e).abs() < 1e-3);
+        assert_eq!(e.shown_view(), own);
+        e.set_effects_enabled(true);
+        // a hidden camera still drives it
+        assert!(e.set_layer_visible(0, false));
+        assert!((canvas_shift(&mut e) - 50.0).abs() < 1e-3);
     }
 }

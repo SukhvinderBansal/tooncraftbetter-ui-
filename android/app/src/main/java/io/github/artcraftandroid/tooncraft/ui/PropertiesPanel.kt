@@ -59,6 +59,7 @@ import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.brushSizes
 import io.github.artcraftandroid.tooncraft.core.nextCardTop
 import io.github.artcraftandroid.tooncraft.core.firstCardTop
+import io.github.artcraftandroid.tooncraft.core.firstCardTopUntabbed
 import io.github.artcraftandroid.tooncraft.core.cardHeight
 import io.github.artcraftandroid.tooncraft.core.fontImportTypes
 import io.github.artcraftandroid.tooncraft.core.typefaceLabel
@@ -118,6 +119,8 @@ fun PropertiesPanel(
     }
     // the Edit Guides page takes the column while it is open
     if (GuidesPage(s, vm, left, top, z.panelWidth, bottom, onColourWell)) return
+    // a row with no drawing on the frame: the header alone
+    if (remember(version) { s.propertiesBlank() }) return
     // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs
     val labels = remember(version) { s.propertyTabs() }
     val alone = labels.isEmpty()
@@ -176,7 +179,9 @@ fun PropertiesPanel(
     // (with a parallax in the scene) Parallax
     val camera = remember(version) { s.cameraSelected() }
     if (camera) {
-        var cy = nextCardTop(EffectsCards(s, vm, left + 7f, firstCardTop(top + 50f), cw, true, onAdd = { adding = true }, onColourWell = onColourWell))
+        var cy = nextCardTop(EffectsCards(s, vm, left + 7f, firstCardTopUntabbed(top + 50f), cw, true, onAdd = { adding = true }, onColourWell = onColourWell))
+        // a picked effect: its own cards close the panel
+        if (remember(version) { s.effectPicked(true) }) return
         if (cy + transformH <= bottom) TransformCard(s, vm, left + 7f, cy, cw)
         cy = nextCardTop(cy + transformH)
         val cards = remember(version) { s.cameraCards() }
@@ -186,7 +191,7 @@ fun PropertiesPanel(
         }
         return
     }
-    val cardsTop = firstCardTop(if (alone) top + 50f else top + 82f)
+    val cardsTop = if (alone) firstCardTopUntabbed(top + 50f) else firstCardTop(top + 82f)
     // a sound row's piece: its Audio card alone (Volume −30 "Muted" … +10 dB, Offset in frames)
     val sound = remember(version) { s.soundCard() }
     if (sound != null) {
@@ -217,6 +222,8 @@ fun PropertiesPanel(
         }
     }
     var y = nextCardTop(EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink))
+    // a picked effect: its own cards close the panel (Blending and Transform come back without)
+    if (remember(version, row) { s.effectPicked(row) }) return
     val blendingH = cardHeight(k.sliderRow + k.row)
     if (y + blendingH > bottom) return
     CardBack(left + 7f, y, cw, blendingH, "Blending")

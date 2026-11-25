@@ -3,7 +3,9 @@
 //! after the first calls the first one's stroke off); a quick tap of two fingers undoes, of three
 //! redoes; a quick pinch in fits the canvas again; a pointer held still takes the pipette up (see
 //! [`crate::editor::pipette`]); three fingers moved up or down flick through the frames (see
-//! [`crate::page_flip`]).
+//! [`crate::page_flip`]). A finger's stroke with the brush, the eraser or the smudge lays nothing
+//! where it went down: it begins where the finger first moves (or lifts, for a dot), so a finger
+//! held still for the pipette leaves no mark.
 
 use tooncraft_engine::geom::Vec2;
 
@@ -150,6 +152,8 @@ pub struct Touches {
     fingers: Vec<Finger>,
     /// The pointer drawing, and when its stroke began.
     drawing: Option<(u64, f64)>,
+    /// A finger down whose stroke begins only once it moves or lifts, and when it went down.
+    waiting: Option<(u64, f64)>,
     gesture: Option<Gesture>,
     /// Fingers lifted after a gesture don't draw until all are up.
     held: bool,
@@ -220,10 +224,12 @@ impl Touches {
         if !on || (e.tool() == Tool::Fill && !s.pipette_in_fill) || !e.long_press_allowed() {
             return false;
         }
-        // what the press began is called off; it moves the loupe from now on
+        // what the press began is called off (a waiting finger had begun nothing); it moves the
+        // loupe from now on
         if self.drawing.is_some() {
             e.cancel_stroke();
         }
+        self.waiting = None;
         e.long_press_pipette(h.at, h.due);
         self.drawing = Some((h.id, h.due));
         true
@@ -250,7 +256,7 @@ impl Touches {
     fn follow_hold(&mut self, ev: PointerEvent) {
         match ev.phase {
             Phase::Down => {
-                let alone = self.fingers.is_empty() && self.drawing.is_none() && !self.held;
+                let alone = self.fingers.is_empty() && self.drawing.is_none() && self.waiting.is_none() && !self.held;
                 let at = Vec2::new(ev.x, ev.y);
                 self.hold = alone.then_some(Hold { id: ev.id, kind: ev.kind, from: at, at, due: ev.time + LONG_PRESS });
             }
@@ -266,6 +272,7 @@ impl Touches {
                 if self.drawing.is_some() {
                     e.stroke_end();
                 }
+                self.waiting = None;
                 self.drawing = e.stroke_begin(at, pressure).then_some((ev.id, ev.time));
             }
             Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => e.stroke_to(at, pressure),
@@ -319,9 +326,14 @@ impl Touches {
                             Tool::Pointer | Tool::Path | Tool::Text | Tool::Bone | Tool::Mesh | Tool::Pipette
                         );
                     if takes && self.drawing.is_none() && !self.held {
-                        self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));
+                        if self.marks(e, at) {
+                            self.waiting = Some((ev.id, ev.time));
+                        } else {
+                            self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));
+                        }
                     }
                 } else if n == 2 {
+                    self.waiting = None;
                     if let Some((id, began)) = self.drawing
                         && self.fingers.iter().any(|f| f.id == id)
                     {
@@ -347,7 +359,10 @@ impl Touches {
                 {
                     t.moved = true;
                 }
-                if self.drawing.is_some_and(|(id, _)| id == ev.id) {
+                if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id) {
+                    // the stroke begins where the finger first moved
+                    self.drawing = e.stroke_begin(at, 1.0).then_some((id, down));
+                } else if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     e.stroke_to(at, 1.0);
                 } else if self.gesture.is_some() {
                     self.move_gesture(e);
@@ -364,6 +379,12 @@ impl Touches {
                 }
                 let known = self.fingers.iter().any(|f| f.id == ev.id);
                 self.fingers.retain(|f| f.id != ev.id);
+                // a finger lifted without moving: its dot, where it lifts
+                if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id)
+                    && ev.phase == Phase::Up
+                {
+                    self.drawing = e.stroke_begin(at, 1.0).then_some((id, down));
+                }
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     if ev.phase == Phase::Up {
                         e.stroke_to(at, 1.0);
@@ -416,6 +437,13 @@ impl Touches {
                 outcome
             }
         }
+    }
+
+    /// Whether a finger going down at `at` would lay a mark there at once: the brush, the eraser
+    /// and the smudge (not while Liquify is on, nor on a guide's handle). Those strokes wait for
+    /// the finger to move or lift.
+    fn marks(&self, e: &Editor, at: Vec2) -> bool {
+        matches!(e.tool(), Tool::Brush | Tool::Eraser | Tool::Smudge) && !e.liquify_active() && !e.guide_takes(at)
     }
 
     /// The page flip's wheel while three fingers flip.
@@ -627,22 +655,69 @@ mod tests {
         e.current_drawing().and_then(|d| d.layers.get(k)).map_or(0, |l| l.pixels.pixel(p.x as u32, p.y as u32)[3])
     }
 
+    /// The selected layer's ink: how many pixels hold any.
+    fn inked(e: &Editor) -> usize {
+        let k = e.selected_drawing_layer();
+        let Some(l) = e.current_drawing().and_then(|d| d.layers.get(k)) else { return 0 };
+        (0..200u32).flat_map(|x| (0..100u32).map(move |y| (x, y))).filter(|&(x, y)| l.pixels.pixel(x, y)[3] > 0).count()
+    }
+
     #[test]
-    fn a_finger_held_still_takes_the_pipette_up_until_it_lifts_and_its_dot_is_called_off() {
+    fn a_finger_held_still_lays_nothing_and_a_quick_tap_lays_its_dot() {
+        // held still: nothing under it at any moment, before the pipette or after
+        let (mut e, mut t) = (editor(), Touches::default());
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        assert_eq!((inked(&e), e.stroking()), (0, false));
+        for now in [0.03, 0.2, 0.399] {
+            assert!(!t.tick(&mut e, now));
+            assert_eq!(inked(&e), 0, "nothing at {now} s");
+        }
+        assert!(t.tick(&mut e, 0.4));
+        assert_eq!((e.tool(), inked(&e)), (Tool::Pipette, 0));
+        touch(&mut t, &mut e, 1, Phase::Up, 150.0, 100.0, 0.8);
+        assert_eq!((e.tool(), inked(&e), e.can_undo()), (Tool::Brush, 0, false));
+        // a quick tap paints a dot where it lifts, one undo step
+        touch(&mut t, &mut e, 2, Phase::Down, 150.0, 100.0, 1.0);
+        assert_eq!(inked(&e), 0);
+        touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 1.1);
+        assert!(ink_at(&e, 150.0, 100.0) > 0 && e.can_undo());
+        // a finger that moves draws from where it first moved
+        let (mut e, mut t) = (editor(), Touches::default());
+        touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 1, Phase::Move, 104.0, 100.0, 0.05);
+        assert!(e.stroking() && ink_at(&e, 104.0, 100.0) > 0);
+        // the eraser waits too; the transform tool takes its press at once
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.tap_tool(Tool::Eraser);
+        touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
+        assert!(!e.stroking() && t.waiting.is_some());
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.tap_tool(Tool::Pointer);
+        touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
+        assert!(t.waiting.is_none());
+        // the pen draws at once, as before
+        let (mut e, mut t) = (editor(), Touches::default());
+        t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 150.0, 100.0, 0.0));
+        assert!(e.stroking() && ink_at(&e, 150.0, 100.0) > 0);
+    }
+
+    #[test]
+    fn a_finger_held_takes_the_pipette_up_until_it_lifts_and_what_it_drew_is_called_off() {
         let (mut e, mut t) = (editor(), Touches::default());
         block(&mut e, 150.0, 60.0, 0x3366CC);
         block(&mut e, 175.0, 60.0, 0x22AA44);
         touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
-        assert!(ink_at(&e, 150.0, 100.0) > 0, "the brush's dot");
+        assert_eq!(ink_at(&e, 150.0, 100.0), 0, "no dot while it is still");
         assert_eq!(t.due(), Some(LONG_PRESS));
-        // wandering 9 points keeps it held
+        // wandering 9 points keeps it held (and draws from where it moved)
         touch(&mut t, &mut e, 1, Phase::Move, 159.0, 100.0, 0.2);
         touch(&mut t, &mut e, 1, Phase::Move, 155.0, 100.0, 0.3);
+        assert!(ink_at(&e, 159.0, 100.0) > 0);
         assert!(!t.tick(&mut e, 0.399));
         assert!(t.tick(&mut e, 0.4));
         assert_eq!(t.due(), None);
-        // the dot is called off; the loupe 40 points above the finger
-        assert!(ink_at(&e, 150.0, 100.0) == 0 && ink_at(&e, 155.0, 100.0) == 0 && !e.can_undo());
+        // what it drew is called off; the loupe 40 points above the finger
+        assert!(ink_at(&e, 159.0, 100.0) == 0 && ink_at(&e, 155.0, 100.0) == 0 && !e.can_undo());
         let r = |v: f32| (v * 1000.0).round() / 1000.0;
         let l = e.pipette_loupe().unwrap();
         assert_eq!((e.tool(), r(l.x), r(l.y), l.current), (Tool::Pipette, 155.0, 60.0, 0x3366CC));
@@ -666,12 +741,12 @@ mod tests {
         touch(&mut t, &mut e, 2, Phase::Down, 150.0, 120.0, 1.0);
         touch(&mut t, &mut e, 2, Phase::Up, 150.0, 120.0, 1.39);
         assert!(ink_at(&e, 150.0, 120.0) > 0 && t.due().is_none());
-        // a move reported late, already far off: no pipette
+        // a move reported late, already far off: no pipette; the stroke from where it moved
         touch(&mut t, &mut e, 3, Phase::Down, 100.0, 130.0, 2.0);
         touch(&mut t, &mut e, 3, Phase::Move, 120.0, 130.0, 2.5);
         touch(&mut t, &mut e, 3, Phase::Up, 120.0, 130.0, 2.6);
         assert_eq!(e.tool(), Tool::Brush);
-        assert!(ink_at(&e, 110.0, 130.0) > 0);
+        assert!(ink_at(&e, 120.0, 130.0) > 0);
     }
 
     #[test]
@@ -879,6 +954,7 @@ mod tests {
         let mut big = ev(9, Phase::Down, PointerKind::Touch, 100.0, 100.0, 5.0);
         big.radius = 60.0;
         t.handle(&mut e, big);
+        t.handle(&mut e, PointerEvent { phase: Phase::Move, x: 105.0, time: 5.05, ..big });
         assert!(e.stroking());
     }
 }

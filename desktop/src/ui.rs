@@ -1438,7 +1438,10 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     time: now,
                 });
             }
-            egui::Event::MouseWheel { delta, modifiers, unit, .. } if response.hovered() => {
+            // the wheel over the canvas itself: not over a panel or menu on it (whose lists it scrolls)
+            egui::Event::MouseWheel { delta, modifiers, unit, .. }
+                if response.hovered() && ui.input(|i| i.pointer.hover_pos()).is_none_or(free) =>
+            {
                 let step = match unit {
                     egui::MouseWheelUnit::Point => delta.y / 120.0,
                     egui::MouseWheelUnit::Line => delta.y / 3.0,

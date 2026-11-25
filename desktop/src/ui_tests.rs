@@ -261,6 +261,33 @@ fn a_mouse_stroke_ends_when_its_release_is_lost_or_the_window_loses_the_keyboard
 }
 
 #[test]
+fn the_wheel_over_an_open_panel_leaves_the_canvas_where_it_is() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.properties_open = true;
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let wheel = |at: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -360.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    // the panel is at the right, beside the right bar
+    let before = session.revision();
+    feed(&ctx, wheel(egui::pos2(1250.0, 300.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.revision(), before, "over the panel");
+    feed(&ctx, wheel(egui::pos2(500.0, 300.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert_ne!(session.revision(), before, "over the canvas");
+}
+
+#[test]
 fn the_export_and_settings_pages_take_taps_after_one_on_their_ground() {
     let ctx = context();
     let session = Session::new();

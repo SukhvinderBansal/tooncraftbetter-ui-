@@ -211,16 +211,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         changed()
     }
 
-    fun deleteSelected() {
+    /** The delete alert's Delete: the items it named go for good. */
+    fun deleteItems(ids: List<String>) {
         try {
-            library.deleteSelected()
+            library.deleteItems(ids)
         } catch (e: FileException) {
             message = "Not everything could be deleted: ${e.message}"
         }
         changed()
     }
 
-    /** Import: the files the system's picker gave, each a project of the open folder. */
+    /**
+     * Import: the files the system's picker gave, each taken in as the core says (projects into the
+     * open folder, brushes and fonts to the app's own); the first that couldn't be is told.
+     */
     fun importFiles(context: Context, uris: List<Uri>) {
         if (uris.isEmpty()) return
         val resolver = context.contentResolver
@@ -231,10 +235,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 } ?: uri.toString()
                 try {
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
-                    library.import(bytes)
+                    library.importFile(session, name, bytes)
                 } catch (e: Exception) {
                     Log.e(TAG, "importing $name", e)
-                    main.post { message = "$name couldn't be imported: ${e.message}" }
+                    main.post { if (message == null) message = "$name couldn't be imported: ${e.message}" }
                 }
             }
             main.post { changed() }

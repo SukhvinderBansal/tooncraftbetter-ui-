@@ -203,6 +203,24 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         return true
     }
 
+    /** A pen hovering over the canvas (not a mouse): the brush's outline may show under it. */
+    override fun onHoverEvent(e: MotionEvent): Boolean {
+        val tool = e.getToolType(0)
+        if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return super.onHoverEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                // its height up the hover range, 0 touching … 1 its top
+                val range = e.device?.getMotionRange(MotionEvent.AXIS_DISTANCE, e.source)
+                val d = e.getAxisValue(MotionEvent.AXIS_DISTANCE)
+                val height = if (range != null && range.max > range.min) (d - range.min) / (range.max - range.min) else 0f
+                vm.session.penHover(e.x, e.y, height, e.getAxisValue(MotionEvent.AXIS_TILT), e.orientation)
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> vm.session.penHoverEnd()
+        }
+        vm.moved()
+        return true
+    }
+
     private fun send(e: MotionEvent, i: Int, phase: Phase) {
         // a pen's tilt from upright and the way it leans (radians); a finger's oval says nothing of that
         val pen = kind(e, i) == PointerKind.PEN

@@ -9,7 +9,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,7 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -61,7 +69,11 @@ import io.github.artcraftandroid.tooncraft.core.LibraryItem
 import io.github.artcraftandroid.tooncraft.core.LibraryView
 import io.github.artcraftandroid.tooncraft.core.ProjectsSizes
 import io.github.artcraftandroid.tooncraft.core.SortOrder
+import io.github.artcraftandroid.tooncraft.core.DragView
+import io.github.artcraftandroid.tooncraft.core.DropOutcome
+import io.github.artcraftandroid.tooncraft.core.DropTarget
 import io.github.artcraftandroid.tooncraft.core.TapOutcome
+import io.github.artcraftandroid.tooncraft.core.DeletePrompt
 import io.github.artcraftandroid.tooncraft.core.ViewMode
 import io.github.artcraftandroid.tooncraft.core.alertLayout
 import io.github.artcraftandroid.tooncraft.core.alertSizes
@@ -149,7 +161,12 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     var popover by remember { mutableStateOf<ProjectsPopover?>(null) }
     var sheet by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<DeletePrompt?>(null) }
+    // a cell being dragged: where the finger is (in the cells' content), and the held cell
+    var dragAt by remember { mutableStateOf<Offset?>(null) }
+    var dragItem by remember { mutableStateOf<LibraryItem?>(null) }
+    var dragView by remember { mutableStateOf<DragView?>(null) }
+    val scroll = rememberScrollState()
     val context = LocalContext.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.importFiles(context, uris)
@@ -167,7 +184,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         val h = maxHeight.value
         val top = 0f
         val bottomInset = 0f
-        val modal = sheet || confirmDelete || vm.message != null
+        val modal = sheet || confirmDelete != null || vm.message != null
         val xs = headerPositions(w)
         val widths = headerTextWidths()
 
@@ -183,7 +200,48 @@ fun ProjectsScreen(vm: CanvasViewModel) {
             }
             ViewMode.LIST -> view.items.size * z.listRow
         }
-        Box(Modifier.offset(0.dp, areaTop.dp).size(w.dp, (h - areaTop - barH).coerceAtLeast(0f).dp).verticalScroll(rememberScrollState())) {
+        // what a drag is over: the open folder's title, a cell, the ground among them, or nothing
+        val density = LocalDensity.current.density
+        fun dropTarget(at: Offset): DropTarget =
+            lib.dropTarget(w, h - areaTop - barH, at.x, at.y - scroll.value / density, scroll.value / density)
+        fun now() = android.os.SystemClock.uptimeMillis() / 1000.0
+        val cellDrag = CellDrag(
+            start = { item, at ->
+                if (lib.dragStart(item.id, now())) {
+                    dragItem = item
+                    dragAt = at
+                    dragView = lib.dragOver(dropTarget(at), now())
+                    vm.changed()
+                }
+            },
+            move = { at ->
+                dragAt = at
+                dragView = lib.dragOver(dropTarget(at), now())
+            },
+            drop = {
+                val at = dragAt
+                if (at != null) {
+                    when (val outcome = runCatching { lib.dragDrop(dropTarget(at)) }.getOrElse { e -> vm.message = "It couldn't be moved: ${e.message}"; null }) {
+                        is DropOutcome.NewFolder -> renaming = outcome.id to "Unnamed"
+                        else -> {}
+                    }
+                }
+                dragAt = null
+                dragItem = null
+                dragView = null
+                vm.changed()
+            },
+        )
+        // resting on a folder opens it in time (or on the title, leaves the open one): looked at again when due
+        LaunchedEffect(dragView?.due, dragAt == null) {
+            val due = dragView?.due ?: return@LaunchedEffect
+            delay((due * 1000.0).toLong().coerceAtLeast(16L))
+            val at = dragAt ?: return@LaunchedEffect
+            val before = lib.view().title
+            dragView = lib.dragOver(dropTarget(at), now())
+            if (lib.view().title != before) vm.changed()
+        }
+        Box(Modifier.offset(0.dp, areaTop.dp).size(w.dp, (h - areaTop - barH).coerceAtLeast(0f).dp).verticalScroll(scroll, enabled = dragAt == null)) {
             Box(Modifier.size(w.dp, contentH.coerceAtLeast(0f).dp)) {
                 view.items.forEachIndexed { i, item ->
                     when (view.view) {
@@ -191,12 +249,35 @@ fun ProjectsScreen(vm: CanvasViewModel) {
                             val x = z.inset + (i % columns) * (grid.cellWidth + grid.gap)
                             val y = z.gridTop - z.listTop + (i / columns) * grid.pitch
                             GridCell(vm, lib, thumbs, view, item, x, y, grid.cellWidth, grid.thumbHeight, renaming, modal || popover != null,
-                                onRename = { renaming = it })
+                                cellDrag, onRename = { renaming = it })
+                            // the folder a drag rests on flickers before it opens
+                            val dv = dragView
+                            if (dv != null && dv.target == item.id && dv.targetAlpha < 1f) {
+                                Box(Modifier.offset(x.dp, y.dp).size(grid.cellWidth.dp, grid.thumbHeight.dp)
+                                    .background(rgb(k.background).copy(alpha = 1f - dv.targetAlpha)))
+                            }
                         }
                         ViewMode.LIST -> ListRow(vm, lib, thumbs, view, item, i * z.listRow, w, renaming, modal || popover != null,
-                            onRename = { renaming = it })
+                            cellDrag, onRename = { renaming = it })
                     }
                 }
+            }
+        }
+        // the held cell's picture follows the finger, with how many go along
+        val held = dragItem
+        val at = dragAt
+        if (held != null && at != null) {
+            val (pw, ph) = if (view.view == ViewMode.GRID) {
+                val tw = if (held.kind == ItemKind.PROJECT) thumbFrame(grid.cellWidth, held.width, held.height).getOrElse(1) { grid.cellWidth } else grid.cellWidth
+                tw to grid.thumbHeight
+            } else z.listThumb to z.listThumb
+            val cx = at.x
+            val cy = areaTop + at.y - scroll.value / density
+            Box(Modifier.fillMaxSize()) {
+                val lw = pw * z.dragLift
+                val lh = ph * z.dragLift
+                Picture(lib, thumbs, held, cx - lw / 2f, cy - lh / 2f, lw, lh, minOf(lw, z.folderWidth), false)
+                CountBadge(cx + pw * z.dragLift / 2f, cy - ph * z.dragLift / 2f, (dragView?.ids?.size ?: 1).toUInt())
             }
         }
 
@@ -213,6 +294,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
                             vm.changed()
                         }
                         else -> importer.launch(arrayOf("*/*"))
+                        // (the picker can't filter by ending: what isn't taken is told)
                     }
                 }, contentAlignment = Alignment.Center) {
                     Text(label, color = rgb(k.headerText), fontSize = units(z.headerTextSize), fontFamily = Look.family, maxLines = 1, softWrap = false)
@@ -250,19 +332,20 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         // the search field
         SearchField(vm, lib, view, z.inset, top + z.searchTop, w - 2 * z.inset)
 
-        if (view.selecting) SelectBar(vm, lib, view, w, h, bottomInset, modal, onRename = { renaming = it }, onDelete = { confirmDelete = true })
+        if (view.selecting) SelectBar(vm, lib, view, w, h, bottomInset, modal, onRename = { renaming = it }, onDelete = {
+            confirmDelete = lib.deletePrompt()
+            vm.changed()
+        })
 
         when (popover) {
             ProjectsPopover.VIEW -> ViewPopover(vm, lib, view, xs.getOrElse(3) { 0f } + 25f, top + z.header) { popover = null }
             ProjectsPopover.HELP -> HelpCard(w, h) { popover = null }
             null -> {}
         }
-        if (confirmDelete) {
-            val n = view.items.count { it.selected }
-            val what = if (n == 1) "the selected item" else "the $n selected items"
-            Alert(w, h, "Delete", "Are you sure you want to delete $what? This can't be undone.", listOf("Cancel" to false, "Delete" to true)) { i ->
-                confirmDelete = false
-                if (i == 1) vm.deleteSelected()
+        confirmDelete?.let { ask ->
+            Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, "Delete" to true)) { i ->
+                confirmDelete = null
+                if (i == 1) vm.deleteItems(ask.ids)
             }
         }
         if (sheet) NewProjectSheet(vm, w, h) { sheet = false }
@@ -406,23 +489,41 @@ private fun NameLine(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: LibraryItem, blocked: Boolean): Modifier =
-    combinedClickable(
-        enabled = !blocked,
-        interactionSource = null,
-        indication = null,
-        onLongClick = {
-            lib.longPress(item.id)
-            vm.changed()
-        },
-        onClick = {
-            when (val outcome = lib.tap(item.id)) {
-                is TapOutcome.OpenProject -> vm.open(outcome.path)
-                else -> vm.changed()
+/** What a held cell's drag tells the screen: it started (the cell, where), the finger moved, it was let go. */
+class CellDrag(val start: (LibraryItem, Offset) -> Unit, val move: (Offset) -> Unit, val drop: () -> Unit)
+
+/**
+ * A cell's presses: a tap (let go before a long press's time) taps it; held that long it starts a
+ * drag (select mode with it checked), which follows the finger until it is let go. Positions are
+ * in the cells' content: the box's own place ([x], [y]) plus the finger's in it.
+ */
+private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: LibraryItem, blocked: Boolean, cellDrag: CellDrag, x: Float, y: Float): Modifier =
+    pointerInput(item.id, blocked, x, y) {
+        if (blocked) return@pointerInput
+        fun content(p: Offset) = Offset(x + p.x / density, y + p.y / density)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var released = false
+            var lost = false
+            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                if (waitForUpOrCancellation() == null) lost = true else released = true
             }
-        },
-    )
+            if (released) {
+                when (val outcome = lib.tap(item.id)) {
+                    is TapOutcome.OpenProject -> vm.open(outcome.path)
+                    else -> vm.changed()
+                }
+                return@awaitEachGesture
+            }
+            if (lost) return@awaitEachGesture
+            cellDrag.start(item, content(down.position))
+            drag(down.id) { change ->
+                cellDrag.move(content(change.position))
+                change.consume()
+            }
+            cellDrag.drop()
+        }
+    }
 
 @Composable
 private fun GridCell(
@@ -437,6 +538,7 @@ private fun GridCell(
     thumbH: Float,
     renaming: Pair<String, String>?,
     blocked: Boolean,
+    cellDrag: CellDrag,
     onRename: (Pair<String, String>?) -> Unit,
 ) {
     val k = Look.projects
@@ -445,7 +547,7 @@ private fun GridCell(
     val frame = if (item.kind == ItemKind.PROJECT) thumbFrame(cellW, item.width, item.height) else listOf(0f, cellW)
     val tx = x + frame.getOrElse(0) { 0f }
     val tw = frame.getOrElse(1) { cellW }
-    Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).press(vm, lib, item, blocked))
+    Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).press(vm, lib, item, blocked, cellDrag, tx, y))
     Picture(lib, thumbs, item, tx, y, tw, thumbH, z.folderWidth, view.selecting && item.selected && !folder)
     if (view.selecting) CheckCircle(x + cellW / 2f, y + z.checkY, item.selected)
     val desc = descriptionFrame(cellW, if (folder) z.folderWidth else tw)
@@ -472,11 +574,12 @@ private fun ListRow(
     w: Float,
     renaming: Pair<String, String>?,
     blocked: Boolean,
+    cellDrag: CellDrag,
     onRename: (Pair<String, String>?) -> Unit,
 ) {
     val k = Look.projects
     val z = Projects.sizes
-    Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked))
+    Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked, cellDrag, 0f, y))
     val tx = z.listThumbX
     val ty = y + z.listThumbY
     Picture(lib, thumbs, item, tx, ty, z.listThumb, z.listThumb, z.listThumb, false)

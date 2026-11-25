@@ -61,6 +61,7 @@ import io.github.artcraftandroid.tooncraft.core.rowAddLabel
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SymbolPath
 import io.github.artcraftandroid.tooncraft.core.crumbLayout
+import io.github.artcraftandroid.tooncraft.core.editorSides
 import io.github.artcraftandroid.tooncraft.core.hierarchySizes
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
@@ -188,6 +189,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         PageFlipWheelOverlay(s, vm)
         // the name of a tool just picked from the bar
         ToolBannerOverlay(s, vm)
+        // the brush's outline while drawing or while a pen hovers
+        BrushCursorOverlay(s, vm)
 
         if (fullscreen) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
@@ -225,7 +228,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             popover = if (popover == Popover.PATH_MODES) null else Popover.PATH_MODES
             anchor = Offset(x, y)
         })
+        // left-handed, the tool bar goes right and the other bar and the panel left
+        val sides = remember(version, w) { editorSides(w, s.appearance().leftHanded) }
         // the tool bar: the bone tools while a rig is selected
+        Box(Modifier.offset(sides.toolsX.dp, 0.dp)) {
         val boneBar = remember(version) { s.boneBar() }
         if (boneBar != null) BoneToolBar(s, vm, boneBar) { popover = null }
         // and the mesh tools while a mesh is
@@ -239,18 +245,18 @@ fun EditorScreen(vm: CanvasViewModel) {
                     if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
                         // while it liquifies, Liquify's popover in place of the brush library
                         popover = if (popover == Popover.LIQUIFY) null else Popover.LIQUIFY
-                        anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+                        anchor = Offset(sides.toolsX + z.button / 2f, z.topBar + i * z.button + z.button / 2f)
                     } else if (again && tool.hasBrush()) {
                         if (popover == Popover.BRUSHES) {
                             popover = null
                         } else {
                             s.openBrushLibrary()
                             popover = Popover.BRUSHES
-                            anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+                            anchor = Offset(sides.toolsX + z.button / 2f, z.topBar + i * z.button + z.button / 2f)
                         }
                     } else if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.PATH) {
                         popover = if (popover == Popover.ADD_SHAPE) null else Popover.ADD_SHAPE
-                        anchor = Offset(z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+                        anchor = Offset(sides.toolsX + z.button / 2f, z.topBar + i * z.button + z.button / 2f)
                     } else if (popover == Popover.BRUSHES || popover == Popover.ADD_SHAPE || popover == Popover.LIQUIFY) {
                         popover = null
                     }
@@ -258,12 +264,17 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
         }
-        RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
-            popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
-            anchor = Offset(w - z.sideBar / 2f, z.topBar + z.button / 2f)
-        })
+        }
+        Box(Modifier.offset((sides.otherX - (w - z.sideBar)).dp, 0.dp)) {
+            RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
+                popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
+                anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f)
+            })
+        }
         // both open, they share the column: the layers part as tall as its rows, at most half
-        val panelTop = z.topBar + if (labels && tools.tool.hasOptions()) z.labelsTab else 0f
+        // (left-handed, the panel takes no room for the tool options' tab)
+        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !sides.leftHanded) z.labelsTab else 0f
+        val panelShift = sides.panelX - (w - z.sideBar - z.panelWidth)
         val panelBottom = h - timelineH
         val split = if (layersOpen && propertiesOpen) {
             val rows = remember(vm.version) { s.drawingLayers().size }
@@ -271,11 +282,13 @@ fun EditorScreen(vm: CanvasViewModel) {
         } else {
             panelBottom
         }
-        if (layersOpen) LayersPanel(s, vm, w, panelTop, split)
-        if (propertiesOpen) {
-            PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }) { x, y ->
-                popover = Popover.COLOUR
-                anchor = Offset(x, y)
+        Box(Modifier.offset(panelShift.dp, 0.dp)) {
+            if (layersOpen) LayersPanel(s, vm, w, panelTop, split)
+            if (propertiesOpen) {
+                PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }) { x, y ->
+                    popover = Popover.COLOUR
+                    anchor = Offset(x + panelShift, y)
+                }
             }
         }
         Timeline(s, vm, w, h - timelineH, timelineH, tl, renamingRow, onRenamed = { renamingRow = null }, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
@@ -301,6 +314,14 @@ fun EditorScreen(vm: CanvasViewModel) {
         // the breadcrumb while a symbol is open
         val crumb = remember(vm.version) { s.symbolPath() }
         if (crumb != null && !fullscreen) Crumb(s, vm, crumb)
+        // the backup reminder's card, above the breadcrumb, under the panels and popovers
+        BackupReminder(s, vm, w, h, shown = !fullscreen)
+        // the quick guide, the first time the editor comes on (and its others when due)
+        LaunchedEffect(Unit) {
+            s.editorShown()
+            vm.changed()
+        }
+        QuickGuideCard(s, vm, w, h)
 
         notice?.let { (text, count) -> Notice(text, count) { notice = null } }
 

@@ -243,7 +243,12 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
             }
         }
     }
-    if (shownAlert != null) Alert(w, h, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
+    // a title alone (a backup's end) goes by itself
+    if (shownAlert != null && shownAlert.second.isEmpty()) {
+        TitleNotice(w, h, shownAlert.first, 1f) { alert = null }
+    } else if (shownAlert != null) {
+        Alert(w, h, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
+    }
 }
 
 /** One card: its parts (a title, or a line and a title) and rows. */
@@ -375,6 +380,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                 Modifier.fillMaxSize().background(k.button, RoundedCornerShape(8.dp)).clickable {
                     when (val outcome = s.settingsButton(row.control)) {
                         is SettingsOutcome.Alert -> onAlert(outcome.title to outcome.message)
+                        is SettingsOutcome.Notice -> onAlert(outcome.title to "")
                         else -> {}
                     }
                     vm.settingsChanged(s)

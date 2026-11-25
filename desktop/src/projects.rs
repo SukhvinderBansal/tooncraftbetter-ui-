@@ -150,7 +150,11 @@ pub fn show(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi) -> Optio
             match i {
                 0 => st.popover = Some(Pop::Help),
                 1 => library.set_selecting(!view.selecting),
-                _ => import(library, st),
+                _ => {
+                    if let Some(path) = import(library, st) {
+                        open = Some(path);
+                    }
+                }
             }
         }
     }
@@ -734,25 +738,46 @@ fn select_bar(
     open
 }
 
-/// Import: the system's file picker, then each project file picked into the open folder.
-/// Import: the system's file picker (projects, brushes, brush collections, `.abr` files, fonts),
-/// then each file picked taken in as the core says; the first that couldn't be is told.
-fn import(library: &ProjectLibrary, st: &mut ProjectsUi) {
-    let Some(session) = st.session.clone() else { return };
+/// Import: the system's file picker (projects, brushes, brush collections, `.abr` files, fonts,
+/// PSDs), then each file picked taken in as the core says; the first that couldn't be is told, and
+/// any note. The project to open, when the core says (a PSD picked alone).
+fn import(library: &ProjectLibrary, st: &mut ProjectsUi) -> Option<String> {
+    let session = st.session.clone()?;
     let endings = library::projects_import_endings();
-    let Some(files) = rfd::FileDialog::new().add_filter("Projects, brushes and fonts", &endings).pick_files() else {
-        return;
-    };
+    let files = rfd::FileDialog::new().add_filter("Projects, brushes, fonts and PSDs", &endings).pick_files()?;
+    let picked = u32::try_from(files.len()).unwrap_or(u32::MAX);
+    let mut open = None;
     for file in files {
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let result = std::fs::read(&file).map_err(|e| e.to_string()).and_then(|bytes| {
-            library.import_file(std::sync::Arc::clone(&session), name, bytes).map_err(|e| e.to_string())
-        });
-        if let Err(e) = result
-            && st.message.is_none()
-        {
-            st.message = Some(format!("{} couldn't be imported: {e}", file.display()));
+        match import_one(library, &session, &file, picked) {
+            Ok((path, note)) => {
+                open = open.or(path);
+                if st.message.is_none() {
+                    st.message = note;
+                }
+            }
+            Err(e) => {
+                if st.message.is_none() {
+                    st.message = Some(format!("{} couldn't be imported: {e}", file.display()));
+                }
+            }
         }
+    }
+    open
+}
+
+/// File `file` (one of `picked`) taken in as the projects screen's Import takes it: the project to
+/// open (a PSD's, when the core says) and a note to tell.
+pub(crate) fn import_one(
+    library: &ProjectLibrary,
+    session: &std::sync::Arc<tooncraft_core::Session>,
+    file: &std::path::Path,
+    picked: u32,
+) -> Result<(Option<String>, Option<String>), String> {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    match library.import_file(std::sync::Arc::clone(session), name, bytes, picked).map_err(|e| e.to_string())? {
+        library::ProjectImport::Psd { path, note, .. } => Ok((path, note)),
+        _ => Ok((None, None)),
     }
 }
 

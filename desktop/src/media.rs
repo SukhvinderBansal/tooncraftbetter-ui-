@@ -49,6 +49,8 @@ pub fn import_path(path: &Path) -> ImportPath {
 pub fn imported(state: &mut UiState, report: ImportReport) {
     if let Some(first) = report.failed.first() {
         state.media.message = Some(("Import Failed".to_owned(), first.clone()));
+    } else if let Some(note) = report.notes.first() {
+        state.media.message = Some(("Imported".to_owned(), note.clone()));
     }
     if report.close_library && state.popover == Some(Popover::Library) {
         state.popover = None;

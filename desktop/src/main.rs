@@ -300,10 +300,30 @@ impl ApplicationHandler for App {
             video_cache_folder().to_string_lossy().into_owned(),
         );
         start_autosave(Arc::clone(&session), Arc::clone(&self.in_front));
-        self.session = Some(session);
-        // a project named on the command line, else the one open when the app last closed, else
-        // the projects screen
-        let named = std::env::args().skip_while(|a| a != "--open").nth(1);
+        self.session = Some(Arc::clone(&session));
+        // a project named on the command line (or a PSD, opened with the app: taken in as a new
+        // project), else the one open when the app last closed, else the projects screen
+        let named = std::env::args()
+            .skip_while(|a| a != "--open")
+            .nth(1)
+            .or_else(|| std::env::args().skip(1).find(|a| !a.starts_with("--") && std::path::Path::new(a).is_file()));
+        let named = named.and_then(|path| {
+            let p = std::path::Path::new(&path);
+            let ending = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !tooncraft_core::psd_import::PSD_ENDINGS.contains(&ending.as_str()) {
+                return Some(path);
+            }
+            match projects::import_one(&library, &session, p, 1) {
+                Ok((open, note)) => {
+                    self.projects.message = note;
+                    open
+                }
+                Err(e) => {
+                    self.projects.message = Some(format!("{} couldn't be imported: {e}", p.display()));
+                    None
+                }
+            }
+        });
         let first = named.or_else(|| library.reopen());
         self.library = Some(library);
         self.showing_projects = !first.is_some_and(|path| self.open(&path));

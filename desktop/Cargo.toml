@@ -7,6 +7,10 @@ publish.workspace = true
 license.workspace = true
 description = "ToonCraft on the desktop (Windows, macOS, Linux): a thin egui interface over the same core"
 
+[features]
+# scripted input for test runs (TOONCRAFT_DRIVE)
+drive = []
+
 [[bin]]
 name = "tooncraft"
 path = "src/main.rs"

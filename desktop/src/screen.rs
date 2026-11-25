@@ -88,7 +88,10 @@ impl Screen {
     /// over the projects screen's colour.
     pub fn frame(&mut self, session: &Session, canvas: bool, run: impl FnMut(&mut egui::Ui)) {
         crate::ui::follow_theme(session);
-        let raw = self.egui.take_egui_input(&self.window);
+        #[allow(unused_mut)]
+        let mut raw = self.egui.take_egui_input(&self.window);
+        #[cfg(feature = "drive")]
+        crate::drive::feed(&mut raw);
         let mut run = run;
         let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| run(ui));
         self.draw(output, session, canvas);

@@ -12,6 +12,8 @@ mod brushes;
 mod camera;
 mod clip_library;
 mod colour;
+#[cfg(feature = "drive")]
+mod drive;
 mod easing;
 mod effects;
 mod export;
@@ -73,6 +75,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "drive")]
+    drive::start();
     let event_loop = match EventLoop::new() {
         Ok(l) => l,
         Err(e) => {
@@ -327,6 +331,12 @@ impl ApplicationHandler for App {
                     let mut picked = None;
                     self.projects.session = Some(Arc::clone(&session));
                     screen.frame(&session, false, |ui| picked = projects::show(ui, &library, &mut self.projects));
+                    #[cfg(feature = "drive")]
+                    if drive::active() {
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(
+                            std::time::Instant::now() + std::time::Duration::from_millis(16),
+                        ));
+                    }
                     if let Some(path) = picked
                         && self.open(&path)
                         && let Some(screen) = self.screen.as_ref()
@@ -350,6 +360,10 @@ impl ApplicationHandler for App {
                 // releases are the canvas's to count in the frame they came before
                 self.ui.mouse_releases = 0;
                 // a frame asked for later: woken then
+                #[cfg(feature = "drive")]
+                if drive::active() {
+                    screen.repaint_after = Some(std::time::Duration::from_millis(16));
+                }
                 if let Some(after) = screen.repaint_after {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));
                 }

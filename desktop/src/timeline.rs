@@ -33,6 +33,26 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let cells = Rect::from_min_max(pos2(rect.left() + chrome::LAYER_COLUMN, rows.top()), rows.max);
     p.rect_filled(cells, 0, c(theme().background0));
 
+    // a pinch over the cells (the trackpad's, or ctrl and the wheel) changes the clip's frame
+    // width about the pointer, as two fingers do on a tablet
+    let pinch_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
+    let (zoom, hover, now) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos(), i.time));
+    let mut pinched = None;
+    if ui.rect_contains_pointer(pinch_area) && zoom != 1.0 && zoom.is_finite() {
+        if state.timeline_pinch.is_none() && session.timeline_pinch_begin() {
+            state.timeline_pinch = Some(1.0);
+        }
+        if let Some(scale) = state.timeline_pinch.as_mut() {
+            *scale *= zoom;
+            let x = hover.map_or(0.0, |p| p.x - cells.left());
+            state.timeline_scroll = session.timeline_pinch(*scale, x, state.timeline_scroll, now);
+            pinched = Some(TimelineInfo { frame_width: session.timeline_frame_width(), ..tl.clone() });
+        }
+    } else if state.timeline_pinch.take().is_some() {
+        session.timeline_pinch_end();
+    }
+    // drawn at the width the pinch gave this frame
+    let tl = pinched.as_ref().unwrap_or(tl);
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
     let sel_row = tl.rows.iter().position(|r| r.selected);

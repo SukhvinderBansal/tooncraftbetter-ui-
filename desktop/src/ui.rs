@@ -86,6 +86,8 @@ pub struct UiState {
     pub timeline_scroll: f32,
     /// The timeline's rows scrolled up and down (once they don't fit).
     pub timeline_vscroll: f32,
+    /// A pinch on the timeline's frames (the trackpad's, or ctrl and the wheel): its scale so far.
+    pub timeline_pinch: Option<f32>,
     /// The timeline's header and bottom bar scrolled sideways (when too narrow for their buttons).
     pub header_scroll: f32,
     pub bar_scroll: f32,

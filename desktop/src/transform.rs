@@ -305,8 +305,10 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
         let f = Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, cards::FIELD_HEIGHT));
         p.rect_filled(f, 8, c(theme().field));
         p.rect_stroke(f, 8, Stroke::new(1.0, c(theme().field_border)), StrokeKind::Inside);
+        // the caption from the left, the number right-aligned over the whole field (a long one runs
+        // under the caption rather than being cut), each the core's inset from its side
         p.text(
-            pos2(f.left() + 10.0, f.center().y),
+            pos2(f.left() + cards::FIELD_INSET, f.center().y),
             Align2::LEFT_CENTER,
             caption,
             FontId::proportional(14.0),
@@ -320,7 +322,7 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
             let mut done = false;
             if let Some((_, typed)) = state.transform_edit.as_mut() {
                 let edit = ui.put(
-                    f.shrink2(vec2(10.0, 4.0)),
+                    f.shrink2(vec2(cards::FIELD_INSET, 4.0)),
                     egui::TextEdit::singleline(typed)
                         .font(FontId::proportional(15.0))
                         .align(egui::Align2::RIGHT_CENTER)
@@ -337,7 +339,7 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
             }
         } else {
             p.text(
-                pos2(f.right() - 10.0, f.center().y),
+                pos2(f.right() - cards::FIELD_INSET, f.center().y),
                 Align2::RIGHT_CENTER,
                 shown.clone(),
                 FontId::proportional(15.0),

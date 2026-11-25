@@ -1804,8 +1804,8 @@ impl Editor {
             number_text(t.position.x, 1),
             number_text(t.position.y, 1),
             format!("{}°", number_text(deg, 1)),
-            number_text(t.scale.x, 2),
-            number_text(t.scale.y, 2),
+            number_text(t.scale.x, 1),
+            number_text(t.scale.y, 1),
         ];
         Some(TransformValues {
             x: t.position.x,
@@ -2432,6 +2432,21 @@ mod tests {
         assert_eq!(number_text(1.0, 2), "1");
         assert_eq!(number_text(-0.0001, 1), "0");
         assert_eq!(number_text(0.126, 2), "0.13");
+        // as typed on the iPad (2026-11-25): X -1858.25 showed "-1858.2", Scale X 0.25 "0.2"
+        // (one decimal, ties to even, no thousands' mark), Y 499 "499"
+        assert_eq!(number_text(-1858.25, 1), "-1858.2");
+        assert_eq!(number_text(0.25, 1), "0.2");
+        assert_eq!(number_text(858.12, 1), "858.1");
+        assert_eq!(number_text(1234.56, 1), "1234.6");
+    }
+
+    #[test]
+    fn every_transform_field_shows_one_decimal() {
+        let mut e = editor();
+        assert!(e.set_transform_field(TransformField::ScaleX, 0.25));
+        assert!(e.set_transform_field(TransformField::X, 858.125));
+        let texts = e.transform_values().unwrap().texts;
+        assert_eq!((texts[0].as_str(), texts[3].as_str(), texts[4].as_str()), ("858.1", "0.2", "1"));
     }
 
     // ---- groups ----

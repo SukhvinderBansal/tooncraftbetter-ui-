@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -344,16 +345,18 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
             }
             vm.changed()
         }
+        // the caption from the field's left, the number right-aligned over the whole field (a long
+        // one runs under the caption rather than being cut), each the core's inset from its side
         Box(
             Modifier.offset(fx.dp, fy.dp).size(fw.dp, m.fieldHeight.dp).background(rgb(t.field), RoundedCornerShape(8.dp))
-                .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp),
+                .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Label(caption, 14f, rgb(t.label))
+            Box(Modifier.padding(start = m.fieldInset.dp)) { Label(caption, 14f, rgb(t.label)) }
             BasicTextField(
                 typed,
                 { typed = it },
-                Modifier.align(Alignment.CenterEnd).padding(start = 40.dp).onFocusChanged { if (!it.isFocused && typed != shown) commit() },
+                Modifier.align(Alignment.CenterEnd).fillMaxWidth().padding(end = m.fieldInset.dp).onFocusChanged { if (!it.isFocused && typed != shown) commit() },
                 singleLine = true,
                 textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = TextAlign.End),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),

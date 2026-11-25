@@ -65,6 +65,10 @@ pub const FIELD_HEIGHT: f32 = 32.0;
 pub const FIELD_GAP: f32 = 10.0;
 pub const FIELD_TOP: f32 = 3.0;
 pub const FIELD_LINE: f32 = 47.0;
+/// A field's caption ("X", "Scale X") starts this far in from its left; its number, right-aligned
+/// over the whole field, ends this far in from its right (so a long one runs under the caption
+/// rather than being cut).
+pub const FIELD_INSET: f32 = 6.0;
 
 /// The Time card's Select From Markers row (a symbol whose clip has frame markers): its height,
 /// above the Time slider.
@@ -188,6 +192,7 @@ pub struct CardSizes {
     pub field_height: f32,
     pub field_top: f32,
     pub field_line: f32,
+    pub field_inset: f32,
     /// The Time card's Select From Markers row: its height, its label's middle, its pressed ground.
     pub picker_row: f32,
     pub picker_row_middle: f32,
@@ -230,6 +235,7 @@ pub fn card_sizes() -> CardSizes {
         field_height: FIELD_HEIGHT,
         field_top: FIELD_TOP,
         field_line: FIELD_LINE,
+        field_inset: FIELD_INSET,
         picker_row: PICKER_ROW,
         picker_row_middle: PICKER_ROW_MIDDLE,
         picker_pressed_alpha: PICKER_PRESSED_ALPHA,
@@ -357,6 +363,18 @@ mod tests {
             assert!((l - ml).abs() <= 0.5 && (r - mr).abs() <= 0.5, "{two:?}");
         }
         assert_eq!(field_width(10.0, 0), 0.0);
+    }
+
+    #[test]
+    fn a_fields_caption_and_number_sit_six_in_from_its_sides() {
+        // the iPad (2026-11-25): the X field 801–882.3, "X" ink from 808, "887.5" ink to 875.5
+        // (the glyphs' own sides a point or less)
+        let left = 790.0 + ROW_PAD;
+        assert_eq!(left, 801.0);
+        assert!((808.0 - (left + FIELD_INSET)) <= 1.0);
+        let right = left + field_width(286.0, 3);
+        assert!(((right - FIELD_INSET) - 875.5).abs() <= 1.0, "{right}");
+        assert_eq!(card_sizes().field_inset, 6.0);
     }
 
     #[test]

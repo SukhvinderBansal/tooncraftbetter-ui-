@@ -429,7 +429,7 @@ pub(crate) fn setting_row(
                 p.rect_filled(field, 8, c(theme().field));
                 p.rect_stroke(field, 8, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
                 p.text(
-                    pos2(field.left() + 10.0, field.center().y),
+                    pos2(field.left() + k::FIELD_INSET, field.center().y),
                     Align2::LEFT_CENTER,
                     &f.label,
                     FontId::proportional(14.0),
@@ -440,7 +440,7 @@ pub(crate) fn setting_row(
                     let mut done = false;
                     if let Some((_, typed)) = state.effect_number.as_mut() {
                         let edit = ui.put(
-                            field.shrink2(vec2(10.0, 4.0)),
+                            field.shrink2(vec2(k::FIELD_INSET, 4.0)),
                             egui::TextEdit::singleline(typed)
                                 .font(FontId::proportional(15.0))
                                 .align(Align2::RIGHT_CENTER)
@@ -457,7 +457,7 @@ pub(crate) fn setting_row(
                     }
                 } else {
                     p.text(
-                        pos2(field.right() - 10.0, field.center().y),
+                        pos2(field.right() - k::FIELD_INSET, field.center().y),
                         Align2::RIGHT_CENTER,
                         &f.text,
                         FontId::proportional(15.0),

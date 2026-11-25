@@ -411,14 +411,13 @@ internal fun SettingRow(
                 Box(
                     Modifier.offset((x + fieldLeft(w, n, i.toUInt())).dp, (y + m.fieldTop).dp).size(fieldW.dp, m.fieldHeight.dp)
                         .background(rgb(t.field), RoundedCornerShape(8.dp))
-                        .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp),
+                        .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp)),
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(f.label, 14f, rgb(t.label)) }
+                    Box(Modifier.fillMaxSize().padding(start = m.fieldInset.dp), contentAlignment = Alignment.CenterStart) { Label(f.label, 14f, rgb(t.label)) }
                     BasicTextField(
                         typed,
                         { typed = it },
-                        Modifier.fillMaxWidth().align(Alignment.CenterEnd),
+                        Modifier.fillMaxWidth().align(Alignment.CenterEnd).padding(end = m.fieldInset.dp),
                         singleLine = true,
                         textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),

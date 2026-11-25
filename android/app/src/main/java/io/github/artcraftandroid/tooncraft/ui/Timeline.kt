@@ -148,6 +148,10 @@ fun Timeline(
     onSettings: (Popover, Float, Float) -> Unit,
     onRowMenu: (Int, Float, Float) -> Unit,
     onKeyRowMenu: (Float, Float) -> Unit,
+    onCellMenu: (Int, Float, Float) -> Unit,
+    hierarchyOpen: Boolean,
+    onHierarchy: () -> Unit,
+    onHierarchyButton: (Offset) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -301,7 +305,9 @@ fun Timeline(
                                 vm.changed()
                                 if (menu != null) {
                                     val cx = z.layerColumn + frameX(menu.frame, frameWidth, scroll) + (frameWidth - 1f) / 2f
-                                    onSettings(Popover.DRAWING_MENU, cx, rowsTop + menu.y)
+                                    // a transform row's cell: its own menu
+                                    val row = menu.cellMenu
+                                    if (row != null) onCellMenu(row.toInt(), cx, rowsTop + menu.y) else onSettings(Popover.DRAWING_MENU, cx, rowsTop + menu.y)
                                 }
                                 break
                             }
@@ -359,7 +365,7 @@ fun Timeline(
         }
     }
 
-    BottomBar(s, vm, w, bottomTop, tl, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) })
+    BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
 }
 
 /**
@@ -561,6 +567,10 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                         drawIcon(Icon.CAMERA, rgb(t.cameraGlyph), rgb(t.cameraCell))
                     }
                 }
+            }
+            if (row.transformLayer) {
+                // a transform row's one cell over the scene, our pattern along it
+                transformCell(x(1u), x(tl.length + 1u) - u, y, rowH - u)
             }
             if (row.video) {
                 // a video row's one cell over its clip
@@ -869,16 +879,28 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
 }
 
 @Composable
-private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onAdd: () -> Unit, onCurves: (Float) -> Unit) {
+private fun BottomBar(
+    s: Session,
+    vm: CanvasViewModel,
+    w: Float,
+    top: Float,
+    tl: TimelineInfo,
+    hierarchyOpen: Boolean,
+    onAdd: () -> Unit,
+    onCurves: (Float) -> Unit,
+    onHierarchy: () -> Unit,
+    onHierarchyButton: (Offset) -> Unit,
+) {
     val t = Look.theme
     val z = Look.sizes
     At(0f, top, 44f, 44f) {
         IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) { onAdd() }
     }
-    // a key picked: the curves and the keyframe buttons; none while the camera or a video row is
-    // selected (they have no drawings); a sound row: Split Audio Clip where Duplicate is, and Extend
+    // a key picked: the curves and the keyframe buttons; none while the camera, a transform row or
+    // a video row is selected (they have no drawings); a sound row: Split Audio Clip where
+    // Duplicate is, and Extend
     val picked = remember(vm.version, tl.keyframeMode) { tl.keyframeMode && s.keyPicked() }
-    val noTexts = tl.rows.any { it.selected && (it.camera || it.video) }
+    val noTexts = tl.rows.any { it.selected && (it.camera || it.transformLayer || it.video) }
     val sound = tl.rows.any { it.selected && it.sound }
     val canSplit = remember(vm.version, sound) { sound && s.canSplitSound() }
     val fromRight = when {
@@ -903,7 +925,14 @@ private fun BottomBar(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl:
                 vm.changed()
             }
         }
-        At(at(264f), 0f, 44f, 44f) { IconButton(Icon.HIERARCHY, modifier = Modifier.fillMaxSize()) {} }
+        // the Transform Hierarchy popover, pointing at its button where the bar shows it (told as the
+        // bar scrolls, not read while composing)
+        val barTop by rememberUpdatedState(top)
+        val tell by rememberUpdatedState(onHierarchyButton)
+        LaunchedEffect(scroll, density) {
+            androidx.compose.runtime.snapshotFlow { scroll.value to barTop }.collect { (v, y) -> tell(Offset(264f + 22f - v / density, y)) }
+        }
+        At(at(264f), 0f, 44f, 44f) { IconButton(Icon.HIERARCHY, on = hierarchyOpen, modifier = Modifier.fillMaxSize()) { onHierarchy() } }
         At(at(308f), 0f, 44f, 44f) {
             IconButton(Icon.KEYFRAME, on = tl.keyframeMode, modifier = Modifier.fillMaxSize()) {
                 s.setKeyframeMode(!tl.keyframeMode)

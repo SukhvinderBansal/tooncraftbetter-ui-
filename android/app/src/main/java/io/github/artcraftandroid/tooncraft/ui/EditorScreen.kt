@@ -61,6 +61,7 @@ import io.github.artcraftandroid.tooncraft.core.rowAddLabel
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SymbolPath
 import io.github.artcraftandroid.tooncraft.core.crumbLayout
+import io.github.artcraftandroid.tooncraft.core.hierarchySizes
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
@@ -71,7 +72,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -104,6 +105,8 @@ fun EditorScreen(vm: CanvasViewModel) {
     var addMedia by remember { mutableStateOf<io.github.artcraftandroid.tooncraft.core.RowAddItem?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var menuRow by remember { mutableStateOf(0) }
+    // the timeline's hierarchy button's top middle, where the Transform Hierarchy popover points
+    var hierarchyButton by remember { mutableStateOf(Offset.Zero) }
     var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val t = Look.theme
     val z = Look.sizes
@@ -285,7 +288,15 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, onKeyRowMenu = { x, y ->
             popover = Popover.KEY_ROW_MENU
             anchor = Offset(x, y)
-        })
+        }, onCellMenu = { row, x, y ->
+            menuRow = row
+            popover = Popover.CELL_MENU
+            anchor = Offset(x, y)
+        }, hierarchyOpen = popover == Popover.HIERARCHY, onHierarchy = {
+            popover = if (popover == Popover.HIERARCHY) null else Popover.HIERARCHY
+        }, onHierarchyButton = { hierarchyButton = it })
+        // the hierarchy popover points at a button the folded timeline no longer shows
+        LaunchedEffect(tl.expanded) { if (!tl.expanded && popover == Popover.HIERARCHY) popover = null }
 
         // the breadcrumb while a symbol is open
         val crumb = remember(vm.version) { s.symbolPath() }
@@ -367,6 +378,18 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.HIERARCHY -> HierarchyPopover(s, vm, w, hierarchyButton.x, hierarchyButton.y) { popover = null }
+            Popover.CELL_MENU -> {
+                // a transform row's cell menu: its one item opens the popover
+                val words = remember(vm.version, menuRow) { s.rowCellMenu(menuRow.toUInt()) }
+                if (words == null) {
+                    popover = null
+                } else {
+                    MenuAbove(w, anchor.x, anchor.y, hierarchySizes().cellMenuWidth, listOf(listOf(Unit to words)), onClose = { popover = null }) {
+                        popover = Popover.HIERARCHY
+                    }
+                }
+            }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.LIQUIFY -> LiquifyPopover(s, vm, h, anchor.y) { popover = null }
             Popover.SCALING_MODES -> ScalingModeList(s, vm, w, anchor.x, anchor.y) { popover = null }

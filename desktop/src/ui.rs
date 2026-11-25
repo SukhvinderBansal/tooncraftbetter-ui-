@@ -68,6 +68,8 @@ pub struct UiState {
     pub labels: bool,
     pub fullscreen: bool,
     pub layers_open: bool,
+    /// The scenes opened from the scenes popover so far (each one closes the panels).
+    pub scene_openings: u64,
     /// The Properties panel shows the drawing layer (0) or its animation layer (1).
     pub properties_tab: usize,
     pub properties_open: bool,
@@ -312,6 +314,13 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let ppp = ui.ctx().pixels_per_point();
     let tools = session.tool_state();
     let tl = session.timeline();
+    // a scene opened from the scenes popover: the editor comes up afresh, the panels closed (the
+    // core collapses the timeline)
+    if tl.scene_openings != state.scene_openings {
+        state.scene_openings = tl.scene_openings;
+        state.layers_open = false;
+        state.properties_open = false;
+    }
     let key_rows = if tl.keyframe_mode { session.key_lines() } else { 0 };
     let timeline_h = if state.fullscreen {
         0.0

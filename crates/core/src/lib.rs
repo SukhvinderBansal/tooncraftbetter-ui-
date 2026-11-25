@@ -1554,12 +1554,28 @@ impl Session {
         })
     }
 
+    /// The scenes popover's "+": a new scene opened (see [`Editor::add_scene`]); the project is
+    /// saved at once (off the interface's thread, by the clock's next look).
     pub fn add_scene(&self) {
-        self.edit(Editor::add_scene);
+        let now = self.shared.now();
+        self.with(|st| {
+            if st.editor.add_scene() {
+                st.autosave.due_now(now);
+            }
+        });
     }
 
+    /// Scene `index` picked in the scenes popover (see [`Editor::select_scene`]); the project is
+    /// saved at once, as by [`Session::add_scene`].
     pub fn select_scene(&self, index: u32) {
-        self.edit(|e| e.select_scene(index as usize));
+        let now = self.shared.now();
+        self.with(|st| {
+            let openings = st.editor.scene_openings();
+            st.editor.select_scene(index as usize);
+            if st.editor.scene_openings() != openings {
+                st.autosave.due_now(now);
+            }
+        });
     }
 
     /// Starts dragging the end grip (`end`) or the start grip of the selected drawing (the others

@@ -420,6 +420,9 @@ pub struct TimelineInfo {
     pub has_effects: bool,
     pub effects_enabled: bool,
     pub expanded: bool,
+    /// Counts the scenes opened from the scenes popover (picked or added): each opening closes the
+    /// Layers and Properties panels, as it collapses the timeline.
+    pub scene_openings: u64,
     /// The rows, the top one first; the paper's row comes after them.
     pub rows: Vec<RowInfo>,
     /// The scene's frame markers, sorted by their first frame (the ruler is 50 tall with any, a
@@ -498,6 +501,8 @@ pub struct Editor {
     /// The export settings the project keeps.
     pub(crate) export: tooncraft_engine::projfile::ProjectExport,
     timeline_expanded: bool,
+    /// Counts the scenes opened from the scenes popover (see [`TimelineInfo::scene_openings`]).
+    scene_openings: u64,
     player: Player,
     view: View,
     viewport: Viewport,
@@ -687,6 +692,7 @@ impl Editor {
             viewing: ViewOf::Scene(0),
             export: tooncraft_engine::projfile::ProjectExport::default(),
             timeline_expanded: false,
+            scene_openings: 0,
             player: Player::default(),
             view: View::fit((1, 1), (1, 1)),
             viewport: Viewport::default(),
@@ -3268,11 +3274,12 @@ impl Editor {
         (self.project.scenes.iter().map(|c| c.name.clone()).collect(), self.scene)
     }
 
-    /// Adds a scene after the last and opens it: an empty clip at the open one's rate, its
-    /// timeline collapsed, with a new scene's own (no onion skin or loop, frames, the frame width
-    /// a new scene has).
+    /// Adds a scene after the last and opens it: an empty clip at the open one's rate, with a new
+    /// scene's own (no onion skin or loop, frames, the frame width a new scene has). The editor
+    /// opens on it as on a scene picked (the timeline collapsed, the panels closed) but stays on
+    /// the frame it was on.
     pub fn add_scene(&mut self) -> bool {
-        self.step(|e| {
+        let done = self.step(|e| {
             let name = Project::free_name("Scene", e.project.scenes.iter().map(|c| c.name.as_str()));
             let fps = e.fps();
             let scene = e.project.new_empty_scene(&name, fps);
@@ -3281,15 +3288,31 @@ impl Editor {
             e.scene = e.project.scenes.len() - 1;
             e.entered.clear();
             e.take_view();
-            e.frame = 1;
             e.layer = 0;
             e.drawing_layer = 0;
-            e.timeline_expanded = false;
             true
-        })
+        });
+        if done {
+            self.scene_opened();
+        }
+        done
     }
 
-    /// Opens scene `index`, at its first frame.
+    /// Counts the scenes opened from the scenes popover.
+    pub fn scene_openings(&self) -> u64 {
+        self.scene_openings
+    }
+
+    /// A scene opened from the scenes popover: the editor is laid out afresh, the timeline
+    /// collapsed and the panels closed.
+    fn scene_opened(&mut self) {
+        self.timeline_expanded = false;
+        self.scene_openings += 1;
+        self.changed();
+    }
+
+    /// Opens scene `index` at its first frame, the timeline collapsed and the panels closed (as
+    /// the editor opens on any scene).
     pub fn select_scene(&mut self, index: usize) {
         if index < self.project.scenes.len() && (index != self.scene || !self.entered.is_empty()) {
             self.end_stroke();
@@ -3305,7 +3328,7 @@ impl Editor {
             self.frame = 1;
             self.layer = 0;
             self.drawing_layer = 0;
-            self.changed();
+            self.scene_opened();
             self.liquify_settle();
         }
     }
@@ -3685,6 +3708,7 @@ impl Editor {
             }),
             effects_enabled: self.effects_enabled,
             expanded: self.timeline_expanded,
+            scene_openings: self.scene_openings,
             rows,
             markers: self.markers(),
             background_visible: clip.is_some_and(|c| c.background_visible),
@@ -4317,6 +4341,31 @@ mod tests {
         e.go_to_frame(5);
         scribble(&mut e);
         assert_eq!(spans(&e), vec![(1, 4), (5, 2)]);
+    }
+
+    #[test]
+    fn opening_a_scene_collapses_the_timeline_and_closes_the_panels_and_adding_one_keeps_the_frame() {
+        let mut e = editor();
+        scribble(&mut e);
+        e.go_to_frame(5);
+        e.set_timeline_expanded(true);
+        let before = e.timeline().scene_openings;
+        // "+": the new scene opens collapsed, the panels closed, on the frame the editor was on
+        assert!(e.add_scene());
+        let tl = e.timeline();
+        assert_eq!((tl.scene_name.as_str(), tl.frame, tl.expanded), ("Scene 2", 5, false));
+        assert_eq!(tl.scene_openings, before + 1);
+        // a scene picked: its first frame, collapsed, the panels closed
+        e.go_to_frame(3);
+        e.set_timeline_expanded(true);
+        e.select_scene(0);
+        let tl = e.timeline();
+        assert_eq!((tl.scene_name.as_str(), tl.frame, tl.expanded), ("Scene 1", 1, false));
+        assert_eq!(tl.scene_openings, before + 2);
+        // the open one picked again: nothing changes
+        e.set_timeline_expanded(true);
+        e.select_scene(0);
+        assert_eq!((e.timeline().expanded, e.timeline().scene_openings), (true, before + 2));
     }
 
     #[test]

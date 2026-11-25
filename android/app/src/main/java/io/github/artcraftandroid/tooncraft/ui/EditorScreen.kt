@@ -105,6 +105,14 @@ fun EditorScreen(vm: CanvasViewModel) {
     var propertiesTab by remember { mutableIntStateOf(0) }
     // the Edit Guides page (opened by the menu or its key) shows in the Properties column
     LaunchedEffect(vm.version) { if (s.editingGuides()) propertiesOpen = true }
+    // a scene opened from the scenes popover: the editor comes up afresh, the panels closed (the
+    // core collapses the timeline)
+    var openings by remember { mutableStateOf(tl.sceneOpenings) }
+    if (tl.sceneOpenings != openings) {
+        openings = tl.sceneOpenings
+        layersOpen = false
+        propertiesOpen = false
+    }
     var popover by remember { mutableStateOf<Popover?>(null) }
     // the Add Audio alert (Add Layer › Audio)
     var addAudio by remember { mutableStateOf(false) }

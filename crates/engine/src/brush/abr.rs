@@ -1,9 +1,12 @@
 //! Reading brush files of the common image editors' kind (`.abr`, versions 6, 7 and 10 with
-//! subversion 1 or 2): their sampled brush tips (8-bit or 16-bit grey, raw or run-length packed)
-//! and the brush presets' descriptor (names, tips, spacing, angle and its dynamics, flips,
-//! hardness, the dual brush), turned into our brushes as measured: each sampled
-//! tip a shape picture of its own at its own size, the tip's diameter and roundness left out (a
-//! dual brush's diameter only sizes it against the first), the angle taken only with its dynamics.
+//! subversion 1 or 2): their sampled brush tips (8-bit or 16-bit grey, raw or run-length packed),
+//! their patterns (grey or RGB, 8-bit) and the brush presets' descriptor, turned into our brushes
+//! as measured. Every sampled tip becomes a shape picture of its own size (at most 1024 across)
+//! and every pattern a grain picture; a computed tip softer than whole gets a picture drawn for it
+//! (a round blurred by its softness). The tip's diameter and roundness are left out (a dual
+//! brush's diameter only sizes it against the first), the angle is taken only with its dynamics;
+//! spacing, flips, the dual brush, scatter and stamp count, size, flow and opacity dynamics, the
+//! texture, colour dynamics, smoothing and the blend mode are taken as the import maps them.
 //! Written from the format's public description; everything read is bounds-checked, and what
 //! can't be read is skipped.
 
@@ -11,10 +14,15 @@ use std::collections::HashMap;
 
 use super::pack::PackTexture;
 use super::textures::TextureKind;
-use super::{BlendMode, BrushSettings, ROUND_SHAPE, Setting};
+use super::{BlendMode, BrushSettings, GrainMode, ROUND_SHAPE, Setting};
 
-/// The shape a computed tip softer than whole takes (ours nearest a soft round).
-pub const SOFT_SHAPE: &str = "tooncraft.texture.shape.soft_round";
+/// The id a computed tip's picture takes when it is softer than whole: this, then its hardness
+/// (0..1) as the shortest decimal that reads back the same ("0.5", "0.33", "0.0").
+pub const SOFT_TIP_PREFIX: &str = "tooncraft.texture.shape.hardness_";
+/// A soft computed tip's picture's side.
+pub const SOFT_TIP_SIDE: usize = 512;
+/// The longest side a tip's or a pattern's picture keeps (larger ones are scaled to fit).
+pub const MOST_PICTURE_SIDE: usize = 1024;
 /// The largest size a dual brush's diameter may grow its second brush to.
 const MOST_DUAL_SIZE: f32 = 5000.0;
 
@@ -61,6 +69,8 @@ pub struct Preset {
     pub dual: Option<Box<Preset>>,
     /// The dual brush's blend mode (its four-letter or long code): how the second brush combines.
     pub blend: Option<String>,
+    /// The preset's descriptor (a dual brush's its own part): the rest of its settings.
+    raw: Value,
 }
 
 /// A preset's angle dynamics: the jitter (percent) and what controls the angle (3: the stroke's
@@ -71,11 +81,23 @@ pub struct AngleDynamics {
     pub control: Option<i64>,
 }
 
-/// What a file holds: its tips in file order and its presets (none when it has no descriptor:
-/// then each tip is a brush).
+/// A pattern (a brush's texture): its id in the file, its name and its grey values (an RGB one's
+/// made grey; white = paint), at most [`MOST_PICTURE_SIDE`] across.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub id: String,
+    pub name: String,
+    pub width: usize,
+    pub height: usize,
+    pub grey: Vec<u8>,
+}
+
+/// What a file holds: its tips and patterns in file order and its presets (none when it has no
+/// descriptor: then each tip is a brush).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Abr {
     pub tips: Vec<Tip>,
+    pub patterns: Vec<Pattern>,
     pub presets: Vec<Preset>,
 }
 
@@ -167,6 +189,7 @@ pub fn read(bytes: &[u8]) -> Result<Abr, AbrError> {
         saw_section = true;
         match &key {
             b"samp" => abr.tips = tips(data, subversion),
+            b"patt" => abr.patterns = patterns(data),
             b"desc" => abr.presets = presets(data),
             _ => {}
         }
@@ -236,7 +259,188 @@ fn tip(entry: &[u8], subversion: u16) -> Option<Tip> {
         return None;
     }
     let grey = if bytes_per == 2 { raw.as_chunks::<2>().0.iter().map(|p| p[0]).collect() } else { raw };
+    let (width, height, grey) = fit(width, height, grey);
     Some(Tip { id, width, height, grey })
+}
+
+/// Grey values `width` × `height` scaled down to fit [`MOST_PICTURE_SIDE`] each way, keeping
+/// their shape (each way by a Catmull-Rom cubic widened by the scale, as smoothly as the reference
+/// shrinks them); as they are when they already fit.
+fn fit(width: usize, height: usize, grey: Vec<u8>) -> (usize, usize, Vec<u8>) {
+    let most = MOST_PICTURE_SIDE;
+    if (width <= most && height <= most) || width == 0 || height == 0 || grey.len() < width * height {
+        return (width, height, grey);
+    }
+    let scale = most as f64 / width.max(height) as f64;
+    let (w, h) = (
+        ((width as f64 * scale).round() as usize).clamp(1, most),
+        ((height as f64 * scale).round() as usize).clamp(1, most),
+    );
+    let values: Vec<f64> = grey.iter().take(width * height).map(|v| f64::from(*v)).collect();
+    // across, then down
+    let across = shrink(&values, width, height, w, true);
+    let both = shrink(&across, w, height, h, false);
+    let out = both.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect();
+    (w, h, out)
+}
+
+/// The Catmull-Rom cubic's weight at `x`.
+fn catmull_rom(x: f64) -> f64 {
+    let x = x.abs();
+    if x < 1.0 {
+        1.5 * x * x * x - 2.5 * x * x + 1.0
+    } else if x < 2.0 {
+        -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0
+    } else {
+        0.0
+    }
+}
+
+/// Values `width` × `height` shrunk across (`across`, to `to` wide) or down (to `to` tall) by
+/// the cubic widened by the scale, the edges' values carried on beyond them.
+fn shrink(values: &[f64], width: usize, height: usize, to: usize, across: bool) -> Vec<f64> {
+    let from = if across { width } else { height };
+    let scale = from as f64 / to.max(1) as f64;
+    let reach = 2.0 * scale.max(1.0);
+    // each new place's weights over the old ones
+    let weights: Vec<(isize, Vec<f64>)> = (0..to)
+        .map(|j| {
+            let c = (j as f64 + 0.5) * scale - 0.5;
+            let lo = (c - reach).floor() as isize;
+            let hi = (c + reach).ceil() as isize;
+            let ws: Vec<f64> = (lo..=hi).map(|i| catmull_rom((i as f64 - c) / scale.max(1.0))).collect();
+            let sum: f64 = ws.iter().sum();
+            (lo, ws.iter().map(|x| x / if sum.abs() > 1e-12 { sum } else { 1.0 }).collect())
+        })
+        .collect();
+    let (out_w, out_h) = if across { (to, height) } else { (width, to) };
+    let at = |x: usize, y: usize| values.get(y * width + x).copied().unwrap_or(0.0);
+    let mut out = Vec::with_capacity(out_w * out_h);
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let Some((lo, ws)) = weights.get(if across { x } else { y }) else { continue };
+            let mut v = 0.0;
+            for (k, wgt) in ws.iter().enumerate() {
+                let i = (*lo + k as isize).clamp(0, (from as isize - 1).max(0)) as usize;
+                v += wgt * if across { at(i, y) } else { at(x, i) };
+            }
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The patterns of a `patt` section: each a length, then (version 1) its colour mode (grey or
+/// RGB taken, others skipped), size, name and id, and its pixels as an array list (version 3)
+/// whose depth word says grey (8) or RGB (24): one array a channel, each 8-bit, raw or packed.
+fn patterns(data: &[u8]) -> Vec<Pattern> {
+    let mut out = Vec::new();
+    let mut r = Bytes::new(data);
+    while r.left() >= 4 {
+        let Some(len) = r.u32() else { break };
+        if len == 0 {
+            break;
+        }
+        let start = r.at;
+        // each pattern is padded to four bytes
+        let next = start.saturating_add((len as usize).div_ceil(4) * 4);
+        if let Some(p) = r.data.get(start..start.saturating_add(len as usize).min(data.len())).and_then(pattern) {
+            out.push(p);
+        }
+        if next <= r.at || next > data.len() {
+            break;
+        }
+        r.at = next;
+    }
+    out
+}
+
+fn pattern(entry: &[u8]) -> Option<Pattern> {
+    let mut r = Bytes::new(entry);
+    if r.u32()? != 1 {
+        return None;
+    }
+    let mode = r.u32()?;
+    if !matches!(mode, 1 | 3) {
+        return None;
+    }
+    // its height and width, again in the array list
+    r.take(4)?;
+    let name = unicode(&mut r)?.trim_end_matches(char::from(0)).to_owned();
+    let n = usize::from(r.u8()?);
+    let id = String::from_utf8_lossy(r.take(n)?).into_owned();
+    if r.u32()? != 3 {
+        return None;
+    }
+    r.u32()?;
+    let (top, left, bottom, right) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+    let depth = r.u32()?;
+    let channels = match depth {
+        8 => 1,
+        24 => 3,
+        _ => return None,
+    };
+    let width = usize::try_from(right.checked_sub(left)?).ok()?;
+    let height = usize::try_from(bottom.checked_sub(top)?).ok()?;
+    if !(1..=10_000).contains(&width) || !(1..=10_000).contains(&height) {
+        return None;
+    }
+    let mut planes: Vec<Vec<u8>> = Vec::with_capacity(channels);
+    for _ in 0..channels {
+        let plane = if r.u32()? == 0 { None } else { array(&mut r, width, height)? };
+        planes.push(plane.unwrap_or_else(|| vec![0; width * height]));
+    }
+    let grey = match planes.as_slice() {
+        [g] => g.clone(),
+        [red, green, blue] => red.iter().zip(green).zip(blue).map(|((r, g), b)| grey_of(*r, *g, *b)).collect(),
+        _ => return None,
+    };
+    let (width, height, grey) = fit(width, height, grey);
+    Some(Pattern { id, name, width, height, grey })
+}
+
+/// One written array of an array list (after its written flag): its length, depth, bounds, depth
+/// again and packing, then `width` × `height` values; none for an empty or not 8-bit one.
+fn array(r: &mut Bytes, width: usize, height: usize) -> Option<Option<Vec<u8>>> {
+    let len = r.u32()? as usize;
+    if len == 0 {
+        return Some(None);
+    }
+    let start = r.at;
+    let depth = r.u32()?;
+    r.take(16)?;
+    r.u16()?;
+    let packed = r.u8()? == 1;
+    let values = if depth != 8 {
+        None
+    } else if packed {
+        let mut counts = Vec::with_capacity(height);
+        for _ in 0..height {
+            counts.push(usize::from(r.u16()?));
+        }
+        let mut out = Vec::with_capacity(width * height);
+        for c in counts {
+            out.extend_from_slice(&unpack_bits(r.take(c)?, width));
+        }
+        Some(out)
+    } else {
+        Some(r.take(width * height)?.to_vec())
+    };
+    // the next array starts after this one's length, whatever was read of it
+    r.at = start.checked_add(len)?.min(r.data.len());
+    Some(values)
+}
+
+/// An sRGB colour's grey as the reference makes an RGB pattern grey: the light each channel gives
+/// (by the sRGB curve) weighted 0.2275, 0.7232 and 0.0585, on a grey of gamma 2.2 (red, green, blue
+/// and grey 128 give 130, 220, 70 and 128, as measured).
+fn grey_of(r: u8, g: u8, b: u8) -> u8 {
+    let lin = |v: u8| {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let y = (0.2275 * lin(r) + 0.7232 * lin(g) + 0.0585 * lin(b)).clamp(0.0, 1.0);
+    (y.powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// A run-length packed line (a count byte: n < 128 copies the next n + 1 bytes, n > 128 repeats
@@ -267,25 +471,29 @@ fn unpack_bits(data: &[u8], len: usize) -> Vec<u8> {
 enum Value {
     Object(Vec<(String, Value)>),
     List(Vec<Value>),
+    /// A double (`doub`).
     Number(f64),
+    /// A 32-bit whole number (`long`).
+    Long(i32),
     /// A number with its unit (`#Pxl`, `#Prc`, `#Ang` ...).
     Unit([u8; 4], f64),
     Text(String),
+    /// An enumerated value's name.
+    Enum(String),
     Bool(bool),
     Other,
+}
+
+impl Default for Value {
+    fn default() -> Value {
+        Value::Object(Vec::new())
+    }
 }
 
 impl Value {
     fn get(&self, key: &str) -> Option<&Value> {
         match self {
             Value::Object(items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    fn number(&self, key: &str) -> Option<f64> {
-        match self.get(key)? {
-            Value::Number(v) | Value::Unit(_, v) if v.is_finite() => Some(*v),
             _ => None,
         }
     }
@@ -298,9 +506,23 @@ impl Value {
         }
     }
 
-    fn whole(&self, key: &str) -> Option<i64> {
+    /// A percentage (`#Prc`).
+    fn percent(&self, key: &str) -> Option<f64> {
+        self.number_in(key, b"#Prc")
+    }
+
+    /// A double (not a whole number, not one with a unit).
+    fn double(&self, key: &str) -> Option<f64> {
         match self.get(key)? {
-            Value::Number(v) if v.is_finite() => Some(*v as i64),
+            Value::Number(v) if v.is_finite() => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// A 32-bit whole number.
+    fn long(&self, key: &str) -> Option<i32> {
+        match self.get(key)? {
+            Value::Long(v) => Some(*v),
             _ => None,
         }
     }
@@ -312,8 +534,28 @@ impl Value {
         }
     }
 
+    /// An enumerated value's name.
+    fn enumerated(&self, key: &str) -> Option<&str> {
+        match self.get(key)? {
+            Value::Enum(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn boolean(&self, key: &str) -> Option<bool> {
+        match self.get(key)? {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
     fn flag(&self, key: &str) -> bool {
-        matches!(self.get(key), Some(Value::Bool(true)))
+        self.boolean(key) == Some(true)
+    }
+
+    /// A part of its own (an object).
+    fn part(&self, key: &str) -> Option<&Value> {
+        self.get(key).filter(|v| matches!(v, Value::Object(_)))
     }
 }
 
@@ -335,27 +577,31 @@ fn preset(p: &Value, top: bool) -> Preset {
     let none = Value::Object(Vec::new());
     let tip = p.get("Brsh").unwrap_or(&none);
     let angle_dynamics = p
-        .get("angleDynamics")
-        .filter(|d| matches!(d, Value::Object(_)))
-        .map(|d| AngleDynamics { jitter: d.number_in("jitter", b"#Prc"), control: d.whole("bVTy") });
+        .part("angleDynamics")
+        .map(|d| AngleDynamics { jitter: d.percent("jitter"), control: d.long("bVTy").map(i64::from) });
     // a dual brush is on unless it says it isn't
     let dual = p
-        .get("dualBrush")
-        .filter(|d| top && matches!(d, Value::Object(_)) && !matches!(d.get("useDualBrush"), Some(Value::Bool(false))))
-        .map(|d| Box::new(Preset { blend: d.text("BlnM").map(str::to_owned), ..preset(d, false) }));
+        .part("dualBrush")
+        .filter(|d| top && d.boolean("useDualBrush") != Some(false))
+        .map(|d| Box::new(Preset { blend: d.enumerated("BlnM").map(str::to_owned), ..preset(d, false) }));
+    let roundness = match tip.get("Rndn") {
+        Some(Value::Unit(_, v) | Value::Number(v)) if v.is_finite() => Some(*v),
+        _ => None,
+    };
     Preset {
         name: p.text("Nm  ").unwrap_or_default().trim_end_matches(char::from(0)).to_owned(),
         tip: tip.text("sampledData").map(str::to_owned),
         diameter: tip.number_in("Dmtr", b"#Pxl"),
-        spacing: tip.number_in("Spcn", b"#Prc"),
+        spacing: tip.percent("Spcn"),
         angle: tip.number_in("Angl", b"#Ang"),
-        roundness: tip.number("Rndn"),
-        hardness: tip.number_in("Hrdn", b"#Prc"),
+        roundness,
+        hardness: tip.percent("Hrdn"),
         flip_x: tip.flag("flipX"),
         flip_y: tip.flag("flipY"),
         angle_dynamics,
         dual,
         blend: None,
+        raw: p.clone(),
     }
 }
 
@@ -420,9 +666,9 @@ fn value(r: &mut Bytes, depth: u32) -> Option<Value> {
         b"TEXT" => Value::Text(unicode(r)?),
         b"enum" => {
             key(r)?;
-            Value::Text(key(r)?.trim_end().to_owned())
+            Value::Enum(key(r)?.trim_end().to_owned())
         }
-        b"long" => Value::Number(f64::from(r.i32()?)),
+        b"long" => Value::Long(r.i32()?),
         b"comp" => {
             let hi = r.u32()?;
             let lo = r.u32()?;
@@ -444,12 +690,13 @@ fn value(r: &mut Bytes, depth: u32) -> Option<Value> {
     })
 }
 
-/// What an import makes: the collection's brushes and the pictures their tips became (shapes at
-/// their own sizes, each named by a new id and with no name of its own).
+/// What an import makes: the collection's brushes and the pictures they use: every sampled tip a
+/// shape at its own size (no name), every pattern a grain (its own name), each with a new id, then
+/// the pictures drawn for soft computed tips.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Imported {
     pub brushes: Vec<BrushSettings>,
-    pub shapes: Vec<PackTexture>,
+    pub textures: Vec<PackTexture>,
 }
 
 /// The settings an imported brush starts from before its preset's are taken: a new brush's, with
@@ -493,59 +740,143 @@ pub fn blend_of(code: &str) -> Option<BlendMode> {
     })
 }
 
-/// The tips taken in so far: each file tip's id and the picture it became.
-struct Tips<'a, F: FnMut() -> String> {
-    abr: &'a Abr,
-    new_id: F,
-    made: HashMap<String, String>,
-    shapes: Vec<PackTexture>,
+/// A percentage as a share, kept between 0 and `most` (0 or below: 0).
+fn share(v: Option<f64>, most: f32) -> Option<f32> {
+    v.map(|v| {
+        let s = (v / 100.0) as f32;
+        if s > 0.0 { s.min(most) } else { 0.0 }
+    })
 }
 
-impl<F: FnMut() -> String> Tips<'_, F> {
-    /// The settings of preset `p` over `b`: its tip (a sampled one's picture, a computed one round,
-    /// or softer than whole our soft round), spacing (narrowed for a tip taller than wide; closer
-    /// for a soft computed tip), flips, and with its angle's dynamics its angle, jitter and what
-    /// turns it. False for a sampled tip the file doesn't hold.
-    fn settle(&mut self, b: &mut BrushSettings, p: &Preset) -> bool {
-        let tip = p.tip.as_ref().and_then(|id| self.abr.tips.iter().find(|t| &t.id == id));
-        // the spacing narrowed for a tip taller than wide, and closer for a soft computed tip
-        let (mut ratio, mut soft) = (1.0f64, 1.0f64);
+/// A dynamic's least value (`Mnm `, or the preset's least diameter) as the control's reach: 1 − the
+/// least share; 1 when there is none (or it isn't a percentage, or is 0 or below).
+fn reach(least: Option<f64>) -> f32 {
+    match least {
+        Some(m) if m > 0.0 => 1.0 - ((m / 100.0) as f32).min(1.0),
+        _ => 1.0,
+    }
+}
+
+/// What controls a dynamic, of those taken (0 off, 2 pen pressure, 3 pen tilt, 6 the stroke's
+/// way); none for any other.
+fn control(d: &Value) -> Option<i32> {
+    d.long("bVTy").filter(|c| matches!(c, 0 | 2 | 3 | 6))
+}
+
+/// A computed tip's softness (`h`, 0..1, below 1): the share of its picture its round keeps,
+/// 1 − 0.6 × t^0.7, and the blur's reach t = (10^(1 − h) − 1) / 9.
+pub fn softness(h: f32) -> (f32, f32) {
+    let t = ((10f32.powf(1.0 - h) - 1.0) / 9.0).clamp(0.0, 1.0);
+    let p = t.powf(0.7);
+    (p * 0.4 + (1.0 - p), t)
+}
+
+/// The share of a round tip's picture its disc fills (a hard disc 248 pixels across a 512
+/// picture's half, as the reference's round): the round a soft tip's picture is drawn from.
+pub const ROUND_DISC: f64 = 248.0 / 256.0;
+
+/// The picture a computed tip of hardness `h` (0..1, below 1) is drawn from:
+/// [`SOFT_TIP_SIDE`] square, the round ([`ROUND_DISC`] of the picture) shrunk to `f` of itself and
+/// blurred by a Gaussian of σ = 0.27 × √2 × t × f × side / 2 (two passes of 0.27 × that radius
+/// each), `f` and `t` from [`softness`]. Grey, white = paint.
+pub fn soft_tip(h: f32) -> Vec<u8> {
+    let n = SOFT_TIP_SIDE;
+    let (f, t) = softness(h.clamp(0.0, 1.0));
+    let half = n as f64 / 2.0;
+    let radius = f64::from(f) * ROUND_DISC * half;
+    let sigma = (0.27 * std::f64::consts::SQRT_2 * f64::from(t) * f64::from(f) * half).max(0.35);
+    // the blurred round along a radius, every quarter pixel out to the corners
+    let step = 0.25;
+    let reach = (half * std::f64::consts::SQRT_2 + 2.0) / step;
+    let profile: Vec<f64> = (0..=(reach as usize)).map(|k| blurred_round(k as f64 * step, radius, sigma)).collect();
+    let mut out = Vec::with_capacity(n * n);
+    for j in 0..n {
+        for i in 0..n {
+            let (dx, dy) = (i as f64 + 0.5 - half, j as f64 + 0.5 - half);
+            let at = (dx * dx + dy * dy).sqrt() / step;
+            let k = at.floor() as usize;
+            let (a, b) = (profile.get(k).copied().unwrap_or(0.0), profile.get(k + 1).copied().unwrap_or(0.0));
+            let v = a + (b - a) * (at - k as f64);
+            out.push((v * 255.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    out
+}
+
+/// A round of `radius` blurred by a Gaussian of `sigma`, at `rho` from its middle: across each
+/// chord at height v the blur is the normal distribution's difference over the chord, summed over
+/// v by Simpson's rule against the Gaussian.
+fn blurred_round(rho: f64, radius: f64, sigma: f64) -> f64 {
+    let reach = radius.min(7.0 * sigma);
+    let steps = 256usize;
+    let h = reach / steps as f64;
+    let at = |v: f64| {
+        let w = (radius * radius - v * v).max(0.0).sqrt();
+        let g = (-0.5 * (v / sigma).powi(2)).exp() / (sigma * (2.0 * std::f64::consts::PI).sqrt());
+        g * (normal((rho + w) / sigma) - normal((rho - w) / sigma))
+    };
+    let mut sum = at(0.0) + at(reach);
+    for k in 1..steps {
+        sum += at(k as f64 * h) * if k % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    // both halves of the round
+    (2.0 * sum * h / 3.0).clamp(0.0, 1.0)
+}
+
+/// The standard normal distribution's share below `x`.
+fn normal(x: f64) -> f64 {
+    0.5 * (1.0 + erf(x / std::f64::consts::SQRT_2))
+}
+
+/// The error function (to about 1e-7).
+fn erf(x: f64) -> f64 {
+    let s = x.signum();
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly =
+        ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736) * t + 0.254_829_592) * t;
+    s * (1.0 - poly * (-x * x).exp())
+}
+
+/// `v` with at most two decimals, no trailing zeros ("0.5", "0.25", "0").
+fn short_decimal(v: f32) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-" { "0".to_owned() } else { s.to_owned() }
+}
+
+/// The pictures taken in so far: each file tip's picture (its id and size) and each pattern's, and
+/// every picture made, in order.
+struct Tips {
+    tips: HashMap<String, (String, usize, usize)>,
+    grains: HashMap<String, String>,
+    textures: Vec<PackTexture>,
+}
+
+impl Tips {
+    /// The settings of preset `p` (a preset's, or a dual brush's own part) over `b`; the share of
+    /// its picture a soft computed tip's round keeps (1 for any other tip).
+    fn settle(&mut self, b: &mut BrushSettings, p: &Preset) -> f32 {
+        let tip = p.tip.as_ref().and_then(|id| self.tips.get(id)).cloned();
+        let (mut ratio, mut soft) = (1.0f32, 1.0f32);
         match tip {
-            Some(t) => {
-                let id = match self.made.get(&t.id) {
-                    Some(id) => id.clone(),
-                    None => {
-                        let id = (self.new_id)();
-                        self.shapes.push(PackTexture {
-                            id: id.clone(),
-                            name: String::new(),
-                            kind: TextureKind::Shape,
-                            width: t.width,
-                            height: t.height,
-                            grey: t.grey.clone(),
-                        });
-                        self.made.insert(t.id.clone(), id.clone());
-                        id
-                    }
-                };
+            Some((id, w, h)) => {
                 b.shape = id;
-                ratio = (t.width as f64 / t.height.max(1) as f64).min(1.0);
+                // the spacing narrowed for a tip taller than wide
+                ratio = (w as f32 / h.max(1) as f32).min(1.0);
             }
-            None if p.tip.is_some() => return false,
-            None => {
-                let h = p.hardness.map_or(1.0, |h| (h / 100.0).clamp(0.0, 1.0));
-                if h < 1.0 {
-                    b.shape = SOFT_SHAPE.to_owned();
-                    // softer tips are spaced closer: 1 − 0.6 × ((10^(1 − h) − 1) / 9)^0.7
-                    let t = ((10f64.powf(1.0 - h) - 1.0) / 9.0).clamp(0.0, 1.0);
-                    soft = 1.0 - 0.6 * t.powf(0.7);
-                } else {
-                    b.shape = ROUND_SHAPE.to_owned();
+            // a computed tip (or a sampled one the file doesn't hold): round, or softer than whole a
+            // picture drawn for it, spaced closer
+            None => match p.hardness.map(|h| (h / 100.0).clamp(0.0, 1.0) as f32) {
+                Some(h) if h < 1.0 => {
+                    b.shape = self.soft_tip(h);
+                    soft = softness(h).0;
                 }
-            }
+                _ => b.shape = ROUND_SHAPE.to_owned(),
+            },
         }
         if let Some(s) = p.spacing {
-            Setting::Spacing.set(b, (soft * (ratio * s / 100.0).clamp(0.0, 2.0)) as f32);
+            Setting::Spacing.set(b, soft * (ratio * (s / 100.0) as f32).clamp(0.0, 2.0));
         }
         b.shape_flip_x = p.flip_x;
         b.shape_flip_y = p.flip_y;
@@ -562,18 +893,185 @@ impl<F: FnMut() -> String> Tips<'_, F> {
                 Setting::BaseRotation.set(b, (a as f32).to_radians().rem_euclid(std::f32::consts::TAU));
             }
         }
-        true
+        self.dynamics(b, &p.raw);
+        soft
+    }
+
+    /// The soft computed tip's picture's id (drawn the first time this import needs it).
+    fn soft_tip(&mut self, h: f32) -> String {
+        let id = format!("{SOFT_TIP_PREFIX}{h:?}");
+        if !self.textures.iter().any(|t| t.id == id) {
+            self.textures.push(PackTexture {
+                id: id.clone(),
+                name: format!("Hardness {}", short_decimal(h)),
+                kind: TextureKind::Shape,
+                width: SOFT_TIP_SIDE,
+                height: SOFT_TIP_SIDE,
+                grey: soft_tip(h),
+            });
+        }
+        id
+    }
+
+    /// The rest of a preset's settings (`p`, its descriptor): smoothing, the blend mode and flow of
+    /// its tool options, the texture, scatter and stamp count, size and opacity dynamics, colour
+    /// dynamics.
+    fn dynamics(&self, b: &mut BrushSettings, p: &Value) {
+        let tool = p.part("toolOptions");
+        if tool.and_then(|t| t.boolean("smoothing")) == Some(false) {
+            b.smoothing = 0.0;
+        }
+        // the tool options' mode, else the preset's own (a dual brush's: how it combines)
+        if let Some(mode) = tool
+            .and_then(|t| t.enumerated("Md  "))
+            .and_then(blend_of)
+            .or_else(|| p.enumerated("BlnM").and_then(blend_of))
+        {
+            b.blend_mode = mode;
+        }
+        if let Some(flow) = tool.and_then(|t| t.long("flow")) {
+            Setting::Flow.set(b, share(Some(f64::from(flow)), 1.0).unwrap_or(0.0));
+        }
+        // the texture, unless it is said to be off
+        if p.boolean("useTexture") != Some(false) {
+            if let Some(grain) =
+                p.part("Txtr").and_then(|t| t.text("Idnt")).and_then(|id| self.grains.get(id.trim_end_matches('\0')))
+            {
+                b.grain = grain.clone();
+            }
+            if let Some(inv) = p.boolean("InvT") {
+                b.grain_inverted = inv;
+            }
+            if let Some(each) = p.boolean("TxtC") {
+                b.grain_mode = if each { GrainMode::PerStamp } else { GrainMode::PerStroke };
+            }
+            if let Some(mode) = p.enumerated("textureBlendMode").and_then(blend_of) {
+                b.grain_blend_mode = mode;
+            }
+            b.grain_movement = 1.0;
+            if let Some(s) = p.percent("textureScale") {
+                let s = (s / 100.0) as f32;
+                Setting::GrainScale.set(b, if s > 0.1 { s.min(10.0) } else { 0.1 });
+            }
+            if let Some(v) = p.long("textureBrightness") {
+                let sign = if b.grain_inverted { -1.0 } else { 1.0 };
+                Setting::GrainBrightness.set(b, sign * (v as f32 / 150.0).clamp(-1.0, 1.0));
+            }
+            if let Some(v) = p.long("textureContrast") {
+                let over = if v >= 0 { 100.0 } else { 50.0 };
+                Setting::GrainContrast.set(b, (v as f32 / over).clamp(-1.0, 1.0));
+            }
+            if let Some(d) = share(p.percent("textureDepth"), 1.0) {
+                Setting::GrainDepth.set(b, d);
+            }
+        }
+        // scatter and the stamp count's dynamics only with scatter on; the count itself always
+        let scatter = p.boolean("useScatter") == Some(true);
+        if let Some(sd) = p.part("scatterDynamics").filter(|_| scatter) {
+            if let Some(j) = share(sd.percent("jitter"), 10.0) {
+                Setting::Scatter.set(b, j);
+            }
+            if let Some(both) = p.boolean("bothAxes") {
+                b.scatter_all_directions = both;
+            }
+            if control(sd) == Some(2) {
+                Setting::ScatterPressure.set(b, reach(sd.percent("Mnm ")));
+            }
+        }
+        if let Some(n) = p.double("Cnt ") {
+            Setting::StampCount.set(b, n.trunc() as f32);
+        }
+        if let Some(cd) = p.part("countDynamics").filter(|_| scatter) {
+            if let Some(j) = share(cd.percent("jitter"), 1.0) {
+                Setting::StampCountJitter.set(b, j);
+            }
+            if control(cd) == Some(2) {
+                Setting::StampCountPressure.set(b, reach(cd.percent("Mnm ")));
+            }
+        }
+        // size: by pen pressure or tilt down to the preset's least diameter
+        if let Some(sz) = p.part("szVr") {
+            if let Some(j) = share(sz.percent("jitter"), 1.0) {
+                Setting::SizeJitter.set(b, j);
+            }
+            match control(sz) {
+                Some(2) => Setting::SizePressure.set(b, reach(p.percent("minimumDiameter"))),
+                Some(3) => Setting::SizeTilt.set(b, reach(p.percent("minimumDiameter"))),
+                _ => {}
+            }
+        }
+        // opacity: its jitter, by pen pressure or tilt down to its least
+        if let Some(op) = p.part("opVr") {
+            if let Some(j) = share(op.percent("jitter"), 1.0) {
+                Setting::FlowJitter.set(b, j);
+            }
+            match control(op) {
+                Some(2) => Setting::OpacityPressure.set(b, reach(op.percent("Mnm "))),
+                Some(3) => Setting::FlowTilt.set(b, reach(op.percent("Mnm "))),
+                _ => {}
+            }
+        }
+        // colour dynamics, when on: the two colours' mix and the hue, saturation and brightness
+        if p.boolean("useColorDynamics") == Some(true)
+            && let Some(cl) = p.part("clVr")
+        {
+            if let Some(j) = share(cl.percent("jitter"), 1.0) {
+                Setting::ColourJitter.set(b, j);
+            }
+            if control(cl) == Some(2)
+                && let Some(m) = cl.percent("Mnm ")
+            {
+                Setting::ColourPressure.set(b, reach(Some(m)));
+            }
+            if let Some(v) = share(p.percent("H   "), 1.0) {
+                Setting::HueJitter.set(b, v);
+            }
+            if let Some(v) = share(p.percent("Strt"), 1.0) {
+                Setting::SaturationJitter.set(b, v);
+            }
+            if let Some(v) = share(p.percent("Brgh"), 1.0) {
+                Setting::BrightnessJitter.set(b, v);
+            }
+        }
     }
 }
 
 /// Our brushes for what a file holds: each preset (or, without presets, each tip) a new brush
 /// from [`import_base`] with its preset's settings (see `Tips::settle`); a dual brush that is on
-/// becomes its second brush (named "Unnamed", turned at random, combined by the dual brush's
-/// blend mode, sized against the first by their diameters: larger, its greatest size grown with
-/// it). The tip's diameter and roundness are left out. `new_id` gives each brush and picture an
-/// id.
-pub fn brushes(abr: &Abr, new_id: impl FnMut() -> String) -> Imported {
-    let mut tips = Tips { abr, new_id, made: HashMap::new(), shapes: Vec::new() };
+/// becomes its second brush (named "Unnamed", turned at random, combined by its own blend mode,
+/// sized against the first by their diameters (a soft computed second tip by the share its round
+/// keeps too): larger, its greatest size grown with it). Every tip and pattern becomes a picture
+/// (in file order), then the pictures drawn for soft computed tips. `new_id` gives each brush and
+/// picture an id.
+pub fn brushes(abr: &Abr, mut new_id: impl FnMut() -> String) -> Imported {
+    let mut tips = Tips { tips: HashMap::new(), grains: HashMap::new(), textures: Vec::new() };
+    for t in &abr.tips {
+        if tips.tips.contains_key(&t.id) {
+            continue;
+        }
+        let id = new_id();
+        tips.textures.push(PackTexture {
+            id: id.clone(),
+            name: String::new(),
+            kind: TextureKind::Shape,
+            width: t.width,
+            height: t.height,
+            grey: t.grey.clone(),
+        });
+        tips.tips.insert(t.id.clone(), (id, t.width, t.height));
+    }
+    for p in &abr.patterns {
+        let id = new_id();
+        tips.textures.push(PackTexture {
+            id: id.clone(),
+            name: p.name.clone(),
+            kind: TextureKind::Grain,
+            width: p.width,
+            height: p.height,
+            grey: p.grey.clone(),
+        });
+        tips.grains.entry(p.id.clone()).or_insert(id);
+    }
     let mut brushes = Vec::new();
     let presets: Vec<Preset> = if abr.presets.is_empty() {
         abr.tips.iter().map(|t| Preset { tip: Some(t.id.clone()), ..Preset::default() }).collect()
@@ -583,34 +1081,31 @@ pub fn brushes(abr: &Abr, new_id: impl FnMut() -> String) -> Imported {
     for (k, p) in presets.iter().enumerate() {
         let name = if p.name.trim().is_empty() { format!("Brush {}", k + 1) } else { p.name.trim().to_owned() };
         let mut b = import_base();
-        b.id = (tips.new_id)();
+        b.id = new_id();
         b.name = name;
-        if !tips.settle(&mut b, p) {
-            continue;
-        }
+        tips.settle(&mut b, p);
         if let Some(dp) = &p.dual {
             let mut d = import_base();
             d.id.clear();
-            if tips.settle(&mut d, dp) {
-                d.rotation_jitter = 1.0;
-                b.dual_blend_mode = dp.blend.as_deref().and_then(blend_of).unwrap_or(BlendMode::Normal);
-                if let (Some(dd), Some(pd)) = (dp.diameter, p.diameter)
-                    && pd > 0.0
-                {
-                    let relative = (dd / pd) as f32;
-                    b.relative_dual_size = relative;
-                    if relative > 1.0 {
-                        let grown = (relative * b.max_size).ceil().max(d.max_size);
-                        d.max_size =
-                            if grown > d.min_size + 1.0 { grown.min(MOST_DUAL_SIZE) } else { d.min_size + 1.0 };
-                    }
+            let soft = tips.settle(&mut d, dp);
+            d.rotation_jitter = 1.0;
+            // the second brush's own blend mode is how it combines with the first
+            b.dual_blend_mode = std::mem::take(&mut d.blend_mode);
+            if let (Some(dd), Some(pd)) = (dp.diameter, p.diameter)
+                && pd > 0.0
+            {
+                let relative = soft * (dd / pd) as f32;
+                b.relative_dual_size = relative;
+                if relative > 1.0 {
+                    let grown = (relative * b.max_size).ceil().max(d.max_size);
+                    d.max_size = if grown > d.min_size + 1.0 { grown.min(MOST_DUAL_SIZE) } else { d.min_size + 1.0 };
                 }
-                b.dual = Some(Box::new(d));
             }
+            b.dual = Some(Box::new(d));
         }
         brushes.push(b);
     }
-    Imported { brushes, shapes: tips.shapes }
+    Imported { brushes, textures: tips.textures }
 }
 
 #[cfg(test)]
@@ -663,8 +1158,10 @@ mod tests {
         s
     }
 
+    /// A descriptor text: a count, then the units, ending with a nul (as written by the editors,
+    /// and as the reference reads them).
     fn text(t: &str) -> Vec<u8> {
-        let units: Vec<u16> = t.encode_utf16().collect();
+        let units: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
         let mut out = be32(units.len() as u32).to_vec();
         for u in units {
             out.extend_from_slice(&be16(u));
@@ -767,9 +1264,10 @@ mod tests {
         assert!((b.spacing - 0.25).abs() < 1e-6);
         assert_eq!(b.base_rotation, 0.0);
         assert!(b.pixel_perfect);
-        // the tip a picture of its own size, no name, its id a new one
-        assert_eq!(made.shapes.len(), 1);
-        let t = &made.shapes[0];
+        // every tip a picture of its own size, no name, its id a new one (the unused one too)
+        assert_eq!(made.textures.len(), 2);
+        assert_eq!((made.textures[1].width, made.textures[1].height), (3, 3));
+        let t = &made.textures[0];
         assert_eq!(b.shape, t.id);
         assert_eq!((t.name.as_str(), t.kind, t.width, t.height), ("", TextureKind::Shape, 6, 4));
         assert!(t.grey.iter().all(|v| *v == 200));
@@ -783,7 +1281,7 @@ mod tests {
         assert_eq!(made.brushes.len(), 1);
         assert_eq!(made.brushes[0].name, "Brush 1");
         assert_eq!(made.brushes[0].max_size, 512.0);
-        assert_eq!((made.shapes[0].width, made.shapes[0].height), (2, 2));
+        assert_eq!((made.textures[0].width, made.textures[0].height), (2, 2));
     }
 
     fn key(k: &str) -> Vec<u8> {
@@ -929,19 +1427,19 @@ mod tests {
         assert_eq!(names, ["TC Dual A", "TC Dual B", "TC Dual Off", "TC Round 50"]);
         // two pictures, kept at 60 × 40 and 32 × 32, no names; Dual Off shares A's
         let sizes: Vec<(usize, usize, &str)> =
-            made.shapes.iter().map(|t| (t.width, t.height, t.name.as_str())).collect();
+            made.textures.iter().map(|t| (t.width, t.height, t.name.as_str())).collect();
         assert_eq!(sizes, [(60, 40, ""), (32, 32, "")]);
         let (a, b, off, round) = (&made.brushes[0], &made.brushes[1], &made.brushes[2], &made.brushes[3]);
         // A: spacing 0.25, flipped across, not turned (no angle dynamics), size pressure 0, Pixel
         // Perfect on, 512 / 0.25 as a new brush
-        assert_eq!(a.shape, made.shapes[0].id);
+        assert_eq!(a.shape, made.textures[0].id);
         assert!((a.spacing - 0.25).abs() < 1e-6 && a.shape_flip_x && !a.shape_flip_y);
         assert_eq!((a.base_rotation, a.size_pressure, a.max_size, a.default_size), (0.0, 0.0, 512.0, 0.25));
         assert!(a.pixel_perfect);
         // its second brush: the ring, spacing 0.4, flipped up, turned at random, "Unnamed", Darken
         // (2), half the size (30 of 60), its greatest size left at 512
         let d = a.dual.as_deref().unwrap();
-        assert_eq!(d.shape, made.shapes[1].id);
+        assert_eq!(d.shape, made.textures[1].id);
         assert!((d.spacing - 0.4).abs() < 1e-6 && d.shape_flip_y && !d.shape_flip_x);
         assert_eq!((d.rotation_jitter, d.base_rotation, d.name.as_str()), (1.0, 0.0, "Unnamed"));
         assert_eq!((a.dual_blend_mode, a.dual_blend_mode.raw()), (BlendMode::Darken, 2));
@@ -957,7 +1455,7 @@ mod tests {
         assert_eq!((d.max_size, b.dual_blend_mode.raw()), (1536.0, 3));
         // Off: its dual brush off, so none
         assert!(off.dual.is_none());
-        assert_eq!(off.shape, made.shapes[0].id);
+        assert_eq!(off.shape, made.textures[0].id);
         assert!((off.spacing - 0.15).abs() < 1e-6);
         // Round 50: roundness left out (the round shape whole, nothing stretched), and its angle not
         // taken: the same brush as at roundness 100 but for its id
@@ -988,8 +1486,9 @@ mod tests {
         assert!((way.base_rotation - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
         assert_eq!((way.rotation_jitter, way.rotation_behaviour), (0.25, 1.0));
         assert_eq!(back.rotation_behaviour, -1.0);
-        // hardness 0: the soft shape at 0.4 of the spacing; 50 %: 1 − 0.6 × ((√10 − 1) / 9)^0.7
-        assert_eq!(soft.shape, SOFT_SHAPE);
+        // hardness 0: a picture of its own at 0.4 of the spacing; 50 %: 1 − 0.6 × ((√10 − 1) / 9)^0.7
+        assert_eq!(soft.shape, format!("{SOFT_TIP_PREFIX}0.0"));
+        assert_eq!(half.shape, format!("{SOFT_TIP_PREFIX}0.5"));
         assert!((soft.spacing - 0.04).abs() < 1e-5, "{}", soft.spacing);
         let t = ((10f32.sqrt() - 1.0) / 9.0).powf(0.7);
         assert!((half.spacing - 0.1 * (1.0 - 0.6 * t)).abs() < 1e-5, "{}", half.spacing);
@@ -1057,8 +1556,10 @@ mod tests {
         let bytes = file(&[section(b"samp", &samp), section(b"desc", &desc("A", "$missing"))]);
         let abr = read(&bytes).unwrap();
         assert!(abr.tips.is_empty());
-        // a preset whose tip isn't there is left out
-        assert!(brushes(&abr, || "x".into()).brushes.is_empty());
+        // a preset whose tip isn't there takes a computed tip (round, without a hardness)
+        let kept = brushes(&abr, || "x".into());
+        assert_eq!(kept.brushes.len(), 1);
+        assert_eq!(kept.brushes[0].shape, ROUND_SHAPE);
         // every prefix of a good file reads or is refused without a panic
         let good = file(&[section(b"samp", &tip_entry("$1", 5, 5, 3, true)), section(b"desc", &desc("B", "$1"))]);
         for n in 0..good.len() {
@@ -1082,7 +1583,7 @@ mod tests {
                     let named: Vec<&str> = made.brushes.iter().take(5).map(|b| b.name.as_str()).collect();
                     // ABR_DUMP names where to write the first shapes' pictures, to look at
                     if let Some(out) = std::env::var_os("ABR_DUMP") {
-                        for (k, t) in made.shapes.iter().enumerate().take(12) {
+                        for (k, t) in made.textures.iter().enumerate().take(12) {
                             let png =
                                 crate::projfile::png::encode_grey(t.width as u32, t.height as u32, &t.grey).unwrap();
                             let mut name = out.clone();
@@ -1096,7 +1597,7 @@ mod tests {
                         abr.tips.len(),
                         abr.presets.len(),
                         made.brushes.len(),
-                        made.shapes.len()
+                        made.textures.len()
                     );
                     assert!(!made.brushes.is_empty());
                 }
@@ -1110,5 +1611,437 @@ mod tests {
         assert_eq!(unpack_bits(&[2, 1, 2, 3, 254, 7], 6), vec![1, 2, 3, 7, 7, 7]);
         assert_eq!(unpack_bits(&[128, 0, 5], 3), vec![5, 0, 0]);
         assert_eq!(unpack_bits(&[200], 4), vec![0, 0, 0, 0]);
+    }
+
+    /// A line run-length packed: repeats of up to 128 as one run, the rest copied.
+    fn pack_line(line: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < line.len() {
+            let mut n = 1;
+            while i + n < line.len() && line[i + n] == line[i] && n < 128 {
+                n += 1;
+            }
+            if n >= 2 {
+                out.push((257 - n) as u8);
+                out.push(line[i]);
+                i += n;
+            } else {
+                let start = i;
+                while i < line.len() && i - start < 128 && (i + 1 >= line.len() || line[i + 1] != line[i]) {
+                    i += 1;
+                }
+                if i == start {
+                    i += 1;
+                }
+                out.push((i - start - 1) as u8);
+                out.extend_from_slice(&line[start..i]);
+            }
+        }
+        out
+    }
+
+    /// A tip of any grey values, subversion 2, packed or raw.
+    fn tip_of(id: &str, w: u32, h: u32, grey: &[u8], packed: bool) -> Vec<u8> {
+        let mut e = vec![id.len() as u8];
+        e.extend_from_slice(id.as_bytes());
+        e.extend(std::iter::repeat_n(0u8, 264));
+        for v in [0u32, 0, h, w] {
+            e.extend_from_slice(&be32(v));
+        }
+        e.extend_from_slice(&be16(8));
+        e.push(u8::from(packed));
+        if packed {
+            let lines: Vec<Vec<u8>> = grey.chunks(w as usize).map(pack_line).collect();
+            for l in &lines {
+                e.extend_from_slice(&be16(l.len() as u16));
+            }
+            for l in &lines {
+                e.extend_from_slice(l);
+            }
+        } else {
+            e.extend_from_slice(grey);
+        }
+        let mut out = be32(e.len() as u32).to_vec();
+        out.extend_from_slice(&e);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        out
+    }
+
+    /// A pattern: grey (one plane) or RGB (three), 8-bit, its arrays packed or raw, then the two
+    /// masks unwritten.
+    fn pattern_of(id: &str, name: &str, w: u32, h: u32, planes: &[Vec<u8>], packed: bool) -> Vec<u8> {
+        let mut e = be32(1).to_vec();
+        e.extend_from_slice(&be32(if planes.len() == 1 { 1 } else { 3 }));
+        e.extend_from_slice(&be16(h as u16));
+        e.extend_from_slice(&be16(w as u16));
+        e.extend(text(name));
+        e.push(id.len() as u8);
+        e.extend_from_slice(id.as_bytes());
+        let mut list = Vec::new();
+        for v in [0u32, 0, h, w] {
+            list.extend_from_slice(&be32(v));
+        }
+        list.extend_from_slice(&be32(8 * planes.len() as u32));
+        for plane in planes {
+            let mut a = be32(8).to_vec();
+            for v in [0u32, 0, h, w] {
+                a.extend_from_slice(&be32(v));
+            }
+            a.extend_from_slice(&be16(8));
+            a.push(u8::from(packed));
+            if packed {
+                let lines: Vec<Vec<u8>> = plane.chunks(w as usize).map(pack_line).collect();
+                for l in &lines {
+                    a.extend_from_slice(&be16(l.len() as u16));
+                }
+                for l in &lines {
+                    a.extend_from_slice(l);
+                }
+            } else {
+                a.extend_from_slice(plane);
+            }
+            list.extend_from_slice(&be32(1));
+            list.extend_from_slice(&be32(a.len() as u32));
+            list.extend(a);
+        }
+        for _ in 0..2 {
+            list.extend_from_slice(&be32(0));
+        }
+        e.extend_from_slice(&be32(3));
+        e.extend_from_slice(&be32(list.len() as u32));
+        e.extend(list);
+        let mut out = be32(e.len() as u32).to_vec();
+        out.extend(e);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        out
+    }
+
+    fn double(v: f64) -> Vec<u8> {
+        let mut out = b"doub".to_vec();
+        out.extend_from_slice(&v.to_be_bytes());
+        out
+    }
+
+    fn pct(v: f64) -> Vec<u8> {
+        unit_float("#Prc", v)
+    }
+
+    /// A dynamic: what controls it, its jitter and least value (when given).
+    fn dynamic(control: i32, jitter: f64, least: Option<f64>) -> Vec<u8> {
+        let mut items = vec![("bVTy", long(control)), ("fStp", long(25)), ("jitter", pct(jitter))];
+        if let Some(m) = least {
+            items.push(("Mnm ", pct(m)));
+        }
+        obj("brVr", items)
+    }
+
+    const DYN_TIP: &str = "7c000011-0000-4000-8000-0000000d1a01";
+    const UNUSED_TIP: &str = "7c000012-0000-4000-8000-0000000d1a02";
+    const BIG_TIP: &str = "7c000013-0000-4000-8000-0000000d1a03";
+    const GREY_PAT: &str = "7c000021-0000-4000-8000-0000000fa771";
+    const RGB_PAT: &str = "7c000022-0000-4000-8000-0000000fa772";
+    const BIG_PAT: &str = "7c000023-0000-4000-8000-0000000fa773";
+
+    /// The file of our own tips, patterns and values for the import's dynamics, scatter, texture,
+    /// colour dynamics and soft tips (imported on the iPad, 2026-11-25).
+    fn dynamics_test_file() -> Vec<u8> {
+        let ellipse: Vec<u8> = (0..40)
+            .flat_map(|y| {
+                (0..60).map(move |x| {
+                    let (dx, dy) = ((x as f32 + 0.5 - 30.0) / 30.0, (y as f32 + 0.5 - 20.0) / 20.0);
+                    (255.0 * ((1.0 - (dx * dx + dy * dy).sqrt()) * 8.0).clamp(0.0, 1.0)).round() as u8
+                })
+            })
+            .collect();
+        let mut samp = tip_of(DYN_TIP, 60, 40, &ellipse, false);
+        samp.extend(tip_of(UNUSED_TIP, 16, 16, &[200; 256], false));
+        // 1100 × 200, stripes 20 rows apart: fits 1024 × 186
+        let big: Vec<u8> =
+            (0..200u32).flat_map(|y| std::iter::repeat_n(if (y / 20) % 2 == 0 { 255 } else { 60 }, 1100)).collect();
+        samp.extend(tip_of(BIG_TIP, 1100, 200, &big, true));
+        // a grey pattern (a ramp across), an RGB one in quarters (red, green / blue, grey 128), a
+        // large grey one in stripes
+        let ramp: Vec<u8> = (0..32u32).flat_map(|_| (0..64u32).map(|x| (x * 4) as u8)).collect();
+        let quarter =
+            |c: [u8; 4]| -> Vec<u8> { (0..8).flat_map(|y| (0..8).map(move |x| c[(y / 4) * 2 + x / 4])).collect() };
+        let rgb = [quarter([255, 0, 0, 128]), quarter([0, 255, 0, 128]), quarter([0, 0, 255, 128])];
+        let stripes: Vec<u8> =
+            (0..600u32).flat_map(|y| std::iter::repeat_n(if (y / 30) % 2 == 0 { 230 } else { 30 }, 1200)).collect();
+        let mut patt = pattern_of(GREY_PAT, "TC Grey", 64, 32, &[ramp], false);
+        patt.extend(pattern_of(RGB_PAT, "TC Colour", 8, 8, &rgb, false));
+        patt.extend(pattern_of(BIG_PAT, "TC Big", 1200, 600, &[stripes], true));
+        let txtr = |id: &str| obj("Ptrn", vec![("Nm  ", text_value("TC")), ("Idnt", text_value(id))]);
+        let presets = vec![
+            preset_obj(
+                "TC Dyn",
+                sampled(DYN_TIP, 60.0, 25.0, 0.0, 100.0, false, false),
+                vec![
+                    ("useTipDynamics", boolean(false)),
+                    ("minimumDiameter", pct(25.0)),
+                    ("szVr", dynamic(2, 30.0, None)),
+                    ("opVr", dynamic(3, 10.0, Some(40.0))),
+                    ("useScatter", boolean(true)),
+                    ("bothAxes", boolean(false)),
+                    ("scatterDynamics", dynamic(2, 250.0, Some(20.0))),
+                    ("Cnt ", double(3.0)),
+                    ("countDynamics", dynamic(2, 50.0, Some(60.0))),
+                    ("useTexture", boolean(true)),
+                    ("Txtr", txtr(GREY_PAT)),
+                    ("InvT", boolean(true)),
+                    ("TxtC", boolean(false)),
+                    ("textureBlendMode", enum_value("BlnM", "Drkn")),
+                    ("textureScale", pct(150.0)),
+                    ("textureBrightness", long(75)),
+                    ("textureContrast", long(-25)),
+                    ("textureDepth", pct(60.0)),
+                    ("useColorDynamics", boolean(true)),
+                    ("clVr", dynamic(2, 20.0, Some(50.0))),
+                    ("H   ", pct(10.0)),
+                    ("Strt", pct(30.0)),
+                    ("Brgh", pct(40.0)),
+                    (
+                        "toolOptions",
+                        obj(
+                            "toolOptions",
+                            vec![
+                                ("flow", long(40)),
+                                ("smoothing", boolean(false)),
+                                ("Md  ", enum_value("BlnM", "Mltp")),
+                            ],
+                        ),
+                    ),
+                ],
+            ),
+            preset_obj(
+                "TC Soft 50",
+                computed(40.0, 50.0, 20.0, 0.0, 100.0),
+                vec![
+                    ("useScatter", boolean(false)),
+                    ("scatterDynamics", dynamic(0, 100.0, None)),
+                    ("Cnt ", double(2.0)),
+                    ("useColorDynamics", boolean(false)),
+                    ("clVr", dynamic(0, 50.0, None)),
+                    ("Txtr", txtr(RGB_PAT)),
+                    ("textureScale", pct(5.0)),
+                ],
+            ),
+            preset_obj(
+                "TC Soft 0 Dual",
+                computed(50.0, 0.0, 10.0, 0.0, 100.0),
+                vec![(
+                    "dualBrush",
+                    obj(
+                        "dualBrush",
+                        vec![
+                            ("useDualBrush", boolean(true)),
+                            ("Flip", boolean(false)),
+                            ("Brsh", computed(100.0, 25.0, 30.0, 0.0, 100.0)),
+                            ("BlnM", enum_value("BlnM", "Scrn")),
+                            ("useScatter", boolean(true)),
+                            ("Spcn", pct(100.0)),
+                            ("Cnt ", double(4.0)),
+                            ("bothAxes", boolean(true)),
+                            ("scatterDynamics", dynamic(0, 50.0, None)),
+                            ("countDynamics", dynamic(0, 0.0, None)),
+                        ],
+                    ),
+                )],
+            ),
+            preset_obj(
+                "TC Missing Tip",
+                sampled("7c0000ff-0000-4000-8000-000000000000", 30.0, 15.0, 0.0, 100.0, false, false),
+                vec![],
+            ),
+            preset_obj(
+                "TC Missing Soft",
+                obj(
+                    "sampledBrush",
+                    vec![
+                        ("Dmtr", unit_float("#Pxl", 30.0)),
+                        ("Hrdn", pct(75.0)),
+                        ("Spcn", pct(15.0)),
+                        ("sampledData", text_value("7c0000fe-0000-4000-8000-000000000000")),
+                    ],
+                ),
+                vec![],
+            ),
+            preset_obj(
+                "TC Tex Off",
+                computed(30.0, 100.0, 10.0, 0.0, 100.0),
+                vec![
+                    ("useTexture", boolean(false)),
+                    ("Txtr", txtr(GREY_PAT)),
+                    ("textureScale", pct(200.0)),
+                    ("minimumDiameter", pct(0.0)),
+                    ("szVr", dynamic(3, 0.0, None)),
+                    ("opVr", dynamic(2, 0.0, None)),
+                    ("useColorDynamics", boolean(true)),
+                    ("clVr", dynamic(2, 0.0, None)),
+                ],
+            ),
+        ];
+        file(&[section(b"samp", &samp), section(b"patt", &patt), section(b"desc", &desc_of(presets))])
+    }
+
+    #[test]
+    fn dynamics_scatter_texture_colour_and_soft_tips_read_as_the_import_maps_them() {
+        let bytes = dynamics_test_file();
+        // ABR_WRITE names where to write the file (to import it into the reference)
+        if let Some(out) = std::env::var_os("ABR_WRITE") {
+            std::fs::write(out, &bytes).unwrap();
+        }
+        let abr = read(&bytes).unwrap();
+        let mut n = 0;
+        let made = brushes(&abr, || {
+            n += 1;
+            format!("id{n}")
+        });
+        // every tip and pattern a picture in file order (the large ones fitted to 1024), then the
+        // soft tips as first used
+        let pictures: Vec<(&str, TextureKind, usize, usize)> =
+            made.textures.iter().map(|t| (t.name.as_str(), t.kind, t.width, t.height)).collect();
+        use TextureKind::{Grain, Shape};
+        assert_eq!(
+            pictures,
+            [
+                ("", Shape, 60, 40),
+                ("", Shape, 16, 16),
+                ("", Shape, 1024, 186),
+                ("TC Grey", Grain, 64, 32),
+                ("TC Colour", Grain, 8, 8),
+                ("TC Big", Grain, 1024, 512),
+                ("Hardness 0.5", Shape, 512, 512),
+                ("Hardness 0", Shape, 512, 512),
+                ("Hardness 0.25", Shape, 512, 512),
+                ("Hardness 0.75", Shape, 512, 512),
+            ]
+        );
+        let ids: Vec<&str> = made.textures.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids[6..],
+            [
+                "tooncraft.texture.shape.hardness_0.5",
+                "tooncraft.texture.shape.hardness_0.0",
+                "tooncraft.texture.shape.hardness_0.25",
+                "tooncraft.texture.shape.hardness_0.75"
+            ]
+        );
+        // the RGB pattern made grey as the reference made it: red, green, blue, grey 128
+        let colour = &made.textures[4].grey;
+        assert_eq!([colour[0], colour[7], colour[56], colour[63]], [130, 220, 70, 128]);
+        // the large ones shrunk as smoothly as the reference's (its pictures down the first stripe
+        // edge: tip 255 255 197 48 60 60 from row 16, pattern 230 230 238 174 18 30 from row 22):
+        // flat parts the same, the edge's rows within 21 levels
+        let tip_col: Vec<i32> = (16..22).map(|y| i32::from(made.textures[2].grey[y * 1024])).collect();
+        let pat_col: Vec<i32> = (22..28).map(|y| i32::from(made.textures[5].grey[y * 1024])).collect();
+        for (ours, theirs) in
+            tip_col.iter().zip([255, 255, 197, 48, 60, 60]).chain(pat_col.iter().zip([230, 230, 238, 174, 18, 30]))
+        {
+            assert!((ours - theirs).abs() <= 21, "{tip_col:?} {pat_col:?}");
+        }
+        assert_eq!((tip_col[0], tip_col[5], pat_col[0], pat_col[5]), (255, 60, 230, 30));
+        // the grey ramp kept as it was
+        assert_eq!((made.textures[3].grey[0], made.textures[3].grey[63]), (0, 252));
+        let b = |name: &str| made.brushes.iter().find(|b| b.name == name).unwrap();
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+
+        let d = b("TC Dyn");
+        assert_eq!(d.shape, ids[0]);
+        assert!(close(d.spacing, 0.25));
+        // the tool options: smoothing off, Multiply, flow 40
+        assert_eq!((d.smoothing, d.blend_mode), (0.0, BlendMode::Multiply));
+        assert!(close(d.flow, 0.4));
+        // size by pressure down to the least diameter (25 %) whatever the tip dynamics' switch
+        assert!(close(d.size_jitter, 0.3) && close(d.size_pressure, 0.75) && d.size_tilt == 0.0);
+        // opacity by tilt down to 40 %
+        assert!(close(d.flow_jitter, 0.1) && close(d.flow_tilt, 0.6) && d.opacity_pressure == 0.0);
+        // scatter 250 %, one way, by pressure down to 20 %; three stamps, half jittered, by pressure
+        // down to 60 %
+        assert!(close(d.scatter, 2.5) && !d.scatter_all_directions && close(d.scatter_pressure, 0.8));
+        assert!(d.stamp_count == 3.0 && close(d.stamp_count_jitter, 0.5) && close(d.stamp_count_pressure, 0.4));
+        // the grey pattern, inverted, over the whole stroke, Darken, 150 %, brightness 75 inverted,
+        // contrast −25 of 50, depth 60 %
+        assert_eq!(d.grain, ids[3]);
+        assert!(d.grain_inverted && d.grain_mode == GrainMode::PerStroke && d.grain_blend_mode == BlendMode::Darken);
+        assert!(close(d.grain_scale, 1.5) && close(d.grain_brightness, -0.5) && close(d.grain_contrast, -0.5));
+        assert!(close(d.grain_depth, 0.6) && d.grain_movement == 1.0);
+        // colour dynamics: the two colours 20 %, by pressure down to 50 %; hue 10, saturation 30,
+        // brightness 40
+        assert!(close(d.colour_jitter, 0.2) && close(d.colour_pressure, 0.5));
+        assert!(close(d.hue_jitter, 0.1) && close(d.saturation_jitter, 0.3) && close(d.brightness_jitter, 0.4));
+
+        let s50 = b("TC Soft 50");
+        assert_eq!(s50.shape, ids[6]);
+        assert!(close(s50.spacing, softness(0.5).0 * 0.2));
+        // scatter off: none; the count all the same; colour dynamics off: none; the texture on unless
+        // said otherwise, its scale at least 10 %
+        assert!(s50.scatter == 0.0 && s50.stamp_count == 2.0 && s50.colour_jitter == 0.0);
+        assert_eq!(s50.grain, ids[4]);
+        assert!(close(s50.grain_scale, 0.1));
+
+        let s0 = b("TC Soft 0 Dual");
+        assert_eq!(s0.shape, ids[7]);
+        assert!(close(s0.spacing, 0.04));
+        let dual = s0.dual.as_deref().unwrap();
+        assert_eq!((dual.shape.as_str(), s0.dual_blend_mode), (ids[8], BlendMode::Screen));
+        let f = softness(0.25).0;
+        assert!(close(dual.spacing, f * 0.3));
+        // sized by the diameters and by the share its soft round keeps: 0.6236 × 2
+        assert!(close(s0.relative_dual_size, f * 2.0), "{}", s0.relative_dual_size);
+        assert_eq!(dual.max_size, (f * 2.0 * 512.0).ceil());
+        assert!(close(dual.scatter, 0.5) && dual.stamp_count == 4.0 && dual.scatter_all_directions);
+        assert_eq!(dual.rotation_jitter, 1.0);
+
+        // a sampled tip the file doesn't hold: a computed one (round, or soft by its hardness)
+        assert_eq!(b("TC Missing Tip").shape, ROUND_SHAPE);
+        assert!(close(b("TC Missing Tip").spacing, 0.15));
+        assert_eq!(b("TC Missing Soft").shape, ids[9]);
+
+        // the texture off: none of it; tilt down to 0 % is the whole reach; pressure with no least is
+        // the whole reach; colour pressure only with a least given
+        let off = b("TC Tex Off");
+        assert!(off.grain == crate::brush::PLAIN_GRAIN && off.grain_scale == 1.0);
+        assert!(off.size_tilt == 1.0 && off.opacity_pressure == 1.0 && off.colour_pressure == 0.0);
+    }
+
+    #[test]
+    fn a_soft_tip_is_a_round_blurred_by_its_softness() {
+        // hardness 0.5: the round keeps f = 1 − 0.6 t^0.7 of itself (t = 0.2403, f = 0.7789)
+        let (f, t) = softness(0.5);
+        assert!((t - 0.240_3).abs() < 1e-3 && (f - 0.778_9).abs() < 1e-3, "{f} {t}");
+        let side = SOFT_TIP_SIDE;
+        // the reference's pictures along a radius from the middle (at 0, 40, 80, ... 255 pixels),
+        // pulled from its library: ours within 2 levels
+        let measured: [(f32, [i32; 10]); 4] = [
+            (0.0, [245, 225, 153, 59, 11, 1, 0, 0, 0, 0]),
+            (0.25, [255, 255, 252, 213, 99, 15, 4, 1, 0, 0]),
+            (0.5, [255, 255, 255, 255, 245, 83, 16, 1, 0, 0]),
+            (0.75, [255, 255, 255, 255, 255, 254, 134, 1, 0, 0]),
+        ];
+        for (h, theirs) in measured {
+            let pic = soft_tip(h);
+            assert_eq!(pic.len(), side * side);
+            let ours: Vec<i32> = [0usize, 40, 80, 120, 160, 200, 220, 240, 250, 255]
+                .iter()
+                .map(|r| i32::from(pic[(side / 2) * side + side / 2 + r]))
+                .collect();
+            for (o, m) in ours.iter().zip(theirs) {
+                assert!((o - m).abs() <= 2, "hardness {h}: {ours:?} against {theirs:?}");
+            }
+        }
+        let pic = soft_tip(0.5);
+        // softer: wider and fainter at the same place
+        let soft = soft_tip(0.0);
+        assert!(soft[(side / 2) * side + side / 2 + 60] < pic[(side / 2) * side + side / 2 + 60]);
+        // nearly whole: a hard edge within a couple of pixels
+        let hard = soft_tip(0.99);
+        let row = &hard[(side / 2) * side + side / 2..(side / 2 + 1) * side];
+        let ramp = row.iter().filter(|v| **v > 10 && **v < 245).count();
+        assert!(ramp <= 3, "{ramp}");
     }
 }

@@ -500,7 +500,7 @@ impl Session {
             return Err(BrushImportError::NoBrushes);
         }
         let name = if stem.trim().is_empty() { "Unnamed".to_owned() } else { stem.trim().to_owned() };
-        Ok(pack::Pack { collection: Some(name), brushes: made.brushes, textures: made.shapes })
+        Ok(pack::Pack { collection: Some(name), brushes: made.brushes, textures: made.textures })
     }
 }
 

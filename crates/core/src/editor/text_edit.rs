@@ -6,7 +6,7 @@
 
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::project::{DrawingLayer, Id};
-use tooncraft_engine::text::layout::characters;
+use tooncraft_engine::text::layout::{TextLayout, characters};
 
 use super::transform::GizmoPoint;
 use super::{Editor, Snapshot, Tool};
@@ -195,6 +195,25 @@ pub(crate) fn byte_at_utf16(s: &str, units: u32) -> usize {
         counted = next;
     }
     s.len()
+}
+
+/// Where Up (`up`) or Down takes a caret at byte `at` of `s` (laid out as `laid`, caret places
+/// `stops`): the same count of UTF-16 units from the start of the line above or below as from its
+/// own line's start (logical places, so the same in lines of either direction), but at most to
+/// before the last character that line holds (its hard break, the space it wrapped at, or for the
+/// last line its last character), at a caret place at or before it. None from the first line up
+/// or the last down.
+fn line_above_or_below(s: &str, laid: &TextLayout, stops: &[usize], at: usize, up: bool) -> Option<usize> {
+    let k = laid.caret_line(at);
+    let j = if up { k.checked_sub(1)? } else { k + 1 };
+    let (from, line) = (laid.lines.get(k)?, laid.lines.get(j)?);
+    // a line holds its characters up to the next line's start: its break or the spaces it wrapped at
+    let ends = laid.lines.get(j + 1).map_or(line.end, |l| l.start);
+    let start = utf16_at(s, line.start);
+    let column = utf16_at(s, at).saturating_sub(utf16_at(s, from.start));
+    let room = utf16_at(s, ends).saturating_sub(start);
+    let to = byte_at_utf16(s, start + column.min(room.saturating_sub(1)));
+    Some(stops.iter().copied().rev().find(|&p| p <= to).unwrap_or(0).max(line.start))
 }
 
 /// What an input method sees of the text being edited, counted in UTF-16 units: the text, the
@@ -619,7 +638,9 @@ impl Editor {
     /// Moves the caret (`extend`: the selection's other end stays). Left and right go by the
     /// direction of the character after the caret: back and on in left-to-right text, on and back
     /// in right-to-left text (at a line's end, as left to right); a selection closed by them closes
-    /// at its end on that side.
+    /// at its end on that side. Up and down keep the caret's count of characters from its line's
+    /// start (see [`line_above_or_below`]), whatever the lines' directions; nothing above the first
+    /// line or below the last.
     pub fn text_move(&mut self, to: TextMove, extend: bool) -> bool {
         let Some((e, i)) = self.text_edit_index() else { return false };
         let Some(t) = self.current_drawing().and_then(|d| d.layers.get(i)).and_then(|l| l.text.as_ref()) else {
@@ -647,15 +668,9 @@ impl Editor {
                 }
             }
             TextMove::Up | TextMove::Down => {
-                let Some((x, top, h)) = laid.caret(e.caret) else { return false };
-                let step = if to == TextMove::Up { -laid.line_advance } else { laid.line_advance };
-                let y = top + h / 2.0 + step;
-                if y < 0.0 {
-                    0
-                } else if y > laid.height {
-                    t.text.len()
-                } else {
-                    laid.index_at(Vec2::new(x, y))
+                match line_above_or_below(&t.text, laid, &stops, e.caret, to == TextMove::Up) {
+                    Some(at) => at,
+                    None => return false,
                 }
             }
             TextMove::LineStart => line(e.caret).map_or(0, |l| l.start),
@@ -1155,6 +1170,114 @@ mod editing {
         e.text_move(TextMove::LineEnd, false);
         e.text_insert("!");
         assert_eq!(art(&e).text, ">Xcd\nefgh!");
+    }
+
+    /// The caret's place (UTF-16 units) after Up (`up`) or Down from `from`, and whether it moved.
+    fn up_down(e: &mut Editor, from: u32, up: bool) -> (u32, bool) {
+        e.text_select_range(from, from);
+        let moved = e.text_move(if up { TextMove::Up } else { TextMove::Down }, false);
+        (caret_at(e).1, moved)
+    }
+
+    #[test]
+    fn up_and_down_keep_the_count_of_characters_from_the_line_start() {
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        // narrow letters over wide ones: the same count, not the same x
+        e.text_insert("iiiiiiiiiiii\nWWWWWW\nab");
+        assert_eq!(art(&e).laid.lines.len(), 3);
+        e.text_select_range(3, 3);
+        let (x0, _) = caret_at(&e);
+        e.text_move(TextMove::Down, false);
+        let (x1, at) = caret_at(&e);
+        assert_eq!(at, 13 + 3, "after the third W");
+        assert!(x1 > x0 + 10.0, "three Ws reach further than three is: {x0} → {x1}");
+        // at most to the line's end (before its break), and on the last line before its last
+        // character; the column isn't remembered past a short line
+        assert_eq!(up_down(&mut e, 10, false), (13 + 6, true));
+        assert_eq!(up_down(&mut e, 13 + 5, false), (20 + 1, true));
+        assert_eq!(up_down(&mut e, 22, true), (13 + 2, true));
+        assert_eq!(up_down(&mut e, 13 + 6, true), (6, true));
+        // nothing above the first line or below the last: the caret stays
+        assert_eq!(up_down(&mut e, 4, true), (4, false));
+        assert_eq!(up_down(&mut e, 21, false), (21, false));
+        // shift extends the selection to the new place
+        e.text_select_range(2, 2);
+        e.text_move(TextMove::Down, true);
+        assert_eq!(e.text_selected().as_deref(), Some("iiiiiiiiii\nWW"));
+        // an empty last line (after a break): to its start, and up from it to the line's start
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("abc\n");
+        assert_eq!(up_down(&mut e, 2, false), (4, true));
+        assert_eq!(up_down(&mut e, 4, true), (0, true));
+        // counted in UTF-16 units as the platform counts: the emoji is two; a place inside it is
+        // before it
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("\u{1F600}ab\nxyz");
+        assert_eq!(up_down(&mut e, 3, false), (5 + 2, true));
+        assert_eq!(up_down(&mut e, 5 + 1, true), (0, true));
+        assert_eq!(up_down(&mut e, 5 + 2, true), (2, true));
+    }
+
+    #[test]
+    fn up_and_down_count_characters_in_right_to_left_lines_too() {
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        // a Hebrew line, a Latin one, a Hebrew one with a Latin word in it
+        let he = "\u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{05E2}\u{05D5}\u{05DC}\u{05DD}";
+        e.text_insert(&format!("{he}\nabc def\n\u{05D0}\u{05D1} xy \u{05D2}\u{05D3}"));
+        let laid = art(&e).laid.clone();
+        assert_eq!(laid.lines.len(), 3);
+        assert!(laid.lines[0].rtl && !laid.lines[1].rtl && laid.lines[2].rtl);
+        // after the Hebrew line's third letter (seen right to left: far right) down to after "abc"
+        // (seen at the left), the same three characters on
+        e.text_select_range(3, 3);
+        let (x0, _) = caret_at(&e);
+        e.text_move(TextMove::Down, false);
+        let (x1, at) = caret_at(&e);
+        assert_eq!(at, 10 + 3);
+        assert!(x1 < x0 - 20.0, "the count, not the x: {x0} → {x1}");
+        // on to the mixed line: four characters on is in the Latin word (after "x")
+        assert_eq!(up_down(&mut e, 10 + 4, false), (18 + 4, true));
+        // and back up from it, and from the Latin line's end up and down the same count on
+        assert_eq!(up_down(&mut e, 18 + 2, true), (10 + 2, true));
+        assert_eq!(up_down(&mut e, 10 + 7, true), (7, true));
+        assert_eq!(up_down(&mut e, 10 + 7, false), (18 + 7, true));
+        // the arrows and the shown caret agree: Left still goes the way it points
+        e.text_select_range(10 + 3, 10 + 3);
+        e.text_move(TextMove::Up, false);
+        let (x, at) = caret_at(&e);
+        assert_eq!(at, 3);
+        e.text_move(TextMove::Left, false);
+        let (left, at) = caret_at(&e);
+        assert_eq!(at, 4);
+        assert!(left < x);
+    }
+
+    #[test]
+    fn up_and_down_in_wrapped_lines_stop_before_the_space_they_wrap_at() {
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        e.text_insert("word word wo");
+        let i = e.selected_drawing_layer();
+        // wrapped a little wider than "word ": "word " / "word " / "wo"
+        let w = art(&e).laid.lines[0].glyphs.iter().filter(|g| g.byte < 5).map(|g| g.advance).sum::<f32>();
+        if let Some(t) = e.current_drawing_mut().and_then(|d| d.layers[i].text.as_mut()) {
+            (t.wrap, t.width) = (true, w + 2.0);
+        }
+        e.current_drawing_mut().unwrap().layers[i].redraw();
+        let starts: Vec<usize> = art(&e).laid.lines.iter().map(|l| l.start).collect();
+        assert_eq!(starts, [0, 5, 10]);
+        // from after the first "word" down: the line holds "word " (5), at most before its space
+        assert_eq!(up_down(&mut e, 4, false), (5 + 4, true));
+        // from after "wo" down to the last line "wo": before its last character
+        assert_eq!(up_down(&mut e, 5 + 2, false), (10 + 1, true));
+        // up from the text's end to after "wo"
+        assert_eq!(up_down(&mut e, 12, true), (5 + 2, true));
+        // up from the wrapped line's last place (before its space) to before the first's space
+        assert_eq!(up_down(&mut e, 5 + 4, true), (4, true));
     }
 
     #[test]

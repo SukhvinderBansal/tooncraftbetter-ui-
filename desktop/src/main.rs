@@ -44,6 +44,8 @@ mod video_decode;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tooncraft_core::{ProjectLibrary, Session};
 use winit::application::ApplicationHandler;
@@ -71,6 +73,7 @@ fn main() {
     };
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
+        in_front: Arc::new(AtomicBool::new(true)),
         video_busy: false,
         session: None,
         library: None,
@@ -119,7 +122,44 @@ fn video_cache_folder() -> PathBuf {
     std::env::temp_dir().join("tooncraft-videos")
 }
 
+/// Saves the open project when the core's clock says (every 30 seconds, if it changed), while the
+/// window is the one in front; on a thread of its own, so the window never waits for a save.
+fn start_autosave(session: Arc<Session>, in_front: Arc<AtomicBool>) {
+    let started = std::thread::Builder::new().name("autosave".into()).spawn(move || {
+        loop {
+            match session.autosave_due() {
+                Some(due) if due <= 0.0 && in_front.load(Ordering::Relaxed) => {
+                    if let Err(e) = session.autosave() {
+                        log::error!("saving the project: {e}");
+                    }
+                }
+                // looked at every second at most: a save made due at once (a scene opened) goes soon
+                Some(due) if due > 0.0 => std::thread::sleep(Duration::from_secs_f64(due.min(1.0))),
+                _ => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+    });
+    if let Err(e) = started {
+        log::error!("no autosave thread: {e}");
+    }
+}
+
+/// Saves the open project (if it changed) on a thread of its own.
+fn save_aside(session: &Arc<Session>) {
+    let session = Arc::clone(session);
+    let started = std::thread::Builder::new().name("save".into()).spawn(move || {
+        if let Err(e) = session.save() {
+            log::error!("saving the project: {e}");
+        }
+    });
+    if let Err(e) = started {
+        log::error!("no thread to save on: {e}");
+    }
+}
+
 struct App {
+    /// The window is the one in front (the clock's saves wait while it isn't).
+    in_front: Arc<AtomicBool>,
     /// Videos' pictures were being decoded at the last frame (one more frame shows the last).
     video_busy: bool,
     /// The project open in the editor.
@@ -210,6 +250,7 @@ impl ApplicationHandler for App {
             Arc::new(video_decode::Decoder::default()),
             video_cache_folder().to_string_lossy().into_owned(),
         );
+        start_autosave(Arc::clone(&session), Arc::clone(&self.in_front));
         self.session = Some(session);
         // a project named on the command line, else the one open when the app last closed, else
         // the projects screen
@@ -249,6 +290,13 @@ impl ApplicationHandler for App {
                     log::error!("saving the project: {e}");
                 }
                 event_loop.exit();
+            }
+            WindowEvent::Focused(front) => {
+                self.in_front.store(front, Ordering::Relaxed);
+                // no longer in front: the project is saved, as when the app goes
+                if !front && let Some(session) = &self.session {
+                    save_aside(session);
+                }
             }
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);

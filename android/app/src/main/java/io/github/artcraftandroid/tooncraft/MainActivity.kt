@@ -29,7 +29,23 @@ import io.github.artcraftandroid.tooncraft.ui.ProjectsScreen
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
 
-    /** Going to the background saves the project (the system may end the app any time after). */
+    /** In front: the core's clock saves the project every 30 seconds (if it changed). */
+    override fun onResume() {
+        super.onResume()
+        vm.resumeAutosave()
+    }
+
+    /**
+     * No longer in front (the recent apps, another app, the screen off): the project is saved (the
+     * system may end the app any time after) and the clock stops until the app is in front again.
+     */
+    override fun onPause() {
+        super.onPause()
+        vm.pauseAutosave()
+        vm.save()
+    }
+
+    /** Going to the background saves anything changed since (nothing, as a rule). */
     override fun onStop() {
         super.onStop()
         vm.save()

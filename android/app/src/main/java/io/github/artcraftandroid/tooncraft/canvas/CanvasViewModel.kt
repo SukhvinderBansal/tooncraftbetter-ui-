@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -21,13 +22,18 @@ import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import io.github.artcraftandroid.tooncraft.ui.Look
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Keeps the core's session and the projects' library across configuration changes (turning the
  * tablet, a new density), and tells the interface when to read them again. The projects live in
  * the app's own files (`projects/`, one file each): the one open when the app last went away opens
- * again; otherwise the app starts on the projects screen. The open project is saved whenever the
- * app goes to the background and when the editor goes back to the projects.
+ * again; otherwise the app starts on the projects screen. The open project is saved when the core's
+ * clock says (every 30 seconds while the app is in front and something changed), whenever the app
+ * stops being in front, and when the editor goes back to the projects: always on one thread of its
+ * own at background priority, one save after another, so drawing and playback never wait for one.
  */
 class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** The project open in the editor. */
@@ -43,6 +49,53 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
 
     private val main = Handler(Looper.getMainLooper())
+
+    /** The thread saves run on: one at a time, below the screen's threads. */
+    private val saver: ExecutorService = Executors.newSingleThreadExecutor { job ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            job.run()
+        }, "tooncraft-save")
+    }
+
+    /** The clock's save waits on the saver (none is asked for again until it has run). */
+    private val autosaveWaiting = AtomicBoolean(false)
+
+    /** The app is in front: the clock's saves are looked at. */
+    private var autosaving = false
+
+    private val autosaveTick = object : Runnable {
+        override fun run() {
+            if (!autosaving) return
+            val due = session.autosaveDue()
+            if (due != null && due <= 0.0 && autosaveWaiting.compareAndSet(false, true)) {
+                saver.execute {
+                    try {
+                        session.autosave()
+                    } catch (e: FileException) {
+                        Log.e(TAG, "saving the project", e)
+                    } finally {
+                        autosaveWaiting.set(false)
+                    }
+                }
+            }
+            // looked at every second at most: a save the core makes due at once (a scene opened) goes soon
+            main.postDelayed(this, ((due ?: 1.0) * 1000.0).toLong().coerceIn(250L, 1_000L))
+        }
+    }
+
+    /** The app came to the front: the clock's saves start being looked at. */
+    fun resumeAutosave() {
+        if (autosaving) return
+        autosaving = true
+        main.post(autosaveTick)
+    }
+
+    /** The app stopped being in front: no clock saves until it is again. */
+    fun pauseAutosave() {
+        autosaving = false
+        main.removeCallbacks(autosaveTick)
+    }
 
     /** The bars hidden (the fullscreen button, or its shortcut). */
     var fullscreen by mutableStateOf(false)
@@ -150,7 +203,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Back to the projects screen, once the project is saved and let go of. */
     fun toProjects() {
-        Thread {
+        saver.execute {
             try {
                 session.closeProject()
                 main.post {
@@ -162,18 +215,18 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 // never left with changes that couldn't be saved: the editor stays
                 Log.e(TAG, "saving the project", e)
             }
-        }.start()
+        }
     }
 
-    /** Saves the project open back to its file (if it changed), off the main thread. */
+    /** Saves the project open back to its file (if it changed), on the saver's thread. */
     fun save() {
-        Thread {
+        saver.execute {
             try {
                 session.save()
             } catch (e: FileException) {
                 Log.e(TAG, "saving the project", e)
             }
-        }.start()
+        }
     }
 
     /** Create in the New Project sheet: the project made and opened. */
@@ -280,6 +333,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        pauseAutosave()
+        saver.shutdown()
         session.detachWindow()
         session.close()
         library.close()

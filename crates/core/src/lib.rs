@@ -12,6 +12,7 @@ uniffi::setup_scaffolding!();
 
 pub mod alert;
 pub mod appearance;
+pub mod autosave;
 pub mod backup;
 mod backup_api;
 mod blend_api;
@@ -750,6 +751,8 @@ pub(crate) struct State {
     pub(crate) import: Option<std::sync::Arc<media_import::Job>>,
     /// The reminder to back the open project up, and its count of minutes.
     pub(crate) backup: backup::Reminder,
+    /// When the open project's next save is due.
+    pub(crate) autosave: autosave::Autosave,
     /// Where the pen is for the brush's outline (drawing or hovering).
     pub(crate) cursor: appearance::CursorState,
     /// The quick guides already shown, and the one showing.
@@ -777,6 +780,8 @@ pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     pub(crate) wake: Condvar,
     started: Instant,
+    /// Held through each save of the project, so that saves never overlap.
+    saving: Mutex<()>,
 }
 
 impl Shared {
@@ -849,11 +854,61 @@ impl Session {
         self.with(|st| {
             st.editor.open(opened.project, &opened.state);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
+            st.autosave = autosave::Autosave::default();
+            if file.is_some() {
+                st.autosave.open(now);
+            }
             st.file = file;
             let (clip, gate) = (st.editor.clip().map(|c| c.id), st.backup_gate(false));
             st.backup.open(opened.state.minutes_open, now, clip, gate);
         });
         report
+    }
+}
+
+/// How long a save took: all of it, and the part the session was held (copying the project and
+/// looking whether it changed), during which the screen can't be drawn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SaveTimes {
+    pub(crate) whole: std::time::Duration,
+    pub(crate) held: std::time::Duration,
+    pub(crate) bytes: usize,
+}
+
+impl Session {
+    /// [`Session::save`], saying how long it took when it wrote the file.
+    pub(crate) fn save_timed(&self) -> Result<Option<SaveTimes>, FileError> {
+        // one save at a time: a second waits for the first to end, then finds nothing changed
+        let _saving = self.shared.saving.lock();
+        let started = Instant::now();
+        let (path, project, state, minutes) = {
+            let st = self.shared.state.lock();
+            let Some(path) = st.file.clone() else { return Ok(None) };
+            let now = (st.editor.project.clone(), st.editor.edit_state());
+            if st.saved.as_ref() == Some(&now) {
+                return Ok(None);
+            }
+            // the minutes since the last backup go with whatever else is saved (alone, they save nothing)
+            (path, now.0, now.1, st.backup.minutes)
+        };
+        let held = started.elapsed();
+        let bytes =
+            projfile::write(&project, &projfile::EditState { minutes_open: minutes, ..state.clone() }, unix_now())?;
+        write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+        self.with(|st| {
+            if st.file.as_ref() == Some(&path) {
+                st.saved = Some((project, state));
+            }
+        });
+        let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len() };
+        log::info!(
+            "saved {:?}: {} KB in {} ms (the session held {} ms)",
+            path.file_name().unwrap_or_default(),
+            times.bytes / 1024,
+            times.whole.as_millis(),
+            times.held.as_millis()
+        );
+        Ok(Some(times))
     }
 }
 
@@ -945,12 +1000,18 @@ impl Session {
             media: video_api::Media::default(),
             import: None,
             backup: backup::Reminder::default(),
+            autosave: autosave::Autosave::default(),
             cursor: appearance::CursorState::default(),
             guides: quick_guides::Guides::default(),
             transform_probe: None,
         };
         Arc::new(Session {
-            shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                wake: Condvar::new(),
+                started: Instant::now(),
+                saving: Mutex::new(()),
+            }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
         })
@@ -1776,26 +1837,7 @@ impl Session {
     /// since it was read or last saved; true when it wrote the file. Nothing to do for a project
     /// that came from no file.
     pub fn save(&self) -> Result<bool, FileError> {
-        let (path, project, state) = {
-            let st = self.shared.state.lock();
-            let Some(path) = st.file.clone() else { return Ok(false) };
-            let now = (st.editor.project.clone(), st.editor.edit_state());
-            if st.saved.as_ref() == Some(&now) {
-                return Ok(false);
-            }
-            (path, now.0, now.1)
-        };
-        // the minutes since the last backup go with whatever else is saved (alone, they save nothing)
-        let minutes = self.with(|st| st.backup.minutes);
-        let bytes =
-            projfile::write(&project, &projfile::EditState { minutes_open: minutes, ..state.clone() }, unix_now())?;
-        write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
-        self.with(|st| {
-            if st.file.as_ref() == Some(&path) {
-                st.saved = Some((project, state));
-            }
-        });
-        Ok(true)
+        Ok(self.save_timed()?.is_some())
     }
 
     /// Leaves the open project (back to the projects screen): saves it as [`Session::save`] does,
@@ -1809,6 +1851,7 @@ impl Session {
             st.file = None;
             st.saved = None;
             st.backup.close();
+            st.autosave.close();
         });
         Ok(())
     }

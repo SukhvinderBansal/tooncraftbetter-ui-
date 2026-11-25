@@ -77,10 +77,18 @@ pub(crate) fn slider_row(
         Rect::from_min_max(pos2(r.left() + k::ROW_PAD, middle - half), pos2(r.right() - k::ROW_PAD, middle + half));
     let response = ui.interact(track.expand2(vec2(6.0, 12.0)), id, Sense::click_and_drag());
     let mut out = None;
+    // a press on the knob holds it where it was taken; one elsewhere jumps to the pointer (the
+    // core's rule; the panel here has no drag of its own to hand an up-or-down drag to)
+    if response.drag_started() || response.clicked() {
+        let origin = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
+        let press = origin.and_then(|o| k::slider_press(r.width(), t, o.x - r.left(), o.y - middle));
+        ui.ctx().memory_mut(|m| m.data.insert_temp(id, press.unwrap_or(0.0)));
+    }
+    let held = ui.ctx().memory_mut(|m| m.data.get_temp::<f32>(id)).unwrap_or(0.0);
     if (response.dragged() || response.clicked())
         && let Some(at) = response.interact_pointer_pos()
     {
-        out = Some(k::slider_value_at(r.width(), at.x - r.left()));
+        out = Some(k::slider_value_held(r.width(), at.x - r.left(), held));
     }
     let x = r.left() + k::slider_knob_x(r.width(), out.unwrap_or(t));
     let from = if from <= 0.0 { track.left() } else { r.left() + k::slider_knob_x(r.width(), from) };

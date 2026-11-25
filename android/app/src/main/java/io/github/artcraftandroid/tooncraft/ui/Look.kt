@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,12 +153,22 @@ fun At(x: Float, y: Float, w: Float, h: Float, content: @Composable () -> Unit) 
 }
 
 /**
+ * The scrolling window round a control: whether it has more than it shows, and how to scroll it by
+ * a number of units (positive up). A slider hands it a drag that goes up or down.
+ */
+class PanelScroll(val canScroll: Boolean, val scroll: (Float) -> Unit)
+
+/** The scrolling window the controls drawn now sit in, if any. */
+val LocalPanelScroll = staticCompositionLocalOf<PanelScroll?> { null }
+
+/**
  * A window at [x], [y], [w] × [h] onto [content], which is placed in screen units as if the window
  * weren't there: only the part inside shows and takes presses. With [onScroll], a drag up or down
- * in it that its controls don't take scrolls (the units moved, positive up).
+ * in it that its controls don't take scrolls (the units moved, positive up); [canScroll] says
+ * whether it has more than it shows (its sliders then leave a drag up or down to it).
  */
 @Composable
-fun Window(x: Float, y: Float, w: Float, h: Float, onScroll: ((Float) -> Unit)? = null, content: @Composable () -> Unit) {
+fun Window(x: Float, y: Float, w: Float, h: Float, onScroll: ((Float) -> Unit)? = null, canScroll: Boolean = true, content: @Composable () -> Unit) {
     var m = Modifier.offset(x.dp, y.dp).size(w.coerceAtLeast(0f).dp, h.coerceAtLeast(0f).dp).clipToBounds()
     val latest by rememberUpdatedState(onScroll)
     if (onScroll != null) {
@@ -167,8 +179,11 @@ fun Window(x: Float, y: Float, w: Float, h: Float, onScroll: ((Float) -> Unit)? 
             }
         }
     }
+    val panel = remember(canScroll, onScroll != null) { if (onScroll != null) PanelScroll(canScroll) { d -> latest?.invoke(d) } else null }
     Box(m) {
-        Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).offset((-x).dp, (-y).dp)) { content() }
+        Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).offset((-x).dp, (-y).dp)) {
+            CompositionLocalProvider(LocalPanelScroll provides panel) { content() }
+        }
     }
 }
 

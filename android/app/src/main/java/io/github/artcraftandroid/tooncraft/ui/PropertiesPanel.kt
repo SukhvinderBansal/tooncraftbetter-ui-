@@ -195,7 +195,7 @@ fun PropertiesPanel(
     val windowTop = if (camera || alone) firstCardTopUntabbed(top + 50f) else firstCardTop(top + 82f)
     val visible = (bottom - windowTop).coerceAtLeast(0f)
     val ps = scrollWithin(propScroll, propContent, visible)
-    Window(left, windowTop, z.panelWidth, visible, onScroll = { d -> propScroll = scrollWithin(ps + d, propContent, visible) }) {
+    Window(left, windowTop, z.panelWidth, visible, onScroll = { d -> propScroll = scrollWithin(ps + d, propContent, visible) }, canScroll = propContent > visible) {
         val top0 = windowTop - ps
         val limit = Float.POSITIVE_INFINITY
         var far = top0

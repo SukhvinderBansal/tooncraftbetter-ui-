@@ -32,7 +32,11 @@ import io.github.artcraftandroid.tooncraft.core.CardSizes
 import io.github.artcraftandroid.tooncraft.core.cardSizes
 import io.github.artcraftandroid.tooncraft.core.chevronPoints
 import io.github.artcraftandroid.tooncraft.core.sliderKnobX
+import io.github.artcraftandroid.tooncraft.core.SliderDrag
+import io.github.artcraftandroid.tooncraft.core.sliderDrag
+import io.github.artcraftandroid.tooncraft.core.sliderPress
 import io.github.artcraftandroid.tooncraft.core.sliderValueAt
+import io.github.artcraftandroid.tooncraft.core.sliderValueHeld
 
 /** The Properties panel's cards' sizes, the core's. */
 val cardMetrics: CardSizes by lazy { cardSizes() }
@@ -73,26 +77,57 @@ private fun RightText(right: Float, middle: Float, width: Float, text: String, s
 /**
  * A slider row of a card at [x], [y], [w] wide: [label] and the value's [text] over the track, the
  * knob at [value] (0..1), the track filled from [from] (0..1) to it; a touch or drag gives [onValue]
- * where it set it.
+ * where it set it. A press on the knob takes it at once; one elsewhere goes as the core's
+ * `sliderDrag` says: across moves the knob (jumping to the finger), up or down scrolls the window
+ * round it (when it has more than it shows), a tap sets it there.
  */
 @Composable
 fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: Float, from: Float = 0f, onValue: (Float) -> Unit) {
     val t = Look.theme
     val k = cardMetrics
     val change by rememberUpdatedState(onValue)
+    val now by rememberUpdatedState(value)
+    val panel by rememberUpdatedState(LocalPanelScroll.current)
     RowLabel(x, y, w, k.sliderLabelMiddle, label)
     RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
     // the touch area: the card's width and 24 round the track's middle
     At(x, y + k.sliderTrackMiddle - 12f, w, 24f) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(w) {
-                fun at(px: Float) = sliderValueAt(w, px / density)
                 awaitEachGesture {
-                    val down = awaitFirstDown()
-                    change(at(down.position.x))
-                    drag(down.id) {
-                        change(at(it.position.x))
-                        it.consume()
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val held = sliderPress(w, now, down.position.x / density, down.position.y / density - 12f)
+                    down.consume()
+                    if (held != null) {
+                        change(sliderValueHeld(w, down.position.x / density, held))
+                        drag(down.id) {
+                            change(sliderValueHeld(w, it.position.x / density, held))
+                            it.consume()
+                        }
+                        return@awaitEachGesture
+                    }
+                    // away from the knob: the way the drag goes decides (every change taken here,
+                    // so the window only scrolls when this says)
+                    var way = SliderDrag.UNDECIDED
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) {
+                            if (way == SliderDrag.UNDECIDED) change(sliderValueAt(w, c.position.x / density))
+                            c.consume()
+                            break
+                        }
+                        if (way == SliderDrag.UNDECIDED) {
+                            way = sliderDrag((c.position.x - down.position.x) / density, (c.position.y - down.position.y) / density, panel?.canScroll == true)
+                        }
+                        when (way) {
+                            SliderDrag.SLIDER -> change(sliderValueAt(w, c.position.x / density))
+                            // the finger's own move (the row moves with what it scrolls: the change
+                            // from the last event, both measured where the row is now)
+                            SliderDrag.SCROLL -> panel?.scroll?.invoke(-(c.position.y - c.previousPosition.y) / density)
+                            SliderDrag.UNDECIDED -> {}
+                        }
+                        c.consume()
                     }
                 }
             },

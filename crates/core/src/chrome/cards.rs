@@ -70,6 +70,25 @@ pub const FIELD_LINE: f32 = 47.0;
 /// rather than being cut).
 pub const FIELD_INSET: f32 = 6.0;
 
+/// A press on a slider takes the knob at once within this far across of its middle (a box half
+/// as big again as the knob while dragged, 30, round it); the knob keeps its place under the
+/// finger when the press is on the knob itself (within half [`SLIDER_KNOB`] both ways), else it
+/// jumps to the finger. A press further off waits for the way it goes ([`slider_drag`]).
+pub const SLIDER_GRAB: f32 = 22.5;
+/// How far a press away from the knob moves before its way decides.
+pub const SLIDER_DECIDE: f32 = 10.0;
+
+/// What a press away from a slider's knob turned out to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SliderDrag {
+    /// Not far enough yet to tell (let go now, it is a tap: the knob jumps there).
+    Undecided,
+    /// Across: the knob jumps to the finger and follows it.
+    Slider,
+    /// Up or down while the panel has more than it shows: the panel scrolls, the slider stays.
+    Scroll,
+}
+
 /// The Time card's Select From Markers row (a symbol whose clip has frame markers): its height,
 /// above the Time slider.
 pub const PICKER_ROW: f32 = 50.0;
@@ -134,6 +153,46 @@ pub fn slider_value_at(width: f32, x: f32) -> f32 {
     let from = ROW_PAD + SLIDER_KNOB / 2.0;
     let span = (width - 2.0 * from).max(1e-6);
     if x.is_finite() { ((x - from) / span).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// A press on a slider of a card `width` wide set at `t` (0 … 1), `x` from the card's left and `y`
+/// from the track's middle: the knob taken at once, held this far right of its middle (0: it jumps
+/// to the finger), or none when the press waits for the way it goes ([`slider_drag`]).
+#[uniffi::export]
+pub fn slider_press(width: f32, t: f32, x: f32, y: f32) -> Option<f32> {
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    let off = x - slider_knob_x(width, t);
+    let half = SLIDER_KNOB / 2.0;
+    if off.abs() <= half && y.abs() <= half {
+        Some(off)
+    } else if off.abs() <= SLIDER_GRAB && y.abs() <= SLIDER_GRAB {
+        Some(0.0)
+    } else {
+        None
+    }
+}
+
+/// The way a press away from a slider's knob goes once it has moved `dx` across and `dy` down:
+/// undecided within [`SLIDER_DECIDE`]; then up or down (more down than across) scrolls the panel
+/// when `can_scroll` (it has more than it shows); anything else moves the slider.
+#[uniffi::export]
+pub fn slider_drag(dx: f32, dy: f32, can_scroll: bool) -> SliderDrag {
+    if !(dx.is_finite() && dy.is_finite()) || dx.hypot(dy) < SLIDER_DECIDE {
+        SliderDrag::Undecided
+    } else if can_scroll && dy.abs() > dx.abs() {
+        SliderDrag::Scroll
+    } else {
+        SliderDrag::Slider
+    }
+}
+
+/// Where a slider on a card `width` wide is set by a finger at `x` from the card's left holding the
+/// knob `held` right of its middle (from [`slider_press`]).
+#[uniffi::export]
+pub fn slider_value_held(width: f32, x: f32, held: f32) -> f32 {
+    slider_value_at(width, x - if held.is_finite() { held } else { 0.0 })
 }
 
 /// The width of each of `count` text fields side by side across a card `width` wide.
@@ -363,6 +422,33 @@ mod tests {
             assert!((l - ml).abs() <= 0.5 && (r - mr).abs() <= 0.5, "{two:?}");
         }
         assert_eq!(field_width(10.0, 0), 0.0);
+    }
+
+    #[test]
+    fn a_slider_takes_a_press_on_its_knob_at_once_and_one_elsewhere_by_the_way_it_goes() {
+        // the iPad, landscape (2026-11-25): a card 286 wide; Offset X's knob at 0.66
+        let width = 286.0;
+        let knob = slider_knob_x(width, 0.66);
+        // on the knob: held where it was taken (no jump), the panel never scrolls
+        assert_eq!(slider_press(width, 0.66, knob + 4.0, -3.0), Some(4.0));
+        assert!((slider_value_held(width, knob + 4.0, 4.0) - 0.66).abs() < 1e-5);
+        // beside it, within the grab box: taken at once, jumping to the finger
+        assert_eq!(slider_press(width, 0.66, knob + 20.0, 2.0), Some(0.0));
+        assert_eq!(slider_press(width, 0.66, knob - 22.5, 0.0), Some(0.0));
+        // further off: it waits
+        assert_eq!(slider_press(width, 0.66, knob - 23.0, 0.0), None);
+        assert_eq!(slider_press(width, 0.66, 60.0, 0.0), None);
+        assert_eq!(slider_press(width, 0.66, f32::NAN, 0.0), None);
+        // under 10 points of movement nothing is decided (let go, a tap: the knob jumps there)
+        assert_eq!(slider_drag(6.0, 7.0, true), SliderDrag::Undecided);
+        // up or down: the panel scrolls (seen: Blur Radius stayed 20px while the cards moved up);
+        // with nothing to scroll the slider takes it (seen: Opacity went to 15%)
+        assert_eq!(slider_drag(2.0, -12.0, true), SliderDrag::Scroll);
+        assert_eq!(slider_drag(2.0, -12.0, false), SliderDrag::Slider);
+        // across: the slider (seen: Offset Y followed the finger from 850 to 900)
+        assert_eq!(slider_drag(11.0, 3.0, true), SliderDrag::Slider);
+        assert_eq!(slider_drag(-8.0, 8.0, true), SliderDrag::Slider);
+        assert_eq!(slider_drag(f32::NAN, 30.0, true), SliderDrag::Undecided);
     }
 
     #[test]

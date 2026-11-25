@@ -228,6 +228,39 @@ fn the_recording_sheets_button_starts_and_stops_a_recording() {
 }
 
 #[test]
+fn a_mouse_stroke_ends_when_its_release_is_lost_or_the_window_loses_the_keyboard() {
+    let ctx = context();
+    for focus in [false, true] {
+        let session = Session::new();
+        let mut state = UiState::default();
+        frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+        let at = |x: f32| egui::pos2(x, 400.0);
+        let press = egui::Event::PointerButton {
+            pos: at(600.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let stroke = vec![egui::Event::PointerMoved(at(600.0)), press, egui::Event::PointerMoved(at(650.0))];
+        feed(&ctx, stroke, |ui| ui::editor(ui, &session, &mut state));
+        assert!(!session.tool_state().can_undo, "the stroke goes on");
+        if focus {
+            feed(&ctx, vec![egui::Event::WindowFocused(false)], |ui| ui::editor(ui, &session, &mut state));
+        } else {
+            // the system let the button go out of the window: egui saw the pointer leave, no release
+            state.mouse_releases = 1;
+            feed(&ctx, vec![egui::Event::PointerGone], |ui| ui::editor(ui, &session, &mut state));
+        }
+        assert!(session.tool_state().can_undo, "the stroke ended (focus lost: {focus})");
+        // the mouse moved over the canvas afterwards, no button held: nothing drawn
+        let before = session.revision();
+        let hover = vec![egui::Event::PointerMoved(at(700.0)), egui::Event::PointerMoved(at(800.0))];
+        feed(&ctx, hover, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.revision(), before, "focus lost: {focus}");
+    }
+}
+
+#[test]
 fn the_export_and_settings_pages_take_taps_after_one_on_their_ground() {
     let ctx = context();
     let session = Session::new();

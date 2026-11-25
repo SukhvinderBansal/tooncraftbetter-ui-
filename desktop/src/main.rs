@@ -282,6 +282,15 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
         let response = screen.egui.on_window_event(&screen.window, &event);
+        // a release egui may leave out (the pointer gone from the window): the canvas's stroke ends
+        if let WindowEvent::MouseInput {
+            state: winit::event::ElementState::Released,
+            button: winit::event::MouseButton::Left,
+            ..
+        } = &event
+        {
+            self.ui.mouse_releases += 1;
+        }
         // egui hands on a pen's pressure but not its tilt: kept here where the system gives it
         if let WindowEvent::Touch(t) = &event {
             if let Some(winit::event::Force::Calibrated { altitude_angle: Some(a), .. }) = t.force {
@@ -338,6 +347,8 @@ impl ApplicationHandler for App {
                 self.ui.clipboard =
                     if menu_open { screen.egui.clipboard_text().filter(|t| !t.is_empty()) } else { None };
                 screen.frame(&session, true, |ui| ui::editor(ui, &session, &mut self.ui));
+                // releases are the canvas's to count in the frame they came before
+                self.ui.mouse_releases = 0;
                 // a frame asked for later: woken then
                 if let Some(after) = screen.repaint_after {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));

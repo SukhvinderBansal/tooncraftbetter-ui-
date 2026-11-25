@@ -110,8 +110,12 @@ pub struct UiState {
     /// The pictures along groups of rows' cells: by group and frame, the version made and the
     /// texture (none: nothing shows there).
     pub group_thumbs: std::collections::HashMap<(u64, u32), (u64, Option<egui::TextureHandle>)>,
-    /// The mouse's button is held on the canvas.
+    /// The mouse's button is held on the canvas, and where it was last (screen pixels).
     mouse_down: bool,
+    mouse_at: (f32, f32),
+    /// How often the system let the mouse's left button go since the last frame (egui leaves a
+    /// release out once the pointer has left the window).
+    pub mouse_releases: u32,
     /// Touches held on the canvas.
     touches: Vec<u64>,
     /// A pen's tilt from upright (radians) by touch, where the system gives it.
@@ -1310,14 +1314,40 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     let free = |p: Pos2| canvas.contains(p) && !covered.iter().any(|r| r.contains(p));
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());
+    let seen_releases = events
+        .iter()
+        .filter(|e| {
+            matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. })
+        })
+        .count() as u32;
     let popover_open = state.popover.is_some()
         || state.add_menu.is_some()
         || state.layer_menu.is_some()
         || state.effect_menu.is_some();
     let now = state.now();
     let px = |p: Pos2| (p.x * ppp, p.y * ppp);
+    // the mouse's stroke ends where it was last: the button let go where egui didn't see it, or
+    // the window losing the keyboard (the system then sends the release elsewhere)
+    let lift = |state: &mut UiState| {
+        if std::mem::take(&mut state.mouse_down) {
+            let (x, y) = state.mouse_at;
+            session.pointer(PointerEvent {
+                id: 0,
+                phase: Phase::Up,
+                kind: PointerKind::Mouse,
+                x,
+                y,
+                pressure: 1.0,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: now,
+            });
+        }
+    };
     for event in events {
         match event {
+            egui::Event::WindowFocused(false) => lift(state),
             egui::Event::Touch { id, phase, pos, force, .. } => {
                 let key = id.0;
                 let phase = match phase {
@@ -1362,6 +1392,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 if pressed && free(pos) && !popover_open {
                     state.mouse_down = true;
                     let (x, y) = px(pos);
+                    state.mouse_at = (x, y);
                     session.pointer(PointerEvent {
                         id: 0,
                         phase: Phase::Down,
@@ -1393,6 +1424,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             }
             egui::Event::PointerMoved(pos) if state.mouse_down && state.touches.is_empty() => {
                 let (x, y) = px(pos);
+                state.mouse_at = (x, y);
                 session.pointer(PointerEvent {
                     id: 0,
                     phase: Phase::Move,
@@ -1422,6 +1454,9 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             }
             _ => {}
         }
+    }
+    if std::mem::take(&mut state.mouse_releases) > seen_releases {
+        lift(state);
     }
     // the middle button pans
     if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {

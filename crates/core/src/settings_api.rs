@@ -449,6 +449,7 @@ impl State {
         self.editor.set_text_drag_selects(p.index(Pref::TextDrag) == 1);
         self.editor.set_add_subpaths(p.on(Pref::FreehandSubpaths));
         self.editor.set_merge_after_paste(p.on(Pref::MergeAfterPaste));
+        self.editor.set_merge_behaviour(p.index(Pref::MergeBehaviour) as usize);
         self.editor.set_library_insert(p.index(Pref::NewDrawingStart) == 0, p.on(Pref::ImagesIntoDrawing));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
         self.editor.set_only_selected_effect(p.on(Pref::OnlySelectedEffect));

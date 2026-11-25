@@ -35,7 +35,7 @@ const MOST_FRAMES: u32 = 10_000;
 
 /// A new layer standing for `like` (its name, visibility, lock and mask switches, beside it): a
 /// vector layer of `art`, or else a pixel layer of `pixels`; its pivot on its middle.
-fn made_like(p: &mut Project, like: &DrawingLayer, art: Option<VectorArt>, pixels: Raster) -> DrawingLayer {
+pub(super) fn made_like(p: &mut Project, like: &DrawingLayer, art: Option<VectorArt>, pixels: Raster) -> DrawingLayer {
     let mut l = match art {
         Some(art) => {
             let mut l = p.new_vector_layer(&like.name);
@@ -132,12 +132,12 @@ fn into_space(pixels: Raster, parent: Affine) -> Raster {
 
 impl Editor {
     /// Effects as the canvas shows them: worked on within the quality's size, none while hidden.
-    fn shown_cap(&self) -> Option<u32> {
+    pub(super) fn shown_cap(&self) -> Option<u32> {
         self.effects_enabled.then(|| tooncraft_engine::effects::render::cap(self.effect_quality))
     }
 
     /// The current frame counted from 0 at the current drawing's first.
-    fn frame_in_drawing(&self) -> u32 {
+    pub(super) fn frame_in_drawing(&self) -> u32 {
         self.local_frame().and_then(|f| u32::try_from(f).ok()).unwrap_or(0)
     }
 

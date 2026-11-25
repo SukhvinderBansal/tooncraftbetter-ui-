@@ -38,6 +38,7 @@ pub mod camera;
 pub mod cell_strip;
 mod clip_library;
 mod clipboard;
+pub mod effect_menu;
 mod effects;
 mod flatten;
 pub mod grid;
@@ -45,9 +46,9 @@ mod group_loop;
 mod groups;
 pub mod guides;
 pub mod hierarchy;
-pub mod markers;
 mod keys;
 pub mod liquify;
+pub mod markers;
 mod masks;
 pub mod mesh_tool;
 mod multi;
@@ -56,6 +57,7 @@ mod paths;
 pub mod perspective_effect;
 pub mod pipette;
 pub mod reorder;
+pub mod row_merge;
 mod select_tool;
 mod selection;
 mod shapes;
@@ -511,6 +513,9 @@ pub struct Editor {
     /// Settings' Merge Down Pixel and Vector Layers After Pasting, and the one pasted layer to
     /// merge down when the transform tool is put away.
     merge_after_paste: bool,
+    /// Settings › Drawing Layer Merge Behaviour (0 Separate, 1 Separate if Animated, 2 Always
+    /// Rasterize): how the row menu's Merge Down joins two drawings.
+    merge_behaviour: usize,
     merge_pasted: Option<Id>,
     /// A notice for the interface to show once.
     notice: Option<std::borrow::Cow<'static, str>>,
@@ -658,6 +663,7 @@ impl Editor {
             vector_groups: false,
             create_vector_groups: false,
             merge_after_paste: false,
+            merge_behaviour: 1,
             merge_pasted: None,
             notice: None,
             key_pick: keys::KeyPick::default(),

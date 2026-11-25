@@ -310,6 +310,8 @@ pub enum RowAction {
     RemoveFillReference,
     CreateSymbol,
     Rasterize,
+    /// The row and the one under it made one (see `Editor::merge_rows_down`).
+    MergeDown,
     ToggleMask,
     HideMask,
     ShowMask,
@@ -322,6 +324,7 @@ pub enum RowAction {
 /// its transparency locked or not, and the scene's fill reference or not, with `masks` its mask
 /// items, Paste Above when rows are copied (`paste`); a group of rows has no onion skin, focus,
 /// transparency lock or clearing.
+#[allow(clippy::too_many_arguments)]
 fn row_actions(
     locked: bool,
     onion_skin: bool,
@@ -330,6 +333,7 @@ fn row_actions(
     masks: MaskMenu,
     group: bool,
     paste: bool,
+    merge_down: bool,
 ) -> Vec<Vec<RowAction>> {
     use RowAction as A;
     let copy: &[RowAction] = if paste { &[A::Copy, A::PasteAbove] } else { &[A::Copy] };
@@ -362,7 +366,7 @@ fn row_actions(
             if fill_reference { A::RemoveFillReference } else { A::SetAsFillReference },
         ],
         vec![A::CreateSymbol],
-        vec![A::Rasterize],
+        if merge_down { vec![A::Rasterize, A::MergeDown] } else { vec![A::Rasterize] },
         mask_items(masks, [A::ToggleMask, A::HideMask, A::ShowMask, A::InvertMask]),
         vec![A::Clear, A::Delete],
     ];
@@ -406,6 +410,7 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::RemoveFillReference => "Remove Fill Reference",
         RowAction::CreateSymbol => "Create Symbol",
         RowAction::Rasterize => "Rasterize",
+        RowAction::MergeDown => "Merge Down",
         RowAction::ToggleMask => "Toggle Mask",
         RowAction::HideMask => "Hide Mask",
         RowAction::ShowMask => "Show Mask",
@@ -1245,8 +1250,16 @@ impl Session {
                 .map_or((false, false, false, false, false, false), |r| {
                     (r.locked, r.onion_skin, r.alpha_lock, r.fill_reference, r.group, r.transform_layer)
                 });
-            let mut groups =
-                row_actions(locked, onion, alpha, fill, e.row_mask_menu(i), group || placed, e.can_paste_rows());
+            let mut groups = row_actions(
+                locked,
+                onion,
+                alpha,
+                fill,
+                e.row_mask_menu(i),
+                group || placed,
+                e.can_paste_rows(),
+                e.can_merge_rows_down(i),
+            );
             // a transform layer draws nothing: no fill reference, symbol, rasterizing or masks
             if placed {
                 use RowAction as A;
@@ -1283,6 +1296,7 @@ impl Session {
             RowAction::ShowMask => e.set_row_mask_hidden(i, false),
             RowAction::InvertMask => e.invert_row_mask(i),
             RowAction::Rasterize => e.rasterize_rows(i),
+            RowAction::MergeDown => e.merge_rows_down(i),
             RowAction::CreateSymbol => e.create_symbol_from_rows(i),
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,

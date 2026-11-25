@@ -532,6 +532,11 @@ impl Editor {
         i64::from(self.frame) - i64::from(start)
     }
 
+    /// Whether the shown layer (`row`: the selected row) takes effects of `kind`.
+    pub(super) fn takes_effect(&self, row: bool, kind: i64) -> bool {
+        accepts(kind, row, self.effect_host())
+    }
+
     /// What the selected row is, for the effects it takes.
     fn effect_host(&self) -> Host {
         match self.clip().and_then(|c| c.layers.get(self.layer)) {

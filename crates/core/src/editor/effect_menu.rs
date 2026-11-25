@@ -1,0 +1,188 @@
+//! The Effects card's actions: a second tap on the selected effect's row opens Rename, Copy,
+//! Paste, Deselect | Delete | Rasterize Effects; a tap on the card's header Paste | Rasterize
+//! Effects (each where it applies). Copied effects are the clipboard's one kind (copying them drops
+//! copied layers, rows or drawings, and the reverse); pasted ones go right under the tapped effect
+//! (at the end from the header), on this layer or another that takes them. Rasterize Effects draws
+//! a drawing layer with its shown effects at the current frame into a new pixel layer in its place
+//! (its name and switches; 100 %, Normal, unmoved, no keys, no effects).
+
+use tooncraft_engine::effects::Effect;
+use tooncraft_engine::groups::block_end;
+use tooncraft_engine::project::Id;
+
+use super::Editor;
+use super::clipboard::Copied;
+
+/// The Effects card's actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum EffectAction {
+    Rename,
+    Copy,
+    Paste,
+    Deselect,
+    Delete,
+    RasterizeEffects,
+}
+
+/// What an action reads as in the menu.
+#[uniffi::export]
+pub fn effect_action_label(action: EffectAction) -> String {
+    match action {
+        EffectAction::Rename => "Rename",
+        EffectAction::Copy => "Copy",
+        EffectAction::Paste => "Paste",
+        EffectAction::Deselect => "Deselect",
+        EffectAction::Delete => "Delete",
+        EffectAction::RasterizeEffects => "Rasterize Effects",
+    }
+    .to_owned()
+}
+
+/// The menu's width and its rows' height (points).
+pub const EFFECT_MENU_WIDTH: f32 = 230.0;
+pub const EFFECT_MENU_ROW: f32 = 38.0;
+
+impl Editor {
+    /// The actions on the shown layer's (`row`: the selected row's) effects: from the selected
+    /// effect's row (`header` false) or from the card's header.
+    pub fn effect_menu(&self, row: bool, header: bool) -> Vec<Vec<EffectAction>> {
+        use EffectAction as A;
+        let paste = self.can_paste_effects(row);
+        let rasterize = !row && self.can_rasterize_effects();
+        let mut groups = if header {
+            vec![if paste { vec![A::Paste] } else { Vec::new() }]
+        } else {
+            let mut first = vec![A::Rename, A::Copy];
+            if paste {
+                first.push(A::Paste);
+            }
+            first.push(A::Deselect);
+            vec![first, vec![A::Delete]]
+        };
+        if rasterize {
+            groups.push(vec![A::RasterizeEffects]);
+        }
+        groups.retain(|g| !g.is_empty());
+        groups
+    }
+
+    /// Runs `action` on the shown layer's effects (the selected effect's for the row's actions).
+    /// Rename is the interface's (it edits the row's name; then [`Editor::rename_effect`]).
+    pub fn effect_action(&mut self, row: bool, action: EffectAction) -> bool {
+        match action {
+            EffectAction::Rename => false,
+            EffectAction::Copy => self.copy_effect(row),
+            EffectAction::Paste => self.paste_effects(row),
+            EffectAction::Deselect => {
+                let had = self.effect_pick.is_some();
+                self.select_effect(None);
+                had
+            }
+            EffectAction::Delete => match self.effect_pick {
+                Some(id) => self.delete_effect(row, id),
+                None => false,
+            },
+            EffectAction::RasterizeEffects => self.rasterize_effects(),
+        }
+    }
+
+    /// Renames effect `id` of the shown layer: one undo step.
+    pub fn rename_effect(&mut self, row: bool, id: Id, name: &str) -> bool {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return false;
+        }
+        self.step(|e| {
+            let Some(fx) = e.effect_list_mut(row).and_then(|l| l.iter_mut().find(|x| x.id == id)) else {
+                return false;
+            };
+            let changed = fx.name != name;
+            fx.name = name;
+            changed
+        })
+    }
+
+    fn copy_effect(&mut self, row: bool) -> bool {
+        let Some(id) = self.effect_pick else { return false };
+        let Some(fx) = self.effect_list(row).and_then(|l| l.iter().find(|x| x.id == id)).cloned() else {
+            return false;
+        };
+        self.put_on_clipboard(Copied::Effects(vec![fx]));
+        true
+    }
+
+    /// Whether the clipboard holds effects the shown layer takes, and it can be changed.
+    fn can_paste_effects(&self, row: bool) -> bool {
+        let Some(Copied::Effects(list)) = &self.clipboard else { return false };
+        let locked = self.clip().and_then(|c| c.layers.get(self.layer)).is_none_or(|r| r.locked);
+        !locked && self.effect_list(row).is_some() && list.iter().all(|fx| self.takes_effect(row, fx.kind.file_kind()))
+    }
+
+    /// Paste: the copied effects with new ids, right under the selected effect (at the end when
+    /// none is), the first of them selected. One undo step.
+    fn paste_effects(&mut self, row: bool) -> bool {
+        if !self.can_paste_effects(row) {
+            return false;
+        }
+        let Some(Copied::Effects(list)) = self.clipboard.clone() else { return false };
+        let pick = self.effect_pick;
+        let mut copies: Vec<Effect> = list;
+        self.project.renew_effects(&mut copies);
+        let first = copies.first().map(|fx| fx.id);
+        let done = self.step(|e| {
+            let Some(l) = e.effect_list_mut(row) else { return false };
+            let at = pick.and_then(|id| l.iter().position(|x| x.id == id)).map_or(l.len(), |i| i + 1);
+            for (k, fx) in copies.into_iter().enumerate() {
+                l.insert((at + k).min(l.len()), fx);
+            }
+            true
+        });
+        if done {
+            self.effect_pick = first;
+        }
+        done
+    }
+
+    /// Whether Rasterize Effects applies: a drawing layer (not a row) holding an effect, in a row of
+    /// drawings that isn't a sound row.
+    pub fn can_rasterize_effects(&self) -> bool {
+        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
+        let i = self.selected_drawing_layer();
+        row.holds_drawings()
+            && !row.sound
+            && self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.effects.is_empty())
+    }
+
+    /// Rasterize Effects on the selected drawing layer: it (a group with what is in it) drawn with
+    /// its shown effects at the current frame, where it shows in its group, into a new pixel layer
+    /// standing for it, every effect gone; selected. A locked or hidden row asks first. One undo
+    /// step.
+    pub fn rasterize_effects(&mut self) -> bool {
+        if !self.can_rasterize_effects() || self.refuse_row_edit() {
+            return false;
+        }
+        let index = self.selected_drawing_layer();
+        let (local, fps, size) = (self.frame_in_drawing(), self.fps(), self.canvas_size());
+        let cap = Some(tooncraft_engine::effects::render::cap(self.effect_quality));
+        let done = self.step(|e| {
+            let Some(d) = e.current_drawing() else { return false };
+            let end = block_end(&d.layers, index);
+            let Some(run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
+            let Some(like) = run.first().cloned() else { return false };
+            let pixels = tooncraft_engine::flatten::layers_picture(&run, &e.project.file, local, fps, size, cap);
+            let made = super::flatten::made_like(&mut e.project, &like, None, pixels);
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.splice(index..end, [made]);
+            d.settle_groups();
+            e.drawing_layer = index;
+            e.clear_secondary_in_step()
+        });
+        if done {
+            self.effect_pick = None;
+        }
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -47,6 +47,8 @@ pub(crate) enum Copied {
     Drawings { rows: usize, drawings: Vec<(usize, Drawing)> },
     /// Timeline rows as they were, as layers are kept.
     Rows(Vec<AnimationLayer>),
+    /// Effects as they were (the Effects card's Copy).
+    Effects(Vec<tooncraft_engine::effects::Effect>),
 }
 
 /// The frames drawings span: the first one's first frame and the frames from it to the last end.

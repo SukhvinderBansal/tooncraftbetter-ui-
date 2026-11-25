@@ -155,6 +155,23 @@ impl Session {
     }
 
     /// Whether effects show on the canvas (the timeline's FX switch).
+    /// The Effects card's actions: from the selected effect's row (a second tap) or from the
+    /// card's header (`header`).
+    pub fn effect_menu(&self, row: bool, header: bool) -> Vec<Vec<crate::editor::effect_menu::EffectAction>> {
+        self.edit(|e| e.effect_menu(row, header))
+    }
+
+    /// Runs one of the Effects card's actions (Rename is the interface's: it edits the row's name,
+    /// then `rename_effect`).
+    pub fn effect_action(&self, row: bool, action: crate::editor::effect_menu::EffectAction) -> bool {
+        self.edit(|e| e.effect_action(row, action))
+    }
+
+    /// Renames effect `id` of the shown layer (one undo step).
+    pub fn rename_effect(&self, row: bool, id: u64, name: String) -> bool {
+        self.edit(|e| e.rename_effect(row, id, &name))
+    }
+
     pub fn effects_enabled(&self) -> bool {
         self.edit(|e| e.effects_enabled())
     }

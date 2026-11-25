@@ -638,6 +638,44 @@ pub struct JobSettings<'a> {
     pub project_file: Vec<u8>,
 }
 
+/// A movie's least side: below it the system encoders refuse the size (Windows' software H.264
+/// encoder takes 48, a graphics card's 50 and up, both sides).
+pub const MOVIE_LEAST_SIDE: u32 = 64;
+
+/// A movie's largest side.
+pub const MOVIE_MOST_SIDE: u32 = 4096;
+
+/// The most 16 × 16 blocks a movie's picture may hold (H.264's level 5.2, which the system
+/// encoders stop at: 4096 × 2304).
+pub const MOVIE_MOST_BLOCKS: u64 = 36_864;
+
+/// The size a movie of `width` × `height` is encoded at: scaled down (the shape kept) to fit
+/// [`MOVIE_MOST_SIDE`] and [`MOVIE_MOST_BLOCKS`], scaled up to [`MOVIE_LEAST_SIDE`] on its
+/// shorter side, and even (encoders take even sizes).
+pub fn movie_size(width: u32, height: u32) -> (u32, u32) {
+    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let blocks = |w: f64, h: f64| (w / 16.0).ceil() * (h / 16.0).ceil();
+    let most = f64::from(MOVIE_MOST_SIDE);
+    let room = MOVIE_MOST_BLOCKS as f64;
+    let mut scale = (most / w).min(most / h).min((room * 256.0 / (w * h)).sqrt()).min(1.0);
+    // the blocks are whole: a step or two smaller while the edges' blocks don't fit
+    for _ in 0..64 {
+        if blocks(w * scale, h * scale) <= room {
+            break;
+        }
+        scale *= 0.995;
+    }
+    let least = f64::from(MOVIE_LEAST_SIDE);
+    if w.min(h) * scale < least {
+        scale = least / w.min(h);
+    }
+    let side = |v: f64| {
+        let v = (v * scale).round().clamp(least, most) as u32;
+        v & !1
+    };
+    (side(w), side(h))
+}
+
 /// The export's size: the project's kept size, else the canvas's.
 pub fn export_size(project: &Project, export: &ProjectExport) -> (u32, u32) {
     let (w, h) = export.size.unwrap_or((project.width, project.height));
@@ -734,9 +772,7 @@ impl ExportJob {
         let tab = p.tab;
         let (output, result) = match tab {
             ExportTab::Video => {
-                // encoders take even sizes
-                width = (width & !1).max(2);
-                height = (height & !1).max(2);
+                (width, height) = movie_size(width, height);
                 steps = frames::plan(first, last.max(first), rate, fps)
                     .into_iter()
                     .filter_map(at)
@@ -1257,6 +1293,36 @@ pub fn zip_folder(folder: &Path, out: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movies_are_sized_as_the_system_encoders_take_them() {
+        let cases = [
+            ((1, 1), (64, 64)),
+            ((1920, 1080), (1920, 1080)),
+            ((1921, 1081), (1920, 1080)),
+            ((3840, 2160), (3840, 2160)),
+            ((4096, 2160), (4096, 2160)),
+            ((101, 51), (126, 64)),
+            ((4096, 4096), (3072, 3072)),
+            ((7680, 4320), (4096, 2304)),
+            ((8192, 8192), (3072, 3072)),
+            ((1, 4096), (64, 4096)),
+            ((8192, 1), (4096, 64)),
+        ];
+        for ((w, h), want) in cases {
+            assert_eq!(movie_size(w, h), want, "{w} x {h}");
+        }
+        for w in (1..=MOST_SIDE).step_by(97) {
+            for h in (1..=MOST_SIDE).step_by(89) {
+                let (mw, mh) = movie_size(w, h);
+                assert!(mw % 2 == 0 && mh % 2 == 0, "{w} x {h}: {mw} x {mh}");
+                assert!((MOVIE_LEAST_SIDE..=MOVIE_MOST_SIDE).contains(&mw), "{w} x {h}: {mw}");
+                assert!((MOVIE_LEAST_SIDE..=MOVIE_MOST_SIDE).contains(&mh), "{w} x {h}: {mh}");
+                let blocks = u64::from(mw.div_ceil(16)) * u64::from(mh.div_ceil(16));
+                assert!(blocks <= MOVIE_MOST_BLOCKS, "{w} x {h}: {mw} x {mh}");
+            }
+        }
+    }
 
     #[test]
     fn psds_keep_text_live_and_symbols_as_smart_objects_in_every_mode() {

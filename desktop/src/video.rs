@@ -337,4 +337,39 @@ mod tests {
         assert_eq!((info.steps, count), (24, 24));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A movie of a `width` × `height` project through the system's encoder: the frames it holds.
+    fn encoded_frames(width: u32, height: u32) -> Option<(u32, u32, u32)> {
+        let s = Session::with_canvas(width, height, 12);
+        s.export_open();
+        s.set_export_tab(ExportTab::Video);
+        let dir = std::env::temp_dir().join(format!("tooncraft-video-{width}x{height}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        let temp = dir.join("encoded.mp4");
+        let mut w = match super::Writer::new(&temp, info.width, info.height, info.fps, info.bit_rate, None) {
+            Ok(w) => w,
+            Err(e) if e == super::NO_FFMPEG => return None,
+            Err(e) => panic!("{width} x {height} ({} x {}): {e}", info.width, info.height),
+        };
+        for i in 0..info.steps {
+            w.frame(&s.export_video_frame(i, true).unwrap()).unwrap();
+        }
+        w.finish().unwrap_or_else(|e| panic!("{width} x {height} ({} x {}): {e}", info.width, info.height));
+        s.export_video_rewrap(temp.to_string_lossy().into_owned()).unwrap();
+        let made = s.export_finish().unwrap();
+        let bytes = std::fs::read(&made.path).unwrap();
+        let at = bytes.windows(4).position(|x| x == b"stsz").unwrap();
+        let count = u32::from_be_bytes(bytes[at + 12..at + 16].try_into().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        Some((info.width, info.height, count))
+    }
+
+    #[test]
+    fn the_smallest_and_largest_projects_make_movies() {
+        // the encoders refuse pictures under about 50 and over H.264's 4096 × 2304
+        assert_eq!(encoded_frames(1, 1).unwrap_or((64, 64, 1)), (64, 64, 1));
+        assert_eq!(encoded_frames(4096, 4096).unwrap_or((3072, 3072, 1)), (3072, 3072, 1));
+        assert_eq!(encoded_frames(4096, 30).unwrap_or((4096, 64, 1)), (4096, 64, 1));
+    }
 }

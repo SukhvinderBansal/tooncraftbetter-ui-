@@ -16,7 +16,7 @@ use tooncraft_engine::export::frames::{self, At, Range};
 use tooncraft_engine::export::gif::{GifOptions, GifWriter};
 use tooncraft_engine::export::image::{self, ImageFormat};
 use tooncraft_engine::export::movie::{Container, MovieWriter};
-use tooncraft_engine::export::psd_frame::{self, PsdSettings};
+use tooncraft_engine::export::psd_frame::{self, PsdSettings, PsdSource};
 use tooncraft_engine::export::render::{self, Resampling};
 use tooncraft_engine::export::yuv;
 use tooncraft_engine::project::{Drawing, Project};
@@ -532,6 +532,13 @@ fn psd_size(project: &Project, scene: usize) -> (u32, u32) {
     project.scenes.get(scene).map_or(canvas, |c| psd_frame::psd_canvas(c, canvas))
 }
 
+/// Runs `f` with what `project`'s PSDs are drawn from besides their scenes: its file ids, its
+/// symbol clips (shown by smart objects) and what their frames are drawn with.
+fn with_source<R>(project: &Project, f: impl FnOnce(PsdSource<'_>) -> R) -> R {
+    let pictures = project.waiting_pictures();
+    f(PsdSource { ids: &project.file, symbols: &project.symbols, pictures: &pictures })
+}
+
 /// Frame `at` of `project` as a layered PSD, the project's canvas's size (its camera's picture's
 /// when the scene has a camera), its flattened picture drawn at that size.
 pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
@@ -541,7 +548,9 @@ pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
     let shown = project.with_symbols_at(clip, at.frame, canvas);
     let composite =
         render::frame(&shown, &project.file, at.frame, canvas, size.0, size.1, Resampling::Standard, EFFECT_CAP);
-    psd_frame::frame_psd(&shown, &project.file, at.frame, size, settings, &composite, APP_NAME, EFFECT_CAP)
+    with_source(project, |src| {
+        psd_frame::frame_psd(&shown, src, at.frame, size, settings, &composite, APP_NAME, EFFECT_CAP)
+    })
 }
 
 /// `frames` of `project` as a PSD's frame animation (at the first frame's scene's rate), its
@@ -555,7 +564,9 @@ pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdS
     let fps = frames.first().and_then(|a| project.scenes.get(a.scene)).map_or(24, |c| c.fps);
     let size = frames.first().map_or(canvas, |a| psd_size(project, a.scene));
     let composite = draw(project, still, size.0, size.1, Resampling::Standard);
-    psd_frame::frames_psd(&shown, &project.file, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
+    with_source(project, |src| {
+        psd_frame::frames_psd(&shown, src, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
+    })
 }
 
 /// `scenes` of `project` (each with its first frame on the timeline) as a PSD's video timeline of
@@ -576,7 +587,9 @@ pub fn psd_video_of(
     let fps = scenes.first().and_then(|(s, _)| project.scenes.get(*s)).map_or(24, |c| c.fps);
     let size = scenes.first().map_or(canvas, |&(s, _)| psd_size(project, s));
     let composite = draw(project, still, size.0, size.1, Resampling::Standard);
-    psd_frame::video_psd(&shown, &project.file, total, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
+    with_source(project, |src| {
+        psd_frame::video_psd(&shown, src, total, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
+    })
 }
 
 enum Output {
@@ -922,6 +935,7 @@ impl ExportJob {
                 rasterize_effects: p.psd.rasterize_effects,
                 rows_as_folders: p.psd.groups,
                 rasterize_vectors: p.psd.rasterize_vectors,
+                rasterize_text: p.psd.rasterize_text,
             },
             result,
             audio,
@@ -1243,6 +1257,41 @@ pub fn zip_folder(folder: &Path, out: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn psds_keep_text_live_and_symbols_as_smart_objects_in_every_mode() {
+        let has = |b: &[u8], key: &[u8]| b.windows(key.len()).any(|w| w == key);
+        let mut project = Project::new("p", 40, 20, 24);
+        let mut clip = project.scenes[0].clone();
+        clip.layers[0].drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &[255, 0, 0, 255].repeat(4));
+        project.symbol_from_rows(&mut clip, (40, 20), &[0], None, 1).unwrap();
+        let art = tooncraft_engine::text::TextArt { text: "Hi".into(), size: 10.0, ..Default::default() };
+        let mut words = project.new_animation_layer("Words");
+        words.drawings[0].layers = vec![project.new_text_layer("Words", art)];
+        clip.layers.insert(0, words);
+        project.scenes[0] = clip;
+        let at = At { scene: 0, frame: 1 };
+        let live = PsdSettings::default();
+        // PSD_LIVE_KEEP=<folder> keeps the single frame, to check with other programs
+        if let Some(dir) = std::env::var_os("PSD_LIVE_KEEP") {
+            std::fs::write(std::path::Path::new(&dir).join("core-live.psd"), psd_of(&project, at, live)).unwrap();
+        }
+        for bytes in [
+            psd_of(&project, at, live),
+            psd_frames_of(&project, &[at, At { scene: 0, frame: 2 }], at, live),
+            psd_video_of(&project, &[(0, 0)], 1, at, live),
+        ] {
+            for key in [&b"8BIMTySh"[..], b"8BIMTxt2", b"8BIMSoLd", b"8BIMPlLd", b"8BIMlnk2", b"liFD"] {
+                assert!(has(&bytes, key), "{}", String::from_utf8_lossy(key));
+            }
+            // the symbol's file by name, in UTF-16
+            let name: Vec<u8> = "Symbol 1.psd".encode_utf16().flat_map(u16::to_be_bytes).collect();
+            assert!(has(&bytes, &name));
+        }
+        // text rasterized: pixels only
+        let flat = psd_of(&project, at, PsdSettings { rasterize_text: true, ..live });
+        assert!(!has(&flat, b"8BIMTySh") && !has(&flat, b"8BIMTxt2") && has(&flat, b"8BIMSoLd"));
+    }
 
     #[test]
     fn a_scene_with_a_camera_gives_psds_of_the_cameras_size() {

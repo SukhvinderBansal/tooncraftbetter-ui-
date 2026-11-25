@@ -4,6 +4,17 @@
 //! comes last. Every layer record carries its id, its name in full and a zero reference point;
 //! every block of extra information is padded with one to four zero bytes. A frame animation or
 //! a video timeline adds its resources and each record's time (as Photoshop's descriptors).
+//! Text kept live carries its type tool data beside its pixels, with the file's text engine data
+//! after the layers; a smart object carries its placement, the PSD it shows kept once among the
+//! file's linked files.
+
+mod engine_data;
+mod global_text;
+mod placed;
+mod type_tool;
+
+pub use placed::{PsdLinked, PsdPlaced};
+pub use type_tool::{PsdText, PsdTextStyle};
 
 use crate::brush::{BlendMode, LineCap, LineJoin};
 use crate::raster::Raster;
@@ -80,6 +91,10 @@ pub enum PsdTimeline {
 pub enum PsdKind<'a> {
     /// Pixels: premultiplied, the canvas's size.
     Pixels(&'a Raster),
+    /// Live text: its pixels (as [`PsdKind::Pixels`]) and its type tool data.
+    Text(&'a Raster, &'a PsdText),
+    /// A smart object: its pixels (as [`PsdKind::Pixels`]) and its placement.
+    Placed(&'a Raster, &'a PsdPlaced),
     /// One opaque colour over the whole canvas (the paper).
     Solid([u8; 3]),
     /// A shape kept as a path, filled and stroked (no pixels).
@@ -104,6 +119,28 @@ pub fn psd(
     composite: &[u8],
     timeline: PsdTimeline,
 ) -> Vec<u8> {
+    psd_file(&PsdFile { width, height, app, layers, composite: Some(composite), timeline, linked: &[] })
+}
+
+/// What a PSD holds.
+pub struct PsdFile<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// The program that wrote it.
+    pub app: &'a str,
+    /// Top first: a folder as its start, its layers, then its end.
+    pub layers: &'a [PsdLayer<'a>],
+    /// The flattened picture: premultiplied RGBA, the canvas's size; none for a PSD a smart object
+    /// shows (its picture left out).
+    pub composite: Option<&'a [u8]>,
+    pub timeline: PsdTimeline,
+    /// The PSDs its smart objects show.
+    pub linked: &'a [PsdLinked],
+}
+
+/// The bytes of PSD `f`.
+pub fn psd_file(f: &PsdFile<'_>) -> Vec<u8> {
+    let PsdFile { width, height, app, layers, composite, timeline, linked } = *f;
     let mut out = Vec::new();
     out.extend_from_slice(b"8BPS");
     put16(&mut out, 1);
@@ -121,7 +158,8 @@ pub fn psd(
     let mut resources = Vec::new();
     let mut version = Vec::new();
     put32(&mut version, 1);
-    version.push(1);
+    // a flattened picture: none in a PSD a smart object shows
+    version.push(u8::from(composite.is_some()));
     unicode(&mut version, app, true);
     unicode(&mut version, app, true);
     put32(&mut version, 1);
@@ -150,11 +188,16 @@ pub fn psd(
     let mut records = Vec::new();
     let mut channels = Vec::new();
     let mut id = 0u32;
+    let mut texts = Vec::new();
     for layer in layers.iter().take(count).rev() {
         if !matches!(layer.kind, PsdKind::GroupEnd) {
             id += 1;
         }
-        record(&mut records, &mut channels, width, height, layer, id);
+        let text_index = u32::try_from(texts.len()).unwrap_or(u32::MAX);
+        if let PsdKind::Text(_, t) = layer.kind {
+            texts.push((id, t));
+        }
+        record(&mut records, &mut channels, (width, height), layer, id, text_index);
     }
     let mut info = Vec::new();
     put16(&mut info, u16::try_from(count).unwrap_or(0));
@@ -168,12 +211,30 @@ pub fn psd(
     section.extend_from_slice(&info);
     // no global mask
     put32(&mut section, 0);
+    // the text engine's data for the live text, then the files the smart objects show
+    if !texts.is_empty() {
+        tagged(&mut section, b"Txt2", &global_text::global_engine_data(&texts));
+    }
+    if !linked.is_empty() {
+        // the length a multiple of four, the block padded to it
+        let files = placed::linked_files(linked);
+        let length = len32(&files).next_multiple_of(4);
+        section.extend_from_slice(b"8BIMlnk2");
+        put32(&mut section, length);
+        section.extend_from_slice(&files);
+        section.extend(std::iter::repeat_n(0, length.saturating_sub(len32(&files)) as usize));
+    }
     put32(&mut out, len32(&section));
     out.extend_from_slice(&section);
 
-    // the flattened picture: four channels, packed, straight colour
-    let straight = unpremultiplied(composite);
+    // the flattened picture: four channels, packed, straight colour; in a PSD a smart object
+    // shows, every row empty
     put16(&mut out, 1);
+    let Some(composite) = composite else {
+        out.extend(std::iter::repeat_n(0, 8 * height as usize));
+        return out;
+    };
+    let straight = unpremultiplied(composite);
     let w = width.max(1) as usize;
     let rows: Vec<Vec<Vec<u8>>> = (0..4).map(|c| plane(&straight, c).chunks(w).map(packbits).collect()).collect();
     for plane in &rows {
@@ -207,12 +268,21 @@ fn channel_data(pixels: &[u8], rect: [u32; 4]) -> Vec<(i16, Vec<u8>)> {
     [(0i16, 0usize), (1, 1), (2, 2), (-1, 3)].into_iter().map(|(id, c)| (id, packed(&plane(pixels, c), rect))).collect()
 }
 
-/// A layer's record (into `records`) and its channels' pixels (into `channels`); `id` its layer id.
-fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32, layer: &PsdLayer<'_>, id: u32) {
+/// A layer's record (into `records`) and its channels' pixels (into `channels`) on a canvas
+/// `width` × `height`; `id` its layer id, `text_index` its place among the text layers (when it is
+/// one).
+fn record(
+    records: &mut Vec<u8>,
+    channels: &mut Vec<u8>,
+    (width, height): (u32, u32),
+    layer: &PsdLayer<'_>,
+    id: u32,
+    text_index: u32,
+) {
     let end = matches!(layer.kind, PsdKind::GroupEnd);
     let folder = end || matches!(layer.kind, PsdKind::GroupStart { .. });
     let (rect, data): ([u32; 4], Vec<(i16, Vec<u8>)>) = match &layer.kind {
-        PsdKind::Pixels(raster) => {
+        PsdKind::Pixels(raster) | PsdKind::Text(raster, _) | PsdKind::Placed(raster, _) => {
             let r = raster.painted_bounds();
             if r.is_empty() {
                 // nothing painted: an empty layer
@@ -295,6 +365,13 @@ fn record(records: &mut Vec<u8>, channels: &mut Vec<u8>, width: u32, height: u32
         tagged(&mut extra, b"luni", &luni);
         // the reference point: none
         tagged(&mut extra, b"fxrp", &[0; 16]);
+        if let PsdKind::Text(_, t) = layer.kind {
+            tagged(&mut extra, b"TySh", &type_tool::type_tool(t, text_index));
+        }
+        if let PsdKind::Placed(_, p) = layer.kind {
+            tagged(&mut extra, b"SoLd", &placed::smart_object(p));
+            tagged(&mut extra, b"PlLd", &placed::placed_layer(p));
+        }
         if let PsdKind::Shape(shape) = layer.kind {
             tagged(&mut extra, b"vmsk", &vector_mask(shape, width, height));
             let fill = shape.fill.unwrap_or([0.0; 3]);
@@ -333,6 +410,9 @@ pub enum Value {
     Long(i32),
     Double(f64),
     Bool(bool),
+    Text(String),
+    /// Raw data (`tdta`): its length, then its bytes.
+    Raw(Vec<u8>),
     /// A nested descriptor (class `null`).
     Object(Vec<(&'static str, Value)>),
     /// A nested descriptor of a class.
@@ -366,6 +446,15 @@ fn value(out: &mut Vec<u8>, v: &Value) {
             out.extend_from_slice(b"bool");
             out.push(u8::from(*b));
         }
+        Value::Text(s) => {
+            out.extend_from_slice(b"TEXT");
+            unicode(out, s, true);
+        }
+        Value::Raw(bytes) => {
+            out.extend_from_slice(b"tdta");
+            put32(out, len32(bytes));
+            out.extend_from_slice(bytes);
+        }
         Value::Object(items) => {
             out.extend_from_slice(b"Objc");
             out.extend_from_slice(&descriptor(items));
@@ -394,15 +483,15 @@ fn value(out: &mut Vec<u8>, v: &Value) {
     }
 }
 
-/// A descriptor: an empty name, the class `null`, and its items.
+/// A descriptor: an empty name (its terminator counted), the class `null`, and its items.
 pub fn descriptor(items: &[(&'static str, Value)]) -> Vec<u8> {
     classed("null", items)
 }
 
-/// A descriptor of class `class`: an empty name, the class, and its items.
+/// A descriptor of class `class`: an empty name (its terminator counted), the class, and its items.
 fn classed(class: &str, items: &[(&'static str, Value)]) -> Vec<u8> {
     let mut out = Vec::new();
-    unicode(&mut out, "", false);
+    unicode(&mut out, "", true);
     key(&mut out, class);
     put32(&mut out, u32::try_from(items.len()).unwrap_or(0));
     for (k, v) in items {

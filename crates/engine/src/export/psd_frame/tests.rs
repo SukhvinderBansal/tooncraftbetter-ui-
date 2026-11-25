@@ -1,9 +1,18 @@
 use super::*;
-use crate::export::psd::tests::{File, read};
+use crate::export::psd::tests::{Cursor, DVal, Ed, File, engine, read};
 use crate::project::Project;
 use crate::transform::Transform;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
+
+/// A project's sources with no symbols.
+fn src() -> PsdSource<'static> {
+    PsdSource {
+        ids: Box::leak(Box::new(FileIds::default())),
+        symbols: &[],
+        pictures: Box::leak(Box::new(SymbolPictures::default())),
+    }
+}
 
 /// A scene 20 x 10: a group of rows G holding A (one layer, a red block at 2, 2); B at half opacity
 /// with two layers, Ink (a block at 10, 5) over Paint; C, hidden, one layer.
@@ -28,7 +37,7 @@ fn scene() -> Clip {
 }
 
 fn export(clip: &Clip, settings: PsdSettings) -> File {
-    let bytes = frame_psd(clip, &FileIds::default(), 1, (20, 10), settings, &[0; 20 * 10 * 4], "Test", 2048);
+    let bytes = frame_psd(clip, src(), 1, (20, 10), settings, &[0; 20 * 10 * 4], "Test", 2048);
     // EXPORT_KEEP=<file> keeps the scene's PSD, to check with other programs
     if let Some(keep) = std::env::var_os("EXPORT_KEEP").filter(|_| settings == PsdSettings::default()) {
         std::fs::write(keep, &bytes).unwrap();
@@ -151,7 +160,7 @@ fn a_frame_animation_has_a_closed_folder_a_frame_the_last_on_top_and_shown() {
     second.layers[0].pixels.paste(12, 2, 2, 2, &RED.repeat(4));
     clip.layers[0].drawings.push(second);
     let frames: Vec<(Clip, u32)> = (1..=3).map(|f| (clip.clone(), f)).collect();
-    let bytes = frames_psd(&frames, &FileIds::default(), 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes = frames_psd(&frames, src(), 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
     let f = read(&bytes);
     // the frame animation's resource: three frames of 4 hundredths, the last active
     let anim = &f.resources.iter().find(|(id, _)| *id == 4000).unwrap().1;
@@ -199,8 +208,7 @@ fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
     second.layers.insert(0, top);
     second.layers[1].pixels.paste(6, 6, 1, 1, &RED);
     clip.layers[0].drawings.push(second);
-    let bytes =
-        video_psd(&[(clip, 0)], &FileIds::default(), 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes = video_psd(&[(clip, 0)], src(), 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
     let f = read(&bytes);
     let ids: Vec<u16> = f.resources.iter().map(|(id, _)| *id).collect();
     assert_eq!(ids, [1057, 1005, 1075, 1078, 1044]);
@@ -308,10 +316,10 @@ fn a_video_clips_video_and_sound_rows_and_a_camera_leave_nothing() {
     let names: Vec<&str> = clip.layers.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["A", "Camera", "Video", "Audio"]);
     for f in [
-        read(&frame_psd(&clip, &FileIds::default(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048)),
+        read(&frame_psd(&clip, src(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048)),
         read(&video_psd(
             &[(clip.clone(), 0)],
-            &FileIds::default(),
+            src(),
             24,
             24,
             (20, 10),
@@ -344,7 +352,7 @@ fn a_scene_with_a_camera_is_written_through_it_on_the_cameras_canvas() {
     camera.transform = c.placed_on((30, 10));
     clip.layers.insert(0, camera.clone());
     assert_eq!(psd_canvas(&clip, (20, 10)), (10, 10));
-    let f = read(&frame_psd(&clip, &FileIds::default(), 1, (10, 10), PsdSettings::default(), &[0; 400], "Test", 2048));
+    let f = read(&frame_psd(&clip, src(), 1, (10, 10), PsdSettings::default(), &[0; 400], "Test", 2048));
     assert_eq!((f.width, f.height), (10, 10));
     let layer = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
     // what the camera frames: green, over the camera's whole picture
@@ -355,9 +363,217 @@ fn a_scene_with_a_camera_is_written_through_it_on_the_cameras_canvas() {
     camera.transform = Transform { rotation: std::f32::consts::PI, ..c.placed_on((20, 10)) };
     clip.layers[0] = camera;
     assert_eq!(psd_canvas(&clip, (20, 10)), (20, 10));
-    let f = read(&frame_psd(&clip, &FileIds::default(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let f = read(&frame_psd(&clip, src(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
     let layer = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
     assert_eq!((layer.pixel(2, 5), layer.pixel(17, 5)), (green, RED));
     // no camera: the canvas
     assert_eq!(psd_canvas(&p.scenes[0], (20, 10)), (20, 10));
+}
+
+/// PSD_LIVE_KEEP=<folder> keeps a test's PSD there as `name`, to check with other programs.
+fn keep(name: &str, bytes: &[u8]) {
+    if let Some(dir) = std::env::var_os("PSD_LIVE_KEEP") {
+        std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();
+    }
+}
+
+/// A project's sources.
+fn src_of(p: &Project) -> PsdSource<'_> {
+    PsdSource { ids: &p.file, symbols: &p.symbols, pictures: Box::leak(Box::new(p.waiting_pictures())) }
+}
+
+#[test]
+fn a_text_layer_is_kept_live_beside_its_pixels_unless_text_is_rasterized() {
+    let mut p = Project::new("t", 200, 100, 24);
+    let art = crate::text::TextArt {
+        text: "Hi\nyou".into(),
+        size: 20.0,
+        colour: crate::colour::Rgba::new(1.0, 0.0, 0.0, 1.0),
+        ..crate::text::TextArt::default()
+    };
+    let mut l = p.new_text_layer("Words", art.clone());
+    l.transform.position = crate::geom::Vec2::new(30.0, 40.0);
+    let mut clip = p.scenes[0].clone();
+    clip.layers[0].name = "A".into();
+    clip.layers[0].drawings[0].layers = vec![l];
+    let export = |rasterize_text| {
+        let settings = PsdSettings { rasterize_text, ..PsdSettings::default() };
+        let bytes = frame_psd(&clip, src_of(&p), 1, (200, 100), settings, &[0; 200 * 100 * 4], "Test", 2048);
+        keep(if rasterize_text { "text-flat.psd" } else { "text-live.psd" }, &bytes);
+        read(&bytes)
+    };
+    let live = export(false);
+    let flat = export(true);
+    // named after its row, its pixels as the rasterized one's
+    let (r, flat_r) =
+        (live.records.iter().find(|r| r.name == "A").unwrap(), flat.records.iter().find(|r| r.name == "A").unwrap());
+    assert!(!r.channels[3].1.is_empty());
+    assert_eq!((r.rect, &r.channels), (flat_r.rect, &flat_r.channels));
+    assert!(flat_r.block(b"TySh").is_none() && flat.global(b"Txt2").is_none());
+    let mut c = Cursor::new(r.block(b"TySh").unwrap());
+    c.u16();
+    let m: Vec<f64> = (0..6).map(|_| c.f64()).collect();
+    // the anchor: the first baseline at the left, where the layer's origin lands plus the baseline
+    let (laid, _, _) = art.lay_out(&Default::default(), 0).unwrap();
+    let base = laid.lines[0].baseline;
+    assert_eq!(m, [1.0, 0.0, 0.0, 1.0, 30.0, f64::from(40.0 + base)]);
+    c.take(6);
+    let d = c.descriptor();
+    assert_eq!(d.get("Txt ").text(), "Hi\ryou");
+    let bounds = d.get("bounds").obj();
+    assert_eq!((bounds.get("Left").f64(), bounds.get("Top ").f64()), (0.0, f64::from((-base / 72.0) * 72.0)));
+    assert!((bounds.get("Rght").f64() - f64::from(laid.width)).abs() < 1e-3);
+    let DVal::Raw(engine_bytes) = d.get("EngineData") else { panic!() };
+    let e = engine(engine_bytes);
+    let lengths: Vec<&str> = e.at(&["EngineDict", "StyleRun", "RunLengthArray"]).list().iter().map(Ed::num).collect();
+    // "Hi" and its break, then "you" and the closing return
+    assert_eq!(lengths, ["3", "4"]);
+    let sheet = e.at(&["EngineDict", "StyleRun", "RunArray"]).list()[0].at(&["StyleSheet", "StyleSheetData"]);
+    assert_eq!(sheet.get("FontSize").num(), "20");
+    let fill: Vec<&str> = sheet.at(&["FillColor", "Values"]).list().iter().map(Ed::num).collect();
+    assert_eq!(fill, ["1.0", "1.0", "0.0", "0.0"]);
+    assert!(live.global(b"Txt2").is_some());
+}
+
+/// A project 20 x 10 whose scene shows symbol "Symbol 1" (a red block 2 x 2 at 2, 2 on frame 1,
+/// at 6, 2 on frame 2) on two rows, the second moved 5, 3; and a third row showing its frame 2.
+fn symbols() -> (Project, Clip) {
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    let row = &mut clip.layers[0];
+    row.drawings[0].length = 1;
+    row.drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &RED.repeat(4));
+    let mut second = row.drawings[0].clone();
+    (second.id, second.layers[0].id) = (p.new_id(), p.new_id());
+    second.start = 2;
+    second.layers[0].pixels = Raster::new(20, 10);
+    second.layers[0].pixels.paste(6, 2, 2, 2, &RED.repeat(4));
+    row.drawings.push(second);
+    let at = p.symbol_from_rows(&mut clip, (20, 10), &[0], None, 1).unwrap();
+    // copies of the row with ids of their own
+    let mut copy = |name: &str| {
+        let mut r = clip.layers[at].clone();
+        r.name = name.into();
+        (r.id, r.drawings[0].id, r.drawings[0].layers[0].id) = (p.new_id(), p.new_id(), p.new_id());
+        r
+    };
+    let mut moved = copy("Moved");
+    moved.drawings[0].layers[0].transform.position.x += 5.0;
+    moved.drawings[0].layers[0].transform.position.y += 3.0;
+    let mut later = copy("Later");
+    later.drawings[0].layers[0].symbol.as_mut().unwrap().time = 2;
+    clip.layers.insert(0, moved);
+    clip.layers.insert(0, later);
+    (p, clip)
+}
+
+#[test]
+fn a_symbol_layer_is_a_smart_object_showing_its_frame_as_a_psd_kept_once() {
+    let (p, clip) = symbols();
+    let shown = p.with_symbols_at(&clip, 1, (20, 10));
+    let bytes = frame_psd(&shown, src_of(&p), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    keep("symbols.psd", &bytes);
+    let f = read(&bytes);
+    let rec = |name: &str| f.records.iter().find(|r| r.name == name).unwrap();
+    let placed = |name: &str| {
+        let mut c = Cursor::new(rec(name).block(b"PlLd").unwrap());
+        c.take(8);
+        let n = c.u8() as usize;
+        let id = String::from_utf8(c.take(n).to_vec()).unwrap();
+        c.take(16);
+        (id, (0..8).map(|_| c.f64()).collect::<Vec<_>>())
+    };
+    let (still, still_corners) = placed("Symbol 1");
+    let (moved, moved_corners) = placed("Moved");
+    let (later, _) = placed("Later");
+    // where its clip's canvas lies: as it is, and moved 5, 3
+    assert_eq!(still_corners, [0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 0.0, 10.0]);
+    assert_eq!(moved_corners, [5.0, 3.0, 25.0, 3.0, 25.0, 13.0, 5.0, 13.0]);
+    // one file for each frame shown: the same frame shares one
+    assert_eq!(still, moved);
+    assert_ne!(still, later);
+    assert_eq!((still.len(), still.to_uppercase()), (36, still.clone()));
+    // its pixels beside it, where they show
+    assert_eq!((rec("Moved").pixel(8, 6), rec("Later").pixel(7, 3), rec("Later").pixel(3, 3)), (RED, RED, [0; 4]));
+    // the layer's own id, as the project file keeps it
+    let mut c = Cursor::new(rec("Symbol 1").block(b"SoLd").unwrap());
+    c.take(12);
+    let d = c.descriptor();
+    let layer = &shown.layers[2].drawings[0].layers[0];
+    assert_eq!(d.get("placed").text(), p.file.uuid(crate::projfile::Kind::Object, layer.id));
+    assert_eq!((d.get("Idnt").text(), d.get("Sz  ").obj().get("Wdth").f64()), (still.clone(), 20.0));
+
+    let files = linked(&f);
+    assert_eq!(
+        files.iter().map(|(id, name, _)| (id.as_str(), name.as_str())).collect::<Vec<_>>(),
+        [(later.as_str(), "Symbol 1.psd"), (still.as_str(), "Symbol 1.psd")]
+    );
+    // the PSDs inside: the clip's frame at its own size, the paper hidden, no flattened picture
+    for (id, _, data) in &files {
+        let inner = read(data);
+        assert_eq!((inner.width, inner.height), (20, 10));
+        assert!(inner.composite.iter().all(Vec::is_empty) && inner.globals.is_empty());
+        let paper = inner.records.first().unwrap();
+        assert_eq!((paper.name.as_str(), paper.flags & 2), ("Background", 2));
+        let block = inner.records.iter().find(|r| r.name == "Layer 1").unwrap();
+        let at = if *id == later { (7, 3) } else { (3, 3) };
+        assert_eq!(block.pixel(at.0, at.1), RED);
+    }
+}
+
+/// The files of a PSD's `lnk2`: id, name and bytes.
+fn linked(f: &File) -> Vec<(String, String, Vec<u8>)> {
+    let Some(lnk) = f.global(b"lnk2") else { return Vec::new() };
+    let mut c = Cursor::new(lnk);
+    let mut out = Vec::new();
+    while c.left() >= 8 {
+        let len = c.u64() as usize;
+        if len == 0 {
+            break;
+        }
+        let start = c.at;
+        c.take(8);
+        let n = c.u8() as usize;
+        let id = String::from_utf8(c.take(n).to_vec()).unwrap();
+        let name = String::from_utf16(&c.unicode()).unwrap().trim_end_matches('\0').to_owned();
+        c.take(8);
+        let size = c.u64() as usize;
+        c.u8();
+        let data = c.take(size).to_vec();
+        c.at = start + len;
+        c.take((4 - c.at % 4) % 4);
+        out.push((id, name, data));
+    }
+    out
+}
+
+#[test]
+fn a_symbol_inside_a_symbol_nests_and_a_symbol_inside_itself_is_pixels() {
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    clip.layers[0].drawings[0].layers[0].pixels.paste(2, 2, 2, 2, &RED.repeat(4));
+    p.symbol_from_rows(&mut clip, (20, 10), &[0], Some("Inner".into()), 1).unwrap();
+    p.symbol_from_rows(&mut clip, (20, 10), &[0], Some("Outer".into()), 1).unwrap();
+    let shown = p.with_symbols_at(&clip, 1, (20, 10));
+    let f = read(&frame_psd(&shown, src_of(&p), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let outer = linked(&f);
+    assert_eq!(outer.len(), 1);
+    assert_eq!(outer[0].1, "Outer.psd");
+    let inner_file = read(&outer[0].2);
+    let inner = linked(&inner_file);
+    assert_eq!(inner.iter().map(|(_, n, _)| n.as_str()).collect::<Vec<_>>(), ["Inner.psd"]);
+    let deepest = read(&inner[0].2);
+    assert!(deepest.globals.is_empty());
+    assert_eq!(deepest.records.iter().find(|r| r.name == "Layer 1").unwrap().pixel(3, 3), RED);
+
+    // the outer clip showing itself: that layer is its pixels only
+    let outer_id = p.symbols.iter().find(|s| s.clip.name == "Outer").unwrap().clip.id;
+    let mut q = p.clone();
+    let looped = q.new_symbol_layer("Loop", outer_id, crate::geom::Vec2::ZERO);
+    q.symbol_mut(outer_id).unwrap().clip.layers[0].drawings[0].layers.push(looped);
+    let shown = q.with_symbols_at(&clip, 1, (20, 10));
+    let f = read(&frame_psd(&shown, src_of(&q), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let nested = read(&linked(&f)[0].2);
+    let looped = nested.records.iter().find(|r| r.name == "Loop").unwrap();
+    assert!(looped.block(b"PlLd").is_none() && looped.block(b"SoLd").is_none());
 }

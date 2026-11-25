@@ -7,8 +7,16 @@ pub(crate) struct File {
     pub resources: Vec<(u16, Vec<u8>)>,
     /// Bottom first, as the file keeps them.
     pub records: Vec<Rec>,
-    /// R, G, B, A.
+    /// R, G, B, A (each empty when the file has no flattened picture).
     pub composite: Vec<Vec<u8>>,
+    /// The blocks after the layers: each key and its data.
+    pub globals: Vec<([u8; 4], Vec<u8>)>,
+}
+
+impl File {
+    pub fn global(&self, key: &[u8; 4]) -> Option<&[u8]> {
+        self.globals.iter().find(|(k, _)| k == key).map(|(_, d)| d.as_slice())
+    }
 }
 
 pub(crate) struct Rec {
@@ -51,28 +59,279 @@ impl Rec {
     }
 }
 
-struct Cursor<'a> {
-    b: &'a [u8],
-    at: usize,
+pub(crate) struct Cursor<'a> {
+    pub b: &'a [u8],
+    pub at: usize,
 }
 
 impl Cursor<'_> {
-    fn take(&mut self, n: usize) -> &[u8] {
+    pub fn new(b: &[u8]) -> Cursor<'_> {
+        Cursor { b, at: 0 }
+    }
+    pub fn left(&self) -> usize {
+        self.b.len() - self.at
+    }
+    pub fn f64(&mut self) -> f64 {
+        f64::from_be_bytes(self.take(8).try_into().unwrap())
+    }
+    pub fn u64(&mut self) -> u64 {
+        u64::from_be_bytes(self.take(8).try_into().unwrap())
+    }
+    /// A UTF-16 string with its count first.
+    pub fn unicode(&mut self) -> Vec<u16> {
+        let n = self.u32() as usize;
+        (0..n).map(|_| self.u16()).collect()
+    }
+    /// A descriptor key: a zero length and four letters, or its length and letters.
+    pub fn dkey(&mut self) -> String {
+        let n = match self.u32() as usize {
+            0 => 4,
+            n => n,
+        };
+        String::from_utf8(self.take(n).to_vec()).unwrap()
+    }
+    /// A descriptor (after its version): its name, class and items.
+    pub fn descriptor(&mut self) -> Desc {
+        let name = self.unicode();
+        let class = self.dkey();
+        let n = self.u32();
+        let items = (0..n).map(|_| (self.dkey(), self.dvalue())).collect();
+        Desc { name, class, items }
+    }
+    pub fn dvalue(&mut self) -> DVal {
+        match &self.key() {
+            b"long" => DVal::Long(self.u32() as i32),
+            b"doub" => DVal::Double(self.f64()),
+            b"bool" => DVal::Bool(self.u8() != 0),
+            b"TEXT" => DVal::Text(self.unicode()),
+            b"enum" => DVal::Enum(self.dkey(), self.dkey()),
+            b"UntF" => {
+                let unit = String::from_utf8(self.take(4).to_vec()).unwrap();
+                DVal::Unit(unit, self.f64())
+            }
+            b"Objc" => DVal::Obj(self.descriptor()),
+            b"VlLs" => {
+                let n = self.u32();
+                DVal::List((0..n).map(|_| self.dvalue()).collect())
+            }
+            b"tdta" => {
+                let n = self.u32() as usize;
+                DVal::Raw(self.take(n).to_vec())
+            }
+            k => panic!("a value of type {:?}", String::from_utf8_lossy(k)),
+        }
+    }
+    pub fn take(&mut self, n: usize) -> &[u8] {
         let s = &self.b[self.at..self.at + n];
         self.at += n;
         s
     }
-    fn u8(&mut self) -> u8 {
+    pub fn u8(&mut self) -> u8 {
         self.take(1)[0]
     }
-    fn u16(&mut self) -> u16 {
+    pub fn u16(&mut self) -> u16 {
         u16::from_be_bytes(self.take(2).try_into().unwrap())
     }
-    fn u32(&mut self) -> u32 {
+    pub fn u32(&mut self) -> u32 {
         u32::from_be_bytes(self.take(4).try_into().unwrap())
     }
-    fn key(&mut self) -> [u8; 4] {
+    pub fn key(&mut self) -> [u8; 4] {
         self.take(4).try_into().unwrap()
+    }
+}
+
+/// A descriptor as the tests read it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Desc {
+    pub name: Vec<u16>,
+    pub class: String,
+    pub items: Vec<(String, DVal)>,
+}
+
+impl Desc {
+    pub fn get(&self, key: &str) -> &DVal {
+        self.items.iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or_else(|| panic!("no {key}"))
+    }
+    pub fn keys(&self) -> Vec<&str> {
+        self.items.iter().map(|(k, _)| k.as_str()).collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DVal {
+    Long(i32),
+    Double(f64),
+    Bool(bool),
+    Text(Vec<u16>),
+    Enum(String, String),
+    Unit(String, f64),
+    Obj(Desc),
+    List(Vec<DVal>),
+    Raw(Vec<u8>),
+}
+
+impl DVal {
+    pub fn f64(&self) -> f64 {
+        match self {
+            DVal::Double(v) | DVal::Unit(_, v) => *v,
+            DVal::Long(v) => f64::from(*v),
+            v => panic!("not a number: {v:?}"),
+        }
+    }
+    pub fn text(&self) -> String {
+        match self {
+            DVal::Text(u) => String::from_utf16(u).unwrap().trim_end_matches(char::from(0)).to_owned(),
+            v => panic!("not text: {v:?}"),
+        }
+    }
+    pub fn obj(&self) -> &Desc {
+        match self {
+            DVal::Obj(d) => d,
+            v => panic!("not a descriptor: {v:?}"),
+        }
+    }
+    pub fn list(&self) -> &[DVal] {
+        match self {
+            DVal::List(l) => l,
+            v => panic!("not a list: {v:?}"),
+        }
+    }
+}
+
+/// The text engine's data as the tests read it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Ed {
+    Dict(Vec<(String, Ed)>),
+    List(Vec<Ed>),
+    Text(String),
+    Bool(bool),
+    /// A number as written.
+    Num(String),
+}
+
+impl Ed {
+    pub fn get(&self, key: &str) -> &Ed {
+        match self {
+            Ed::Dict(items) => {
+                items.iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or_else(|| panic!("no {key}"))
+            }
+            v => panic!("not a dictionary: {v:?}"),
+        }
+    }
+    pub fn at(&self, path: &[&str]) -> &Ed {
+        path.iter().fold(self, |e, k| e.get(k))
+    }
+    pub fn keys(&self) -> Vec<&str> {
+        match self {
+            Ed::Dict(items) => items.iter().map(|(k, _)| k.as_str()).collect(),
+            v => panic!("not a dictionary: {v:?}"),
+        }
+    }
+    pub fn list(&self) -> &[Ed] {
+        match self {
+            Ed::List(l) => l,
+            v => panic!("not a list: {v:?}"),
+        }
+    }
+    pub fn num(&self) -> &str {
+        match self {
+            Ed::Num(n) => n,
+            v => panic!("not a number: {v:?}"),
+        }
+    }
+    pub fn text(&self) -> &str {
+        match self {
+            Ed::Text(t) => t,
+            v => panic!("not text: {v:?}"),
+        }
+    }
+}
+
+/// Reads the text engine's data: a dictionary in `<<` `>>`, or bare entries.
+pub(crate) fn engine(b: &[u8]) -> Ed {
+    let mut at = 0;
+    let skip = |at: &mut usize| {
+        while b.get(*at).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')) {
+            *at += 1;
+        }
+    };
+    fn entries(b: &[u8], at: &mut usize, end: Option<&[u8]>, skip: &dyn Fn(&mut usize)) -> Vec<(String, Ed)> {
+        let mut out = Vec::new();
+        loop {
+            skip(at);
+            if *at >= b.len() || end.is_some_and(|e| b[*at..].starts_with(e)) {
+                if let Some(e) = end {
+                    *at += e.len();
+                }
+                return out;
+            }
+            assert_eq!(b[*at], b'/', "a key at {at}");
+            let from = *at + 1;
+            *at = from;
+            while !matches!(b[*at], b' ' | b'\t' | b'\n' | b'\r') {
+                *at += 1;
+            }
+            let key = String::from_utf8(b[from..*at].to_vec()).unwrap();
+            out.push((key, value(b, at, skip)));
+        }
+    }
+    fn value(b: &[u8], at: &mut usize, skip: &dyn Fn(&mut usize)) -> Ed {
+        skip(at);
+        if b[*at..].starts_with(b"<<") {
+            *at += 2;
+            return Ed::Dict(entries(b, at, Some(b">>"), skip));
+        }
+        match b[*at] {
+            b'[' => {
+                *at += 1;
+                let mut items = Vec::new();
+                loop {
+                    skip(at);
+                    if b[*at] == b']' {
+                        *at += 1;
+                        return Ed::List(items);
+                    }
+                    items.push(value(b, at, skip));
+                }
+            }
+            b'(' => {
+                assert_eq!(&b[*at + 1..*at + 3], [0xFE, 0xFF]);
+                *at += 3;
+                // escapes undone byte by byte, then UTF-16
+                let mut bytes = Vec::new();
+                while b[*at] != b')' {
+                    if b[*at] == b'\\' {
+                        *at += 1;
+                    }
+                    bytes.push(b[*at]);
+                    *at += 1;
+                }
+                *at += 1;
+                let units: Vec<u16> = bytes.chunks(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+                Ed::Text(String::from_utf16(&units).unwrap())
+            }
+            _ => {
+                let from = *at;
+                while *at < b.len() && !matches!(b[*at], b' ' | b'\t' | b'\n' | b'\r' | b']' | b'>') {
+                    *at += 1;
+                }
+                match &b[from..*at] {
+                    b"true" => Ed::Bool(true),
+                    b"false" => Ed::Bool(false),
+                    n => Ed::Num(String::from_utf8(n.to_vec()).unwrap()),
+                }
+            }
+        }
+    }
+    skip(&mut at);
+    if b[at..].starts_with(b"<<") {
+        at += 2;
+        let d = Ed::Dict(entries(b, &mut at, Some(b">>"), &skip));
+        skip(&mut at);
+        assert_eq!(at, b.len(), "nothing after the dictionary");
+        d
+    } else {
+        Ed::Dict(entries(b, &mut at, None, &skip))
     }
 }
 
@@ -189,6 +448,13 @@ pub(crate) fn read(b: &[u8]) -> File {
     assert!(info_end - c.at <= 1);
     c.at = info_end;
     assert_eq!(c.u32(), 0);
+    let mut globals = Vec::new();
+    while c.at < section_end {
+        assert_eq!(&c.key(), b"8BIM");
+        let key = c.key();
+        let size = c.u32() as usize;
+        globals.push((key, c.take(size).to_vec()));
+    }
     assert_eq!(c.at, section_end);
     assert_eq!(c.u16(), 1);
     let (w, h) = (width as usize, height as usize);
@@ -197,9 +463,10 @@ pub(crate) fn read(b: &[u8]) -> File {
         .chunks(h.max(1))
         .map(|rows| rows.iter().flat_map(|s| unpack(c.take(*s))).collect::<Vec<u8>>())
         .collect::<Vec<_>>();
-    assert!(composite.iter().all(|p| p.len() == w * h));
+    // every row empty: no flattened picture
+    assert!(composite.iter().all(|p| p.len() == w * h) || sizes.iter().all(|s| *s == 0));
     assert_eq!(c.at, b.len());
-    File { width, height, resources, records, composite }
+    File { width, height, resources, records, composite, globals }
 }
 
 fn layer<'a>(name: &'a str, kind: PsdKind<'a>) -> PsdLayer<'a> {
@@ -307,4 +574,325 @@ fn an_empty_layer_has_no_pixels_and_a_long_name_is_cut_in_the_pascal_name_only()
 #[test]
 fn colour_is_written_straight() {
     assert_eq!(unpremultiplied(&[64, 32, 0, 128, 9, 9, 9, 0]), [128, 64, 0, 128, 0, 0, 0, 0]);
+}
+
+#[test]
+fn descriptors_count_their_empty_names_terminator() {
+    // the name's count 1 and its terminator, the class, no items
+    assert_eq!(descriptor(&[]), [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, b'n', b'u', b'l', b'l', 0, 0, 0, 0]);
+    // a longer key: its length, then its letters
+    let d = classed("strokeStyle", &[]);
+    assert_eq!(&d[6..21], b"\0\0\0\x0bstrokeStyle");
+}
+
+fn text_sample() -> PsdText {
+    PsdText {
+        transform: [1.0, 0.0, 0.0, 1.0, 10.0, 20.5],
+        text: "Hi (there)\rok".into(),
+        bounds: [-15.0, -10.0, 15.0, 4.0],
+        bounding_box: [-14.0, -9.0, 14.0, 3.0],
+        style: PsdTextStyle {
+            font: "Helvetica".into(),
+            size: 12.0,
+            line_height: 14.0,
+            line_spacing: 1.5,
+            letter_spacing: 0.1,
+            align: crate::text::TextAlign::Center,
+            colour: [1.0, 0.5, 0.0, 1.0],
+            stroke_colour: [0.0, 0.0, 1.0, 0.5],
+            stroke_width: 0.05,
+            runs: vec![11, 3],
+        },
+    }
+}
+
+#[test]
+fn a_text_layer_carries_its_type_tool_data_beside_its_pixels() {
+    let (w, h) = (40u32, 30u32);
+    let mut ink = Raster::new(w, h);
+    ink.paste(5, 12, 3, 2, &[255, 0, 0, 255].repeat(6));
+    let t = text_sample();
+    let other = text_sample();
+    let layers = [layer("Title", PsdKind::Text(&ink, &t)), layer("Second", PsdKind::Text(&ink, &other))];
+    let f = read(&psd(w, h, "Test", &layers, &vec![0; (w * h * 4) as usize], PsdTimeline::Still));
+    // bottom first: Second is text layer 0, Title 1
+    let r = &f.records[1];
+    assert_eq!(r.name, "Title");
+    // its pixels as any layer's
+    assert_eq!((r.rect, r.pixel(6, 13)), ([5, 12, 8, 14], [255, 0, 0, 255]));
+    let keys: Vec<&[u8; 4]> = r.blocks.iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, [b"lyid", b"luni", b"fxrp", b"TySh"]);
+    let data = r.block(b"TySh").unwrap();
+    let mut c = Cursor::new(data);
+    assert_eq!(c.u16(), 1);
+    assert_eq!([c.f64(), c.f64(), c.f64(), c.f64(), c.f64(), c.f64()], [1.0, 0.0, 0.0, 1.0, 10.0, 20.5]);
+    assert_eq!((c.u16(), c.u32()), (50, 16));
+    let d = c.descriptor();
+    assert_eq!((d.name.as_slice(), d.class.as_str()), (&[0u16][..], "TxLr"));
+    assert_eq!(
+        d.keys(),
+        ["Txt ", "textGridding", "Ornt", "AntA", "bounds", "boundingBox", "TextIndex", "VAlign", "EngineData"]
+    );
+    assert_eq!(d.get("Txt ").text(), "Hi (there)\rok");
+    assert_eq!(d.get("textGridding"), &DVal::Enum("textGridding".into(), "None".into()));
+    assert_eq!(d.get("Ornt"), &DVal::Enum("Ornt".into(), "Hrzn".into()));
+    assert_eq!(d.get("AntA"), &DVal::Enum("Annt".into(), "antiAliasSharp".into()));
+    let bounds = d.get("bounds").obj();
+    assert_eq!((bounds.class.as_str(), bounds.keys()), ("bounds", vec!["Left", "Top ", "Rght", "Btom"]));
+    assert_eq!(bounds.get("Left"), &DVal::Unit("#Pnt".into(), -15.0));
+    assert_eq!(bounds.get("Btom").f64(), 4.0);
+    assert_eq!(d.get("boundingBox").obj().get("Rght").f64(), 14.0);
+    assert_eq!((d.get("TextIndex"), d.get("VAlign")), (&DVal::Long(1), &DVal::Long(0)));
+    let DVal::Raw(engine_bytes) = d.get("EngineData") else { panic!() };
+    // the unwarped warp, then four zeros, then the block's padding
+    assert_eq!((c.u16(), c.u32()), (1, 16));
+    let warp = c.descriptor();
+    assert_eq!(warp.class, "warp");
+    assert_eq!(warp.keys(), ["warpStyle", "warpValue", "warpPerspective", "warpPerspectiveOther", "warpRotate"]);
+    assert_eq!(c.take(16), [0; 16]);
+    assert!((1..=4).contains(&c.left()) && data[c.at..].iter().all(|b| *b == 0));
+    // the other one is text layer 0
+    let mut c = Cursor::new(f.records[0].block(b"TySh").unwrap());
+    c.take(2 + 48 + 6);
+    assert_eq!(c.descriptor().get("TextIndex"), &DVal::Long(0));
+
+    // the engine data: sorted keys, one entry a line
+    let text = String::from_utf8_lossy(engine_bytes);
+    assert!(text.starts_with("<<\n\t/DocumentResources\n\t<<\n\t\t/FontSet [\n\t\t<<\n"));
+    let at = |k: &str| text.find(k).unwrap();
+    assert!(at("/DocumentResources") < at("/EngineDict") && at("/EngineDict") < at("/ResourceDict"));
+    let e = engine(engine_bytes);
+    assert_eq!(e.keys(), ["DocumentResources", "EngineDict", "ResourceDict"]);
+    assert_eq!(e.get("DocumentResources"), e.get("ResourceDict"));
+    assert_eq!(e.at(&["EngineDict", "Editor", "Text"]).text(), "Hi (there)\rok\r");
+    let style = e.at(&["EngineDict", "StyleRun", "RunArray"]).list();
+    assert_eq!(style.len(), 2);
+    let sheet = style[0].at(&["StyleSheet", "StyleSheetData"]);
+    assert_eq!(sheet.keys().len(), 33);
+    let n = |k: &str| sheet.get(k).num().to_owned();
+    assert_eq!(
+        [n("Font"), n("FontSize"), n("Leading"), n("Tracking"), n("OutlineWidth")],
+        ["0", "12", "21", "100", ".05"]
+    );
+    assert_eq!([n("HorizontalScale"), n("BaselineDirection"), n("Language")], ["1.0", "1", "14"]);
+    let values = |k: &str| sheet.at(&[k, "Values"]).list().iter().map(|v| v.num().to_owned()).collect::<Vec<_>>();
+    // alpha first
+    assert_eq!(values("FillColor"), ["1.0", "1.0", ".5", "0.0"]);
+    assert_eq!(values("StrokeColor"), [".5", "0.0", "0.0", "1.0"]);
+    assert_eq!(sheet.at(&["FillColor", "Type"]).num(), "1");
+    assert_eq!((sheet.get("FillFlag"), sheet.get("StrokeFlag")), (&Ed::Bool(true), &Ed::Bool(true)));
+    let paragraph = e.at(&["EngineDict", "ParagraphRun"]);
+    let props = paragraph.get("RunArray").list()[1].at(&["ParagraphSheet", "Properties"]);
+    assert_eq!((props.keys().len(), props.get("Justification").num()), (21, "2"));
+    let spacing: Vec<&str> = props.get("WordSpacing").list().iter().map(Ed::num).collect();
+    assert_eq!(spacing, [".8", "1", "1.33"]);
+    for run in ["ParagraphRun", "StyleRun"] {
+        let lengths: Vec<&str> = e.at(&["EngineDict", run, "RunLengthArray"]).list().iter().map(Ed::num).collect();
+        assert_eq!(lengths, ["11", "3"]);
+    }
+    assert_eq!(paragraph.get("IsJoinable").num(), "1");
+    assert_eq!(e.at(&["EngineDict", "AntiAlias"]).num(), "4");
+    let shape = &e.at(&["EngineDict", "Rendered", "Shapes", "Children"]).list()[0];
+    assert_eq!(shape.at(&["Cookie", "Photoshop", "Base", "TransformPoint1"]).list().len(), 2);
+    let fonts = e.at(&["ResourceDict", "FontSet"]).list();
+    let names: Vec<&str> = fonts.iter().map(|f| f.get("Name").text()).collect();
+    assert_eq!(names, ["Helvetica", "AdobeInvisFont", "MyriadPro-Regular"]);
+    assert_eq!(e.at(&["ResourceDict", "SuperscriptSize"]).num(), ".583");
+    assert_eq!(e.at(&["ResourceDict", "KinsokuSet"]).list()[1].get("Name").text(), "PhotoshopKinsokuSoft");
+    // the file's text engine data after the layers
+    assert!(f.global(b"Txt2").is_some());
+}
+
+#[test]
+fn a_smart_object_names_its_file_and_corners_and_the_file_is_kept_once_inside() {
+    let mut red = Raster::new(10, 5);
+    red.paste(0, 0, 10, 5, &[255, 0, 0, 255].repeat(50));
+    let inner_layers = [layer("A", PsdKind::Pixels(&red)), layer("Background", PsdKind::Solid([255; 3]))];
+    let inner = psd_file(&PsdFile {
+        width: 10,
+        height: 5,
+        app: "Test",
+        layers: &inner_layers,
+        composite: None,
+        timeline: PsdTimeline::Still,
+        linked: &[],
+    });
+    let mut pix = Raster::new(30, 20);
+    pix.paste(5, 3, 20, 10, &[255, 0, 0, 255].repeat(200));
+    let placed = PsdPlaced {
+        file: "FILE-ID".into(),
+        layer: "LAYER-ID".into(),
+        corners: [5.0, 3.0, 25.0, 3.0, 25.0, 13.0, 5.0, 13.0],
+        size: (10, 5),
+    };
+    let linked = [PsdLinked { id: "FILE-ID".into(), name: "Symbol 1.psd".into(), data: inner.clone() }];
+    let layers = [layer("Sym", PsdKind::Placed(&pix, &placed))];
+    let composite = vec![0; 30 * 20 * 4];
+    let f = read(&psd_file(&PsdFile {
+        width: 30,
+        height: 20,
+        app: "Test",
+        layers: &layers,
+        composite: Some(&composite),
+        timeline: PsdTimeline::Still,
+        linked: &linked,
+    }));
+    let r = &f.records[0];
+    assert_eq!((r.rect, r.pixel(24, 12)), ([5, 3, 25, 13], [255, 0, 0, 255]));
+    let keys: Vec<&[u8; 4]> = r.blocks.iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, [b"lyid", b"luni", b"fxrp", b"SoLd", b"PlLd"]);
+
+    let so = r.block(b"SoLd").unwrap();
+    let mut c = Cursor::new(so);
+    assert_eq!((&c.key(), c.u32(), c.u32()), (b"soLD", 4, 16));
+    let d = c.descriptor();
+    assert!((1..=4).contains(&c.left()));
+    assert_eq!(
+        d.keys(),
+        [
+            "Idnt",
+            "placed",
+            "PgNm",
+            "totalPages",
+            "Crop",
+            "frameStep",
+            "duration",
+            "frameCount",
+            "Annt",
+            "Type",
+            "Trnf",
+            "nonAffineTransform",
+            "warp",
+            "Sz  ",
+            "Rslt",
+            "comp",
+            "compInfo",
+            "ClMg"
+        ]
+    );
+    assert_eq!((d.get("Idnt").text(), d.get("placed").text()), ("FILE-ID".into(), "LAYER-ID".into()));
+    let corners: Vec<f64> = d.get("Trnf").list().iter().map(DVal::f64).collect();
+    assert_eq!(corners, [5.0, 3.0, 25.0, 3.0, 25.0, 13.0, 5.0, 13.0]);
+    assert_eq!(d.get("nonAffineTransform"), d.get("Trnf"));
+    for (k, v) in
+        [("PgNm", 1), ("totalPages", 1), ("Crop", 1), ("frameCount", 1), ("Annt", 16), ("Type", 2), ("comp", -1)]
+    {
+        assert_eq!(d.get(k), &DVal::Long(v), "{k}");
+    }
+    let step = d.get("frameStep").obj();
+    assert_eq!((step.get("numerator"), step.get("denominator")), (&DVal::Long(0), &DVal::Long(600)));
+    assert_eq!(d.get("compInfo").obj().get("originalCompID"), &DVal::Long(-1));
+    let size = d.get("Sz  ").obj();
+    assert_eq!((size.class.as_str(), size.get("Wdth").f64(), size.get("Hght").f64()), ("Pnt ", 10.0, 5.0));
+    assert_eq!(d.get("Rslt"), &DVal::Unit("#Rsl".into(), 72.0));
+    let warp = d.get("warp").obj();
+    assert_eq!(warp.class, "warp");
+    let bounds = warp.get("bounds").obj();
+    assert_eq!(bounds.class, "classFloatRect");
+    // the box round the corners' top left, the placed picture's size on from there
+    let b: Vec<f64> = ["Top ", "Left", "Rght", "Btom"].iter().map(|k| bounds.get(k).f64()).collect();
+    assert_eq!(b, [3.0, 5.0, 15.0, 8.0]);
+    assert_eq!((warp.get("uOrder"), warp.get("vOrder")), (&DVal::Long(4), &DVal::Long(4)));
+    assert_eq!(
+        d.get("ClMg").obj().get("placedLayerOCIOConversion"),
+        &DVal::Enum("placedLayerOCIOConversion".into(), "placedLayerOCIOConvertEmbedded".into())
+    );
+
+    let pl = r.block(b"PlLd").unwrap();
+    let mut c = Cursor::new(pl);
+    assert_eq!((&c.key(), c.u32()), (b"plcL", 3));
+    let n = c.u8() as usize;
+    assert_eq!(c.take(n), b"FILE-ID");
+    assert_eq!([c.u32(), c.u32(), c.u32(), c.u32()], [1, 1, 16, 2]);
+    let corners: Vec<f64> = (0..8).map(|_| c.f64()).collect();
+    assert_eq!(corners, [5.0, 3.0, 25.0, 3.0, 25.0, 13.0, 5.0, 13.0]);
+    assert_eq!((c.u32(), c.u32()), (0, 16));
+    assert_eq!(&c.descriptor(), warp);
+    assert!((1..=4).contains(&c.left()));
+
+    // the file, kept once after the layers
+    let lnk = f.global(b"lnk2").unwrap();
+    assert_eq!(lnk.len() % 4, 0);
+    let mut c = Cursor::new(lnk);
+    let len = c.u64() as usize;
+    let start = c.at;
+    assert_eq!((&c.key(), c.u32()), (b"liFD", 7));
+    let n = c.u8() as usize;
+    assert_eq!(c.take(n), b"FILE-ID");
+    assert_eq!(String::from_utf16(&c.unicode()).unwrap(), "Symbol 1.psd\0");
+    assert_eq!((&c.key(), &c.key()), (b"8BPB", b"8BIM"));
+    let size = c.u64() as usize;
+    assert_eq!((size, c.u8()), (inner.len(), 0));
+    assert_eq!(c.take(size), inner.as_slice());
+    assert_eq!((c.unicode(), c.f64(), c.u8()), (vec![0], 0.0, 0));
+    assert_eq!(c.at - start, len);
+    assert!(lnk[c.at..].iter().all(|b| *b == 0) && lnk.len() - c.at < 4);
+    // the PSD inside: no flattened picture, saying so
+    let nested = read(&inner);
+    assert!(nested.composite.iter().all(Vec::is_empty));
+    assert_eq!(nested.resources[0].1[4], 0);
+    assert_eq!(nested.records[1].pixel(9, 4), [255, 0, 0, 255]);
+}
+
+#[test]
+fn the_files_text_engine_data_has_every_font_once_and_an_entry_a_text_layer() {
+    let ink = Raster::new(8, 8);
+    let a = text_sample();
+    let mut b = text_sample();
+    b.style.font = "Menlo-Regular".into();
+    b.style.align = crate::text::TextAlign::Right;
+    b.text = "One".into();
+    b.style.runs = vec![4];
+    let c = text_sample();
+    // top first: a, b, c; bottom first (the data's order): c, b, a
+    let layers =
+        [layer("a", PsdKind::Text(&ink, &a)), layer("b", PsdKind::Text(&ink, &b)), layer("c", PsdKind::Text(&ink, &c))];
+    let f = read(&psd(8, 8, "Test", &layers, &[0; 256], PsdTimeline::Still));
+    let data = f.global(b"Txt2").unwrap();
+    // one line, no brackets, a space at each end, then one to four zeros
+    let end = data.len() - data.iter().rev().take_while(|b| **b == 0).count();
+    assert!((1..=4).contains(&(data.len() - end)) && data.len().is_multiple_of(4));
+    let text = &data[..end];
+    assert!(text.starts_with(b" /98 << /0 7 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 (\xFE\xFF\0H\0e"));
+    assert!(text.ends_with(b" ") && !text.windows(2).any(|w| w == b"\n\t" || w == b">\n"));
+    let e = engine(text);
+    assert_eq!(e.keys(), ["98", "0", "1"]);
+    // the fonts in the order the layers (bottom first) name them, then the engine's two
+    let fonts = e.at(&["0", "1", "0"]).list();
+    let names: Vec<&str> = fonts.iter().map(|f| f.at(&["0", "0", "0"]).text()).collect();
+    assert_eq!(names, ["Helvetica", "Menlo-Regular", "AdobeInvisFont", "MyriadPro-Regular"]);
+    let kinds: Vec<&str> = fonts.iter().map(|f| f.at(&["0", "0", "2"]).num()).collect();
+    assert_eq!(kinds, ["1", "1", "0", "0"]);
+    assert_eq!(fonts[0].at(&["0", "99"]).num(), "/CoolTypeFont");
+    assert_eq!(e.at(&["0", "8", "0"]).list().len(), 3);
+    // the defaults: all 89 keys, naming the last font
+    let defaults = e.at(&["1", "2"]);
+    assert_eq!((defaults.keys().len(), defaults.get("0").num(), defaults.get("1").num()), (89, "3", "12.0"));
+    assert_eq!(e.at(&["0", "5", "0"]).list()[0].at(&["0", "6"]), defaults);
+    let layers = e.at(&["1", "1"]).list();
+    assert_eq!(layers.len(), 3);
+    // b, second from the bottom
+    let lb = layers[1].get("0");
+    assert_eq!(lb.get("0").text(), "One\r");
+    let runs = lb.at(&["5", "0"]).list();
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].get("1").num(), runs[0].at(&["0", "0", "5", "0"]).num()), ("4", "1"));
+    let run = &lb.at(&["6", "0"]).list()[0];
+    assert_eq!(run.get("1").num(), "4");
+    let style = run.at(&["0", "0", "6"]);
+    assert_eq!(style.keys().len(), 25);
+    let n = |k: &str| style.get(k).num().to_owned();
+    assert_eq!([n("0"), n("1"), n("5"), n("8"), n("63")], ["1", "12.0", "21.0", "100", ".05"]);
+    let fill: Vec<&str> = style.at(&["53", "0", "1"]).list().iter().map(Ed::num).collect();
+    assert_eq!(fill, ["1.0", "1.0", ".5", "0.0"]);
+    assert_eq!((style.get("57"), style.at(&["53", "99"]).num()), (&Ed::Bool(true), "/SimplePaint"));
+    // the bottom layer: two lines, centred
+    let la = layers[0].get("0");
+    let lengths: Vec<&str> = la.at(&["5", "0"]).list().iter().map(|r| r.get("1").num()).collect();
+    assert_eq!(lengths, ["11", "3"]);
+    assert_eq!(la.at(&["5", "0"]).list()[0].at(&["0", "0", "5", "0"]).num(), "2");
+    assert_eq!(la.at(&["6", "0"]).list()[0].get("1").num(), "14");
+    // the string kept as its own bytes: a paragraph separator with its bracket escaped
+    let glyphs = e.at(&["1", "0", "0", "1"]).list();
+    assert!(glyphs.iter().any(|g| g.get("0") == &Ed::Text("\u{2029}".into())));
 }

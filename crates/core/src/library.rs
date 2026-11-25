@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use tooncraft_engine::projfile::{self, EditState, Summary};
 
-use crate::{FileError, Thumbnail, unix_now, write_whole};
+use crate::{FileError, Thumbnail, unix_now_ms, write_whole};
 
 /// The library's own settings, beside the projects.
 const SETTINGS: &str = ".library";
@@ -73,7 +73,8 @@ pub struct LibraryItem {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// Seconds since 1970 (UTC).
+    /// When last opened (a project) or changed (a folder), and when made, in milliseconds since
+    /// 1970 (UTC).
     pub modified: i64,
     pub created: i64,
     /// Bytes on disk.
@@ -309,7 +310,9 @@ struct Settings {
     recent: Vec<ProjectConfig>,
     /// The project open in the editor when the app last closed, from the library's folder.
     last: Option<String>,
-    /// When each project was last opened from the screen (seconds since 1970), by its id.
+    /// When each project was last opened from the screen (milliseconds since 1970), by its id.
+    /// Kept to the millisecond while the app runs, in whole seconds between runs (as a project
+    /// file keeps its dates).
     opened: BTreeMap<String, i64>,
     /// Where the demo project is (its id) while it is there.
     demo: Option<String>,
@@ -355,7 +358,7 @@ impl Settings {
             .map(|m| {
                 m.iter()
                     .filter(|(id, _)| parts(id).is_some())
-                    .filter_map(|(id, t)| Some((id.clone(), t.as_i64()?)))
+                    .filter_map(|(id, t)| Some((id.clone(), t.as_i64()?.saturating_mul(1000))))
                     .collect()
             })
             .unwrap_or_default();
@@ -376,12 +379,13 @@ impl Settings {
             .iter()
             .map(|c| json!({"w": c.width, "h": c.height, "fps": c.fps, "workflow": u8::from(c.keyframing)}))
             .collect();
+        let opened: BTreeMap<&String, i64> = self.opened.iter().map(|(id, t)| (id, t.div_euclid(1000))).collect();
         let v = json!({
             "v": 1,
             "sort": sort,
             "recent": recent,
             "last": self.last,
-            "opened": self.opened,
+            "opened": opened,
             "demo": self.demo,
             "demoHidden": self.demo_hidden,
         });
@@ -412,9 +416,9 @@ fn is_project_file(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case(projfile::EXTENSION))
 }
 
-fn seconds(t: std::io::Result<SystemTime>) -> Option<i64> {
+fn millis(t: std::io::Result<SystemTime>) -> Option<i64> {
     let d = t.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    i64::try_from(d.as_secs()).ok()
+    i64::try_from(d.as_millis()).ok()
 }
 
 fn nanos(t: std::io::Result<SystemTime>) -> u128 {
@@ -482,6 +486,11 @@ struct Inner {
     view: ViewMode,
     cache: HashMap<PathBuf, Cached>,
     drag: Option<Drag>,
+    /// The last time given out by [`Inner::stamp`].
+    clock: i64,
+    /// When each project made while the library is open was made, to the millisecond (its file
+    /// keeps whole seconds), by its id.
+    made: BTreeMap<String, i64>,
 }
 
 /// The projects in a folder, for the projects screen.
@@ -501,8 +510,22 @@ impl Inner {
         Some(parts(id)?.iter().fold(self.root.clone(), |p, n| p.join(n)))
     }
 
+    /// The id of what is at `path` in the library.
+    fn id_of(&self, path: &Path) -> Option<String> {
+        let names: Option<Vec<&str>> = path.strip_prefix(&self.root).ok()?.iter().map(|n| n.to_str()).collect();
+        Some(names?.join("/")).filter(|id| parts(id).is_some())
+    }
+
     fn dir(&self) -> PathBuf {
         self.folder.iter().fold(self.root.clone(), |p, n| p.join(n))
+    }
+
+    /// Now, in milliseconds since 1970, each time later than the time before: what is made or
+    /// opened after something is newer than it, however close together (dates are exact while
+    /// the app runs; only files round them to the second).
+    fn stamp(&mut self) -> i64 {
+        self.clock = unix_now_ms().max(self.clock.saturating_add(1));
+        self.clock
     }
 
     fn id_in(&self, dir_id: &[String], name: &str) -> String {
@@ -548,8 +571,8 @@ impl Inner {
     }
 
     fn item(&mut self, e: &Entry) -> LibraryItem {
-        let modified = seconds(e.meta.modified()).unwrap_or(0);
-        let made = seconds(e.meta.created()).unwrap_or(modified);
+        let modified = millis(e.meta.modified()).unwrap_or(0);
+        let made = millis(e.meta.created()).unwrap_or(modified);
         let mut item = LibraryItem {
             id: e.id.clone(),
             kind: ItemKind::Folder,
@@ -577,12 +600,14 @@ impl Inner {
             Some(s) => {
                 item.kind = ItemKind::Project;
                 // last opened: from the screen, or as the file says
-                let opened = self.settings.opened.get(&e.id).copied().max(s.opened);
+                let opened = self.settings.opened.get(&e.id).copied().max(s.opened.map(|t| t.saturating_mul(1000)));
                 item.modified = opened.unwrap_or(modified);
                 item.name = s.name.clone();
                 item.detail = format!("{} x {}px {}fps", s.width, s.height, s.fps);
                 (item.width, item.height, item.fps) = (s.width, s.height, s.fps);
-                item.created = s.created.unwrap_or(made);
+                // made: as the file says, to the millisecond when made while the library is open
+                let exact = |c: i64| self.made.get(&e.id).copied().filter(|m| m.div_euclid(1000) == c);
+                item.created = s.created.map_or(made, |c| exact(c).unwrap_or(c.saturating_mul(1000)));
             }
             None => {
                 item.kind = ItemKind::Damaged;
@@ -637,9 +662,15 @@ impl Inner {
 
     /// Remembers `id` as the project open in the editor, opened now (first under Last Modified).
     fn opened(&mut self, id: &str) -> Option<String> {
+        let now = self.stamp();
+        self.opened_at(id, now)
+    }
+
+    /// Remembers `id` as the project open in the editor, opened at `now` (milliseconds since 1970).
+    fn opened_at(&mut self, id: &str, now: i64) -> Option<String> {
         let path = self.path_of(id)?;
         self.settings.last = Some(id.to_owned());
-        self.settings.opened.insert(id.to_owned(), unix_now());
+        self.settings.opened.insert(id.to_owned(), now);
         self.save_settings();
         Some(path.to_string_lossy().into_owned())
     }
@@ -674,6 +705,12 @@ impl Inner {
             self.settings.opened.insert(to, t);
             changed = true;
         }
+        let made: Vec<(String, String, i64)> =
+            self.made.iter().filter_map(|(id, t)| follow(id).map(|to| (id.clone(), to, *t))).collect();
+        for (from, to, t) in made {
+            self.made.remove(&from);
+            self.made.insert(to, t);
+        }
         if changed {
             self.save_settings();
         }
@@ -684,10 +721,11 @@ impl Inner {
         let bytes = std::fs::read(path).map_err(|e| io(e, path))?;
         let mut opened = projfile::read(&bytes)?;
         change(&mut opened.project);
-        let out = projfile::write(&opened.project, &opened.state, unix_now())?;
+        let out = projfile::write(&opened.project, &opened.state, self.stamp().div_euclid(1000))?;
         write_whole(to, &out).map_err(|e| io(e, to))
     }
 
+    /// A copy of the project at `path` in `dir`, made (and so opened) now.
     fn duplicate_project(&mut self, path: &Path, dir: &Path) -> Result<PathBuf, FileError> {
         let bytes = std::fs::read(path).map_err(|e| io(e, path))?;
         let mut opened = projfile::read(&bytes)?;
@@ -698,12 +736,20 @@ impl Inner {
         p.file.created = None;
         let to = unused(dir, &safe_stem(&p.name), Some(projfile::EXTENSION), None)
             .ok_or_else(|| FileError::Io { reason: "no free name for the copy".into() })?;
-        let out = projfile::write(&opened.project, &opened.state, unix_now())?;
+        let now = self.stamp();
+        let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
         write_whole(&to, &out).map_err(|e| io(e, &to))?;
+        if let Some(id) = self.id_of(&to) {
+            self.made.insert(id.clone(), now);
+            self.settings.opened.insert(id, now);
+            self.save_settings();
+        }
         Ok(to)
     }
 
-    fn duplicate_folder(&mut self, from: &Path, to: &Path, depth: usize) -> Result<(), FileError> {
+    /// A copy of the folder at `from` made at `to` (`depth` folders down), the projects in it all
+    /// made at the moment `now`.
+    fn duplicate_folder(&mut self, from: &Path, to: &Path, depth: usize, now: i64) -> Result<(), FileError> {
         std::fs::create_dir(to).map_err(|e| io(e, to))?;
         if depth > MOST_DEPTH {
             return Ok(());
@@ -716,7 +762,7 @@ impl Inner {
             }
             let Ok(meta) = std::fs::metadata(entry.path()) else { continue };
             let result = if meta.is_dir() {
-                self.duplicate_folder(&entry.path(), &to.join(&name), depth + 1)
+                self.duplicate_folder(&entry.path(), &to.join(&name), depth + 1, now)
             } else if is_project_file(&name) {
                 // each project inside keeps its name: only the folder is the copy
                 let bytes = std::fs::read(entry.path()).map_err(|e| io(e, &entry.path()));
@@ -724,7 +770,7 @@ impl Inner {
                     let mut opened = projfile::read(&b)?;
                     opened.project.file.project = projfile::random_uuid();
                     opened.project.file.created = None;
-                    let out = projfile::write(&opened.project, &opened.state, unix_now())?;
+                    let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
                     write_whole(&to.join(&name), &out).map_err(|e| io(e, &to.join(&name)))
                 })
             } else {
@@ -921,8 +967,8 @@ pub(crate) fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// Sorts `items` in `order`: damaged files last (by id); otherwise by name, by when last opened
-/// (projects) or changed (folders), by when made, or folders first; newest first, ties by name,
-/// then by id.
+/// (projects) or changed (folders), by when made, or folders first; newest first (to the
+/// millisecond), ties by name, then by id.
 fn sort(items: &mut [LibraryItem], order: SortOrder) {
     let by_name = |a: &LibraryItem, b: &LibraryItem| {
         if a.name == b.name { a.id.cmp(&b.id) } else { natural_order(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)) }
@@ -1002,6 +1048,8 @@ impl ProjectLibrary {
             view: ViewMode::Grid,
             cache: HashMap::new(),
             drag: None,
+            clock: 0,
+            made: BTreeMap::new(),
         };
         inner.take_in_former_project();
         inner.put_in_demo();
@@ -1190,9 +1238,10 @@ impl ProjectLibrary {
         Ok(new_id)
     }
 
-    /// Duplicate in the select bar: a copy of the first checked item, however many are checked (a
-    /// project "… Copy" with an id of its own; a folder "… Copy" holding copies of what it holds
-    /// under their own names), beside it. Leaves select mode.
+    /// Duplicate in the select bar: a copy of one checked item however many are checked, the first
+    /// of them as the screen shows them (a project "… Copy" with an id of its own, made now; a
+    /// folder "… Copy" holding copies of what it holds under their own names), beside it. Leaves
+    /// select mode.
     pub fn duplicate_selected(&self) -> Result<(), FileError> {
         let mut st = self.inner.lock();
         let picked = st.selected_items();
@@ -1204,7 +1253,10 @@ impl ProjectLibrary {
             let result = match item.kind {
                 ItemKind::Project => st.duplicate_project(&path, &dir).map(|_| ()),
                 ItemKind::Folder => match unused(&dir, &safe_stem(&format!("{} {COPY}", item.name)), None, None) {
-                    Some(to) => st.duplicate_folder(&path, &to, 0),
+                    Some(to) => {
+                        let now = st.stamp();
+                        st.duplicate_folder(&path, &to, 0, now)
+                    }
                     None => Err(FileError::Io { reason: "no free folder name".into() }),
                 },
                 ItemKind::Damaged => Ok(()),
@@ -1262,6 +1314,7 @@ impl ProjectLibrary {
                         st.settings.demo_hidden = true;
                     }
                     st.settings.opened.retain(|o, _| !within(o));
+                    st.made.retain(|o, _| !within(o));
                     st.save_settings();
                 }
                 Err(e) => {
@@ -1311,7 +1364,8 @@ impl ProjectLibrary {
         let mut st = self.inner.lock();
         let project = Project::create(&config.name, config.width, config.height, config.fps);
         let state = EditState { keyframe_mode: config.keyframing, ..EditState::default() };
-        let bytes = projfile::write(&project, &state, unix_now())?;
+        let now = st.stamp();
+        let bytes = projfile::write(&project, &state, now.div_euclid(1000))?;
         let dir = st.dir();
         std::fs::create_dir_all(&dir).map_err(|e| io(e, &dir))?;
         let to = unused(&dir, &safe_stem(&config.name), Some(projfile::EXTENSION), None)
@@ -1323,8 +1377,9 @@ impl ProjectLibrary {
         st.settings.recent.truncate(RECENT_SIZES);
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = st.id_in(&st.folder, &name);
+        st.made.insert(id.clone(), now);
         st.leave_select_mode();
-        st.opened(&id).ok_or_else(|| FileError::Io { reason: format!("no item {id}") })
+        st.opened_at(&id, now).ok_or_else(|| FileError::Io { reason: format!("no item {id}") })
     }
 
     /// The sizes used last in the New Project sheet, newest first.
@@ -1372,7 +1427,7 @@ impl ProjectLibrary {
             // a second copy of a project the library holds: an id of its own
             let mut opened = projfile::read(&bytes)?;
             opened.project.file.project = projfile::random_uuid();
-            projfile::write(&opened.project, &opened.state, unix_now())?
+            projfile::write(&opened.project, &opened.state, st.stamp().div_euclid(1000))?
         } else {
             bytes
         };
@@ -1383,7 +1438,8 @@ impl ProjectLibrary {
         write_whole(&to, &bytes).map_err(|e| io(e, &to))?;
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = st.id_in(&st.folder, &name);
-        st.settings.opened.insert(id.clone(), unix_now());
+        let now = st.stamp();
+        st.settings.opened.insert(id.clone(), now);
         st.save_settings();
         Ok(ProjectImport::Project { id })
     }
@@ -1401,11 +1457,12 @@ impl ProjectLibrary {
         use tooncraft_engine::psdfile::build::new_project;
         let options = session.psd_options();
         let pictures = |b: &[u8]| crate::psd_import::picture(b);
-        let (project, imported) = new_project(bytes, file_name, options, &pictures, unix_now().saturating_mul(1000))
+        let now = self.inner.lock().stamp();
+        let (project, imported) = new_project(bytes, file_name, options, &pictures, now)
             .map_err(|e| FileError::NotAProject { reason: crate::psd_import::reason(&e) })?;
         let mut state = EditState::default();
         state.looping.enabled = imported.frames;
-        let file = projfile::write(&project, &state, unix_now())?;
+        let file = projfile::write(&project, &state, now.div_euclid(1000))?;
         let mut st = self.inner.lock();
         let root = st.root.clone();
         std::fs::create_dir_all(&root).map_err(|e| io(e, &root))?;
@@ -1414,7 +1471,8 @@ impl ProjectLibrary {
         write_whole(&to, &file).map_err(|e| io(e, &to))?;
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = st.id_in(&[], &name);
-        st.settings.opened.insert(id.clone(), unix_now());
+        st.made.insert(id.clone(), now);
+        st.settings.opened.insert(id.clone(), now);
         st.save_settings();
         let path = if open {
             st.leave_select_mode();
@@ -1668,7 +1726,7 @@ mod tests {
             (ItemKind::Project, "Walk", "640 x 360px 12fps")
         );
         assert_eq!((item.width, item.height, item.fps), (640, 360, 12));
-        assert!(item.created > 1_700_000_000 && item.size > 0);
+        assert!(item.created > 1_700_000_000_000 && item.size > 0);
         // its picture: the white paper of a new project, cut to the cell
         let t = l.thumbnail(item.id.clone(), 48, 48).unwrap();
         assert_eq!((t.width, t.height, &t.pixels[..4]), (48, 48, &[255u8, 255, 255, 255][..]));
@@ -1733,14 +1791,14 @@ mod tests {
         assert_eq!(folder, "Unnamed");
         // when each was last opened, oldest first (a project by when it was opened, a folder by
         // when what it holds changed: now)
-        let later = 4_000_000_000;
+        let later = 4_000_000_000_000;
         for (i, name) in ["gamma.tsproj", "Alpha.tsproj", "beta.tsproj"].iter().enumerate() {
-            l.inner.lock().settings.opened.insert((*name).to_owned(), later + i as i64);
+            l.inner.lock().settings.opened.insert((*name).to_owned(), later + i as i64 * 1000);
         }
         // last modified: beta, Alpha, gamma, then the folder
         assert_eq!(names(&l), ["beta", "Alpha", "gamma", "Unnamed"]);
         // opening one, even without a change, takes it to the front
-        l.inner.lock().settings.opened.insert("gamma.tsproj".into(), later + 10);
+        l.inner.lock().settings.opened.insert("gamma.tsproj".into(), later + 10_000);
         assert_eq!(names(&l)[0], "gamma");
         l.set_sort(SortOrder::Name);
         assert_eq!(names(&l), ["Alpha", "beta", "gamma", "Unnamed"]);
@@ -1805,6 +1863,8 @@ mod tests {
         let l = dir.library();
         l.create(config("One", 32, 32, 24)).unwrap();
         l.create(config("Two", 32, 32, 24)).unwrap();
+        // the one made last first, however close together they were made
+        assert_eq!(names(&l), ["Two", "One"]);
         let none = l.view().actions;
         assert!(!none.edit && !none.rename && !none.export && !none.duplicate && !none.delete);
         // a long press: select mode with that cell checked
@@ -1822,19 +1882,21 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert!(files.iter().any(|f| f.file_name == "One.tsproj"));
         assert!(!l.view().selecting);
-        // duplicate: one copy (of the first checked, however many are), beside it, an id of its own
+        // duplicate: one copy (of the first checked as shown, however many are and in whatever
+        // order they were checked), beside it, an id of its own, made now and so first
         l.long_press("One.tsproj".into());
         l.tap("Two.tsproj".into());
         l.duplicate_selected().unwrap();
-        assert!(!dir.0.join("Two Copy.tsproj").exists());
+        assert!(!dir.0.join("One Copy.tsproj").exists());
         assert!(!l.view().selecting);
-        let copy = dir.0.join("One Copy.tsproj");
-        let a = projfile::peek(&std::fs::read(dir.0.join("One.tsproj")).unwrap()).unwrap();
+        let copy = dir.0.join("Two Copy.tsproj");
+        let a = projfile::peek(&std::fs::read(dir.0.join("Two.tsproj")).unwrap()).unwrap();
         let b = projfile::peek(&std::fs::read(&copy).unwrap()).unwrap();
-        assert_eq!(b.name, "One Copy");
+        assert_eq!(b.name, "Two Copy");
         assert_ne!(a.id, b.id);
+        assert_eq!(names(&l), ["Two Copy", "Two", "One"]);
         // rename: the name inside and the file
-        let id = l.rename("One Copy.tsproj".into(), "Three".into()).unwrap();
+        let id = l.rename("Two Copy.tsproj".into(), "Three".into()).unwrap();
         assert_eq!(id, "Three.tsproj");
         assert!(!copy.exists());
         assert!(names(&l).contains(&"Three".to_owned()));
@@ -1868,6 +1930,54 @@ mod tests {
         std::fs::write(dir.0.join(DELETED).join("1000 Old.tsproj"), b"x").unwrap();
         let _ = dir.library();
         assert!(!dir.0.join(DELETED).exists());
+    }
+
+    #[test]
+    fn projects_made_or_opened_close_together_keep_the_order_they_came_in() {
+        let dir = Scratch::new("ties");
+        let l = dir.library();
+        // twenty made within one second (the clock set to a second's start), in their names'
+        // order: the last made first under Last Modified and Last Created, not by name
+        let second = 4_000_000_000_i64;
+        l.inner.lock().clock = second * 1000;
+        let made: Vec<String> = (0..20).map(|i| format!("P{i:02}")).collect();
+        for n in &made {
+            l.create(config(n, 16, 16, 24)).unwrap();
+        }
+        let newest_first: Vec<String> = made.iter().rev().cloned().collect();
+        assert_eq!(names(&l), newest_first);
+        l.set_sort(SortOrder::LastCreated);
+        assert_eq!(names(&l), newest_first);
+        // opening the oldest (in the same second) takes it to the front of Last Modified only
+        l.set_sort(SortOrder::LastModified);
+        assert!(matches!(l.tap("P00.tsproj".into()), TapOutcome::OpenProject { .. }));
+        assert_eq!(names(&l)[..3], ["P00", "P19", "P18"]);
+        l.set_sort(SortOrder::LastCreated);
+        assert_eq!(names(&l)[..2], ["P19", "P18"]);
+        // between runs the dates are whole seconds (the settings' as a project file's): the same
+        // second, so after a relaunch the names decide, as for files made in one second
+        let kept: Value = serde_json::from_slice(&std::fs::read(dir.0.join(SETTINGS)).unwrap()).unwrap();
+        assert_eq!(kept["opened"]["P00.tsproj"].as_i64(), Some(second));
+        assert_eq!(names(&dir.library()), made);
+        // made either side of a second's turn: the later first, in this run and the next
+        let turn = Scratch::new("ties-turn");
+        let l = turn.library();
+        l.inner.lock().clock = second * 1000 + 998;
+        l.create(config("A", 16, 16, 24)).unwrap();
+        l.create(config("B", 16, 16, 24)).unwrap();
+        let times: Vec<(i64, i64)> = l.view().items.iter().map(|i| (i.modified, i.created)).collect();
+        assert_eq!(times, [((second + 1) * 1000, (second + 1) * 1000), (second * 1000 + 999, second * 1000 + 999)]);
+        assert_eq!(names(&l), ["B", "A"]);
+        assert_eq!(names(&turn.library()), ["B", "A"]);
+        l.set_sort(SortOrder::LastCreated);
+        assert_eq!(names(&l), ["B", "A"]);
+        assert_eq!(names(&turn.library()), ["B", "A"]);
+        // a renamed project keeps the millisecond it was made at (else E, made after D in the
+        // same second, would tie with B and fall behind D)
+        l.create(config("D", 16, 16, 24)).unwrap();
+        l.create(config("E", 16, 16, 24)).unwrap();
+        l.rename("E.tsproj".into(), "F".into()).unwrap();
+        assert_eq!(names(&l), ["F", "D", "B", "A"]);
     }
 
     #[test]

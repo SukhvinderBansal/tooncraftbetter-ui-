@@ -84,7 +84,7 @@ pub fn more_menu(ui: &mut Ui, session: &Session, anchor: Pos2) -> MoreOutcome {
     let step = chrome::SELECTION_MENU_ROW;
     let size = vec2(chrome::SELECTION_MENU_WIDTH, 16.0 + step * actions.len() as f32);
     let screen = ui.ctx().content_rect();
-    let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
+    let left = crate::ui::within(anchor.x - size.x / 2.0, screen.left() + 10.0, screen.right() - size.x - 10.0);
     let r = Rect::from_min_size(pos2(left, anchor.y + 8.0), size);
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("selection more"));
     let p = ui.ctx().layer_painter(layer);
@@ -106,6 +106,7 @@ pub fn more_menu(ui: &mut Ui, session: &Session, anchor: Pos2) -> MoreOutcome {
             c(theme().foreground),
         );
         let area = egui::Area::new(ui.scope_id().with(("selection more row", i)))
+            .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(row.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner {
@@ -152,8 +153,10 @@ pub fn soft_edge(ui: &mut Ui, session: &Session, bar: Rect) -> Option<Rect> {
         vec2(r.width() - 2.0 * inset, chrome::SOFT_EDGE_SLIDER_HEIGHT),
     );
     let track = Rect::from_center_size(pos2(slider.center().x, slider.center().y + 6.0), vec2(slider.width(), 4.0));
-    let area =
-        egui::Area::new(ui.scope_id().with("soft edge slider")).order(egui::Order::Foreground).fixed_pos(slider.min);
+    let area = egui::Area::new(ui.scope_id().with("soft edge slider"))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(slider.min);
     let response = area.show(ui.ctx(), |ui| ui.allocate_rect(slider, Sense::click_and_drag())).inner;
     if (response.dragged() || response.clicked())
         && let Some(at) = response.interact_pointer_pos()

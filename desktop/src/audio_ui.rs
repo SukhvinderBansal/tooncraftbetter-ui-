@@ -116,8 +116,10 @@ fn recording_sheet(ui: &mut Ui, session: &Session, state: &mut UiState, screen: 
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
     let sheet = Rect::from_center_size(screen.center(), vec2(z.width, z.height));
-    let area =
-        egui::Area::new(ui.scope_id().with("recording sink")).order(egui::Order::Foreground).fixed_pos(screen.min);
+    let area = egui::Area::new(ui.scope_id().with("recording sink"))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min);
     let outside = area.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click())).inner;
     // a tap beside the sheet puts it away (what was recorded goes)
     if outside.clicked() && outside.interact_pointer_pos().is_some_and(|at| !sheet.contains(at)) {
@@ -145,9 +147,14 @@ fn recording_sheet(ui: &mut Ui, session: &Session, state: &mut UiState, screen: 
         pos2(inner.center().x, meters.bottom() + gap + z.button / 2.0),
         vec2(z.button, z.button),
     );
-    let area =
-        egui::Area::new(ui.scope_id().with("recording sheet ui")).order(egui::Order::Foreground).fixed_pos(sheet.min);
+    let area = egui::Area::new(ui.scope_id().with("recording sheet ui"))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(sheet.min);
     area.show(ui.ctx(), |ui| {
+        // the sheet is this area's: a press on it keeps the area over the sink (else the sink
+        // comes to the top and takes the red button's next tap)
+        ui.allocate_rect(sheet, Sense::hover());
         if view.name_editable {
             let mut text = view.name.clone();
             let edit = egui::TextEdit::singleline(&mut text)

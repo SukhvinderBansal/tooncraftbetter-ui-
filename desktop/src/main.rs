@@ -40,6 +40,8 @@ mod text;
 mod timeline;
 mod transform;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod video;
 mod video_decode;
 

@@ -64,11 +64,13 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
     st.overlay = st.overlay_open();
     let picked = std::cell::Cell::new(false);
     let screen = ui.ctx().content_rect();
-    let top = (anchor.y - 15.5).clamp(screen.top() + 10.0, (screen.bottom() - SIZE.y - 10.0).max(screen.top()));
+    let top = crate::ui::within(anchor.y - 15.5, screen.top() + 10.0, screen.bottom() - SIZE.y - 10.0);
     let card = Rect::from_min_size(pos2(anchor.x - 25.0 - 24.0 - SIZE.x, top), SIZE);
-    egui::Area::new(ui.scope_id().with("colour popover")).order(egui::Order::Foreground).fixed_pos(card.min).show(
-        ui.ctx(),
-        |ui| {
+    egui::Area::new(ui.scope_id().with("colour popover"))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(card.min)
+        .show(ui.ctx(), |ui| {
             ui.allocate_rect(card, Sense::click());
             let p = ui.painter().clone();
             popover_card(&p, card);
@@ -107,8 +109,7 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
             if tab_bar(ui, session, &p, card, view.tab) {
                 picked.set(true);
             }
-        },
-    );
+        });
     if let Some((palette, more)) = st.menu {
         palette_menu(ui, session, st, palette, more);
     }
@@ -598,8 +599,10 @@ fn palette_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32,
             FontId::proportional(k::MENU_LABEL_SIZE),
             c(theme().menu_label),
         );
-        let area =
-            egui::Area::new(ui.scope_id().with(("palette action", n))).order(egui::Order::Tooltip).fixed_pos(row.min);
+        let area = egui::Area::new(ui.scope_id().with(("palette action", n)))
+            .constrain(false)
+            .order(egui::Order::Tooltip)
+            .fixed_pos(row.min);
         let clicked = area
             .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked());
         if clicked.inner {
@@ -666,7 +669,8 @@ fn import(session: &Session, st: &mut ColourUi) {
 fn slot_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32, slot: u32, at: Pos2) {
     let height = 2.0 * k::MENU_PAD + k::MENU_ROW;
     let screen = ui.ctx().content_rect();
-    let left = (at.x - k::MENU_WIDTH / 2.0).clamp(screen.left() + 10.0, screen.right() - k::MENU_WIDTH - 10.0);
+    let left =
+        crate::ui::within(at.x - k::MENU_WIDTH / 2.0, screen.left() + 10.0, screen.right() - k::MENU_WIDTH - 10.0);
     let menu = Rect::from_min_size(pos2(left, at.y - k::MENU_ARROW - height), vec2(k::MENU_WIDTH, height));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("slot menu"));
     let p = ui.ctx().layer_painter(layer);
@@ -678,7 +682,10 @@ fn slot_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32, sl
     icons::draw_on(&p, icon, icons::Icon::Trash, c(theme().menu_label), c(theme().background3));
     let label = pos2(row.left() + k::MENU_LABEL_X, row.center().y);
     p.text(label, Align2::LEFT_CENTER, "Delete", FontId::proportional(k::MENU_LABEL_SIZE), c(theme().menu_label));
-    let area = egui::Area::new(ui.scope_id().with("slot delete")).order(egui::Order::Tooltip).fixed_pos(row.min);
+    let area = egui::Area::new(ui.scope_id().with("slot delete"))
+        .constrain(false)
+        .order(egui::Order::Tooltip)
+        .fixed_pos(row.min);
     let clicked =
         area.show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked());
     if clicked.inner {

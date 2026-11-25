@@ -295,7 +295,7 @@ fn menu_card(ui: &Ui, panel: Rect, width: f32, height: f32, y: f32) -> (egui::Pa
     let p = ui.ctx().layer_painter(layer);
     popover_card(&p, card);
     // the arrow
-    let tip = pos2(card.right() + 13.0, y.clamp(card.top() + 20.0, card.bottom() - 20.0));
+    let tip = pos2(card.right() + 13.0, crate::ui::within(y, card.top() + 20.0, card.bottom() - 20.0));
     p.add(egui::Shape::convex_polygon(
         vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
         c(theme().background3),
@@ -316,8 +316,10 @@ fn menu_rows<T: Copy>(ui: &mut Ui, p: &egui::Painter, card: Rect, groups: &[Vec<
         }
         for (k, (item, text)) in group.iter().enumerate() {
             let row = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), chrome::MENU_ROW));
-            let area =
-                egui::Area::new(ui.scope_id().with((id, g, k))).order(egui::Order::Foreground).fixed_pos(row.min);
+            let area = egui::Area::new(ui.scope_id().with((id, g, k)))
+                .constrain(false)
+                .order(egui::Order::Foreground)
+                .fixed_pos(row.min);
             let clicked = area
                 .show(ui.ctx(), |ui| {
                     ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked()

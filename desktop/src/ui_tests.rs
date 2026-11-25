@@ -1,0 +1,313 @@
+//! The interface run without a window: every popover, sheet and page drawn in windows as small as
+//! the app allows (and smaller) and at the usual sizes, none panicking as it places itself; and
+//! taps and strokes fed as the system gives them.
+
+use tooncraft_core::{ProjectLibrary, Session};
+
+use crate::ui::{self, Popover, UiState};
+
+thread_local! {
+    /// The frames' clock: egui wants it to go forward.
+    static CLOCK: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+fn tick() -> f64 {
+    CLOCK.with(|c| {
+        c.set(c.get() + 0.1);
+        c.get()
+    })
+}
+
+const POPOVERS: [Popover; 26] = [
+    Popover::Menu,
+    Popover::Fps,
+    Popover::Onion,
+    Popover::Loop,
+    Popover::Colour,
+    Popover::RowMenu,
+    Popover::KeyRowMenu,
+    Popover::AddRowMenu,
+    Popover::DrawingMenu,
+    Popover::Scenes,
+    Popover::Brushes,
+    Popover::Settings,
+    Popover::Library,
+    Popover::Easing,
+    Popover::ScalingMode,
+    Popover::ResizingFilter,
+    Popover::SelectionMode,
+    Popover::SelectionMore,
+    Popover::SoftEdge,
+    Popover::AddShape,
+    Popover::PathMode,
+    Popover::Liquify,
+    Popover::Hierarchy,
+    Popover::CellMenu,
+    Popover::CursorMenu,
+    Popover::MarkerInfo,
+];
+
+/// The window's least size (`main.rs`), smaller (a small display scaled up, the window maximised
+/// on it), a small laptop's and the window's first size.
+const SCREENS: [(f32, f32); 4] = [(640.0, 480.0), (480.0, 360.0), (1024.0, 600.0), (1440.0, 900.0)];
+
+fn frames(ctx: &egui::Context, (w, h): (f32, f32), n: usize, mut run: impl FnMut(&mut egui::Ui)) {
+    for _ in 0..n {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+            time: Some(tick()),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| run(ui)).textures_delta.clear();
+    }
+}
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ui::install_fonts(&ctx);
+    ctx
+}
+
+#[test]
+fn every_popover_keeps_on_a_small_screen_without_panicking() {
+    let ctx = context();
+    for screen in SCREENS {
+        for (i, pop) in POPOVERS.iter().enumerate() {
+            let session = Session::new();
+            session.set_timeline_expanded(i % 2 == 0);
+            let mut state = UiState::default();
+            state.layers_open = i % 3 == 0;
+            state.properties_open = i % 4 == 0;
+            match pop {
+                Popover::Settings => state.settings.open(session.settings_tab(), false),
+                Popover::Library => state.clip_library.open(&session),
+                Popover::Brushes => session.open_brush_library(),
+                _ => {}
+            }
+            state.popover = Some(*pop);
+            state.popover_anchor = egui::pos2(screen.0 - 20.0, 30.0);
+            state.menu_anchor = egui::pos2(20.0, screen.1 - 20.0);
+            frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        }
+    }
+}
+
+#[test]
+fn every_page_and_menu_keeps_on_a_small_screen_without_panicking() {
+    let ctx = context();
+    for screen in SCREENS {
+        for page in 0..10 {
+            let session = Session::new();
+            session.set_timeline_expanded(true);
+            let mut state = UiState::default();
+            state.layers_open = true;
+            state.properties_open = true;
+            match page {
+                0 => state.effects_page = true,
+                1 => state.blend_page = true,
+                2 => state.loop_page = true,
+                3 => state.typeface_page = true,
+                4 => state.bone_hierarchy_page = true,
+                5 => state.bone_bindings_page = true,
+                6 => state.export.open(&session),
+                7 => state.add_menu = Some(screen.1 / 2.0),
+                8 => state.layer_menu = Some((0, screen.1 / 2.0)),
+                _ => state.fullscreen = true,
+            }
+            frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        }
+    }
+}
+
+#[test]
+fn the_projects_screen_and_new_project_sheet_keep_on_a_small_screen_without_panicking() {
+    let dir = std::env::temp_dir().join(format!("tooncraft-fit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+    let ctx = context();
+    for screen in SCREENS {
+        for sheet in [false, true] {
+            let mut st = crate::projects::ProjectsUi::default();
+            if sheet {
+                st.sheet = Some(crate::projects::Sheet::new(library.recent_configs()));
+            }
+            frames(&ctx, screen, 3, |ui| {
+                crate::projects::show(ui, &library, &mut st);
+            });
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Frames at 1440 × 900 with `events` fed one frame each.
+fn feed(ctx: &egui::Context, events: Vec<egui::Event>, run: impl FnMut(&mut egui::Ui)) {
+    feed_at(ctx, (1440.0, 900.0), events, run);
+}
+
+/// Frames on a `w` × `h` screen with `events` fed one frame each.
+fn feed_at(ctx: &egui::Context, (w, h): (f32, f32), events: Vec<egui::Event>, mut run: impl FnMut(&mut egui::Ui)) {
+    for e in events {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+            time: Some(tick()),
+            events: vec![e],
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| run(ui)).textures_delta.clear();
+    }
+}
+
+fn click_at(p: egui::Pos2) -> Vec<egui::Event> {
+    let b = |pressed| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(p), b(true), b(false), egui::Event::PointerMoved(p)]
+}
+
+#[test]
+fn the_view_popover_takes_a_click_on_its_rows() {
+    let dir = std::env::temp_dir().join(format!("tooncraft-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+    let ctx = context();
+    let mut st = crate::projects::ProjectsUi::default();
+    let none = |ctx: &egui::Context, st: &mut crate::projects::ProjectsUi| {
+        frames(ctx, (1440.0, 900.0), 3, |ui| {
+            crate::projects::show(ui, &library, st);
+        })
+    };
+    none(&ctx, &mut st);
+    // the view button, then List (the second row) and Name (the first sort)
+    feed(&ctx, click_at(egui::pos2(1268.0, 24.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(st.popover, Some(crate::projects::Pop::View));
+    // a tap on the card between its rows (the "Sort by" heading) first: the rows still take taps
+    feed(&ctx, click_at(egui::pos2(1236.0, 176.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(st.popover, Some(crate::projects::Pop::View));
+    feed(&ctx, click_at(egui::pos2(1236.0, 132.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(library.view().view, tooncraft_core::ViewMode::List);
+    feed(&ctx, click_at(egui::pos2(1244.0, 212.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(library.view().sort, tooncraft_core::SortOrder::Name);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_recording_sheets_button_starts_and_stops_a_recording() {
+    let session = Session::new();
+    session.recording_open();
+    // the microphone answered already (none is opened in a test)
+    session.recording_permission(true);
+    let mut state = UiState::default();
+    let ctx = context();
+    let z = tooncraft_core::recording_sizes();
+    let sheet = egui::Rect::from_center_size(egui::pos2(720.0, 450.0), egui::vec2(z.width, z.height));
+    let (top, bottom) = (sheet.top() + z.stack_top, sheet.bottom() - z.stack_bottom);
+    let gap = ((bottom - top - z.name_height - z.meters_height - z.button) / 2.0).max(0.0);
+    let button = egui::pos2(720.0, top + z.name_height + gap + z.meters_height + gap + z.button / 2.0);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(button), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.recording_view().is_some_and(|v| v.recording), "started");
+    for _ in 0..10 {
+        session.recording_push(vec![0x10; 4410 * 4], 44_100, 2);
+        frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    }
+    feed(&ctx, click_at(button), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.recording_view().is_none(), "stopped");
+}
+
+#[test]
+fn the_export_and_settings_pages_take_taps_after_one_on_their_ground() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.export.open(&session);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // the page's title bar, then the GIF tab
+    feed(&ctx, click_at(egui::pos2(400.0, 44.0)), |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(94.0, 154.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.export_page(false).tab, tooncraft_core::ExportTab::Gif);
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.settings.open(session.settings_tab(), false);
+    state.popover = Some(Popover::Settings);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // the sheet's title, then the Tools tab
+    feed(&ctx, click_at(egui::pos2(60.0, 88.0)), |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(100.0, 194.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.settings_tab(), tooncraft_core::SettingsTab::Tools);
+}
+
+#[test]
+fn an_alerts_buttons_take_taps_after_one_on_its_card() {
+    let ctx = context();
+    // short labels sit side by side: the card's last row, the destructive one on the right
+    let l = tooncraft_core::alert::alert_layout(1440.0, 900.0, 1, 1, vec![40.0, 40.0]);
+    let card = &l.card;
+    let mid = |b: &tooncraft_core::alert::Bounds| egui::pos2(b.x + b.width / 2.0, b.y + b.height / 2.0);
+    let delete = l.buttons.get(1).map(mid).unwrap();
+    for top in [false, true] {
+        let run = |ctx: &egui::Context, events: Vec<egui::Event>| {
+            let mut picked = None;
+            feed(ctx, events, |ui| {
+                let screen = ui.max_rect();
+                let buttons = [("No", false), ("Yes", true)];
+                let got = if top {
+                    crate::projects::top_alert(ui, screen, "Gone", "It goes.", &buttons)
+                } else {
+                    crate::projects::alert(ui, screen, "Gone", "It goes.", &buttons)
+                };
+                picked = picked.or(got);
+            });
+            picked
+        };
+        run(&ctx, vec![egui::Event::PointerGone, egui::Event::PointerGone]);
+        // the card's title first, then the second button
+        assert_eq!(run(&ctx, click_at(egui::pos2(card.x + card.width / 2.0, card.y + 20.0))), None);
+        let picked = run(&ctx, click_at(delete));
+        assert_eq!(picked, Some(1), "over everything: {top}");
+    }
+}
+
+#[test]
+fn the_editor_menu_takes_a_tap_on_settings_on_any_screen() {
+    let ctx = context();
+    for (screen, expanded) in [((1440.0, 900.0), false), ((652.0, 442.0), false), ((652.0, 442.0), true)] {
+        let session = Session::new();
+        session.set_timeline_expanded(expanded);
+        let mut state = UiState::default();
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        state.popover = Some(Popover::Menu);
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        // the card's rows from the core: Settings's middle
+        let wide = screen.0 > tooncraft_core::chrome::WIDE_SCREEN;
+        let rows = tooncraft_core::chrome::editor_menu(wide);
+        let tip = state.menu_anchor;
+        let b = tooncraft_core::chrome::editor_menu_card(tip.x, tip.y, screen.0, wide);
+        let mut y = b.y + tooncraft_core::chrome::MENU_PAD;
+        let mut at = None;
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 && rows.get(i - 1).is_some_and(|r| r.group != row.group) {
+                y += 2.0 * tooncraft_core::chrome::MENU_GAP + 1.0;
+            }
+            if row.label == "Settings" {
+                at = Some(egui::pos2(b.x + b.width / 2.0, y + tooncraft_core::chrome::MENU_ROW / 2.0));
+            }
+            y += tooncraft_core::chrome::MENU_ROW;
+        }
+        let p = at.unwrap();
+        feed_at(&ctx, screen, click_at(p), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(Popover::Settings), "{screen:?}, timeline open: {expanded}");
+    }
+}

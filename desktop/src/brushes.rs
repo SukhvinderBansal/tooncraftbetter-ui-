@@ -71,7 +71,11 @@ fn action_menu<T: Copy>(ui: &mut Ui, id: &str, at: MenuAt, items: &[(T, String, 
     let screen = ui.ctx().content_rect();
     let (card, arrow) = match at {
         MenuAt::Below(tip) => {
-            let left = (tip.x - s.menu_width / 2.0).clamp(screen.left() + 10.0, screen.right() - s.menu_width - 10.0);
+            let left = crate::ui::within(
+                tip.x - s.menu_width / 2.0,
+                screen.left() + 10.0,
+                screen.right() - s.menu_width - 10.0,
+            );
             let card = Rect::from_min_size(pos2(left, tip.y + s.menu_arrow), vec2(s.menu_width, h));
             (card, [pos2(tip.x - 13.0, card.top() + 0.5), tip, pos2(tip.x + 13.0, card.top() + 0.5)])
         }
@@ -107,6 +111,7 @@ fn action_menu<T: Copy>(ui: &mut Ui, id: &str, at: MenuAt, items: &[(T, String, 
             theme().menu_label,
         );
         let clicked = egui::Area::new(ui.scope_id().with((id, n)))
+            .constrain(false)
             .order(egui::Order::Tooltip)
             .fixed_pos(row.min)
             .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked())
@@ -196,6 +201,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
     let list_top = top + s.library_header + 1.0;
     let area = |r: Rect, id: &str| -> egui::Response {
         egui::Area::new(ui.scope_id().with(id))
+            .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(r.min)
             .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click()))
@@ -219,6 +225,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                     pos2(row.right() - 6.0, row.bottom() - 8.0),
                 );
                 let edit = egui::Area::new(ui.scope_id().with(("rename collection", i)))
+                    .constrain(false)
                     .order(egui::Order::Tooltip)
                     .fixed_pos(field.min)
                     .show(ui.ctx(), |ui| {
@@ -285,6 +292,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                     pos2(cell.right() - 9.0, name_at.y + 9.0),
                 );
                 let edit = egui::Area::new(ui.scope_id().with(("rename brush", i)))
+                    .constrain(false)
                     .order(egui::Order::Tooltip)
                     .fixed_pos(field.min)
                     .show(ui.ctx(), |ui| {
@@ -1048,6 +1056,7 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     p.rect_filled(sheet, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, c(theme().background3));
     let area = |r: Rect, id: &str| -> egui::Response {
         egui::Area::new(ui.scope_id().with(id))
+            .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(r.min)
             .show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()))

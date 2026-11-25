@@ -800,8 +800,10 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
     let mut y = card.top() + pj::POPOVER_PAD;
     let row = |ui: &mut Ui, y: f32, id: &str| -> (Rect, bool) {
         let r = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::POPOVER_ROW));
-        let area =
-            egui::Area::new(ui.scope_id().with(("view row", id))).order(egui::Order::Foreground).fixed_pos(r.min);
+        let area = egui::Area::new(ui.scope_id().with(("view row", id)))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min);
         let clicked = area
             .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click()).clicked())
             .inner;
@@ -878,9 +880,13 @@ fn close_on_click_outside(ui: &Ui, st: &mut ProjectsUi, keep: Rect) {
     }
 }
 
-/// Takes the presses on `rect` (a card over the screen), so that they reach nothing under it.
+/// Takes the presses on `rect` (a card over the screen), so that they reach nothing under it: an
+/// order under the card's rows, so a press between them never lifts it over them.
 fn sink(ui: &Ui, rect: Rect, id: &str) {
-    let area = egui::Area::new(ui.scope_id().with(("sink", id))).order(egui::Order::Foreground).fixed_pos(rect.min);
+    let area = egui::Area::new(ui.scope_id().with(("sink", id)))
+        .constrain(false)
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min);
     area.show(ui.ctx(), |ui| ui.allocate_rect(rect, Sense::click()));
 }
 
@@ -946,7 +952,7 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
 
 /// A centred alert with a title, a message and buttons (`true` for a destructive one); returns
 /// the button tapped.
-fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str, bool)]) -> Option<usize> {
+pub(crate) fn alert(ui: &mut Ui, screen: Rect, title: &str, message: &str, buttons: &[(&str, bool)]) -> Option<usize> {
     alert_in(ui, screen, title, message, buttons, egui::Order::Foreground)
 }
 
@@ -966,8 +972,6 @@ fn alert_in(
     let layer = egui::LayerId::new(order, ui.scope_id().with(("alert", title)));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, Color32::from_black_alpha((looks().dim * 255.0) as u8));
-    let area = egui::Area::new(ui.scope_id().with(("sink", title))).order(order).fixed_pos(screen.min);
-    area.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
     // the title and the message wrapped at the core's width, line by line; the core lays the card,
     // the lines and the buttons out from how many lines each took
     let a = alert::alert_sizes();
@@ -1009,16 +1013,23 @@ fn alert_in(
         );
     }
     let mut picked = None;
-    for (i, ((label, destructive), b)) in buttons.iter().zip(&l.buttons).enumerate() {
+    for ((label, destructive), b) in buttons.iter().zip(&l.buttons) {
         let r = place(b);
         p.rect_filled(r, (r.height() / 2.0) as u8, c(k.alert_button));
         let ink = if *destructive { k.alert_destructive } else { k.alert_label };
         text(&p, r.center(), Align2::CENTER_CENTER, label, regular(a.button_text_size), c(ink));
-        let area = egui::Area::new(ui.scope_id().with(("alert button", title, i))).order(order).fixed_pos(r.min);
-        if area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner {
-            picked = Some(i);
-        }
     }
+    // the screen taken and the buttons over it in one area: a press beside a button can't put
+    // anything over them
+    let area = egui::Area::new(ui.scope_id().with(("sink", title))).constrain(false).order(order).fixed_pos(screen.min);
+    area.show(ui.ctx(), |ui| {
+        ui.allocate_rect(screen, Sense::click());
+        for (i, b) in l.buttons.iter().enumerate().take(buttons.len()) {
+            if ui.interact(place(b), ui.scope_id().with(("alert button", i)), Sense::click()).clicked() {
+                picked = Some(i);
+            }
+        }
+    });
     picked
 }
 
@@ -1072,7 +1083,7 @@ fn field(
         pos2(rect.left() + pj::FIELD_TEXT_X, rect.top() + pj::VALUE_MID - 14.0),
         vec2(rect.width() - 2.0 * pj::FIELD_TEXT_X, 28.0),
     );
-    let area = egui::Area::new(ui.scope_id().with(("sheet field", id))).order(over).fixed_pos(at.min);
+    let area = egui::Area::new(ui.scope_id().with(("sheet field", id))).constrain(false).order(over).fixed_pos(at.min);
     area.show(ui.ctx(), |ui| {
         ui.put(
             Rect::from_min_size(at.min, at.size()),
@@ -1112,7 +1123,8 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         p.rect_filled(card.expand(spread), pj::SHEET_RADIUS + spread, Color32::from_black_alpha(10));
     }
     p.rect_filled(card, pj::SHEET_RADIUS, c(looks().sheet));
-    let blocker = egui::Area::new(ui.scope_id().with("sheet blocker")).order(under).fixed_pos(screen.min);
+    let blocker =
+        egui::Area::new(ui.scope_id().with("sheet blocker")).constrain(false).order(under).fixed_pos(screen.min);
     blocker.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
     let x0 = card.left() + pj::SHEET_PAD;
     let inner_w = pj::SHEET_WIDTH - 2.0 * pj::SHEET_PAD;
@@ -1166,7 +1178,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         pos2(card.right() - pj::SHEET_PAD - 60.0, card.top() + pj::FPS_VALUE_MID - 9.0),
         vec2(60.0, 18.0),
     );
-    let fps_area = egui::Area::new(ui.scope_id().with("sheet fps")).order(over).fixed_pos(fps_at.min);
+    let fps_area = egui::Area::new(ui.scope_id().with("sheet fps")).constrain(false).order(over).fixed_pos(fps_at.min);
     let fps_edit = fps_area
         .show(ui.ctx(), |ui| {
             ui.put(
@@ -1188,8 +1200,10 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         pos2(x0 + 0.5, card.top() + pj::FPS_TRACK_Y - 2.0),
         pos2(card.right() - pj::SHEET_PAD, card.top() + pj::FPS_TRACK_Y + 2.0),
     );
-    let slider_area =
-        egui::Area::new(ui.scope_id().with("sheet slider")).order(over).fixed_pos(track.min - vec2(10.0, 14.0));
+    let slider_area = egui::Area::new(ui.scope_id().with("sheet slider"))
+        .constrain(false)
+        .order(over)
+        .fixed_pos(track.min - vec2(10.0, 14.0));
     let drag = slider_area
         .show(ui.ctx(), |ui| ui.allocate_rect(track.expand2(vec2(10.0, 14.0)), Sense::click_and_drag()))
         .inner;
@@ -1231,7 +1245,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
             );
         }
         text(&p, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
-        let area = egui::Area::new(ui.scope_id().with(("segment", i))).order(over).fixed_pos(part.min);
+        let area = egui::Area::new(ui.scope_id().with(("segment", i))).constrain(false).order(over).fixed_pos(part.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(part, Sense::click()).clicked()).inner {
             sheet.keyframing = i == 1;
         }
@@ -1280,7 +1294,10 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
                 vec2(2.0, pj::CHIP_HEIGHT - 12.0),
             );
             p.rect_filled(divider, 1, c(looks().chip_divider));
-            let area = egui::Area::new(ui.scope_id().with(("chip", title, i))).order(over).fixed_pos(chip.min);
+            let area = egui::Area::new(ui.scope_id().with(("chip", title, i)))
+                .constrain(false)
+                .order(over)
+                .fixed_pos(chip.min);
             if area.show(ui.ctx(), |ui| ui.allocate_rect(chip, Sense::click()).clicked()).inner {
                 take = Some(config.clone());
             }
@@ -1302,7 +1319,8 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     p.rect_filled(create, pj::CREATE_RADIUS, c(looks().create));
     text(&p, create.center(), Align2::CENTER_CENTER, "Create", regular(pj::CREATE_TEXT_SIZE), c(looks().create_text));
     let hit = |ui: &mut Ui, r: Rect, id: &str| {
-        let area = egui::Area::new(ui.scope_id().with(("sheet button", id))).order(over).fixed_pos(r.min);
+        let area =
+            egui::Area::new(ui.scope_id().with(("sheet button", id))).constrain(false).order(over).fixed_pos(r.min);
         area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner
     };
     if hit(ui, cancel, "cancel") {

@@ -126,7 +126,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     let r = z.sheet_radius as u8;
     p.rect_filled(sheet, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, c(looks().background));
     // everything under the sheet is out of reach
-    hit(ui, "library sink", screen, Sense::click_and_drag());
+    crate::ui::sink(ui, ui.scope_id().with("library sink"), screen);
     let modal = st.sheet.is_some();
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
@@ -256,8 +256,10 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         st.search = view.search.clone();
     }
     let field = Rect::from_min_max(pos2(search.left() + 34.0, search.top()), search.max);
-    let area =
-        egui::Area::new(ui.scope_id().with("library search")).order(egui::Order::Foreground).fixed_pos(field.min);
+    let area = egui::Area::new(ui.scope_id().with("library search"))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(field.min);
     let edit = area
         .show(ui.ctx(), |ui| {
             ui.put(
@@ -376,8 +378,10 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
 
 /// Takes presses on `rect` above the editor (the sheet lies over it).
 fn hit(ui: &Ui, id: &str, rect: Rect, sense: Sense) -> egui::Response {
-    let area =
-        egui::Area::new(ui.scope_id().with(("library hit", id))).order(egui::Order::Foreground).fixed_pos(rect.min);
+    let area = egui::Area::new(ui.scope_id().with(("library hit", id)))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min);
     area.show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(rect.min, rect.size()), sense)).inner
 }
 
@@ -467,6 +471,7 @@ fn name_line(
     if editing {
         let mut done = false;
         let area = egui::Area::new(ui.scope_id().with(("clip name", item.id)))
+            .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min);
         if let Some((_, name)) = st.renaming.as_mut() {

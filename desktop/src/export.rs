@@ -90,6 +90,7 @@ fn faded(hex: u32, enabled: bool) -> Color32 {
 
 fn hit(ui: &Ui, id: egui::Id, rect: Rect, sense: Sense) -> egui::Response {
     egui::Area::new(id)
+        .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .show(ui.ctx(), |ui| ui.allocate_rect(rect, sense))
@@ -138,7 +139,7 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut ExportUi) -> bool {
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(theme().background3));
     // everything under the page is out of reach
-    hit(ui, ui.scope_id().with("export sink"), screen, Sense::click_and_drag());
+    crate::ui::sink(ui, ui.scope_id().with("export sink"), screen);
     let sizes = export_sizes();
     let bar = Rect::from_min_size(screen.min, vec2(screen.width(), sizes.bar));
     p.rect_filled(bar, 0, c(theme().background2));
@@ -369,7 +370,10 @@ pub fn progress_sheet(ui: &mut Ui, screen: Rect, title: &str, fraction: Option<f
         colour,
     );
     text(&p, pos2(left + 30.0, button.center().y), Align2::LEFT_CENTER, &o.cancel, bold(25.0), colour);
-    let area = egui::Area::new(ui.scope_id().with("progress cancel")).order(egui::Order::Tooltip).fixed_pos(button.min);
+    let area = egui::Area::new(ui.scope_id().with("progress cancel"))
+        .constrain(false)
+        .order(egui::Order::Tooltip)
+        .fixed_pos(button.min);
     area.show(ui.ctx(), |ui| ui.allocate_rect(button, Sense::click()).clicked()).inner
 }
 
@@ -463,7 +467,7 @@ fn thumb_x(x0: f32, x1: f32, pos: f32) -> f32 {
 /// A field typed into in place over `rect`; the text when it was left.
 fn field(ui: &mut Ui, id: egui::Id, rect: Rect, typed: &mut String, font: FontId, align: Align2) -> Option<String> {
     let mut done = None;
-    egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+    egui::Area::new(id).constrain(false).order(egui::Order::Tooltip).fixed_pos(rect.min).show(ui.ctx(), |ui| {
         let edit = ui.add_sized(
             rect.size(),
             egui::TextEdit::singleline(typed)

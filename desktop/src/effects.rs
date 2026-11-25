@@ -122,13 +122,14 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
         if response.drag_stopped()
             && let Some(at) = response.interact_pointer_pos()
         {
-            let to = ((at.y - top - HEADER) / ROW).floor().clamp(0.0, (list.len() - 1) as f32) as usize;
+            let to = crate::ui::within(((at.y - top - HEADER) / ROW).floor(), 0.0, list.len().saturating_sub(1) as f32)
+                as usize;
             drop = Some((i, to));
         }
         if response.dragged()
             && let Some(at) = ui.ctx().pointer_latest_pos()
         {
-            let y = at.y.clamp(top + HEADER, top + height - 4.0);
+            let y = crate::ui::within(at.y, top + HEADER, top + height - 4.0);
             p.line_segment([pos2(left + 10.0, y), pos2(left + width - 10.0, y)], Stroke::new(2.0, c(theme().accent1)));
         }
     }
@@ -176,7 +177,7 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("effect menu"));
     let p = ui.ctx().layer_painter(layer);
     crate::ui::popover_card(&p, card);
-    let tip = pos2(at.anchor.x - 1.0, at.anchor.y.clamp(card.top() + 20.0, card.bottom() - 20.0));
+    let tip = pos2(at.anchor.x - 1.0, crate::ui::within(at.anchor.y, card.top() + 20.0, card.bottom() - 20.0));
     p.add(egui::Shape::convex_polygon(
         vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
         c(theme().background3),
@@ -201,6 +202,7 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
             let label = fx::effect_action_label(*action);
             p.text(label_at, Align2::LEFT_CENTER, label, FontId::proportional(16.5), c(theme().menu_label));
             let area = egui::Area::new(ui.scope_id().with(("effect menu row", format!("{action:?}"))))
+                .constrain(false)
                 .order(egui::Order::Foreground)
                 .fixed_pos(line.min);
             if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
@@ -487,9 +489,13 @@ fn choice_list(
     let width = 180.0;
     let list =
         Rect::from_min_size(pos2(r.right() - width - 8.0, r.bottom()), vec2(width, 16.0 + 38.0 * options.len() as f32));
-    egui::Area::new(ui.scope_id().with(("effect choice", id))).order(egui::Order::Foreground).fixed_pos(list.min).show(
-        ui.ctx(),
-        |ui| {
+    egui::Area::new(ui.scope_id().with(("effect choice", id)))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(list.min)
+        .show(ui.ctx(), |ui| {
+            // the list is this area's, so a press on it finds the list
+            ui.allocate_rect(list, Sense::hover());
             let p = ui.painter().clone();
             crate::ui::popover_card(&p, list);
             for (k, option) in options.iter().enumerate() {
@@ -512,8 +518,7 @@ fn choice_list(
                     state.effect_choice = None;
                 }
             }
-        },
-    );
+        });
 }
 
 /// The Add Effect page, over the panel: back to Properties, the title, a search field and the

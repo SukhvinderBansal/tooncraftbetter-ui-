@@ -70,7 +70,7 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
     let highest = (screen.bottom() - s.library_bottom_gap - height).max(lowest);
     let top = (anchor.y - height / 2.0).clamp(lowest, highest);
     let card = Rect::from_min_size(pos2(left, top), vec2(l.width, height));
-    let ay = anchor.y.clamp(top + 26.0, card.bottom() - 26.0);
+    let ay = crate::ui::within(anchor.y, top + 26.0, card.bottom() - 26.0);
     let half = s.library_arrow_half;
     let (a0, tip, a1) = (pos2(left + 1.0, ay - half), pos2(tip_x, ay), pos2(left + 1.0, ay + half));
     let modes = session.liquify_modes();
@@ -83,9 +83,12 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
     state.liquify_scroll = state.liquify_scroll.clamp(0.0, (content - view.height()).max(0.0));
     let scroll = state.liquify_scroll;
     egui::Area::new(ui.scope_id().with("liquify popover"))
+        .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(tip_x, top))
         .show(ui.ctx(), |ui| {
+            // the card is this area's, so a press on it finds the popover
+            ui.allocate_rect(card, Sense::hover());
             let p = ui.painter().clone();
             let fill = c(theme().background3);
             let edge = Stroke::new(1.0, c(theme().popover_border));

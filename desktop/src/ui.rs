@@ -244,6 +244,22 @@ impl UiState {
     }
 }
 
+/// The ground of a page or sheet over the editor: takes the presses nothing on it takes, so the
+/// editor under it is out of reach. It sits an order under the page's controls (areas of their
+/// own in the foreground): a press on the ground would otherwise lift it over them, and they would
+/// take no more taps.
+pub fn sink(ui: &Ui, id: egui::Id, rect: Rect) {
+    egui::Area::new(id).constrain(false).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+        ui.allocate_rect(rect, Sense::click_and_drag());
+    });
+}
+
+/// `v` kept between `lo` and `hi`, `lo` winning when the room is too small for both (as a card
+/// kept on a screen shorter than it): unlike `f32::clamp`, never a panic.
+pub fn within(v: f32, lo: f32, hi: f32) -> f32 {
+    v.min(hi).max(lo)
+}
+
 /// A button's highlight: the chosen tool or open panel.
 pub fn highlight(p: &egui::Painter, rect: Rect) {
     highlight_in(p, rect, theme().highlight);
@@ -935,6 +951,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                     c(theme().menu_label),
                 );
                 let area = egui::Area::new(ui.scope_id().with(("menu row", i)))
+                    .constrain(false)
                     .order(egui::Order::Foreground)
                     .fixed_pos(line.min);
                 if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {

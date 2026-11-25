@@ -100,23 +100,26 @@ fn vslider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
 /// pointing down at it; returns the card.
 pub(crate) fn card_above(ui: &Ui, id: &str, anchor: Pos2, size: egui::Vec2, body: impl FnOnce(&mut Ui, Rect)) -> Rect {
     let screen = ui.ctx().content_rect();
-    let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
+    let left = crate::ui::within(anchor.x - size.x / 2.0, screen.left() + 10.0, screen.right() - size.x - 10.0);
     let card = Rect::from_min_size(pos2(left, anchor.y - 14.0 - size.y), size);
-    egui::Area::new(ui.scope_id().with(id)).order(egui::Order::Foreground).fixed_pos(card.min).show(ui.ctx(), |ui| {
-        ui.allocate_rect(card, Sense::click());
-        let p = ui.painter().clone();
-        popover_card(&p, card);
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                pos2(anchor.x - 13.0, card.bottom() - 1.0),
-                pos2(anchor.x + 13.0, card.bottom() - 1.0),
-                pos2(anchor.x, card.bottom() + 13.0),
-            ],
-            c(theme().background3),
-            Stroke::NONE,
-        ));
-        body(ui, card);
-    });
+    egui::Area::new(ui.scope_id().with(id)).constrain(false).order(egui::Order::Foreground).fixed_pos(card.min).show(
+        ui.ctx(),
+        |ui| {
+            ui.allocate_rect(card, Sense::click());
+            let p = ui.painter().clone();
+            popover_card(&p, card);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(anchor.x - 13.0, card.bottom() - 1.0),
+                    pos2(anchor.x + 13.0, card.bottom() - 1.0),
+                    pos2(anchor.x, card.bottom() + 13.0),
+                ],
+                c(theme().background3),
+                Stroke::NONE,
+            ));
+            body(ui, card);
+        },
+    );
     card
 }
 

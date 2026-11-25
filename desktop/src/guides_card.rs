@@ -21,6 +21,7 @@ pub fn show(ui: &mut Ui, session: &Session, screen: Rect) {
     let p = ui.ctx().layer_painter(layer);
     // the card blocks the editor
     egui::Area::new(id.with("block"))
+        .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
@@ -89,6 +90,7 @@ pub fn show(ui: &mut Ui, session: &Session, screen: Rect) {
     // Skip, the dots, Next / Done
     let clicked = |b: Rect, which: &str| {
         let r = egui::Area::new(id.with(which))
+            .constrain(false)
             .order(egui::Order::Tooltip)
             .fixed_pos(b.min)
             .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(b.min, b.size()), Sense::click()))

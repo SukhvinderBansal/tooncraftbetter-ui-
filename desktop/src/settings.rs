@@ -100,6 +100,7 @@ fn thumb_x(x0: f32, x1: f32, pos: f32) -> f32 {
 /// A hit area over the sheet, `id` unique.
 fn hit(ui: &Ui, id: egui::Id, rect: Rect, sense: Sense) -> egui::Response {
     egui::Area::new(id)
+        .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .show(ui.ctx(), |ui| ui.allocate_rect(rect, sense))
@@ -155,7 +156,7 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     let sheet = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), screen.bottom().max(top)));
     p.rect_filled(sheet, CornerRadius { nw: SHEET_RADIUS, ne: SHEET_RADIUS, sw: 0, se: 0 }, c(theme().background3));
     // everything under the sheet is out of reach
-    hit(ui, ui.scope_id().with("settings sink"), screen, Sense::click_and_drag());
+    crate::ui::sink(ui, ui.scope_id().with("settings sink"), screen);
     // pulled down by the header far enough, it closes
     let head = Rect::from_min_size(pos2(screen.left(), top), vec2(CONTENT_X, 60.0));
     let pull = hit(ui, ui.scope_id().with("settings pull"), head, Sense::drag());
@@ -344,9 +345,11 @@ fn draw_row(
             if editing {
                 let field = Rect::from_min_max(pos2(x0 + (x1 - x0) * 0.5, mid - 10.0), pos2(x1, mid + 10.0));
                 let mut done = None;
-                egui::Area::new(id.with("field")).order(egui::Order::Tooltip).fixed_pos(field.min).show(
-                    ui.ctx(),
-                    |ui| {
+                egui::Area::new(id.with("field"))
+                    .constrain(false)
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(field.min)
+                    .show(ui.ctx(), |ui| {
                         if let Some((_, typed)) = st.editing.as_mut() {
                             let edit = ui.add_sized(
                                 field.size(),
@@ -362,8 +365,7 @@ fn draw_row(
                                 done = Some(typed.clone());
                             }
                         }
-                    },
-                );
+                    });
                 if let Some(typed) = done {
                     session.settings_text(row.control, typed);
                     st.editing = None;

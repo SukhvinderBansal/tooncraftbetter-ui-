@@ -129,8 +129,7 @@ pub fn add_shape(
     let l = shape_popover_looks();
     let tip_x = screen.left() + chrome::SIDE_BAR + l.arrow_gap;
     let left = tip_x + l.arrow_depth;
-    let top =
-        (anchor.y - l.height / 2.0).clamp(screen.top() + 10.0, (screen.bottom() - l.height - 10.0).max(screen.top()));
+    let top = crate::ui::within(anchor.y - l.height / 2.0, screen.top() + 10.0, screen.bottom() - l.height - 10.0);
     let card = Rect::from_min_size(pos2(left, top), vec2(l.width, l.height));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("add shape"));
     let p = ui.ctx().layer_painter(layer);
@@ -138,7 +137,7 @@ pub fn add_shape(
     let edge = Stroke::new(1.0, c(theme().popover_border));
     p.rect_filled(card, CornerRadius::same(14), fill);
     p.rect_stroke(card, CornerRadius::same(14), edge, StrokeKind::Inside);
-    let ay = anchor.y.clamp(top + 26.0, card.bottom() - 26.0);
+    let ay = crate::ui::within(anchor.y, top + 26.0, card.bottom() - 26.0);
     let (a0, tip, a1) = (pos2(left + 1.0, ay - l.arrow_half), pos2(tip_x, ay), pos2(left + 1.0, ay + l.arrow_half));
     p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], fill, Stroke::NONE));
     p.line_segment([a0 + vec2(-0.5, 0.0), tip], edge);
@@ -165,6 +164,7 @@ pub fn add_shape(
             p.image(t.id(), cell.shrink(l.icon_inset), uv, tint);
         }
         let clicked = egui::Area::new(ui.scope_id().with(("add shape cell", i)))
+            .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(cell.min)
             .show(ui.ctx(), |ui| ui.allocate_rect(cell, Sense::click()).clicked())

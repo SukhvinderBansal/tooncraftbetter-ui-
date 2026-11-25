@@ -164,7 +164,7 @@ fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
 /// opacity row. Returns a new value.
 fn number_row(ui: &mut Ui, r: Rect, label: &str, (value, min, max): (u32, u32, u32), id: &str) -> Option<u32> {
     let span = max.saturating_sub(min).max(1) as f32;
-    let t = (value.clamp(min, max) - min) as f32 / span;
+    let t = (value.max(min).min(max.max(min)) - min) as f32 / span;
     let out = slider_row(ui, r, label, &value.to_string(), (t, 0.0), ui.scope_id().with(id))?;
     Some(min + (out * span).round() as u32).filter(|n| *n != value)
 }

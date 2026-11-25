@@ -197,7 +197,7 @@ pub(crate) fn option_list_sized(
 ) -> (Rect, Option<usize>) {
     let size = vec2(width, 50.0 + row_height * items.len() as f32 + 8.0);
     let screen = ui.ctx().content_rect();
-    let left = (anchor.x - size.x / 2.0).clamp(screen.left() + 10.0, screen.right() - size.x - 10.0);
+    let left = crate::ui::within(anchor.x - size.x / 2.0, screen.left() + 10.0, screen.right() - size.x - 10.0);
     let r = Rect::from_min_size(pos2(left, anchor.y + 8.0), size);
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with(("option list", title)));
     let p = ui.ctx().layer_painter(layer);
@@ -232,6 +232,7 @@ pub(crate) fn option_list_sized(
             ));
         }
         let area = egui::Area::new(ui.scope_id().with(("option row", title, i)))
+            .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(row.min);
         if area.show(ui.ctx(), |ui| ui.allocate_rect(row, Sense::click()).clicked()).inner && *usable {

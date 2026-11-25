@@ -84,7 +84,7 @@ impl Source for MapSource {
 }
 
 /// A project file's files by their path in its folder, and the folder's name.
-fn unpack(bytes: &[u8]) -> (String, HashMap<String, Vec<u8>>) {
+pub(super) fn unpack(bytes: &[u8]) -> (String, HashMap<String, Vec<u8>>) {
     let zip = ZipReader::new(bytes).unwrap();
     let names: Vec<String> = zip.names().map(str::to_owned).collect();
     let folder = names[0].trim_end_matches('/').to_owned();
@@ -222,13 +222,13 @@ const NOW: i64 = 1_763_028_000;
 
 /// A scene database's records: the clip's, each layer's (kind and JSON) and each drawing's, by
 /// UUID (rows that aren't JSON left out).
-struct SceneRecords {
-    clip: Value,
-    layers: HashMap<String, (i64, Value)>,
-    drawings: HashMap<String, Value>,
+pub(super) struct SceneRecords {
+    pub(super) clip: Value,
+    pub(super) layers: HashMap<String, (i64, Value)>,
+    pub(super) drawings: HashMap<String, Value>,
 }
 
-fn records(bytes: &[u8]) -> SceneRecords {
+pub(super) fn records(bytes: &[u8]) -> SceneRecords {
     let db = sqlite::open(bytes).unwrap();
     let json = |c: &Cell| serde_json::from_slice::<Value>(c.as_bytes()?).ok();
     let clip = db.table("animationClip").unwrap().rows.iter().find_map(|r| json(&r[1])).unwrap();
@@ -250,13 +250,13 @@ fn records(bytes: &[u8]) -> SceneRecords {
 }
 
 /// Every table of a database, by name.
-fn tables(bytes: &[u8]) -> HashMap<String, Vec<Vec<Cell>>> {
+pub(super) fn tables(bytes: &[u8]) -> HashMap<String, Vec<Vec<Cell>>> {
     let db = sqlite::open(bytes).unwrap();
     db.tables().into_iter().map(|(name, _)| (name.clone(), db.table(&name).unwrap().rows)).collect()
 }
 
 /// The JSON of the project database's `meta_d` row `key`.
-fn meta(db: &HashMap<String, Vec<Vec<Cell>>>, key: &str) -> Value {
+pub(super) fn meta(db: &HashMap<String, Vec<Vec<Cell>>>, key: &str) -> Value {
     let row = db["meta_d"].iter().find(|r| r[0] == Cell::Text(key.into())).unwrap_or_else(|| panic!("no {key}"));
     serde_json::from_slice(row[1].as_bytes().unwrap()).unwrap()
 }
@@ -275,6 +275,15 @@ fn a_project_round_trips_with_its_pictures_and_editor_state() {
     assert_eq!(shape(&again.project), shape(&p));
     assert_eq!(pictures(&again.project), pictures(&p));
     assert_eq!(again.state, state);
+}
+
+#[test]
+fn a_new_file_gives_the_timeline_the_apps_frame_width() {
+    // the app's new projects keep a frame width of 80 (each scene's `pCS` `sFW`); it takes our
+    // edit state's `sFW` for every scene, so 30 showed our projects' frames narrow there
+    let (p, state) = sample();
+    let es = meta(&tables(&unpack(&write(&p, &state, NOW).unwrap()).1["data"]), "eS");
+    assert_eq!(es["sFW"], json!(80));
 }
 
 #[test]
@@ -1129,18 +1138,18 @@ fn file_names_lose_what_a_file_name_cannot_hold() {
 /// The folder of the project [`rich_project`] makes.
 const RICH: &str = "PRJ-1";
 
-fn t(s: &str) -> Cell {
+pub(super) fn t(s: &str) -> Cell {
     Cell::Text(s.to_owned())
 }
 
-fn b(v: &Value) -> Cell {
+pub(super) fn b(v: &Value) -> Cell {
     Cell::Blob(serde_json::to_vec(v).unwrap())
 }
 
 /// A table to write: its name, statement, key, row-id column and rows.
-type TableSpec<'a> = (&'a str, String, &'a [usize], Option<usize>, Vec<Vec<Cell>>);
+pub(super) type TableSpec<'a> = (&'a str, String, &'a [usize], Option<usize>, Vec<Vec<Cell>>);
 
-fn database(tables: Vec<TableSpec>) -> Vec<u8> {
+pub(super) fn database(tables: Vec<TableSpec>) -> Vec<u8> {
     let tables: Vec<sqlitewrite::NewTable> = tables
         .iter()
         .map(|(name, sql, key, rowid, rows)| sqlitewrite::NewTable {
@@ -1153,12 +1162,12 @@ fn database(tables: Vec<TableSpec>) -> Vec<u8> {
 }
 
 /// A table of ours, as the file's databases declare them.
-fn ours<'a>(name: &'a str, columns: &str, key: &'a [usize], rows: Vec<Vec<Cell>>) -> TableSpec<'a> {
+pub(super) fn ours<'a>(name: &'a str, columns: &str, key: &'a [usize], rows: Vec<Vec<Cell>>) -> TableSpec<'a> {
     (name, format!("CREATE TABLE \"{name}\" ({columns})"), key, None, rows)
 }
 
 /// A scene's database: its record, layers and drawings, `more` rows of `meta_i` and other tables.
-fn scene_database(
+pub(super) fn scene_database(
     record: &Value,
     layers: Vec<Vec<Cell>>,
     drawings: Vec<Vec<Cell>>,
@@ -2393,7 +2402,7 @@ fn keyframes_round_trip_and_changed_ones_are_written() {
 }
 
 /// Every scene's layer records in a written project, by UUID.
-fn all_layer_records(bytes: &[u8]) -> HashMap<String, (i64, Value)> {
+pub(super) fn all_layer_records(bytes: &[u8]) -> HashMap<String, (i64, Value)> {
     let (_, files) = unpack(bytes);
     let mut layers = HashMap::new();
     for (_, bytes) in files.iter().filter(|(k, _)| k.ends_with(".tsanim")) {

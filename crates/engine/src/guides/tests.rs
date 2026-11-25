@@ -38,14 +38,14 @@ fn a_new_record_is_written_as_the_app_writes_it() {
     assert_eq!(v["isS"], json!({"s": 60}));
     assert_eq!(
         v["peS"],
-        json!({"pM": 1, "op": f64::from(0.2f32), "o": [200, 250], "o2": [800, 250], "o3": [500, 400],
-               "c": {"r": f64::from(0.94f32), "g": f64::from(0.27f32), "b": f64::from(0.16f32)},
-               "c2": {"r": f64::from(0.3f32), "g": f64::from(0.69f32), "b": f64::from(0.69f32)},
-               "c3": {"r": f64::from(0.8f32), "g": f64::from(0.65f32), "b": f64::from(0.08f32)}})
+        json!({"pM": 1, "op": 0.2, "o": [200, 250], "o2": [800, 250], "o3": [500, 400],
+               "c": {"r": 0.94, "g": 0.27, "b": 0.16},
+               "c2": {"r": 0.3, "g": 0.69, "b": 0.69},
+               "c3": {"r": 0.8, "g": 0.65, "b": 0.08}})
     );
     assert_eq!(v["elS"], json!({"o": [500, 250], "sS": [150, 150]}));
     assert_eq!(v["reS"], json!({"o": [500, 250], "sS": [150, 150]}));
-    assert_eq!(v["syS"], json!({"o": [500, 250], "r": f64::from(std::f32::consts::FRAC_PI_2)}));
+    assert_eq!(v["syS"], json!({"o": [500, 250], "r": 1.5707964}));
     // everything else at what a missing key reads as: left out
     let keys: Vec<&String> = v.as_object().map(|m| m.keys().collect()).unwrap_or_default();
     assert_eq!(keys, ["elS", "grS", "isS", "peS", "reS", "syS"]);

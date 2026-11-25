@@ -61,10 +61,14 @@ pub fn first_number(v: &Value) -> Option<f64> {
     number(k).or_else(|| f64_at(k, "vl"))
 }
 
-/// A float as the file writes it: whole numbers without a fraction, others widened from `f32`.
+/// A float as the file writes it: whole numbers without a fraction, others as the shortest
+/// decimal that reads back as the same `f32` (the app writes 0.7, never 0.699999988079071).
 pub fn num(x: f32) -> Value {
     let x = if x.is_finite() { x } else { 0.0 };
-    if x.fract() == 0.0 && x.abs() < 1.0e15 { Value::from(x as i64) } else { Value::from(f64::from(x)) }
+    if x.fract() == 0.0 && x.abs() < 1.0e15 {
+        return Value::from(x as i64);
+    }
+    format!("{x}").parse::<f64>().map_or_else(|_| Value::from(f64::from(x)), Value::from)
 }
 
 /// An object from pairs.
@@ -225,7 +229,19 @@ mod tests {
         assert_eq!(f64_at(&v, "c"), None);
         assert_eq!(f64_at(&v, "d"), None);
         assert_eq!(num(24.0).to_string(), "24");
-        assert_eq!(num(0.353).to_string(), "0.3529999852180481");
+        // older files widened their floats (0.3529999852180481); the app now writes the shortest
+        // form (its exports: "op": 0.6196581, "s": [0.7, 0.7], "d": 0.508547), read back the same
+        for (x, text) in [
+            (0.353f32, "0.353"),
+            (0.6196581, "0.6196581"),
+            (0.7, "0.7"),
+            (0.508547, "0.508547"),
+            (24.96, "24.96"),
+            (-0.25, "-0.25"),
+        ] {
+            assert_eq!(num(x).to_string(), text);
+            assert_eq!(num(x).as_f64().map(|v| v as f32), Some(x));
+        }
         assert_eq!(num(f32::NAN).to_string(), "0");
     }
 

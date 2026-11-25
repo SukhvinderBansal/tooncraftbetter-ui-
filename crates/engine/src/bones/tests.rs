@@ -8,7 +8,7 @@ use crate::keyframes::Keyframes;
 
 /// A two-bone arm and a loose target bone, as the file writes them (keys in the file's order of
 /// our writer: sorted).
-const ARM: &str = r#"{"b":[{"n":"B1","p":[400,300],"r":0,"s":200},{"cs":{"ikT":2,"maR":1.0471975803375244,"miR":-1.0471975803375244},"n":"B2","p":[1,0],"pa":0,"r":0.25,"s":150},{"bl":["C0FFEE00-0000-4000-8000-000000000001"],"n":"B3","p":[700,380],"r":0,"s":40,"st":0}],"io":2}"#;
+const ARM: &str = r#"{"b":[{"n":"B1","p":[400,300],"r":0,"s":200},{"cs":{"ikT":2,"maR":1.0471976,"miR":-1.0471976},"n":"B2","p":[1,0],"pa":0,"r":0.25,"s":150},{"bl":["C0FFEE00-0000-4000-8000-000000000001"],"n":"B3","p":[700,380],"r":0,"s":40,"st":0}],"io":2}"#;
 
 /// The record's own keys as written, as one object.
 fn written(rig: &Bones) -> Value {

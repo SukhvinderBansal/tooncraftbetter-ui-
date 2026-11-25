@@ -2423,7 +2423,8 @@ impl<'a> Writer<'a> {
             "lo": looping(&view.looping),
             "oSE": view.onion_enabled,
             "tM": if view.keyframe_mode { 1 } else { 0 },
-            "sFW": 30,
+            // the timeline's frame width the app gives a new project (its older default was 30)
+            "sFW": 80,
             "cTH": null,
             "exS": export_settings(None, &view.export, (p.width, p.height), &scene),
             "mT": view.magnetic,

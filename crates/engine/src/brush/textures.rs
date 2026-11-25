@@ -20,7 +20,11 @@ pub struct BrushTexture {
     pub name: &'static str,
     pub kind: TextureKind,
     make: fn() -> Vec<u8>,
+    /// The square drawn from (white = paint), row by row.
     pixels: OnceLock<Vec<u8>>,
+    /// The picture as it came, when that isn't the square: its width, height and grey values (an
+    /// imported picture of another size or shape, kept to be written out as it was).
+    source: Option<(usize, usize, Vec<u8>)>,
 }
 
 impl std::fmt::Debug for BrushTexture {
@@ -31,7 +35,7 @@ impl std::fmt::Debug for BrushTexture {
 
 impl BrushTexture {
     const fn new(id: &'static str, name: &'static str, kind: TextureKind, make: fn() -> Vec<u8>) -> BrushTexture {
-        BrushTexture { id, name, kind, make, pixels: OnceLock::new() }
+        BrushTexture { id, name, kind, make, pixels: OnceLock::new(), source: None }
     }
 
     /// The picture's grey values, row by row (drawn the first time they're asked for).
@@ -42,6 +46,24 @@ impl BrushTexture {
     /// Its side in pixels.
     pub fn side(&self) -> usize {
         (self.pixels().len() as f32).sqrt().round() as usize
+    }
+
+    /// The picture as it came (width, height, grey values, row by row): an imported one's own
+    /// size and shape, else the square drawn from.
+    pub fn source(&self) -> (usize, usize, &[u8]) {
+        match &self.source {
+            Some((w, h, grey)) => (*w, *h, grey.as_slice()),
+            None => {
+                let n = self.side();
+                (n, n, self.pixels())
+            }
+        }
+    }
+
+    /// How many pixels of the canvas one repeat of a grain spans at a scale of 1: the picture's
+    /// own width as it came.
+    pub fn tile(&self) -> usize {
+        self.source().0.max(1)
     }
 
     /// The value at (`u`, `v`) (0..1 across the picture), filtered between pixels. Shapes are
@@ -103,8 +125,10 @@ static TEXTURES: [BrushTexture; 21] = [
 /// and kept for as long as it does.
 static IMPORTED: RwLock<Vec<&'static BrushTexture>> = RwLock::new(Vec::new());
 
-/// The longest side an imported picture keeps (larger ones are scaled down).
+/// The longest side an imported shape is drawn from (larger ones are scaled down), and an
+/// imported grain's.
 pub const MAX_IMPORTED_SIDE: usize = 512;
+pub const MAX_IMPORTED_GRAIN: usize = 1024;
 
 fn no_pixels() -> Vec<u8> {
     Vec::new()
@@ -150,9 +174,69 @@ pub fn import(id: &str, name: &str, kind: TextureKind, side: usize, pixels: Vec<
         kind,
         make: no_pixels,
         pixels: OnceLock::from(pixels),
+        source: None,
     }));
     list.push(texture);
     Some(texture)
+}
+
+/// Takes in a picture of `width` × `height` grey values (white = paint) as `id`, named `name`,
+/// keeping it as it came (to be written out so) and drawing from a square made of it: a shape
+/// centred on clear, a grain stretched over it so it still repeats; scaled down to at most
+/// [`MAX_IMPORTED_SIDE`] (a grain [`MAX_IMPORTED_GRAIN`]). The picture already taken in under that
+/// id if there is one. None when the values don't fill the size.
+pub fn import_picture(
+    id: &str,
+    name: &str,
+    kind: TextureKind,
+    width: usize,
+    height: usize,
+    grey: Vec<u8>,
+) -> Option<&'static BrushTexture> {
+    if width == 0 || height == 0 || grey.len() != width.checked_mul(height)? {
+        return None;
+    }
+    if let Some(t) = find(id) {
+        return Some(t);
+    }
+    let (side, pixels) = match kind {
+        TextureKind::Shape => squared(width, height, &grey)?,
+        TextureKind::Grain => stretched(width, height, &grey, MAX_IMPORTED_GRAIN)?,
+    };
+    let mut list = IMPORTED.write().ok()?;
+    if let Some(t) = list.iter().find(|t| t.id == id) {
+        return Some(t);
+    }
+    debug_assert_eq!(pixels.len(), side * side);
+    let source = (width != side || height != side).then_some((width, height, grey));
+    let texture: &'static BrushTexture = Box::leak(Box::new(BrushTexture {
+        id: Box::leak(id.to_owned().into_boxed_str()),
+        name: Box::leak(name.to_owned().into_boxed_str()),
+        kind,
+        make: no_pixels,
+        pixels: OnceLock::from(pixels),
+        source,
+    }));
+    list.push(texture);
+    Some(texture)
+}
+
+/// A picture of `width` × `height` grey values stretched over a square of its larger side, at
+/// most `most` across (taking the nearest value); its side and values.
+fn stretched(width: usize, height: usize, grey: &[u8], most: usize) -> Option<(usize, Vec<u8>)> {
+    if width == 0 || height == 0 || grey.len() != width * height {
+        return None;
+    }
+    let out = width.max(height).min(most.max(1));
+    let mut pixels = Vec::with_capacity(out * out);
+    for j in 0..out {
+        let y = (j * height / out).min(height - 1);
+        for i in 0..out {
+            let x = (i * width / out).min(width - 1);
+            pixels.push(grey.get(y * width + x).copied().unwrap_or(0));
+        }
+    }
+    Some((out, pixels))
 }
 
 /// A picture of `width` × `height` grey values made square (centred on clear) and scaled down
@@ -491,7 +575,7 @@ mod tests {
                 assert!(t.sample(0.01, 0.01) < 0.05, "{}", t.id);
             }
         }
-        assert_eq!(of_kind(TextureKind::Shape).count(), 12);
+        assert_eq!(all().iter().filter(|t| t.kind == TextureKind::Shape).count(), 12);
     }
 
     #[test]

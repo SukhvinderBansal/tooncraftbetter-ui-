@@ -124,7 +124,8 @@ impl std::fmt::Display for BrushImportError {
 const TEXTURES: &str = "Textures";
 const TEXTURE_LIST: &str = "textures.json";
 
-/// Takes in the pictures kept in the brush folder `dir` (before its brushes, which name them).
+/// Takes in the pictures kept in the brush folder `dir` (before its brushes, which name them),
+/// each at the size it was kept.
 fn load_textures(dir: &std::path::Path) {
     let folder = dir.join(TEXTURES);
     let Some(list) = std::fs::read(folder.join(TEXTURE_LIST))
@@ -145,23 +146,31 @@ fn load_textures(dir: &std::path::Path) {
         } else {
             textures::TextureKind::Shape
         };
-        let Some((w, h, rgba)) =
-            std::fs::read(folder.join(file)).ok().and_then(|b| tooncraft_engine::projfile::png::decode(&b))
-        else {
+        let Some((w, h, grey)) = std::fs::read(folder.join(file)).ok().and_then(|b| pack::grey_picture(&b)) else {
             log::warn!("an imported picture can't be read: {file}");
             continue;
         };
-        if w != h {
-            continue;
-        }
-        let grey: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
-        textures::import(id, name, kind, w as usize, grey);
+        textures::import_picture(id, name, kind, w, h, grey);
     }
 }
 
-/// Keeps pictures taken in (an id, a name, a square's side and grey values) in the brush folder
-/// `dir`: each a picture file, and the list of them.
-fn keep_textures(dir: &std::path::Path, shapes: &[(String, String, usize, Vec<u8>)]) -> std::io::Result<()> {
+/// Takes in the pictures a file carried (those we don't have yet: one already there under the
+/// same id is kept as it is) and keeps them in the brush folder `dir`, each a grey picture file
+/// at its own size, and the list of them.
+fn take_in_textures(dir: Option<&std::path::Path>, pictures: &[pack::PackTexture]) {
+    let new: Vec<&pack::PackTexture> = pictures.iter().filter(|t| textures::find(&t.id).is_none()).collect();
+    for t in &new {
+        textures::import_picture(&t.id, &t.name, t.kind, t.width, t.height, t.grey.clone());
+    }
+    if let Some(dir) = dir
+        && !new.is_empty()
+        && let Err(e) = keep_textures(dir, &new)
+    {
+        log::warn!("keeping imported pictures in {}: {e}", dir.display());
+    }
+}
+
+fn keep_textures(dir: &std::path::Path, pictures: &[&pack::PackTexture]) -> std::io::Result<()> {
     let folder = dir.join(TEXTURES);
     std::fs::create_dir_all(&folder)?;
     let list_path = folder.join(TEXTURE_LIST);
@@ -170,17 +179,17 @@ fn keep_textures(dir: &std::path::Path, shapes: &[(String, String, usize, Vec<u8
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| v.get("textures").and_then(|t| t.as_array()).cloned())
         .unwrap_or_default();
-    for (id, name, side, grey) in shapes {
+    for t in pictures {
         let file: String =
-            id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+            t.id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let file = format!("{file}.png");
-        let side32 = u32::try_from(*side).unwrap_or(0);
-        let rgba: Vec<u8> = grey.iter().flat_map(|&v| [v, v, v, 255]).collect();
-        let png = tooncraft_engine::projfile::png::encode(side32, side32, &rgba)
+        let (w, h) = (u32::try_from(t.width).unwrap_or(0), u32::try_from(t.height).unwrap_or(0));
+        let png = tooncraft_engine::projfile::png::encode_grey(w, h, &t.grey)
             .ok_or_else(|| std::io::Error::other("a picture couldn't be packed"))?;
         crate::write_whole(&folder.join(&file), &png)?;
-        list.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
-        list.push(serde_json::json!({"id": id, "name": name, "kind": "shape", "file": file}));
+        list.retain(|e| e.get("id").and_then(|v| v.as_str()) != Some(t.id.as_str()));
+        let kind = if t.kind == textures::TextureKind::Grain { "grain" } else { "shape" };
+        list.push(serde_json::json!({"id": t.id, "name": t.name, "kind": kind, "file": file}));
     }
     let bytes =
         serde_json::to_vec_pretty(&serde_json::json!({"v": 1, "textures": list})).map_err(std::io::Error::other)?;
@@ -479,7 +488,7 @@ fn keep_library(st: &mut State) {
 
 impl Session {
     /// The brushes of a brush file of the common image editors' kind, as a collection named
-    /// `stem`; their tips become pictures, taken in and kept in the brush folder.
+    /// `stem`; their tips become pictures (taken in with the brushes).
     fn import_abr(&self, bytes: &[u8], stem: &str) -> Result<pack::Pack, BrushImportError> {
         use tooncraft_engine::brush::abr;
         let read = abr::read(bytes).map_err(|e| match e {
@@ -490,16 +499,8 @@ impl Session {
         if made.brushes.is_empty() {
             return Err(BrushImportError::NoBrushes);
         }
-        for (id, name, side, grey) in &made.shapes {
-            textures::import(id, name, textures::TextureKind::Shape, *side, grey.clone());
-        }
-        if let Some(dir) = self.with(|st| st.brush_dir.clone())
-            && let Err(e) = keep_textures(&dir, &made.shapes)
-        {
-            log::warn!("keeping imported pictures in {}: {e}", dir.display());
-        }
         let name = if stem.trim().is_empty() { "Unnamed".to_owned() } else { stem.trim().to_owned() };
-        Ok(pack::Pack { collection: Some(name), brushes: made.brushes })
+        Ok(pack::Pack { collection: Some(name), brushes: made.brushes, textures: made.shapes })
     }
 }
 
@@ -601,16 +602,20 @@ impl Session {
     }
 
     /// Import: a brush file (`.tsbrush`) or collection file (`.tsbrushes`) named `file_name`, its
-    /// brushes taken in with ids of their own.
+    /// brushes taken in with ids of their own as a collection at the end of the library, the
+    /// pictures it carries taken in beside them; or the common image editors' brush file, its
+    /// brushes a collection at the top.
     pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<(), BrushImportError> {
         let stem =
             std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let held = match pack::read(&bytes) {
-            Some(held) => held,
-            None => self.import_abr(&bytes, &stem)?,
+        let (held, at_top) = match pack::read(&bytes) {
+            Some(held) => (held, false),
+            None => (self.import_abr(&bytes, &stem)?, true),
         };
+        let dir = self.with(|st| st.brush_dir.clone());
+        take_in_textures(dir.as_deref(), &held.textures);
         self.with(|st| {
-            let done = st.editor.import_brushes(held, &stem);
+            let done = st.editor.import_brushes(held, &stem, at_top);
             keep_library(st);
             if done { Ok(()) } else { Err(BrushImportError::NoBrushes) }
         })
@@ -696,10 +701,13 @@ impl Session {
 
     /// Brush `index` of collection `collection` as a file to share, and its name.
     pub fn brush_file(&self, collection: u32, index: u32) -> Option<SharedFile> {
-        let b = self.edit(|e| e.library().get(collection as usize, index as usize).cloned())?;
+        let (b, c) = self.edit(|e| {
+            let c = e.library().collections.get(collection as usize)?;
+            Some((c.brushes.get(index as usize)?.clone(), (c.id.clone(), c.name.clone())))
+        })?;
         Some(SharedFile {
             name: share_name(&b.name, "Brush", "tsbrush"),
-            bytes: pack::write_brush(&b, crate::unix_now()),
+            bytes: pack::write_brush(&b, (&c.0, &c.1), crate::unix_now()),
         })
     }
 
@@ -826,7 +834,17 @@ impl Session {
 
     /// The edited brush's file (Share hands it to the system's share sheet).
     pub fn edited_brush_file(&self) -> Option<Vec<u8>> {
-        self.edit(|e| e.brush_edit().map(|b| pack::write_brush(&b.working, crate::unix_now())))
+        self.edit(|e| {
+            let b = e.brush_edit()?;
+            // in the collection it is kept in
+            let lib = e.library();
+            let c = lib.find(&b.working.id).and_then(|(c, _)| lib.collections.get(c));
+            let (id, name) = c.map_or_else(
+                || (tooncraft_engine::projfile::random_uuid(), String::new()),
+                |c| (c.id.clone(), c.name.clone()),
+            );
+            Some(pack::write_brush(&b.working, (&id, &name), crate::unix_now()))
+        })
     }
 
     /// Done (`keep`) puts the edited brush in the library; Cancel drops the changes.
@@ -1082,19 +1100,75 @@ mod tests {
         let lib = s.brush_library();
         assert_eq!((lib.shown, lib.collections[0].name.as_str(), lib.brushes.len()), (0, "Unnamed", 0));
         s.rename_collection(0, "Mine".into());
-        // a brush shared from one collection comes in at the top of the one shown
+        // a brush shared from a collection comes in as that collection holding it alone, at the
+        // end of the library, shown (as the app takes one in)
         let file = s.brush_file(shown + 1, 0).unwrap();
         assert!(file.name.ends_with(".tsbrush"));
+        let from = s.brush_library().collections[shown as usize + 1].name.clone();
         s.import_brushes(file.bytes, file.name).unwrap();
-        assert_eq!(s.brush_library().brushes.len(), 1);
-        // a collection shared comes in as a collection of its own
+        let lib = s.brush_library();
+        let last = lib.collections.len() - 1;
+        assert_eq!((lib.shown as usize, lib.collections[last].name.clone(), lib.brushes.len()), (last, from, 1));
+        // a collection shared comes in as a collection of its own, at the end too
         let set = s.collection_file(1).unwrap();
         assert_eq!(set.name, "Sketching.tsbrushes");
         s.import_brushes(set.bytes, set.name).unwrap();
         let lib = s.brush_library();
-        assert_eq!((lib.shown, lib.collections[0].name.as_str()), (0, "Sketching"));
+        let last = lib.collections.len() - 1;
+        assert_eq!((lib.shown as usize, lib.collections[last].name.as_str()), (last, "Sketching"));
         assert_eq!(lib.brushes.len(), 4);
         assert_eq!(s.import_brushes(b"not a brush".to_vec(), "x.tsbrush".into()), Err(BrushImportError::NoBrushes));
+    }
+
+    #[test]
+    fn a_brush_files_pictures_come_in_with_it_and_are_kept_at_their_own_size() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-brush-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        s.open_brush_library();
+        // a file shaped as the app shares one, carrying a 6 × 2 shape no one has yet and our round
+        let id = format!("test.core.blot.{}", std::process::id());
+        let blot: Vec<u8> = (0..12).map(|k| if k % 6 < 3 { 255 } else { 40 }).collect();
+        let mut b = tooncraft_engine::brush::BrushSettings::new_brush();
+        b.id = "B1".into();
+        b.name = "Blotter".into();
+        b.shape.clone_from(&id);
+        let lib = serde_json::json!({"v": 1, "collections": [], "textures": [
+            {"v": 1, "id": id, "name": "", "ty": 0, "rs": {"w": 6, "h": 2}},
+            {"v": 1, "id": tooncraft_engine::brush::ROUND_SHAPE, "name": "Round", "ty": 0, "rs": {"w": 256, "h": 256}}]});
+        let data = serde_json::json!({"v": 1, "id": "C1", "name": "Blots", "brushes": ["B1"]});
+        let mut zip = tooncraft_engine::projfile::ZipWriter::new(0);
+        zip.file("C1/lib", lib.to_string().as_bytes());
+        zip.file("C1/data", data.to_string().as_bytes());
+        zip.file("C1/Brushes/B1", tooncraft_engine::brush::file::write(&b).to_string().as_bytes());
+        let png = tooncraft_engine::projfile::png::encode_grey(6, 2, &blot).unwrap();
+        zip.file(&format!("C1/Textures/{id}"), &png);
+        let other = tooncraft_engine::projfile::png::encode_grey(1, 1, &[7]).unwrap();
+        zip.file(&format!("C1/Textures/{}", tooncraft_engine::brush::ROUND_SHAPE), &other);
+        s.import_brushes(zip.finish(), "Blots.tsbrush".into()).unwrap();
+        // the picture taken in as it came; our own round, already here, left as it is
+        let t = textures::find(&id).unwrap();
+        assert_eq!(t.source(), (6, 2, blot.as_slice()));
+        assert_eq!(textures::find(tooncraft_engine::brush::ROUND_SHAPE).unwrap().source().0, 256);
+        let lib = s.brush_library();
+        let last = lib.collections.len() - 1;
+        assert_eq!((lib.shown as usize, lib.collections[last].name.as_str()), (last, "Blots"));
+        let shape = s.edit(|e| e.library().get(last, 0).map(|b| b.shape.clone())).unwrap();
+        assert_eq!(shape, id);
+        // kept in the brush folder at its own size, listed
+        let listed = std::fs::read_to_string(dir.join(TEXTURES).join(TEXTURE_LIST)).unwrap();
+        assert!(listed.contains(&id) && !listed.contains(tooncraft_engine::brush::ROUND_SHAPE));
+        let file: String =
+            id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        let kept = std::fs::read(dir.join(TEXTURES).join(format!("{file}.png"))).unwrap();
+        assert_eq!(pack::grey_picture(&kept).unwrap(), (6, 2, blot.clone()));
+        // shared again, it goes out as it came in
+        let out = s.brush_file(last as u32, 0).unwrap();
+        let back = pack::read(&out.bytes).unwrap();
+        let mine = back.textures.iter().find(|p| p.id == id).unwrap();
+        assert_eq!((mine.width, mine.height, &mine.grey), (6, 2, &blot));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

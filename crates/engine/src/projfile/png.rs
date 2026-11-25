@@ -1,17 +1,29 @@
-//! PNG pictures: written as 8-bit RGBA (straight alpha), each row unfiltered, deflated; read back
-//! (8-bit grey, grey and alpha, RGB, RGBA or palette, not interlaced) for the projects' thumbnails.
+//! PNG pictures: written as 8-bit RGBA (straight alpha) or 8-bit grey, each row unfiltered,
+//! deflated; read back (8-bit grey, grey and alpha, RGB, RGBA or palette, not interlaced) for the
+//! projects' thumbnails and the brushes' pictures.
 
 use super::zip::crc32;
 
 /// `rgba` (`width` × `height`, straight alpha, row by row) as a PNG file; none when the pixels
 /// don't fill the size.
 pub fn encode(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    let row = (width as usize).checked_mul(4)?;
-    if width == 0 || height == 0 || rgba.len() != row.checked_mul(height as usize)? {
+    encode_as(width, height, rgba, 6, 4)
+}
+
+/// `grey` (`width` × `height` 8-bit values, row by row) as a grey PNG file; none when the values
+/// don't fill the size.
+pub fn encode_grey(width: u32, height: u32, grey: &[u8]) -> Option<Vec<u8>> {
+    encode_as(width, height, grey, 0, 1)
+}
+
+/// `values` of colour type `colour` (`channels` bytes a pixel) as a PNG file.
+fn encode_as(width: u32, height: u32, values: &[u8], colour: u8, channels: usize) -> Option<Vec<u8>> {
+    let row = (width as usize).checked_mul(channels)?;
+    if width == 0 || height == 0 || values.len() != row.checked_mul(height as usize)? {
         return None;
     }
     let mut raw = Vec::with_capacity((row + 1) * height as usize);
-    for line in rgba.chunks_exact(row) {
+    for line in values.chunks_exact(row) {
         raw.push(0); // no filter
         raw.extend_from_slice(line);
     }
@@ -19,7 +31,7 @@ pub fn encode(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 bits, RGBA, deflate, no filter method, no interlace
+    ihdr.extend_from_slice(&[8, colour, 0, 0, 0]); // 8 bits, deflate, no filter method, no interlace
     chunk(&mut out, b"IHDR", &ihdr);
     chunk(&mut out, b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
     chunk(&mut out, b"IEND", &[]);

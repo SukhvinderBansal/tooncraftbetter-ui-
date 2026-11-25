@@ -172,8 +172,15 @@ pub fn read(v: &Value) -> Option<BrushSettings> {
             // its blend mode is how it combines with the first brush, kept above
             d.blend_mode = BlendMode::Normal;
             d.dual = None;
+            // its size against the first is the first brush's to keep (below)
+            d.relative_dual_size = 1.0;
             Box::new(d)
         });
+        // the second brush's size against the first is kept with the second brush (we keep it
+        // with the first)
+        if let Some(r) = f64_at(d, "relativeDualBrushSize") {
+            Setting::RelativeDualSize.set(&mut b, r as f32);
+        }
     }
     b.extra = obj.iter().filter(|(k, _)| !known(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     Some(b.clamped())
@@ -184,12 +191,15 @@ fn number(x: f32) -> Value {
     if x.fract() == 0.0 && x.abs() < 1e9 { json!(x as i64) } else { json!(f64::from(x)) }
 }
 
-/// A brush's JSON document.
+/// A brush's JSON document. The size of its second brush against it goes with the second brush,
+/// as the app keeps it.
 pub fn write(b: &BrushSettings) -> Value {
-    write_with(b, b.blend_mode)
+    write_with(b, b.blend_mode, None)
 }
 
-fn write_with(b: &BrushSettings, blend_mode: BlendMode) -> Value {
+/// `b`'s document laid with `blend_mode`; `relative`: the size against the first brush, written
+/// for a second brush (a first brush has none of its own).
+fn write_with(b: &BrushSettings, blend_mode: BlendMode, relative: Option<f32>) -> Value {
     let mut m = Map::new();
     m.insert("v".into(), json!(VERSION));
     m.insert("id".into(), json!(b.id));
@@ -216,7 +226,12 @@ fn write_with(b: &BrushSettings, blend_mode: BlendMode) -> Value {
     m.insert("vectorLineCap".into(), json!(cap));
     m.insert("vectorLineJoin".into(), json!(join));
     for (key, s) in NUMBERS {
-        m.insert(key.into(), number(s.get(b)));
+        let v = match (s, relative) {
+            (Setting::RelativeDualSize, None) => continue,
+            (Setting::RelativeDualSize, Some(r)) => r,
+            _ => s.get(b),
+        };
+        m.insert(key.into(), number(v));
     }
     for (key, s) in SWITCHES {
         m.insert(key.into(), json!(s.get(b)));
@@ -224,7 +239,7 @@ fn write_with(b: &BrushSettings, blend_mode: BlendMode) -> Value {
     let opts: Map<String, Value> = SMOOTHING.iter().map(|(k, s)| ((*k).to_owned(), json!(s.get(b)))).collect();
     m.insert("smoothingOptions".into(), Value::Object(opts));
     if let Some(d) = &b.dual {
-        m.insert("dualBrushSettings".into(), write_with(d, b.dual_blend_mode));
+        m.insert("dualBrushSettings".into(), write_with(d, b.dual_blend_mode, Some(b.relative_dual_size)));
     }
     for (k, v) in &b.extra {
         m.entry(k.clone()).or_insert_with(|| v.clone());
@@ -297,6 +312,22 @@ mod tests {
         assert!(!b.catch_up);
         assert_eq!(write(&b)["somethingNew"], json!([1, 2]));
         assert!(read(&json!([1])).is_none());
+    }
+
+    #[test]
+    fn the_second_brushs_relative_size_is_kept_with_the_second_brush() {
+        // as the app writes a dual brush: the relative size only inside `dualBrushSettings`
+        let v = json!({"v": 3, "id": "x", "name": "Dual", "spacing": 0.25,
+            "dualBrushSettings": {"spacing": 0.4, "blendMode": 2, "relativeDualBrushSize": 0.5}});
+        let b = read(&v).unwrap();
+        assert!((b.relative_dual_size - 0.5).abs() < 1e-6);
+        assert_eq!(b.dual_blend_mode, BlendMode::Darken);
+        let w = write(&b);
+        assert!(w.get("relativeDualBrushSize").is_none());
+        assert_eq!(w["dualBrushSettings"]["relativeDualBrushSize"], json!(0.5));
+        assert_eq!(read(&w), Some(b));
+        // a brush without a second one writes none
+        assert!(write(&BrushSettings::new_brush()).get("relativeDualBrushSize").is_none());
     }
 
     #[test]

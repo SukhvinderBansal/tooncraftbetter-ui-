@@ -1,22 +1,40 @@
-//! Brushes and brush collections as files to share and import: a zip holding one folder, with the
-//! library's list (`lib`), the brush or the collection (`data`), and a collection's brushes
-//! (`Brushes/<id>`), each a JSON document. Reading takes that, a brush's or a collection's plain
-//! JSON, or anything close: whatever brushes can be found.
+//! Brushes and brush collections as files to share and import: a zip holding one folder named by
+//! the collection's id (also for a single brush, then its collection listing it alone), with the
+//! library's list of the pictures inside (`lib`), the collection (`data`), its brushes
+//! (`Brushes/<id>`), each a JSON document, and the pictures their shapes and grains name
+//! (`Textures/<id>`, grey PNG files, white = paint) at their own sizes. Reading takes that, a
+//! brush's or a collection's plain JSON, or anything close: whatever brushes and pictures can be
+//! found.
 
 use serde_json::{Value, json};
 
 use super::BrushSettings;
 use super::file;
-use crate::projfile::{ZipReader, ZipWriter};
+use super::textures::{self, TextureKind};
+use crate::projfile::{ZipReader, ZipWriter, png};
 
 /// The most bytes a brush file may hold to be read.
 pub const MAX_FILE: usize = 64 << 20;
 
-/// What a brush file holds: its brushes, in order, and the collection's name if it is one.
+/// A picture a brush file carries: its id (the one brushes name it by), its name, what it is
+/// for, and its grey values (white = paint), `width` × `height`, row by row.
 #[derive(Clone, Debug, PartialEq)]
+pub struct PackTexture {
+    pub id: String,
+    pub name: String,
+    pub kind: TextureKind,
+    pub width: usize,
+    pub height: usize,
+    pub grey: Vec<u8>,
+}
+
+/// What a brush file holds: its brushes, in order, the collection's name if it is one, and the
+/// pictures it carries.
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Pack {
     pub collection: Option<String>,
     pub brushes: Vec<BrushSettings>,
+    pub textures: Vec<PackTexture>,
 }
 
 /// Whether a JSON document is a collection (it lists its brushes) rather than a brush.
@@ -31,17 +49,14 @@ fn is_brush(v: &Value) -> bool {
         && ["spacing", "brushMode", "flow", "shapeTexture", "maxSize"].iter().any(|k| v.get(k).is_some())
 }
 
-/// A brush's file to share: its folder named by its id.
-pub fn write_brush(b: &BrushSettings, unix_seconds: i64) -> Vec<u8> {
-    let folder = folder_name(&b.id);
-    let mut zip = ZipWriter::new(unix_seconds);
-    zip.folder(&folder);
-    zip.file(&format!("{folder}/lib"), json!({"v": 1, "textures": []}).to_string().as_bytes());
-    zip.file(&format!("{folder}/data"), file::write(b).to_string().as_bytes());
-    zip.finish()
+/// Brush `b` of the collection `(id, name)` as a file to share: the collection's folder listing
+/// it alone.
+pub fn write_brush(b: &BrushSettings, collection: (&str, &str), unix_seconds: i64) -> Vec<u8> {
+    write_collection(collection.0, collection.1, std::slice::from_ref(b), unix_seconds)
 }
 
-/// A collection's file to share: its list, and each brush under `Brushes/`.
+/// A collection's file to share: its list, each brush under `Brushes/` and the pictures they
+/// name under `Textures/`.
 pub fn write_collection(id: &str, name: &str, brushes: &[BrushSettings], unix_seconds: i64) -> Vec<u8> {
     let folder = folder_name(id);
     let entry = file::CollectionFile {
@@ -49,15 +64,58 @@ pub fn write_collection(id: &str, name: &str, brushes: &[BrushSettings], unix_se
         name: name.to_owned(),
         brushes: brushes.iter().map(|b| b.id.clone()).collect(),
     };
+    let pictures = pictures_of(brushes);
+    let listed: Vec<Value> = pictures
+        .iter()
+        .map(|t| {
+            let (w, h, _) = t.source();
+            json!({"v": 1, "id": t.id, "name": t.name, "ty": kind_raw(t.kind), "rs": {"w": w, "h": h}})
+        })
+        .collect();
     let mut zip = ZipWriter::new(unix_seconds);
-    zip.folder(&folder);
-    zip.file(&format!("{folder}/lib"), json!({"v": 1, "collections": [id], "textures": []}).to_string().as_bytes());
+    let lib = json!({"v": 1, "collections": [], "textures": listed});
+    zip.file(&format!("{folder}/lib"), lib.to_string().as_bytes());
     zip.file(&format!("{folder}/data"), file::write_collection(&entry).to_string().as_bytes());
-    zip.folder(&format!("{folder}/Brushes"));
     for b in brushes {
         zip.file(&format!("{folder}/Brushes/{}", folder_name(&b.id)), file::write(b).to_string().as_bytes());
     }
+    for t in pictures {
+        let (w, h, grey) = t.source();
+        let (Ok(w32), Ok(h32)) = (u32::try_from(w), u32::try_from(h)) else { continue };
+        if let Some(bytes) = png::encode_grey(w32, h32, grey) {
+            zip.file(&format!("{folder}/Textures/{}", folder_name(t.id)), &bytes);
+        }
+    }
     zip.finish()
+}
+
+/// The pictures `brushes` name, each once, in the order they come: each brush's shape and grain,
+/// then its second brush's; those we don't have are left out.
+fn pictures_of(brushes: &[BrushSettings]) -> Vec<&'static textures::BrushTexture> {
+    let mut out: Vec<&'static textures::BrushTexture> = Vec::new();
+    for b in brushes {
+        let mut named = vec![(b.shape.as_str(), TextureKind::Shape), (b.grain.as_str(), TextureKind::Grain)];
+        if let Some(d) = &b.dual {
+            named.push((d.shape.as_str(), TextureKind::Shape));
+            named.push((d.grain.as_str(), TextureKind::Grain));
+        }
+        for (id, kind) in named {
+            if let Some(t) = textures::find(id).filter(|t| t.kind == kind)
+                && !out.iter().any(|o| o.id == t.id)
+            {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// A picture's kind as the library's list keeps it.
+fn kind_raw(kind: TextureKind) -> i64 {
+    match kind {
+        TextureKind::Shape => 0,
+        TextureKind::Grain => 1,
+    }
 }
 
 /// A name for a folder or entry from an id: its letters, digits, dots, dashes and underscores.
@@ -80,7 +138,7 @@ pub fn read(bytes: &[u8]) -> Option<Pack> {
                 // a collection without its brushes holds nothing to import
                 None
             } else if is_brush(&v) {
-                file::read(&v).map(|b| Pack { collection: None, brushes: vec![b] })
+                file::read(&v).map(|b| Pack { brushes: vec![b], ..Pack::default() })
             } else {
                 None
             }
@@ -89,9 +147,75 @@ pub fn read(bytes: &[u8]) -> Option<Pack> {
     (!pack.brushes.is_empty()).then_some(pack)
 }
 
+/// A picture file's grey values (white = paint): grey as it is, colours by their brightness,
+/// times their opacity. Its width, height and values.
+pub fn grey_picture(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let (w, h, rgba) = png::decode(bytes)?;
+    let grey = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[r, g, b, a]| {
+            let lum = (u32::from(*r) * 77 + u32::from(*g) * 150 + u32::from(*b) * 29 + 128) >> 8;
+            ((lum * u32::from(*a) + 127) / 255).min(255) as u8
+        })
+        .collect();
+    Some((w as usize, h as usize, grey))
+}
+
+/// The pictures in a brush file: those its list names, each read from `Textures/<id>` (or with a
+/// `.png` ending) in the folder the list is in; without a list, every picture under a `Textures`
+/// folder, taken for a shape.
+fn read_pictures(zip: &ZipReader, names: &[String]) -> Vec<PackTexture> {
+    let json = |name: &str| zip.read(name).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let lib =
+        names.iter().filter(|n| n.rsplit('/').next() == Some("lib")).min_by_key(|n| n.matches('/').count()).cloned();
+    let base = lib.as_deref().and_then(|l| l.rsplit_once('/')).map_or(String::new(), |(b, _)| format!("{b}/"));
+    let listed = lib.as_deref().and_then(json);
+    let picture_at = |id: &str| -> Option<(usize, usize, Vec<u8>)> {
+        let safe = folder_name(id);
+        [format!("{base}Textures/{id}"), format!("{base}Textures/{safe}"), format!("{base}Textures/{id}.png")]
+            .iter()
+            .find_map(|n| zip.read(n))
+            .and_then(|b| grey_picture(&b))
+    };
+    let mut out: Vec<PackTexture> = Vec::new();
+    match listed.as_ref().and_then(|l| l.get("textures")).and_then(Value::as_array) {
+        Some(list) => {
+            for t in list {
+                let Some(id) = t.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else { continue };
+                if out.iter().any(|o| o.id == id) {
+                    continue;
+                }
+                let kind = if t.get("ty").and_then(Value::as_i64) == Some(1) {
+                    TextureKind::Grain
+                } else {
+                    TextureKind::Shape
+                };
+                let name = t.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if let Some((width, height, grey)) = picture_at(id) {
+                    out.push(PackTexture { id: id.to_owned(), name, kind, width, height, grey });
+                }
+            }
+        }
+        None => {
+            for n in names.iter().filter(|n| n.split('/').rev().nth(1) == Some("Textures")) {
+                let file = n.rsplit('/').next().unwrap_or_default();
+                let id = file.strip_suffix(".png").unwrap_or(file);
+                if let Some((width, height, grey)) = zip.read(n).and_then(|b| grey_picture(&b)) {
+                    let (id, name, kind) = (id.to_owned(), String::new(), TextureKind::Shape);
+                    out.push(PackTexture { id, name, kind, width, height, grey });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn read_zip(zip: &ZipReader) -> Option<Pack> {
     let json = |name: &str| zip.read(name).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let names: Vec<String> = zip.names().filter(|n| !n.ends_with('/')).map(str::to_owned).collect();
+    let textures = read_pictures(zip, &names);
     // the brushes under a Brushes folder, by the name of their entry
     let mut found: Vec<(String, BrushSettings)> = names
         .iter()
@@ -119,12 +243,12 @@ fn read_zip(zip: &ZipReader) -> Option<Pack> {
                 }
             }
             brushes.extend(found.into_iter().map(|(_, b)| b));
-            Some(Pack { collection: Some(c.name), brushes })
+            Some(Pack { collection: Some(c.name), brushes, textures })
         }
         Some(v) if is_brush(&v) => {
             let mut brushes: Vec<BrushSettings> = file::read(&v).into_iter().collect();
             brushes.extend(found.into_iter().map(|(_, b)| b));
-            Some(Pack { collection: None, brushes })
+            Some(Pack { collection: None, brushes, textures })
         }
         _ => {
             // no list: any brush in it
@@ -132,58 +256,10 @@ fn read_zip(zip: &ZipReader) -> Option<Pack> {
             if brushes.is_empty() {
                 brushes = names.iter().filter_map(|n| json(n).filter(is_brush).and_then(|v| file::read(&v))).collect();
             }
-            Some(Pack { collection: None, brushes })
+            Some(Pack { collection: None, brushes, textures })
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn brush(id: &str, name: &str, spacing: f32) -> BrushSettings {
-        let mut b = BrushSettings::new_brush();
-        b.id = id.into();
-        b.name = name.into();
-        b.spacing = spacing;
-        b
-    }
-
-    #[test]
-    fn a_brush_and_a_collection_read_back_as_shared() {
-        let b = brush("tooncraft.brush.a", "Ink", 0.3);
-        let one = read(&write_brush(&b, 1_700_000_000)).unwrap();
-        assert_eq!(one, Pack { collection: None, brushes: vec![b.clone()] });
-        let c = brush("c-2", "Chalk", 0.5);
-        let two = read(&write_collection("my.set", "My Set", &[c.clone(), b.clone()], 0)).unwrap();
-        assert_eq!(two.collection.as_deref(), Some("My Set"));
-        assert_eq!(two.brushes, vec![c, b]);
-        // the archive holds one folder of the list, the collection and its brushes
-        let bytes = write_collection("my.set", "My Set", &[brush("x", "X", 0.1)], 0);
-        let zip = ZipReader::new(&bytes).unwrap();
-        let names: Vec<&str> = zip.names().collect();
-        assert_eq!(names, ["my.set/", "my.set/lib", "my.set/data", "my.set/Brushes/", "my.set/Brushes/x"]);
-    }
-
-    #[test]
-    fn plain_json_and_odd_archives_are_read_leniently() {
-        let b = brush("p", "Plain", 0.2);
-        let plain = read(file::write(&b).to_string().as_bytes()).unwrap();
-        assert_eq!(plain.brushes, vec![b.clone()]);
-        // a collection's list alone, something else, damaged bytes: nothing
-        let list = file::write_collection(&file::CollectionFile {
-            id: "c".into(),
-            name: "C".into(),
-            brushes: vec!["p".into()],
-        });
-        assert!(read(list.to_string().as_bytes()).is_none());
-        assert!(read(br#"{"colors": []}"#).is_none());
-        assert!(read(b"PK\x03\x04 nonsense").is_none());
-        assert!(read(&[]).is_none());
-        // an archive of brushes with no list still gives its brushes
-        let mut zip = ZipWriter::new(0);
-        zip.file("loose/one", file::write(&b).to_string().as_bytes());
-        zip.file("loose/notes.txt", b"hello");
-        assert_eq!(read(&zip.finish()).unwrap().brushes, vec![b]);
-    }
-}
+mod tests;

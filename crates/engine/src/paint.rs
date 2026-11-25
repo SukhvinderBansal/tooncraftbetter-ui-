@@ -63,7 +63,7 @@ impl Look {
             anti_aliasing: b.anti_aliasing,
             grain: (grain.side() > 1).then_some(grain),
             grain_per_stroke: b.grain_mode == GrainMode::PerStroke,
-            grain_tile: grain.side().max(1) as f32 * b.grain_scale.clamp(0.1, 10.0),
+            grain_tile: grain.tile() as f32 * b.grain_scale.clamp(0.1, 10.0),
             grain_inverted: b.grain_inverted,
             brightness: b.grain_brightness.clamp(-1.0, 1.0),
             contrast: b.grain_contrast.clamp(-1.0, 1.0),
@@ -100,7 +100,7 @@ impl Look {
         let (dx, dy) = (px - dab.x, py - dab.y);
         let u = ((dx * cos + dy * sin) / r + 1.0) / 2.0;
         let v = ((-dx * sin + dy * cos) / r + 1.0) / 2.0;
-        let side = grain.side().max(1) as f32;
+        let side = grain.tile() as f32;
         let m = dab.grain_movement.clamp(0.0, 1.0);
         ((1.0 - m) * u * side + m * px, (1.0 - m) * v * side + m * py)
     }

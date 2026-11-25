@@ -1220,8 +1220,8 @@ impl Editor {
     }
 
     /// Takes in what a brush file held (see [`BrushLibrary::import`]) and shows where it landed.
-    pub fn import_brushes(&mut self, held: tooncraft_engine::brush::pack::Pack, file_stem: &str) -> bool {
-        let Some((c, _)) = self.library.import(held, file_stem, self.shown_collection()) else { return false };
+    pub fn import_brushes(&mut self, held: tooncraft_engine::brush::pack::Pack, file_stem: &str, at_top: bool) -> bool {
+        let Some((c, _)) = self.library.import(held, file_stem, self.shown_collection(), at_top) else { return false };
         self.shown_collection = c;
         self.library_edited();
         true

@@ -377,9 +377,10 @@ impl BrushLibrary {
     }
 
     /// Adds what a brush file held, each brush with an id of its own: a collection as a new one
-    /// at the top of the library (named as it was, or `file_stem`), brushes alone at the top of
-    /// collection `into`. Where the first brush landed.
-    pub fn import(&mut self, held: pack::Pack, file_stem: &str, into: usize) -> Option<(usize, usize)> {
+    /// (named as it was, or `file_stem`) at the top of the library (`at_top`: the common image
+    /// editors' brush files) or at its end (brush and collection files), brushes alone at the top
+    /// of collection `into`. Where the first brush landed.
+    pub fn import(&mut self, held: pack::Pack, file_stem: &str, into: usize, at_top: bool) -> Option<(usize, usize)> {
         let mut brushes = held.brushes;
         if brushes.is_empty() {
             return None;
@@ -397,8 +398,9 @@ impl BrushLibrary {
                 } else {
                     UNNAMED.to_owned()
                 };
+                let at = if at_top { 0 } else { self.collections.len() };
                 self.collections.insert(
-                    0,
+                    at,
                     Collection {
                         id: tooncraft_engine::projfile::random_uuid(),
                         name,
@@ -406,7 +408,7 @@ impl BrushLibrary {
                         brushes,
                     },
                 );
-                Some((0, 0))
+                Some((at, 0))
             }
             None => {
                 let c = into.min(self.collections.len().checked_sub(1)?);
@@ -628,15 +630,25 @@ mod tests {
     fn imported_brushes_and_collections_land_with_ids_of_their_own() {
         let mut lib = BrushLibrary::defaults();
         let b = lib.get(0, 0).unwrap().clone();
-        let one = pack::Pack { collection: None, brushes: vec![b.clone()] };
-        assert_eq!(lib.import(one, "x", 1), Some((1, 0)));
+        let one = pack::Pack { brushes: vec![b.clone()], ..pack::Pack::default() };
+        assert_eq!(lib.import(one, "x", 1, false), Some((1, 0)));
         assert_eq!(lib.get(1, 0).unwrap().name, b.name);
         assert_ne!(lib.get(1, 0).unwrap().id, b.id);
-        let set = pack::Pack { collection: Some(String::new()), brushes: vec![b.clone(), b] };
-        assert_eq!(lib.import(set, "Inks", 1), Some((0, 0)));
+        // a collection from the common image editors' file goes on top
+        let set = pack::Pack {
+            collection: Some(String::new()),
+            brushes: vec![b.clone(), b.clone()],
+            ..pack::Pack::default()
+        };
+        assert_eq!(lib.import(set, "Inks", 1, true), Some((0, 0)));
         assert_eq!((lib.collections[0].name.as_str(), lib.collections[0].brushes.len()), ("Inks", 2));
         assert_ne!(lib.collections[0].brushes[0].id, lib.collections[0].brushes[1].id);
-        assert_eq!(lib.import(pack::Pack { collection: None, brushes: Vec::new() }, "", 0), None);
+        // one from a brush or collection file at the end, as the app puts it
+        let n = lib.collections.len();
+        let shared = pack::Pack { collection: Some("Shared".into()), brushes: vec![b], ..pack::Pack::default() };
+        assert_eq!(lib.import(shared, "file", 0, false), Some((n, 0)));
+        assert_eq!(lib.collections[n].name, "Shared");
+        assert_eq!(lib.import(pack::Pack::default(), "", 0, false), None);
     }
 
     #[test]

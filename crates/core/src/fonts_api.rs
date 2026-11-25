@@ -893,4 +893,107 @@ mod tests {
         }
         fonts::set_languages(Vec::new());
     }
+
+    /// Right-to-left text and emoji on this machine's own fonts (`cargo test -p tooncraft-core
+    /// --lib -- --ignored rtl_and_emoji_on_this_machine --nocapture`; `TC_SHOT` names a PNG file
+    /// to draw them into): the Arabic letters' joined forms, each emoji's coloured pixels by size,
+    /// the time taken.
+    #[test]
+    #[ignore = "reads the machine's own fonts"]
+    fn rtl_and_emoji_on_this_machine() {
+        use tooncraft_engine::colour::Rgba;
+        use tooncraft_engine::raster::Raster;
+        use tooncraft_engine::text::layout::{Setting, draw, lay_out};
+        let s = Session::new();
+        s.use_system_fonts();
+        let font = fonts::resolve("System Font Regular").unwrap();
+        let setting = |size: f32| Setting {
+            size,
+            letter_spacing: 0.0,
+            line_spacing: 1.0,
+            wrap: None,
+            align: tooncraft_engine::text::TextAlign::Left,
+            stroke: 0.0,
+        };
+        let lines = [
+            "Hello \u{05E9}\u{05DC}\u{05D5}\u{05DD} (\u{05E2}\u{05D5}\u{05DC}\u{05DD}) 123!",
+            "\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629} \u{0644}\u{0627} [\u{0628}\u{0628}\u{0628}] 2025",
+            "\u{05E9}\u{05DC}\u{05D5}\u{05DD} world \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} 42",
+            "Emoji \u{1F600}\u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} 1\u{FE0F}\u{20E3} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{1F1EF}\u{1F1F5} \u{2713}",
+        ];
+        let text = lines.join("\n");
+        let started = std::time::Instant::now();
+        let l = lay_out(&text, &font, &setting(48.0));
+        println!("laid out in {:?} (first, faces read)", started.elapsed());
+        let started = std::time::Instant::now();
+        let l2 = lay_out(&text, &font, &setting(48.0));
+        println!("again in {:?}", started.elapsed());
+        assert_eq!(l, l2);
+        for (k, line) in l.lines.iter().enumerate() {
+            let faces: Vec<String> = line
+                .glyphs
+                .iter()
+                .map(|g| l.faces.get(usize::from(g.face)).map_or("-".into(), |f| f.entry.family.clone()))
+                .collect();
+            let mut runs: Vec<(String, usize)> = Vec::new();
+            for f in faces {
+                match runs.last_mut() {
+                    Some((g, n)) if *g == f => *n += 1,
+                    _ => runs.push((f, 1)),
+                }
+            }
+            println!("line {k} (rtl {}): {} glyphs, {runs:?}", line.rtl, line.glyphs.len());
+        }
+        // the Arabic line: glyphs that aren't what the characters map to (joined forms, ligatures)
+        let arabic = &l.lines[1];
+        let mut changed = 0;
+        for g in &arabic.glyphs {
+            let entry = l.faces[usize::from(g.face)].entry;
+            let face = entry.face().unwrap();
+            let c = text[g.byte..].chars().next().unwrap();
+            if face.glyph_index(c).map(|x| x.0) != Some(g.id) {
+                changed += 1;
+            }
+        }
+        println!("Arabic line: {} glyphs, {changed} in joined or ligature forms", arabic.glyphs.len());
+        // each emoji alone at several sizes: its coloured pixels
+        for e in ["\u{1F600}", "\u{2764}\u{FE0F}", "\u{1F44D}\u{1F3FD}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"]
+        {
+            let mut counts = Vec::new();
+            for size in [16.0f32, 32.0, 64.0, 128.0, 256.0] {
+                let laid = lay_out(e, &font, &setting(size));
+                let b = laid.bounds();
+                let mut r = Raster::new((b.x1 + size as i32).max(1) as u32, (b.y1 + 8).max(1) as u32);
+                let started = std::time::Instant::now();
+                draw(&mut r, &laid, Rgba::BLACK, Rgba::TRANSPARENT);
+                let took = started.elapsed();
+                let mut n = 0;
+                for y in 0..r.height() {
+                    for x in 0..r.width() {
+                        let p = r.pixel(x, y);
+                        if p[3] > 128 && p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) > 60 {
+                            n += 1;
+                        }
+                    }
+                }
+                counts.push((size, laid.lines[0].glyphs.len(), n, took));
+            }
+            println!("{e:?}: (size, glyphs, coloured pixels, drawn in) {counts:?}");
+        }
+        if let Some(path) = std::env::var_os("TC_SHOT") {
+            let b = l.bounds();
+            let (w, h) = ((b.x1 + 20) as u32, (b.y1 + 20) as u32);
+            let mut r = Raster::new(w, h);
+            r.paste(0, 0, w, h, &[255u8; 4].repeat((w * h) as usize));
+            let m = tooncraft_engine::geom::Affine::translate(tooncraft_engine::geom::Vec2::new(10.0, 10.0));
+            tooncraft_engine::text::layout::draw_mapped(
+                &mut r,
+                &l,
+                (Rgba::new(0.1, 0.1, 0.4, 1.0), Rgba::TRANSPARENT),
+                m,
+            );
+            let px = r.read_rect(tooncraft_engine::geom::IRect::from_size(w, h));
+            std::fs::write(path, tooncraft_engine::projfile::png::encode(w, h, &px).unwrap()).unwrap();
+        }
+    }
 }

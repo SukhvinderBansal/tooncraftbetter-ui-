@@ -508,7 +508,7 @@ impl Editor {
         let Some(t) = self.current_drawing().and_then(|d| d.layers.get(i)).and_then(|l| l.text.as_ref()) else {
             return 0;
         };
-        t.laid.index_at(back.apply(at), &characters(&t.text)).min(t.text.len())
+        t.laid.index_at(back.apply(at)).min(t.text.len())
     }
 
     /// Where a tap at screen point `at` (caret place `index`) on layer `i`'s box puts the menu:
@@ -616,7 +616,10 @@ impl Editor {
         self.replace_text(a.min(other), a.max(other), "", false)
     }
 
-    /// Moves the caret (`extend`: the selection's other end stays).
+    /// Moves the caret (`extend`: the selection's other end stays). Left and right go by the
+    /// direction of the character after the caret: back and on in left-to-right text, on and back
+    /// in right-to-left text (at a line's end, as left to right); a selection closed by them closes
+    /// at its end on that side.
     pub fn text_move(&mut self, to: TextMove, extend: bool) -> bool {
         let Some((e, i)) = self.text_edit_index() else { return false };
         let Some(t) = self.current_drawing().and_then(|d| d.layers.get(i)).and_then(|l| l.text.as_ref()) else {
@@ -626,11 +629,23 @@ impl Editor {
         let laid = &t.laid;
         let (lo, hi) = (e.caret.min(e.anchor), e.caret.max(e.anchor));
         let line = |at: usize| laid.lines.get(laid.caret_line(at));
+        // the selection's end seen further left: the one on an earlier line, else the one with
+        // the smaller caret place
+        let left_end = || match (laid.caret(lo), laid.caret(hi)) {
+            (Some((xl, tl, _)), Some((xh, th, _))) if tl == th && xh < xl => hi,
+            _ => lo,
+        };
         let caret = match to {
-            TextMove::Left if lo != hi && !extend => lo,
-            TextMove::Right if lo != hi && !extend => hi,
-            TextMove::Left => stops.iter().copied().rev().find(|&p| p < e.caret).unwrap_or(0),
-            TextMove::Right => stops.iter().copied().find(|&p| p > e.caret).unwrap_or(t.text.len()),
+            TextMove::Left if lo != hi && !extend => left_end(),
+            TextMove::Right if lo != hi && !extend => lo + hi - left_end(),
+            TextMove::Left | TextMove::Right => {
+                let rtl = laid.rtl_at(e.caret) == Some(true);
+                if (to == TextMove::Right) != rtl {
+                    stops.iter().copied().find(|&p| p > e.caret).unwrap_or(t.text.len())
+                } else {
+                    stops.iter().copied().rev().find(|&p| p < e.caret).unwrap_or(0)
+                }
+            }
             TextMove::Up | TextMove::Down => {
                 let Some((x, top, h)) = laid.caret(e.caret) else { return false };
                 let step = if to == TextMove::Up { -laid.line_advance } else { laid.line_advance };
@@ -640,7 +655,7 @@ impl Editor {
                 } else if y > laid.height {
                     t.text.len()
                 } else {
-                    laid.index_at(Vec2::new(x, y), &characters(&t.text))
+                    laid.index_at(Vec2::new(x, y))
                 }
             }
             TextMove::LineStart => line(e.caret).map_or(0, |l| l.start),
@@ -651,7 +666,7 @@ impl Editor {
                     if l.hard_break || k + 1 == laid.lines.len() {
                         l.end
                     } else {
-                        l.glyphs.last().map_or(l.end, |g| g.byte)
+                        stops.iter().copied().rev().find(|&p| p < l.end && p >= l.start).unwrap_or(l.start)
                     }
                 })
             }
@@ -1048,6 +1063,61 @@ mod editing {
             // the pivot on the box's middle
             assert_eq!(layer(&e).transform.pivot, Some(art(&e).centre()));
         }
+    }
+
+    /// The caret's x on the screen and its place (UTF-16 units).
+    fn caret_at(e: &Editor) -> (f32, u32) {
+        let g = e.text_gizmo(false).unwrap();
+        (g.caret[0].x, e.text_input_state().unwrap().selection_end)
+    }
+
+    #[test]
+    fn right_to_left_text_moves_taps_and_selects_as_it_is_seen() {
+        let mut e = editor();
+        tap(&mut e, 40.0, 30.0, 0.0);
+        // "ab " then three Hebrew letters (seen right to left), then " cd"
+        e.text_insert("ab \u{05D0}\u{05D1}\u{05D2} cd");
+        let laid = art(&e).laid.clone();
+        assert!(laid.lines[0].glyphs.iter().any(|g| g.rtl));
+        // in the Hebrew word the arrows go the way they point: left is on through the word
+        e.text_select_range(4, 4);
+        let (x, _) = caret_at(&e);
+        e.text_move(TextMove::Left, false);
+        let (left, at) = caret_at(&e);
+        assert_eq!(at, 5);
+        assert!(left < x, "{left} < {x}");
+        e.text_move(TextMove::Right, false);
+        e.text_move(TextMove::Right, false);
+        let (right, at) = caret_at(&e);
+        assert_eq!(at, 3);
+        assert!(right > x, "{right} > {x}");
+        // shift extends the same way: from before the third letter, the first two, seen together
+        e.text_select_range(5, 5);
+        e.text_move(TextMove::Right, true);
+        e.text_move(TextMove::Right, true);
+        assert_eq!(e.text_selected().as_deref(), Some("\u{05D0}\u{05D1}"));
+        let g = e.text_gizmo(false).unwrap();
+        assert_eq!(g.selection.len(), 1);
+        assert_eq!(g.bars.len(), 4);
+        // the space and the first two letters: two stretches with the third letter between
+        e.text_select_range(2, 5);
+        assert_eq!(e.text_gizmo(false).unwrap().selection.len(), 2);
+        // left with a selection closes it at its end seen on the left: after the second letter
+        e.text_select_range(3, 5);
+        e.text_move(TextMove::Left, false);
+        assert_eq!(caret_at(&e).1, 5);
+        // a tap on the right half of the first Hebrew letter is before it, on its left half after it
+        let first = *laid.lines[0].glyphs.iter().find(|g| g.byte == 3).unwrap();
+        let y = laid.line_height / 2.0;
+        let p = on_canvas(&e, Vec2::new(first.x + first.advance - 1.0, y));
+        tap(&mut e, p.x, p.y, 10.0);
+        assert_eq!(caret_at(&e).1, 3);
+        let p = on_canvas(&e, Vec2::new(first.x + 1.0, y));
+        tap(&mut e, p.x, p.y, 20.0);
+        assert_eq!(caret_at(&e).1, 4);
+        // typing there goes in after the first letter
+        e.text_insert("\u{05D3}");
+        assert_eq!(art(&e).text, "ab \u{05D0}\u{05D3}\u{05D1}\u{05D2} cd");
     }
 
     #[test]

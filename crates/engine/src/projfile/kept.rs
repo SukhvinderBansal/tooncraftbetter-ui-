@@ -116,6 +116,8 @@ pub enum Snap {
         camera: Option<Id>,
         /// Its transform hierarchy as read (over the rows we read).
         hierarchy: crate::hierarchy::Hierarchy,
+        /// Its frame markers as read.
+        markers: Vec<crate::markers::FrameMarker>,
     },
     Background {
         colour: Rgba,

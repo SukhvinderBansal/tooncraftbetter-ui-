@@ -3387,3 +3387,36 @@ fn with_clip_record(bytes: &[u8], f: impl Fn(&mut Value)) -> Vec<u8> {
     }
     zip.finish()
 }
+
+#[test]
+fn frame_markers_are_written_and_read_back() {
+    use crate::markers::FrameMarker;
+    let (mut p, state) = sample();
+    let walk = FrameMarker {
+        start: 3,
+        end: 7,
+        comment: "walk".into(),
+        colour: Some(Rgba::new(1.0, 0.5, 0.0, 1.0)),
+        looped: true,
+    };
+    p.scenes[0].markers = vec![walk.clone(), FrameMarker::at(9)];
+    let bytes = write(&p, &state, NOW).unwrap();
+    let scene = first_scene(&p, &bytes);
+    assert_eq!(
+        scene.clip["ma"],
+        json!([{"v": 1, "s": 3, "e": 7, "cm": "walk", "cl": {"r": 1.0, "g": 0.5, "b": 0.0}, "l": true},
+               {"v": 1, "s": 9, "e": 9, "cm": "", "cl": null}])
+    );
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.project.scenes[0].markers, p.scenes[0].markers);
+    // written again unchanged, then changed in place
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(first_scene(&back.project, &again).clip["ma"], scene.clip["ma"]);
+    let mut edited = back.project.clone();
+    edited.scenes[0].markers.remove(1);
+    let changed = write(&edited, &back.state, NOW + 120).unwrap();
+    assert_eq!(first_scene(&edited, &changed).clip["ma"].as_array().map(Vec::len), Some(1));
+    // an older scene record (before markers were kept) reads none
+    let older = with_clip_record(&bytes, |c| c["v"] = json!(3));
+    assert!(read(&older).unwrap().project.scenes[0].markers.is_empty());
+}

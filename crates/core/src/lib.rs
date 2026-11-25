@@ -35,6 +35,7 @@ pub mod keys;
 pub mod library;
 mod library_import;
 mod liquify_api;
+mod markers_api;
 mod media_import;
 mod mesh_api;
 pub mod page_flip;

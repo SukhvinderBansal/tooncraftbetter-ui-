@@ -595,6 +595,8 @@ pub struct Clip {
     pub thumbnail_frame: u32,
     /// Its transform hierarchy: rows parented to rows (see [`crate::hierarchy`]).
     pub hierarchy: crate::hierarchy::Hierarchy,
+    /// Its frame markers, in the order they were made (see [`crate::markers`]).
+    pub markers: Vec<crate::markers::FrameMarker>,
 }
 
 impl Clip {
@@ -798,6 +800,7 @@ impl Project {
             background_visible: true,
             thumbnail_frame: 1,
             hierarchy: Default::default(),
+            markers: Vec::new(),
         }
     }
 

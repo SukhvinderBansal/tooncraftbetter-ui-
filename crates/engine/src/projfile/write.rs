@@ -2345,6 +2345,12 @@ impl<'a> Writer<'a> {
                 if let Some(list) = order {
                     patch.set("lO", Value::Array(list));
                 }
+                // the markers, once they changed
+                if let Snap::Clip { markers, .. } = &r.snap
+                    && *markers != clip.markers
+                {
+                    patch.set("ma", Value::Array(clip.markers.iter().map(|m| m.json()).collect()));
+                }
                 // the hierarchy as read (less what is gone), or ours once it changed
                 match &r.snap {
                     Snap::Clip { hierarchy, .. } if *hierarchy != clip.hierarchy => {
@@ -2385,7 +2391,7 @@ impl<'a> Writer<'a> {
                     "cL": camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))),
                     "lO": order,
                     "tF": clip.thumbnail_frame.max(1),
-                    "ma": [],
+                    "ma": clip.markers.iter().map(|m| m.json()).collect::<Vec<_>>(),
                 })
             }
         };

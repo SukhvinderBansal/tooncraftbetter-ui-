@@ -45,6 +45,7 @@ mod group_loop;
 mod groups;
 pub mod guides;
 pub mod hierarchy;
+pub mod markers;
 mod keys;
 pub mod liquify;
 mod masks;
@@ -417,6 +418,9 @@ pub struct TimelineInfo {
     pub expanded: bool,
     /// The rows, the top one first; the paper's row comes after them.
     pub rows: Vec<RowInfo>,
+    /// The scene's frame markers, sorted by their first frame (the ruler is 50 tall with any, a
+    /// strip of them over its numbers; 30 without).
+    pub markers: Vec<markers::MarkerInfo>,
     pub background_visible: bool,
     /// The selected row's drawing on the current frame exists (the delete button shows).
     pub has_drawing: bool,
@@ -3482,6 +3486,7 @@ impl Editor {
             effects_enabled: self.effects_enabled,
             expanded: self.timeline_expanded,
             rows,
+            markers: self.markers(),
             background_visible: clip.is_some_and(|c| c.background_visible),
             has_drawing: selected_drawing.is_some(),
         }

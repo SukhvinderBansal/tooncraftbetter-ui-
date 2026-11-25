@@ -654,6 +654,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         background_visible: false,
         thumbnail_frame: 1,
         hierarchy: Default::default(),
+        markers: Vec::new(),
     };
     let mut drawing = d.clone();
     drawing.start = 1;

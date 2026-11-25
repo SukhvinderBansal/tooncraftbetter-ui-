@@ -219,6 +219,7 @@ impl Project {
             background_visible: true,
             thumbnail_frame: 1,
             hierarchy: Default::default(),
+            markers: Vec::new(),
         };
         let (width, height) = size;
         self.symbols.push(Symbol { clip, width, height });
@@ -624,6 +625,7 @@ fn empty_clip(id: Id) -> Clip {
         background_visible: false,
         thumbnail_frame: 1,
         hierarchy: Default::default(),
+        markers: Vec::new(),
     }
 }
 

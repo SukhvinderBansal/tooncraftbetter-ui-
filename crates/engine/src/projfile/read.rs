@@ -675,6 +675,12 @@ impl Reader {
         let row_ids: HashMap<String, Id> =
             rows.iter().filter_map(|r| Some((self.uuids.get(&(Kind::Object, r.id))?.clone(), r.id))).collect();
         let hierarchy = Self::hierarchy(get(&raw.clip, "tH"), &row_ids);
+        // the markers, kept from the fourth record on
+        let markers = if i64_at(&raw.clip, "v").is_some_and(|v| v >= 4) {
+            crate::markers::read_all(get(&raw.clip, "ma"))
+        } else {
+            Vec::new()
+        };
         if named {
             let size = self.canvas;
             let snap = Snap::Clip {
@@ -687,10 +693,12 @@ impl Reader {
                 thumbnail_frame,
                 camera: rows.iter().find(|r| r.is_camera()).map(|r| r.id),
                 hierarchy: hierarchy.clone(),
+                markers: markers.clone(),
             };
             self.record((Kind::Object, id), &raw.clip, 0, &[], Inherit::NONE, snap);
         }
-        let mut clip = Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame, hierarchy };
+        let mut clip =
+            Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame, hierarchy, markers };
         clip.settle_groups();
         clip
     }

@@ -50,6 +50,8 @@ pub struct SymbolCard {
     pub muted: bool,
     /// The Time at the current frame (its keys' where it has any) and the slider's range.
     pub time: u32,
+    /// Its clip has frame markers: the Time card starts with Select From Markers.
+    pub markers: bool,
     pub time_min: u32,
     pub time_max: u32,
 }
@@ -181,7 +183,7 @@ impl Editor {
     }
 
     /// The symbol layer `index` of the current drawing and its settings, if it is one.
-    fn symbol_layer(&self, index: usize) -> Option<(&DrawingLayer, &SymbolUse)> {
+    pub(super) fn symbol_layer(&self, index: usize) -> Option<(&DrawingLayer, &SymbolUse)> {
         let l = self.current_drawing()?.layers.get(index)?;
         Some((l, l.symbol.as_ref()?))
     }
@@ -380,6 +382,7 @@ impl Editor {
             own_rate: u.own_rate,
             muted: u.muted,
             time: time.max(1),
+            markers: self.project.symbol(u.clip).is_some_and(|s| !s.clip.markers.is_empty()),
             time_min: 1,
             time_max: MAX_TIME_SLIDER,
         })

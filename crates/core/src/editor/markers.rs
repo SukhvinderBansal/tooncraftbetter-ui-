@@ -1,0 +1,264 @@
+//! Frame markers in the editor: the play cursor's menu (Start Loop or Reset Start, Set Marker or
+//! Delete Marker, End Loop or Reset End), a marker's info (From, To, colour, loop, comment,
+//! delete), the markers the ruler shows, and the symbol Time card's Select From Markers: the
+//! symbol's clip's markers as a picker, a pick keying the symbol's Time to play the marker from
+//! the current frame.
+
+use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::markers::{self, FrameMarker};
+
+use super::Editor;
+
+/// The ruler's height with markers (a strip of them over the numbers) and without.
+pub const RULER_WITH_MARKERS: f32 = 50.0;
+pub const RULER: f32 = 30.0;
+/// The marker strip's height; a one-frame marker's pin's side; the play cursor's menu's size and
+/// its side buttons' width; the info popover's size.
+pub const STRIP: f32 = 20.0;
+pub const PIN: f32 = 16.0;
+pub const CURSOR_MENU_WIDTH: f32 = 312.0;
+pub const CURSOR_MENU_HEIGHT: f32 = 44.0;
+pub const CURSOR_MENU_SIDE: f32 = 104.0;
+pub const INFO_WIDTH: f32 = 300.0;
+pub const INFO_HEIGHT: f32 = 250.0;
+/// The Time card's Select From Markers row's height and the picker's cells' size.
+pub const PICKER_ROW: f32 = 50.0;
+pub const PICKER_CELL_WIDTH: f32 = 80.0;
+pub const PICKER_CELL_HEIGHT: f32 = 100.0;
+
+/// A marker as the ruler and its info show it: its place in the scene's list, its first and last
+/// frames (from 1), comment, colour (0xRRGGBB: its own, else the theme's second accent), whether
+/// it loops and whether it is one frame (a pin) or more (a bracket).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MarkerInfo {
+    pub index: u32,
+    pub start: u32,
+    pub end: u32,
+    pub comment: String,
+    pub colour: u32,
+    pub own_colour: bool,
+    pub looped: bool,
+}
+
+/// The play cursor's menu: its three buttons' words (the loop's start and end, the marker), and
+/// the marker on the current frame if any.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CursorMenu {
+    pub start: String,
+    pub marker: String,
+    pub end: String,
+    pub covering: Option<u32>,
+}
+
+/// The play cursor menu's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CursorAction {
+    Start,
+    Marker,
+    End,
+}
+
+/// A marker's info's changes.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum MarkerEdit {
+    /// From: the marker moved there, its length kept.
+    From {
+        frame: u32,
+    },
+    /// To: its last frame (not before its first).
+    To {
+        frame: u32,
+    },
+    /// Its colour (none: the accent's).
+    Colour {
+        colour: Option<u32>,
+    },
+    Looped {
+        on: bool,
+    },
+    Comment {
+        text: String,
+    },
+    Delete,
+}
+
+impl Editor {
+    fn markers_of_scene(&self) -> &[FrameMarker] {
+        self.clip().map_or(&[], |c| c.markers.as_slice())
+    }
+
+    /// The scene's markers, sorted by their first frame, as the ruler shows them.
+    pub fn markers(&self) -> Vec<MarkerInfo> {
+        let accent = crate::chrome::theme_of(self.light).accent2;
+        let list = self.markers_of_scene();
+        markers::by_start(list)
+            .into_iter()
+            .filter_map(|i| {
+                let m = list.get(i)?;
+                Some(MarkerInfo {
+                    index: i as u32,
+                    start: m.start,
+                    end: m.end,
+                    comment: m.comment.clone(),
+                    colour: m.colour.map_or(accent, |c| c.rgb_hex()),
+                    own_colour: m.colour.is_some(),
+                    looped: m.looped,
+                })
+            })
+            .collect()
+    }
+
+    /// The play cursor's menu at the current frame.
+    pub fn cursor_menu(&self) -> CursorMenu {
+        let f = self.frame;
+        let covering = self.markers_of_scene().iter().position(|m| m.covers(f)).map(|i| i as u32);
+        let lp = &self.looping;
+        CursorMenu {
+            start: if lp.enabled && lp.start == Some(f) { "Reset Start" } else { "Start Loop" }.to_owned(),
+            marker: if covering.is_some() { "Delete Marker" } else { "Set Marker" }.to_owned(),
+            end: if lp.enabled && lp.end == Some(f) { "Reset End" } else { "End Loop" }.to_owned(),
+            covering,
+        }
+    }
+
+    /// One of the play cursor menu's buttons: the loop starting (or ending) at the current frame,
+    /// turned on, or that bound let go; a new one-frame marker on the current frame (its index:
+    /// its info opens), or the marker there deleted (one undo step). The index of a marker made.
+    pub fn cursor_action(&mut self, action: CursorAction) -> Option<u32> {
+        let f = self.frame;
+        match action {
+            CursorAction::Start | CursorAction::End => {
+                let start = action == CursorAction::Start;
+                let lp = &mut self.looping;
+                let bound = if start { &mut lp.start } else { &mut lp.end };
+                if lp.enabled && *bound == Some(f) {
+                    *bound = None;
+                } else {
+                    *bound = Some(f);
+                    lp.enabled = true;
+                    // a bound past the other lets the other go
+                    if let (Some(s), Some(e)) = (lp.start, lp.end)
+                        && s > e
+                    {
+                        if start {
+                            lp.end = None;
+                        } else {
+                            lp.start = None;
+                        }
+                    }
+                }
+                self.changed();
+                None
+            }
+            CursorAction::Marker => match self.cursor_menu().covering {
+                Some(i) => {
+                    self.edit_marker(i, MarkerEdit::Delete);
+                    None
+                }
+                None => {
+                    let n = self.markers_of_scene().len();
+                    let added = self.step(|e| match e.clip_mut() {
+                        Some(c) => {
+                            c.markers.push(FrameMarker::at(f));
+                            true
+                        }
+                        None => false,
+                    });
+                    added.then_some(n as u32)
+                }
+            },
+        }
+    }
+
+    /// A change from marker `index`'s info: one undo step; refused (nothing changed) where it would
+    /// share a frame with another marker or start before frame 1.
+    pub fn edit_marker(&mut self, index: u32, edit: MarkerEdit) -> bool {
+        let i = index as usize;
+        let Some(m) = self.markers_of_scene().get(i).cloned() else { return false };
+        let new = match &edit {
+            MarkerEdit::Delete => None,
+            MarkerEdit::From { frame } => {
+                let start = (*frame).max(1);
+                Some(FrameMarker { start, end: start + (m.end - m.start), ..m.clone() })
+            }
+            MarkerEdit::To { frame } => Some(FrameMarker { end: (*frame).max(m.start), ..m.clone() }),
+            MarkerEdit::Colour { colour } => Some(FrameMarker { colour: colour.map(Rgba::from_rgb_hex), ..m.clone() }),
+            MarkerEdit::Looped { on } => Some(FrameMarker { looped: *on, ..m.clone() }),
+            MarkerEdit::Comment { text } => Some(FrameMarker { comment: text.clone(), ..m.clone() }),
+        };
+        if let Some(n) = &new
+            && (*n == m || !markers::fits(self.markers_of_scene(), i, n))
+        {
+            return false;
+        }
+        self.step(|e| {
+            let Some(c) = e.clip_mut() else { return false };
+            match new {
+                Some(n) => match c.markers.get_mut(i) {
+                    Some(slot) => *slot = n,
+                    None => return false,
+                },
+                None if i < c.markers.len() => {
+                    c.markers.remove(i);
+                }
+                None => return false,
+            }
+            true
+        })
+    }
+
+    /// The selected symbol layer's clip's markers, sorted by their first frame, for Select From
+    /// Markers (none for another layer).
+    pub fn marker_picker(&self) -> Vec<MarkerInfo> {
+        let accent = crate::chrome::theme_of(self.light).accent2;
+        let Some((_, u)) = self.symbol_layer(self.selected_drawing_layer()) else { return Vec::new() };
+        let Some(s) = self.project.symbol(u.clip) else { return Vec::new() };
+        let list = &s.clip.markers;
+        markers::by_start(list)
+            .into_iter()
+            .filter_map(|i| {
+                let m = list.get(i)?;
+                Some(MarkerInfo {
+                    index: i as u32,
+                    start: m.start,
+                    end: m.end,
+                    comment: m.comment.clone(),
+                    colour: m.colour.map_or(accent, |c| c.rgb_hex()),
+                    own_colour: m.colour.is_some(),
+                    looped: m.looped,
+                })
+            })
+            .collect()
+    }
+
+    /// The picker's cell picture of marker `index` of the selected symbol layer's clip: the clip at
+    /// the marker's first frame, cut to fill `width` × `height` pixels.
+    pub fn marker_thumbnail(&self, index: u32, width: u32, height: u32) -> Option<crate::Thumbnail> {
+        let (_, u) = self.symbol_layer(self.selected_drawing_layer())?;
+        let m = self.project.symbol(u.clip)?.clip.markers.get(index as usize)?;
+        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
+        let (sw, sh, rgba) = tooncraft_engine::projfile::symbol_thumbnail_at(&self.project, u.clip, m.start)?;
+        Some(crate::Thumbnail { width: w, height: h, pixels: crate::library::cover(sw, sh, &rgba, w, h) })
+    }
+
+    /// Select From Markers' pick of marker `index` of the selected symbol layer's clip: the
+    /// symbol's Time keyed to play it from the current frame (keys whatever keyframe mode says).
+    /// One undo step.
+    pub fn pick_marker(&mut self, index: u32) -> bool {
+        let i = self.selected_drawing_layer();
+        let Some((_, u)) = self.symbol_layer(i) else { return false };
+        let Some(m) = self.project.symbol(u.clip).and_then(|s| s.clip.markers.get(index as usize).cloned()) else {
+            return false;
+        };
+        let Some(at) = self.local_frame() else { return false };
+        self.step(|e| {
+            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
+            let before = l.keyframes.clone();
+            markers::pick(&mut l.keyframes, at, &m);
+            l.keyframes != before
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

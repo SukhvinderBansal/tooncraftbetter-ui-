@@ -187,10 +187,16 @@ pub fn thumbnail(project: &Project) -> Option<(u32, u32, Vec<u8>)> {
 /// The thumbnail of symbol clip `id` (its canvas fitted into the thumbnail's square), drawn at its
 /// thumbnail frame as straight RGBA, as a project file keeps it.
 pub fn symbol_thumbnail(project: &Project, id: crate::project::Id) -> Option<(u32, u32, Vec<u8>)> {
+    let frame = project.symbol(id)?.clip.thumbnail_frame.max(1);
+    symbol_thumbnail_at(project, id, frame)
+}
+
+/// As [`symbol_thumbnail`], at clip frame `frame` (from 1).
+pub fn symbol_thumbnail_at(project: &Project, id: crate::project::Id, frame: u32) -> Option<(u32, u32, Vec<u8>)> {
     let s = project.symbol(id)?;
     let size = (s.width, s.height);
     let (w, h) = write::thumbnail_size(size.0, size.1);
-    let frame = s.clip.thumbnail_frame.max(1);
+    let frame = frame.max(1);
     let shown = project.with_symbols_at(&s.clip, frame, size);
     Some((w, h, write::render_frame_on(&shown, &project.file, size, frame, w, h)))
 }

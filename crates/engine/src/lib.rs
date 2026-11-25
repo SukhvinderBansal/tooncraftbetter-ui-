@@ -26,6 +26,7 @@ pub mod keyframes;
 pub mod layered;
 pub mod lift;
 pub mod liquify;
+pub mod markers;
 pub mod mask;
 pub mod moves;
 pub mod onion;

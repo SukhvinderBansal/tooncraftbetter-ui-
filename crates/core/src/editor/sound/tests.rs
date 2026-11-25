@@ -55,6 +55,18 @@ fn a_sound_taken_in_is_kept_at_44_1_khz_on_a_new_row_at_the_top() {
 }
 
 #[test]
+fn a_sound_row_goes_above_the_camera_row_as_any_new_top_row() {
+    // the camera row is the top row only by being added last: a sound added after it goes over it,
+    // the new top row (the camera's place isn't kept for it)
+    let mut e = editor();
+    assert!(e.add_camera());
+    assert_eq!(row_names(&e)[0], "Camera");
+    assert!(e.import_sound("Clap", &level(44_100, 0.5, 0.5), false));
+    assert_eq!(&row_names(&e)[..2], ["Clap", "Camera"]);
+    assert_eq!(e.selected_layer(), 0);
+}
+
+#[test]
 fn a_piece_runs_the_whole_frames_its_sound_fills() {
     assert_eq!(frames_of(1.0, 24), 24);
     assert_eq!(frames_of(1.5, 24), 36);

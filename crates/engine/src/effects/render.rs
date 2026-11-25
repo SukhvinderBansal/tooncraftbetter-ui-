@@ -22,7 +22,8 @@ pub fn cap(quality: usize) -> u32 {
     QUALITY_CAPS.get(quality).copied().unwrap_or(2048)
 }
 
-/// The Gaussian blur's spread for a radius: σ = 0.27 × radius.
+/// The Gaussian blur's spread for a radius: σ = 0.27 × radius, for each of its two passes
+/// ([`effect_blur`]).
 pub const SIGMA_PER_RADIUS: f32 = 0.27;
 
 /// A picture effects work on: premultiplied RGBA (0..1 each), row by row.
@@ -238,6 +239,14 @@ pub fn gaussian_blur(img: &mut Img, sigma: f32) {
     };
     let across = pass(img, true);
     *img = pass(&across, false);
+}
+
+/// The blur of the Gaussian Blur and the drop shadow at radius `r`: the Gaussian of σ = 0.27 r
+/// run twice over the picture, each time with its edge pixels repeated, so it spreads as one
+/// Gaussian of σ = 0.27 √2 r ≈ 0.38 r.
+pub fn effect_blur(img: &mut Img, r: f32) {
+    gaussian_blur(img, SIGMA_PER_RADIUS * r);
+    gaussian_blur(img, SIGMA_PER_RADIUS * r);
 }
 
 /// The working picture and where it lies: `origin` is its top-left corner in the layer's
@@ -641,10 +650,10 @@ fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4], fit: f32) 
             if !*clip_to_bounds {
                 let g = r.floor().max(0.0) as usize;
                 work.img = work.img.padded((g, g, g, g));
-                gaussian_blur(&mut work.img, SIGMA_PER_RADIUS * r);
+                effect_blur(&mut work.img, r);
                 return Some((g, g));
             }
-            gaussian_blur(&mut work.img, SIGMA_PER_RADIUS * r);
+            effect_blur(&mut work.img, r);
             (0, 0)
         }
         EffectKind::DropShadow { radius, colour, opacity, offset, global } => {
@@ -693,7 +702,7 @@ fn drop_shadow(img: &Img, grow: (usize, usize, usize, usize), r: f32, o: Vec2, r
         let a = img.bilinear(x as f32 + 0.5 - lf - o.x, y as f32 + 0.5 - tf - o.y, false)[3] * opacity;
         [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]
     });
-    gaussian_blur(&mut out, SIGMA_PER_RADIUS * r);
+    effect_blur(&mut out, r);
     // the layer itself over its shadow
     for (y, row) in img.px.chunks(img.w.max(1)).enumerate() {
         for (x, p) in row.iter().enumerate() {

@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::render::{self, Img, apply, gaussian_blur, img_of, passes};
+use super::render::{self, Img, apply, effect_blur, gaussian_blur, img_of, passes};
 use super::*;
 use crate::easing::Easing;
 use crate::keyframes::KeyValue;
@@ -167,6 +167,56 @@ fn the_blur_spreads_as_a_gaussian_of_sigma_027_radius() {
     }
     let total: f32 = (0..81).map(|x| img.px[81 + x][3]).sum();
     assert!((total - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn the_effects_blur_runs_the_gaussian_twice_spreading_as_sigma_038_radius() {
+    // one opaque column: two passes of σ = 5.4 spread it as one Gaussian of σ = 5.4 √2 = 7.64
+    let mut img = img_of(161, 3, |x, _| if x == 80 { [1.0; 4] } else { [0.0; 4] });
+    effect_blur(&mut img, 20.0);
+    let sigma = render::SIGMA_PER_RADIUS * 20.0 * std::f32::consts::SQRT_2;
+    let norm = 1.0 / (sigma * (2.0 * std::f32::consts::PI).sqrt());
+    for d in [0usize, 4, 8, 12, 20] {
+        let want = norm * (-((d * d) as f32) / (2.0 * sigma * sigma)).exp();
+        let got = img.px[161 + 80 + d][3];
+        assert!((got - want).abs() < 1e-3, "at {d}: {got} vs {want}");
+    }
+    let total: f32 = (0..161).map(|x| img.px[161 + x][3]).sum();
+    assert!((total - 1.0).abs() < 1e-3);
+}
+
+/// Where a falling edge across row `y` of `r` crosses `level` (0..1 of opaque), between pixels.
+fn crossing(r: &Raster, y: u32, xs: std::ops::Range<u32>, level: f32) -> f32 {
+    let a = |x: u32| f32::from(alpha(r, x, y)) / 255.0;
+    xs.clone()
+        .find(|&x| (a(x) - level) * (a(x + 1) - level) <= 0.0 && a(x) != a(x + 1))
+        .map_or(f32::NAN, |x| x as f32 + (a(x) - level) / (a(x) - a(x + 1)))
+}
+
+#[test]
+fn a_blurred_edge_is_as_wide_as_the_apps() {
+    // a hard edge at x 100 (opaque to its left): the 25–75 % width of the blurred edge is
+    // 1.349 σ. The app's Gaussian Blur of 20 px (seen in its own export, scaled to the canvas)
+    // spreads it 10.4 px (σ 7.7); a single pass of σ = 0.27 r gave 7.3 px
+    let layer = layer_with_rect(240, 60, (0, 0, 100, 60), [255, 255, 255]);
+    let out =
+        apply(&layer, &[EffectKind::GaussianBlur { radius: 20.0, clip_to_bounds: false }], 2048, [1.0, 0.0, 0.0, 1.0])
+            .unwrap();
+    let width = crossing(&out, 30, 60..160, 0.25) - crossing(&out, 30, 60..160, 0.75);
+    let want = 1.349 * render::SIGMA_PER_RADIUS * 20.0 * std::f32::consts::SQRT_2;
+    println!("blurred edge 25–75 %: {width:.2} px (want {want:.2}, one pass {:.2})", want / std::f32::consts::SQRT_2);
+    assert!((width - want).abs() < 0.4, "{width} vs {want}");
+}
+
+#[test]
+fn the_twice_run_blur_stays_quick_enough() {
+    // the second pass doubles the blur's work: a 512 × 512 picture at the default 20 px, timed
+    let mut img = img_of(512, 512, |x, y| if (x / 32 + y / 32) % 2 == 0 { [1.0; 4] } else { [0.0; 4] });
+    let start = std::time::Instant::now();
+    effect_blur(&mut img, 20.0);
+    let took = start.elapsed().as_secs_f64();
+    println!("blur of 512 × 512 at 20 px, two passes: {:.0} ms", took * 1000.0);
+    assert!(took < 4.0, "{took} s");
 }
 
 #[test]

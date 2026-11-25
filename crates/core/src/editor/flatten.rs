@@ -292,7 +292,7 @@ impl Editor {
     /// switches): a vector layer of both's shapes when both are plain vector or path layers (one
     /// path layer when both are plain path layers of one style); two vector groups one group of what
     /// both held (the upper's on top; placed where they showed when either group was moved); else a
-    /// pixel layer. What is made is selected. A locked or hidden row asks to be unlocked (or shown)
+    /// pixel layer (a group drawn whole, as it shows). What is made is selected. A locked or hidden row asks to be unlocked (or shown)
     /// instead.
     pub fn merge_down(&mut self, index: usize) -> bool {
         if !self.current_drawing().is_some_and(|d| merges_down(&d.layers, index)) || self.refuse_row_edit() {
@@ -308,7 +308,9 @@ impl Editor {
                 return false;
             };
             let local_i = i64::from(local);
-            let made: Vec<DrawingLayer> = if upper.is_group() {
+            let vector_groups = tooncraft_engine::flatten::plain_vector_group(&d.layers, index)
+                && tooncraft_engine::flatten::plain_vector_group(&d.layers, lower_at);
+            let made: Vec<DrawingLayer> = if vector_groups {
                 // two vector groups: what both held, as it is when neither was moved
                 let moved = |g: &DrawingLayer| {
                     !g.transform_at(local_i, fps, true).is_identity()
@@ -806,13 +808,15 @@ mod tests {
         let moved = &layers(&e)[1];
         assert_eq!(moved.name, "Shape 1");
         assert!(moved.pixels.pixel(60, 50)[3] > 0 && moved.pixels.pixel(10, 50)[3] == 0);
-        // a group holding pixels doesn't merge down
-        let e = editor(|p| {
+        // a group holding pixels merges down whole, as it shows, into a pixel layer
+        let mut e = editor(|p| {
             let upper = group(p, "Upper", |p| vec![square(p, "Px", 0, RED)]);
             let lower = group(p, "Lower", |p| vec![path(p, "Shape 2", 60.0, Rgba::BLACK)]);
             upper.into_iter().chain(lower).collect()
         });
-        assert!(!e.can_merge_down(0));
+        assert!(e.can_merge_down(0) && e.merge_down(0));
+        let made = &layers(&e)[0];
+        assert!(made.name == "Lower" && !made.is_group() && made.vector.is_none() && made.path.is_none());
     }
 
     #[test]

@@ -384,8 +384,8 @@ mod tests {
         assert!(e.duplicate_drawing_layer(0));
         let names: Vec<_> = shown(&e).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["Group", "Layer 1", "Group", "Layer 1", "A", "B", "C"]);
-        // the bottom member of a group has nothing beside it under it; a group merges nothing
-        assert!(!e.can_merge_down(1) && !e.can_merge_down(0) && e.can_merge_down(4));
+        // the bottom member of a group has nothing beside it under it; a group merges whole
+        assert!(!e.can_merge_down(1) && e.can_merge_down(0) && e.can_merge_down(2) && e.can_merge_down(4));
         assert!(!e.layer_mask_menu(1).toggle && e.layer_mask_menu(4).toggle);
         // clearing a group takes what is in it; deleting one takes it all
         assert!(e.clear_drawing_layer(0));
@@ -393,6 +393,54 @@ mod tests {
         assert!(e.delete_drawing_layer(1));
         let names: Vec<_> = shown(&e).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["Group", "A", "B", "C"]);
+    }
+
+    #[test]
+    fn a_group_merges_down_whole_as_it_shows_and_a_layer_merges_onto_a_group() {
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        let mut e = editor();
+        // A (top), G holding "in" (red over x 0–49, half its opacity), C (blue over x 40–99); B gone
+        {
+            let d = e.current_drawing_mut().unwrap();
+            d.layers[1].pixels.paste(0, 0, 50, 100, &RED.repeat(50 * 100));
+            d.layers[1].name = "in".into();
+            d.layers[1].opacity = 0.5;
+            d.layers[1].depth = 1;
+            d.layers[2].pixels.paste(40, 0, 60, 100, &BLUE.repeat(60 * 100));
+        }
+        let mut g = e.project.new_layer_group("G");
+        g.group = Some(tooncraft_engine::groups::Group::default());
+        {
+            let d = e.current_drawing_mut().unwrap();
+            d.layers.insert(1, g);
+            d.settle_groups();
+        }
+        assert_eq!(shown(&e), rows(&[("A", 0), ("G", 0), ("in", 1), ("C", 0)]));
+        // the group onto C: one pixel layer named C, the half-red over the blue, the group gone
+        assert!(e.can_merge_down(1) && e.merge_down(1));
+        assert_eq!(shown(&e), rows(&[("A", 0), ("C", 0)]));
+        let l = &e.current_drawing().unwrap().layers[1];
+        assert!(!l.is_group() && l.opacity == 1.0);
+        assert_eq!(l.pixels.pixel(10, 50), [128, 0, 0, 128]);
+        assert_eq!(l.pixels.pixel(45, 50), [128, 0, 128, 255]);
+        assert_eq!(l.pixels.pixel(80, 50), BLUE);
+        // one undo step back to the group
+        e.undo();
+        assert_eq!(shown(&e), rows(&[("A", 0), ("G", 0), ("in", 1), ("C", 0)]));
+        // a layer clipped to the group merged onto it: kept where the group shows
+        {
+            let d = e.current_drawing_mut().unwrap();
+            d.layers[0].pixels.paste(0, 0, 200, 100, &[0, 255, 0, 255].repeat(200 * 100));
+            d.layers[0].masking.clipped = true;
+        }
+        assert!(e.merge_down(0));
+        assert_eq!(shown(&e), rows(&[("G", 0), ("C", 0)]));
+        let l = &e.current_drawing().unwrap().layers[0];
+        // half the group's red covers x 10, so half the green; nothing past x 49
+        assert_eq!(l.pixels.pixel(10, 50), [0, 128, 0, 128]);
+        assert_eq!(l.pixels.pixel(120, 50)[3], 0);
+        assert_eq!(l.masking, tooncraft_engine::mask::Masking::default());
     }
 
     #[test]

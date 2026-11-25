@@ -3624,18 +3624,10 @@ impl Editor {
 }
 
 /// Whether layer `index` of `layers` can be merged onto the one under it, side by side in one
-/// group: both layers (not groups), or both vector groups that merge (plain, holding only vector
-/// and path layers).
+/// group: layers or groups alike (a group merged whole, as it shows).
 pub(crate) fn merges_down(layers: &[tooncraft_engine::project::DrawingLayer], index: usize) -> bool {
     let lower_at = tooncraft_engine::groups::block_end(layers, index);
-    match (layers.get(index), layers.get(lower_at)) {
-        (Some(upper), Some(lower)) if upper.depth == lower.depth => {
-            (!upper.is_group() && !lower.is_group())
-                || (tooncraft_engine::flatten::plain_vector_group(layers, index)
-                    && tooncraft_engine::flatten::plain_vector_group(layers, lower_at))
-        }
-        _ => false,
-    }
+    matches!((layers.get(index), layers.get(lower_at)), (Some(upper), Some(lower)) if upper.depth == lower.depth)
 }
 
 /// A fill's sources: the pictures (placed under the layer filled) with their opacities, the colour

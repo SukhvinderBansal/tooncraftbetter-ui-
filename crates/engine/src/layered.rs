@@ -550,6 +550,114 @@ mod tests {
         assert!(clip_items(&p.scenes[0], 1, |_, _| one(9)).is_empty());
     }
 
+    /// What each named picture shows at points x 0, 1 and 2 (premultiplied) and its mode.
+    fn pictures(name: &str, x: usize) -> ([f32; 4], BlendMode) {
+        let c = match name {
+            // the base's pieces: red at x 0, green at x 1
+            "b1" => [[1.0, 0.0, 0.0, 1.0], [0.0; 4], [0.0; 4]],
+            "b2" => [[0.0; 4], [0.0, 1.0, 0.0, 1.0], [0.0; 4]],
+            // a base alone: red at x 0, half at x 1
+            "base" => [[1.0, 0.0, 0.0, 1.0], [0.5, 0.0, 0.0, 0.5], [0.0; 4]],
+            // blue all over
+            _ => [[0.0, 0.0, 1.0, 1.0]; 3],
+        };
+        (c.get(x).copied().unwrap_or([0.0; 4]), BlendMode::Normal)
+    }
+
+    fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_group_of_layers_masks_the_layer_clipped_to_it_and_is_masked_whole_when_clipped() {
+        let mut p = Project::new("g", 4, 4, 24);
+        let named = |p: &mut Project, name: &str, depth: usize| {
+            let mut l = p.new_drawing_layer(name);
+            l.depth = depth;
+            l
+        };
+        // top first: "top" clipped (blue), then G (holding b1 and b2), its base
+        let mut top = named(&mut p, "top", 0);
+        top.masking.clipped = true;
+        let mut g = p.new_layer_group("G");
+        g.group = Some(crate::groups::Group::default());
+        let (b1, b2) = (named(&mut p, "b1", 1), named(&mut p, "b2", 1));
+        let mut d = p.new_drawing(1, 1);
+        d.layers = vec![top, g, b1, b2];
+        d.settle_groups();
+        let grey = [0.5, 0.5, 0.5, 1.0];
+        let at = |d: &Drawing, x: usize, under: [f32; 4]| {
+            let items = drawing_items(d, 0, |l| vec![Layered::One((l.name.clone(), x))]);
+            colour_over(under, &items, &|(n, x): &(String, usize)| pictures(n, *x))
+        };
+        // the group's two pieces together are the mask: blue over both, the grey beside them
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        assert_eq!([at(&d, 0, grey), at(&d, 1, grey), at(&d, 2, grey)], [blue, blue, grey]);
+        let laid = drawing_items(&d, 0, |l| vec![Layered::One(l.name.clone())]);
+        let [Layered::Masked { base, members, blend, .. }] = laid.as_slice() else { panic!("{laid:?}") };
+        let base: Vec<&str> = base.iter().flat_map(Layered::leaves).map(String::as_str).collect();
+        let members: Vec<&str> = members.iter().flat_map(Layered::leaves).map(String::as_str).collect();
+        assert_eq!((base, members, *blend), (vec!["b2", "b1"], vec!["top"], BlendMode::Normal));
+        // hidden and inverted on the group: the blue only where neither piece is
+        d.layers[1].masking = Masking { hidden: true, inverted: true, ..Masking::default() };
+        assert_eq!([at(&d, 0, grey), at(&d, 1, grey), at(&d, 2, grey)], [grey, grey, blue]);
+        d.layers[1].masking = Masking::default();
+        // the base's mode lays the masked group: a Multiply group multiplies blue into the grey; a
+        // group in Pass Through lays it as Normal
+        d.layers[1].blend = Blend::Mode(BlendMode::Multiply);
+        assert!(near(at(&d, 0, grey), [0.0, 0.0, 0.5, 1.0]));
+        assert!(matches!(
+            drawing_items(&d, 0, |l| vec![Layered::One(l.name.clone())]).as_slice(),
+            [Layered::Masked { blend: BlendMode::Multiply, .. }]
+        ));
+        d.layers[1].blend = Blend::PassThrough;
+        assert_eq!(at(&d, 0, grey), blue);
+        // a group clipped to the layer under it: everything in it kept where the base covers
+        let mut g = p.new_layer_group("G");
+        g.group = Some(crate::groups::Group::default());
+        g.masking.clipped = true;
+        let mut d = p.new_drawing(1, 1);
+        d.layers = vec![g, named(&mut p, "in", 1), named(&mut p, "base", 0)];
+        d.settle_groups();
+        let white = [1.0; 4];
+        assert_eq!([at(&d, 0, white), at(&d, 1, white), at(&d, 2, white)], [blue, [0.5, 0.5, 1.0, 1.0], white]);
+    }
+
+    #[test]
+    fn a_group_of_rows_masks_the_row_clipped_to_it_and_is_masked_whole_when_clipped() {
+        let mut p = Project::new("g", 4, 4, 24);
+        let row = |p: &mut Project, name: &str, depth: usize| {
+            let mut r = p.new_animation_layer(name);
+            r.depth = depth;
+            r
+        };
+        let mut top = row(&mut p, "top", 0);
+        top.masking.clipped = true;
+        let g = p.new_row_group("G");
+        let (b1, b2) = (row(&mut p, "b1", 1), row(&mut p, "b2", 1));
+        let clip = &mut p.scenes[0];
+        clip.layers = vec![top, g, b1, b2];
+        clip.settle_groups();
+        let at = |c: &Clip, x: usize, under: [f32; 4]| {
+            let items = clip_items(c, 1, |r, _| vec![Layered::One((r.name.clone(), x))]);
+            colour_over(under, &items, &|(n, x): &(String, usize)| pictures(n, *x))
+        };
+        let (blue, white) = ([0.0, 0.0, 1.0, 1.0], [1.0; 4]);
+        assert_eq!([at(clip, 0, white), at(clip, 1, white), at(clip, 2, white)], [blue, blue, white]);
+        // a Screen group of rows: the masked rows laid with Screen (blue screened on grey)
+        clip.layers[1].blend = Blend::Mode(BlendMode::Screen);
+        assert!(near(at(clip, 0, [0.5, 0.5, 0.5, 1.0]), [0.5, 0.5, 1.0, 1.0]));
+        clip.layers[1].blend = Blend::PassThrough;
+        // a group of rows clipped to the row under it
+        let mut g = p.new_row_group("G");
+        g.masking.clipped = true;
+        let (inner, base) = (row(&mut p, "in", 1), row(&mut p, "base", 0));
+        let clip = &mut p.scenes[0];
+        clip.layers = vec![g, inner, base];
+        clip.settle_groups();
+        assert_eq!([at(clip, 0, white), at(clip, 1, white), at(clip, 2, white)], [blue, [0.5, 0.5, 1.0, 1.0], white]);
+    }
+
     #[test]
     fn rasters_lay_groups_and_modes_as_points_do() {
         let (w, h) = (4, 1);

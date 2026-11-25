@@ -13,7 +13,7 @@ use super::kept::{
     self, Extra, Inherit, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneKept, SceneTable, Snap, opacity,
 };
 use super::sqlite::{self, Table, Value as Cell};
-use super::{EditState, Error, Opened, Source, is_safe_path};
+use super::{EditState, Error, FRAME_WIDTH, Opened, SceneView, Source, is_safe_path};
 use crate::audio::VOLUME;
 use crate::audio::{AudioUse, Sound, SoundType};
 use crate::blending::{self, Blend};
@@ -2225,19 +2225,29 @@ impl Reader {
         st.magnetic = bool_at(e, "mT").unwrap_or(true);
         st.effects_enabled = bool_at(e, "eE").unwrap_or(true);
         // newer files keep these per scene (pairs of the scene's UUID and its state), older ones once
+        // for every scene; a scene a newer file has none for (one not opened yet) as a new one
         let pairs = array_at(e, "pCS");
-        let own = pairs
-            .as_chunks::<2>()
-            .0
+        let own_of = |id: &str| {
+            pairs.as_chunks::<2>().0.iter().find(|[scene, _]| scene.as_str() == Some(id)).map(|[_, per]| per)
+        };
+        let view_of = |per: &Value| SceneView {
+            onion_enabled: bool_at(per, "oSE").unwrap_or(false),
+            looping: get(per, "lo").map_or_else(Loop::default, looping),
+            keyframe_mode: i64_at(per, "tM") == Some(1),
+            frame_width: f64_at(per, "sFW").filter(|w| w.is_finite() && *w > 0.0).map_or(FRAME_WIDTH, |w| w as f32),
+        };
+        st.scene_views = scenes
             .iter()
-            .find(|[scene, _]| scene.as_str().is_some_and(|s| Some(s) == open))
-            .map(|[_, per]| per);
-        let per = own.unwrap_or(e);
-        st.onion_enabled = bool_at(per, "oSE").unwrap_or(false);
-        if let Some(l) = get(per, "lo") {
-            st.looping = looping(l);
-        }
-        st.keyframe_mode = i64_at(per, "tM") == Some(1);
+            .map(|id| match own_of(id) {
+                Some(per) => view_of(per),
+                None if pairs.is_empty() => view_of(e),
+                None => SceneView::default(),
+            })
+            .collect();
+        let open_view = st.scene_views.get(st.scene).copied().unwrap_or_else(|| view_of(e));
+        st.onion_enabled = open_view.onion_enabled;
+        st.looping = open_view.looping;
+        st.keyframe_mode = open_view.keyframe_mode;
         if let Some(x) = get(e, "exS") {
             let side =
                 |k: &str| get(x, "re").and_then(|r| i64_at(r, k)).filter(|v| *v > 0).map(|v| v.min(1 << 16) as u32);

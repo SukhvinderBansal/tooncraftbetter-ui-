@@ -17,7 +17,7 @@ use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::playback::{Loop, Player};
 use tooncraft_engine::project::{AnimationLayer, Clip, Drawing, Id, MAX_FPS, MIN_FPS, Project};
-use tooncraft_engine::projfile::EditState;
+use tooncraft_engine::projfile::{EditState, SceneView};
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::smudge::Smudge;
 use tooncraft_engine::timeline::ROOM_PAST_END;
@@ -414,6 +414,8 @@ pub struct TimelineInfo {
     pub looping: bool,
     pub magnetic: bool,
     pub keyframe_mode: bool,
+    /// The scene's timeline frame width (interface units): each scene keeps its own.
+    pub frame_width: f32,
     /// Some layer of the scene has effects (the FX button shows), and whether they show.
     pub has_effects: bool,
     pub effects_enabled: bool,
@@ -484,6 +486,11 @@ pub struct Editor {
     follow_camera: bool,
     play_from: u32,
     keyframe_mode: bool,
+    /// The open scene's timeline frame width (interface units).
+    frame_width: f32,
+    /// What each scene keeps of its own (by the scenes' order) while another is open: its onion
+    /// skin switch, loop, timeline mode and frame width.
+    scene_views: Vec<SceneView>,
     /// The export settings the project keeps.
     pub(crate) export: tooncraft_engine::projfile::ProjectExport,
     timeline_expanded: bool,
@@ -595,6 +602,16 @@ pub struct Editor {
 }
 
 /// The clip open in an editor: scene `scene`, or the symbol clip `symbol` entered.
+/// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
+/// new scene's).
+fn clamp_frame_width(w: f32) -> f32 {
+    if w.is_finite() {
+        w.clamp(crate::chrome::MIN_FRAME_WIDTH, crate::chrome::MAX_FRAME_WIDTH)
+    } else {
+        crate::chrome::FRAME_WIDTH
+    }
+}
+
 pub(crate) fn open_clip(project: &mut Project, scene: usize, symbol: Option<Id>) -> Option<&mut Clip> {
     match symbol {
         Some(id) => project.symbol_mut(id).map(|s| &mut s.clip),
@@ -649,6 +666,8 @@ impl Editor {
             follow_camera: true,
             play_from: 1,
             keyframe_mode: false,
+            frame_width: crate::chrome::FRAME_WIDTH,
+            scene_views: Vec::new(),
             export: tooncraft_engine::projfile::ProjectExport::default(),
             timeline_expanded: false,
             player: Player::default(),
@@ -789,7 +808,12 @@ impl Editor {
         self.project.guides = guides;
         sound::carry_decoded(&decoded, &mut self.project.sounds);
         self.refold(&foldings);
-        self.scene = s.scene;
+        // a step taken in another scene takes that scene's own back with it
+        if s.scene != self.scene {
+            self.stash_scene_view();
+            self.scene = s.scene;
+            self.take_scene_view();
+        }
         // a step taken in another clip opens that clip alone
         self.reopen_after_undo(s.open);
         self.forget_symbol_pictures();
@@ -3188,14 +3212,17 @@ impl Editor {
     }
 
     /// Adds a scene after the last and opens it: an empty clip at the open one's rate, its
-    /// timeline collapsed.
+    /// timeline collapsed, with a new scene's own (no onion skin or loop, frames, the frame width
+    /// a new scene has).
     pub fn add_scene(&mut self) -> bool {
         self.step(|e| {
             let name = Project::free_name("Scene", e.project.scenes.iter().map(|c| c.name.as_str()));
             let fps = e.fps();
             let scene = e.project.new_empty_scene(&name, fps);
             e.project.scenes.push(scene);
+            e.stash_scene_view();
             e.scene = e.project.scenes.len() - 1;
+            e.take_scene_view();
             e.entered.clear();
             e.frame = 1;
             e.layer = 0;
@@ -3215,12 +3242,52 @@ impl Editor {
                 self.forget_symbol_pictures();
                 self.fit();
             }
+            self.stash_scene_view();
             self.scene = index;
+            self.take_scene_view();
             self.frame = 1;
             self.layer = 0;
             self.drawing_layer = 0;
             self.changed();
             self.liquify_settle();
+        }
+    }
+
+    /// The open scene's own kept while another opens.
+    fn stash_scene_view(&mut self) {
+        let view = SceneView {
+            onion_enabled: self.onion_enabled,
+            looping: self.looping,
+            keyframe_mode: self.keyframe_mode,
+            frame_width: self.frame_width,
+        };
+        let n = self.project.scenes.len().max(self.scene + 1);
+        self.scene_views.resize(n, SceneView::default());
+        if let Some(v) = self.scene_views.get_mut(self.scene) {
+            *v = view;
+        }
+    }
+
+    /// The open scene's own taken up (a scene with none kept: a new scene's).
+    fn take_scene_view(&mut self) {
+        let view = self.scene_views.get(self.scene).copied().unwrap_or_default();
+        self.onion_enabled = view.onion_enabled;
+        self.looping = view.looping;
+        self.keyframe_mode = view.keyframe_mode;
+        self.frame_width = clamp_frame_width(view.frame_width);
+    }
+
+    /// The open scene's timeline frame width (interface units).
+    pub fn frame_width(&self) -> f32 {
+        self.frame_width
+    }
+
+    /// The open scene's timeline frame width set (kept within the timeline's least and most).
+    pub fn set_frame_width(&mut self, width: f32) {
+        let w = clamp_frame_width(width);
+        if w != self.frame_width {
+            self.frame_width = w;
+            self.changed();
         }
     }
 
@@ -3261,6 +3328,9 @@ impl Editor {
         self.looping = state.looping;
         self.magnetic = state.magnetic;
         self.keyframe_mode = state.keyframe_mode;
+        // each scene's own as the file kept them (the open one's as above)
+        self.scene_views = (0..self.project.scenes.len()).map(|i| state.scene_view(i)).collect();
+        self.frame_width = clamp_frame_width(state.scene_view(self.scene).frame_width);
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
         self.flip = (false, false);
@@ -3289,6 +3359,20 @@ impl Editor {
             secondary_drawings: self.secondary_drawings.clone(),
             // the session's own (the backup reminder's), set as it saves
             minutes_open: 0,
+            scene_views: (0..self.project.scenes.len())
+                .map(|i| {
+                    if i == self.scene {
+                        SceneView {
+                            onion_enabled: self.onion_enabled,
+                            looping: self.looping,
+                            keyframe_mode: self.keyframe_mode,
+                            frame_width: self.frame_width,
+                        }
+                    } else {
+                        self.scene_views.get(i).copied().unwrap_or_default()
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -3495,6 +3579,7 @@ impl Editor {
             looping: self.looping.enabled,
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
+            frame_width: self.frame_width,
             has_effects: clip.is_some_and(|c| {
                 c.layers.iter().any(|r| {
                     !r.effects.is_empty() || r.drawings.iter().flat_map(|d| &d.layers).any(|l| !l.effects.is_empty())
@@ -4097,6 +4182,55 @@ mod tests {
         e.go_to_frame(5);
         scribble(&mut e);
         assert_eq!(spans(&e), vec![(1, 4), (5, 2)]);
+    }
+
+    #[test]
+    fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
+        let mut e = editor();
+        e.set_onion_skin(true);
+        e.set_looping(true);
+        e.set_keyframe_mode(true);
+        e.set_frame_width(30.0);
+        assert!(e.add_scene());
+        // a new scene has none of them on, and the frame width a new scene has
+        let tl = e.timeline();
+        assert!(!tl.onion_skin && !tl.looping && !tl.keyframe_mode);
+        assert_eq!(tl.frame_width, 80.0);
+        // kept within the timeline's most
+        e.set_frame_width(500.0);
+        assert_eq!(e.frame_width(), crate::chrome::MAX_FRAME_WIDTH);
+        // back to the first: its own again; and the second's when it opens again
+        e.select_scene(0);
+        let tl = e.timeline();
+        assert!(tl.onion_skin && tl.looping && tl.keyframe_mode);
+        assert_eq!(tl.frame_width, 30.0);
+        e.select_scene(1);
+        assert_eq!((e.timeline().looping, e.frame_width()), (false, crate::chrome::MAX_FRAME_WIDTH));
+        // as the project file keeps them
+        let st = e.edit_state();
+        assert_eq!(st.scene_views.len(), 2);
+        assert!(st.scene_views[0].onion_enabled && st.scene_views[0].looping.enabled);
+        assert_eq!(
+            (st.scene_views[0].frame_width, st.scene_views[1].frame_width),
+            (30.0, crate::chrome::MAX_FRAME_WIDTH)
+        );
+        assert!(!st.scene_views[1].onion_enabled && !st.scene_views[1].keyframe_mode);
+        // opened again from that state, the open scene's come up, the other's when it opens
+        let mut f = editor();
+        f.open(e.project.clone(), &st);
+        assert_eq!(
+            (f.scene_index(), f.frame_width(), f.timeline().looping),
+            (1, crate::chrome::MAX_FRAME_WIDTH, false)
+        );
+        f.select_scene(0);
+        assert_eq!((f.frame_width(), f.timeline().onion_skin), (30.0, true));
+        // undoing the new scene goes back to the first with its own
+        let mut g = editor();
+        g.set_looping(true);
+        assert!(g.add_scene());
+        assert!(!g.timeline().looping);
+        assert!(g.undo());
+        assert_eq!((g.scene_index(), g.timeline().looping), (0, true));
     }
 
     #[test]

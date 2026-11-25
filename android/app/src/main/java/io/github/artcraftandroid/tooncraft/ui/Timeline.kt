@@ -164,7 +164,8 @@ fun Timeline(
     var scroll by remember { mutableFloatStateOf(0f) }
     val thumbs = remember { Thumbs() }
     val measurer = rememberTextMeasurer()
-    val frameWidth = z.frameWidth
+    // the scene's own frame width
+    val frameWidth = tl.frameWidth
     val latest by rememberUpdatedState(tl)
     val rowCount = tl.rows.size + 1
     // keyframe mode: the selected row's property rows under it, pushing the rows below down

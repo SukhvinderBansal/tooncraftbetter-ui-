@@ -35,7 +35,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let d = ui.input(|i| i.smooth_scroll_delta);
         state.timeline_scroll = (state.timeline_scroll - d.x - d.y).max(0.0);
     }
-    let fw = chrome::FRAME_WIDTH;
+    // the scene's own frame width
+    let fw = tl.frame_width;
     let scroll = state.timeline_scroll;
     let x_of = |frame: u32| cells.left() + chrome::frame_x(frame, fw, scroll);
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
@@ -217,7 +218,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             }
             Some(r) => {
                 for cell in r.cells.iter().filter(|c| !hidden(c.id)) {
-                    drawing_cell(ui, session, state, &clip, r.index, cell, pos2(x_of(cell.start), y), cells);
+                    drawing_cell(ui, session, state, &clip, r.index, cell, pos2(x_of(cell.start), y), cells, fw);
                 }
             }
             None => {
@@ -288,7 +289,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             let info = tl.rows.get(*i).and_then(|r| r.cells.iter().find(|c| c.id == cell.id).map(|c| (r.index, c)));
             if let Some((row, info)) = info {
                 let inside = clip.with_clip_rect(window.shrink(m.line).intersect(clip.clip_rect()));
-                drawing_cell(ui, session, state, &inside, row, info, d.min, cells);
+                drawing_cell(ui, session, state, &inside, row, info, d.min, cells, fw);
             }
             for r in [outline, window].into_iter().filter(|r| r.width() > m.line) {
                 clip.rect_stroke(r, outer, Stroke::new(m.line, c(theme().retime)), StrokeKind::Inside);
@@ -528,7 +529,7 @@ fn key_rows(
     tl: &TimelineInfo,
     x_of: &dyn Fn(u32) -> f32,
 ) {
-    let fw = chrome::FRAME_WIDTH;
+    let fw = tl.frame_width;
     let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
     for row in keys {
         let y = top + row.line as f32 * chrome::KEY_ROW;
@@ -667,8 +668,8 @@ fn drawing_cell(
     cell: &tooncraft_core::CellInfo,
     at: Pos2,
     cull: Rect,
+    fw: f32,
 ) {
-    let fw = chrome::FRAME_WIDTH;
     let whole = Rect::from_min_size(at, vec2(chrome::cell_width(cell.length, fw), chrome::TIMELINE_ROW));
     if whole.right() < cull.left() || whole.left() > cull.right() {
         return;
@@ -730,8 +731,8 @@ fn paint_grid_cell(
     at: Pos2,
     cull: Rect,
 ) {
+    let fw = tl.frame_width;
     if cell.group {
-        let fw = chrome::FRAME_WIDTH;
         let x1 = at.x + chrome::cell_width(cell.length, fw);
         group_cell(p, at.x, x1, at.y);
         // its pictures go with it
@@ -742,14 +743,14 @@ fn paint_grid_cell(
     }
     let row = tl.rows.iter().find(|r| r.index == cell.row);
     if row.is_some_and(|r| r.sound) {
-        let w = chrome::cell_width(cell.length, chrome::FRAME_WIDTH);
+        let w = chrome::cell_width(cell.length, fw);
         crate::audio_ui::sound_cell(session, p, cell.id, at, w, cull);
         return;
     }
     let info = row.and_then(|r| r.cells.iter().find(|c| c.id == cell.id));
     if let Some(info) = info {
         let info = tooncraft_core::CellInfo { length: cell.length, ..info.clone() };
-        drawing_cell(ui, session, state, p, cell.row, &info, at, cull);
+        drawing_cell(ui, session, state, p, cell.row, &info, at, cull, fw);
     }
 }
 

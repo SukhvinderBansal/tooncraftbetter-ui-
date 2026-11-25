@@ -159,6 +159,15 @@ pub(crate) fn sample() -> (Project, EditState) {
     state.magnetic = false;
     state.keyframe_mode = true;
     state.effects_enabled = false;
+    // each scene's own: the open one's as above, the second scene's its own
+    let open = SceneView { onion_enabled: true, looping: state.looping, keyframe_mode: true, frame_width: 80.0 };
+    let second = SceneView {
+        onion_enabled: false,
+        looping: Loop { enabled: true, start: Some(3), end: None, mode: LoopMode::Normal },
+        keyframe_mode: false,
+        frame_width: 42.5,
+    };
+    state.scene_views = vec![open, second];
     (p, state)
 }
 
@@ -281,9 +290,49 @@ fn a_project_round_trips_with_its_pictures_and_editor_state() {
 fn a_new_file_gives_the_timeline_the_apps_frame_width() {
     // the app's new projects keep a frame width of 80 (each scene's `pCS` `sFW`); it takes our
     // edit state's `sFW` for every scene, so 30 showed our projects' frames narrow there
-    let (p, state) = sample();
+    let (p, mut state) = sample();
+    state.scene_views.clear();
     let es = meta(&tables(&unpack(&write(&p, &state, NOW).unwrap()).1["data"]), "eS");
-    assert_eq!(es["sFW"], json!(80));
+    assert_eq!((&es["pCS"][1]["sFW"], &es["pCS"][3]["sFW"]), (&json!(80), &json!(80)));
+}
+
+#[test]
+fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
+    // a new file: the edit state as the app writes it (v 6), each scene's own in `pCS`
+    let (p, state) = sample();
+    let scenes: Vec<String> = p.scenes.iter().map(|c| p.file.uuid(Kind::Object, c.id)).collect();
+    let bytes = write(&p, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["v"], json!(6));
+    assert_eq!((&es["pCS"][0], &es["pCS"][2]), (&json!(scenes[0]), &json!(scenes[1])));
+    assert_eq!(
+        es["pCS"][1],
+        json!({"v": 2, "dWf": 0, "dDD": 1, "nDS": 1, "oSE": true, "lo": {"v": 1, "s": 2, "e": 6, "en": true, "md": 1},
+            "tM": 1, "sFW": 80, "cTH": null})
+    );
+    assert_eq!(
+        es["pCS"][3],
+        json!({"v": 2, "dWf": 0, "dDD": 1, "nDS": 1, "oSE": false, "lo": {"v": 1, "s": 3, "e": null, "en": true, "md": 0},
+            "tM": 0, "sFW": 42.5, "cTH": null})
+    );
+    // what the app leaves out at a new project's values isn't written; what isn't, is
+    assert!(es.get("lo").is_none() && es.get("oSE").is_none() && es.get("sFW").is_none());
+    assert_eq!((&es["mT"], &es["eE"]), (&json!(false), &json!(false)));
+    // read back: each scene's own, the open scene's as the editor's
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.state.scene_views, state.scene_views);
+    assert_eq!(back.state.scene_view(1).frame_width, 42.5);
+    let view = back.state.scene_view(1);
+    assert!(!view.onion_enabled && !view.keyframe_mode && view.looping.start == Some(3));
+    assert!(back.state.onion_enabled && back.state.keyframe_mode);
+    // only the second scene's frame width changed: written into its own part, the rest as read
+    let mut state2 = back.state.clone();
+    state2.scene_views[1].frame_width = 12.0;
+    let again = write(&back.project, &state2, NOW + 60).unwrap();
+    let es2 = meta(&tables(&unpack(&again).1["data"]), "eS");
+    assert_eq!(es2["pCS"][3]["sFW"], json!(12));
+    assert_eq!(es2["pCS"][1], es["pCS"][1]);
+    assert_eq!(read(&again).unwrap().state.scene_views[1].frame_width, 12.0);
 }
 
 #[test]
@@ -465,9 +514,9 @@ fn the_file_holds_one_folder_of_databases_pictures_and_thumbnails() {
     assert_eq!(me["tC"], json!(scenes[0]));
     assert_eq!(me["cD"], "2025-11-13T10:00:00Z");
     let es = blob("eS");
-    assert_eq!(es["v"], 4);
+    assert_eq!(es["v"], 6);
     assert_eq!(es["oS"]["v"], 3);
-    assert_eq!(es["lo"], json!({"v": 1, "s": 2, "e": 6, "en": true, "md": 1}));
+    assert_eq!(es["pCS"][1]["lo"], json!({"v": 1, "s": 2, "e": 6, "en": true, "md": 1}));
     assert_eq!(blob("oR")["tSD"], json!([]));
     let scene_rows = get("scenes");
     assert_eq!(scene_rows.rows.len(), 2);

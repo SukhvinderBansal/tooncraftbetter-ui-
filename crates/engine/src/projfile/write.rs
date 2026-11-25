@@ -2414,36 +2414,47 @@ impl<'a> Writer<'a> {
         Ok((sqlitewrite::write(&tables), changed))
     }
 
-    /// The editor's state, in the shape every version reads (its older, project-wide form).
+    /// The editor's state as the app writes a new project's: each scene's own (its onion skin
+    /// switch, loop, timeline mode and frame width) in a part of its own.
     fn fresh_edit(&self, view: &EditView) -> Value {
         let p = self.p;
         let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
-        json!({
-            "v": 4,
+        let mut per = Vec::new();
+        for (uuid, v) in &view.scene_views {
+            per.push(json!(uuid));
+            per.push(json!({
+                "v": 2, "dWf": 0, "dDD": 1, "nDS": 1,
+                "oSE": v.onion_enabled,
+                "lo": looping(&v.looping),
+                "tM": u8::from(v.keyframe_mode),
+                "sFW": num(v.frame_width),
+                "cTH": null,
+            }));
+        }
+        let mut m = json!({
+            "v": 6,
             "cF": view.frame,
             "sC": scene,
             "sAL": self.selection(&view.row),
             "sCL": self.selection(&view.layer),
             "sD": self.selection(&view.drawing),
             "oS": onion(&view.onion),
-            "lo": looping(&view.looping),
-            "oSE": view.onion_enabled,
-            "tM": if view.keyframe_mode { 1 } else { 0 },
-            // the timeline's frame width the app gives a new project (its older default was 30)
-            "sFW": 80,
-            "cTH": null,
+            "pCS": per,
             "exS": export_settings(None, &view.export, (p.width, p.height), &scene),
-            "mT": view.magnetic,
-            "eE": view.effects_enabled,
-            "sP": [],
-            "cAG": [],
-            "cCG": [],
             "ssAL": self.selections(&view.secondary_rows),
             "ssCL": self.selections(&view.secondary_layers),
             "ssAD": self.selections(&view.secondary_drawings),
-            "hP": [],
-            "eP": [],
-        })
+        });
+        // what the app leaves out while it is as a new project has it
+        if let Some(m) = m.as_object_mut() {
+            if !view.magnetic {
+                m.insert("mT".into(), json!(false));
+            }
+            if !view.effects_enabled {
+                m.insert("eE".into(), json!(false));
+            }
+        }
+        m
     }
 
     /// The editor's state over the file's: what changed written in its place (per scene in newer
@@ -2492,19 +2503,30 @@ impl<'a> Writer<'a> {
             let over = onion_over(m.get("oS"), &view.onion);
             m.insert("oS".into(), over);
         }
-        if (view.onion_enabled, view.looping, view.keyframe_mode)
-            != (then.onion_enabled, then.looping, then.keyframe_mode)
-        {
-            per_scene(&mut m, view.scene.as_deref(), |own| {
-                if view.onion_enabled != then.onion_enabled {
-                    own.insert("oSE".into(), json!(view.onion_enabled));
+        // each scene's own, where it changed (an older file keeps one for every scene: the open
+        // scene's)
+        let newer = m.get("v").and_then(int).is_some_and(|v| v >= 5);
+        for (uuid, now) in &view.scene_views {
+            if !newer && Some(uuid) != view.scene.as_ref() {
+                continue;
+            }
+            let was = then.scene_views.iter().find(|(u, _)| u == uuid).map(|(_, v)| *v);
+            if was == Some(*now) {
+                continue;
+            }
+            per_scene(&mut m, Some(uuid), |own| {
+                if was.map(|w| w.onion_enabled) != Some(now.onion_enabled) {
+                    own.insert("oSE".into(), json!(now.onion_enabled));
                 }
-                if view.looping != then.looping {
-                    let over = looping_over(own.get("lo"), &view.looping);
+                if was.map(|w| w.looping) != Some(now.looping) {
+                    let over = looping_over(own.get("lo"), &now.looping);
                     own.insert("lo".into(), over);
                 }
-                if view.keyframe_mode != then.keyframe_mode {
-                    own.insert("tM".into(), json!(u8::from(view.keyframe_mode)));
+                if was.map(|w| w.keyframe_mode) != Some(now.keyframe_mode) {
+                    own.insert("tM".into(), json!(u8::from(now.keyframe_mode)));
+                }
+                if was.map(|w| w.frame_width) != Some(now.frame_width) {
+                    own.insert("sFW".into(), num(now.frame_width));
                 }
             });
         }

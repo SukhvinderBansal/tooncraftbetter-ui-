@@ -90,6 +90,47 @@ pub struct EditState {
     /// Whole minutes the project has been open in the editor since it was last backed up (the
     /// project record's `mO`; none written while 0).
     pub minutes_open: u32,
+    /// What each scene keeps of its own, in the scenes' order (the open scene's as the fields above
+    /// say); none read: every scene as the fields above.
+    pub scene_views: Vec<SceneView>,
+}
+
+/// What each scene keeps of its own in the editor: whether the onion skin shows, its loop,
+/// whether the timeline shows keyframes, and the timeline's frame width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneView {
+    pub onion_enabled: bool,
+    pub looping: Loop,
+    pub keyframe_mode: bool,
+    /// Interface units.
+    pub frame_width: f32,
+}
+
+/// The timeline's frame width a new scene has (and one the file doesn't say).
+pub const FRAME_WIDTH: f32 = 80.0;
+
+impl Default for SceneView {
+    fn default() -> SceneView {
+        SceneView { onion_enabled: false, looping: Loop::default(), keyframe_mode: false, frame_width: FRAME_WIDTH }
+    }
+}
+
+impl EditState {
+    /// Scene `index`'s own: the fields above for the open one, else what was kept for it (the
+    /// fields above for every scene when nothing was).
+    pub fn scene_view(&self, index: usize) -> SceneView {
+        let own = self.scene_views.get(index).copied();
+        if index == self.scene || own.is_none() {
+            let width = own.map_or(FRAME_WIDTH, |v| v.frame_width);
+            return SceneView {
+                onion_enabled: self.onion_enabled,
+                looping: self.looping,
+                keyframe_mode: self.keyframe_mode,
+                frame_width: width,
+            };
+        }
+        own.unwrap_or_default()
+    }
 }
 
 /// The export settings a project keeps: the size (none: the canvas's), whether a video takes the
@@ -126,6 +167,7 @@ impl Default for EditState {
             secondary_layers: Vec::new(),
             secondary_drawings: Vec::new(),
             minutes_open: 0,
+            scene_views: Vec::new(),
         }
     }
 }

@@ -518,6 +518,8 @@ pub struct EditView {
     pub secondary_rows: Vec<String>,
     pub secondary_layers: Vec<String>,
     pub secondary_drawings: Vec<String>,
+    /// Each scene's own (by its UUID), in the scenes' order.
+    pub scene_views: Vec<(String, super::SceneView)>,
 }
 
 /// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
@@ -545,6 +547,7 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
         secondary_rows: state.secondary_rows.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
         secondary_layers: state.secondary_layers.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
         secondary_drawings: state.secondary_drawings.iter().map(|id| ids.uuid(Kind::Object, *id)).collect(),
+        scene_views: scenes.iter().enumerate().map(|(i, u)| (u.clone(), state.scene_view(i))).collect(),
     }
 }
 

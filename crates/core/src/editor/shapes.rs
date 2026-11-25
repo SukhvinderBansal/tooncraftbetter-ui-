@@ -1,7 +1,8 @@
 //! Add Shape: the path tool's second tap lists nine preset shapes; a tap puts one in as a new path
 //! layer, filled with the colour and unstroked, 0.4 of the canvas's visible area's smaller side
-//! across (that many interface units taken as pixels, whatever the zoom), in the middle of what
-//! shows, then picks the transform tool. One undo step. New paths of the path tool go where these
+//! across as it shows (that many interface units carried through the zoom into the layer's
+//! pixels; its stroke width, 0.04 of the side, stays in units), in the middle of what shows, its
+//! pivot on the preset's middle, then picks the transform tool. One undo step. New paths of the path tool go where these
 //! do: into a selected group at its top, else right above the selected layer, with Settings' Create
 //! Vector Groups in a new open group of their own when there is no group round them.
 
@@ -18,7 +19,7 @@ use tooncraft_engine::vector::path_layer::PathArt;
 use tooncraft_engine::vector::presets::{self, Preset};
 use tooncraft_engine::vector::{Paint, VectorShape};
 
-use super::{Editor, Tool, open_clip};
+use super::{Editor, Tool};
 
 /// A preset shape of Add Shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -200,36 +201,42 @@ impl Editor {
     pub fn add_shape(&mut self, preset: ShapePreset) -> bool {
         let (size, middle) = self.visible_area();
         let side = size.x.min(size.y);
-        let s = SHAPE_SHARE * side;
-        if !(s.is_finite() && s > 0.0) {
+        if !(side.is_finite() && side > 0.0) {
             return false;
         }
-        let (sub, corners) = preset.preset().scaled(Vec2::new(s / presets::BOX, s / presets::BOX));
-        let art = PathArt {
-            shape: VectorShape {
-                subpaths: vec![sub],
-                fill: Paint::Colour(self.colour),
-                stroke: Paint::None,
-                stroke_width: SHAPE_STROKE_SHARE * side,
-                ..VectorShape::default()
-            },
-            corners,
-            ..PathArt::default()
-        };
+        let density = self.viewport.density.max(1e-3);
+        let (colour, view) = (self.colour, self.view);
         let put = self.step(|e| {
-            let Some(at) = e.place_tool_path(art) else { return false };
-            // the box's middle on the visible area's, in the space the layer is placed in
-            let place = e
-                .drawing_layer_world(at)
-                .and_then(|w| w.inverse())
-                .zip(e.view.screen_to_canvas(middle))
-                .map(|(back, p)| back.apply(p));
-            if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(at)) {
-                let half = Vec2::new(s / 2.0, s / 2.0);
-                l.transform = Transform { position: place.unwrap_or(half), pivot: Some(half), ..Transform::default() };
-                l.redraw();
-                l.settle_pivot();
+            let Some(at) = e.place_tool_path(PathArt::default()) else { return false };
+            // the visible area's middle and a diagonal of the side's length from it, in the space
+            // the layer is placed in: the shape's size there and where its middle goes
+            let back = e.drawing_layer_world(at).and_then(|w| w.inverse());
+            let into = |p: Vec2| view.screen_to_canvas(p).zip(back).map(|(c, b)| b.apply(c));
+            let reach = SHAPE_SHARE * side * density / std::f32::consts::SQRT_2;
+            let (Some(place), Some(far)) = (into(middle), into(middle + Vec2::new(reach, reach))) else {
+                return false;
+            };
+            let s = place.distance(far);
+            if !(s.is_finite() && s > 0.0) {
+                return false;
             }
+            let (sub, corners) = preset.preset().scaled(Vec2::new(s / presets::BOX, s / presets::BOX));
+            let art = PathArt {
+                shape: VectorShape {
+                    subpaths: vec![sub],
+                    fill: Paint::Colour(colour),
+                    stroke: Paint::None,
+                    stroke_width: SHAPE_STROKE_SHARE * side,
+                    ..VectorShape::default()
+                },
+                corners,
+                ..PathArt::default()
+            };
+            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(at)) else { return false };
+            let half = Vec2::new(s / 2.0, s / 2.0);
+            l.path = Some(art);
+            l.transform = Transform { position: place, pivot: Some(half), ..Transform::default() };
+            l.redraw();
             true
         });
         if put {
@@ -270,34 +277,78 @@ mod tests {
         assert_eq!(names(&e), [("Shape 1".to_owned(), 0, true), ("Layer 1".to_owned(), 0, false)]);
         assert_eq!(e.selected_drawing_layer(), 0);
         assert_eq!(e.tool(), Tool::Pointer);
+        // 0.4 of the smaller side (300 units) across as it shows: 120 units, so 240 screen pixels,
+        // in canvas pixels through the zoom; filled red, not stroked, the stroke width in units
+        let s = 0.4 * 300.0 * 2.0 / e.view().zoom();
         let d = e.current_drawing().unwrap();
         let l = &d.layers[0];
         let art = l.path.as_ref().unwrap();
-        // 0.4 of the smaller side (300 units) across: 120 pixels, filled red, not stroked
         let pts: Vec<Vec2> = art.shape.subpaths[0].points.iter().map(|p| p.at).collect();
-        assert!(pts[2].distance(Vec2::new(120.0, 120.0)) < 1e-3, "{pts:?}");
+        assert!(pts[2].distance(Vec2::new(s, s)) < 1e-2, "{pts:?} {s}");
         assert_eq!(art.shape.fill, Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0)));
         assert!(art.shape.stroke.is_none());
         assert!((art.shape.stroke_width - 12.0).abs() < 1e-4);
         // its middle on the canvas's middle (the canvas fits the visible area), pivot there too
-        let m = l.matrix_at(0, 24, false).apply(Vec2::new(60.0, 60.0));
+        let m = l.matrix_at(0, 24, false).apply(Vec2::new(s / 2.0, s / 2.0));
         assert!(m.distance(Vec2::new(200.0, 150.0)) < 1.5, "{m:?}");
         let pivot = l.transform.pivot.unwrap();
-        assert!(pivot.distance(Vec2::new(60.0, 60.0)) < 1.5, "{pivot:?}");
+        assert!(pivot.distance(Vec2::new(s / 2.0, s / 2.0)) < 1e-3, "{pivot:?}");
         // one undo step takes it away
         assert!(e.undo());
         assert_eq!(names(&e), [("Layer 1".to_owned(), 0, false)]);
     }
 
     #[test]
-    fn the_size_follows_the_visible_area_not_the_zoom() {
+    fn the_size_is_the_visible_sides_share_as_it_shows() {
+        // zoomed in twice as far, the same share of the screen is half as many canvas pixels
         let mut e = editor();
+        let s0 = 0.4 * 300.0 * 2.0 / e.view().zoom();
         e.gesture(Vec2::new(500.0, 400.0), Vec2::ZERO, 2.0, 0.0);
         assert!(e.add_shape(ShapePreset::Ellipse));
         let d = e.current_drawing().unwrap();
         let art = d.layers[0].path.as_ref().unwrap();
         let right = art.shape.subpaths[0].points[1].at;
-        assert!((right.x - 120.0).abs() < 0.01, "{right:?}");
+        assert!((right.x - s0 / 2.0).abs() < 0.05, "{right:?} {s0}");
+        // the stroke width doesn't follow the zoom
+        assert!((art.shape.stroke_width - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_star_is_as_large_as_the_apps_on_the_same_screen() {
+        // the app on the iPad (2026-11-25): no panels, the canvas view 1034 x 624 points, a 1920 x
+        // 1080 canvas shown 932 points wide; its star's outer radius 257.2214 pixels (so 514.44
+        // across), stroke width 24.96, pivot (257.22, 257.22) in its own space, placed at (960, 540)
+        let mut e = Editor::new(Project::new("t", 1920, 1080, 24));
+        e.set_viewport(Viewport { width: 2068.0, height: 1248.0, density: 2.0, insets: [0.0; 4] });
+        let shown = 1920.0 * e.view().zoom() / 2.0;
+        assert!((shown - 932.0).abs() < 1.0, "{shown}");
+        assert!(e.add_shape(ShapePreset::Star));
+        let d = e.current_drawing().unwrap();
+        let l = &d.layers[0];
+        let art = l.path.as_ref().unwrap();
+        let top = art.shape.subpaths[0].points[0].at;
+        let s = 2.0 * top.x;
+        assert!((s - 514.44).abs() < 1.0, "{s}");
+        assert!((art.shape.stroke_width - 24.96).abs() < 1e-3);
+        assert!(l.transform.pivot.unwrap().distance(Vec2::new(s / 2.0, s / 2.0)) < 1e-3);
+        assert!(l.transform.position.distance(Vec2::new(960.0, 540.0)) < 0.5, "{:?}", l.transform.position);
+        // by ink, in the layer's own space: the app's star (its points as its file keeps them)
+        // covers x 12.59 ... 501.85, y 0 ... 465.32
+        let r = l.pixels.bounds();
+        let px = l.pixels.read_rect(r);
+        let (w, mut lo, mut hi) = (r.width() as usize, (i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+        for (k, p) in px.chunks(4).enumerate() {
+            if p[3] > 127 {
+                let (x, y) = (r.x0 + (k % w) as i32, r.y0 + (k / w) as i32);
+                lo = (lo.0.min(x), lo.1.min(y));
+                hi = (hi.0.max(x), hi.1.max(y));
+            }
+        }
+        let ink = (lo.0 as f32, lo.1 as f32, hi.0 as f32 + 1.0, hi.1 as f32 + 1.0);
+        let theirs = (12.59, 0.0, 501.85, 465.32);
+        for (a, b) in [(ink.0, theirs.0), (ink.1, theirs.1), (ink.2, theirs.2), (ink.3, theirs.3)] {
+            assert!((a - b).abs() <= 1.5, "ours {ink:?} theirs {theirs:?}");
+        }
     }
 
     #[test]
@@ -307,7 +358,9 @@ mod tests {
         let d = e.current_drawing().unwrap();
         let art = d.layers[0].path.as_ref().unwrap();
         assert_eq!(art.corners.len(), 4);
-        assert!(art.corners.values().all(|r| (r - 18.0).abs() < 1e-3));
+        // 15 of the preset's 100, so 0.15 of the size
+        let s = 0.4 * 300.0 * 2.0 / e.view().zoom();
+        assert!(art.corners.values().all(|r| (r - 0.15 * s).abs() < 1e-3), "{:?}", art.corners);
     }
 
     #[test]

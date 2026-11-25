@@ -29,24 +29,33 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let cells = Rect::from_min_max(pos2(rect.left() + chrome::LAYER_COLUMN, rows.top()), rows.max);
     p.rect_filled(cells, 0, c(theme().background0));
 
-    // the cells area scrolls sideways under the wheel
-    let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
-    if ui.rect_contains_pointer(scroll_area) {
-        let d = ui.input(|i| i.smooth_scroll_delta);
-        state.timeline_scroll = (state.timeline_scroll - d.x - d.y).max(0.0);
-    }
-    // the scene's own frame width
-    let fw = tl.frame_width;
-    let scroll = state.timeline_scroll;
-    let x_of = |frame: u32| cells.left() + chrome::frame_x(frame, fw, scroll);
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
     let sel_row = tl.rows.iter().position(|r| r.selected);
     let lines = keys.last().map_or(0, |k| k.line + 1);
     let below = lines as f32 * chrome::KEY_ROW;
-    let y_of = |i: usize| {
-        rows.top() + i as f32 * chrome::TIMELINE_ROW + if sel_row.is_some_and(|s| i > s) { below } else { 0.0 }
-    };
+    // the rows (the paper's too) scroll up and down once they don't fit
+    let row_count = tl.rows.len() as u32 + 1;
+    let rows_most = chrome::rows_scroll(f32::MAX, row_count, lines, rows.height());
+    // under the wheel: over the rows, up and down while they overflow; else the cells sideways
+    let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
+    let d = ui.input(|i| i.smooth_scroll_delta);
+    if rows_most > 0.0 && ui.rect_contains_pointer(rows) {
+        state.timeline_vscroll -= d.y;
+        state.timeline_scroll = (state.timeline_scroll - d.x).max(0.0);
+    } else if ui.rect_contains_pointer(scroll_area) {
+        state.timeline_scroll = (state.timeline_scroll - d.x - d.y).max(0.0);
+    }
+    state.timeline_vscroll = chrome::rows_scroll(state.timeline_vscroll, row_count, lines, rows.height());
+    let vs = state.timeline_vscroll;
+    // the first row's top, scrolled
+    let top0 = rows.top() - vs;
+    // the scene's own frame width
+    let fw = tl.frame_width;
+    let scroll = state.timeline_scroll;
+    let x_of = |frame: u32| cells.left() + chrome::frame_x(frame, fw, scroll);
+    let y_of =
+        |i: usize| top0 + i as f32 * chrome::TIMELINE_ROW + if sel_row.is_some_and(|s| i > s) { below } else { 0.0 };
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
     // the ruler: numbers centred in their cells, ticks at the boundaries, the current frame's tab
@@ -79,18 +88,19 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let n = tl.rows.len();
     let area = ListArea {
         list: LayerList::Rows,
-        origin: pos2(rect.left(), rows.top()),
+        origin: pos2(rect.left(), top0),
         width: chrome::LAYER_COLUMN,
         visible: rows.height(),
     };
     let view = area.view(ui, session);
     let header_at = |i: usize| {
-        let top = area.top(view.as_ref(), i, y_of(i) - rows.top());
+        let top = area.top(view.as_ref(), i, y_of(i) - top0);
         Rect::from_min_size(pos2(rect.left(), top), vec2(chrome::LAYER_COLUMN, chrome::TIMELINE_ROW))
     };
     // a row's cell: its header, and in keyframe mode the selected row's property labels under it
     let below = |i: usize| if sel_row == Some(i) { lines as f32 * chrome::KEY_ROW } else { 0.0 };
-    let headers: Vec<Option<Rect>> = (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom())).collect();
+    let headers: Vec<Option<Rect>> =
+        (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom() && r.bottom() > rows.top())).collect();
     let deepest = tl.rows.iter().map(|r| r.depth).max().unwrap_or(0);
     let indent = |i: usize| tl.rows.get(i).map_or(0.0, |r| chrome::list_indent(r.depth, deepest, chrome::LAYER_COLUMN));
     // the eyes and the groups' triangles are buttons of their own, and a row being renamed is a
@@ -106,7 +116,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     {
         blocked.push(*rect);
     }
-    if let Some(i) = area.input(ui, session, state, &headers, &blocked)
+    // (only what shows of a row takes a press)
+    let pressable: Vec<Option<Rect>> = headers.iter().map(|h| h.map(|r| r.intersect(rows))).collect();
+    if let Some(i) = area.input(ui, session, state, &pressable, &blocked)
         && let Some(row) = tl.rows.get(i)
     {
         // a tap on the selected row opens its menu
@@ -127,7 +139,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     ));
     for i in 0..=n {
         let hr = header_at(i);
-        if hr.top() >= rows.bottom() || riding(i) {
+        if hr.top() >= rows.bottom() || hr.bottom() + below(i) <= rows.top() || riding(i) {
             continue;
         }
         let cell = Rect::from_min_size(hr.min, vec2(hr.width(), hr.height() + below(i)));
@@ -187,12 +199,17 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         selected_cells.iter().flat_map(|(i, c)| grips(cell_rect(*i, c.start, c.length)).map(|(_, r)| r)).collect();
     let grid = Rect::from_min_max(pos2(cells.left(), rows.top()), cells.max);
     let window = tooncraft_core::GridWindow { left: scroll, width: grid.width(), height: grid.height() };
-    let view = grid_input(ui, session, state, grid, &blocked, fw, window);
+    let view = grid_input(ui, session, state, grid, &blocked, fw, window, rows_most);
     let hidden = |id: u64| view.as_ref().is_some_and(|v| v.hidden.contains(&id));
+    // the cells inside the rows' part (scrolled under the ruler, none over it)
+    let clip = p.with_clip_rect(cells);
     for i in 0..=n {
         let y = y_of(i);
         if y >= rows.bottom() {
             break;
+        }
+        if y + chrome::TIMELINE_ROW + below(i) <= rows.top() {
+            continue;
         }
         // the cells
         match tl.rows.get(i) {
@@ -236,7 +253,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     for m in view.iter().flat_map(|v| &v.moved) {
         let mut p = clip.clone();
         p.set_opacity(m.alpha);
-        let at = pos2(x_of(m.start), rows.top() + m.top);
+        let at = pos2(x_of(m.start), top0 + m.top);
         paint_grid_cell(ui, session, state, &p, tl, m, at, cells);
     }
 
@@ -276,7 +293,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // all together); a selected group of rows' cell: its grips
     for (i, cell) in selected_cells.iter().filter(|(_, c)| !hidden(c.id)) {
         let d = cell_rect(*i, cell.start, cell.length);
-        if d.top() >= rows.bottom() {
+        if d.top() >= rows.bottom() || d.bottom() <= rows.top() {
             continue;
         }
         let marks = (!cell.group).then(|| chrome::drawing_marks(d.left(), d.width(), d.top()));
@@ -306,7 +323,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                     c(theme().retime),
                 );
             }
-            let response = ui.interact(handle, ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
+            let response =
+                ui.interact(handle.intersect(rows), ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
             if response.drag_started() && session.retime_drawing_begin(cell.id, end) {
                 state.retime_from = response.interact_pointer_pos().map(|p| p.x);
             }
@@ -323,7 +341,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     }
 
     if let Some(v) = &view {
-        let at = |top: f32, start: u32| pos2(x_of(start), rows.top() + top);
+        let at = |top: f32, start: u32| pos2(x_of(start), top0 + top);
         // the held cell grown in its place
         if let Some(l) = &v.lifted {
             let place = at(l.top, l.start);
@@ -338,7 +356,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if let Some(r) = v.selecting {
             let looks = tooncraft_core::grid_looks();
             clip.rect_filled(
-                Rect::from_min_size(pos2(cells.left() + r.x - scroll, rows.top() + r.y), vec2(r.width, r.height)),
+                Rect::from_min_size(pos2(cells.left() + r.x - scroll, top0 + r.y), vec2(r.width, r.height)),
                 looks.box_radius,
                 c(theme().accent1).gamma_multiply(looks.box_alpha),
             );
@@ -346,7 +364,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         // the picture following the pointer, over everything
         if let Some(pic) = &v.picture {
             let size = vec2(chrome::cell_width(pic.cell.length, fw), chrome::TIMELINE_ROW);
-            let centre = pos2(cells.left() + pic.x - scroll, rows.top() + pic.y);
+            let centre = pos2(cells.left() + pic.x - scroll, top0 + pic.y);
             let rect = Rect::from_center_size(centre, size);
             let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("grid picture"));
             let mut p = ui.ctx().layer_painter(layer);
@@ -756,7 +774,9 @@ fn paint_grid_cell(
 
 /// Hands the frames grid's presses to the core: a press inside `grid` (the rows' part of it on the
 /// screen) and outside `blocked` starts one; its moves and let-go follow, and the grid scrolls when
-/// the core says so. A tap may open the drawing menu. Returns what the grid shows now.
+/// the core says so (up and down as far as `rows_most`). A tap may open the drawing menu. Returns
+/// what the grid shows now.
+#[allow(clippy::too_many_arguments)]
 fn grid_input(
     ui: &Ui,
     session: &Session,
@@ -765,6 +785,7 @@ fn grid_input(
     blocked: &[Rect],
     fw: f32,
     window: tooncraft_core::GridWindow,
+    rows_most: f32,
 ) -> Option<tooncraft_core::GridView> {
     let (pressed, down, released, at, delta, now, dt) = ui.input(|i| {
         (
@@ -778,7 +799,8 @@ fn grid_input(
         )
     });
     let scroll = state.timeline_scroll;
-    let local = |p: Pos2| (p.x - grid.left() + scroll, p.y - grid.top());
+    let vs = state.timeline_vscroll;
+    let local = |p: Pos2| (p.x - grid.left() + scroll, p.y - grid.top() + vs);
     if pressed
         && !state.grid_press
         && state.list_press.is_none()
@@ -808,14 +830,17 @@ fn grid_input(
                     }
                     None => Popover::DrawingMenu,
                 });
-                state.popover_anchor =
-                    pos2(grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0, grid.top() + menu.y);
+                state.popover_anchor = pos2(
+                    grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0,
+                    grid.top() + menu.y - vs,
+                );
             }
         }
     }
     let view = session.grid_view(now)?;
     if view.scrolling && state.grid_press {
         state.timeline_scroll = (state.timeline_scroll - delta.x).max(0.0);
+        state.timeline_vscroll = (state.timeline_vscroll - delta.y).clamp(0.0, rows_most.max(0.0));
     }
     if view.auto_scroll != 0.0 {
         state.timeline_scroll = (state.timeline_scroll + view.auto_scroll * dt).max(0.0);

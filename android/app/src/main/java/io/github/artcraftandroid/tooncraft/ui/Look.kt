@@ -6,17 +6,21 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -26,6 +30,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -143,6 +148,28 @@ fun DrawScope.drawIcon(icon: Icon, colour: Color, under: Color = rgb(Look.theme.
 @Composable
 fun At(x: Float, y: Float, w: Float, h: Float, content: @Composable () -> Unit) {
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp), contentAlignment = Alignment.Center) { content() }
+}
+
+/**
+ * A window at [x], [y], [w] × [h] onto [content], which is placed in screen units as if the window
+ * weren't there: only the part inside shows and takes presses. With [onScroll], a drag up or down
+ * in it that its controls don't take scrolls (the units moved, positive up).
+ */
+@Composable
+fun Window(x: Float, y: Float, w: Float, h: Float, onScroll: ((Float) -> Unit)? = null, content: @Composable () -> Unit) {
+    var m = Modifier.offset(x.dp, y.dp).size(w.coerceAtLeast(0f).dp, h.coerceAtLeast(0f).dp).clipToBounds()
+    val latest by rememberUpdatedState(onScroll)
+    if (onScroll != null) {
+        m = m.pointerInput(Unit) {
+            detectVerticalDragGestures { change, dy ->
+                change.consume()
+                latest?.invoke(-dy / density)
+            }
+        }
+    }
+    Box(m) {
+        Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).offset((-x).dp, (-y).dp)) { content() }
+    }
 }
 
 /**

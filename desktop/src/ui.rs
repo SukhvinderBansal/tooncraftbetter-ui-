@@ -84,6 +84,8 @@ pub struct UiState {
     /// Where the open popover points (the top middle of the button that opened it).
     pub popover_anchor: Pos2,
     pub timeline_scroll: f32,
+    /// The timeline's rows scrolled up and down (once they don't fit).
+    pub timeline_vscroll: f32,
     /// The timeline's header and bottom bar scrolled sideways (when too narrow for their buttons).
     pub header_scroll: f32,
     pub bar_scroll: f32,

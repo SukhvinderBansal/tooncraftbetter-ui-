@@ -59,7 +59,9 @@ fun rememberListDrag(s: Session, list: LayerList): ListDragState {
 /**
  * Hands a list's presses to the core: a press on the row [pick] finds (at a point from the list's
  * top left, in units; none for no row) starts a hold, then the moves and the let-go follow; [onTap]
- * gets the row a tap landed on. The list is [width] wide and [visible] tall on the screen.
+ * gets the row a tap landed on. The list is [width] wide and [visible] tall on the screen, scrolled
+ * [scrolled] units down; a press the core leaves to the list (moved off up or down before the
+ * lift) scrolls it by [onScroll] (units, positive up).
  */
 suspend fun PointerInputScope.listGestures(
     s: Session,
@@ -68,13 +70,15 @@ suspend fun PointerInputScope.listGestures(
     visible: () -> Float,
     pick: (Float, Float) -> Int?,
     onChange: () -> Unit,
+    scrolled: () -> Float = { 0f },
+    onScroll: ((Float) -> Unit)? = null,
     onTap: (Int) -> Unit,
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val u = density
         val x = down.position.x / u
-        val y = down.position.y / u
+        val y = down.position.y / u + scrolled()
         val index = pick(x, y) ?: return@awaitEachGesture
         if (!s.listPress(drag.list, index.toUInt(), x, y, width, visible(), nowSeconds())) return@awaitEachGesture
         down.consume()
@@ -85,7 +89,10 @@ suspend fun PointerInputScope.listGestures(
                 val event = awaitPointerEvent()
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 change.consume()
-                s.listMove(change.position.x / u, change.position.y / u, nowSeconds())
+                if (onScroll != null && s.listScrolling()) {
+                    onScroll(-(change.position.y - change.previousPosition.y) / u)
+                }
+                s.listMove(change.position.x / u, change.position.y / u + scrolled(), nowSeconds())
                 drag.clock = nowSeconds()
                 if (!change.pressed) {
                     ended = true

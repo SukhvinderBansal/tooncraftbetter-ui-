@@ -691,6 +691,33 @@ pub fn timeline_height_with_keys(rows: u32, key_rows: u32, expanded: bool) -> f3
     TIMELINE_HEADER + TIMELINE_RULER + TIMELINE_BOTTOM + content.min(ROWS_CAP)
 }
 
+/// A scrolled area's offset, kept between none and how far its `content` overflows the `visible`
+/// height (none while it fits; a bad number goes back to none).
+#[uniffi::export]
+pub fn scroll_within(scroll: f32, content: f32, visible: f32) -> f32 {
+    let most = if content.is_finite() && visible.is_finite() { (content - visible).max(0.0) } else { 0.0 };
+    if scroll.is_finite() { scroll.clamp(0.0, most) } else { 0.0 }
+}
+
+/// The timeline's rows scrolled up and down: `rows` rows (the paper's among them) and keyframe
+/// mode's `key_rows` property rows in a `visible` height (past the cap the rows' area scrolls).
+#[uniffi::export]
+pub fn rows_scroll(scroll: f32, rows: u32, key_rows: u32, visible: f32) -> f32 {
+    scroll_within(scroll, rows as f32 * TIMELINE_ROW + key_rows as f32 * KEY_ROW, visible)
+}
+
+/// The tool bar's height for its `buttons` (or the bone or mesh tools'): shorter, the bar scrolls.
+#[uniffi::export]
+pub fn tool_bar_content(buttons: u32) -> f32 {
+    buttons as f32 * BUTTON
+}
+
+/// The other side bar's height down to redo: shorter, the bar scrolls.
+#[uniffi::export]
+pub fn other_bar_content() -> f32 {
+    REDO_Y + BUTTON
+}
+
 /// Keyframe mode's property rows: their height, the strip before them, the label's left, the
 /// remove cross's box left, a key's diamond (its side across the corners) and the curves button's
 /// left in the bottom bar.
@@ -1309,6 +1336,23 @@ mod tests {
         assert_eq!(theme_for(true), LIGHT);
         assert_eq!(theme_for(false), DARK);
         assert_eq!(over(0x123456, 2.0, 0), 0x123456);
+    }
+
+    #[test]
+    fn scrolled_areas_stop_at_their_ends() {
+        assert_eq!(scroll_within(30.0, 100.0, 200.0), 0.0);
+        assert_eq!(scroll_within(-5.0, 300.0, 200.0), 0.0);
+        assert_eq!(scroll_within(150.0, 300.0, 200.0), 100.0);
+        assert_eq!(scroll_within(f32::NAN, 300.0, 200.0), 0.0);
+        assert_eq!(scroll_within(10.0, f32::INFINITY, 200.0), 0.0);
+        // six rows and four property rows in the 200 the cap leaves: 300 + 120 − 200
+        assert_eq!(rows_scroll(1000.0, 6, 4, 200.0), 220.0);
+        // the demo's four layers and the paper: the paper's row out of sight until scrolled
+        assert_eq!(rows_scroll(1000.0, 5, 0, 200.0), 50.0);
+        assert_eq!(rows_scroll(1000.0, 3, 0, 150.0), 0.0);
+        // nine tools; the other bar down to redo (342 + 50 + 50)
+        assert_eq!(tool_bar_content(9), 450.0);
+        assert_eq!(other_bar_content(), 442.0);
     }
 
     #[test]

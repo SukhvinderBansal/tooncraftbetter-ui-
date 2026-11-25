@@ -43,6 +43,11 @@ impl Session {
         self.edit(|e| e.list_release(now))
     }
 
+    /// The press moved off up or down before the lift: the list scrolls with it.
+    pub fn list_scrolling(&self) -> bool {
+        self.edit(|e| e.list_scrolling())
+    }
+
     /// The system took the press away.
     pub fn list_cancel(&self, now: f64) {
         self.edit(|e| e.list_cancel(now));

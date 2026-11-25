@@ -461,6 +461,12 @@ impl Editor {
     }
 
     /// The press has moved to `at`.
+    /// The press moved off up or down before the lift: neither a tap nor a drag, the list's own
+    /// to scroll with.
+    pub fn list_scrolling(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.phase == Phase::Failed)
+    }
+
     pub fn list_move(&mut self, at: Vec2, now: f64) {
         let Some((items, index)) = self.live_drag() else { return };
         let Some(drag) = self.drag.as_mut() else { return };
@@ -801,8 +807,17 @@ mod tests {
         assert!(e.list_release(20.2));
         assert!(e.list_drag(20.2).is_none());
         assert!(e.list_press(LayerList::DrawingLayers, 1, at, W, 400.0, 30.0));
+        assert!(!e.list_scrolling());
         e.list_move(at + Vec2::new(0.0, 12.0), 30.1);
+        // (that one scrolls the list)
+        assert!(e.list_scrolling());
         assert!(!e.list_release(30.7));
+        assert!(!e.list_scrolling());
+        // one moved level swipes its row instead
+        assert!(e.list_press(LayerList::Rows, 0, at, W, 400.0, 35.0));
+        e.list_move(at + Vec2::new(30.0, 0.0), 35.1);
+        assert!(!e.list_scrolling());
+        e.list_cancel(35.2);
         // a lifted row barely moved isn't dragged yet
         assert!(e.list_press(LayerList::DrawingLayers, 1, at, W, 400.0, 40.0));
         e.list_move(at, 40.6);

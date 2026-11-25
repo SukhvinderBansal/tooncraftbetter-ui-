@@ -427,15 +427,51 @@ struct Piece {
 }
 
 /// The faces a layout draws in, parsed, as they are taken: the font's own first.
-struct Faces {
+struct Faces<'f> {
     laid: Vec<LaidFace>,
-    parsed: Vec<Face<'static>>,
+    parsed: Vec<Face<'f>>,
+    /// The font's own face as the shaper reads it and what shaping it needs, when its file is only
+    /// lent for the layout (not kept by its entry).
+    lent: Option<(harfrust::FontRef<'f>, harfrust::ShaperData)>,
 }
 
-impl Faces {
-    fn new(font: &Font) -> Option<Faces> {
+impl Faces<'static> {
+    fn new(font: &Font) -> Option<Faces<'static>> {
         let face = font.face.face()?;
-        Some(Faces { laid: vec![LaidFace { entry: font.face, slant: font.slant }], parsed: vec![face] })
+        Some(Faces { laid: vec![LaidFace { entry: font.face, slant: font.slant }], parsed: vec![face], lent: None })
+    }
+}
+
+impl<'f> Faces<'f> {
+    /// The font's own face read from `bytes`, its file lent (its entry doesn't keep it).
+    fn lent(font: &Font, bytes: &'f [u8]) -> Option<Faces<'f>> {
+        let face = Face::parse(bytes, font.face.index).ok()?;
+        let shaper = harfrust::FontRef::from_index(bytes, font.face.index).ok()?;
+        let data = harfrust::ShaperData::new(&shaper);
+        Some(Faces {
+            laid: vec![LaidFace { entry: font.face, slant: font.slant }],
+            parsed: vec![face],
+            lent: Some((shaper, data)),
+        })
+    }
+
+    /// Shapes characters `run` of `text` (paragraph `para`) in face `i` (see [`shape::shape`]).
+    fn shape(
+        &self,
+        i: u16,
+        text: &str,
+        at: (&Range<usize>, &Range<usize>),
+        rtl: bool,
+        script: RunScript,
+        spaced: bool,
+    ) -> Vec<shape::Shaped> {
+        if let (0, Some((font, data))) = (i, &self.lent) {
+            return shape::shape_with((font, data), text, at, rtl, script, spaced);
+        }
+        match self.laid.get(usize::from(i)) {
+            Some(laid) => shape::shape(laid.entry, text, at, rtl, script, spaced),
+            None => Vec::new(),
+        }
     }
 
     /// The place of face `entry` among them, taken in now if it isn't (none if it can't be read).
@@ -449,7 +485,7 @@ impl Faces {
         Some(i)
     }
 
-    fn get(&self, i: u16) -> Option<&Face<'static>> {
+    fn get(&self, i: u16) -> Option<&Face<'f>> {
         self.parsed.get(usize::from(i))
     }
 
@@ -463,7 +499,7 @@ impl Faces {
 /// else the fallback face the characters before it took, where it has it (a run the font lacks
 /// stays in one face); else the fallback's; else the font's own (a tab, which takes a space's
 /// room, or the font's missing glyph), or none for another invisible character.
-fn face_for(c: char, prev: Option<u16>, font: &Font, faces: &mut Faces) -> u16 {
+fn face_for(c: char, prev: Option<u16>, font: &Font, faces: &mut Faces<'_>) -> u16 {
     if faces.has(0, c) {
         return 0;
     }
@@ -488,7 +524,7 @@ fn face_for(c: char, prev: Option<u16>, font: &Font, faces: &mut Faces) -> u16 {
 
 /// The face with colour glyphs that draws emoji `c`: the font itself if it is one and has it,
 /// else the colour fallback.
-fn emoji_face(c: char, faces: &mut Faces) -> Option<u16> {
+fn emoji_face(c: char, faces: &mut Faces<'_>) -> Option<u16> {
     if faces.laid.first().is_some_and(|l| l.entry.colour) && faces.has(0, c) {
         return Some(0);
     }
@@ -511,7 +547,7 @@ struct Char {
 fn characters_of(
     text: &str,
     para: &Range<usize>,
-    (font, faces): (&Font, &mut Faces),
+    (font, faces): (&Font, &mut Faces<'_>),
     starts: &[usize],
     levels: &[unicode_bidi::Level],
 ) -> Vec<Char> {
@@ -597,7 +633,7 @@ struct Run {
 
 /// Shapes the characters `chars` (of `text`, paragraph `para`) in runs of one face, level and
 /// script, at `size`.
-fn shape_runs(text: &str, para: &Range<usize>, chars: &[Char], faces: &Faces, size: f32, spaced: bool) -> Vec<Run> {
+fn shape_runs(text: &str, para: &Range<usize>, chars: &[Char], faces: &Faces<'_>, size: f32, spaced: bool) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut i = 0;
     while let Some(first) = chars.get(i) {
@@ -608,9 +644,9 @@ fn shape_runs(text: &str, para: &Range<usize>, chars: &[Char], faces: &Faces, si
         let to = chars.get(j).map_or(para.end, |c| c.byte);
         let rtl = first.level % 2 == 1;
         let mut run = Run { from: first.byte, to, face: first.face, rtl, glyphs: Vec::new() };
-        if let (Some(laid), Some(face)) = (faces.laid.get(usize::from(first.face)), faces.get(first.face)) {
+        if let Some(face) = faces.get(first.face) {
             let scale = size / f32::from(face.units_per_em().max(1));
-            let shaped = shape::shape(laid.entry, text, (para, &(run.from..run.to)), rtl, first.script, spaced);
+            let shaped = faces.shape(first.face, text, (para, &(run.from..run.to)), rtl, first.script, spaced);
             let mut clusters: Vec<usize> = shaped.iter().map(|g| g.cluster).collect();
             clusters.sort_unstable();
             clusters.dedup();
@@ -791,6 +827,12 @@ fn seen_runs(bidi: &BidiInfo, text: &str, line: &Range<usize>, base: u8) -> Vec<
 
 /// Lays `text` out with `font` and `setting`.
 pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
+    lay_out_in(text, font, setting, Faces::new(font))
+}
+
+/// Lays `text` out with `font` and `setting`, drawn in `faces` (the font's own first; none: its
+/// file can't be read).
+fn lay_out_in(text: &str, font: &Font, setting: &Setting, mut faces: Option<Faces<'_>>) -> TextLayout {
     let size = if setting.size.is_finite() { setting.size.clamp(SMALLEST_SIZE, 1.0e5) } else { 100.0 };
     let tracking = if setting.letter_spacing.abs() >= 0.001 { setting.letter_spacing * size } else { 0.0 };
     let tracking = if tracking.is_finite() { tracking } else { 0.0 };
@@ -803,7 +845,6 @@ pub fn lay_out(text: &str, font: &Font, setting: &Setting) -> TextLayout {
         None => text,
     };
     let starts = characters(text);
-    let mut faces = Faces::new(font);
     let bidi = BidiInfo::new(text, None);
     // paragraphs: the runs between hard breaks (a CR LF one break), each but the last ending in one
     let mut paragraphs: Vec<(usize, usize, bool)> = Vec::new();
@@ -1035,12 +1076,23 @@ pub fn draw(target: &mut Raster, layout: &TextLayout, fill: Rgba, stroke: Rgba) 
 
 /// As [`draw`], the text moved, turned or scaled by `m` on its way into `target` (its stroke's
 /// width scaled with it).
-pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, (fill, stroke): (Rgba, Rgba), m: Affine) {
+pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, colours: (Rgba, Rgba), m: Affine) {
+    let parsed: Vec<Option<Face<'static>>> = layout.faces.iter().map(|f| f.entry.face()).collect();
+    draw_in(target, layout, colours, m, &parsed);
+}
+
+/// As [`draw_mapped`], the layout's faces given parsed (in its order).
+fn draw_in(
+    target: &mut Raster,
+    layout: &TextLayout,
+    (fill, stroke): (Rgba, Rgba),
+    m: Affine,
+    parsed: &[Option<Face<'_>>],
+) {
     let clip = IRect::from_size(target.width(), target.height());
     let width = layout.pad * 2.0 * m.scale_factor();
     let stroked = width > 0.0 && shows(stroke);
     let identity = m == Affine::IDENTITY;
-    let parsed: Vec<Option<Face<'static>>> = layout.faces.iter().map(|f| f.entry.face()).collect();
     for line in &layout.lines {
         for g in &line.glyphs {
             let at = usize::from(g.face);
@@ -1076,80 +1128,44 @@ pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, (fill, stroke): (Rg
     }
 }
 
-/// A name drawn in white on one line in face `entry` at `size` pixels, the characters it lacks in
-/// the faces the fallback gives (as a list shows each typeface's name in its own): the picture
-/// (premultiplied RGBA, row by row) as wide as the line and as tall as the face's ascent and
-/// descent. Reads the face's file without keeping it.
-pub fn draw_name(entry: &FaceEntry, text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+/// A name drawn in white on one line in face `entry` at `size` pixels, laid out as a text layer
+/// lays its lines out (shaped, in the order the bidirectional algorithm gives, the characters it
+/// lacks in the faces the fallback gives; as a list shows each typeface's name in its own): the
+/// picture (premultiplied RGBA, row by row) as wide as the line and as tall as the face's ascent
+/// and descent. Reads the face's file without keeping it.
+pub fn draw_name(entry: &'static FaceEntry, text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
     let size = if size.is_finite() { size.clamp(1.0, 512.0) } else { return None };
-    entry.with_face(|face| name_picture(face, (entry.weight, entry.italic), text, size)).flatten()
+    entry.with_bytes(|bytes| name_picture(entry, bytes, text, size)).flatten()
 }
 
-fn name_picture(face: &Face, (weight, italic): (u16, bool), text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
-    let scale_of = |f: &Face| size / f32::from(f.units_per_em().max(1));
-    let scale = scale_of(face);
-    let ascent = f32::from(face.ascender()) * scale;
-    let descent = -f32::from(face.descender()) * scale;
-    let (ascent, descent) = if ascent + descent > size * 0.5 { (ascent, descent) } else { (size * 0.8, size * 0.2) };
-    let lookups = fonts::kern_lookups(face);
-    // each character's glyph and where it starts: the face's own (none: `spares`' place), else the
-    // fallback's
-    let mut spares: Vec<(&'static FaceEntry, Face<'static>)> = Vec::new();
-    let mut placed: Vec<(Option<usize>, GlyphId, f32)> = Vec::new();
-    let mut x = 0.0f32;
-    let mut prev: Option<GlyphId> = None;
-    for c in text.chars().take(200) {
-        if let Some(g) = face.glyph_index(c).filter(|g| g.0 != 0) {
-            if let Some(p) = prev {
-                x += fonts::pair_kerning(face, &lookups, p, g) as f32 * scale;
-            }
-            placed.push((None, g, x));
-            x += face.glyph_hor_advance(g).map_or(0.0, f32::from) * scale;
-            prev = Some(g);
-            continue;
-        }
-        prev = None;
-        let spare = fonts::fallback_face(c, weight, italic).and_then(|entry| {
-            if let Some(i) = spares.iter().position(|(e, _)| std::ptr::eq(*e, entry)) {
-                return Some(i);
-            }
-            spares.push((entry, entry.face()?));
-            Some(spares.len() - 1)
-        });
-        let found = spare.and_then(|i| Some((i, spares.get(i)?.1.glyph_index(c).filter(|g| g.0 != 0)?)));
-        match found {
-            Some((i, g)) => {
-                placed.push((Some(i), g, x));
-                let f = spares.get(i).map(|(_, f)| f);
-                x += f.map_or(0.0, |f| f.glyph_hor_advance(g).map_or(0.0, f32::from) * scale_of(f));
-            }
-            None if is_invisible(c) => {}
-            None => {
-                placed.push((None, GlyphId(0), x));
-                x += face.glyph_hor_advance(GlyphId(0)).map_or(0.0, f32::from) * scale;
-            }
-        }
-    }
-    let width = x.ceil().clamp(1.0, 4096.0) as u32;
-    let height = (ascent + descent).ceil().clamp(1.0, 2048.0) as u32;
+fn name_picture(entry: &'static FaceEntry, bytes: &[u8], text: &str, size: f32) -> Option<(u32, u32, Vec<u8>)> {
+    let face = Face::parse(bytes, entry.index).ok()?;
+    let em = f32::from(face.units_per_em().max(1));
+    let (ascent, descent) = (f32::from(face.ascender()) / em, -f32::from(face.descender()) / em);
+    let (ascent, descent) = if ascent + descent > 0.5 { (ascent, descent) } else { (0.8, 0.2) };
+    let font = Font {
+        face: entry,
+        weight: entry.weight,
+        italic: entry.italic,
+        slant: 0.0,
+        ascent,
+        descent,
+        leading: 0.0,
+        system: None,
+        stand_in: false,
+    };
+    // one line: the name's first 200 characters, a break in it a space
+    let name: String = text.chars().take(200).map(|c| if is_hard_break(c) { ' ' } else { c }).collect();
+    let setting =
+        Setting { size, letter_spacing: 0.0, line_spacing: 1.0, wrap: None, align: TextAlign::Left, stroke: 0.0 };
+    let laid = lay_out_in(&name, &font, &setting, Some(Faces::lent(&font, bytes)?));
+    let width = laid.widest.ceil().clamp(1.0, 4096.0) as u32;
+    let height = ((ascent + descent) * size).ceil().clamp(1.0, 2048.0) as u32;
     let mut r = Raster::new(width, height);
-    let clip = IRect::from_size(width, height);
-    for (spare, g, gx) in placed {
-        let (f, s) = match spare.and_then(|i| spares.get(i)) {
-            Some((_, f)) => (f, scale_of(f)),
-            None => (face, scale),
-        };
-        let origin = Vec2::new(gx, ascent);
-        let mut o = Outline { origin, scale: s, slant: 0.0, subpaths: Vec::new(), run: Vec::new(), at: origin };
-        if f.outline_glyph(g, &mut o).is_some() {
-            o.close_run();
-        }
-        if !o.subpaths.is_empty() {
-            let cov = coverage(&flatten_all(&o.subpaths, FLATNESS), FillRule::NonZero, clip);
-            lay(&mut r, &cov, Rgba::WHITE, Lay::Over);
-        }
-    }
-    Some((width, height, r.read_rect(clip)))
+    let parsed: Vec<Option<Face<'_>>> =
+        laid.faces.iter().enumerate().map(|(i, f)| if i == 0 { Some(face.clone()) } else { f.entry.face() }).collect();
+    draw_in(&mut r, &laid, (Rgba::WHITE, Rgba::TRANSPARENT), Affine::IDENTITY, &parsed);
+    Some((width, height, r.read_rect(IRect::from_size(width, height))))
 }
 
 #[cfg(test)]

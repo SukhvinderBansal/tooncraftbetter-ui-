@@ -88,6 +88,19 @@ pub fn shape(
     spaced: bool,
 ) -> Vec<Shaped> {
     let Some((font, data)) = face.shaper() else { return Vec::new() };
+    shape_with((&font, data), text, (para, run), rtl, script, spaced)
+}
+
+/// As [`shape`], with a face as the shaper reads it and what shaping it needs (for a face whose
+/// file is only lent, not kept).
+pub fn shape_with(
+    (font, data): (&harfrust::FontRef<'_>, &harfrust::ShaperData),
+    text: &str,
+    (para, run): (&Range<usize>, &Range<usize>),
+    rtl: bool,
+    script: Script,
+    spaced: bool,
+) -> Vec<Shaped> {
     let Some(chars) = text.get(run.clone()) else { return Vec::new() };
     let mut buffer = UnicodeBuffer::new();
     for (i, c) in chars.char_indices() {
@@ -109,7 +122,7 @@ pub fn shape(
     buffer.set_post_context(context(text, para, run.end, false));
     let off = [Feature::new(Tag::new(b"liga"), 0, ..), Feature::new(Tag::new(b"clig"), 0, ..)];
     let features: &[Feature] = if spaced { &off } else { &[] };
-    let shaper = data.shaper(&font).build();
+    let shaper = data.shaper(font).build();
     let glyphs = shaper.shape(buffer, ShapeOptions::new().features(features));
     glyphs
         .glyph_infos()

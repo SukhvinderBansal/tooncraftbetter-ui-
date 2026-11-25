@@ -821,3 +821,73 @@ fn a_long_mixed_paragraph_is_laid_out_quickly() {
     assert!(lines > 50);
     assert!(mixed.as_millis() < 1500, "{mixed:?}");
 }
+
+/// How far apart two name pictures are: their alphas' differences summed (a missing part counts
+/// whole).
+fn apart(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)) -> u64 {
+    let alpha = |p: &(u32, u32, Vec<u8>), x: u32, y: u32| -> i64 {
+        if x >= p.0 || y >= p.1 {
+            return 0;
+        }
+        i64::from(p.2[((y * p.0 + x) * 4 + 3) as usize])
+    };
+    let (w, h) = (a.0.max(b.0), a.1.max(b.1));
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| alpha(a, x, y).abs_diff(alpha(b, x, y))).sum()
+}
+
+#[test]
+fn typeface_names_are_shaped_and_put_in_order_as_text_layers_are() {
+    let hebrew = bidi_font().face;
+    let (k, l, m) = (HEBREW[0], HEBREW[1], HEBREW[2]);
+    // a Hebrew name reads right to left: drawn as the Latin letters drawing it turned round
+    // ("mlk"), not in the order typed ("klm", as names were drawn before)
+    let name = draw_name(hebrew, &format!("{k}{l}{m}"), 40.0).unwrap();
+    let (seen, typed) = (draw_name(hebrew, "mlk", 40.0).unwrap(), draw_name(hebrew, "klm", 40.0).unwrap());
+    let (near, far) = (apart(&name, &seen), apart(&name, &typed));
+    println!("Hebrew name: {near} from the letters seen, {far} from the letters typed");
+    assert!(near * 20 < far, "{near} vs {far}");
+    // a Latin word keeps its own order inside, in either paragraph direction
+    let mixed = draw_name(hebrew, &format!("ab {k}{l}{m}"), 40.0).unwrap();
+    assert!(
+        apart(&mixed, &draw_name(hebrew, "ab mlk", 40.0).unwrap()) * 20
+            < apart(&mixed, &draw_name(hebrew, "ab klm", 40.0).unwrap())
+    );
+    let rtl = draw_name(hebrew, &format!("{k}{l} ab"), 40.0).unwrap();
+    assert!(
+        apart(&rtl, &draw_name(hebrew, "ab lk", 40.0).unwrap()) * 20
+            < apart(&rtl, &draw_name(hebrew, "kl ab", 40.0).unwrap())
+    );
+    // pixel for pixel as a text layer draws the same text in the same face
+    let text = format!("ab {k}{l}{m}");
+    let laid = lay_out(&text, &bidi_font(), &setting(40.0));
+    let mut r = Raster::new(mixed.0, mixed.1);
+    draw(&mut r, &laid, Rgba::WHITE, Rgba::TRANSPARENT);
+    assert_eq!(r.read_rect(IRect::from_size(mixed.0, mixed.1)), mixed.2);
+    // Arabic letters joined: beh, lam, meem in their initial, medial and final forms (Inter's 1, 5
+    // and 9 in our face), seen right to left; before, three separate letters typed left to right
+    let arabic = arabic_font().face;
+    let joined = draw_name(arabic, &format!("{BEH}{LAM}{MEEM}"), 40.0).unwrap();
+    let inter = &built_in()[0];
+    let (forms, letters) = (draw_name(inter, "951", 40.0).unwrap(), draw_name(inter, "blm", 40.0).unwrap());
+    let (near, far) = (apart(&joined, &forms), apart(&joined, &letters));
+    println!("Arabic name: {near} from the joined forms seen, {far} from the letters typed");
+    assert!(near * 20 < far, "{near} vs {far}");
+    // and still from a face's file only lent while drawn
+    let mut map: Vec<(u32, char)> = ('a'..='z').chain(" ".chars()).map(|c| (u32::from(c), c)).collect();
+    map.extend(HEBREW.iter().zip('k'..='t').map(|(&h, c)| (u32::from(h), c)));
+    let fresh = register(
+        "TcBidiName",
+        &remapped_copy(BUILT_IN[0], &map, ("Tc Bidi Name", "Regular", "TcBidiName-Regular")).unwrap(),
+    );
+    let again = draw_name(fresh, &format!("{k}{l}{m}"), 40.0).unwrap();
+    assert!(!fresh.is_loaded());
+    assert_eq!(again, name, "the same glyphs in the same order");
+    // a row's name drawn (its file read and let go, shaped, drawn): how long it takes
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        draw_name(fresh, &format!("Tc {k}{l}{m} name"), 20.0).unwrap();
+    }
+    let each = started.elapsed() / 20;
+    println!("a name from a face's file: {each:?} each");
+    assert!(each.as_millis() < 100, "{each:?}");
+}

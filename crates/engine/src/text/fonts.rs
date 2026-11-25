@@ -209,6 +209,20 @@ impl FaceEntry {
         Some(f(&face))
     }
 
+    /// Runs `f` on its file's bytes without keeping them in memory after (when they aren't
+    /// already).
+    pub fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let kept = match &self.source {
+            Source::Built(b) => Some(*b),
+            Source::File { loaded, .. } => loaded.get().and_then(|b| b.as_deref()),
+        };
+        if let Some(bytes) = kept {
+            return Some(f(bytes));
+        }
+        let bytes = read_whole(self.path()?)?;
+        Some(f(&bytes))
+    }
+
     /// The pair kerning between glyphs `a` and `b` in font units: what moves `b` after `a`.
     pub fn kerning(&self, face: &Face, a: GlyphId, b: GlyphId) -> i32 {
         pair_kerning(face, self.kern_lookups.get_or_init(|| kern_lookups(face)), a, b)

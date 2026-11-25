@@ -322,3 +322,6 @@ mod sound_tests;
 
 #[cfg(test)]
 mod video_tests;
+
+#[cfg(test)]
+mod app_tests;

@@ -266,6 +266,9 @@ pub struct StrokeBuilder {
     base: f32,
     /// The paint load (0..1), from the brush's Load: a fall-off drains it stamp by stamp.
     load: f32,
+    /// The load the stroke goes on with after its first stamp, when the brush doesn't reload
+    /// after a stroke (what the last stroke left).
+    carried: Option<f32>,
     /// The first sample's roll, for a brush whose roll counts from the stroke's start.
     first_roll: Option<f32>,
     /// Pixel Perfect: the stamp held back, its pixel, and the last stamp laid's pixel.
@@ -310,6 +313,7 @@ impl StrokeBuilder {
             heading: 0.0,
             base,
             load: if brush.load.is_finite() { brush.load.clamp(0.0, 1.0) } else { 1.0 },
+            carried: None,
             first_roll: None,
             held: None,
             laid_pixel: None,
@@ -319,6 +323,28 @@ impl StrokeBuilder {
             second,
             smudge: None,
         }
+    }
+
+    /// The same stroke going on with the load the brush's last stroke left (`left`; none: a full
+    /// one), when the brush doesn't reload after a stroke: its first stamp still lays as the
+    /// brush's Load gives, every stamp after it from what was left. A brush that reloads takes
+    /// no notice.
+    pub fn carrying(mut self, left: Option<f32>) -> StrokeBuilder {
+        if !self.brush.load_after_stroke && self.smudge.is_none() {
+            self.carried = Some(left.filter(|l| l.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0));
+        }
+        self
+    }
+
+    /// The paint load left (0..1): what the next stroke goes on with when the brush doesn't
+    /// reload after a stroke.
+    pub fn load(&self) -> f32 {
+        self.load
+    }
+
+    /// The brush the stroke is laid with.
+    pub fn brush(&self) -> &BrushSettings {
+        &self.brush
     }
 
     /// The same stroke as a smudge at `strength` (0..1): each stamp's wetness is 0.8 of the
@@ -375,6 +401,10 @@ impl StrokeBuilder {
             self.since_dab = 0.0;
             self.path.push(s.at());
             let first = self.first_stamp(s);
+            // after the first stamp the stroke goes on with the load the last one left
+            if let Some(left) = self.carried.take() {
+                self.load = left;
+            }
             return self.perfect(first);
         };
         self.smoothed = Some(to);

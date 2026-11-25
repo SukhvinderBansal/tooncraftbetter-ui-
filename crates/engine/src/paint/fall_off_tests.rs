@@ -100,3 +100,91 @@ fn fall_off_keeps_the_stroke_whole_for_about_360_stamps_then_fades_as_one_over_t
     let plain = painted(0.0);
     assert!((0..ROWS).all(|r| row_cover(&plain, r) > 0.999));
 }
+
+/// The stamps of a stroke of `b` at `size` px along `points` (a pen sample a pixel, 2 ms apart),
+/// going on with the load `left` (as the core passes the last stroke's); the stamps and the load
+/// the stroke leaves.
+fn stroke_along(b: &BrushSettings, size: f32, points: &[(f32, f32)], left: Option<f32>) -> (Vec<Dab>, f32) {
+    let colours = Colours { primary: Rgba::WHITE, secondary: Rgba::BLACK };
+    let mut s = StrokeBuilder::new(b, size, colours, 3).carrying(left);
+    let mut dabs = Vec::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let mut smp = Sample::new(x, y, 1.0);
+        smp.time = Some(i as f64 * 0.002);
+        dabs.extend(s.add(smp));
+    }
+    dabs.extend(s.finish());
+    (dabs, s.load())
+}
+
+/// Points a pixel apart through `corners`.
+fn through(corners: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    for w in corners.windows(2) {
+        let (a, z) = (w[0], w[1]);
+        let n = ((z.0 - a.0).abs() + (z.1 - a.1).abs()).round().max(1.0) as usize;
+        out.extend((0..n).map(|i| {
+            let k = i as f32 / n as f32;
+            (a.0 + (z.0 - a.0) * k, a.1 + (z.1 - a.1) * k)
+        }));
+    }
+    out.extend(corners.last().copied());
+    out
+}
+
+#[test]
+fn a_brush_that_doesnt_reload_goes_on_with_what_the_last_stroke_left() {
+    // as on the iPad (2026-11-25): a round brush 16.5 px across as the capture shows it (its dot 16
+    // screen pixels at 2.06 canvas pixels a point), spacing 10 %, Fall-Off 100 % and Load After
+    // Stroke off; five rows 1813 px long, 51.5 apart, then a second stroke of 618 px under them.
+    // The app's second stroke laid its first stamp whole (200, 55, 50: the colour itself) and went
+    // on at the coverage the first one ended with (0.095 against 0.095)
+    let mut b = BrushSettings::new_brush();
+    b.fall_off = 1.0;
+    b.spacing = 0.1;
+    b.smoothing = 0.0;
+    b.load_after_stroke = false;
+    let (left, top, row, drop) = (40.0, 40.0, 1813.0, 51.5);
+    let mut corners = vec![(left, top)];
+    for r in 0..5 {
+        let y = top + r as f32 * drop;
+        let to = if r % 2 == 0 { left + row } else { left };
+        corners.push((to, y));
+        if r < 4 {
+            corners.push((to, y + drop));
+        }
+    }
+    let end = corners[corners.len() - 1];
+    let size = 16.5;
+    let (first, load) = stroke_along(&b, size, &through(&corners), None);
+    let y2 = top + 5.0 * drop;
+    let second_path = through(&[(left + 60.0, y2), (left + 678.0, y2)]);
+    let (second, load2) = stroke_along(&b, size, &second_path, Some(load));
+    let mut layer = Raster::new(1900, 360);
+    for dabs in [&first, &second] {
+        let mut stroke = StrokePaint::new(&layer, Rgba::WHITE, 1.0, &b, PaintMode::Paint);
+        let r = stroke.add_dabs(dabs);
+        stroke.apply(&mut layer, r);
+    }
+    let cover = |x: f32, y: f32| f32::from(layer.pixel(x as u32, y as u32)[3]) / 255.0;
+    let end_cover = (0..40).map(|k| cover(end.0 - 60.0 - k as f32 * 5.0, end.1)).sum::<f32>() / 40.0;
+    let after_dot = (0..40).map(|k| cover(left + 160.0 + k as f32 * 10.0, y2)).sum::<f32>() / 40.0;
+    let dot = cover(left + 60.0, y2);
+    println!("end of the first stroke {end_cover:.3}, second stroke {after_dot:.3}, its first stamp {dot:.3}");
+    assert!((end_cover - 0.095).abs() < 0.03, "{end_cover}");
+    assert!((after_dot - end_cover).abs() < 0.015, "{after_dot} against {end_cover}");
+    assert!(dot > 0.98, "{dot}");
+    assert!(second.first().is_some_and(|d| (d.flow - 1.0).abs() < 1e-4));
+    assert!(load2 <= load);
+    // a brush that reloads lays its second stroke whole again
+    b.load_after_stroke = true;
+    let (again, _) = stroke_along(&b, size, &second_path, Some(load));
+    assert!(again.iter().take(150).all(|d| (d.flow - 1.0).abs() < 1e-4));
+    // the first stroke of a brush that doesn't reload lays its first stamp from its Load (a tenth:
+    // half the flow) and goes on full
+    b.load_after_stroke = false;
+    b.load = 0.1;
+    let (fresh, _) = stroke_along(&b, size, &second_path, None);
+    assert!((fresh[0].flow - 0.5).abs() < 1e-3, "{}", fresh[0].flow);
+    assert!(fresh.iter().skip(1).take(100).all(|d| (d.flow - 1.0).abs() < 1e-4));
+}

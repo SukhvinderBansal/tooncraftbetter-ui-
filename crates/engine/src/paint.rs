@@ -1018,6 +1018,42 @@ mod tests {
     }
 
     #[test]
+    fn a_wet_brushs_next_stroke_carries_nothing_of_what_the_last_picked_up() {
+        // as on the iPad (2026-11-25): a red wet brush (wetness 25 %, attack 30 %, 20 px, spacing
+        // 5 %) dragged out of a blue patch carries blue along; its next stroke, started on the clear,
+        // carries none of it: it fades in from clear to the brush's red
+        let red = Rgba::from_rgb_hex(0xC93732);
+        let b =
+            BrushSettings { wetness: 0.25, attack: 0.3, spacing: 0.05, smoothing: 0.0, ..BrushSettings::new_brush() };
+        let mut layer = Raster::new(420, 90);
+        layer.paste(0, 0, 70, 45, &[0, 117, 216, 255].repeat(70 * 45));
+        let colours = crate::brush::stroke::Colours { primary: red, secondary: Rgba::WHITE };
+        // the pen's samples 20 px apart, as sparse as a finger's moves through the test driver
+        let draw = |layer: &mut Raster, y: f32, xs: std::ops::RangeInclusive<i32>| {
+            let mut builder = crate::brush::StrokeBuilder::new(&b, 20.0, colours, 3);
+            let mut s = StrokePaint::new(layer, red, 1.0, &b, PaintMode::Paint);
+            for x in xs.step_by(20) {
+                let dabs = builder.add(crate::brush::Sample::new(x as f32, y, 1.0));
+                let r = s.add_dabs(&dabs);
+                s.apply(layer, r);
+            }
+        };
+        draw(&mut layer, 22.0, 30..=230);
+        let carried = layer.pixel(120, 22);
+        println!("the first stroke 50 px out of the blue: {carried:?}");
+        // more blue than the brush's own red has (50)
+        assert!(carried[2] > 80, "the first stroke carries blue: {carried:?}");
+        draw(&mut layer, 70.0, 60..=400);
+        let along: Vec<[u8; 4]> = (60..=400).step_by(20).map(|x| layer.pixel(x, 70)).collect();
+        println!("the second stroke along its length: {along:?}");
+        // no blue in it anywhere: as red as the brush (blue a quarter of red, as #C93732's)
+        assert!(along.iter().all(|p| u32::from(p[2]) * 4 <= u32::from(p[0]) + 8), "{along:?}");
+        // fading in from the clear: faint at its start, near whole further on
+        let (start, later) = (along[0][3], along[along.len() - 2][3]);
+        assert!(start < 140 && later > 230, "{start} {later}");
+    }
+
+    #[test]
     fn a_wet_stroke_keeps_to_a_selection_and_a_locked_transparency() {
         let b = BrushSettings { wetness: 0.5, attack: 1.0, smoothing: 0.0, ..BrushSettings::new_brush() };
         // a selection of the left half

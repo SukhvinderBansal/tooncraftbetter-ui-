@@ -453,6 +453,9 @@ pub struct Editor {
     library_changed: bool,
     /// Counts strokes, each one's random stamps seeded by it.
     strokes: u64,
+    /// The paint load each brush's last stroke left (by the brush's id), for brushes that don't
+    /// reload after a stroke; a brush picked starts afresh.
+    loads_left: Vec<(String, f32)>,
     /// The pen's latest time (seconds), for the speed controls.
     pen_time: Option<f64>,
     /// The pen's latest tilt (0 upright to 1 flat) and the way it leans on the screen (radians,
@@ -626,6 +629,7 @@ impl Editor {
             editing: None,
             library_changed: false,
             strokes: 0,
+            loads_left: Vec::new(),
             pen_time: None,
             pen_tilt: 0.0,
             pen_orientation: 0.0,
@@ -1118,11 +1122,16 @@ impl Editor {
         let c = self.shown_collection();
         let Some(b) = self.library.get(c, index) else { return };
         let (id, size) = (b.id.clone(), b.default_size);
-        if let Some(t) = self.tool_brush_mut() {
-            if t.brush != id {
-                t.size = size.clamp(0.0, 1.0);
-            }
-            t.brush = id;
+        let mut was = None;
+        if let Some(t) = self.tool_brush_mut()
+            && t.brush != id
+        {
+            t.size = size.clamp(0.0, 1.0);
+            was = Some(std::mem::replace(&mut t.brush, id.clone()));
+        }
+        // a brush picked in place of another starts with its paint load whole
+        if let Some(was) = was {
+            self.loads_left.retain(|(b, _)| *b != was && *b != id);
         }
         self.library_changed = true;
         self.changed();
@@ -1850,11 +1859,12 @@ impl Editor {
         // the ruler's hold and Drawing Assist, taken as the guides are now
         self.ge.assist = self.stroke_assist(back);
         let colours = Colours { primary: self.colour, secondary: self.secondary };
+        let left = self.loads_left.iter().find(|(id, _)| *id == brush.id).map(|(_, l)| *l);
         self.stroke = Some(Stroke {
             builder: if self.tool == Tool::Smudge {
                 StrokeBuilder::new(&brush, size, colours, self.strokes).smudging(self.brush_strength())
             } else {
-                StrokeBuilder::new(&brush, size, colours, self.strokes)
+                StrokeBuilder::new(&brush, size, colours, self.strokes).carrying(left)
             },
             paint,
             scene: self.scene,
@@ -2068,6 +2078,14 @@ impl Editor {
         }
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
+        // what the stroke left of the paint load, for the next stroke of a brush that doesn't
+        // reload
+        let brush = stroke.builder.brush();
+        if !brush.load_after_stroke {
+            let (id, left) = (brush.id.clone(), stroke.builder.load());
+            self.loads_left.retain(|(b, _)| *b != id);
+            self.loads_left.push((id, left));
+        }
         let before = stroke.before.clone();
         let target = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
         let symbol = stroke.symbol;
@@ -4056,6 +4074,60 @@ mod tests {
         assert!(!e.timeline().rows[0].cells[0].clear);
         e.undo();
         assert_eq!(e.scenes().0.len(), 1);
+    }
+
+    #[test]
+    fn a_brush_that_doesnt_reload_starts_its_next_stroke_where_the_last_left_off() {
+        let mut e = editor();
+        e.tap_tool(Tool::Brush);
+        let id = e.tool_brush().brush.clone();
+        if let Some((c, b)) = e.library.find(&id)
+            && let Some(b) = e.library.get_mut(c, b)
+        {
+            b.fall_off = 1.0;
+            b.load_after_stroke = false;
+            b.smoothing = 0.0;
+            b.spacing = 0.1;
+        }
+        let v = e.view().to_screen();
+        let at = |x: f32, y: f32| v.apply(Vec2::new(x, y));
+        // a long stroke back and forth along y 30 drains the paint
+        assert!(e.stroke_begin(at(20.0, 30.0), 1.0));
+        for pass in 0..40 {
+            let (a, z) = if pass % 2 == 0 { (20.0, 180.0) } else { (180.0, 20.0) };
+            for k in 1..=160 {
+                e.stroke_to(at(a + (z - a) * k as f32 / 160.0, 30.0), 1.0);
+            }
+        }
+        e.stroke_end();
+        let left = e.loads_left.iter().find(|(b, _)| *b == id).map(|(_, l)| *l).unwrap();
+        assert!(left < 0.15, "{left}");
+        // the next stroke takes it up again
+        let pixel = |e: &Editor, x: f32, y: f32| {
+            let d = e.current_drawing().unwrap();
+            let p = e.view().to_screen().inverse().unwrap().apply(at(x, y));
+            d.layers[0].pixels.pixel(p.x as u32, p.y as u32)[3]
+        };
+        assert!(e.stroke_begin(at(20.0, 70.0), 1.0));
+        for k in 1..=160 {
+            e.stroke_to(at(20.0 + k as f32, 70.0), 1.0);
+        }
+        e.stroke_end();
+        let faint = pixel(&e, 120.0, 70.0);
+        assert!(faint < 200, "{faint}");
+        // a brush picked in place of it starts whole: picking it back gives a whole stroke again
+        let (c, mine) = e.library.find(&id).unwrap();
+        e.show_collection(c);
+        let other = if mine == 0 { 1 } else { 0 };
+        e.pick_brush(other);
+        e.pick_brush(mine);
+        assert!(!e.loads_left.iter().any(|(b, _)| *b == id));
+        assert!(e.stroke_begin(at(20.0, 90.0), 1.0));
+        for k in 1..=160 {
+            e.stroke_to(at(20.0 + k as f32, 90.0), 1.0);
+        }
+        e.stroke_end();
+        assert!(pixel(&e, 120.0, 90.0) > 250);
     }
 
     #[test]

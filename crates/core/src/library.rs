@@ -1999,6 +1999,36 @@ mod tests {
     }
 
     #[test]
+    fn a_psd_projects_smart_objects_and_their_folder_last_through_clean_up() {
+        use tooncraft_engine::export::psd_frame::{PsdSettings, PsdSource, frame_psd};
+        use tooncraft_engine::export::render::{self, Resampling};
+        // a scene showing a symbol, as a PSD (the symbol a smart object)
+        let mut p = Project::new("t", 20, 10, 24);
+        let mut clip = p.scenes[0].clone();
+        clip.layers[0].drawings[0].layers[0].pixels.paste(2, 2, 3, 2, &[255, 0, 0, 255].repeat(6));
+        p.symbol_from_rows(&mut clip, (20, 10), &[0], None, 1).unwrap();
+        let shown = p.with_symbols_at(&clip, 1, (20, 10));
+        let composite = render::frame(&shown, &p.file, 1, (20, 10), 20, 10, Resampling::Standard, 2048);
+        let src = PsdSource { ids: &p.file, symbols: &p.symbols, pictures: &p.waiting_pictures() };
+        let bytes = frame_psd(&clip, src, 1, (20, 10), PsdSettings::default(), &composite, "Test", 2048);
+        let dir = Scratch::new("psd-cleanup");
+        let l = dir.library();
+        let session = crate::Session::new();
+        let made = l.import_file(Arc::clone(&session), "Smart.psd".into(), bytes, 1).unwrap();
+        let ProjectImport::Psd { path: Some(path), .. } = made else { panic!("{made:?}") };
+        session.open_project(path.clone()).unwrap();
+        // nothing the project names is left out, and the clip and its folder stay
+        assert_eq!(session.clean_up().unwrap(), 0);
+        session.close_project().unwrap();
+        let opened = projfile::read(&std::fs::read(&path).unwrap()).unwrap();
+        let q = &opened.project;
+        assert_eq!(q.symbols.len(), 1);
+        assert_eq!((q.folders.len(), q.folders[0].name.as_str()), (1, "Smart"));
+        let symbol = q.scenes[0].layers[0].drawings[0].layers.iter().find_map(|l| l.symbol.as_ref()).unwrap();
+        assert_eq!(symbol.clip, q.symbols[0].clip.id);
+    }
+
+    #[test]
     fn dragging_projects_onto_a_folder_moves_them_in_and_onto_a_project_makes_a_folder() {
         let dir = Scratch::new("drag");
         let l = dir.library();

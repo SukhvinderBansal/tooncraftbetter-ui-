@@ -8,7 +8,7 @@ use crate::distort::{Distortion, place_mesh};
 use crate::geom::{Affine, IRect, Vec2};
 use crate::project::Id;
 use crate::raster::{Raster, TILE};
-use crate::transform::{Transform, place};
+use crate::transform::{Transform, place_exact};
 
 /// How lifted pixels are resampled when they are dropped moved, turned or scaled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,7 +124,7 @@ impl Lift {
             return self.pixels.clone();
         }
         if self.distortion.is_flat() {
-            return place(&self.pixels, self.matrix(), w, h, filter.nearest());
+            return place_exact(&self.pixels, self.matrix(), w, h, filter.nearest());
         }
         let (m, d, b) = (self.matrix(), self.distortion, self.bounds);
         let depth = |u: f32, v: f32| d.warp.depth(Vec2::new(u, v));

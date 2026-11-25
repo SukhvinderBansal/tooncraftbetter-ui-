@@ -352,8 +352,23 @@ pub fn pixel_under(src: &Raster, inv: Option<Affine>, x: f32, y: f32) -> [u8; 4]
     src.pixel(q.x as u32, q.y as u32)
 }
 
-/// The map back from where a layer shows into its pixels, none when it shows unmoved.
+/// `m` with a move alone made one by whole pixels: a picture that is only moved (not turned,
+/// scaled or flipped) is laid pixel for pixel, never blended between its pixels, moved by the
+/// nearest whole number of them (a half going on: 2.5 goes 3, 2.49 goes 2).
+pub fn snapped(m: Affine) -> Affine {
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    let only_moved = close(m.a, 1.0) && close(m.b, 0.0) && close(m.c, 0.0) && close(m.d, 1.0);
+    if only_moved && m.e.is_finite() && m.f.is_finite() {
+        Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (m.e + 0.5).floor(), f: (m.f + 0.5).floor() }
+    } else {
+        m
+    }
+}
+
+/// The map back from where a layer shows into its pixels (a move alone by whole pixels, as
+/// [`snapped`]), none when it shows unmoved.
 pub fn back_map(m: Affine) -> Option<Affine> {
+    let m = snapped(m);
     if is_identity(m) {
         None
     } else {
@@ -361,9 +376,16 @@ pub fn back_map(m: Affine) -> Option<Affine> {
     }
 }
 
-/// `src` drawn through `m` (from its pixels to the new picture's) into a clear picture of
-/// `width` × `height`, blended between pixels (or the nearest with `nearest`).
+/// A layer's picture `src` drawn through `m` (from its pixels to the new picture's) into a clear
+/// picture of `width` × `height`, blended between pixels (or the nearest with `nearest`); a move
+/// alone goes by whole pixels ([`snapped`]).
 pub fn place(src: &Raster, m: Affine, width: u32, height: u32, nearest: bool) -> Raster {
+    place_exact(src, snapped(m), width, height, nearest)
+}
+
+/// As [`place`], a move alone blended between pixels too (a selection's lifted pixels, dropped
+/// with the Resizing Filter).
+pub fn place_exact(src: &Raster, m: Affine, width: u32, height: u32, nearest: bool) -> Raster {
     let mut out = Raster::new(width, height);
     if (src.width(), src.height()) == (out.width(), out.height()) && is_identity(m) {
         return src.clone();
@@ -556,5 +578,33 @@ mod tests {
         assert!(place(&src, Affine::translate(Vec2::new(500.0, 0.0)), 100, 80, false).is_clear());
         assert_eq!(whole_move(Affine::translate(Vec2::new(3.0, -2.0))), Some((3, -2)));
         assert_eq!(whole_move(Affine::translate(Vec2::new(3.5, 0.0))), None);
+    }
+
+    #[test]
+    fn a_picture_only_moved_lands_on_whole_pixels_unblended() {
+        // the app's export of a layer keyed from (540.5, 360.5) to (995.5, 645.62) shows its edge
+        // rows as when unmoved (244, 155, 134 down the top edge) at frames 3 to 5: moved by the
+        // nearest whole pixels (y +142.56 → +143, +285.12 → +285, x +426.56 → +427, and +455.5 →
+        // +456 on our own file there)
+        let mut src = Raster::new(40, 40);
+        src.paste(10, 10, 4, 4, &[255; 64]);
+        let moves =
+            [(2.4, 3.6, 12, 14), (2.6, -0.4, 13, 10), (-1.5, 0.5, 9, 11), (0.49, 0.0, 10, 10), (2.5, 2.49, 13, 12)];
+        for (dx, dy, x0, y0) in moves {
+            let moved = place(&src, Affine::translate(Vec2::new(dx, dy)), 40, 40, false);
+            assert_eq!(moved.painted_bounds(), IRect::new(x0, y0, x0 + 4, y0 + 4), "moved by ({dx}, {dy})");
+            assert_eq!(moved.pixel(x0 as u32, y0 as u32), [255; 4]);
+        }
+        // the same where a layer's pixel is looked up (the pipette, thumbnails)
+        let back = back_map(Affine::translate(Vec2::new(2.4, 3.6))).unwrap();
+        assert_eq!(back.apply(Vec2::new(12.5, 14.5)), Vec2::new(10.5, 10.5));
+        // a slight move stays where it was
+        assert!(back_map(Affine::translate(Vec2::new(0.3, -0.2))).is_none());
+        // turned or scaled: still blended
+        assert_eq!(snapped(Affine::scale(2.0)), Affine::scale(2.0));
+        let turned = Affine::rotate(0.1).then(Affine::translate(Vec2::new(0.5, 0.5)));
+        assert_eq!(snapped(turned), turned);
+        let soft = place(&src, turned, 40, 40, false);
+        assert!(soft.painted_bounds().width() > 4);
     }
 }

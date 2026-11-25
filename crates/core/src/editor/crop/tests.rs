@@ -228,3 +228,101 @@ fn a_crop_past_the_canvas_grows_it_and_every_scene_is_cropped() {
         assert_eq!(px.painted_bounds(), IRect::new(20, 10, 30, 20));
     }
 }
+
+/// How far apart two screen points are.
+fn apart(a: Vec2, b: Vec2) -> f32 {
+    (a - b).length()
+}
+
+#[test]
+fn undo_and_redo_of_apply_crop_keep_the_content_where_it_shows() {
+    let mut e = editor();
+    assert!(e.set_crop(win(50, 80, 200, 150), true));
+    // the block's corner on the screen as the crop is applied
+    let seen = screen(&e, 100.0, 100.0);
+    assert!(e.apply_crop());
+    assert!(apart(screen(&e, 50.0, 20.0), seen) < 1e-3);
+    // the view moved since (a pan): the corner where it shows now stays there through each undo
+    // and redo, the canvas's corner going back to (100, 100) and on to (50, 20) again
+    e.gesture(Vec2::new(250.0, 200.0), Vec2::new(30.0, -10.0), 1.0, 0.0);
+    let shown = screen(&e, 50.0, 20.0);
+    assert!(apart(shown, seen + Vec2::new(30.0, -10.0)) < 1e-3);
+    let view = e.view();
+    assert!(e.undo());
+    assert_eq!(e.canvas_size(), (400, 300));
+    let now = screen(&e, 100.0, 100.0);
+    assert!(apart(now, shown) < 1e-3, "{now:?} vs {shown:?}");
+    // the view left as it was (as before this was fixed), the corner would jump by the crop's
+    // offset, (50, 80) at this zoom
+    let stale = view.to_screen().apply(Vec2::new(100.0, 100.0));
+    assert!((apart(stale, shown) - 50f32.hypot(80.0)).abs() < 1e-3);
+    assert!(e.redo());
+    assert_eq!(e.canvas_size(), (200, 150));
+    assert!(apart(screen(&e, 50.0, 20.0), shown) < 1e-3);
+    // other steps leave the view as it is: a stroke undone and redone
+    let view = e.view();
+    let (a, b) = (screen(&e, 10.0, 10.0), screen(&e, 30.0, 10.0));
+    assert!(e.stroke_begin(a, 1.0));
+    e.stroke_to(b, 1.0);
+    e.stroke_end();
+    assert!(e.undo() && e.redo());
+    assert_eq!(e.view(), view);
+    // undone twice (the stroke, then the crop) and redone twice
+    assert!(e.undo() && e.undo());
+    assert!(apart(screen(&e, 100.0, 100.0), shown) < 1e-3);
+    assert!(e.redo() && e.redo());
+    assert!(apart(screen(&e, 50.0, 20.0), shown) < 1e-3);
+}
+
+#[test]
+fn a_crop_undone_from_another_scene_keeps_the_content_where_it_shows() {
+    let mut p = Project::new("t", 400, 300, 12);
+    let second = p.new_scene("Two", 12);
+    p.scenes.push(second);
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 500.0, height: 400.0, density: 1.0, insets: [0.0; 4] });
+    e.start_crop();
+    assert!(e.set_crop(win(-40, 30, 300, 200), true));
+    assert!(e.apply_crop());
+    // every scene shares the canvas, and the view: in the second, undo takes the first's step back
+    e.select_scene(1);
+    let shown = screen(&e, 140.0, 20.0);
+    assert!(e.undo());
+    assert_eq!((e.project.width, e.project.height), (400, 300));
+    assert!(apart(screen(&e, 100.0, 50.0), shown) < 1e-3);
+    assert!(e.redo());
+    assert!(apart(screen(&e, 140.0, 20.0), shown) < 1e-3);
+}
+
+#[test]
+fn a_symbol_clips_crop_undone_inside_it_keeps_its_content_and_from_outside_fits_it() {
+    let mut p = Project::new("t", 400, 300, 24);
+    p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(100, 100, 100, 100, &[255; 100 * 100 * 4]);
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 500.0, height: 400.0, density: 1.0, insets: [0.0; 4] });
+    assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
+    assert!(e.edit_clip(0));
+    let size = e.canvas_size();
+    e.start_crop();
+    assert!(e.set_crop(win(60, 70, 200, 180), true));
+    assert!(e.apply_crop());
+    assert_eq!(e.canvas_size(), (200, 180));
+    assert_eq!((e.project.width, e.project.height), (400, 300), "the scenes' canvas as it was");
+    let shown = screen(&e, 40.0, 30.0);
+    assert!(e.undo());
+    assert_eq!(e.canvas_size(), size);
+    assert!(apart(screen(&e, 100.0, 100.0), shown) < 1e-3);
+    // redone from the scene: the clip opens alone, fitted (not moved again on top)
+    assert!(e.leave_symbol());
+    assert!(e.redo());
+    assert_eq!(e.canvas_size(), (200, 180));
+    let view = e.view();
+    e.fit();
+    assert_eq!(e.view(), view);
+    // undone again: back where the redo was asked for (the scene), fitted
+    assert!(e.undo());
+    assert_eq!(e.open_symbol(), None);
+    let view = e.view();
+    e.fit();
+    assert_eq!(e.view(), view);
+}

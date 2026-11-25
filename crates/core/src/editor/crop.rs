@@ -17,7 +17,7 @@
 //! step; the content stays where it was on the screen; the brush is taken up again.
 
 use tooncraft_engine::crop::{self, MOST_SIDE, Window};
-use tooncraft_engine::geom::{Affine, Vec2};
+use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::view::View;
 
 use super::camera::FieldInfo;
@@ -570,10 +570,15 @@ impl Editor {
         if !done {
             return false;
         }
-        // the content stays where it showed: the view takes the window's offset
-        let shift = Affine::translate(Vec2::new(w.x as f32, w.y as f32));
-        self.view = View::from_affine(shift.then(self.view.to_screen()));
-        self.fitted = false;
+        // the content stays where it showed: the canvas's top left moves by the window's offset,
+        // and the view with it (undo and redo move both back and forth)
+        let by = Vec2::new(w.x as f32, w.y as f32);
+        let at = self.origin(symbol) + by;
+        match self.origins.iter_mut().find(|(c, _)| *c == symbol) {
+            Some((_, o)) => *o = at,
+            None => self.origins.push((symbol, at)),
+        }
+        self.keep_content_in_view(by);
         self.crop = None;
         self.pick_tool(Tool::Brush);
         self.changed();

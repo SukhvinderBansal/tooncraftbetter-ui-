@@ -195,6 +195,8 @@ struct Snapshot {
     /// undo and redo when the session ends).
     liquify: liquify::LiquifySnapshot,
     liquify_step: bool,
+    /// Where the canvases cropped had their top left then (see [`Editor::origins`]).
+    origins: Vec<(Option<Id>, Vec2)>,
 }
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
@@ -572,6 +574,11 @@ pub struct Editor {
     xf: transform::TransformState,
     /// The crop tool, while it is in hand (Settings › Info's Crop).
     crop: Option<crop::CropSession>,
+    /// Where each canvas Apply Crop changed has its top left, in the pixels of the canvas it had
+    /// when the project opened (by the window's offset each time): the scenes' (none) and each
+    /// symbol clip's (its id); one never cropped at (0, 0). Undo and redo keep its content where
+    /// it shows by it.
+    origins: Vec<(Option<Id>, Vec2)>,
     /// The selection and the pixels it lifted.
     sel: selection::SelectionState,
     /// The path tool's options, the points it has selected and its press under way.
@@ -733,6 +740,7 @@ impl Editor {
             ge: guides::GuideEdit::default(),
             xf: transform::TransformState::default(),
             crop: None,
+            origins: Vec::new(),
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
             bt: bone_tool::BoneToolState::default(),
@@ -822,6 +830,7 @@ impl Editor {
             secondary: (self.secondary_rows.clone(), self.secondary_layers.clone(), self.secondary_drawings.clone()),
             liquify: self.liquify_snapshot(),
             liquify_step: false,
+            origins: self.origins.clone(),
         }
     }
 
@@ -834,6 +843,9 @@ impl Editor {
         let guides = self.project.guides.take();
         // sounds decoded since keep their samples
         let decoded = std::mem::take(&mut self.project.sounds);
+        // where the open canvas had its top left (a crop undone or redone moves it)
+        let (open, origin) = (self.open_symbol(), self.origin(self.open_symbol()));
+        self.origins = s.origins;
         self.project = s.project;
         self.project.guides = guides;
         sound::carry_decoded(&decoded, &mut self.project.sounds);
@@ -862,7 +874,28 @@ impl Editor {
         self.tidy_secondary();
         // a Liquify session's map comes back with its steps
         self.liquify_restore(s.liquify);
+        // the same canvas open (not fitted again): its content stays where it shows
+        if self.open_symbol() == open {
+            self.keep_content_in_view(self.origin(open) - origin);
+        }
         self.changed();
+    }
+
+    /// Where canvas `of` (none: the scenes', else a symbol clip's) has its top left, in the pixels
+    /// of the canvas it had when the project opened.
+    pub(crate) fn origin(&self, of: Option<Id>) -> Vec2 {
+        self.origins.iter().find(|(c, _)| *c == of).map_or(Vec2::ZERO, |(_, at)| *at)
+    }
+
+    /// The view moved to keep the content where it shows while the canvas's top left moves by
+    /// `by` (canvas pixels).
+    pub(crate) fn keep_content_in_view(&mut self, by: Vec2) {
+        if by == Vec2::ZERO || !by.is_finite() {
+            return;
+        }
+        let shift = Affine::translate(by);
+        self.view = View::from_affine(shift.then(self.view.to_screen()));
+        self.fitted = false;
     }
 
     fn clamp_place(&mut self) {
@@ -3495,6 +3528,7 @@ impl Editor {
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         self.project = project;
+        self.origins.clear();
         self.entered.clear();
         self.forget_symbol_pictures();
         // a project opens with nothing selected (what was copied stays, for Paste)

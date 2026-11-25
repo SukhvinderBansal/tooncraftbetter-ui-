@@ -32,7 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.BlendPicker
+import io.github.artcraftandroid.tooncraft.core.scrollWithin
 import io.github.artcraftandroid.tooncraft.core.BindingState
 import io.github.artcraftandroid.tooncraft.core.BoneBindingRow
 import io.github.artcraftandroid.tooncraft.core.BoneHierarchyRow
@@ -110,6 +113,8 @@ fun PropertiesPanel(
     var typefacing by remember { mutableStateOf(false) }
     var hierarchy by remember { mutableStateOf(false) }
     var bindings by remember { mutableStateOf(false) }
+    var propScroll by remember { mutableFloatStateOf(0f) }
+    var propContent by remember { mutableFloatStateOf(0f) }
     val version = vm.version
     val left = w - z.sideBar - z.panelWidth
     val cw = z.panelWidth - 14f
@@ -173,129 +178,157 @@ fun PropertiesPanel(
         }
         return
     }
-    val k = cardMetrics
-    val transformH = cardHeight(k.transformRow)
-    // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
-    // (with a parallax in the scene) Parallax
+    // the cards below the tabs scroll up and down in the column (all of them drawn, the window
+    // showing its part)
     val camera = remember(version) { s.cameraSelected() }
-    if (camera) {
-        var cy = nextCardTop(EffectsCards(s, vm, left + 7f, firstCardTopUntabbed(top + 50f), cw, true, onAdd = { adding = true }, onColourWell = onColourWell))
-        // a picked effect: its own cards close the panel
-        if (remember(version) { s.effectPicked(true) }) return
-        if (cy + transformH <= bottom) TransformCard(s, vm, left + 7f, cy, cw)
-        cy = nextCardTop(cy + transformH)
-        val cards = remember(version) { s.cameraCards() }
-        cards.forEach { card ->
-            if (cy + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell)
-            cy = nextCardTop(cy + settingsCardHeight(card))
+    val windowTop = if (camera || alone) firstCardTopUntabbed(top + 50f) else firstCardTop(top + 82f)
+    val visible = (bottom - windowTop).coerceAtLeast(0f)
+    val ps = scrollWithin(propScroll, propContent, visible)
+    Window(left, windowTop, z.panelWidth, visible, onScroll = { d -> propScroll = scrollWithin(ps + d, propContent, visible) }) {
+        val top0 = windowTop - ps
+        val limit = Float.POSITIVE_INFINITY
+        var far = top0
+        // how far the cards reach, a card's gap below the last
+        SideEffect { propContent = far - top0 + 7f }
+        val k = cardMetrics
+        val transformH = cardHeight(k.transformRow)
+        // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
+        // (with a parallax in the scene) Parallax
+        if (camera) {
+            val effectsEnd = EffectsCards(s, vm, left + 7f, top0, cw, true, onAdd = { adding = true }, onColourWell = onColourWell)
+            far = maxOf(far, effectsEnd)
+            var cy = nextCardTop(effectsEnd)
+            // a picked effect: its own cards close the panel
+            if (remember(version) { s.effectPicked(true) }) return@Window
+            if (cy + transformH <= limit) TransformCard(s, vm, left + 7f, cy, cw)
+            far = maxOf(far, cy + transformH)
+            cy = nextCardTop(cy + transformH)
+            val cards = remember(version) { s.cameraCards() }
+            cards.forEach { card ->
+                if (cy + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell)
+                far = maxOf(far, cy + settingsCardHeight(card))
+                cy = nextCardTop(cy + settingsCardHeight(card))
+            }
+            return@Window
         }
-        return
-    }
-    val cardsTop = if (alone) firstCardTopUntabbed(top + 50f) else firstCardTop(top + 82f)
-    // a sound row's piece: its Audio card alone (Volume −30 "Muted" … +10 dB, Offset in frames)
-    val sound = remember(version) { s.soundCard() }
-    if (sound != null) {
-        val audioH = cardHeight(2f * k.sliderRow)
-        if (cardsTop + audioH > bottom) return
-        CardBack(left + 7f, cardsTop, cw, audioH, "Audio")
-        val span = sound.volumeMax - sound.volumeMin
-        SliderRow(left + 7f, cardsTop + k.header, cw, "Volume", sound.volumeLabel, (sound.volume - sound.volumeMin) / span) {
-            s.setSoundVolume(sound.volumeMin + it * span)
-            vm.changed()
-        }
-        val most = sound.offsetMax.toFloat().coerceAtLeast(1f)
-        SliderRow(left + 7f, cardsTop + k.header + k.sliderRow, cw, "Offset", sound.offset.toString(), sound.offset.toFloat() / most) {
-            s.setSoundOffset(it * most)
-            vm.changed()
-        }
-        return
-    }
-    val onLink = { c: EffectControl ->
-        when (c) {
-            EffectControl.BONE_HIERARCHY -> hierarchy = true
-            EffectControl.BONE_BINDINGS -> {
-                bindings = true
-                s.openBoneBindings()
+        val cardsTop = top0
+        // a sound row's piece: its Audio card alone (Volume −30 "Muted" … +10 dB, Offset in frames)
+        val sound = remember(version) { s.soundCard() }
+        if (sound != null) {
+            val audioH = cardHeight(2f * k.sliderRow)
+            if (cardsTop + audioH > limit) return@Window
+            CardBack(left + 7f, cardsTop, cw, audioH, "Audio")
+            far = maxOf(far, cardsTop + audioH)
+            val span = sound.volumeMax - sound.volumeMin
+            SliderRow(left + 7f, cardsTop + k.header, cw, "Volume", sound.volumeLabel, (sound.volume - sound.volumeMin) / span) {
+                s.setSoundVolume(sound.volumeMin + it * span)
                 vm.changed()
             }
-            else -> {}
+            val most = sound.offsetMax.toFloat().coerceAtLeast(1f)
+            SliderRow(left + 7f, cardsTop + k.header + k.sliderRow, cw, "Offset", sound.offset.toString(), sound.offset.toFloat() / most) {
+                s.setSoundOffset(it * most)
+                vm.changed()
+            }
+            return@Window
         }
-    }
-    var y = nextCardTop(EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink))
-    // a picked effect: its own cards close the panel (Blending and Transform come back without)
-    if (remember(version, row) { s.effectPicked(row) }) return
-    val blendingH = cardHeight(k.sliderRow + k.row)
-    if (y + blendingH > bottom) return
-    CardBack(left + 7f, y, cw, blendingH, "Blending")
-    if (row) {
-        val o = remember(version) { s.layerOpacity() }
-        OpacityRow(left + 7f, y + k.header, cw, o) {
-            s.setLayerOpacity(it)
-            vm.changed()
+        val onLink = { c: EffectControl ->
+            when (c) {
+                EffectControl.BONE_HIERARCHY -> hierarchy = true
+                EffectControl.BONE_BINDINGS -> {
+                    bindings = true
+                    s.openBoneBindings()
+                    vm.changed()
+                }
+                else -> {}
+            }
         }
-    } else {
-        val o = remember(version) { s.drawingLayerOpacity() }
-        if (o != null) {
+        val effectsEnd = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink)
+        far = maxOf(far, effectsEnd)
+        var y = nextCardTop(effectsEnd)
+        // a picked effect: its own cards close the panel (Blending and Transform come back without)
+        if (remember(version, row) { s.effectPicked(row) }) return@Window
+        val blendingH = cardHeight(k.sliderRow + k.row)
+        if (y + blendingH > limit) return@Window
+        CardBack(left + 7f, y, cw, blendingH, "Blending")
+        far = maxOf(far, y + blendingH)
+        if (row) {
+            val o = remember(version) { s.layerOpacity() }
             OpacityRow(left + 7f, y + k.header, cw, o) {
-                s.setDrawingLayerOpacity(it)
+                s.setLayerOpacity(it)
                 vm.changed()
             }
-        }
-    }
-    val blend = remember(version, row) { s.blendPicker(row) }
-    if (blend != null) ChoiceRow(left + 7f, y + k.header + k.sliderRow, cw, "Blend Mode", blend.label) { blending = true }
-    y = nextCardTop(y + blendingH)
-    if ((!row || alone) && y + transformH <= bottom) TransformCard(s, vm, left + 7f, y, cw)
-    val under = nextCardTop(y + transformH)
-    // a group of rows: the Group card, its Loop Mode
-    val loop = remember(version) { if (alone) s.loopPicker() else null }
-    val groupH = cardHeight(k.row)
-    if (loop != null && under + groupH <= bottom) {
-        CardBack(left + 7f, under, cw, groupH, "Group")
-        ChoiceRow(left + 7f, under + k.header, cw, "Loop Mode", loop.label) { looping = true }
-    }
-    // a path layer: its Corner Radius, Path Style and Trim cards; a text layer: its Font, Style,
-    // Layout and Trim cards
-    val pathCards = remember(version) { if (!row) s.pathCards() + s.textCards() else emptyList() }
-    var py = under
-    pathCards.forEach { card ->
-        if (py + settingsCardHeight(card) <= bottom) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell) { typefacing = true }
-        py = nextCardTop(py + settingsCardHeight(card))
-    }
-    // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
-    val symbol = remember(version) { if (!row) s.symbolCard() else null }
-    val symbolH = cardHeight(4f * k.row)
-    if (symbol != null && under + symbolH <= bottom) {
-        val sy = under
-        CardBack(left + 7f, sy, cw, symbolH, "Symbol")
-        ChoiceRow(left + 7f, sy + k.header, cw, "Clip", symbol.clipName) { clips = true }
-        ChoiceRow(left + 7f, sy + k.header + k.row, cw, "Loop Mode", symbol.loopLabel) { symbolLooping = true }
-        listOf("Use own Frame Rate" to symbol.ownRate, "Muted" to symbol.muted).forEachIndexed { n, (label, on) ->
-            ToggleRow(left + 7f, sy + k.header + (2 + n) * k.row, cw, label, on) {
-                if (n == 0) s.setSymbolOwnRate(!on) else s.setSymbolMuted(!on)
-                vm.changed()
+        } else {
+            val o = remember(version) { s.drawingLayerOpacity() }
+            if (o != null) {
+                OpacityRow(left + 7f, y + k.header, cw, o) {
+                    s.setDrawingLayerOpacity(it)
+                    vm.changed()
+                }
             }
         }
-        val ty = nextCardTop(sy + symbolH)
-        val timeH = cardHeight(k.sliderRow)
-        if (ty + timeH <= bottom) {
-            CardBack(left + 7f, ty, cw, timeH, "Time")
-            NumberRow(left + 7f, ty + k.header, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
-                if (it != symbol.time && s.setSymbolTime(it)) vm.changed()
+        val blend = remember(version, row) { s.blendPicker(row) }
+        if (blend != null) ChoiceRow(left + 7f, y + k.header + k.sliderRow, cw, "Blend Mode", blend.label) { blending = true }
+        y = nextCardTop(y + blendingH)
+        if ((!row || alone) && y + transformH <= limit) {
+            TransformCard(s, vm, left + 7f, y, cw)
+            far = maxOf(far, y + transformH)
+        }
+        val under = nextCardTop(y + transformH)
+        // a group of rows: the Group card, its Loop Mode
+        val loop = remember(version) { if (alone) s.loopPicker() else null }
+        val groupH = cardHeight(k.row)
+        if (loop != null && under + groupH <= limit) {
+            CardBack(left + 7f, under, cw, groupH, "Group")
+            far = maxOf(far, under + groupH)
+            ChoiceRow(left + 7f, under + k.header, cw, "Loop Mode", loop.label) { looping = true }
+        }
+        // a path layer: its Corner Radius, Path Style and Trim cards; a text layer: its Font, Style,
+        // Layout and Trim cards
+        val pathCards = remember(version) { if (!row) s.pathCards() + s.textCards() else emptyList() }
+        var py = under
+        pathCards.forEach { card ->
+            if (py + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell) { typefacing = true }
+            far = maxOf(far, py + settingsCardHeight(card))
+            py = nextCardTop(py + settingsCardHeight(card))
+        }
+        // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
+        val symbol = remember(version) { if (!row) s.symbolCard() else null }
+        val symbolH = cardHeight(4f * k.row)
+        if (symbol != null && under + symbolH <= limit) {
+            val sy = under
+            CardBack(left + 7f, sy, cw, symbolH, "Symbol")
+            far = maxOf(far, sy + symbolH)
+            ChoiceRow(left + 7f, sy + k.header, cw, "Clip", symbol.clipName) { clips = true }
+            ChoiceRow(left + 7f, sy + k.header + k.row, cw, "Loop Mode", symbol.loopLabel) { symbolLooping = true }
+            listOf("Use own Frame Rate" to symbol.ownRate, "Muted" to symbol.muted).forEachIndexed { n, (label, on) ->
+                ToggleRow(left + 7f, sy + k.header + (2 + n) * k.row, cw, label, on) {
+                    if (n == 0) s.setSymbolOwnRate(!on) else s.setSymbolMuted(!on)
+                    vm.changed()
+                }
+            }
+            val ty = nextCardTop(sy + symbolH)
+            val timeH = cardHeight(k.sliderRow)
+            if (ty + timeH <= limit) {
+                CardBack(left + 7f, ty, cw, timeH, "Time")
+                far = maxOf(far, ty + timeH)
+                NumberRow(left + 7f, ty + k.header, cw, "Time", symbol.time, symbol.timeMin, symbol.timeMax) {
+                    if (it != symbol.time && s.setSymbolTime(it)) vm.changed()
+                }
             }
         }
-    }
-    val playbackH = cardHeight(2f * k.row)
-    if (!row || alone || y + playbackH > bottom) return
-    CardBack(left + 7f, y, cw, playbackH, "Playback")
-    val tl = remember(version) { s.timeline() }
-    val sel = tl.rows.firstOrNull { it.selected }?.index ?: 0u
-    val onion = tl.rows.firstOrNull { it.selected }?.onionSkin == true
-    listOf("Onion Skin Enabled" to onion, "Muted" to false).forEachIndexed { n, (label, on) ->
-        ToggleRow(left + 7f, y + k.header + n * k.row, cw, label, on) {
-            if (n == 0) {
-                s.rowAction(sel, if (onion) RowAction.DISABLE_ONION_SKIN else RowAction.ENABLE_ONION_SKIN)
-                vm.changed()
+        val playbackH = cardHeight(2f * k.row)
+        if (!row || alone || y + playbackH > limit) return@Window
+        CardBack(left + 7f, y, cw, playbackH, "Playback")
+        far = maxOf(far, y + playbackH)
+        val tl = remember(version) { s.timeline() }
+        val sel = tl.rows.firstOrNull { it.selected }?.index ?: 0u
+        val onion = tl.rows.firstOrNull { it.selected }?.onionSkin == true
+        listOf("Onion Skin Enabled" to onion, "Muted" to false).forEachIndexed { n, (label, on) ->
+            ToggleRow(left + 7f, y + k.header + n * k.row, cw, label, on) {
+                if (n == 0) {
+                    s.rowAction(sel, if (onion) RowAction.DISABLE_ONION_SKIN else RowAction.ENABLE_ONION_SKIN)
+                    vm.changed()
+                }
             }
         }
     }

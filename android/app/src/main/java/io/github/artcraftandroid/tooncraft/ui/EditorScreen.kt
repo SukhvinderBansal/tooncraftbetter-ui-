@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +70,10 @@ import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
 import io.github.artcraftandroid.tooncraft.core.moreWidth
 import io.github.artcraftandroid.tooncraft.core.sliderWidth
+import io.github.artcraftandroid.tooncraft.core.otherBarContent
+import io.github.artcraftandroid.tooncraft.core.scrollWithin
 import io.github.artcraftandroid.tooncraft.core.timelineHeightWithKeys
+import io.github.artcraftandroid.tooncraft.core.toolBarContent
 import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
@@ -111,6 +116,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     var renamingRow by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val t = Look.theme
     val z = Look.sizes
+    // the system's Back: an open popover closes, else the editor goes back to the projects (the
+    // project saved) rather than leaving the app (the sheets over the editor take it first)
+    BackHandler {
+        if (popover != null) popover = null else vm.toProjects()
+        vm.changed()
+    }
 
     // closing the colour picker adds the colour it ends on to the recent ones
     var colourWasOpen by remember { mutableStateOf(false) }
@@ -161,7 +172,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         val timelineH = if (fullscreen) 0f else timelineHeightWithKeys((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.expanded)
         val bar = if (fullscreen) 0f else z.topBar
         val side = if (fullscreen) 0f else z.sideBar
-        SideEffect { s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density) }
+        SideEffect {
+            // a new size or bars refit the canvas: what is drawn over it follows
+            val before = s.viewMap()
+            s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density)
+            if (s.viewMap() != before) vm.changed()
+        }
+        // the side bars scroll when they don't fit between the top bar and the timeline
+        val barH = (h - bar - timelineH).coerceAtLeast(0f)
+        var toolScroll by remember { mutableFloatStateOf(0f) }
+        var otherScroll by remember { mutableFloatStateOf(0f) }
 
         val canvasView = remember { mutableStateOf<CanvasSurfaceView?>(null) }
         AndroidView(factory = { CanvasSurfaceView(it, vm).also { v -> canvasView.value = v } }, modifier = Modifier.fillMaxSize())
@@ -237,39 +257,52 @@ fun EditorScreen(vm: CanvasViewModel) {
         // and the mesh tools while a mesh is
         val meshBar = remember(version) { s.meshBar() }
         if (meshBar != null) MeshToolBar(s, vm, meshBar) { popover = null }
-        if (boneBar == null && meshBar == null) tools().forEachIndexed { i, tool ->
-            At(0f, z.topBar + i * z.button, z.button, z.button) {
-                IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
-                    // a second tap on a brush tool opens the brush library, on the path tool Add Shape
-                    val again = s.tapTool(tool)
-                    if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
-                        // while it liquifies, Liquify's popover in place of the brush library
-                        popover = if (popover == Popover.LIQUIFY) null else Popover.LIQUIFY
-                        anchor = Offset(sides.toolsX + z.button / 2f, z.topBar + i * z.button + z.button / 2f)
-                    } else if (again && tool.hasBrush()) {
-                        if (popover == Popover.BRUSHES) {
-                            popover = null
-                        } else {
-                            s.openBrushLibrary()
-                            popover = Popover.BRUSHES
-                            anchor = Offset(sides.toolsX + z.button / 2f, z.topBar + i * z.button + z.button / 2f)
+        if (boneBar == null && meshBar == null) {
+            val toolList = tools()
+            val content = toolBarContent(toolList.size.toUInt())
+            val ts = scrollWithin(toolScroll, content, barH)
+            Window(0f, z.topBar, z.button, barH, onScroll = { d -> toolScroll = scrollWithin(ts + d, content, barH) }) {
+                toolList.forEachIndexed { i, tool ->
+                    val ty = z.topBar + i * z.button - ts
+                    At(0f, ty, z.button, z.button) {
+                        IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
+                            // a second tap on a brush tool opens the brush library, on the path tool Add Shape
+                            val again = s.tapTool(tool)
+                            if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
+                                // while it liquifies, Liquify's popover in place of the brush library
+                                popover = if (popover == Popover.LIQUIFY) null else Popover.LIQUIFY
+                                anchor = Offset(sides.toolsX + z.button / 2f, ty + z.button / 2f)
+                            } else if (again && tool.hasBrush()) {
+                                if (popover == Popover.BRUSHES) {
+                                    popover = null
+                                } else {
+                                    s.openBrushLibrary()
+                                    popover = Popover.BRUSHES
+                                    anchor = Offset(sides.toolsX + z.button / 2f, ty + z.button / 2f)
+                                }
+                            } else if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.PATH) {
+                                popover = if (popover == Popover.ADD_SHAPE) null else Popover.ADD_SHAPE
+                                anchor = Offset(sides.toolsX + z.button / 2f, ty + z.button / 2f)
+                            } else if (popover == Popover.BRUSHES || popover == Popover.ADD_SHAPE || popover == Popover.LIQUIFY) {
+                                popover = null
+                            }
+                            vm.changed()
                         }
-                    } else if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.PATH) {
-                        popover = if (popover == Popover.ADD_SHAPE) null else Popover.ADD_SHAPE
-                        anchor = Offset(sides.toolsX + z.button / 2f, z.topBar + i * z.button + z.button / 2f)
-                    } else if (popover == Popover.BRUSHES || popover == Popover.ADD_SHAPE || popover == Popover.LIQUIFY) {
-                        popover = null
                     }
-                    vm.changed()
                 }
             }
         }
         }
         Box(Modifier.offset((sides.otherX - (w - z.sideBar)).dp, 0.dp)) {
-            RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
-                popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
-                anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f)
-            })
+            val os = scrollWithin(otherScroll, otherBarContent(), barH)
+            Window(w - z.sideBar, z.topBar, z.sideBar, barH, onScroll = { d -> otherScroll = scrollWithin(os + d, otherBarContent(), barH) }) {
+                Box(Modifier.offset(0.dp, (-os).dp)) {
+                    RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
+                        popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
+                        anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f - os)
+                    })
+                }
+            }
         }
         // both open, they share the column: the layers part as tall as its rows, at most half
         // (left-handed, the panel takes no room for the tool options' tab)

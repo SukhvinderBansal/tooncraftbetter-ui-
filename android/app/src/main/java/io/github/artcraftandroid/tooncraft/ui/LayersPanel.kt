@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.scrollWithin
 import io.github.artcraftandroid.tooncraft.core.DrawingLayerInfo
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerAction
@@ -109,6 +111,13 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val latestRenaming by rememberUpdatedState(renaming?.first?.let { r -> layers.indexOfFirst { it.index.toInt() == r } })
     val latestBottom by rememberUpdatedState(bottom)
     val latestListTop by rememberUpdatedState(listTop)
+    // the rows scroll up and down once they don't fit
+    var listScroll by remember { mutableFloatStateOf(0f) }
+    val listVisible = (bottom - listTop).coerceAtLeast(0f)
+    val ls = scrollWithin(listScroll, layers.size * z.panelRow, listVisible)
+    val latestLs by rememberUpdatedState(ls)
+    val latestListSpan by rememberUpdatedState(layers.size * z.panelRow to listVisible)
+    val scrollList = { d: Float -> listScroll = scrollWithin(latestLs + d, latestListSpan.first, latestListSpan.second) }
     Box(
         Modifier.offset(left.dp, listTop.dp).size(z.panelWidth.dp, (bottom - listTop).coerceAtLeast(0f).dp).pointerInput(Unit) {
             listGestures(
@@ -118,11 +127,13 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
                 visible = { latestBottom - latestListTop },
                 pick = { _, y -> latestTops.indexOfFirst { y >= it && y < it + z.panelRow }.takeIf { it >= 0 && it != latestRenaming } },
                 onChange = { vm.changed() },
+                scrolled = { latestLs },
+                onScroll = scrollList,
             ) { i ->
                 // a tap: the selected layer's menu, or another layer selected
                 val layer = latestLayers.getOrNull(i) ?: return@listGestures
                 if (layer.selected) {
-                    layerMenu = layer.index.toInt() to (latestListTop + (latestTops.getOrNull(i) ?: 0f) + z.panelRow / 2f)
+                    layerMenu = layer.index.toInt() to (latestListTop + (latestTops.getOrNull(i) ?: 0f) - latestLs + z.panelRow / 2f)
                     addMenu = null
                 } else {
                     s.selectDrawingLayer(layer.index)
@@ -144,20 +155,22 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             },
         )
     }
-    layers.forEachIndexed { i, layer ->
-        val y = listTop + rowTop(i)
-        if (y + z.panelRow > bottom + 0.5f) return@forEachIndexed
-        // what is inside a dragged group rides along unseen
-        if (view?.riding?.contains(i.toUInt()) == true) return@forEachIndexed
-        val held = view?.takeIf { it.index.toInt() == i }
-        // its place stays empty while its picture is dragged
-        if (held != null && !held.inPlace) return@forEachIndexed
-        // swiped: the row moved right over the strip behind it
-        val swipe = held?.swipe ?: 0f
-        if (swipe > 0f) SwipeStrip(left + indentOf(layer), y, swipe, z.panelRow)
-        key(layer.id) {
-            MovedRow(left + swipe, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
-                LayerRow(s, vm, layer, indentOf(layer), thumbs, live = held == null || (held.scale == 1f && swipe == 0f), renaming = renaming, onRenamed = { renaming = null })
+    Window(left, listTop, z.panelWidth, listVisible) {
+        layers.forEachIndexed { i, layer ->
+            val y = listTop + rowTop(i) - ls
+            if (y >= bottom || y + z.panelRow <= listTop) return@forEachIndexed
+            // what is inside a dragged group rides along unseen
+            if (view?.riding?.contains(i.toUInt()) == true) return@forEachIndexed
+            val held = view?.takeIf { it.index.toInt() == i }
+            // its place stays empty while its picture is dragged
+            if (held != null && !held.inPlace) return@forEachIndexed
+            // swiped: the row moved right over the strip behind it
+            val swipe = held?.swipe ?: 0f
+            if (swipe > 0f) SwipeStrip(left + indentOf(layer), y, swipe, z.panelRow)
+            key(layer.id) {
+                MovedRow(left + swipe, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
+                    LayerRow(s, vm, layer, indentOf(layer), thumbs, live = held == null || (held.scale == 1f && swipe == 0f), renaming = renaming, onRenamed = { renaming = null })
+                }
             }
         }
     }
@@ -165,10 +178,10 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
         val layer = layers.getOrNull(view.index.toInt()) ?: return@let
         // shrinking into a group's row: the row at its size, scaled down
         val k = (p.width / z.panelWidth).coerceIn(0.001f, 1f)
-        MovedRow(left + p.x - z.panelWidth / 2f, listTop + p.y - p.height / k / 2f, z.panelWidth, p.height / k, k, p.alpha) {
+        MovedRow(left + p.x - z.panelWidth / 2f, listTop + p.y - ls - p.height / k / 2f, z.panelWidth, p.height / k, k, p.alpha) {
             LayerRow(s, vm, layer, indentOf(layer), thumbs, live = false, renaming = null, onRenamed = {})
         }
-        CountBadge(left + p.x + p.width / 2f, listTop + p.y - p.height / 2f, view.count)
+        CountBadge(left + p.x + p.width / 2f, listTop + p.y - ls - p.height / 2f, view.count)
     }
 
     addMenu?.let { y ->

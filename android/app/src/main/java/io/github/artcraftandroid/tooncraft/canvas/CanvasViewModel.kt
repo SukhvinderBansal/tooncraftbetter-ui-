@@ -16,12 +16,15 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import io.github.artcraftandroid.tooncraft.core.FileException
+import io.github.artcraftandroid.tooncraft.core.ImportPath
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
-import io.github.artcraftandroid.tooncraft.core.ProjectImport
+import io.github.artcraftandroid.tooncraft.core.ProjectsImportReport
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
+import io.github.artcraftandroid.tooncraft.core.projectsImportEndings
 import io.github.artcraftandroid.tooncraft.ui.Look
+import io.github.artcraftandroid.tooncraft.ui.copyPicked
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -280,68 +283,76 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         changed()
     }
 
+    /** The picked files copied for the Import under way, let go of once it is over. */
+    private var importCopies: List<ImportPath> = emptyList()
+
     /**
-     * Import: the files the system's picker gave, each taken in as the core says (projects into the
-     * open folder, brushes and fonts to the app's own, a PSD a new project at the top, opened when
-     * it was the only file); the first that couldn't be is told, and any note.
+     * Import: the files the system's picker gave (or dropped on the screen: [dropped], those of the
+     * kinds Import takes), copied where the core reads them and taken in under the progress sheet
+     * as the core says (projects into the open folder, brushes and fonts to the app's own, a PSD a
+     * new project at the top, opened when it was the only file); [done] once they are copied.
      */
-    fun importFiles(context: Context, uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        val resolver = context.contentResolver
-        val picked = uris.size.toUInt()
+    fun importFiles(context: Context, uris: List<Uri>, dropped: Boolean = false, done: () -> Unit = {}) {
+        if (uris.isEmpty()) return done()
+        val endings = projectsImportEndings()
         Thread {
-            for (uri in uris) {
-                val name = displayName(context, uri)
-                try {
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
-                    val made = library.importFile(session, name, bytes, picked)
-                    main.post { imported(made) }
-                } catch (e: Exception) {
-                    Log.e(TAG, "importing $name", e)
-                    main.post { if (message == null) message = "$name couldn't be imported: ${e.message}" }
-                }
+            val kept = if (dropped) {
+                uris.filter { endings.contains(displayName(context, it).substringAfterLast('.', "").lowercase()) }
+            } else {
+                uris
             }
-            main.post { changed() }
+            val files = copyPicked(context, kept)
+            done()
+            main.post {
+                startImport(files)
+                changed()
+            }
         }.start()
+    }
+
+    /** The copied [files] taken in by the projects screen's Import, under its progress sheet. */
+    private fun startImport(files: List<ImportPath>) {
+        if (files.isEmpty()) return
+        if (library.startImport(session, files)) {
+            importCopies = importCopies + files
+        } else {
+            files.forEach { File(it.path).delete() }
+        }
+    }
+
+    /**
+     * What the projects screen's Import did, once it is over: the first file it couldn't take (or
+     * a note) told, the PSD's new project opened when the core says, the copies let go of.
+     */
+    fun imported(report: ProjectsImportReport) {
+        val copies = importCopies
+        importCopies = emptyList()
+        Thread { copies.forEach { File(it.path).delete() } }.start()
+        report.message?.let { if (message == null) message = it }
+        report.open?.let { open(it) }
+        changed()
     }
 
     /**
      * A file another app opened with this one or shared to it (a PSD): taken in as the projects
-     * screen's Import takes one picked file, the editor's project saved and let go of first, and
-     * the PSD's new project opened.
+     * screen's Import takes one picked file (under its progress sheet), the editor's project saved
+     * and let go of first, and the PSD's new project opened.
      */
     fun openShared(context: Context, uri: Uri) {
-        val resolver = context.contentResolver
-        val name = displayName(context, uri)
         val editing = !showingProjects
         saver.execute {
-            try {
-                if (editing) session.closeProject()
-                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
-                val made = library.importFile(session, name, bytes, 1u)
-                main.post {
-                    if (editing) {
-                        library.closed()
-                        showingProjects = true
-                    }
-                    imported(made)
-                    changed()
+            if (editing) session.closeProject()
+            val files = copyPicked(context, listOf(uri))
+            main.post {
+                if (editing) {
+                    library.closed()
+                    showingProjects = true
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "opening $name from another app", e)
-                main.post {
-                    message = "$name couldn't be imported: ${e.message}"
-                    changed()
-                }
+                if (files.isEmpty()) message = "${displayName(context, uri)} couldn't be imported: it couldn't be read"
+                startImport(files)
+                changed()
             }
         }
-    }
-
-    /** What an import made: a PSD's note told, its project opened when the core says. */
-    private fun imported(made: ProjectImport) {
-        if (made !is ProjectImport.Psd) return
-        made.note?.let { if (message == null) message = it }
-        made.path?.let { open(it) }
     }
 
     /** The name a picked or shared file goes by. */

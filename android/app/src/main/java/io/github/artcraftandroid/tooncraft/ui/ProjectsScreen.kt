@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import android.app.Activity
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -9,6 +10,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,6 +41,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
@@ -75,6 +80,7 @@ import io.github.artcraftandroid.tooncraft.core.DropOutcome
 import io.github.artcraftandroid.tooncraft.core.DropTarget
 import io.github.artcraftandroid.tooncraft.core.TapOutcome
 import io.github.artcraftandroid.tooncraft.core.DeletePrompt
+import io.github.artcraftandroid.tooncraft.core.ProgressSheet
 import io.github.artcraftandroid.tooncraft.core.ViewMode
 import io.github.artcraftandroid.tooncraft.core.alertLayout
 import io.github.artcraftandroid.tooncraft.core.alertSizes
@@ -172,20 +178,37 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.importFiles(context, uris)
     }
+    // files dragged in from another app: taken in as Import takes the files picked
+    val drops = remember(vm) {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val drag = event.toAndroidDragEvent()
+                val clip = drag.clipData ?: return false
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                if (uris.isEmpty() || lib.importing()) return false
+                val permissions = (context as? Activity)?.requestDragAndDropPermissions(drag)
+                vm.importFiles(context, uris, dropped = true) { permissions?.release() }
+                return true
+            }
+        }
+    }
     BackHandler(enabled = view.inFolder && !sheet) {
         lib.back()
         vm.changed()
     }
 
     val focusManager = LocalFocusManager.current
-    BoxWithConstraints(Modifier.fillMaxSize().background(rgb(k.background))) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(rgb(k.background))
+            .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drops)
+    ) {
         // a tap on nothing in particular lets go of the keyboard (and finishes a rename)
         Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focusManager.clearFocus() })
         val w = maxWidth.value
         val h = maxHeight.value
         val top = 0f
         val bottomInset = 0f
-        val modal = sheet || confirmDelete != null || vm.message != null
+        val modal = sheet || confirmDelete != null || vm.message != null || lib.importing()
         val xs = headerPositions(w)
         val widths = headerTextWidths()
 
@@ -351,7 +374,31 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         }
         if (sheet) NewProjectSheet(vm, w, h) { sheet = false }
         vm.message?.let { m -> Alert(w, h, "Something went wrong", m, listOf("OK" to false)) { vm.message = null } }
+        ImportSheet(vm, lib, w, h)
     }
+}
+
+/**
+ * Import's progress sheet while it runs (over everything, Cancel stopping it), then what it did
+ * handed to [vm] (see [CanvasViewModel.imported]).
+ */
+@Composable
+private fun ImportSheet(vm: CanvasViewModel, lib: ProjectLibrary, w: Float, h: Float) {
+    var sheet by remember { mutableStateOf<ProgressSheet?>(null) }
+    val importing = remember(vm.version) { lib.importing() }
+    LaunchedEffect(importing) {
+        while (lib.importing()) {
+            sheet = lib.progressSheet()
+            val report = lib.importDone()
+            if (report != null) {
+                vm.imported(report)
+                break
+            }
+            delay(16)
+        }
+        sheet = null
+    }
+    sheet?.let { p -> ProgressOverlay(w, h, p.title, p.fraction, if (p.cancellable) ({ lib.cancelImport() }) else null) }
 }
 
 @Composable

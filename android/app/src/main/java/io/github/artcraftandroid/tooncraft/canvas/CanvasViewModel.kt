@@ -18,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
+import io.github.artcraftandroid.tooncraft.core.ProjectImport
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import io.github.artcraftandroid.tooncraft.ui.Look
@@ -281,19 +282,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Import: the files the system's picker gave, each taken in as the core says (projects into the
-     * open folder, brushes and fonts to the app's own); the first that couldn't be is told.
+     * open folder, brushes and fonts to the app's own, a PSD a new project at the top, opened when
+     * it was the only file); the first that couldn't be is told, and any note.
      */
     fun importFiles(context: Context, uris: List<Uri>) {
         if (uris.isEmpty()) return
         val resolver = context.contentResolver
+        val picked = uris.size.toUInt()
         Thread {
             for (uri in uris) {
-                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                } ?: uri.toString()
+                val name = displayName(context, uri)
                 try {
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
-                    library.importFile(session, name, bytes)
+                    val made = library.importFile(session, name, bytes, picked)
+                    main.post { imported(made) }
                 } catch (e: Exception) {
                     Log.e(TAG, "importing $name", e)
                     main.post { if (message == null) message = "$name couldn't be imported: ${e.message}" }
@@ -302,6 +304,51 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             main.post { changed() }
         }.start()
     }
+
+    /**
+     * A file another app opened with this one or shared to it (a PSD): taken in as the projects
+     * screen's Import takes one picked file, the editor's project saved and let go of first, and
+     * the PSD's new project opened.
+     */
+    fun openShared(context: Context, uri: Uri) {
+        val resolver = context.contentResolver
+        val name = displayName(context, uri)
+        val editing = !showingProjects
+        saver.execute {
+            try {
+                if (editing) session.closeProject()
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
+                val made = library.importFile(session, name, bytes, 1u)
+                main.post {
+                    if (editing) {
+                        library.closed()
+                        showingProjects = true
+                    }
+                    imported(made)
+                    changed()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "opening $name from another app", e)
+                main.post {
+                    message = "$name couldn't be imported: ${e.message}"
+                    changed()
+                }
+            }
+        }
+    }
+
+    /** What an import made: a PSD's note told, its project opened when the core says. */
+    private fun imported(made: ProjectImport) {
+        if (made !is ProjectImport.Psd) return
+        made.note?.let { if (message == null) message = it }
+        made.path?.let { open(it) }
+    }
+
+    /** The name a picked or shared file goes by. */
+    private fun displayName(context: Context, uri: Uri): String =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment ?: uri.toString()
 
     /** Export: the checked projects handed to the system's share sheet. */
     fun exportSelected(context: Context) {

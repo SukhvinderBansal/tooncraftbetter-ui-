@@ -118,14 +118,15 @@ fun copyPicked(context: android.content.Context, uris: List<android.net.Uri>): L
 fun ImportLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, onCloseLibrary: () -> Unit) {
     val context = LocalContext.current.applicationContext
     var sheet by remember { mutableStateOf<ProgressSheet?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<Pair<String, String>?>(null) }
     val importing = remember(vm.version) { s.importing() }
     LaunchedEffect(importing) {
         while (s.importing()) {
             sheet = s.progressSheet()
             val report = s.importDone()
             if (report != null) {
-                report.failed.firstOrNull()?.let { message = it }
+                report.failed.firstOrNull()?.let { message = "Import Failed" to it }
+                    ?: report.notes.firstOrNull()?.let { message = "Imported" to it }
                 if (report.closeLibrary) onCloseLibrary()
                 Thread { importFolder(context).listFiles()?.forEach { it.delete() } }.start()
                 vm.changed()
@@ -136,7 +137,7 @@ fun ImportLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, onCloseLibr
         sheet = null
     }
     sheet?.let { p -> ProgressOverlay(w, h, p.title, p.fraction, if (p.cancellable) ({ s.cancelImport() }) else null) }
-    message?.let { m -> Alert(w, h, "Import Failed", m, listOf("OK" to false)) { message = null } }
+    message?.let { (title, m) -> Alert(w, h, title, m, listOf("OK" to false)) { message = null } }
 }
 
 /** A video row's one cell from [x0] to [x1] (pixels) at the row whose top is [y], [row] tall, [d]

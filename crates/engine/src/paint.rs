@@ -635,6 +635,9 @@ fn p_f32(p: &[u8; 4]) -> [f32; 4] {
 }
 
 #[cfg(test)]
+mod fall_off_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1268,6 +1268,41 @@ impl Editor {
         done
     }
 
+    /// Pictures `ids` were deleted: every brush of the library (and the brush being edited) that
+    /// drew with one draws with the round shape or the plain grain in its place, kept so. True when
+    /// a brush changed.
+    pub fn retarget_textures(&mut self, ids: &[String]) -> bool {
+        use tooncraft_engine::brush::{PLAIN_GRAIN, ROUND_SHAPE};
+        fn retarget(b: &mut BrushSettings, ids: &[String]) -> bool {
+            let mut changed = false;
+            if ids.contains(&b.shape) {
+                ROUND_SHAPE.clone_into(&mut b.shape);
+                changed = true;
+            }
+            if ids.contains(&b.grain) {
+                PLAIN_GRAIN.clone_into(&mut b.grain);
+                changed = true;
+            }
+            if let Some(d) = b.dual.as_mut() {
+                changed |= retarget(d, ids);
+            }
+            changed
+        }
+        let mut changed = false;
+        for c in &mut self.library.collections {
+            for b in &mut c.brushes {
+                changed |= retarget(b, ids);
+            }
+        }
+        self.edit_brush(|e| {
+            retarget(&mut e.working, ids);
+        });
+        if changed {
+            self.library_edited();
+        }
+        changed
+    }
+
     pub fn rename_collection(&mut self, collection: usize, name: &str) -> bool {
         let done = self.library.rename_collection(collection, name);
         if done {

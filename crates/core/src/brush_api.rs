@@ -124,6 +124,38 @@ impl std::fmt::Display for BrushImportError {
 const TEXTURES: &str = "Textures";
 const TEXTURE_LIST: &str = "textures.json";
 
+/// The words of the alert before the textures sheet's Delete.
+pub const DELETE_TEXTURES_TITLE: &str = "Delete the Selected Textures?";
+pub const DELETE_TEXTURES_MESSAGE: &str =
+    "They will be removed from the library for good. Brushes using them will draw with a plain one.";
+
+/// Takes pictures `ids` out of the brush folder `dir`: their files and their lines in its list.
+fn drop_textures(dir: &std::path::Path, ids: &[String]) -> std::io::Result<()> {
+    let folder = dir.join(TEXTURES);
+    let list_path = folder.join(TEXTURE_LIST);
+    let Some(list) = std::fs::read(&list_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("textures").and_then(|t| t.as_array()).cloned())
+    else {
+        return Ok(());
+    };
+    let (gone, kept): (Vec<serde_json::Value>, Vec<serde_json::Value>) = list
+        .into_iter()
+        .partition(|e| e.get("id").and_then(|v| v.as_str()).is_some_and(|id| ids.iter().any(|i| i == id)));
+    let bytes =
+        serde_json::to_vec_pretty(&serde_json::json!({"v": 1, "textures": kept})).map_err(std::io::Error::other)?;
+    crate::write_whole(&list_path, &bytes)?;
+    for e in gone {
+        // only a plain file name in the folder
+        let file = e.get("file").and_then(|v| v.as_str());
+        if let Some(file) = file.filter(|f| !f.contains(['/', '\\']) && !f.starts_with('.')) {
+            let _ = std::fs::remove_file(folder.join(file));
+        }
+    }
+    Ok(())
+}
+
 /// Takes in the pictures kept in the brush folder `dir` (before its brushes, which name them),
 /// each at the size it was kept.
 fn load_textures(dir: &std::path::Path) {
@@ -363,6 +395,11 @@ pub struct BrushSizes {
     pub sheet_row_pitch: f32,
     pub sheet_preview: f32,
     pub sheet_name_size: f32,
+    /// Select mode: the check circle's middle above a preview's bottom, a selected preview's
+    /// border, and the bar along the sheet's bottom (Delete at its right end).
+    pub sheet_check_above: f32,
+    pub sheet_selected_border: f32,
+    pub sheet_bar: f32,
     // the library's menus ("+" and the long presses)
     pub menu_width: f32,
     pub menu_row: f32,
@@ -448,6 +485,9 @@ pub const SIZES: BrushSizes = BrushSizes {
     sheet_row_pitch: 240.0,
     sheet_preview: 147.0,
     sheet_name_size: 20.0,
+    sheet_check_above: 11.0,
+    sheet_selected_border: 4.0,
+    sheet_bar: 50.0,
     menu_width: 220.0,
     menu_row: 38.0,
     menu_pad: 8.0,
@@ -865,9 +905,20 @@ impl Session {
 
     // ---- the textures sheet ----
 
-    /// Opens the textures sheet on `kind` (or closes it, for None).
+    /// Opens the textures sheet on `kind` (or closes it, for None); a new tab (or the sheet
+    /// closing) clears select mode's selection.
     pub fn open_textures(&self, kind: Option<TextureKind>) {
-        self.edit(|e| e.edit_brush(|b| b.textures = kind));
+        self.edit(|e| {
+            e.edit_brush(|b| {
+                if b.textures != kind {
+                    b.texture_selected.clear();
+                }
+                if kind.is_none() {
+                    b.texture_selecting = false;
+                }
+                b.textures = kind;
+            });
+        });
     }
 
     /// The pictures of `kind`, as the sheet lists them.
@@ -889,6 +940,86 @@ impl Session {
             }
         }
         Some(thumbnail(n, n, px))
+    }
+
+    /// The sheet's Select (on) or Done (off): select mode, nothing selected either way.
+    pub fn set_textures_selecting(&self, on: bool) {
+        self.edit(|e| {
+            e.edit_brush(|b| {
+                b.texture_selecting = on;
+                b.texture_selected.clear();
+            });
+        });
+    }
+
+    /// The sheet is in select mode (its Select reads Done, taps select, the bar shows).
+    pub fn textures_selecting(&self) -> bool {
+        self.edit(|e| e.brush_edit().is_some_and(|b| b.texture_selecting))
+    }
+
+    /// In select mode, a tap on picture `id`: selected, or not any more.
+    pub fn toggle_texture(&self, id: String) {
+        self.edit(|e| {
+            e.edit_brush(|b| {
+                if !b.texture_selecting {
+                    return;
+                }
+                if let Some(i) = b.texture_selected.iter().position(|s| *s == id) {
+                    b.texture_selected.remove(i);
+                } else {
+                    b.texture_selected.push(id);
+                }
+            });
+        });
+    }
+
+    /// The pictures selected, in the order tapped.
+    pub fn selected_textures(&self) -> Vec<String> {
+        self.edit(|e| e.brush_edit().map(|b| b.texture_selected.clone()).unwrap_or_default())
+    }
+
+    /// The bar's Delete can be tapped: something is selected and all of it was imported (our own
+    /// pictures can't be deleted; one among the selection greys the button).
+    pub fn can_delete_textures(&self) -> bool {
+        let selected = self.selected_textures();
+        !selected.is_empty() && selected.iter().all(|id| textures::is_imported(id))
+    }
+
+    /// The bar's Delete: the selection taken (select mode ends) for the alert that asks first.
+    pub fn take_texture_selection(&self) -> Vec<String> {
+        let selected = if self.can_delete_textures() { self.selected_textures() } else { Vec::new() };
+        self.set_textures_selecting(false);
+        selected
+    }
+
+    /// The alert before Delete: its title, message and the button that deletes.
+    pub fn delete_textures_confirm(&self) -> Confirm {
+        Confirm {
+            title: DELETE_TEXTURES_TITLE.to_owned(),
+            message: DELETE_TEXTURES_MESSAGE.to_owned(),
+            confirm: "Delete".to_owned(),
+        }
+    }
+
+    /// The alert's Delete: imported pictures `ids` go for good (from the sheet, the brush folder
+    /// and the library's brushes, which draw with the round shape or the plain grain in their
+    /// place); the sheet stays open. How many went.
+    pub fn delete_textures(&self, ids: Vec<String>) -> u32 {
+        let ids: Vec<String> = ids.into_iter().filter(|id| textures::is_imported(id)).collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let gone = ids.iter().filter(|id| textures::forget(id)).count();
+        self.with(|st| {
+            if let Some(dir) = st.brush_dir.clone()
+                && let Err(e) = drop_textures(&dir, &ids)
+            {
+                log::warn!("deleting pictures from {}: {e}", dir.display());
+            }
+            st.editor.retarget_textures(&ids);
+            keep_library(st);
+        });
+        u32::try_from(gone).unwrap_or(u32::MAX)
     }
 
     /// Picture `id` was picked for the brush's shape or grain; the sheet closes.
@@ -953,6 +1084,73 @@ mod tests {
         f.extend_from_slice(&(samp.len() as u32).to_be_bytes());
         f.extend_from_slice(&samp);
         f
+    }
+
+    #[test]
+    fn an_imported_collection_deleted_leaves_its_pictures_which_the_textures_sheet_deletes() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-texdel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        let listed =
+            |s: &Session| -> Vec<String> { s.textures(TextureKind::Shape).into_iter().map(|t| t.id).collect() };
+        // a collection imported, then deleted: its picture stays in the sheet and the folder
+        s.import_brushes(abr_file(), "Gone Tips.abr".into()).unwrap();
+        let first = s.edit(|e| e.library().get(0, 0).map(|b| b.shape.clone())).unwrap();
+        assert!(s.collection_actions(0).contains(&CollectionAction::Delete));
+        assert!(s.collection_action(0, CollectionAction::Delete));
+        assert!(listed(&s).contains(&first));
+        let file_of = |id: &str| -> std::path::PathBuf {
+            let name: String =
+                id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+            dir.join(TEXTURES).join(format!("{name}.png"))
+        };
+        assert!(file_of(&first).is_file());
+        // another, kept: its brush draws with its own picture
+        s.import_brushes(abr_file(), "Kept Tips.abr".into()).unwrap();
+        let second = s.edit(|e| e.library().get(0, 0).map(|b| b.shape.clone())).unwrap();
+        assert!(s.brush_action(0, 0, BrushAction::Edit));
+        s.open_textures(Some(TextureKind::Shape));
+        // taps pick until Select; then they select (our own pictures too, which grey Delete)
+        s.toggle_texture(first.clone());
+        assert!(s.selected_textures().is_empty());
+        s.set_textures_selecting(true);
+        assert!(s.textures_selecting() && !s.can_delete_textures());
+        s.toggle_texture(first.clone());
+        s.toggle_texture(tooncraft_engine::brush::ROUND_SHAPE.to_owned());
+        assert!(!s.can_delete_textures());
+        s.toggle_texture(tooncraft_engine::brush::ROUND_SHAPE.to_owned());
+        s.toggle_texture(second.clone());
+        assert!(s.can_delete_textures());
+        // Delete: select mode ends, the alert asks, its Delete removes both
+        let ids = s.take_texture_selection();
+        assert_eq!(ids, [first.clone(), second.clone()]);
+        assert!(!s.textures_selecting() && s.selected_textures().is_empty());
+        assert_eq!(s.delete_textures_confirm().confirm, "Delete");
+        assert_eq!(s.delete_textures(ids), 2);
+        let now = listed(&s);
+        let list = std::fs::read_to_string(dir.join(TEXTURES).join(TEXTURE_LIST)).unwrap();
+        let files = (file_of(&first).exists(), file_of(&second).exists());
+        // the brush that drew with one draws with the round shape, kept so in its file
+        let shape = s.edit(|e| e.library().get(0, 0).map(|b| b.shape.clone())).unwrap();
+        let working = s.edit(|e| e.brush_edit().map(|b| b.working.shape.clone())).unwrap();
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tsbrush"))
+            .any(|e| std::fs::read_to_string(e.path()).unwrap().contains(&second));
+        // our own can't be deleted
+        assert_eq!(s.delete_textures(vec![tooncraft_engine::brush::ROUND_SHAPE.to_owned()]), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!now.contains(&first) && !now.contains(&second));
+        assert!(now.contains(&tooncraft_engine::brush::ROUND_SHAPE.to_owned()));
+        assert!(!list.contains(&first) && !list.contains(&second));
+        assert_eq!(files, (false, false));
+        assert_eq!(
+            (shape.as_str(), working.as_str()),
+            (tooncraft_engine::brush::ROUND_SHAPE, tooncraft_engine::brush::ROUND_SHAPE)
+        );
+        assert!(!kept);
     }
 
     #[test]

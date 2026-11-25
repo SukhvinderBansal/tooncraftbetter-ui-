@@ -580,6 +580,9 @@ pub struct BrushEdit {
     /// The list a picker row opened, and the textures sheet.
     pub picker: Option<Control>,
     pub textures: Option<TextureKind>,
+    /// The textures sheet's select mode, and the pictures selected in it (in the order tapped).
+    pub texture_selecting: bool,
+    pub texture_selected: Vec<String>,
     scratch: Raster,
     stroke: Option<(StrokeBuilder, StrokePaint)>,
     strokes: u64,
@@ -599,6 +602,8 @@ impl BrushEdit {
             secondary: false,
             picker: None,
             textures: None,
+            texture_selecting: false,
+            texture_selected: Vec::new(),
             scratch: Raster::new(1, 1),
             stroke: None,
             strokes: 0,

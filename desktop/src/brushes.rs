@@ -44,6 +44,8 @@ pub struct BrushUi {
     /// What waits for its alert's answer, and a message to show.
     confirm: Option<Pending>,
     message: Option<String>,
+    /// The textures sheet's pictures waiting for the alert before they are deleted.
+    texture_delete: Option<Vec<String>>,
 }
 
 /// A step the library's alert asks about first.
@@ -1057,7 +1059,14 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         return;
     }
     let x = screen.left();
-    text(&p, pos2(x + 684.0, top + 25.0), Align2::RIGHT_CENTER, "Select", regular(16.0), theme().sheet_label);
+    // Select (Done while selecting): taps then select pictures, and a bar with Delete shows
+    let selecting = session.textures_selecting();
+    let selected = session.selected_textures();
+    let select_label = if selecting { "Done" } else { "Select" };
+    text(&p, pos2(x + 684.0, top + 25.0), Align2::RIGHT_CENTER, select_label, regular(16.0), theme().sheet_label);
+    if area(Rect::from_min_max(pos2(x + 604.0, top), pos2(x + 694.0, top + 50.0)), "sheet select").clicked() {
+        session.set_textures_selecting(!selecting);
+    }
     icons::draw_on(
         &p,
         Rect::from_center_size(pos2(x + 719.25, top + 25.0), vec2(50.0, 50.0)),
@@ -1118,6 +1127,13 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         if let Some(tex) = picture(ui, session, st, &t.id, px) {
             pg.image(tex.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
+        let on = selecting && selected.contains(&t.id);
+        if on {
+            pg.rect_stroke(cell, 0, Stroke::new(s.sheet_selected_border, c(theme().accent1)), egui::StrokeKind::Inside);
+        }
+        if selecting {
+            crate::projects::check_circle(&pg, pos2(cell.center().x, cell.bottom() - s.sheet_check_above), on);
+        }
         text(
             &pg,
             pos2(cell.left(), cell.bottom() + 29.25),
@@ -1129,7 +1145,45 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         let hit =
             cell.expand2(vec2(10.0, 0.0)).union(Rect::from_min_size(cell.left_bottom(), vec2(s.sheet_preview, 45.0)));
         if hit.top() >= grid.top() && area(hit, &format!("texture {i}")).clicked() {
-            session.pick_texture(kind, t.id.clone());
+            if selecting {
+                session.toggle_texture(t.id.clone());
+            } else {
+                session.pick_texture(kind, t.id.clone());
+            }
+        }
+    }
+    if selecting {
+        // the bar along the sheet's bottom: Delete at its right end, greyed with nothing deletable
+        let looks = crate::ui::looks();
+        let bar = Rect::from_min_max(pos2(screen.left(), screen.bottom() - s.sheet_bar), screen.max);
+        p.rect_filled(bar, 0, c(looks.bar));
+        let enabled = session.can_delete_textures();
+        let delete = Rect::from_min_max(pos2(bar.right() - 90.0, bar.top()), bar.max);
+        let colour = if enabled { looks.bar_text } else { looks.bar_text_disabled };
+        text(
+            &p,
+            delete.center(),
+            Align2::CENTER_CENTER,
+            "Delete",
+            regular(tooncraft_core::projects::SELECT_TEXT_SIZE),
+            colour,
+        );
+        let tapped = area(bar, "sheet bar").clicked()
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| delete.contains(at));
+        if tapped && enabled {
+            st.texture_delete = Some(session.take_texture_selection());
+        }
+    }
+    if let Some(ids) = st.texture_delete.clone() {
+        let ask = session.delete_textures_confirm();
+        let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
+        match crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+            Some(1) => {
+                st.texture_delete = None;
+                session.delete_textures(ids);
+            }
+            Some(_) => st.texture_delete = None,
+            None => {}
         }
     }
 }

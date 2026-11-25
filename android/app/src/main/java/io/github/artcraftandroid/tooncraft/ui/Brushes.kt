@@ -22,6 +22,7 @@ import io.github.artcraftandroid.tooncraft.core.libraryAddLabel
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -831,11 +832,18 @@ private fun Picker(s: Session, vm: CanvasViewModel, view: BrushEditorView, h: Fl
     }
 }
 
-/** The textures sheet from the bottom: Shape | Grain, search, a grid of pictures. */
+/**
+ * The textures sheet from the bottom: Shape | Grain, search, a grid of pictures. Select turns taps
+ * into selecting (a check circle on each picture, the selected lit) and brings up a bar whose
+ * Delete (imported pictures only) asks first; the sheet stays open after.
+ */
 @Composable
 private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w: Float, h: Float) {
     val t = Look.theme
     val top = Z.sheetTop
+    val selecting = remember(vm.version) { s.texturesSelecting() }
+    val selected = remember(vm.version) { s.selectedTextures() }
+    var asking by remember { mutableStateOf<List<String>?>(null) }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = t.dim.toFloat() / 255f)).tap {
         s.openTextures(null)
         vm.changed()
@@ -844,7 +852,13 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
         Modifier.offset(0.dp, top.dp).size(w.dp, (h - top).dp)
             .background(rgb(t.background3), RoundedCornerShape(topStart = Z.sheetRadius.dp, topEnd = Z.sheetRadius.dp)).blockTouches(),
     )
-    Box(Modifier.offset((w - 160f).dp, top.dp).size(100.dp, 50.dp), contentAlignment = Alignment.CenterEnd) { T("Select", 16f, rgb(t.sheetLabel)) }
+    Box(
+        Modifier.offset((w - 160f).dp, top.dp).size(100.dp, 50.dp).tap {
+            s.setTexturesSelecting(!selecting)
+            vm.changed()
+        },
+        contentAlignment = Alignment.CenterEnd,
+    ) { T(if (selecting) "Done" else "Select", 16f, rgb(t.sheetLabel)) }
     At(w - 50f, top, 50f, 50f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ADD, rgb(t.sheetLabel), rgb(t.background3)) } }
     LeftAt(30f, top + 48.5f, 200f, 40f) { T("Textures", Z.sheetTitleSize, rgb(t.foreground), FontWeight.Bold) }
     Row(
@@ -867,7 +881,7 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
     Box(Modifier.offset(30.dp, (top + Z.sheetSearchY).dp).size((w - 60f).dp, 36.dp).background(BrushColours.search, RoundedCornerShape(10.dp))) {
         Canvas(Modifier.padding(start = 0.dp).size(36.dp)) { drawIcon(Icon.SEARCH, rgb(t.secondaryLabel), BrushColours.search) }
     }
-    val list = remember(kind) { s.textures(kind) }
+    val list = remember(kind, vm.version) { s.textures(kind) }
     val density = LocalDensity.current.density
     val px = (Z.sheetPreview * density).toInt()
     val gridTop = top + Z.sheetGridY - 10f
@@ -878,13 +892,15 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
                     val x = Z.sheetCellX + col * Z.sheetCellPitch
                     val prevX = if (col == 0) 0f else Z.sheetCellX + (col - 1) * Z.sheetCellPitch + Z.sheetPreview
                     Spacer(Modifier.width((x - prevX).dp))
+                    val on = selecting && tex.id in selected
                     Column(Modifier.width(Z.sheetPreview.dp).tap {
-                        s.pickTexture(kind, tex.id)
+                        if (selecting) s.toggleTexture(tex.id) else s.pickTexture(kind, tex.id)
                         vm.changed()
                     }) {
                         val picture = BrushPictures.texture(s, tex.id, px)
-                        Box(Modifier.size(Z.sheetPreview.dp)) {
+                        Box(Modifier.size(Z.sheetPreview.dp).let { if (on) it.border(Z.sheetSelectedBorder.dp, rgb(t.accent1)) else it }) {
                             if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                            if (selecting) CheckCircle(Z.sheetPreview / 2f, Z.sheetPreview - Z.sheetCheckAbove, on)
                         }
                         Box(Modifier.fillMaxWidth().height(58.5.dp), contentAlignment = Alignment.CenterStart) {
                             T(tex.name, Z.sheetNameSize, rgb(t.foreground))
@@ -892,6 +908,28 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
                     }
                 }
             }
+        }
+    }
+    if (selecting) {
+        // the bar along the sheet's bottom: Delete at its right end, greyed with nothing deletable
+        val k = Look.projects
+        val bar = Z.sheetBar
+        Box(Modifier.offset(0.dp, (h - bar).dp).size(w.dp, bar.dp).background(rgb(k.bar)).blockTouches())
+        val enabled = remember(vm.version) { s.canDeleteTextures() }
+        Box(
+            Modifier.offset((w - 90f).dp, (h - bar).dp).size(90.dp, bar.dp).clickable(enabled = enabled) {
+                asking = s.takeTextureSelection()
+                vm.changed()
+            },
+            contentAlignment = Alignment.Center,
+        ) { T("Delete", Projects.sizes.selectTextSize, rgb(if (enabled) k.barText else k.barTextDisabled)) }
+    }
+    asking?.let { ids ->
+        val ask = s.deleteTexturesConfirm()
+        Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, ask.confirm to true)) { choice ->
+            asking = null
+            if (choice == 1) s.deleteTextures(ids)
+            vm.changed()
         }
     }
 }

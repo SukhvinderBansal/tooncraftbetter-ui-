@@ -221,6 +221,20 @@ pub fn import_picture(
     Some(texture)
 }
 
+/// Whether `id` is a picture taken in from another file (one that can be deleted; our own can't).
+pub fn is_imported(id: &str) -> bool {
+    IMPORTED.read().is_ok_and(|v| v.iter().any(|t| t.id == id))
+}
+
+/// Lets go of the imported picture `id` (deleted): it no longer lists or is found. True when there
+/// was one. (A brush still holding it draws on with it until it next takes a picture.)
+pub fn forget(id: &str) -> bool {
+    let Ok(mut list) = IMPORTED.write() else { return false };
+    let before = list.len();
+    list.retain(|t| t.id != id);
+    list.len() != before
+}
+
 /// A picture of `width` × `height` grey values stretched over a square of its larger side, at
 /// most `most` across (taking the nearest value); its side and values.
 fn stretched(width: usize, height: usize, grey: &[u8], most: usize) -> Option<(usize, Vec<u8>)> {
@@ -560,6 +574,19 @@ fn clouds() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_imported_picture_can_be_let_go_of_and_ours_cant() {
+        let id = "test.forget.picture";
+        assert!(import_picture(id, "Gone", TextureKind::Grain, 2, 2, vec![255; 4]).is_some());
+        assert!(is_imported(id) && find(id).is_some());
+        assert!(forget(id));
+        assert!(!is_imported(id) && find(id).is_none());
+        assert!(!forget(id));
+        assert!(!is_imported(super::super::ROUND_SHAPE));
+        assert!(!forget(super::super::ROUND_SHAPE));
+        assert!(find(super::super::ROUND_SHAPE).is_some());
+    }
 
     #[test]
     fn every_picture_is_drawn_whole_and_named_once() {

@@ -430,7 +430,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     cells_scene(&session, scene, (pw as f32, ph as f32));
     sound_scene(&session, &mut state, scene);
     video_scene(&session, &mut state, scene);
-    hierarchy_scene(&session, &mut state, scene, (w, h));
+    let pointer_frames = hierarchy_scene(&session, &mut state, scene, (w, h));
     gesture_scene(&session, scene, scale);
     if scene == "onion" || scene == "loop" {
         // over the expanded timeline of one layer (and the paper's row)
@@ -448,6 +448,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if scene == "text-select" {
             tap_text_selection(&session, scale);
         }
+    }
+    // a pointer's frames (a press held, moved and let go), each a second after the last
+    for events in pointer_frames {
+        let mut frame = input();
+        frame.events = events;
+        textures.append(ctx.run_ui(frame, |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     }
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
@@ -1590,14 +1596,17 @@ fn camera_scene(session: &Session, state: &mut UiState, scene: &str, h: f32, (pw
 /// The Transform Hierarchy popover over a new project: `hierarchy-empty` (nothing in it yet, as it
 /// first opens); `hierarchy` (a second row and a transform layer added, the transform layer a root
 /// of the tree with "Layer 1" under it, the second row left in the first list; the transform row's
-/// cell along the timeline's eight frames); `hierarchy-menu` (the transform row's cell tapped on the current
-/// frame: its menu).
-fn hierarchy_scene(session: &Session, state: &mut UiState, scene: &str, (w, h): (f32, f32)) {
+/// cell along the timeline's eight frames); `hierarchy-menu` (the transform row's cell tapped on
+/// the current frame: its menu); `hierarchy-drag` (that popover, "Layer 2" held in the first list
+/// and let go on the middle of the tree's "Transform": under it); `hierarchy-drag-out`
+/// ("Transform" held in the tree and let go over the first list: out of the tree with "Layer 1").
+/// Returns the pointer's frames, if any.
+fn hierarchy_scene(session: &Session, state: &mut UiState, scene: &str, (w, h): (f32, f32)) -> Vec<Vec<egui::Event>> {
     use tooncraft_core::chrome::{
-        FRAME_WIDTH, LAYER_COLUMN, TIMELINE_HEADER, TIMELINE_RULER, frame_x, timeline_height,
+        FRAME_WIDTH, LAYER_COLUMN, TIMELINE_BOTTOM, TIMELINE_HEADER, TIMELINE_RULER, frame_x, timeline_height,
     };
     if !scene.starts_with("hierarchy") {
-        return;
+        return Vec::new();
     }
     open_new_project(session);
     session.set_timeline_expanded(true);
@@ -1635,9 +1644,37 @@ fn hierarchy_scene(session: &Session, state: &mut UiState, scene: &str, (w, h): 
                 rows_top + menu.y,
             );
         }
-        return;
+        return Vec::new();
     }
     state.popover = Some(crate::ui::Popover::Hierarchy);
+    // the popover's card over the hierarchy button (the bar not scrolled): a point on its first
+    // list's or its tree's first row, or lower in the first list
+    let z = tooncraft_core::hierarchy_sizes();
+    let card = egui::pos2(264.0 + 22.0 - z.width / 2.0, h - TIMELINE_BOTTOM - 14.0 - z.height);
+    let all = card + egui::vec2(z.all_width / 2.0, z.lists_top + z.row / 2.0);
+    let tree = card + egui::vec2((z.all_width + z.width) / 2.0, z.lists_top + z.row / 2.0);
+    let (from, to) = match scene {
+        "hierarchy-drag" => (all, tree),
+        "hierarchy-drag-out" => (tree, all + egui::vec2(0.0, 4.0 * z.row)),
+        _ => return Vec::new(),
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // the popover drawn twice first (a new card is only measured the first time, not shown or
+    // pressed), then the press, held a second (lifted), moved, let go
+    vec![
+        Vec::new(),
+        Vec::new(),
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+        Vec::new(),
+        vec![egui::Event::PointerMoved(from + (to - from) / 2.0)],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+    ]
 }
 
 /// The bone tool's scenes over a thick blue stroke: `bones` (a rig added, B1 and B2 laid along the

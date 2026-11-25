@@ -9,6 +9,7 @@ pub mod brush;
 pub mod camera;
 pub mod clips;
 pub mod colour;
+pub mod crop;
 pub mod distort;
 pub mod easing;
 pub mod effects;

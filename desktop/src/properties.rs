@@ -641,6 +641,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     if crate::guides::page(ui, session, state, panel) {
         return;
     }
+    // so does the crop tool's while it is in hand
+    if crate::crop::page(ui, session, state, panel) {
+        return;
+    }
     // a row with no drawing on the frame: the header alone
     if session.properties_blank() {
         return;

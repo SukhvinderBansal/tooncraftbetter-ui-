@@ -1820,6 +1820,69 @@ fn edits_keep_the_parts_they_leave_alone_and_take_those_of_what_they_delete() {
 }
 
 #[test]
+fn clean_up_leaves_out_the_kept_files_nothing_names() {
+    let mut files = rich_project();
+    // files of a deleted sound, video and clip left in the folder (nothing lists them)
+    for path in ["Audio/AUD-GONE", "Audio/AUD-GONE.wav", "Videos/VID-GONE", "Videos/VID-GONE.mov"] {
+        files.insert(path.into(), b"left over".to_vec());
+    }
+    files.insert("Animations/CLP-GONE.tsanim".into(), b"a clip nothing lists".to_vec());
+    files.insert("Thumbnails/CLP-GONE.png".into(), b"its thumbnail".to_vec());
+    files.insert("Textures/Deeper/TEX-X".into(), b"a folder of its own".to_vec());
+    let opened = read(&pack(&files)).unwrap();
+    let (p, state) = (&opened.project, &opened.state);
+    let plain = write(p, state, NOW).unwrap();
+    let (cleaned, dropped) = write_cleaned(p, state, NOW).unwrap();
+    let mut dropped = dropped;
+    dropped.sort();
+    assert_eq!(
+        dropped,
+        [
+            "Animations/CLP-GONE.tsanim",
+            "Audio/AUD-GONE",
+            "Audio/AUD-GONE.wav",
+            "Textures/TEX-ORPHAN",
+            "Thumbnails/CLP-GONE.png",
+            "Videos/VID-GONE",
+            "Videos/VID-GONE.mov",
+        ]
+    );
+    let (_, kept_all) = unpack(&plain);
+    let (_, kept_named) = unpack(&cleaned);
+    for path in &dropped {
+        assert!(kept_all.contains_key(path) && !kept_named.contains_key(path), "{path}");
+    }
+    // what the project names stays, and anything else
+    for path in [
+        "Audio/AUD-1.wav",
+        "Videos/VID-1.mov",
+        "Animations/SCN-NEW.tsanim",
+        "Animations/CLP-SYM.tsanim",
+        "Textures/TEX-K",
+        "Textures/Deeper/TEX-X",
+        "Extra/notes.txt",
+        "Thumbnails/CLP-SYM.png",
+    ] {
+        assert_eq!(kept_named.get(path), kept_all.get(path), "{path}");
+        assert!(kept_named.contains_key(path), "{path}");
+    }
+    assert!(cleaned.len() < plain.len());
+    // read back, the same project; and once the files are let go, later saves leave them out too
+    let back = read(&cleaned).unwrap();
+    assert_eq!(shape(&back.project), shape(p));
+    assert_eq!(pictures(&back.project), pictures(p));
+    let mut without = p.clone();
+    without.file = p.file.without_files(&dropped);
+    assert_ne!(without.file, p.file, "a change to save");
+    assert!(write(&without, state, NOW).unwrap() == cleaned);
+    // nothing more to clean the second time
+    assert!(write_cleaned(&back.project, &back.state, NOW).unwrap().1.is_empty());
+    // a project never read from a file has nothing kept to leave out
+    let fresh = Project::new("Fresh", 64, 48, 24);
+    assert!(write_cleaned(&fresh, &EditState::default(), NOW).unwrap().1.is_empty());
+}
+
+#[test]
 fn groups_are_read_as_groups_and_written_with_their_members() {
     let files = rich_project();
     let opened = read(&pack(&files)).unwrap();

@@ -54,9 +54,14 @@ pub struct SettingsUi {
     curve_drag: Option<(u32, bool, bool)>,
     curve_menu: Option<(u32, Pos2)>,
     alert: Option<(String, String)>,
-    /// A title-only alert (a backup's end), when it came (the interface's clock) and how long it
-    /// stays.
-    notice: Option<(String, f64, f32)>,
+    /// An alert without buttons (a backup's end, a cleanup's), its title and message, when it came
+    /// (the interface's clock) and how long it stays.
+    notice: Option<(String, String, f64, f32)>,
+    /// Clean Up Project Storage's progress sheet (title, message), and whether it has been drawn
+    /// (the cleanup runs once it shows).
+    working: Option<(String, String, bool)>,
+    /// A button closed the sheet (Crop).
+    close: bool,
 }
 
 impl SettingsUi {
@@ -110,10 +115,28 @@ fn hit(ui: &Ui, id: egui::Id, rect: Rect, sense: Sense) -> egui::Response {
 /// Draws the sheet over `screen`; None once it is closed (pulled down by its header, or Escape).
 pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) -> Option<Rect> {
     let tab = *st.tab.get_or_insert_with(|| session.settings_tab());
-    if let Some((title, since, seconds)) = st.notice.clone() {
+    if st.close {
+        *st = SettingsUi::default();
+        return None;
+    }
+    if let Some((title, message, drawn)) = st.working.clone() {
+        draw_sheet(ui, session, st, screen, tab);
+        crate::export::progress_sheet(ui, screen, &title, None, false);
+        if drawn {
+            // the sheet is on the screen: the work runs (the page is built again after)
+            let outcome = session.clean_up_storage();
+            st.working = None;
+            show(ui, st, outcome);
+        } else {
+            st.working = Some((title, message, true));
+            ui.ctx().request_repaint();
+        }
+        return Some(screen);
+    }
+    if let Some((title, message, since, seconds)) = st.notice.clone() {
         draw_sheet(ui, session, st, screen, tab);
         let now = ui.input(|i| i.time);
-        if !crate::backup::notice(ui, screen, &title, since, seconds, now) {
+        if !crate::backup::notice(ui, screen, (&title, &message), since, seconds, now) {
             st.notice = None;
         }
         return Some(screen);
@@ -145,6 +168,22 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) 
         return None;
     }
     Some(screen)
+}
+
+/// Shows what a button did: an alert, a notice, the cleanup's progress sheet, or the sheet closed.
+fn show(ui: &Ui, st: &mut SettingsUi, outcome: SettingsOutcome) {
+    match outcome {
+        SettingsOutcome::Alert { title, message } => st.alert = Some((title, message)),
+        SettingsOutcome::Notice { title, message, seconds } => {
+            st.notice = Some((title, message, ui.input(|i| i.time), seconds));
+        }
+        SettingsOutcome::CleanUp { title, message } => {
+            st.working = Some((title, message, false));
+            ui.ctx().request_repaint();
+        }
+        SettingsOutcome::Close => st.close = true,
+        SettingsOutcome::Nothing => {}
+    }
 }
 
 /// The sheet's frame; false when it was pulled closed.
@@ -396,13 +435,8 @@ fn draw_row(
             }
             text(p, pos2(left + icon_w, b.center().y), Align2::LEFT_CENTER, &row.label, font, theme().button_text);
             if response.clicked() {
-                match session.settings_button(row.control) {
-                    SettingsOutcome::Alert { title, message } => st.alert = Some((title, message)),
-                    SettingsOutcome::Notice { title, seconds } => {
-                        st.notice = Some((title, p.ctx().input(|i| i.time), seconds));
-                    }
-                    SettingsOutcome::Nothing => {}
-                }
+                let outcome = session.settings_button(row.control);
+                show(ui, st, outcome);
             }
         }
         SettingsKind::Keys { text: keys, recording } => {

@@ -702,6 +702,24 @@ struct Writer<'a> {
     /// The rows of `res_shared_textures` for our layers, and the picture files.
     shared: Vec<Vec<Cell>>,
     textures: BTreeMap<String, Cow<'a, [u8]>>,
+    /// Files kept from the file read that nothing names any more are left out (Clean Up).
+    clean: bool,
+    /// The UUIDs the project database lists: scenes, clips, videos, sounds, pictures.
+    listed: HashSet<String>,
+    /// The kept files left out, by their paths.
+    dropped: Vec<String>,
+}
+
+/// The folders of resources named by their UUIDs (a file's name up to its first dot).
+const RESOURCE_FOLDERS: [&str; 5] = ["Textures/", "Videos/", "Audio/", "Animations/", "Thumbnails/"];
+
+/// The UUID a resource file at `path` is named by: a file right in one of [`RESOURCE_FOLDERS`].
+fn resource_uuid(path: &str) -> Option<&str> {
+    let name = RESOURCE_FOLDERS.iter().find_map(|f| path.strip_prefix(f))?;
+    if name.contains('/') {
+        return None;
+    }
+    name.split('.').next().filter(|u| !u.is_empty())
 }
 
 impl<'a> Writer<'a> {
@@ -725,6 +743,9 @@ impl<'a> Writer<'a> {
             protected: HashSet::new(),
             shared: Vec::new(),
             textures: BTreeMap::new(),
+            clean: false,
+            listed: HashSet::new(),
+            dropped: Vec::new(),
         };
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
@@ -2820,13 +2841,18 @@ impl<'a> Writer<'a> {
             .cloned()
             .collect();
         let raw: Vec<RawShape> = pk.tables.iter().filter_map(raw_shape).collect();
+        let (videos, sounds) = (self.video_rows(&pk.video_clips), self.sound_rows(&pk.audio_clips));
+        // what the database names, for Clean Up: its rows' UUIDs and the pictures they hold
+        for (rows, at) in [(&scene_rows, 0), (&clips, 0), (&videos, 0), (&sounds, 0), (&shared, 2)] {
+            self.listed.extend(rows.iter().filter_map(|r| r.get(at).and_then(Cell::as_text)).map(str::to_owned));
+        }
         let mut tables = vec![
             NewTable::new("meta_i", &kept::META_I, &[0], meta_i),
             NewTable::new("meta_d", &kept::META_D, &[0], meta_d),
             NewTable::new("scenes", &kept::SCENES, &[0], scene_rows),
             NewTable::new("res_anim_clips", &kept::CLIPS, &[0], clips),
-            NewTable::new("res_video_clips", &kept::CLIPS, &[0], self.video_rows(&pk.video_clips)),
-            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], self.sound_rows(&pk.audio_clips)),
+            NewTable::new("res_video_clips", &kept::CLIPS, &[0], videos),
+            NewTable::new("res_audio_clips", &kept::AUDIO, &[0], sounds),
             NewTable::new("res_shared_textures", &kept::SHARED, &[0, 1], shared),
             NewTable::new("res_shared_owners", &kept::OWNERS, &[0, 1], owners),
             self.folders_table(),
@@ -2835,7 +2861,8 @@ impl<'a> Writer<'a> {
         sqlitewrite::write(&tables)
     }
 
-    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
+    /// Writes the project file; the kept files it left out (Clean Up), by their paths.
+    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<(Vec<u8>, Vec<String>), Error> {
         let (p, ids, kept) = (self.p, self.ids, self.kept);
         let scenes: Vec<String> = p.scenes.iter().map(|c| ids.uuid(Kind::Object, c.id)).collect();
         let (tw, th) = thumbnail_size(p.width, p.height);
@@ -2898,6 +2925,16 @@ impl<'a> Writer<'a> {
                 if resource.is_some_and(|id| self.gone.contains(id)) {
                     continue;
                 }
+                // Clean Up: pictures, movies, sounds and clips the database doesn't name, and
+                // their thumbnails
+                if self.clean
+                    && !files.contains_key(path)
+                    && resource_uuid(path)
+                        .is_some_and(|uuid| !self.listed.contains(uuid) && !self.textures.contains_key(uuid))
+                {
+                    self.dropped.push(path.clone());
+                    continue;
+                }
                 files.entry(path.clone()).or_insert(Some(Cow::Borrowed(bytes.as_slice())));
             }
             for dir in &pk.folders {
@@ -2930,7 +2967,7 @@ impl<'a> Writer<'a> {
                 Some(bytes) => zip.file(&format!("{folder}/{path}"), bytes),
             }
         }
-        Ok(zip.finish())
+        Ok((zip.finish(), self.dropped))
     }
 }
 
@@ -3012,5 +3049,17 @@ pub(super) fn render_frame_on(
 
 /// Writes the project file.
 pub(super) fn project(p: &Project, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
-    Writer::new(p, unix_seconds).run(state, unix_seconds)
+    Writer::new(p, unix_seconds).run(state, unix_seconds).map(|(bytes, _)| bytes)
+}
+
+/// As [`project`], leaving out the files kept from the file read that nothing in the project names
+/// any more; also the paths of those left out.
+pub(super) fn project_cleaned(
+    p: &Project,
+    state: &EditState,
+    unix_seconds: i64,
+) -> Result<(Vec<u8>, Vec<String>), Error> {
+    let mut w = Writer::new(p, unix_seconds);
+    w.clean = true;
+    w.run(state, unix_seconds)
 }

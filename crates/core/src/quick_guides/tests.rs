@@ -123,7 +123,10 @@ fn the_session_shows_them_once_kept_with_the_settings_until_reset() {
     again.quick_guide_skip();
     // Reset All Quick Guides: a title alone for a second, and they come back
     let reset = again.settings_button(SettingsControl::Button { button: SettingsButton::ResetQuickGuides });
-    assert_eq!(reset, SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), seconds: 1.0 });
+    assert_eq!(
+        reset,
+        SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), message: String::new(), seconds: 1.0 }
+    );
     again.editor_shown();
     assert_eq!(again.quick_guide(744.0, 1133.0).map(|v| v.guide), Some(QuickGuide::Editor));
     // the IK loop's shows when asked, again and again

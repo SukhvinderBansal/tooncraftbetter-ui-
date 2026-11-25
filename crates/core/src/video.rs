@@ -345,6 +345,40 @@ impl VideoDeck {
         !self.queue.lock().is_empty()
     }
 
+    /// The movies written to the folder for videos `keys` that are there now.
+    pub fn cached(&self, keys: &[String]) -> Vec<PathBuf> {
+        let Some(folder) = self.folder.lock().clone() else { return Vec::new() };
+        keys.iter().map(|k| folder.join(format!("{k}.mov"))).filter(|p| p.is_file()).collect()
+    }
+
+    /// Lets go of the movies written to the folder for videos `keys`: closed in the decoder and
+    /// deleted (written again when next wanted). The bytes their files held.
+    pub fn clear_cached(&self, keys: &[String]) -> u64 {
+        let Some(folder) = self.folder.lock().clone() else { return 0 };
+        let mut freed = 0;
+        for key in keys {
+            let path = folder.join(format!("{key}.mov"));
+            let text = path_text(&path);
+            self.written.lock().remove(key);
+            let open = {
+                let mut slots = self.slots.lock();
+                let before = slots.open.len();
+                slots.open.retain(|(p, _, _)| *p != text);
+                slots.open.len() != before
+            };
+            if open {
+                self.close_all(vec![text]);
+            }
+            for file in [path, folder.join(format!("{key}.part"))] {
+                let len = std::fs::metadata(&file).map_or(0, |m| m.len());
+                if std::fs::remove_file(&file).is_ok() {
+                    freed += len;
+                }
+            }
+        }
+        freed
+    }
+
     /// The movie's file in the folder, written now if it isn't there yet.
     fn movie_path(&self, key: &str, bytes: &[u8]) -> Option<PathBuf> {
         if let Some(p) = self.written.lock().get(key) {
@@ -594,6 +628,27 @@ mod tests {
         // the movie written once where the decoder reads it
         let path = d.written.lock().get("VID").cloned().unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"movie");
+    }
+
+    #[test]
+    fn a_projects_cached_movies_are_listed_and_let_go_then_written_again() {
+        let (d, c) = deck("cache");
+        let v = video();
+        let source = d.source("VID", &v);
+        assert!(d.cached(&["VID".into()]).is_empty(), "nothing written yet");
+        assert!(source.picture(0, true).is_some());
+        let cached = d.cached(&["VID".into(), "OTHER".into()]);
+        assert_eq!(cached.len(), 1);
+        assert_eq!(std::fs::read(&cached[0]).unwrap(), b"movie");
+        // let go: closed in the decoder, deleted, its bytes told
+        assert_eq!(d.clear_cached(&["VID".into()]), 5);
+        assert!(!cached[0].exists());
+        assert!(c.closed.lock().iter().any(|p| p.ends_with("VID.mov")));
+        assert!(d.cached(&["VID".into()]).is_empty());
+        assert_eq!(d.clear_cached(&["VID".into()]), 0, "nothing more");
+        // wanted again: written again
+        assert!(source.picture(30, true).is_some());
+        assert_eq!(d.cached(&["VID".into()]).len(), 1);
     }
 
     #[test]

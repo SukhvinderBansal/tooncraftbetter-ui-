@@ -296,11 +296,47 @@ pub enum SettingsOutcome {
         title: String,
         message: String,
     },
-    /// A title alone, with no message or buttons, gone by itself after `seconds`.
+    /// A title (and a message, when not empty) with no buttons, gone by itself after `seconds`.
     Notice {
         title: String,
+        message: String,
         seconds: f32,
     },
+    /// Clean Up Project Storage: the interface shows the progress sheet with `title` and
+    /// `message` (no bar, no Cancel) while it runs [`Session::clean_up_storage`] off its own
+    /// thread, then shows what that returns, and builds the page again.
+    CleanUp {
+        title: String,
+        message: String,
+    },
+    /// The sheet closes (the editor took over: Crop).
+    Close,
+}
+
+/// Clean Up Project Storage's progress sheet, and what it tells when done.
+pub const CLEANING_UP: &str = "Cleaning Up";
+pub const CLEANING_UP_MESSAGE: &str = "Just a moment";
+pub const CLEANED_UP: &str = "Project Cleanup";
+/// How long the cleanup's notice shows (seconds).
+pub const CLEANED_UP_SECONDS: f32 = 2.0;
+
+/// What the cleanup tells: how much room it made.
+pub fn cleaned_up(freed: u64) -> String {
+    format!("{} of room made", byte_text(freed))
+}
+
+/// The room a file takes on the disk: its length up to whole blocks of 4 KiB; a folder's, its
+/// files' (all the way down). 0 for what isn't there.
+pub fn on_disk(path: &Path) -> u64 {
+    const BLOCK: u64 = 4096;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if meta.is_file() {
+        return meta.len().div_ceil(BLOCK) * BLOCK;
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    std::fs::read_dir(path).map_or(0, |entries| entries.flatten().map(|e| on_disk(&e.path())).sum())
 }
 
 /// What Convert Vector Groups to Vector Layers tells when it is done.
@@ -408,14 +444,17 @@ fn pref_row(prefs: &Prefs, p: Pref) -> SettingsItem {
 
 /// A size in bytes as Info shows it.
 pub fn byte_text(bytes: u64) -> String {
-    match bytes {
-        0 => "0 bytes".to_owned(),
-        1 => "1 byte".to_owned(),
-        b if b < 1000 => format!("{b} bytes"),
-        b if b < 1_000_000 => format!("{} KB", (b as f64 / 1e3).round() as u64),
-        b if b < 1_000_000_000 => format!("{:.1} MB", b as f64 / 1e6),
-        b => format!("{:.2} GB", b as f64 / 1e9),
-    }
+    const K: u64 = 1024;
+    let (value, unit) = match bytes {
+        b if b < K => return format!("{b} bytes"),
+        b if b < K * K => (b as f64 / K as f64, "KB"),
+        b if b < K * K * K => (b as f64 / (K * K) as f64, "MB"),
+        b => (b as f64 / (K * K * K) as f64, "GB"),
+    };
+    // at most two decimals, none written that are zero
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} {unit}")
 }
 
 impl State {
@@ -753,14 +792,25 @@ impl State {
             InfoValue::Name => p.name.clone(),
             InfoValue::Resolution => format!("{} x {}px", p.width, p.height),
             InfoValue::Fps => format!("{}", self.editor.timeline().fps),
-            InfoValue::StorageUsage => {
-                byte_text(self.file.as_ref().and_then(|f| std::fs::metadata(f).ok()).map_or(0, |m| m.len()))
-            }
-            InfoValue::CacheUsage => byte_text(0),
+            InfoValue::StorageUsage => byte_text(self.file.as_deref().map_or(0, on_disk)),
+            InfoValue::CacheUsage => byte_text(self.cached().iter().map(|f| on_disk(f)).sum()),
             InfoValue::Scenes => format!("{}", p.scenes.len()),
-            InfoValue::AnimationClips | InfoValue::VideoClips | InfoValue::AudioClips => "0".to_owned(),
+            InfoValue::AnimationClips => format!("{}", p.symbols.len()),
+            InfoValue::VideoClips => format!("{}", p.videos.len()),
+            InfoValue::AudioClips => format!("{}", p.sounds.iter().filter(|s| s.video.is_none()).count()),
             InfoValue::ThumbnailFrame => format!("{}", self.editor.clip().map_or(1, |c| c.thumbnail_frame)),
         }
+    }
+
+    /// The open project's cache: the movies written out for the system's decoder to read its
+    /// videos from (written again when next wanted).
+    fn cached(&self) -> Vec<PathBuf> {
+        self.media.deck.cached(&self.video_keys())
+    }
+
+    fn video_keys(&self) -> Vec<String> {
+        let p = &self.editor.project;
+        p.videos.iter().map(|v| p.file.uuid(tooncraft_engine::projfile::Kind::Object, v.id)).collect()
     }
 
     /// The tab's settings back to their defaults.
@@ -971,7 +1021,18 @@ impl Session {
             }
             SettingsButton::BackupNow => {
                 let notice = self.backup_project();
-                SettingsOutcome::Notice { title: notice.title, seconds: notice.seconds }
+                SettingsOutcome::Notice { title: notice.title, message: String::new(), seconds: notice.seconds }
+            }
+            SettingsButton::Crop => {
+                self.edit(crate::editor::Editor::start_crop);
+                SettingsOutcome::Close
+            }
+            SettingsButton::CleanUpStorage => {
+                SettingsOutcome::CleanUp { title: CLEANING_UP.into(), message: CLEANING_UP_MESSAGE.into() }
+            }
+            SettingsButton::ClearCache => {
+                self.clear_cache();
+                SettingsOutcome::Nothing
             }
             SettingsButton::SetThumbnailFrame => {
                 self.with(|st| st.editor.set_thumbnail_frame());
@@ -986,11 +1047,34 @@ impl Session {
                     st.guides.shown = 0;
                     keep_settings(st);
                 });
-                SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), seconds: 1.0 }
+                SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), message: String::new(), seconds: 1.0 }
             }
-            // these need what isn't made yet: cropping, partial overlaps, a cache
-            _ => SettingsOutcome::Nothing,
+            // partial vector overlaps aren't made yet
+            SettingsButton::RemoveVectorOverlaps => SettingsOutcome::Nothing,
         }
+    }
+
+    /// Clean Up Project Storage (after [`SettingsOutcome::CleanUp`], off the interface's thread):
+    /// saves the project, then writes its file again without the pictures, movies, sounds and
+    /// clips kept in it that nothing in the project names any more (nor will later saves). Tells
+    /// how much room it made (the file's room on the disk before, less after).
+    pub fn clean_up_storage(&self) -> SettingsOutcome {
+        let freed = match self.clean_up() {
+            Ok(freed) => freed,
+            Err(e) => {
+                log::warn!("cleaning up the project: {e}");
+                return SettingsOutcome::Alert { title: CLEANED_UP.into(), message: e.to_string() };
+            }
+        };
+        SettingsOutcome::Notice { title: CLEANED_UP.into(), message: cleaned_up(freed), seconds: CLEANED_UP_SECONDS }
+    }
+
+    /// Clear Cache: the open project's cache let go (the movies written out for its videos; the
+    /// decoder writes them again when it next needs them).
+    pub fn clear_cache(&self) {
+        let (deck, keys) = self.with(|st| (st.media.deck.clone(), st.video_keys()));
+        let freed = deck.clear_cached(&keys);
+        log::info!("cleared the project's cache: {} KB", freed / 1024);
     }
 
     /// A shortcut row was tapped: it waits for keys (the next key press with its modifiers
@@ -1366,13 +1450,105 @@ mod tests {
 
     #[test]
     fn info_shows_sizes_and_a_session_not_from_a_file_cannot_back_up() {
+        // in the memory format: bytes under 1024, then KB, MB and GB of 1024 with two decimals at most
         assert_eq!(byte_text(0), "0 bytes");
-        assert_eq!(byte_text(112_400), "112 KB");
-        assert_eq!(byte_text(2_345_678), "2.3 MB");
+        assert_eq!(byte_text(1), "1 bytes");
+        assert_eq!(byte_text(1023), "1023 bytes");
+        assert_eq!(byte_text(1024), "1 KB");
+        assert_eq!(byte_text(114_688), "112 KB");
+        assert_eq!(byte_text(1536), "1.5 KB");
+        assert_eq!(byte_text(1_234_567), "1.18 MB");
+        assert_eq!(byte_text(3 << 30), "3 GB");
+        assert_eq!(byte_text(u64::MAX), "17179869184 GB");
         let s = Session::new();
         let button = SettingsControl::Button { button: SettingsButton::BackupNow };
-        let SettingsOutcome::Notice { title, seconds } = s.settings_button(button) else { panic!("no notice") };
+        let SettingsOutcome::Notice { title, seconds, .. } = s.settings_button(button) else { panic!("no notice") };
         assert_eq!((title.as_str(), seconds), (crate::backup::NOT_BACKED_UP, 1.0));
+    }
+
+    #[test]
+    fn clean_up_writes_the_project_again_without_what_nothing_names_and_tells_the_room_made() {
+        let root = std::env::temp_dir().join(format!("tooncraft-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // a project file holding a picture and a movie nothing names any more (64 KB each)
+        let s = Session::with_canvas(64, 48, 12);
+        let mut bytes = s.project_file().unwrap();
+        {
+            let zip = tooncraft_engine::projfile::ZipReader::new(&bytes).unwrap();
+            let names: Vec<String> = zip.names().map(str::to_owned).collect();
+            let folder = names.iter().find_map(|n| n.split('/').next()).unwrap().to_owned();
+            let mut out = tooncraft_engine::projfile::ZipWriter::new(0);
+            for n in &names {
+                match n.strip_suffix('/') {
+                    Some(dir) => out.folder(dir),
+                    None => out.file(n, &zip.read(n).unwrap()),
+                }
+            }
+            let noise: Vec<u8> = (0..65_536u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+            out.file(&format!("{folder}/Textures/LEFT-OVER"), &noise);
+            out.file(&format!("{folder}/Videos/GONE.mov"), &noise);
+            bytes = out.finish();
+        }
+        let path = root.join("Clean.tsproj");
+        std::fs::write(&path, &bytes).unwrap();
+        let s = Session::new();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        let storage = SettingsControl::Info { value: InfoValue::StorageUsage };
+        let before = on_disk(&path);
+        assert_eq!(
+            row(&s.settings_page(SettingsTab::Info), storage).kind,
+            SettingsKind::Value { text: byte_text(before) }
+        );
+        // the button asks for the sheet, the work tells the room made
+        let button = SettingsControl::Button { button: SettingsButton::CleanUpStorage };
+        assert_eq!(
+            s.settings_button(button),
+            SettingsOutcome::CleanUp { title: "Cleaning Up".into(), message: CLEANING_UP_MESSAGE.into() }
+        );
+        let SettingsOutcome::Notice { title, message, seconds } = s.clean_up_storage() else { panic!("no notice") };
+        let after = on_disk(&path);
+        assert!(before - after >= 120 * 1024, "{before} → {after}");
+        assert_eq!((title.as_str(), seconds), ("Project Cleanup", 2.0));
+        assert_eq!(message, cleaned_up(before - after));
+        assert!(message.ends_with(" KB of room made"), "{message}");
+        // the page shows the new size; the file opens; a later save doesn't bring them back
+        assert_eq!(
+            row(&s.settings_page(SettingsTab::Info), storage).kind,
+            SettingsKind::Value { text: byte_text(after) }
+        );
+        s.add_drawing();
+        assert!(s.save().unwrap());
+        assert!(on_disk(&path) < before - 64 * 1024);
+        let again = s.clean_up_storage();
+        assert_eq!(again, SettingsOutcome::Notice { title, message: cleaned_up(0), seconds });
+        // not kept in a file: nothing to clean
+        let fresh = Session::with_canvas(8, 8, 12);
+        assert_eq!(
+            fresh.clean_up_storage(),
+            SettingsOutcome::Notice { title: CLEANED_UP.into(), message: cleaned_up(0), seconds }
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn info_counts_the_projects_clips_and_takes_up_the_crop_tool() {
+        let s = Session::with_canvas(32, 32, 12);
+        let page = s.settings_page(SettingsTab::Info);
+        for v in [InfoValue::AnimationClips, InfoValue::VideoClips, InfoValue::AudioClips] {
+            assert_eq!(row(&page, SettingsControl::Info { value: v }).kind, SettingsKind::Value { text: "0".into() });
+        }
+        assert_eq!(
+            row(&page, SettingsControl::Info { value: InfoValue::CacheUsage }).kind,
+            SettingsKind::Value { text: "0 bytes".into() }
+        );
+        assert_eq!(
+            s.settings_button(SettingsControl::Button { button: SettingsButton::ClearCache }),
+            SettingsOutcome::Nothing
+        );
+        assert_eq!(s.settings_button(SettingsControl::Button { button: SettingsButton::Crop }), SettingsOutcome::Close);
+        assert!(s.cropping());
+        assert_eq!(s.crop_cards().len(), 2);
     }
 
     #[test]

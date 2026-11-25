@@ -83,14 +83,14 @@ pub fn show(ui: &mut Ui, session: &Session, card: &BackupCard, origin: Pos2) -> 
 
 /// The alert a backup ended in: its title alone, gone by itself after its time (`since` and `now`
 /// by the interface's clock); false once it is gone.
-pub fn notice(ui: &Ui, screen: Rect, title: &str, since: f64, seconds: f32, now: f64) -> bool {
+pub fn notice(ui: &Ui, screen: Rect, (title, message): (&str, &str), since: f64, seconds: f32, now: f64) -> bool {
     if now - since >= f64::from(seconds) {
         return false;
     }
     ui.ctx().request_repaint_after(Duration::from_secs_f64((f64::from(seconds) - (now - since)).max(0.01)));
     let looks = crate::ui::looks();
     let sizes = alert::alert_sizes();
-    let layout = alert::alert_layout(screen.width(), screen.height(), 1, 0, Vec::new());
+    let layout = alert::alert_layout(screen.width(), screen.height(), 1, u32::from(!message.is_empty()), Vec::new());
     let card = rect(screen.min, &layout.card);
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("backup notice"));
     let p = ui.ctx().layer_painter(layer);
@@ -104,5 +104,14 @@ pub fn notice(ui: &Ui, screen: Rect, title: &str, since: f64, seconds: f32, now:
         crate::ui::semibold(sizes.title_size),
         c(looks.alert_title),
     );
+    if let Some(mid) = layout.message_mids.first().filter(|_| !message.is_empty()) {
+        p.text(
+            pos2(card.left() + layout.text_x, card.top() + mid),
+            Align2::LEFT_CENTER,
+            message,
+            crate::projects::regular(sizes.message_size),
+            c(looks.alert_message),
+        );
+    }
     true
 }

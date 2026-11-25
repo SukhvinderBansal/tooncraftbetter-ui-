@@ -252,6 +252,12 @@ pub fn symbol_thumbnail_at(project: &Project, id: crate::project::Id, frame: u32
     Some((w, h, write::render_frame_on(&shown, &project.file, size, frame, w, h)))
 }
 
+/// Frame `frame` of `clip` of `project` as straight RGBA, `w` × `h` pixels (for tests).
+#[cfg(test)]
+pub(crate) fn write_render(project: &Project, clip: &crate::project::Clip, frame: u32, w: u32, h: u32) -> Vec<u8> {
+    write::render_frame(project, clip, frame, w, h)
+}
+
 /// Reads an unpacked project folder.
 pub fn read_folder(path: &Path) -> Result<Opened, Error> {
     if !path.join("data").is_file() {
@@ -263,6 +269,14 @@ pub fn read_folder(path: &Path) -> Result<Opened, Error> {
 /// The project file for `project` and the editor's `state`, dated `unix_seconds` (UTC).
 pub fn write(project: &Project, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
     write::project(project, state, unix_seconds)
+}
+
+/// Writes `project` as [`write`] does but cleaned up: the files kept from the file it was read
+/// from that nothing in it names any more (pictures no picture row holds, movies, sounds and clips
+/// it doesn't list, and their thumbnails) are left out. Also returns their paths (for
+/// [`FileIds::without_files`], so that later saves leave them out too).
+pub fn write_cleaned(project: &Project, state: &EditState, unix_seconds: i64) -> Result<(Vec<u8>, Vec<String>), Error> {
+    write::project_cleaned(project, state, unix_seconds)
 }
 
 /// The file name for a project called `name`: the characters a file name can't hold become `_`.

@@ -155,6 +155,13 @@ pub enum EffectControl {
     LiquifyFilter,
     LiquifyIntensity,
     LiquifyReset,
+    /// The Crop card's rectangle (whole pixels) and buttons, while cropping.
+    CropX,
+    CropY,
+    CropWidth,
+    CropHeight,
+    CropReset,
+    CropApply,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
@@ -729,6 +736,9 @@ impl Editor {
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
+        if super::crop::is_crop_control(control) {
+            return self.set_crop_number(control, value);
+        }
         if super::liquify::is_liquify_control(control) {
             return self.set_liquify_number(control, value);
         }
@@ -832,6 +842,9 @@ impl Editor {
 
     /// A button of effect `id`'s settings tapped (the rig's warning).
     pub fn press_effect_button(&mut self, _row: bool, _id: Id, control: EffectControl) -> bool {
+        if super::crop::is_crop_control(control) {
+            return self.press_crop_button(control);
+        }
         if super::liquify::is_liquify_control(control) {
             return self.press_liquify_button(control);
         }

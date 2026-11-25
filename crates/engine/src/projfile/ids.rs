@@ -82,6 +82,23 @@ impl FileIds {
         &self.kept
     }
 
+    /// The same, but for the files at `paths` among those kept from the file (see
+    /// `projfile::write_cleaned`).
+    pub fn without_files(&self, paths: &[String]) -> FileIds {
+        let mut out = self.clone();
+        if paths.is_empty() {
+            return out;
+        }
+        let mut kept = (*self.kept).clone();
+        if let Some(pk) = kept.project.as_mut() {
+            for p in paths {
+                pk.files.remove(p);
+            }
+        }
+        out.kept = Arc::new(kept);
+        out
+    }
+
     /// The UUID of the `kind` of thing belonging to object `id`: the one read, else one worked out.
     pub fn uuid(&self, kind: Kind, id: Id) -> String {
         match self.read.get(&(kind, id)) {

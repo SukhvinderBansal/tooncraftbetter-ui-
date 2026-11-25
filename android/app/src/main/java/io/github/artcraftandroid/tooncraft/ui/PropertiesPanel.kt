@@ -127,6 +127,11 @@ fun PropertiesPanel(
     }
     // the Edit Guides page takes the column while it is open
     if (GuidesPage(s, vm, left, top, z.panelWidth, bottom, onColourWell)) return
+    // so does the crop tool's while it is in hand
+    if (remember(version) { s.cropping() }) {
+        CropPage(s, vm, left, top, z.panelWidth, bottom, onColourWell)
+        return
+    }
     // a row with no drawing on the frame: the header alone
     if (remember(version) { s.propertiesBlank() }) return
     // the drawing layer's tab is named by its kind; a group of rows shows alone, with no tabs

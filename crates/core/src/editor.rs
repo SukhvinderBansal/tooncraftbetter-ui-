@@ -38,6 +38,7 @@ pub mod camera;
 pub mod cell_strip;
 mod clip_library;
 mod clipboard;
+pub mod crop;
 pub mod effect_menu;
 mod effects;
 mod flatten;
@@ -77,6 +78,7 @@ pub use clip_library::{
     ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, LIBRARY_SORTS, LibraryDropTarget, LibraryItemKind,
     LibraryTab,
 };
+pub use crop::{CropGizmo, CropHandle, CropLabel};
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
 pub use groups::Refused;
@@ -567,6 +569,8 @@ pub struct Editor {
     ge: guides::GuideEdit,
     /// The transform tool's options and its press under way.
     xf: transform::TransformState,
+    /// The crop tool, while it is in hand (Settings › Info's Crop).
+    crop: Option<crop::CropSession>,
     /// The selection and the pixels it lifted.
     sel: selection::SelectionState,
     /// The path tool's options, the points it has selected and its press under way.
@@ -727,6 +731,7 @@ impl Editor {
             colour_target: None,
             ge: guides::GuideEdit::default(),
             xf: transform::TransformState::default(),
+            crop: None,
             sel: selection::SelectionState::default(),
             pt: path_tool::PathToolState::default(),
             bt: bone_tool::BoneToolState::default(),
@@ -917,6 +922,10 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         self.cancel_stroke();
+        // while cropping, the crop tool's steps first
+        if self.crop_undo() {
+            return true;
+        }
         // an area being drawn goes first
         if self.sel.open.take().is_some() {
             self.changed();
@@ -943,6 +952,9 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         self.cancel_stroke();
+        if self.crop_redo() {
+            return true;
+        }
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
             if current.liquify_step
@@ -958,11 +970,11 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo() || self.lift_pending() || self.sel.open.is_some()
+        self.history.can_undo() || self.lift_pending() || self.sel.open.is_some() || self.crop_can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.history.can_redo() || self.crop_can_redo()
     }
 
     // ---- tools ----
@@ -985,7 +997,10 @@ impl Editor {
     /// Picks `tool` (a shortcut: nothing more when it is already in hand); true when it was.
     /// Pixels lifted by a selection drop when the tool changes.
     pub fn pick_tool(&mut self, tool: Tool) -> bool {
-        let again = self.tool == tool;
+        // the crop tool is put down by any tool taken up (its rectangle and steps go)
+        let cropping = self.crop.is_some();
+        self.end_crop();
+        let again = self.tool == tool && !cropping;
         if !again {
             // the name of a tool picked before goes (the bar shows the new one's)
             self.tool_banner = None;
@@ -1780,6 +1795,8 @@ impl Editor {
 
     /// One step of a two-finger gesture (see [`View::gesture`]).
     pub fn gesture(&mut self, pivot: Vec2, pan: Vec2, scale: f32, rotation: f32) {
+        // the canvas doesn't turn while cropping
+        let rotation = if self.crop.is_some() { 0.0 } else { rotation };
         self.view.gesture(pivot, pan, scale, rotation);
         self.fitted = false;
         self.changed();
@@ -1797,6 +1814,10 @@ impl Editor {
     /// or the layer can't be painted (hidden or locked).
     pub fn stroke_begin(&mut self, at: Vec2, pressure: f32) -> bool {
         self.end_stroke();
+        // while cropping, a press is the crop tool's or nothing
+        if self.crop.is_some() {
+            return self.crop_press_begin(at);
+        }
         // a guide's or the ruler's handle is taken before any tool
         if self.guide_press_begin(at) {
             return true;
@@ -1994,6 +2015,10 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
+        if self.crop_pressing() {
+            self.crop_to(at);
+            return;
+        }
         if self.pipette_pressing() {
             self.pipette_to(at, self.pen_time.unwrap_or(0.0));
             return;
@@ -2132,6 +2157,10 @@ impl Editor {
     }
 
     fn end_press(&mut self) {
+        if self.crop_pressing() {
+            self.crop_end();
+            return;
+        }
         if self.guide_pressing() {
             self.guide_press_end();
             return;
@@ -2262,6 +2291,7 @@ impl Editor {
             || self.path_pressing()
             || self.bone_pressing()
             || self.text_pressing()
+            || self.crop_pressing()
         {
             self.stroke_end();
         }
@@ -2275,6 +2305,7 @@ impl Editor {
     }
 
     fn cancel_press(&mut self) {
+        self.crop_cancel();
         self.pipette_cancel();
         self.ge.assist = None;
         self.guide_press_cancel();
@@ -3414,6 +3445,8 @@ impl Editor {
 
     /// The open clip's own taken up (a clip with none kept: a new scene's).
     fn take_view(&mut self) {
+        // another clip open: the crop tool's rectangle was the other's
+        self.crop = None;
         self.viewing = self.view_of_open();
         let view = self.kept_view(self.viewing);
         self.onion_enabled = view.onion_enabled;

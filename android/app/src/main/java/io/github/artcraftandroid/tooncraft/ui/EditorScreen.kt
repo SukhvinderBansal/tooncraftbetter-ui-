@@ -105,6 +105,8 @@ fun EditorScreen(vm: CanvasViewModel) {
     var propertiesTab by remember { mutableIntStateOf(0) }
     // the Edit Guides page (opened by the menu or its key) shows in the Properties column
     LaunchedEffect(vm.version) { if (s.editingGuides()) propertiesOpen = true }
+    // so does the crop tool's (taken up from Settings › Info's Crop)
+    LaunchedEffect(vm.version) { if (s.cropping()) propertiesOpen = true }
     // a scene opened from the scenes popover: the editor comes up afresh, the panels closed (the
     // core collapses the timeline)
     var openings by remember { mutableStateOf(tl.sceneOpenings) }
@@ -225,6 +227,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         BoneGizmoOverlay(s, vm)
         // the mesh tool's mesh over its layer
         MeshGizmoOverlay(s, vm)
+        CropGizmoOverlay(s, vm)
         // the text tool's box over the text being edited
         TextGizmoOverlay(s, vm)
         // the pipette's loupe while the pipette is in hand

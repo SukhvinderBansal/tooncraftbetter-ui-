@@ -24,6 +24,7 @@ pub mod chrome;
 mod clips_api;
 mod colour_api;
 pub mod colours;
+mod crop_api;
 pub mod demo;
 pub mod editor;
 mod effects_api;
@@ -118,6 +119,7 @@ pub use editor::{
     TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem,
     TransformValues, Viewport, key_row_action_label,
 };
+pub use editor::{CropGizmo, CropHandle, CropLabel};
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
@@ -781,7 +783,7 @@ pub(crate) struct Shared {
     pub(crate) wake: Condvar,
     started: Instant,
     /// Held through each save of the project, so that saves never overlap.
-    saving: Mutex<()>,
+    pub(crate) saving: Mutex<()>,
 }
 
 impl Shared {
@@ -909,6 +911,42 @@ impl Session {
             times.held.as_millis()
         );
         Ok(Some(times))
+    }
+}
+
+impl Session {
+    /// Clean Up's work: the project saved, then its file written again without the files kept
+    /// from it that nothing in the project names (later saves leave them out too). The room the
+    /// file takes on the disk before, less after.
+    pub(crate) fn clean_up(&self) -> Result<u64, FileError> {
+        self.save()?;
+        let _saving = self.shared.saving.lock();
+        let (path, project, state, minutes) = {
+            let st = self.shared.state.lock();
+            let Some(path) = st.file.clone() else { return Ok(0) };
+            (path, st.editor.project.clone(), st.editor.edit_state(), st.backup.minutes)
+        };
+        let before = settings_api::on_disk(&path);
+        let written_state = projfile::EditState { minutes_open: minutes, ..state.clone() };
+        let (bytes, dropped) = projfile::write_cleaned(&project, &written_state, unix_now())?;
+        if dropped.is_empty() {
+            return Ok(0);
+        }
+        write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+        let files = project.file.without_files(&dropped);
+        self.with(|st| {
+            if st.file.as_ref() == Some(&path) {
+                if st.editor.project.file == project.file {
+                    st.editor.project.file = files.clone();
+                }
+                let mut written = project;
+                written.file = files;
+                st.saved = Some((written, state));
+            }
+        });
+        let after = settings_api::on_disk(&path);
+        log::info!("cleaned up {:?}: {} files left out", path.file_name().unwrap_or_default(), dropped.len());
+        Ok(before.saturating_sub(after))
     }
 }
 

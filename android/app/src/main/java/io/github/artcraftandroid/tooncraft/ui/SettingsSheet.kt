@@ -147,6 +147,27 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
     var picker by remember { mutableStateOf<SettingsControl?>(null) }
     var curve by remember { mutableStateOf(false) }
     var alert by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // an alert without buttons (title, message, seconds), and Clean Up's progress sheet
+    var notice by remember { mutableStateOf<Triple<String, String, Float>?>(null) }
+    var working by remember { mutableStateOf<String?>(null) }
+    val onOutcome: (SettingsOutcome) -> Unit = { outcome ->
+        when (outcome) {
+            is SettingsOutcome.Alert -> alert = outcome.title to outcome.message
+            is SettingsOutcome.Notice -> notice = Triple(outcome.title, outcome.message, outcome.seconds)
+            is SettingsOutcome.CleanUp -> working = outcome.title
+            is SettingsOutcome.Close -> onClose()
+            else -> {}
+        }
+    }
+    // the cleanup runs off the main thread while its sheet shows; then what it tells, the page anew
+    LaunchedEffect(working) {
+        if (working != null) {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { s.cleanUpStorage() }
+            working = null
+            onOutcome(result)
+            vm.settingsChanged(s)
+        }
+    }
     BackHandler {
         when {
             s.settingsRecording() != null -> {
@@ -236,24 +257,26 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
                     page.cards.forEachIndexed { n, card ->
                         if (n > 0) Box(Modifier.height(gap.dp))
-                        Card(s, vm, card, onPicker = { picker = it }, onCurve = { curve = true }, onAlert = { alert = it })
+                        Card(s, vm, card, onPicker = { picker = it }, onCurve = { curve = true }, onOutcome = onOutcome)
                     }
                     Box(Modifier.height(20.dp))
                 }
             }
         }
     }
-    // a title alone (a backup's end) goes by itself
-    if (shownAlert != null && shownAlert.second.isEmpty()) {
-        TitleNotice(w, h, shownAlert.first, 1f) { alert = null }
+    // an alert without buttons (a backup's end, a cleanup's) goes by itself
+    val shownNotice = notice
+    if (shownNotice != null) {
+        TitleNotice(w, h, shownNotice.first, shownNotice.third, shownNotice.second) { notice = null }
     } else if (shownAlert != null) {
         Alert(w, h, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
     }
+    working?.let { ProgressOverlay(w, h, it, null, null) }
 }
 
 /** One card: its parts (a title, or a line and a title) and rows. */
 @Composable
-private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onAlert: (Pair<String, String>) -> Unit) {
+private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onOutcome: (SettingsOutcome) -> Unit) {
     val k = SettingsLook
     val sizes = settingsSizes()
     Column(Modifier.fillMaxWidth().height(card.height.dp).background(k.card, RoundedCornerShape(10.dp))) {
@@ -269,14 +292,14 @@ private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: 
                     }
                 }
             }
-            group.rows.forEach { row -> RowView(s, vm, row, onPicker, onCurve, onAlert) }
+            group.rows.forEach { row -> RowView(s, vm, row, onPicker, onCurve, onOutcome) }
         }
     }
 }
 
 /** One row of a card. */
 @Composable
-private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onAlert: (Pair<String, String>) -> Unit) {
+private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onOutcome: (SettingsOutcome) -> Unit) {
     val t = Look.theme
     val k = SettingsLook
     val inset = k.INSET
@@ -378,11 +401,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
         is SettingsKind.Button -> Box(rowModifier.padding(start = inset.dp, end = inset.dp, top = 3.dp, bottom = 3.dp)) {
             Row(
                 Modifier.fillMaxSize().background(k.button, RoundedCornerShape(8.dp)).clickable {
-                    when (val outcome = s.settingsButton(row.control)) {
-                        is SettingsOutcome.Alert -> onAlert(outcome.title to outcome.message)
-                        is SettingsOutcome.Notice -> onAlert(outcome.title to "")
-                        else -> {}
-                    }
+                    onOutcome(s.settingsButton(row.control))
                     vm.settingsChanged(s)
                 },
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,

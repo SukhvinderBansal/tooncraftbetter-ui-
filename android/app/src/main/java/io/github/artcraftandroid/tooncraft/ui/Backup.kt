@@ -78,10 +78,10 @@ fun BackupReminder(s: Session, vm: CanvasViewModel, w: Float, h: Float, shown: B
 
 /** An alert holding a title alone, gone by itself after `seconds`. */
 @Composable
-fun TitleNotice(w: Float, h: Float, title: String, seconds: Float, onGone: () -> Unit) {
-    LaunchedEffect(title) {
+fun TitleNotice(w: Float, h: Float, title: String, seconds: Float, message: String = "", onGone: () -> Unit) {
+    LaunchedEffect(title, message) {
         delay((seconds * 1000f).toLong())
         onGone()
     }
-    Alert(w, h, title, "", emptyList()) {}
+    Alert(w, h, title, message, emptyList()) {}
 }

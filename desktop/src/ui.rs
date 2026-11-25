@@ -64,6 +64,8 @@ pub fn shade(alpha: u32) -> Color32 {
 /// and the pointers held on the canvas.
 #[derive(Default)]
 pub struct UiState {
+    /// The crop tool was in hand last frame (taking it up opens the Properties panel).
+    pub cropping: bool,
     /// The top bar's second row (the disclosure arrow).
     pub labels: bool,
     pub fullscreen: bool,
@@ -405,6 +407,12 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     } else {
         (panel, panel)
     };
+    // the crop tool taken up (Settings › Info's Crop): its cards in the Properties panel
+    let cropping = session.cropping();
+    if cropping && !state.cropping {
+        state.properties_open = true;
+    }
+    state.cropping = cropping;
     canvas_input(ui, session, state, canvas, ppp, &covered);
     // a pointer held still takes the pipette up when its time comes
     crate::gestures::hold(ui, session);
@@ -414,6 +422,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     crate::paths::gizmo(ui, session, canvas);
     crate::bones::gizmo(ui, session, canvas);
     crate::mesh::gizmo(ui, session, canvas);
+    crate::crop::gizmo(ui, session, canvas);
     crate::text::keyboard(ui, session, state, canvas);
     crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
     crate::gestures::loupe(ui, session, canvas);
@@ -483,7 +492,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     notice(ui, state, canvas, now);
     popovers(ui, session, state, screen, &tl);
     if let Some((title, since, seconds)) = state.backup_notice.clone()
-        && !crate::backup::notice(ui, screen, &title, since, seconds, now)
+        && !crate::backup::notice(ui, screen, (&title, ""), since, seconds, now)
     {
         state.backup_notice = None;
     }

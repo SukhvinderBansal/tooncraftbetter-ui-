@@ -375,6 +375,20 @@ pub fn sheet_origin(width: f32, height: f32) -> Vec<f32> {
     vec![((width - SHEET_WIDTH) / 2.0).max(0.0), ((height - SHEET_HEIGHT) / 2.0 - SHEET_RAISE).max(0.0)]
 }
 
+/// The gap the sheet keeps over the keyboard.
+pub const SHEET_KEYBOARD_GAP: f32 = 10.0;
+
+/// The sheet's top left while the keyboard covers `keyboard` of the screen's bottom: raised clear
+/// of it (Create in sight) as far as the screen's top allows.
+#[uniffi::export]
+pub fn sheet_origin_over_keyboard(width: f32, height: f32, keyboard: f32) -> Vec<f32> {
+    let at = sheet_origin(width, height);
+    let (x, y) = (at.first().copied().unwrap_or(0.0), at.get(1).copied().unwrap_or(0.0));
+    let keyboard = if keyboard.is_finite() { keyboard.max(0.0) } else { 0.0 };
+    let clear = height - keyboard - SHEET_HEIGHT - SHEET_KEYBOARD_GAP;
+    vec![x, y.min(clear).max(0.0)]
+}
+
 /// The view popover's height: Grid and List, the separator, "Sort by" and the four orders.
 #[uniffi::export]
 pub fn view_popover_height() -> f32 {
@@ -730,6 +744,15 @@ mod tests {
         }
         // the sheet: 403 wide, from y 237 on the iPad's portrait screen
         assert_eq!(sheet_origin(744.0, 1133.0), [170.5, 237.0]);
+        // over a keyboard: no keyboard, where it was; a 300 tall one, raised to end 10 over it
+        // (from 182.5 to 65.5); the Legion's portrait keyboard (372 of 1024) or a landscape one,
+        // too tall for both, at the top
+        assert_eq!(sheet_origin_over_keyboard(744.0, 1133.0, 0.0), [170.5, 237.0]);
+        assert_eq!(sheet_origin(640.0, 1024.0), [118.5, 182.5]);
+        assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, 300.0), [118.5, 65.5]);
+        assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, 372.0), [118.5, 0.0]);
+        assert_eq!(sheet_origin_over_keyboard(1024.0, 640.0, 300.0), [310.5, 0.0]);
+        assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, f32::NAN), sheet_origin(640.0, 1024.0));
         // the popover, 297 tall (y 94 to 391)
         assert!((view_popover_height() - 297.0).abs() < 0.5);
     }

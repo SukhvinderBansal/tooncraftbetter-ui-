@@ -7,8 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,7 +54,7 @@ import io.github.artcraftandroid.tooncraft.core.fpsAt
 import io.github.artcraftandroid.tooncraft.core.fpsSlider
 import io.github.artcraftandroid.tooncraft.core.numberFromText
 import io.github.artcraftandroid.tooncraft.core.projectPresets
-import io.github.artcraftandroid.tooncraft.core.sheetOrigin
+import io.github.artcraftandroid.tooncraft.core.sheetOriginOverKeyboard
 
 /** A field of the sheet: its outline, its caption, and the value typed in it. */
 @Composable
@@ -63,7 +70,12 @@ private fun SheetField(
 ) {
     val k = Look.projects
     val z = Projects.sizes
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.fieldHeight.dp).border(1.dp, rgb(k.fieldBorder), RoundedCornerShape(z.fieldRadius.dp)))
+    // a tap anywhere in the outline types in the field (not only on the text there)
+    val focus = remember { FocusRequester() }
+    Box(
+        Modifier.offset(x.dp, y.dp).size(w.dp, z.fieldHeight.dp).border(1.dp, rgb(k.fieldBorder), RoundedCornerShape(z.fieldRadius.dp))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() },
+    )
     TextAt(x + z.fieldTextX, y + z.captionMid, caption, z.captionSize, rgb(k.caption), width = w - 2 * z.fieldTextX)
     Box(Modifier.offset((x + z.fieldTextX).dp, (y + z.valueMid - 14f).dp).size((w - 2 * z.fieldTextX).dp, 28.dp), contentAlignment = Alignment.CenterStart) {
         BasicTextField(
@@ -73,7 +85,7 @@ private fun SheetField(
             textStyle = TextStyle(color = rgb(k.value), fontSize = units(z.valueSize), fontFamily = Look.family),
             cursorBrush = SolidColor(rgb(Look.theme.accent1)),
             keyboardOptions = if (numbers) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
-            modifier = Modifier.onFocusChanged { onFocus(it.isFocused) },
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
         )
     }
 }
@@ -123,7 +135,9 @@ fun ConfigSheet(
 
     // the screen dims; taps on it go nowhere
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = k.dim)).blockTouches())
-    val origin = sheetOrigin(w, h)
+    // raised over the keyboard while it shows, Create in sight
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) / LocalDensity.current.density
+    val origin = sheetOriginOverKeyboard(w, h, keyboard)
     val left = origin.getOrElse(0) { 0f }
     val top = origin.getOrElse(1) { 0f }
     Box(

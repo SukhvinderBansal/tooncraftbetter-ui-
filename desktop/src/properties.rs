@@ -113,6 +113,19 @@ pub(crate) fn choice_row(p: &egui::Painter, r: Rect, label: &str, value: &str) {
     chevron(p, r.right(), r.top() + k::ROW_MIDDLE);
 }
 
+/// A row that opens a page: its label and the list's chevron, its ground lit while pressed.
+/// Returns whether it was tapped.
+pub(crate) fn picker_row(ui: &mut Ui, r: Rect, label: &str, id: &str) -> bool {
+    let p = ui.painter().clone();
+    let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
+    if response.is_pointer_button_down_on() {
+        p.rect_filled(r, 0, c(theme().foreground).gamma_multiply(k::PICKER_PRESSED_ALPHA));
+    }
+    row_label(&p, r, k::PICKER_ROW_MIDDLE, label);
+    chevron(&p, r.right(), r.top() + k::PICKER_ROW_MIDDLE);
+    response.clicked()
+}
+
 /// The app's switch: 51 by 31, off grey, on the accent, a white knob. Returns whether it was
 /// tapped.
 pub(crate) fn toggle(ui: &mut Ui, r: Rect, on: bool, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
@@ -221,6 +234,7 @@ fn page_head(ui: &mut Ui, state: &mut UiState, panel: Rect) -> Option<Rect> {
         state.loop_page = false;
         state.symbol_loop_page = false;
         state.clip_page = false;
+        state.markers.picker_page = false;
         state.typeface_page = false;
         state.bone_hierarchy_page = false;
         state.bone_bindings_page = false;
@@ -656,6 +670,15 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         clip_page(ui, session, state, panel);
         return;
     }
+    if state.markers.picker_page {
+        // the symbol let go: the page goes with it
+        if !session.symbol_card().is_some_and(|s| s.markers) {
+            state.markers.picker_page = false;
+        } else {
+            crate::markers::picker_page(ui, session, state, panel);
+            return;
+        }
+    }
     if state.typeface_page {
         typeface_page(ui, session, state, panel);
         return;
@@ -782,12 +805,21 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
             }
             let time = Rect::from_min_size(
                 pos2(panel.left() + 7.0, k::next_card_top(card_rect.bottom())),
-                vec2(w, k::card_height(k::SLIDER_ROW)),
+                vec2(w, k::time_card_height(symbol.markers)),
             );
             if time.top() < panel.bottom() {
                 card(&p, time, "Time");
-                let slider =
-                    Rect::from_min_size(pos2(time.left(), time.top() + k::CARD_HEADER), vec2(w, k::SLIDER_ROW));
+                // while the clip has frame markers: Select From Markers first, opening its picker
+                let mut y = time.top() + k::CARD_HEADER;
+                if symbol.markers {
+                    let row = Rect::from_min_size(pos2(time.left(), y), vec2(w, k::PICKER_ROW));
+                    if picker_row(ui, row, "Select From Markers", "select from markers") {
+                        state.markers.picker_page = true;
+                        state.markers.picker_scroll = 0.0;
+                    }
+                    y += k::PICKER_ROW;
+                }
+                let slider = Rect::from_min_size(pos2(time.left(), y), vec2(w, k::SLIDER_ROW));
                 let range = (symbol.time, symbol.time_min, symbol.time_max);
                 if let Some(v) = number_row(ui, slider, "Time", range, "symbol time") {
                     session.set_symbol_time(v);

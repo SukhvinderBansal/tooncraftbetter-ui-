@@ -6,6 +6,7 @@ use crate::ui::theme;
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::Session;
 use tooncraft_core::chrome::cards as k;
+use tooncraft_core::editor::effect_menu::EffectAction;
 use tooncraft_core::editor::{EffectControl, EffectRowKind};
 
 use crate::icons::Icon;
@@ -57,6 +58,13 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
     if ui.interact(plus, ui.scope_id().with(("effects add", row)), Sense::click()).clicked() {
         state.effects_page = true;
         state.effect_search.clear();
+    } else {
+        // a tap on the header (beside the "+"): its menu, pointing at the title
+        let header = Rect::from_min_max(card.min, pos2(plus.left(), card.top() + HEADER));
+        if ui.interact(header, ui.scope_id().with(("effects header", row)), Sense::click()).clicked() {
+            let at = pos2(card.left() + k::EFFECT_MENU_HEADER_X, card.top() + HEADER / 2.0);
+            state.effect_menu = Some(EffectMenuAt { row, header: true, anchor: at });
+        }
     }
     let mut drop: Option<(usize, usize)> = None;
     for (i, e) in list.iter().enumerate() {
@@ -67,21 +75,49 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
         badge(&p, pos2(r.left() + 26.0, r.center().y), e.kind);
         let ink = crate::ui::ink_on(ground);
         let name_colour = if e.visible { c(ink) } else { c(ink).gamma_multiply(0.5) };
-        p.text(
-            pos2(r.left() + 48.0, r.center().y),
-            Align2::LEFT_CENTER,
-            &e.name,
-            FontId::proportional(15.0),
-            name_colour,
-        );
         let eye = Rect::from_center_size(pos2(r.right() - 25.0, r.center().y), vec2(38.0, 38.0));
+        // Rename: the name typed in place, kept when typing ends
+        let renaming = state.effect_rename.as_ref().is_some_and(|(r2, id, _)| *r2 == row && *id == e.id);
+        if renaming {
+            let field = Rect::from_min_max(
+                pos2(r.left() + k::EFFECT_NAME_X, r.top() + 6.0),
+                pos2(eye.left() - 4.0, r.bottom() - 6.0),
+            );
+            let mut done = false;
+            if let Some((_, _, typed)) = state.effect_rename.as_mut() {
+                let edit = ui.put(
+                    field,
+                    egui::TextEdit::singleline(typed)
+                        .font(FontId::proportional(15.0))
+                        .text_color(name_colour)
+                        .margin(egui::Margin::ZERO)
+                        .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER),
+                );
+                if !edit.has_focus() && !edit.lost_focus() {
+                    edit.request_focus();
+                }
+                done = edit.lost_focus();
+            }
+            if done && let Some((r2, id, typed)) = state.effect_rename.take() {
+                session.rename_effect(r2, id, typed);
+            }
+        } else {
+            let name_at = pos2(r.left() + k::EFFECT_NAME_X, r.center().y);
+            p.text(name_at, Align2::LEFT_CENTER, &e.name, FontId::proportional(15.0), name_colour);
+        }
         let icon = if e.visible { Icon::Eye } else { Icon::EyeClosed };
         let body = Rect::from_min_max(r.min, pos2(eye.left(), r.bottom()));
         let response = ui.interact(body, ui.scope_id().with(("effect row", row, e.id)), Sense::click_and_drag());
         if crate::ui::row_icon_button(ui, eye, icon, ink, ground, &format!("effect eye {}", e.id)).clicked() {
             session.set_effect_visible(row, e.id, !e.visible);
-        } else if response.clicked() {
-            session.select_effect(if e.selected { None } else { Some(e.id) });
+        } else if response.clicked() && !renaming {
+            // a tap on the selected effect opens its menu, pointing at the row's left edge
+            if e.selected {
+                state.effect_menu = Some(EffectMenuAt { row, header: false, anchor: pos2(left, r.center().y) });
+            } else {
+                session.select_effect(Some(e.id));
+            }
         }
         if response.drag_stopped()
             && let Some(at) = response.interact_pointer_pos()
@@ -101,11 +137,96 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
     {
         session.move_effect(row, from as u32, to as u32);
     }
+    if state.effect_menu.is_some_and(|m| m.row == row) {
+        effect_menu(ui, session, state);
+    }
     let mut bottom = card.bottom();
     for settings in session.effect_cards(row) {
         bottom = settings_card(ui, session, state, (left, k::next_card_top(bottom), width), row, &settings);
     }
     bottom
+}
+
+/// Where the Effects card's menu is open: the row's (the selected effect's) or the header's, its
+/// arrow's tip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectMenuAt {
+    pub row: bool,
+    pub header: bool,
+    pub anchor: egui::Pos2,
+}
+
+/// The Effects card's menu left of the panel: Rename, Copy, Paste, Deselect | Delete | Rasterize
+/// Effects from the selected effect's row, Paste | Rasterize Effects from the header (what applies,
+/// the core's), each with its icon; closed by a pick or a press outside it.
+fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
+    use tooncraft_core::chrome::{EDITOR_MENU_ICON_X, MENU_GAP, MENU_LABEL_X, MENU_PAD};
+    use tooncraft_core::editor::effect_menu as fx;
+    let Some(at) = state.effect_menu else { return };
+    let groups = session.effect_menu(at.row, at.header);
+    let rows: usize = groups.iter().map(Vec::len).sum();
+    if rows == 0 {
+        state.effect_menu = None;
+        return;
+    }
+    let screen = ui.ctx().content_rect();
+    let (n, m) = (groups.len() as u32, rows as u32);
+    let b = fx::effect_menu_card(at.anchor.x, at.anchor.y, n, m, screen.top(), screen.bottom());
+    let card = Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("effect menu"));
+    let p = ui.ctx().layer_painter(layer);
+    crate::ui::popover_card(&p, card);
+    let tip = pos2(at.anchor.x - 1.0, at.anchor.y.clamp(card.top() + 20.0, card.bottom() - 20.0));
+    p.add(egui::Shape::convex_polygon(
+        vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
+        c(theme().background3),
+        Stroke::NONE,
+    ));
+    let mut y = card.top() + MENU_PAD;
+    let mut picked = None;
+    for (g, group) in groups.iter().enumerate() {
+        if g > 0 {
+            y += MENU_GAP;
+            p.line_segment([pos2(card.left(), y), pos2(card.right(), y)], Stroke::new(1.0, c(theme().separator)));
+            y += MENU_GAP + 1.0;
+        }
+        for action in group {
+            let line = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), k::EFFECT_MENU_ROW));
+            let side = k::EFFECT_MENU_ICON;
+            let icon_box =
+                Rect::from_center_size(pos2(card.left() + EDITOR_MENU_ICON_X, line.center().y), vec2(side, side));
+            let icon = fx::effect_action_icon(*action);
+            crate::icons::draw_on(&p, icon_box, icon, c(theme().menu_label), c(theme().background3));
+            let label_at = pos2(card.left() + MENU_LABEL_X, line.center().y);
+            let label = fx::effect_action_label(*action);
+            p.text(label_at, Align2::LEFT_CENTER, label, FontId::proportional(16.5), c(theme().menu_label));
+            let area = egui::Area::new(ui.scope_id().with(("effect menu row", format!("{action:?}"))))
+                .order(egui::Order::Foreground)
+                .fixed_pos(line.min);
+            if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
+                picked = Some(*action);
+            }
+            y += k::EFFECT_MENU_ROW;
+        }
+    }
+    match picked {
+        Some(EffectAction::Rename) => {
+            state.effect_menu = None;
+            let name = session.effects(at.row).into_iter().find(|e| e.selected).map(|e| (e.id, e.name));
+            state.effect_rename = name.map(|(id, n)| (at.row, id, n));
+        }
+        Some(action) => {
+            state.effect_menu = None;
+            session.effect_action(at.row, action);
+        }
+        None => {
+            let pressed_outside =
+                ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !card.contains(q)));
+            if pressed_outside {
+                state.effect_menu = None;
+            }
+        }
+    }
 }
 
 /// A card of settings rows at `left`, `top`, `width` (an effect's, or a path layer's): its title

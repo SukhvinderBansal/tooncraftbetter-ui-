@@ -23,7 +23,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
         return;
     }
-    let ruler = Rect::from_min_size(pos2(rect.left(), header.bottom()), vec2(rect.width(), chrome::TIMELINE_RULER));
+    // with frame markers the ruler is taller: a strip of them over its numbers
+    let has_markers = !tl.markers.is_empty();
+    let ruler_h = chrome::markers::ruler_height(has_markers);
+    let ruler = Rect::from_min_size(pos2(rect.left(), header.bottom()), vec2(rect.width(), ruler_h));
+    let numbers_top = ruler.top() + chrome::markers::ruler_numbers_top(has_markers);
     let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - chrome::TIMELINE_BOTTOM), rect.max);
     let rows = Rect::from_min_max(pos2(rect.left(), ruler.bottom()), pos2(rect.right(), bottom.top()));
     let cells = Rect::from_min_max(pos2(rect.left() + chrome::LAYER_COLUMN, rows.top()), rows.max);
@@ -58,7 +62,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         |i: usize| top0 + i as f32 * chrome::TIMELINE_ROW + if sel_row.is_some_and(|s| i > s) { below } else { 0.0 };
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
-    // the ruler: numbers centred in their cells, ticks at the boundaries, the current frame's tab
+    // the ruler: the markers' strip over it, numbers centred in their cells, ticks at the
+    // boundaries, the current frame's tab
+    crate::markers::ruler(ui, session, state, tl, cells, ruler, numbers_top, fw, scroll);
     let first = chrome::frame_at(0.0, fw, scroll);
     let last = chrome::frame_at(cells.width(), fw, scroll);
     for f in first..=last {
@@ -72,10 +78,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 c(if strong { theme().tick_strong } else { theme().tick }),
             );
         }
-        let centre = pos2(x + fw / 2.0, ruler.top() + 15.0);
+        let centre = pos2(x + fw / 2.0, numbers_top + 15.0);
         if f == tl.frame {
-            let col = chrome::current_frame_box(x, fw, ruler.top());
-            let tab = Rect::from_min_max(pos2(col.x, ruler.top()), pos2(col.right(), ruler.bottom() + 2.0));
+            let col = chrome::current_frame_box(x, fw, numbers_top);
+            let tab = Rect::from_min_max(pos2(col.x, numbers_top), pos2(col.right(), ruler.bottom() + 2.0));
             clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(theme().accent1));
             clip.text(centre, Align2::CENTER_CENTER, f.to_string(), crate::ui::semibold(14.0), c(theme().background2));
         } else {

@@ -179,6 +179,12 @@ pub struct UiState {
     pub liquify_scroll: f32,
     /// The Transform Hierarchy popover's own state.
     pub hierarchy: crate::hierarchy::HierarchyUi,
+    /// The frame markers' popovers and Select From Markers' page.
+    pub markers: crate::markers::MarkerUi,
+    /// The Effects card's menu while open, and the effect being renamed in place (the row's or the
+    /// drawing layer's, its id, its name so far).
+    pub effect_menu: Option<crate::effects::EffectMenuAt>,
+    pub effect_rename: Option<(bool, u64, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +225,10 @@ pub enum Popover {
     /// cell menu (`menu_row`'s), whose one item opens it.
     Hierarchy,
     CellMenu,
+    /// The play cursor's menu (a tap on it in the ruler), and a frame marker's info (a tap on the
+    /// marker, or Set Marker).
+    CursorMenu,
+    MarkerInfo,
 }
 
 /// Sound's part of the interface's state lives in `audio_ui`.
@@ -304,7 +314,7 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let timeline_h = if state.fullscreen {
         0.0
     } else {
-        chrome::timeline_height_with_keys(tl.rows.len() as u32 + 1, key_rows, tl.expanded)
+        chrome::timeline_height_with_markers(tl.rows.len() as u32 + 1, key_rows, !tl.markers.is_empty(), tl.expanded)
     };
     let bars = if state.fullscreen { 0.0 } else { chrome::TOP_BAR };
     let side = if state.fullscreen { 0.0 } else { chrome::SIDE_BAR };
@@ -486,8 +496,16 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if state.colour_was_open && !colour_open {
         session.colour_picker_closed();
         state.colour.closed();
+        // opened from a marker's info: back to it
+        if let Some(index) = state.markers.back_to_info.take()
+            && state.popover.is_none()
+        {
+            state.markers.info = Some(index);
+            state.popover = Some(Popover::MarkerInfo);
+        }
     }
     state.colour_was_open = colour_open;
+    crate::markers::closed(session, state);
 }
 
 /// The breadcrumb's place on the screen, its parts' layout and its names.
@@ -1099,6 +1117,29 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             let anchor = state.hierarchy.button;
             crate::hierarchy::popover(ui, session, &mut state.hierarchy, anchor)
         }
+        Popover::CursorMenu => {
+            let anchor = state.popover_anchor;
+            match crate::markers::cursor_menu(ui, session, state, anchor) {
+                (_, true) => return,
+                (r, false) => r,
+            }
+        }
+        Popover::MarkerInfo => {
+            let anchor = state.popover_anchor;
+            match crate::markers::info(ui, session, state, anchor) {
+                crate::markers::InfoOutcome::Open(r) => {
+                    // the colour picker opened from its swatch
+                    if state.popover != Some(Popover::MarkerInfo) {
+                        return;
+                    }
+                    r
+                }
+                crate::markers::InfoOutcome::Closed => {
+                    state.popover = None;
+                    return;
+                }
+            }
+        }
         Popover::CellMenu => {
             let Some(words) = session.row_cell_menu(state.menu_row as u32) else {
                 state.popover = None;
@@ -1241,7 +1282,10 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     let free = |p: Pos2| canvas.contains(p) && !covered.iter().any(|r| r.contains(p));
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());
-    let popover_open = state.popover.is_some() || state.add_menu.is_some() || state.layer_menu.is_some();
+    let popover_open = state.popover.is_some()
+        || state.add_menu.is_some()
+        || state.layer_menu.is_some()
+        || state.effect_menu.is_some();
     let now = state.now();
     let px = |p: Pos2| (p.x * ppp, p.y * ppp);
     for event in events {

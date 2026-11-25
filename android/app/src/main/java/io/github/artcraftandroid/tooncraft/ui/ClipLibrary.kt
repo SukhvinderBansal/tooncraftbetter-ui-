@@ -578,10 +578,13 @@ private fun ClipName(
         val focus = remember { FocusRequester() }
         var text by remember { mutableStateOf(renaming.second) }
         var focused by remember { mutableStateOf(false) }
-        val commit = {
-            onRename(null)
-            s.renameClip(item.id, text)
-            vm.changed()
+        val latestText by rememberUpdatedState(text)
+        val commit = remember(item.id) {
+            Once {
+                onRename(null)
+                s.renameClip(item.id, latestText)
+                vm.changed()
+            }
         }
         Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.nameHeight.dp), contentAlignment = Alignment.CenterStart) {
             BasicTextField(

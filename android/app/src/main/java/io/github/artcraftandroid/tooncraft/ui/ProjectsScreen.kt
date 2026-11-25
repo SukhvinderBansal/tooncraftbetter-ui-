@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -456,9 +457,12 @@ private fun NameLine(
         val focus = remember { FocusRequester() }
         var text by remember { mutableStateOf(renaming.second) }
         var focused by remember { mutableStateOf(false) }
-        val commit = {
-            onRename(null)
-            vm.rename(item.id, text)
+        val latestText by rememberUpdatedState(text)
+        val commit = remember(item.id) {
+            Once {
+                onRename(null)
+                vm.rename(item.id, latestText)
+            }
         }
         Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.nameHeight.dp), contentAlignment = Alignment.CenterStart) {
             BasicTextField(

@@ -355,8 +355,8 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
                 C::Alignment,
                 "Alignment",
                 EffectRowKind::Choice {
-                    options: vec!["Inside".into(), "Center".into(), "Outside".into()],
-                    chosen: *align as u32,
+                    options: STROKE_ALIGNS.iter().map(|(_, l)| (*l).to_owned()).collect(),
+                    chosen: STROKE_ALIGNS.iter().position(|(a, _)| a == align).unwrap_or(0) as u32,
                 },
             ),
             colour(C::Colour, "Color", *c, true),
@@ -398,6 +398,10 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
         | EffectKind::Other { .. } => Vec::new(),
     }
 }
+
+/// A stroke's alignments in its list's order (outside first) and their names.
+const STROKE_ALIGNS: [(StrokeAlign, &str); 3] =
+    [(StrokeAlign::Outside, "Outside"), (StrokeAlign::Center, "Center"), (StrokeAlign::Inside, "Inside")];
 
 /// The properties a noise can change on a drawing layer: channel and name.
 const TARGETS: [(&str, &str); 6] = [
@@ -744,6 +748,22 @@ impl Editor {
         }
     }
 
+    /// Row `control` of settings card `id`, wherever it shows: the selected effect's cards (of the
+    /// selected row's when `row`), the camera's, a path or text layer's, the Edit Guides and crop
+    /// pages' and the Liquify popover's. None when no card shown has it.
+    pub fn card_row(&self, row: bool, id: Id, control: EffectControl) -> Option<EffectRow> {
+        let mut cards = self.effect_cards(row);
+        cards.extend(self.camera_cards());
+        cards.extend(self.path_cards());
+        cards.extend(self.text_cards());
+        cards.extend(self.guide_cards());
+        cards.extend(self.crop_cards());
+        if self.liquify_shown() {
+            cards.push(self.liquify_card());
+        }
+        cards.into_iter().filter(|c| c.id == id).flat_map(|c| c.rows).find(|r| r.control == control)
+    }
+
     /// Sets a number of effect `id`'s settings (a slider or a typed number), keyed at the
     /// current frame where that setting has keys.
     pub fn set_effect_number(&mut self, row: bool, id: Id, control: EffectControl, value: f32) -> bool {
@@ -823,15 +843,14 @@ impl Editor {
         if super::text::is_text_control(control) {
             return self.choose_text_option(control, index);
         }
+        // each pick its own undo step (a list's picks don't merge as a slider's moves do)
+        self.merging = None;
         self.change_effect(row, id, "effect option", |e, _| {
             let before = e.kind.clone();
             match (&mut e.kind, control) {
                 (EffectKind::Stroke { align, .. }, C::Alignment) => {
-                    *align = match index {
-                        0 => StrokeAlign::Inside,
-                        1 => StrokeAlign::Center,
-                        _ => StrokeAlign::Outside,
-                    }
+                    let Some((a, _)) = STROKE_ALIGNS.get(index) else { return false };
+                    *align = *a;
                 }
                 (EffectKind::Noise { operation, .. }, C::Operation) => {
                     *operation = if index == 1 { Operation::Multiply } else { Operation::Add }

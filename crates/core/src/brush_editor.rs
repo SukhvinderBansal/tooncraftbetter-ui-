@@ -173,11 +173,13 @@ pub struct EditorCard {
     pub height: f32,
 }
 
-/// A picker's group of items under its heading.
+/// A picker's group of items under its heading (none: the items alone), each item with its icon
+/// before its name when `icons` has one for each (empty: names alone).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ChoiceGroup {
     pub title: Option<String>,
     pub items: Vec<String>,
+    pub icons: Vec<Icon>,
 }
 
 /// The editor's sizes (interface units).
@@ -543,13 +545,18 @@ fn blend_groups(grain: bool) -> Vec<(Option<String>, Vec<BlendMode>)> {
 pub fn choices(primary: &BrushSettings, b: &BrushSettings, control: Control) -> (Vec<ChoiceGroup>, Option<u32>) {
     let flat = |groups: Vec<(Option<String>, Vec<BlendMode>)>, chosen: BlendMode| {
         let idx = groups.iter().flat_map(|g| g.1.iter()).position(|m| *m == chosen).map(|i| i as u32);
-        let groups = groups
-            .into_iter()
-            .map(|(title, m)| ChoiceGroup { title, items: m.iter().map(|x| blend_label(*x)).collect() });
+        let groups = groups.into_iter().map(|(title, m)| ChoiceGroup {
+            title,
+            items: m.iter().map(|x| blend_label(*x)).collect(),
+            icons: Vec::new(),
+        });
         (groups.collect(), idx)
     };
-    let plain = |items: Vec<&str>, chosen: usize| {
-        (vec![ChoiceGroup { title: None, items: items.into_iter().map(str::to_owned).collect() }], Some(chosen as u32))
+    let plain =
+        |items: Vec<&str>, chosen: usize| (vec![crate::choice_api::group(None, items, &[])], Some(chosen as u32));
+    // the line's cap and join lists: their headings and each style's picture
+    let styled = |title: &str, items: Vec<&str>, icons: &[Icon], chosen: usize| {
+        (vec![crate::choice_api::group(Some(title), items, icons)], Some(chosen as u32))
     };
     match control {
         Control::BrushMode => plain(
@@ -559,8 +566,18 @@ pub fn choices(primary: &BrushSettings, b: &BrushSettings, control: Control) -> 
         Control::BlendMode => flat(blend_groups(false), b.blend_mode),
         Control::GrainBlendMode => flat(blend_groups(true), b.grain_blend_mode),
         Control::DualBlendMode => flat(blend_groups(false), primary.dual_blend_mode),
-        Control::LineCap => plain(vec!["Butt", "Round", "Square"], b.line_cap as usize),
-        Control::LineJoin => plain(vec!["Miter", "Round", "Bevel"], b.line_join as usize),
+        Control::LineCap => styled(
+            crate::choice_api::CAP_STYLES,
+            vec!["Butt", "Round", "Square"],
+            &crate::choice_api::CAP_ICONS,
+            b.line_cap as usize,
+        ),
+        Control::LineJoin => styled(
+            crate::choice_api::JOIN_STYLES,
+            vec!["Miter", "Round", "Bevel"],
+            &crate::choice_api::JOIN_ICONS,
+            b.line_join as usize,
+        ),
         _ => (Vec::new(), None),
     }
 }

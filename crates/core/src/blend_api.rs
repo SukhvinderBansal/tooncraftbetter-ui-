@@ -7,8 +7,9 @@ use tooncraft_engine::playback::LoopMode;
 use crate::Session;
 use crate::brush_editor::ChoiceGroup;
 
-/// The Blend Mode row and its picker: the current mode's name, the list's groups and the current
-/// one's place in it (counted through the groups).
+/// A list row and the page it pushes over the panel (the Blend Mode's, a Loop Mode's, a settings
+/// card's): the current item's name, the list's groups and the current one's place in it (counted
+/// through the groups).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct BlendPicker {
     pub label: String,
@@ -27,6 +28,7 @@ fn picker(blend: Blend, pass_through: bool) -> BlendPicker {
         .map(|(title, modes)| ChoiceGroup {
             title: Some(title.to_owned()),
             items: modes.iter().map(|m| m.label().to_owned()).collect(),
+            icons: Vec::new(),
         })
         .collect();
     let chosen = listed(pass_through).iter().position(|m| *m == blend).map(|i| i as u32);
@@ -49,6 +51,7 @@ impl Session {
             groups: vec![ChoiceGroup {
                 title: Some("LOOP MODES".to_owned()),
                 items: LOOPS.iter().map(|l| l.1.to_owned()).collect(),
+                icons: Vec::new(),
             }],
             chosen: Some(chosen as u32),
         })

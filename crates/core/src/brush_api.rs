@@ -382,6 +382,14 @@ pub struct BrushSizes {
     pub picker_row: f32,
     pub picker_label_size: f32,
     pub picker_back_size: f32,
+    /// A pushed list's item: its name this far in from the list's left; an item with a picture
+    /// has it first in a square as tall as a row (`picker_icon_box`), the icon's 50-unit box
+    /// drawn `picker_icon` wide in its middle (its glyph within the 30-point picture the row
+    /// leaves for it), and its name `picker_icon_gap` after the square.
+    pub picker_inset: f32,
+    pub picker_icon_box: f32,
+    pub picker_icon: f32,
+    pub picker_icon_gap: f32,
     // the textures sheet
     pub sheet_top: f32,
     pub sheet_radius: f32,
@@ -473,6 +481,10 @@ pub const SIZES: BrushSizes = BrushSizes {
     picker_row: 43.0,
     picker_label_size: 16.0,
     picker_back_size: 17.0,
+    picker_inset: 16.0,
+    picker_icon_box: 44.0,
+    picker_icon: 40.0,
+    picker_icon_gap: 6.0,
     sheet_top: 54.0,
     sheet_radius: 9.5,
     sheet_title_size: 33.0,

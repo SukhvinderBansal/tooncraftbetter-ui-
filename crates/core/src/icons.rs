@@ -223,6 +223,19 @@ pub enum Icon {
     Help,
     Guides,
     Ruler,
+    /// A path's stroke list rows: a square outline (the path, thin, its corner a dot where it has
+    /// one) with the stroke's band (faint) lying inside it, across it or outside it; a line ending
+    /// at a point with its stroke stopping there, rounded past it or squared past it; a corner
+    /// whose stroke's outside meets in a point, round or cut off.
+    AlignInside,
+    AlignCenter,
+    AlignOutside,
+    CapButt,
+    CapRound,
+    CapSquare,
+    JoinMiter,
+    JoinRound,
+    JoinBevel,
 }
 
 /// One shape of an icon. Points are `[x0, y0, x1, y1, ...]` in the 50-unit box. `alpha` scales the
@@ -1210,6 +1223,42 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             }
             out
         }
+        Icon::AlignInside => alignment(16.0, 22.0),
+        Icon::AlignCenter => alignment(13.0, 19.0),
+        Icon::AlignOutside => alignment(10.0, 16.0),
+        Icon::CapButt | Icon::CapRound | Icon::CapSquare => {
+            // the stroke's band to the point at (30, 25), stopping there, rounded or squared past it
+            let band = match icon {
+                Icon::CapRound => {
+                    let mut out = vec![(10.0, 18.0), (30.0, 18.0)];
+                    out.extend(arc(30.0, 25.0, 7.0, 7.0, -FRAC_PI_2, FRAC_PI_2, 10).into_iter().skip(1));
+                    out.push((10.0, 32.0));
+                    faded(&out, STROKE_BAND)
+                }
+                Icon::CapSquare => faded(&[(10.0, 18.0), (37.0, 18.0), (37.0, 32.0), (10.0, 32.0)], STROKE_BAND),
+                _ => faded(&[(10.0, 18.0), (30.0, 18.0), (30.0, 32.0), (10.0, 32.0)], STROKE_BAND),
+            };
+            vec![band, line(&[(10.0, 25.0), (30.0, 25.0)], PATH_LINE), disc(30.0, 25.0, PATH_POINT)]
+        }
+        Icon::JoinMiter | Icon::JoinRound | Icon::JoinBevel => {
+            // the path turning at (17, 17), its stroke's two legs and the corner's piece between
+            let corner = match icon {
+                Icon::JoinMiter => faded(&[(11.0, 11.0), (23.0, 11.0), (23.0, 23.0), (11.0, 23.0)], STROKE_BAND),
+                Icon::JoinRound => {
+                    let mut out = vec![(17.0, 11.0), (23.0, 11.0), (23.0, 23.0), (11.0, 23.0)];
+                    out.extend(arc(17.0, 17.0, 6.0, 6.0, PI, PI * 1.5, 8).into_iter().take(8));
+                    faded(&out, STROKE_BAND)
+                }
+                _ => faded(&[(17.0, 11.0), (23.0, 11.0), (23.0, 23.0), (11.0, 23.0), (11.0, 17.0)], STROKE_BAND),
+            };
+            vec![
+                faded(&[(11.0, 23.0), (23.0, 23.0), (23.0, 40.0), (11.0, 40.0)], STROKE_BAND),
+                faded(&[(23.0, 11.0), (40.0, 11.0), (40.0, 23.0), (23.0, 23.0)], STROKE_BAND),
+                corner,
+                line(&[(17.0, 40.0), (17.0, 17.0), (40.0, 17.0)], PATH_LINE),
+                disc(17.0, 17.0, PATH_POINT),
+            ]
+        }
         Icon::LiquifyReconstruct => {
             // a straight grid, an arrow curling round it from the top right back to the top
             let mut out = vec![
@@ -1224,6 +1273,24 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             out
         }
     }
+}
+
+/// The stroke pictures' band (faint), the path's line and its points.
+const STROKE_BAND: f32 = 0.45;
+const PATH_LINE: f32 = 1.6;
+const PATH_POINT: f32 = 2.4;
+
+/// A stroke alignment's picture: the path round the square 16..34 and the stroke's band between
+/// the squares `outer` and `inner` from the box's edge (four pieces that don't overlap).
+fn alignment(outer: f32, inner: f32) -> Vec<IconShape> {
+    let (o0, o1, i0, i1) = (outer, 50.0 - outer, inner, 50.0 - inner);
+    vec![
+        faded(&[(o0, o0), (o1, o0), (o1, i0), (o0, i0)], STROKE_BAND),
+        faded(&[(o0, i1), (o1, i1), (o1, o1), (o0, o1)], STROKE_BAND),
+        faded(&[(o0, i0), (i0, i0), (i0, i1), (o0, i1)], STROKE_BAND),
+        faded(&[(i1, i0), (o1, i0), (o1, i1), (i1, i1)], STROKE_BAND),
+        line(&[(16.0, 16.0), (34.0, 16.0), (34.0, 34.0), (16.0, 34.0), (16.0, 16.0)], PATH_LINE),
+    ]
 }
 
 /// A small mesh: four points joined round and across into two triangles, each point a dot.
@@ -1505,6 +1572,15 @@ mod tests {
             Icon::Help,
             Icon::Guides,
             Icon::Ruler,
+            Icon::AlignInside,
+            Icon::AlignCenter,
+            Icon::AlignOutside,
+            Icon::CapButt,
+            Icon::CapRound,
+            Icon::CapSquare,
+            Icon::JoinMiter,
+            Icon::JoinRound,
+            Icon::JoinBevel,
         ];
         for icon in all {
             let shapes = icon_shapes(icon);

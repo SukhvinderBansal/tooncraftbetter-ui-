@@ -20,6 +20,7 @@ mod bone_api;
 mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
+mod choice_api;
 pub mod chrome;
 mod clips_api;
 mod colour_api;
@@ -1524,6 +1525,7 @@ impl Session {
             groups: vec![ChoiceGroup {
                 title: Some("LOOP MODES".to_owned()),
                 items: LOOP_MODES.iter().map(|m| (*m).to_owned()).collect(),
+                icons: Vec::new(),
             }],
             chosen: Some(card.loop_mode),
         })
@@ -1545,6 +1547,7 @@ impl Session {
             groups: vec![ChoiceGroup {
                 title: Some("ANIMATION CLIPS".to_owned()),
                 items: list.into_iter().map(|(_, name)| name).collect(),
+                icons: Vec::new(),
             }],
             chosen,
         })

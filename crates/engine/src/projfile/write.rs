@@ -1207,6 +1207,27 @@ impl<'a> Writer<'a> {
         Value::Array(uuids.iter().filter(|u| !self.skip_uuids.contains(*u)).map(|u| json!(u)).collect())
     }
 
+    /// Keyframe mode's tracks by row (`hC`, `eC`) as the app keeps them: pairs of a row's UUID and
+    /// its tracks (`{"l": owner, "c": channel}`), those of anything gone left out.
+    fn tracks(&self, rows: &[(String, Vec<(String, String)>)]) -> Value {
+        let mut out = Vec::new();
+        for (row, tracks) in rows {
+            if self.skip_uuids.contains(row) {
+                continue;
+            }
+            let list: Vec<Value> = tracks
+                .iter()
+                .filter(|(owner, _)| !self.skip_uuids.contains(owner))
+                .map(|(owner, channel)| json!({"l": owner, "c": channel}))
+                .collect();
+            if !list.is_empty() {
+                out.push(json!(row));
+                out.push(Value::Array(list));
+            }
+        }
+        Value::Array(out)
+    }
+
     fn keep_texture(&mut self, texture: &str) {
         let kept = self.kept;
         if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
@@ -2468,6 +2489,12 @@ impl<'a> Writer<'a> {
         });
         // what the app leaves out while it is as a new project has it
         if let Some(m) = m.as_object_mut() {
+            if !view.hidden_tracks.is_empty() {
+                m.insert("hC".into(), self.tracks(&view.hidden_tracks));
+            }
+            if !view.open_tracks.is_empty() {
+                m.insert("eC".into(), self.tracks(&view.open_tracks));
+            }
             if !view.magnetic {
                 m.insert("mT".into(), json!(false));
             }
@@ -2523,6 +2550,12 @@ impl<'a> Writer<'a> {
         if view.onion != then.onion {
             let over = onion_over(m.get("oS"), &view.onion);
             m.insert("oS".into(), over);
+        }
+        if view.hidden_tracks != then.hidden_tracks {
+            m.insert("hC".into(), self.tracks(&view.hidden_tracks));
+        }
+        if view.open_tracks != then.open_tracks {
+            m.insert("eC".into(), self.tracks(&view.open_tracks));
         }
         // each scene's own, where it changed (an older file keeps one for every scene: the open
         // scene's)

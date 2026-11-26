@@ -227,7 +227,7 @@ fn copied_keys_paste_into_the_selected_rows() {
     // the row's menu: on their own frames; one property copied into one selected row of one
     // property (Rotation), whatever its id, in place of its key on frame 7
     e.pick_key_row(Some(1));
-    assert_eq!(e.key_row_menu(), vec![vec![R::Copy, R::Paste], vec![R::DeleteKeyframes]]);
+    assert_eq!(e.key_row_menu(), vec![vec![R::Hide], vec![R::Copy, R::Paste], vec![R::DeleteKeyframes]]);
     assert!(e.key_row_action(R::Paste));
     assert_eq!(keys(&e, ROTATION), [(0, 0.0), (3, 0.5), (6, 0.2)]);
     assert_eq!(easing_at(&e, ROTATION, 3), EaseKind::Bounce);

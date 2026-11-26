@@ -375,7 +375,7 @@ impl Editor {
 
     /// The bone bar's back button: the rig let go, the transform tool picked.
     pub fn bone_back(&mut self) {
-        self.effect_pick = None;
+        self.set_effect_pick(None);
         self.pick_tool(Tool::Pointer);
         self.changed();
     }
@@ -397,7 +397,7 @@ impl Editor {
     /// selected, the bone tool picked.
     pub(super) fn edit_bones(&mut self) -> bool {
         let Some(id) = self.bones_to_edit() else { return false };
-        self.effect_pick = Some(id);
+        self.set_effect_pick(Some(id));
         self.rig_picked();
         self.changed();
         true

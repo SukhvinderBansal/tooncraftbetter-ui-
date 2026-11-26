@@ -634,7 +634,7 @@ impl Editor {
             None => false,
         });
         if done {
-            self.effect_pick = Some(id);
+            self.set_effect_pick(Some(id));
             self.effect_tool_picked();
         }
         done
@@ -651,9 +651,20 @@ impl Editor {
     /// gives way to the transform tool once no rig is selected).
     pub fn select_effect(&mut self, id: Option<Id>) {
         if self.effect_pick != id {
-            self.effect_pick = id;
+            self.set_effect_pick(id);
             self.effect_tool_picked();
             self.changed();
+        }
+    }
+
+    /// Selects effect `id` (or none); another effect selected lets keyframe mode's selected rows go
+    /// (the selected keys stay).
+    pub(super) fn set_effect_pick(&mut self, id: Option<Id>) {
+        if self.effect_pick != id {
+            self.effect_pick = id;
+            self.key_pick.row = None;
+            self.key_pick.header = false;
+            self.key_pick.rows.clear();
         }
     }
 
@@ -704,7 +715,7 @@ impl Editor {
             list.len() != before
         });
         if done && self.effect_pick == Some(id) {
-            self.effect_pick = None;
+            self.set_effect_pick(None);
         }
         done
     }

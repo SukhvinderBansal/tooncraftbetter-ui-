@@ -281,6 +281,32 @@ pub(super) fn ease_in(t: f32) -> f32 {
     bezier(0.42, 0.0, 1.0, 1.0, t)
 }
 
+/// The system's ease-out curve.
+pub(super) fn ease_out(t: f32) -> f32 {
+    if t <= 0.0 {
+        0.0
+    } else if t >= 1.0 {
+        1.0
+    } else {
+        bezier(0.0, 0.0, 0.58, 1.0, t)
+    }
+}
+
+/// How far a spring of damping ratio `damping` (below 1: a little past and back) has gone from 0 to
+/// 1 at `t` of its time, its swing settled to a thousandth by the end (exactly 1 there).
+pub(super) fn spring(t: f32, damping: f32) -> f32 {
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let t = t.max(0.0);
+    let zeta = damping.clamp(0.05, 0.999);
+    // the natural frequency (in units of the whole time) that brings the swing down to 1/1000
+    let w = 1000f32.ln() / zeta;
+    let wd = w * (1.0 - zeta * zeta).sqrt();
+    let fade = (-zeta * w * t).exp();
+    1.0 - fade * ((wd * t).cos() + zeta / (1.0 - zeta * zeta).sqrt() * (wd * t).sin())
+}
+
 /// Two numbers in -1..1 from `seed`, the same each time.
 pub(super) fn jitter(seed: f64) -> (f32, f32) {
     let mut x = seed.to_bits() ^ 0x9E37_79B9_7F4A_7C15;

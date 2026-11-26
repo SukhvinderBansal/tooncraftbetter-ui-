@@ -9,11 +9,18 @@
 //!
 //! Rows and keys are selected apart: a tap on a row's label selects it alone (on a selected row it
 //! opens the row's menu instead), as a tap on one of its keys does; the keys keep their selection
-//! through a label's tap. Add Keyframe keys every selected row at the current frame; Delete
-//! Keyframe takes each selected row's selected keys (a row without any: its key at the current
-//! frame); the easing popover shows the first selected key's curve and sets every selected key's
-//! (a selected row without any: its key at or before the current frame). A change in how many keys
-//! the layer has lets the selected keys go.
+//! through a label's tap. A tap on a header selects every row under it (again: the header's menu).
+//! Add Keyframe keys every selected row at the current frame; Delete Keyframe takes each selected
+//! row's selected keys (a row without any: its key at the current frame); the easing popover shows
+//! the first selected key's curve and sets every selected key's (a selected row without any: its key
+//! at or before the current frame); with no key to show, the curves button brings an alert. A change
+//! in how many keys the layer has lets the selected keys go; another effect selected lets the
+//! selected rows go; undo and redo bring back the rows and keys selected with the step.
+//!
+//! Rows can be hidden (the row's "×", or Hide in its menu; a header's Hide hides every row under
+//! it), by the timeline row they show under, until Show All Properties. A layer's Position opens
+//! into Position X and Position Y (Expand X and Y, an undo step), and closes again while both keep
+//! keys on the same frames with the same easings (Collapse X and Y).
 
 use std::collections::BTreeSet;
 
@@ -22,6 +29,7 @@ use tooncraft_engine::effects::{EffectKind, TimelineEntry, default_name};
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 use tooncraft_engine::project::{DrawingLayer, Id};
+use tooncraft_engine::projfile::KeptTrack;
 use tooncraft_engine::text;
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path_layer;
@@ -31,12 +39,16 @@ use super::bone_tool::{RigHost, bone_value};
 
 mod select;
 
+#[cfg(test)]
+mod rows_tests;
+
 pub(crate) use select::{CopiedKeys, KeyDrag};
 pub use select::{KeyMenuAction, key_menu_action_label};
 
 /// A property row: its label, the channels it stands for, the effect whose keys they are (none: the
-/// layer's own, or the camera's), the header shown above it (on a group's first row), the group it
-/// stands for when it opens, and the open group it came from.
+/// layer's own, or the camera's), the header shown above it (on a section's first row), the group
+/// it stands for when it opens, the open group it came from, whose keys they are (the effect's, else
+/// the shown layer's or the camera's id) and the header its section shows (none: no header).
 struct KeySpec {
     label: String,
     channels: Vec<String>,
@@ -44,6 +56,59 @@ struct KeySpec {
     header: Option<String>,
     group: Option<KeyGroup>,
     parent: Option<KeyGroup>,
+    owner: Option<Id>,
+    section: Option<String>,
+}
+
+impl KeySpec {
+    /// A row of `owner`'s keys in a section headed `section`, standing for `channels`.
+    fn plain(
+        label: String,
+        channels: Vec<String>,
+        rig: Option<RigHost>,
+        owner: Option<Id>,
+        section: &Option<String>,
+    ) -> Self {
+        KeySpec { label, channels, rig, header: None, group: None, parent: None, owner, section: section.clone() }
+    }
+
+    /// What the row is, for hiding and for following it as rows come and go: whose keys and its
+    /// id there (a group's, else its channel's; a row of several channels by their stem).
+    fn track(&self) -> KeyTrack {
+        let id = match (&self.group, self.channels.as_slice()) {
+            (Some(g), _) => g.id.clone(),
+            (None, [one]) => one.clone(),
+            (None, [first, ..]) => match first.split_once(',') {
+                // a bone's position: its group
+                Some(("bx", bone)) => format!("bpos,{bone}"),
+                Some((stem, _)) => stem.to_owned(),
+                None => first.clone(),
+            },
+            (None, []) => self.label.clone(),
+        };
+        KeyTrack { owner: self.owner, id }
+    }
+}
+
+/// A row of keyframe mode as the project keeps it: whose keys (an effect's, else the shown layer's
+/// or the camera's id) and its id there (a channel, a group, or [`HEADER_TRACK`] for a section's
+/// header).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyTrack {
+    pub owner: Option<Id>,
+    pub id: String,
+}
+
+/// Rows of keyframe mode as a project file keeps them, by the timeline row they show under.
+pub(super) type KeptRows = Vec<(Id, Vec<KeptTrack>)>;
+
+/// The id a section's header goes by.
+pub const HEADER_TRACK: &str = "property_group";
+
+impl KeyTrack {
+    fn header(owner: Option<Id>) -> KeyTrack {
+        KeyTrack { owner, id: HEADER_TRACK.to_owned() }
+    }
 }
 
 /// A group of property rows that can be opened: the timeline row it shows under, the effect or
@@ -55,9 +120,17 @@ pub(super) struct KeyGroup {
     id: String,
 }
 
-/// What a property row's menu offers (the second tap on a picked row).
+/// What a property row's menu offers (the second tap on a picked row or header).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum KeyRowAction {
+    /// The row (or the header and every row under it) hidden.
+    Hide,
+    /// Every row hidden under the timeline row shown again.
+    ShowAllProperties,
+    /// Position made Position X and Position Y.
+    ExpandXY,
+    /// Position X and Position Y made one Position again.
+    CollapseXY,
     /// The open group the row came from closed back into one row.
     CollapseGroup,
     /// The row's group opened into its rows.
@@ -73,6 +146,10 @@ pub enum KeyRowAction {
 #[uniffi::export]
 pub fn key_row_action_label(action: KeyRowAction) -> String {
     match action {
+        KeyRowAction::Hide => "Hide",
+        KeyRowAction::ShowAllProperties => "Show All Properties",
+        KeyRowAction::ExpandXY => "Expand X and Y",
+        KeyRowAction::CollapseXY => "Collapse X and Y",
         KeyRowAction::CollapseGroup => "Collapse Property Group",
         KeyRowAction::ExpandGroup => "Expand Property Group",
         KeyRowAction::Copy => "Copy",
@@ -81,6 +158,9 @@ pub fn key_row_action_label(action: KeyRowAction) -> String {
     }
     .to_owned()
 }
+
+/// The title of the alert the curves button brings when no key is selected to show.
+pub const NO_KEY_TO_EASE: &str = "Select a keyframe to change its curve.";
 
 /// The header over a layer's own rows (shown while it or its row has effects).
 fn kind_name(l: &DrawingLayer) -> &'static str {
@@ -117,13 +197,31 @@ pub const KEY_ROWS: [(&str, &[&str]); 4] = [
     ("Opacity", &[keyframes::OPACITY]),
 ];
 
-/// The camera's property rows: Position, Rotation and Scale.
-fn camera_key_rows() -> Vec<(String, Vec<String>)> {
-    KEY_ROWS
-        .iter()
-        .take(3)
-        .map(|(label, ids)| ((*label).to_owned(), ids.iter().map(|c| (*c).to_owned()).collect()))
-        .collect()
+/// Whether `keys` keep their position as Position X and Position Y (Expand X and Y): a channel of
+/// either, even without keys, while Position itself has none.
+pub(super) fn position_split(keys: &Keyframes) -> bool {
+    keys.channel(keyframes::POSITION).is_none()
+        && keys.channels.iter().any(|c| c.id == keyframes::POSITION_X || c.id == keyframes::POSITION_Y)
+}
+
+/// The transform's rows (`take` of Position, Rotation, Scale and Opacity), Position as Position X
+/// and Position Y when `split`.
+fn transform_rows(take: usize, split: bool) -> Vec<(String, Vec<String>)> {
+    let mut rows = Vec::new();
+    for (label, ids) in KEY_ROWS.iter().take(take) {
+        if split && **ids == [keyframes::POSITION] {
+            rows.push(("Position X".to_owned(), vec![keyframes::POSITION_X.to_owned()]));
+            rows.push(("Position Y".to_owned(), vec![keyframes::POSITION_Y.to_owned()]));
+        } else {
+            rows.push(((*label).to_owned(), ids.iter().map(|c| (*c).to_owned()).collect()));
+        }
+    }
+    rows
+}
+
+/// The camera's property rows: Position (or Position X and Y), Rotation and Scale.
+fn camera_key_rows(keys: Option<&Keyframes>) -> Vec<(String, Vec<String>)> {
+    transform_rows(3, keys.is_some_and(position_split))
 }
 
 /// The property rows `layer` shows, top to bottom: their names and the channels each stands for.
@@ -133,7 +231,7 @@ fn camera_key_rows() -> Vec<(String, Vec<String>)> {
 /// Stroke Color, Stroke Width and Trim.
 fn key_row_specs(layer: Option<&DrawingLayer>) -> Vec<(String, Vec<String>)> {
     let own = |label: &str, ids: &[&str]| (label.to_owned(), ids.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
-    let mut rows: Vec<(String, Vec<String>)> = KEY_ROWS.iter().map(|(label, ids)| own(label, ids)).collect();
+    let mut rows = transform_rows(KEY_ROWS.len(), layer.is_some_and(|l| position_split(&l.keyframes)));
     let Some(layer) = layer else { return rows };
     if let Some(art) = &layer.path {
         if layer.keyframes.channel(path_layer::LEGACY_PATH).is_some() {
@@ -187,8 +285,12 @@ pub struct KeyRowInfo {
     /// The header on the line above it (the first row of an effect's rows: the effect's name; of
     /// the layer's own while effects' rows are shown: its kind).
     pub header: Option<String>,
+    /// Its header is selected (with every row under it).
+    pub header_selected: bool,
     /// The line it is on under the selected row, headers counted (a row is a line tall).
     pub line: u32,
+    /// Its "×" shows (it hides the row): on every row while there are two lines or more.
+    pub closable: bool,
 }
 
 /// The property rows and keys selected in keyframe mode.
@@ -196,6 +298,8 @@ pub struct KeyRowInfo {
 pub(super) struct KeyPick {
     /// The row tapped last (its label's menu acts on it), one of `rows`.
     pub row: Option<usize>,
+    /// `row`'s header was tapped last (its menu acts on the header and every row under it).
+    pub header: bool,
     /// Every selected row (by place among the rows shown), while the timeline row they were
     /// selected under (`rows_on`, its id) is the selected one.
     pub rows: BTreeSet<usize>,
@@ -346,9 +450,14 @@ impl Editor {
     /// in hand; one without rows shows nothing), then the layer's own, headed with its kind while
     /// it or its row has effects. With Only Show Properties of the Selected Effect on and the
     /// layer's own effect selected, that effect's rows alone, unheaded. Open groups show their rows
-    /// in their place.
+    /// in their place. Rows hidden under the selected timeline row are left out (a hidden group with
+    /// its rows, a hidden header with its section), and a section left without rows loses its header.
     fn key_specs(&self) -> Vec<KeySpec> {
         let mut out = Vec::new();
+        let hidden = self.key_hidden_here();
+        let hides = |owner: Option<Id>, section: &Option<String>| {
+            section.is_some() && hidden.contains(&KeyTrack::header(owner))
+        };
         let camera = self.keyed_camera().is_some();
         let row_id = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id);
         let bones = self.bone_key_specs();
@@ -364,62 +473,77 @@ impl Editor {
                     continue;
                 }
                 let host = RigHost { row, effect: e.id };
-                let first = out.len();
+                let section = alone.is_none().then(|| default_name(e.kind.file_kind()).to_owned());
+                if hides(Some(e.id), &section) {
+                    continue;
+                }
                 match bones.as_ref().filter(|(h, _)| *h == host) {
                     Some((_, rows)) => {
                         for (label, channels) in rows.iter().cloned() {
-                            let rig = Some(host);
-                            out.push(KeySpec { label, channels, rig, header: None, group: None, parent: None });
+                            out.push(KeySpec::plain(label, channels, Some(host), Some(e.id), &section));
                         }
                     }
-                    None => self.push_entries(&mut out, &e.kind.timeline(), Some(host), (row_id, e.id), None),
-                }
-                if alone.is_none()
-                    && let Some(s) = out.get_mut(first)
-                {
-                    s.header = Some(default_name(e.kind.file_kind()).to_owned());
+                    None => {
+                        let entries = e.kind.timeline();
+                        self.push_entries(&mut out, &entries, Some(host), (row_id, e.id), (None, &section), &hidden);
+                    }
                 }
             }
         }
-        if alone.is_some() {
-            return out;
+        if alone.is_none() {
+            let (own, kind, owner) = if camera {
+                (camera_key_rows(self.keyed().map(|(k, _)| k)), "Camera Layer", row_id)
+            } else {
+                let l = self.keyed_layer().map(|(l, _)| l);
+                (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
+            };
+            let section = effects.then(|| kind.to_owned());
+            if !hides(owner, &section) {
+                for (label, channels) in own {
+                    match owner.filter(|_| label == "Scale" && channels.len() == 2) {
+                        Some(id) => {
+                            self.push_entries(&mut out, &[scale_group()], None, (row_id, id), (None, &section), &hidden)
+                        }
+                        None => out.push(KeySpec::plain(label, channels, None, owner, &section)),
+                    }
+                }
+            }
         }
-        let (own, kind, owner) = if camera {
-            let id = row_id;
-            (camera_key_rows(), "Camera Layer", id)
-        } else {
-            let l = self.keyed_layer().map(|(l, _)| l);
-            (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
-        };
-        for (k, (label, channels)) in own.into_iter().enumerate() {
-            let header = (effects && k == 0).then(|| kind.to_owned());
-            let first = out.len();
-            match owner.filter(|_| label == "Scale" && channels.len() == 2) {
-                Some(owner) => self.push_entries(&mut out, &[scale_group()], None, (row_id, owner), None),
-                None => out.push(KeySpec { label, channels, rig: None, header: None, group: None, parent: None }),
-            }
-            if let Some(s) = out.get_mut(first) {
-                s.header = header;
-            }
+        out.retain(|s| !hidden.contains(&s.track()));
+        // each section's header over its first row left
+        let mut last = None;
+        for s in &mut out {
+            s.header = if last != Some(s.owner) { s.section.clone() } else { None };
+            last = Some(s.owner);
         }
         out
     }
 
+    /// The rows hidden under the selected timeline row.
+    fn key_hidden_here(&self) -> BTreeSet<KeyTrack> {
+        self.timeline_row_id().and_then(|id| self.key_hidden.get(&id)).cloned().unwrap_or_default()
+    }
+
     /// Adds the rows of `entries` (an effect's, `rig`, or the layer's own) to `out`: a group that
     /// is open (under timeline row `row`, belonging to `owner`) as its own rows, else one row; each
-    /// row from an open group knowing it as its `parent`.
+    /// row from an open group knowing it as its `parent`; in the section headed `section`. A group
+    /// `hidden` holds is left out with what it holds.
     fn push_entries(
         &self,
         out: &mut Vec<KeySpec>,
         entries: &[TimelineEntry],
         rig: Option<RigHost>,
         (row, owner): (Option<Id>, Id),
-        parent: Option<KeyGroup>,
+        (parent, section): (Option<KeyGroup>, &Option<String>),
+        hidden: &BTreeSet<KeyTrack>,
     ) {
         for e in entries {
+            if e.opens() && hidden.contains(&KeyTrack { owner: Some(owner), id: e.id.clone() }) {
+                continue;
+            }
             let group = row.filter(|_| e.opens()).map(|row| KeyGroup { row, owner, id: e.id.clone() });
             if let Some(g) = group.as_ref().filter(|g| self.key_groups_open.contains(*g)) {
-                self.push_entries(out, &e.children, rig, (row, owner), Some(g.clone()));
+                self.push_entries(out, &e.children, rig, (row, owner), (Some(g.clone()), section), hidden);
                 continue;
             }
             out.push(KeySpec {
@@ -429,6 +553,8 @@ impl Editor {
                 header: None,
                 group,
                 parent: parent.clone(),
+                owner: Some(owner),
+                section: section.clone(),
             });
         }
     }
@@ -531,9 +657,11 @@ impl Editor {
         }
         let picked = self.picked_keys();
         let rows = self.picked_rows();
+        let header_picked = self.key_pick.row.filter(|r| self.key_pick.header && rows.contains(r));
         let drag = self.key_drag_now();
         let mut line = 0;
-        self.key_specs()
+        let mut out: Vec<KeyRowInfo> = self
+            .key_specs()
             .into_iter()
             .enumerate()
             .map(|(i, KeySpec { label, channels, rig, header, .. })| {
@@ -567,9 +695,17 @@ impl Editor {
                     .collect();
                 picked.sort_unstable();
                 picked.dedup();
-                KeyRowInfo { label, keys, selected: rows.contains(&i), picked, header, line: at }
+                let header_selected = header.is_some() && header_picked == Some(i);
+                let selected = rows.contains(&i);
+                KeyRowInfo { label, keys, selected, picked, header, header_selected, line: at, closable: false }
             })
-            .collect()
+            .collect();
+        // the "×" on every row while there are two lines or more
+        let closable = line >= 2;
+        for r in &mut out {
+            r.closable = closable;
+        }
+        out
     }
 
     /// The selected timeline row's id.
@@ -598,6 +734,7 @@ impl Editor {
     /// Selects property rows `rows` (under the selected timeline row), `row` the one tapped last.
     pub(super) fn set_picked_rows(&mut self, row: Option<usize>, rows: BTreeSet<usize>) {
         self.key_pick.row = row;
+        self.key_pick.header = false;
         self.key_pick.rows = rows;
         self.key_pick.rows_on = self.timeline_row_id();
     }
@@ -637,6 +774,7 @@ impl Editor {
         let due = self.picked_rows().contains(&row);
         if due {
             self.key_pick.row = Some(row);
+            self.key_pick.header = false;
         } else {
             self.key_row_step(row);
         }
@@ -644,36 +782,77 @@ impl Editor {
         due
     }
 
-    /// What the row's menu offers (the row tapped last), in its groups: Collapse Property Group on
-    /// a row from an open group, Expand Property Group on a group's row; Copy, and Paste while
-    /// copied keys fit a selected row; Delete Keyframes.
+    /// A tap on the header over property row `row`: it and every row under it become the selected
+    /// rows (the keys kept); on the header selected so, its menu is due (true).
+    pub fn tap_key_header(&mut self, row: usize) -> bool {
+        let specs = self.key_specs();
+        let Some(owner) = specs.get(row).filter(|s| s.header.is_some()).map(|s| s.owner) else { return false };
+        let under: BTreeSet<usize> =
+            specs.iter().enumerate().filter(|(_, s)| s.owner == owner).map(|(i, _)| i).collect();
+        let due = self.key_pick.header && self.key_pick.row == Some(row) && self.picked_rows() == under;
+        if !due {
+            self.set_picked_rows(Some(row), under);
+            self.key_pick.header = true;
+        }
+        self.changed();
+        due
+    }
+
+    /// What the row's menu offers (the row or header tapped last), in its groups: Hide, Show All
+    /// Properties while rows are hidden under the timeline row, then on a row Expand X and Y on a
+    /// Position, Collapse X and Y on Position X or Y while they can be one again, else Collapse
+    /// Property Group on a row from an open group and Expand Property Group on a group's row; Copy,
+    /// and Paste while copied keys fit a selected row; Delete Keyframes.
     pub fn key_row_menu(&self) -> Vec<Vec<KeyRowAction>> {
         let Some(spec) = self.key_pick.row.and_then(|r| self.key_specs().into_iter().nth(r)) else {
             return Vec::new();
         };
-        let mut first = Vec::new();
-        if spec.parent.is_some() {
-            first.push(KeyRowAction::CollapseGroup);
+        let mut first = vec![KeyRowAction::Hide];
+        if !self.key_hidden_here().is_empty() {
+            first.push(KeyRowAction::ShowAllProperties);
         }
-        if spec.group.is_some() {
-            first.push(KeyRowAction::ExpandGroup);
+        if !self.key_pick.header {
+            let own = spec.rig.is_none();
+            match spec.channels.as_slice() {
+                [c] if own && c == keyframes::POSITION => first.push(KeyRowAction::ExpandXY),
+                [c] if own && (c == keyframes::POSITION_X || c == keyframes::POSITION_Y) => {
+                    if self.can_collapse_xy() {
+                        first.push(KeyRowAction::CollapseXY);
+                    }
+                }
+                _ => {
+                    if spec.parent.is_some() {
+                        first.push(KeyRowAction::CollapseGroup);
+                    }
+                    if spec.group.is_some() {
+                        first.push(KeyRowAction::ExpandGroup);
+                    }
+                }
+            }
         }
         let mut clip = vec![KeyRowAction::Copy];
         if self.can_paste_keys() {
             clip.push(KeyRowAction::Paste);
         }
-        let mut groups = vec![first, clip, vec![KeyRowAction::DeleteKeyframes]];
-        groups.retain(|g| !g.is_empty());
-        groups
+        vec![first, clip, vec![KeyRowAction::DeleteKeyframes]]
     }
 
-    /// Runs the row's menu action. Opening or closing a group selects the row in its place alone
-    /// (not an undo step); Copy takes every key of every selected row; Paste and Delete Keyframes
-    /// (every key of every selected row) are one undo step each.
+    /// Runs the row's menu action. Hide and Show All Properties change what shows, not the
+    /// project; opening or closing a group selects the row in its place alone (not an undo step);
+    /// Expand and Collapse X and Y are an undo step each, selecting the row in its place; Copy takes
+    /// every key of every selected row; Paste and Delete Keyframes (every key of every selected row)
+    /// are one undo step each.
     pub fn key_row_action(&mut self, action: KeyRowAction) -> bool {
         let Some(row) = self.key_pick.row else { return false };
         let Some(spec) = self.key_specs().into_iter().nth(row) else { return false };
         match action {
+            KeyRowAction::Hide => {
+                let track = if self.key_pick.header { KeyTrack::header(spec.owner) } else { spec.track() };
+                self.hide_key_track(track)
+            }
+            KeyRowAction::ShowAllProperties => self.show_all_key_rows(),
+            KeyRowAction::ExpandXY => self.expand_xy(),
+            KeyRowAction::CollapseXY => self.collapse_xy(),
             KeyRowAction::ExpandGroup => {
                 let Some(g) = spec.group else { return false };
                 self.key_groups_open.insert(g);
@@ -698,25 +877,228 @@ impl Editor {
             KeyRowAction::DeleteKeyframes => {
                 let specs = self.picked_specs();
                 let done = self.edit_rows_keys(&rigs_of_picked(&specs), |rig, keys, _| {
-                    let before = keys.channels.len();
                     let gone: Vec<&String> =
                         specs.iter().filter(|(_, s)| s.rig == rig).flat_map(|(_, s)| &s.channels).collect();
-                    keys.channels.retain(|c| !gone.contains(&&c.id));
-                    keys.channels.len() != before
+                    let mut changed = false;
+                    for c in keys.channels.iter_mut().filter(|c| gone.contains(&&c.id)) {
+                        changed |= !c.keys.is_empty();
+                        c.keys.clear();
+                    }
+                    prune(keys);
+                    changed
                 });
                 if done {
                     self.key_pick.keys.clear();
+                    self.keys_settled();
                 }
                 done
             }
         }
     }
 
+    /// The rows and keys selected now are those the undo step just taken brings back when redone
+    /// (for a change of the selection that follows the step).
+    pub(super) fn keys_settled(&mut self) {
+        let now = self.keys_now();
+        if let Some(step) = self.history.last_undo_mut() {
+            step.keys_other = Some(now);
+        }
+    }
+
+    /// The "×" of property row `row`: the row hidden. Whether it was shown.
+    pub fn hide_key_row(&mut self, row: usize) -> bool {
+        let Some(track) = self.key_specs().get(row).map(KeySpec::track) else { return false };
+        self.hide_key_track(track)
+    }
+
+    /// Hides `track` under the selected timeline row (it leaves the selection; the others stay).
+    fn hide_key_track(&mut self, track: KeyTrack) -> bool {
+        let Some(at) = self.timeline_row_id() else { return false };
+        let before = self.key_tracks();
+        if !self.key_hidden.entry(at).or_default().insert(track) {
+            return false;
+        }
+        self.follow_key_rows(&before);
+        self.changed();
+        true
+    }
+
+    /// Show All Properties: every row hidden under the selected timeline row shown again.
+    pub fn show_all_key_rows(&mut self) -> bool {
+        self.show_all_key_rows_of(self.layer)
+    }
+
+    /// The row menu's Show All Properties: every property row hidden under timeline row `index`
+    /// shown again (the selection following).
+    pub(crate) fn show_all_key_rows_of(&mut self, index: usize) -> bool {
+        let Some(row) = self.clip().and_then(|c| c.layers.get(index)).map(|r| r.id) else { return false };
+        let before = self.key_tracks();
+        if self.key_hidden.remove(&row).is_none_or(|h| h.is_empty()) {
+            return false;
+        }
+        self.follow_key_rows(&before);
+        self.changed();
+        true
+    }
+
+    /// Whether property rows are hidden under timeline row `index` (its menu offers Show All
+    /// Properties).
+    pub(crate) fn key_rows_hidden_under(&self, index: usize) -> bool {
+        let row = self.clip().and_then(|c| c.layers.get(index)).map(|r| r.id);
+        row.and_then(|id| self.key_hidden.get(&id)).is_some_and(|h| !h.is_empty())
+    }
+
+    /// Keyframe mode's hidden rows and open groups as the project file keeps them, by row.
+    pub(super) fn kept_tracks(&self) -> (KeptRows, KeptRows) {
+        let mut hidden: KeptRows = self
+            .key_hidden
+            .iter()
+            .map(|(row, set)| {
+                let kept = set.iter().filter_map(|t| Some(KeptTrack { owner: t.owner?, channel: t.id.clone() }));
+                (*row, kept.collect::<Vec<_>>())
+            })
+            .filter(|(_, t)| !t.is_empty())
+            .collect();
+        hidden.sort();
+        let mut open: std::collections::BTreeMap<Id, Vec<KeptTrack>> = std::collections::BTreeMap::new();
+        for g in &self.key_groups_open {
+            open.entry(g.row).or_default().push(KeptTrack { owner: g.owner, channel: g.id.clone() });
+        }
+        let open = open
+            .into_iter()
+            .map(|(row, mut t)| {
+                t.sort();
+                (row, t)
+            })
+            .collect();
+        (hidden, open)
+    }
+
+    /// Takes keyframe mode's hidden rows and open groups from a project file's.
+    pub(super) fn take_kept_tracks(&mut self, hidden: &KeptRows, open: &KeptRows) {
+        self.key_hidden = hidden
+            .iter()
+            .map(|(row, t)| {
+                (*row, t.iter().map(|k| KeyTrack { owner: Some(k.owner), id: k.channel.clone() }).collect())
+            })
+            .collect();
+        self.key_groups_open = open
+            .iter()
+            .flat_map(|(row, t)| t.iter().map(|k| KeyGroup { row: *row, owner: k.owner, id: k.channel.clone() }))
+            .collect();
+    }
+
+    /// What each property row shown is, in their order.
+    pub(super) fn key_tracks(&self) -> Vec<KeyTrack> {
+        self.key_specs().iter().map(KeySpec::track).collect()
+    }
+
+    /// The rows and keys selected when the rows shown were `before` follow their rows to where
+    /// they show now (those no longer shown let go).
+    pub(super) fn follow_key_rows(&mut self, before: &[KeyTrack]) {
+        let now = self.key_tracks();
+        if now == before {
+            return;
+        }
+        let to = |i: usize| before.get(i).and_then(|t| now.iter().position(|n| n == t));
+        let p = &mut self.key_pick;
+        p.row = p.row.and_then(to);
+        p.header &= p.row.is_some();
+        p.rows = p.rows.iter().filter_map(|r| to(*r)).collect();
+        p.keys = p.keys.iter().filter_map(|(r, l)| to(*r).map(|r| (r, *l))).collect();
+        p.menu = None;
+    }
+
+    /// Whether the keys keyframe mode shows keep Position X and Position Y that can be one
+    /// Position again: both there, keeping numbers, their keys on the same frames with the same
+    /// easings.
+    fn can_collapse_xy(&self) -> bool {
+        let Some((keys, _)) = self.keyed() else { return false };
+        let find = |id: &str| keys.channels.iter().find(|c| c.id == id);
+        let (Some(x), Some(y)) = (find(keyframes::POSITION_X), find(keyframes::POSITION_Y)) else { return false };
+        x.kind == keyframes::FLOAT
+            && y.kind == keyframes::FLOAT
+            && x.keys.len() == y.keys.len()
+            && x.keys.iter().zip(&y.keys).all(|(a, b)| a.frame == b.frame && a.easing == b.easing)
+    }
+
+    /// Expand X and Y: the Position's keys made Position X's and Position Y's (the same frames and
+    /// easings, the motion path's handles left out), both kept even without keys. One undo step;
+    /// Position X selected alone.
+    fn expand_xy(&mut self) -> bool {
+        let done = self.edit_rows_keys(&[None], |_, keys, _| {
+            if position_split(keys) {
+                return false;
+            }
+            let pos = keys.channels.iter().position(|c| c.id == keyframes::POSITION);
+            let taken = pos.map(|i| keys.channels.remove(i));
+            let mut x = keyframes::Channel::new(keyframes::POSITION_X, keyframes::FLOAT);
+            let mut y = keyframes::Channel::new(keyframes::POSITION_Y, keyframes::FLOAT);
+            for k in taken.iter().flat_map(|c| &c.keys) {
+                if let KeyValue::Point { at, .. } = k.value {
+                    let easing = k.easing.clone();
+                    x.keys.push(keyframes::Key {
+                        frame: k.frame,
+                        value: KeyValue::Float(at.x),
+                        easing: easing.clone(),
+                    });
+                    y.keys.push(keyframes::Key { frame: k.frame, value: KeyValue::Float(at.y), easing });
+                }
+            }
+            keys.channels.retain(|c| c.id != keyframes::POSITION_X && c.id != keyframes::POSITION_Y);
+            let at = pos.unwrap_or(keys.channels.len()).min(keys.channels.len());
+            keys.channels.insert(at, y);
+            keys.channels.insert(at, x);
+            true
+        });
+        if done {
+            let x = self.key_specs().iter().position(|s| s.rig.is_none() && s.channels == [keyframes::POSITION_X]);
+            self.pick_key_row(x);
+            self.keys_settled();
+        }
+        done
+    }
+
+    /// Collapse X and Y: Position X's and Position Y's keys made the Position's again (each key a
+    /// point without handles). One undo step; Position selected alone.
+    fn collapse_xy(&mut self) -> bool {
+        if !self.can_collapse_xy() {
+            return false;
+        }
+        let done = self.edit_rows_keys(&[None], |_, keys, _| {
+            let find = |id: &str| keys.channels.iter().find(|c| c.id == id).cloned();
+            let (Some(x), Some(y)) = (find(keyframes::POSITION_X), find(keyframes::POSITION_Y)) else { return false };
+            let at = keys
+                .channels
+                .iter()
+                .position(|c| c.id == keyframes::POSITION_X || c.id == keyframes::POSITION_Y)
+                .unwrap_or(0);
+            let mut pos = keyframes::Channel::new(keyframes::POSITION, keyframes::POINT);
+            for (a, b) in x.keys.iter().zip(&y.keys) {
+                let (KeyValue::Float(px), KeyValue::Float(py)) = (&a.value, &b.value) else { continue };
+                let value = KeyValue::Point { at: Vec2::new(*px, *py), inward: Vec2::ZERO, outward: Vec2::ZERO };
+                pos.keys.push(keyframes::Key { frame: a.frame, value, easing: a.easing.clone() });
+            }
+            keys.channels.retain(|c| c.id != keyframes::POSITION_X && c.id != keyframes::POSITION_Y);
+            if !pos.keys.is_empty() {
+                keys.channels.insert(at.min(keys.channels.len()), pos);
+            }
+            true
+        });
+        if done {
+            let p = self.key_specs().iter().position(|s| s.rig.is_none() && s.channels == [keyframes::POSITION]);
+            self.pick_key_row(p);
+            self.keys_settled();
+        }
+        done
+    }
+
     /// Selects property row `row` alone (no key), or none.
     pub fn pick_key_row(&mut self, row: Option<usize>) {
         let row = row.filter(|r| *r < self.key_specs().len());
         let rows: BTreeSet<usize> = row.into_iter().collect();
-        if self.key_pick.row != row || self.picked_rows() != rows || !self.key_pick.keys.is_empty() {
+        let differs = self.key_pick.row != row || self.key_pick.header || self.picked_rows() != rows;
+        if differs || !self.key_pick.keys.is_empty() {
             self.set_picked_rows(row, rows);
             self.key_pick.keys.clear();
             self.changed();
@@ -740,6 +1122,33 @@ impl Editor {
         self.picked_rows().iter().any(|r| *r < n)
     }
 
+    /// The curves button: true when the easing popover opens (a selected key's curve to show, or a
+    /// selected row's key on the current frame); with no row selected nothing happens; else the
+    /// alert saying no keyframe is selected comes up.
+    pub fn open_curves(&mut self) -> bool {
+        if !self.key_picked() {
+            return false;
+        }
+        if self.picked_easing().is_some() {
+            return true;
+        }
+        self.curves_alert = true;
+        self.changed();
+        false
+    }
+
+    /// The alert the curves button brought, while it is up: its title.
+    pub fn curves_alert(&self) -> Option<&'static str> {
+        self.curves_alert.then_some(NO_KEY_TO_EASE)
+    }
+
+    /// The alert's OK.
+    pub fn dismiss_curves_alert(&mut self) {
+        if std::mem::take(&mut self.curves_alert) {
+            self.changed();
+        }
+    }
+
     /// Add Keyframe: a key on the current frame in every selected row's channels, holding the value
     /// there. One undo step; the selected keys are let go (the layer has more).
     pub fn add_keyframe(&mut self) -> bool {
@@ -761,6 +1170,7 @@ impl Editor {
         });
         if done {
             self.key_pick.keys.clear();
+            self.keys_settled();
         }
         done
     }
@@ -784,11 +1194,12 @@ impl Editor {
                     }
                 }
             }
-            keys.channels.retain(|c| !c.keys.is_empty());
+            prune(keys);
             changed
         });
         if done {
             self.key_pick.keys.clear();
+            self.keys_settled();
         }
         done
     }
@@ -904,6 +1315,12 @@ fn rigs_of(specs: &[KeySpec]) -> Vec<Option<RigHost>> {
 /// The keys' containers of selected rows, each once.
 fn rigs_of_picked(specs: &[(usize, KeySpec)]) -> Vec<Option<RigHost>> {
     rigs_in(specs.iter().map(|(_, s)| s.rig))
+}
+
+/// Drops the channels left without keys, but Position X's and Position Y's (they keep the position
+/// split while empty).
+pub(super) fn prune(keys: &mut Keyframes) {
+    keys.channels.retain(|c| !c.keys.is_empty() || c.id == keyframes::POSITION_X || c.id == keyframes::POSITION_Y);
 }
 
 /// A path layer whose keys changed draws its picture again (for the frame it shows).
@@ -1131,8 +1548,12 @@ mod tests {
         assert!(e.add_effect(false, effects::DROP_SHADOW));
         assert!(e.add_effect(false, effects::WARP));
         let labels = |e: &Editor| e.key_rows().into_iter().map(|r| r.label).collect::<Vec<_>>();
-        // the row's own items, then Copy and Delete Keyframes
-        let menu = |first: Vec<A>| vec![first, vec![A::Copy], vec![A::DeleteKeyframes]];
+        // Hide and the row's own items, then Copy and Delete Keyframes
+        let menu = |own: Vec<A>| {
+            let mut first = vec![A::Hide];
+            first.extend(own);
+            vec![first, vec![A::Copy], vec![A::DeleteKeyframes]]
+        };
         // a tap picks the shadow's Offset; a second tap opens its menu
         assert!(!e.tap_key_row(3));
         assert!(e.tap_key_row(3));

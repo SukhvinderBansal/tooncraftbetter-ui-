@@ -2254,6 +2254,29 @@ impl Reader {
                 (per.is_object() && self.project.symbols.iter().any(|s| s.clip.id == id)).then(|| (id, view_of(per)))
             })
             .collect();
+        // keyframe mode's hidden rows and open groups: pairs of a row's UUID and its tracks (`l`, `c`),
+        // those naming what isn't here left out
+        let tracks = |key: &str| -> Vec<(Id, Vec<super::KeptTrack>)> {
+            array_at(e, key)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter_map(|[row, list]| {
+                    let row = *by_uuid.get(row.as_str()?)?;
+                    let kept: Vec<super::KeptTrack> = list
+                        .as_array()?
+                        .iter()
+                        .filter_map(|t| {
+                            let owner = *by_uuid.get(str_at(t, "l")?)?;
+                            Some(super::KeptTrack { owner, channel: str_at(t, "c")?.to_owned() })
+                        })
+                        .collect();
+                    (!kept.is_empty()).then_some((row, kept))
+                })
+                .collect()
+        };
+        st.hidden_tracks = tracks("hC");
+        st.open_tracks = tracks("eC");
         let open_view = st.scene_views.get(st.scene).copied().unwrap_or_else(|| view_of(e));
         st.onion_enabled = open_view.onion_enabled;
         st.looping = open_view.looping;

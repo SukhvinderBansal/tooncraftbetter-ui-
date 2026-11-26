@@ -109,6 +109,38 @@ impl Session {
         self.edit(|e| e.tap_key_row(row as usize))
     }
 
+    /// A tap on the header over property row `row`: it and the rows under it selected; true when
+    /// it was selected so already (its menu opens).
+    pub fn tap_key_header(&self, row: u32) -> bool {
+        self.edit(|e| e.tap_key_header(row as usize))
+    }
+
+    /// The "×" of property row `row`: the row hidden (until Show All Properties).
+    pub fn hide_key_row(&self, row: u32) -> bool {
+        self.edit(|e| e.hide_key_row(row as usize))
+    }
+
+    /// Show All Properties: every property row hidden under the selected row shown again.
+    pub fn show_all_key_rows(&self) -> bool {
+        self.edit(|e| e.show_all_key_rows())
+    }
+
+    /// The curves button: true when the easing popover opens; else, with a row selected, the alert
+    /// saying no keyframe is selected comes up ([`Session::curves_alert`]).
+    pub fn open_curves(&self) -> bool {
+        self.edit(|e| e.open_curves())
+    }
+
+    /// The curves button's alert while it is up: its title (one button, OK).
+    pub fn curves_alert(&self) -> Option<String> {
+        self.edit(|e| e.curves_alert().map(str::to_owned))
+    }
+
+    /// The curves button's alert's OK.
+    pub fn dismiss_curves_alert(&self) {
+        self.edit(|e| e.dismiss_curves_alert());
+    }
+
     /// What the picked property row's menu offers, in its groups.
     pub fn key_row_menu(&self) -> Vec<Vec<crate::editor::KeyRowAction>> {
         self.edit(|e| e.key_row_menu())

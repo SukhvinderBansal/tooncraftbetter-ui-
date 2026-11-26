@@ -2181,9 +2181,8 @@ impl Rule<'_> {
     /// A move: the position channel (keeping a key's motion path handles), or across and down
     /// where only those are keyed, or the plain position.
     fn position(&self, t: &mut Transform, k: &mut Keyframes, p: Vec2) {
-        let split = k.channel(keyframes::POSITION).is_none()
-            && (k.channel(keyframes::POSITION_X).is_some() || k.channel(keyframes::POSITION_Y).is_some());
-        if split {
+        // Position X and Position Y kept apart (Expand X and Y), even while they have no keys
+        if super::keys::position_split(k) {
             self.float(t, k, keyframes::POSITION_X, p.x, |t, v| t.position.x = v);
             self.float(t, k, keyframes::POSITION_Y, p.y, |t, v| t.position.y = v);
             return;

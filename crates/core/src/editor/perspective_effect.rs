@@ -316,7 +316,7 @@ impl Editor {
         });
         match existing {
             Some(id) => {
-                self.effect_pick = Some(id);
+                self.set_effect_pick(Some(id));
                 self.perspective_picked();
                 true
             }

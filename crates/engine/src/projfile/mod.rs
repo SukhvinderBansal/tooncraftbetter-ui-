@@ -96,6 +96,18 @@ pub struct EditState {
     /// What each symbol clip keeps of its own, by its clip's id: those opened (one never opened
     /// starts as a new scene does).
     pub symbol_views: Vec<(crate::project::Id, SceneView)>,
+    /// Keyframe mode's property rows hidden (`hC`) and groups of them opened (`eC`), by the
+    /// timeline row they show under: each a [`KeptTrack`].
+    pub hidden_tracks: Vec<(crate::project::Id, Vec<KeptTrack>)>,
+    pub open_tracks: Vec<(crate::project::Id, Vec<KeptTrack>)>,
+}
+
+/// A property row of keyframe mode as the file names it: whose keys (an effect's, or the layer's
+/// shown under the row) and the channel, group or header (`property_group`) it is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeptTrack {
+    pub owner: crate::project::Id,
+    pub channel: String,
 }
 
 /// What each scene keeps of its own in the editor: whether the onion skin shows, its loop,
@@ -172,6 +184,8 @@ impl Default for EditState {
             minutes_open: 0,
             scene_views: Vec::new(),
             symbol_views: Vec::new(),
+            hidden_tracks: Vec::new(),
+            open_tracks: Vec::new(),
         }
     }
 }

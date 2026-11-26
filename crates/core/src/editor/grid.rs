@@ -37,7 +37,7 @@ use super::groups::{LockedGroup, Refused};
 use super::keys::KeyDrag;
 use super::reorder::{
     ANIMATION_SECONDS, CANCEL_DRIFT, HOLD_SECONDS, HOLD_SLOP, LIFT_SCALE, LayerList, START_DISTANCE, ease_in,
-    ease_in_out, jitter, progress,
+    ease_in_out, ease_out, jitter, progress, spring,
 };
 use crate::{DrawingAction, chrome};
 
@@ -53,6 +53,31 @@ pub const LANDING_ALPHA: f32 = 0.5;
 /// deeper the faster: this many units a second for each unit of depth.
 pub const AUTO_SCROLL_BAND: f32 = 80.0;
 pub const AUTO_SCROLL_SPEED: f32 = 6.25;
+
+/// A key held down in keyframe mode shrinks to this, over [`KEY_PRESS_SECONDS`] (easing out); let go,
+/// it springs back over [`KEY_RELEASE_SECONDS`] (damped [`KEY_RELEASE_DAMPING`]).
+pub const KEY_PRESS_SCALE: f32 = 0.8;
+pub const KEY_PRESS_SECONDS: f64 = 0.15;
+pub const KEY_RELEASE_SECONDS: f64 = 0.2;
+pub const KEY_RELEASE_DAMPING: f32 = 0.9;
+
+/// The key held down (or springing back after): property row `row`'s key shown on scene frame
+/// `frame`, its diamond `scale` times its size about its middle.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct KeyPress {
+    pub row: u32,
+    pub frame: u32,
+    pub scale: f32,
+}
+
+/// A key let go, springing back from `from` since `since`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct KeyRelease {
+    row: usize,
+    frame: u32,
+    from: f32,
+    since: f64,
+}
 
 /// A rectangle in the grid (x, y its top left).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -119,6 +144,8 @@ pub struct GridView {
     pub auto_scroll: f32,
     /// Something is still changing (or waiting for the lift): draw again next frame.
     pub animating: bool,
+    /// The key held down, or springing back after it was let go.
+    pub key_press: Option<KeyPress>,
 }
 
 /// Where to open the drawing menu after a tap: over frame `frame`'s column, at height `y` (grid
@@ -229,6 +256,8 @@ pub(crate) struct GridState {
     pub menu: Option<(usize, Id)>,
     /// A pinch on the frames: the frame width it started from.
     pub pinch: Option<f32>,
+    /// A key let go, springing back.
+    pub key_release: Option<KeyRelease>,
 }
 
 /// The least share of its starting frame width a pinch on the frames scales it to.
@@ -476,6 +505,7 @@ impl Editor {
             }
             _ => None,
         };
+        self.grid.key_release = None;
         self.grid.press = Some(GridPress {
             start: at,
             at,
@@ -762,6 +792,7 @@ impl Editor {
     /// to the frame under the pointer) or go back.
     pub fn grid_release(&mut self, now: f64) -> Option<DrawingMenuAt> {
         self.grid_advance(now);
+        self.release_key(now);
         let p = self.grid.press.as_ref()?;
         let (start, at, fw, pressed) = (p.start, p.at, p.frame_width, p.pressed);
         match p.phase.clone() {
@@ -834,6 +865,12 @@ impl Editor {
 
     /// The system took the press away: a lifted cell settles back, dragged ones go back.
     pub fn grid_cancel(&mut self, now: f64) {
+        // a key held springs back where it was (dragged ones go back)
+        self.release_key(now);
+        let back = self.grid.press.as_ref().and_then(|p| p.key.as_ref()).map(|k| k.frame);
+        if let (Some(r), Some(frame)) = (self.grid.key_release.as_mut(), back) {
+            r.frame = frame;
+        }
         self.restore_keyframes();
         self.grid.last_tap = None;
         let Some(p) = self.grid.press.as_mut() else { return };
@@ -880,6 +917,41 @@ impl Editor {
         Some(GridCell { row: row as u32, id, group, top, start, length, alpha: 1.0, scale: 1.0 })
     }
 
+    /// The key a press holds down at `now`: its row, where it shows and how far it has shrunk
+    /// (none for a press on anything else, or one that became a scroll or a rectangle).
+    fn key_held(&self, now: f64) -> Option<KeyPress> {
+        let p = self.grid.press.as_ref()?;
+        let k = p.key.as_ref()?;
+        let frame = match &p.phase {
+            Phase::Pressed { boxing: false } | Phase::Lifted { .. } => k.frame,
+            Phase::Dragging(_) if !k.refused => {
+                u32::try_from(i64::from(k.frame) + k.shift).ok().filter(|f| *f >= 1).unwrap_or(k.frame)
+            }
+            Phase::Dragging(_) => k.frame,
+            _ => return None,
+        };
+        let t = ease_out(progress(now, p.pressed, KEY_PRESS_SECONDS));
+        Some(KeyPress { row: k.row as u32, frame, scale: 1.0 + (KEY_PRESS_SCALE - 1.0) * t })
+    }
+
+    /// The key held at `now` starts springing back (the press is over).
+    fn release_key(&mut self, now: f64) {
+        self.grid.key_release =
+            self.key_held(now).map(|k| KeyRelease { row: k.row as usize, frame: k.frame, from: k.scale, since: now });
+    }
+
+    /// The key springing back at `now`, while it does.
+    fn key_springing(&mut self, now: f64) -> Option<KeyPress> {
+        let r = self.grid.key_release?;
+        let t = progress(now, r.since, KEY_RELEASE_SECONDS);
+        if t >= 1.0 {
+            self.grid.key_release = None;
+            return None;
+        }
+        let scale = r.from + (1.0 - r.from) * spring(t, KEY_RELEASE_DAMPING);
+        Some(KeyPress { row: r.row as u32, frame: r.frame, scale })
+    }
+
     /// What the grid shows while pressed at `now` (none once the press and its ending are over).
     pub fn grid_view(&mut self, now: f64) -> Option<GridView> {
         self.grid_advance(now);
@@ -892,7 +964,22 @@ impl Editor {
             self.grid.press = None;
             self.changed();
         }
-        let p = self.grid.press.as_ref()?;
+        let springing = self.key_springing(now);
+        let held = self.key_held(now);
+        let Some(p) = self.grid.press.as_ref() else {
+            return springing.map(|k| GridView {
+                selecting: None,
+                scrolling: false,
+                lifted: None,
+                hidden: Vec::new(),
+                moved: Vec::new(),
+                picture: None,
+                count: 0,
+                auto_scroll: 0.0,
+                animating: true,
+                key_press: Some(k),
+            });
+        };
         let mut view = GridView {
             selecting: None,
             scrolling: false,
@@ -903,6 +990,7 @@ impl Editor {
             count: p.items.len() as u32,
             auto_scroll: 0.0,
             animating: false,
+            key_press: held.or(springing),
         };
         let held = p.held.and_then(|h| self.grid_cell(h.item));
         match &p.phase {
@@ -947,7 +1035,7 @@ impl Editor {
                 view.animating = true;
             }
         }
-        view.animating |= view.auto_scroll != 0.0;
+        view.animating |= view.auto_scroll != 0.0 || springing.is_some();
         Some(view)
     }
 

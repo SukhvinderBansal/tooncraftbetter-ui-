@@ -81,9 +81,12 @@ pub use clip_library::{
 };
 pub use crop::{CropGizmo, CropHandle, CropLabel};
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
-pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
+pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow, KeyPress};
 pub use groups::Refused;
-pub use keys::{KEY_ROWS, KeyMenuAction, KeyRowAction, KeyRowInfo, key_menu_action_label, key_row_action_label};
+pub use keys::{
+    KEY_ROWS, KeyMenuAction, KeyRowAction, KeyRowInfo, KeyTrack, NO_KEY_TO_EASE, key_menu_action_label,
+    key_row_action_label,
+};
 pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
 pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
@@ -197,7 +200,14 @@ struct Snapshot {
     liquify_step: bool,
     /// Where the canvases cropped had their top left then (see [`Editor::origins`]).
     origins: Vec<(Option<Id>, Vec2)>,
+    /// Keyframe mode's rows and keys selected then, and the rows shown then (what each is); and
+    /// those on the step's other side (after it for an undo step, before it for a redo step).
+    keys: KeysThen,
+    keys_other: Option<KeysThen>,
 }
+
+/// Keyframe mode's rows and keys selected at a moment, and the rows shown then (what each is).
+type KeysThen = (keys::KeyPick, Vec<keys::KeyTrack>);
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
 enum Painter {
@@ -551,6 +561,10 @@ pub struct Editor {
     key_pick: keys::KeyPick,
     /// Keyframe mode's groups of rows opened into their rows.
     key_groups_open: std::collections::HashSet<keys::KeyGroup>,
+    /// Keyframe mode's rows hidden, by the timeline row they show under (its id).
+    key_hidden: std::collections::HashMap<Id, std::collections::BTreeSet<keys::KeyTrack>>,
+    /// The "no keyframes selected" alert is up (the curves button with no key to show).
+    curves_alert: bool,
     /// Settings' Only Show Properties of the Selected Effect.
     only_selected_effect: bool,
     auto_keys: bool,
@@ -727,6 +741,8 @@ impl Editor {
             notice: None,
             key_pick: keys::KeyPick::default(),
             key_groups_open: std::collections::HashSet::new(),
+            key_hidden: std::collections::HashMap::new(),
+            curves_alert: false,
             only_selected_effect: false,
             auto_keys: true,
             first_frame_key: true,
@@ -831,7 +847,14 @@ impl Editor {
             liquify: self.liquify_snapshot(),
             liquify_step: false,
             origins: self.origins.clone(),
+            keys: self.keys_now(),
+            keys_other: None,
         }
+    }
+
+    /// Keyframe mode's rows and keys selected now, with the rows shown.
+    fn keys_now(&self) -> KeysThen {
+        (keys::KeyPick { menu: None, ..self.key_pick.clone() }, self.key_tracks())
     }
 
     fn restore(&mut self, s: Snapshot) {
@@ -874,6 +897,10 @@ impl Editor {
         self.tidy_secondary();
         // a Liquify session's map comes back with its steps
         self.liquify_restore(s.liquify);
+        // keyframe mode's rows and keys selected then, on the rows they were (wherever they show now)
+        let (pick, shown) = s.keys;
+        self.key_pick = pick;
+        self.follow_key_rows(&shown);
         // the same canvas open (not fitted again): its content stays where it shows
         if self.open_symbol() == open {
             self.keep_content_in_view(self.origin(open) - origin);
@@ -911,10 +938,12 @@ impl Editor {
         self.end_stroke();
         // lifted pixels land before anything else changes
         self.drop_lift();
-        let before = self.snapshot();
+        let mut before = self.snapshot();
         if f(self) {
             self.settle_groups();
             self.tidy_secondary();
+            // redone, the step brings back the rows and keys selected after it
+            before.keys_other = Some(self.keys_now());
             self.history.record(before);
             self.forget_symbol_pictures();
             self.merging = None;
@@ -977,6 +1006,11 @@ impl Editor {
             {
                 after.liquify_step = true;
             }
+            // redone, the step brings back the selection after it; undone again, the one before
+            if let (Some(after), Some(keys)) = (self.history.last_redo_mut(), current.keys_other.take()) {
+                after.keys_other = Some(current.keys.clone());
+                after.keys = keys;
+            }
             self.restore(current);
             true
         } else {
@@ -995,6 +1029,10 @@ impl Editor {
                 && let Some(before) = self.history.last_undo_mut()
             {
                 before.liquify_step = true;
+            }
+            if let (Some(before), Some(keys)) = (self.history.last_undo_mut(), current.keys_other.take()) {
+                before.keys_other = Some(current.keys.clone());
+                before.keys = keys;
             }
             self.restore(current);
             true
@@ -1058,7 +1096,7 @@ impl Editor {
             if !matches!(tool, Tool::Pointer | Tool::Bone | Tool::Mesh)
                 && (self.rig_host().is_some() || self.mesh_host().is_some())
             {
-                self.effect_pick = None;
+                self.set_effect_pick(None);
             }
             self.tool = tool;
             // a Liquify session ends with the smudge tool (and one starts with it)
@@ -3562,6 +3600,9 @@ impl Editor {
         self.frame_width = clamp_frame_width(state.scene_view(self.scene).frame_width);
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
+        // keyframe mode's hidden rows and open groups as the file keeps them; nothing selected
+        self.take_kept_tracks(&state.hidden_tracks, &state.open_tracks);
+        self.key_pick = keys::KeyPick::default();
         self.flip = (false, false);
         self.ge = guides::GuideEdit::default();
         self.fit();
@@ -3581,6 +3622,7 @@ impl Editor {
                 None => symbol_views.push((id, self.live_view())),
             }
         }
+        let (hidden_tracks, open_tracks) = self.kept_tracks();
         EditState {
             scene: self.scene,
             frame,
@@ -3600,6 +3642,8 @@ impl Editor {
             minutes_open: 0,
             scene_views: (0..self.project.scenes.len()).map(|i| own(ViewOf::Scene(i))).collect(),
             symbol_views,
+            hidden_tracks,
+            open_tracks,
         }
     }
 

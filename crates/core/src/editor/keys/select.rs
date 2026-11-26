@@ -110,6 +110,7 @@ impl Editor {
     pub(super) fn key_row_step(&mut self, row: usize) -> bool {
         if self.picked_rows().contains(&row) {
             self.key_pick.row = Some(row);
+            self.key_pick.header = false;
             return false;
         }
         self.set_picked_rows(Some(row), BTreeSet::from([row]));
@@ -282,6 +283,7 @@ impl Editor {
                     .collect();
                 self.set_picked_keys(moved);
             }
+            self.keys_settled();
         }
         done
     }
@@ -419,8 +421,11 @@ impl Editor {
             }
             changed
         });
-        if done && self.keys_total() != before {
-            self.key_pick.keys.clear();
+        if done {
+            if self.keys_total() != before {
+                self.key_pick.keys.clear();
+            }
+            self.keys_settled();
         }
         done
     }
@@ -444,11 +449,12 @@ impl Editor {
                 ch.keys.retain(|k| !range.contains(&k.frame));
                 changed |= ch.keys.len() != before;
             }
-            keys.channels.retain(|c| !c.keys.is_empty());
+            super::prune(keys);
             changed
         });
         if done {
             self.key_pick.keys.clear();
+            self.keys_settled();
         }
         done
     }
@@ -497,8 +503,11 @@ impl Editor {
             }
             changed
         });
-        if done && self.keys_total() != before {
-            self.key_pick.keys.clear();
+        if done {
+            if self.keys_total() != before {
+                self.key_pick.keys.clear();
+            }
+            self.keys_settled();
         }
         done
     }

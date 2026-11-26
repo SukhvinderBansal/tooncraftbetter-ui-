@@ -115,11 +115,11 @@ pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
-    KeyMenuAction, KeyRowAction, KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab,
-    LiquifyModeRow, ListDragView, PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash,
-    SelectionMode, SelectionOverlay, ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem,
-    TextMove, TextQuad, TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu,
-    TransformMenuItem, TransformValues, Viewport, key_menu_action_label, key_row_action_label,
+    KeyMenuAction, KeyPress, KeyRowAction, KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind,
+    LibraryTab, LiquifyModeRow, ListDragView, PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction,
+    SelectionDash, SelectionMode, SelectionOverlay, ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState,
+    TextMenuItem, TextMove, TextQuad, TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo,
+    TransformMenu, TransformMenuItem, TransformValues, Viewport, key_menu_action_label, key_row_action_label,
 };
 pub use editor::{CropGizmo, CropHandle, CropLabel};
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
@@ -333,6 +333,8 @@ pub enum RowAction {
     HideMask,
     ShowMask,
     InvertMask,
+    /// Every property row hidden under it in keyframe mode shown again.
+    ShowAllProperties,
     Clear,
     Delete,
 }
@@ -432,6 +434,7 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::HideMask => "Hide Mask",
         RowAction::ShowMask => "Show Mask",
         RowAction::InvertMask => "Invert Mask",
+        RowAction::ShowAllProperties => "Show All Properties",
         RowAction::Clear => "Clear",
         RowAction::Delete => "Delete",
     }
@@ -1452,6 +1455,11 @@ impl Session {
                 }
                 groups.retain(|g| !g.is_empty());
             }
+            // property rows hidden under it: Show All Properties, in a group of its own before the last
+            if e.key_rows_hidden_under(i) {
+                let at = groups.len().saturating_sub(1);
+                groups.insert(at, vec![RowAction::ShowAllProperties]);
+            }
             groups
         })
     }
@@ -1481,6 +1489,7 @@ impl Session {
             RowAction::Rasterize => e.rasterize_rows(i),
             RowAction::MergeDown => e.merge_rows_down(i),
             RowAction::CreateSymbol => e.create_symbol_from_rows(i),
+            RowAction::ShowAllProperties => e.show_all_key_rows_of(i),
             // renaming asks the interface for the name (rename_layer); the rest come later
             _ => false,
         })

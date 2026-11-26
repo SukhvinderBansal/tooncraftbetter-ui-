@@ -197,7 +197,7 @@ impl Editor {
             true
         });
         if done {
-            self.effect_pick = first;
+            self.set_effect_pick(first);
         }
         done
     }
@@ -237,7 +237,7 @@ impl Editor {
             e.clear_secondary_in_step()
         });
         if done {
-            self.effect_pick = None;
+            self.set_effect_pick(None);
         }
         done
     }

@@ -246,7 +246,7 @@ impl Editor {
 
     /// The mesh bar's back button: the mesh let go, the transform tool picked.
     pub fn mesh_back(&mut self) {
-        self.effect_pick = None;
+        self.set_effect_pick(None);
         self.pick_tool(Tool::Pointer);
         self.changed();
     }

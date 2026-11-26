@@ -520,6 +520,10 @@ pub struct EditView {
     pub secondary_drawings: Vec<String>,
     /// Each scene's own (by its UUID), in the scenes' order, then each symbol clip's kept.
     pub scene_views: Vec<(String, super::SceneView)>,
+    /// Keyframe mode's hidden rows and open groups by their row's UUID: each track's owner's UUID
+    /// and channel, in order.
+    pub hidden_tracks: Vec<(String, Vec<(String, String)>)>,
+    pub open_tracks: Vec<(String, Vec<(String, String)>)>,
 }
 
 /// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
@@ -531,6 +535,21 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
     let drawing = row.and_then(|r| r.drawings.iter().find(|d| d.covers(state.frame)));
     let layer = drawing.and_then(|d| d.layers.get(state.drawing_layer.min(d.layers.len().saturating_sub(1))));
     let uuid = |id: Option<Id>| id.map(|id| ids.uuid(Kind::Object, id));
+    let tracks = |list: &[(Id, Vec<super::KeptTrack>)]| -> Vec<(String, Vec<(String, String)>)> {
+        let mut out: Vec<(String, Vec<(String, String)>)> = list
+            .iter()
+            .filter(|(_, t)| !t.is_empty())
+            .map(|(row, t)| {
+                let mut t: Vec<(String, String)> =
+                    t.iter().map(|k| (ids.uuid(Kind::Object, k.owner), k.channel.clone())).collect();
+                t.sort();
+                t.dedup();
+                (ids.uuid(Kind::Object, *row), t)
+            })
+            .collect();
+        out.sort();
+        out
+    };
     EditView {
         frame: state.frame.max(1),
         scene: scenes.get(open).cloned(),
@@ -559,6 +578,8 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
                     .map(|(id, v)| (ids.uuid(Kind::Object, *id), *v)),
             )
             .collect(),
+        hidden_tracks: tracks(&state.hidden_tracks),
+        open_tracks: tracks(&state.open_tracks),
     }
 }
 

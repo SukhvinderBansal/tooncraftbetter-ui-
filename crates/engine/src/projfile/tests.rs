@@ -465,6 +465,53 @@ fn rows_and_layers_selected_beside_the_selected_ones_are_kept() {
 }
 
 #[test]
+fn keyframe_modes_hidden_rows_and_open_groups_are_kept_by_row() {
+    let (p, state) = sample();
+    let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert!(first.state.hidden_tracks.is_empty() && first.state.open_tracks.is_empty());
+    // the frame's layer's Rotation and its header hidden under its row, its Scale opened
+    let tracks_of = |q: &Project| {
+        let row = &q.scenes[0].layers[1];
+        let layer = row.drawings.iter().find(|d| d.covers(2)).unwrap().layers[0].id;
+        let t = |c: &str| KeptTrack { owner: layer, channel: c.into() };
+        (vec![(row.id, vec![t("property_group"), t("rot")])], vec![(row.id, vec![t("s")])])
+    };
+    let (hidden, open) = tracks_of(&first.project);
+    let state = EditState { hidden_tracks: hidden, open_tracks: open, ..first.state.clone() };
+    let bytes = write(&first.project, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    // as the app keeps them: the row's UUID, then its tracks ({"l": owner, "c": channel})
+    let hc = es["hC"].as_array().unwrap();
+    assert_eq!(hc.len(), 2);
+    assert!(hc[0].as_str().is_some_and(|u| u.len() == 36));
+    let tracks = hc[1].as_array().unwrap();
+    assert!(tracks.iter().all(|t| t["l"].as_str().is_some_and(|u| u.len() == 36) && t.as_object().unwrap().len() == 2));
+    assert_eq!(tracks.iter().map(|t| t["c"].as_str().unwrap()).collect::<Vec<_>>(), ["property_group", "rot"]);
+    assert_eq!(es["eC"][1][0]["c"], json!("s"));
+    assert_eq!(es["eC"][0], hc[0]);
+    // read back onto the same row and layer
+    let back = read(&bytes).unwrap();
+    assert_eq!((back.state.hidden_tracks.clone(), back.state.open_tracks.clone()), tracks_of(&back.project));
+    // saved again unchanged: the same; shown again: none
+    let again = write(&back.project, &back.state, NOW).unwrap();
+    assert_eq!(meta(&tables(&unpack(&again).1["data"]), "eS")["hC"], es["hC"]);
+    let shown = EditState { hidden_tracks: Vec::new(), ..back.state.clone() };
+    let cleared = write(&back.project, &shown, NOW).unwrap();
+    let es = meta(&tables(&unpack(&cleared).1["data"]), "eS");
+    assert_eq!(es["hC"], json!([]));
+    assert_eq!(es["eC"][1][0]["c"], json!("s"));
+    // tracks of what isn't there are left out when read
+    let mut q = back.project.clone();
+    let nothing = q.new_id();
+    let row = q.scenes[0].layers[1].id;
+    let gone =
+        EditState { hidden_tracks: vec![(row, vec![KeptTrack { owner: nothing, channel: "op".into() }])], ..shown };
+    let st = read(&write(&q, &gone, NOW).unwrap()).unwrap().state;
+    assert!(st.hidden_tracks.is_empty());
+    assert_eq!(st.open_tracks.len(), 1);
+}
+
+#[test]
 fn drawings_selected_beside_the_current_one_are_kept() {
     let (p, mut state) = sample();
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();

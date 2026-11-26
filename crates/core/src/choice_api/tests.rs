@@ -138,3 +138,15 @@ fn a_list_whose_pictures_dont_match_its_items_shows_names_alone() {
     assert_eq!(only(&p).icons, CAP_ICONS);
     assert_eq!((p.label.as_str(), p.chosen), ("Square", Some(2)));
 }
+
+#[test]
+fn an_items_picture_sits_in_a_row_tall_square_before_its_name() {
+    let s = crate::brush_sizes();
+    // the square as tall as a row's pitch, the name 6 after it: 66 in (16 without a picture)
+    assert_eq!(s.picker_icon_box, s.picker_row + 1.0);
+    assert_eq!(s.picker_inset + s.picker_icon_box + s.picker_icon_gap, 66.0);
+    // our pictures' glyphs keep to the box's middle 30 units: about the reference's 30-point picture
+    let glyph = s.picker_icon * 30.0 / 50.0;
+    assert!((24.0..=30.0).contains(&glyph), "{glyph}");
+    assert!(s.picker_icon <= s.picker_icon_box);
+}

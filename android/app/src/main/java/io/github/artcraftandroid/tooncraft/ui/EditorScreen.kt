@@ -566,6 +566,14 @@ fun EditorScreen(vm: CanvasViewModel) {
                 vm.changed()
             }
         }
+        // the curves button with no keyframe to show
+        val curvesAlert = remember(version) { s.curvesAlert() }
+        if (curvesAlert != null) {
+            Alert(w, h, curvesAlert, "", listOf("OK" to false)) {
+                s.dismissCurvesAlert()
+                vm.changed()
+            }
+        }
         // a drag refused by a locked group: unlock it?
         val lockedAsk = remember(version) { s.lockedGroupPrompt() }
         if (lockedAsk != null) {

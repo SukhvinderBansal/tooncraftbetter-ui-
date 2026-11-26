@@ -579,12 +579,26 @@ private fun RowCell(
     }
     if (!selected) return
     // the property rows' labels (a tap picks the row, a second its menu), each group's header on the
-    // line above its first
+    // line above its first (a tap selects it with its rows, a second its menu)
     keys.forEachIndexed { k, key ->
         val y = z.timelineRow + key.line.toInt() * z.keyRow
         key.header?.let { header ->
             val top = y - z.keyRow
             Box(Modifier.offset(0.dp, top.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
+            Box(
+                Modifier.offset(z.keyInset.dp, top.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
+                    .then(if (key.headerSelected) Modifier.background(rgb(t.rowSecondary), RoundedCornerShape(4.dp)) else Modifier)
+                    .then(
+                        if (live) {
+                            Modifier.clickable {
+                                if (s.tapKeyHeader(k.toUInt())) onKeyMenu(top)
+                                vm.changed()
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
             At(z.keyLabelX, top, z.layerColumn - z.keyLabelX, z.keyRow) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(header, 13f, rgb(t.keyLabel), semibold = true) }
             }
@@ -607,8 +621,21 @@ private fun RowCell(
         At(z.keyLabelX, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(key.label, 12f, rgb(if (key.selected) t.selectedForeground else t.keyLabel)) }
         }
-        At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
-            Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.CROSS, rgb(t.keyLabel), rgb(t.row)) }
+        if (key.closable) {
+            At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
+                Canvas(
+                    Modifier.fillMaxSize().then(
+                        if (live) {
+                            Modifier.clickable {
+                                s.hideKeyRow(k.toUInt())
+                                vm.changed()
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                ) { drawIcon(Icon.CROSS, rgb(t.keyLabel), rgb(t.row)) }
+            }
         }
     }
 }
@@ -711,14 +738,21 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // selected ones tinted)
         if (selRow >= 0) {
             val drawing = tl.rows[selRow].cells.firstOrNull { it.selected }
-            keys.forEach { row ->
+            val pressed = grid?.keyPress
+            keys.forEachIndexed { k, row ->
                 val y = rowY(selRow) + rowH + row.line.toInt() * z.keyRow * u
+                // a selected header's band on its line, in the secondary accent
+                if (row.headerSelected && drawing != null) {
+                    drawRoundRect(rgb(t.rowSecondary), Offset(x(drawing.start), y - z.keyRow * u), Size(cellWidth(drawing.length, fw) * u, (z.keyRow - 1) * u), CornerRadius(4 * u))
+                }
                 if (row.selected && drawing != null) {
                     drawRoundRect(rgb(t.accent3), Offset(x(drawing.start), y), Size(cellWidth(drawing.length, fw) * u, (z.keyRow - 1) * u), CornerRadius(4 * u))
                 }
                 for (f in row.keys) {
                     val c = Offset(x(f) + (fw - 1) * u / 2, y + z.keyRow * u / 2)
-                    val r = z.keyDiamond * u / 2
+                    // the key held down shrinks (and springs back), as the core says
+                    val held = pressed?.takeIf { it.row.toInt() == k && it.frame == f }?.scale ?: 1f
+                    val r = z.keyDiamond * u / 2 * held
                     val diamond = Path().apply {
                         moveTo(c.x, c.y - r)
                         lineTo(c.x + r, c.y)
@@ -1060,7 +1094,10 @@ private fun BottomBar(
         val texts: List<Pair<Triple<String, Float, Float>, () -> Unit>> = when {
             picked -> {
                 At(at(z.curvesX), 0f, 44f, 44f) {
-                    IconButton(Icon.CURVES, modifier = Modifier.fillMaxSize()) { onCurves(z.curvesX + 22f - scroll.value / density) }
+                    IconButton(Icon.CURVES, modifier = Modifier.fillMaxSize()) {
+                        // the popover, or (no key to show) the core's alert
+                        if (s.openCurves()) onCurves(z.curvesX + 22f - scroll.value / density) else vm.changed()
+                    }
                 }
                 val deleteX = right - z.deleteKeyWidth - 20f
                 listOf(

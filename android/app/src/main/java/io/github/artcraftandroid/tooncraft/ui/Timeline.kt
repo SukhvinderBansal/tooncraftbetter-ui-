@@ -405,10 +405,14 @@ fun Timeline(
                                 if (menu != null) {
                                     val fw = latestFrameWidth
                                     val cx = z.layerColumn + frameX(menu.frame, fw, scroll) + (fw - 1f) / 2f
-                                    // a transform row's cell: its own menu
+                                    // a transform row's cell: its own menu; a property row: the key menu
                                     val row = menu.cellMenu
                                     val my = rowsTop + menu.y - latestVs
-                                    if (row != null) onCellMenu(row.toInt(), cx, my) else onSettings(Popover.DRAWING_MENU, cx, my)
+                                    when {
+                                        row != null -> onCellMenu(row.toInt(), cx, my)
+                                        menu.keyMenu -> onSettings(Popover.KEY_MENU, cx, my)
+                                        else -> onSettings(Popover.DRAWING_MENU, cx, my)
+                                    }
                                 }
                                 break
                             }
@@ -703,7 +707,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // a drag's cells: the dragged ones where they would land, those they push where they would go
         grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + it.top * u, fw) }
         // the paper's row, to the clip's end
-        // the property rows: the picked one's band over the drawing, and the keys' diamonds
+        // the property rows: each selected one's band over the drawing, and the keys' diamonds (the
+        // selected ones tinted)
         if (selRow >= 0) {
             val drawing = tl.rows[selRow].cells.firstOrNull { it.selected }
             keys.forEach { row ->
@@ -721,7 +726,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                         lineTo(c.x - r, c.y)
                         close()
                     }
-                    if (row.picked == f) {
+                    if (f in row.picked) {
                         drawPath(diamond, rgb(t.keyPicked))
                         drawPath(diamond, rgb(t.key), style = Stroke(1.5f * u))
                     } else {

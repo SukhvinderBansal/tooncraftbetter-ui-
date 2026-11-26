@@ -445,12 +445,21 @@ fn legacy_path(v: &Value) -> (Vec<Subpath>, BTreeMap<(usize, usize), f32>) {
     (vec![Subpath { points, closed: bool_at(v, "cl").unwrap_or(false) }], corners)
 }
 
-/// A fill channel's value at `frame`: colours mixed between keys, a gradient held.
+/// A fill channel's value at `frame`: colours mixed between keys, a gradient tweened toward a
+/// gradient after it (else held), a colour before a gradient held.
 fn fill_at(c: &Channel, frame: i64) -> Option<Paint> {
     let (a, next) = c.span_at(frame)?;
     let KeyValue::Other(av) = a else { return None };
     let paint = |c: Rgba| Paint::Colour(c);
-    let Some(ac) = fill_colour(av) else { return Some(Paint::read(Some(av))) };
+    let Some(ac) = fill_colour(av) else {
+        let held = Paint::read(Some(av));
+        if let (Some(ga), Some((KeyValue::Other(bv), e))) = (held.gradient(), next)
+            && let Some(gb) = Paint::read(Some(bv)).gradient()
+        {
+            return Some(Paint::of_gradient(&ga.tween(&gb, e)));
+        }
+        return Some(held);
+    };
     let mixed = match next {
         Some((KeyValue::Other(bv), e)) => fill_colour(bv).map_or(ac, |bc| mix_oklab(ac, bc, e)),
         _ => ac,
@@ -713,6 +722,33 @@ mod tests {
         // past the last key, the last values hold; a clear fill draws nothing
         assert!(art.shape_at(&keys, 20).fill.is_none());
         assert!(!keyed(&Keyframes::default()));
+    }
+
+    #[test]
+    fn gradient_keys_tween_toward_a_gradient_and_hold_before_or_after_a_colour() {
+        use crate::vector::gradient::Gradient;
+        let art = PathArt {
+            shape: VectorShape { subpaths: vec![square_path()], ..VectorShape::default() },
+            ..PathArt::default()
+        };
+        let grad = |x: f32| {
+            json!({"g": {"v": 1, "t": 0, "s": [x, 0.0], "e": [100.0, 0.0], "g": {"v": 1, "c": [
+                {"v": 1, "c": {"r": 1, "g": 1, "b": 1, "a": 1}, "l": 0},
+                {"v": 1, "c": {"r": 0, "g": 0, "b": 0, "a": 1}, "l": 1}]}}})
+        };
+        let mut keys = Keyframes::default();
+        let e = Easing::default();
+        let c = keys.channel_mut(FILL, keyframes::FILL).unwrap();
+        c.set(0, KeyValue::Other(grad(0.0)), &e);
+        c.set(10, KeyValue::Other(grad(40.0)), &e);
+        c.set(20, KeyValue::Other(json!({"c": {"r": 1, "g": 0, "b": 0, "a": 1}})), &e);
+        c.set(30, KeyValue::Other(grad(0.0)), &e);
+        let g: Gradient = art.shape_at(&keys, 5).fill.gradient().unwrap();
+        assert!((g.start.x - 20.0).abs() < 1e-4, "{:?}", g.start);
+        // a gradient before a colour holds; a colour before a gradient holds
+        assert_eq!(art.shape_at(&keys, 15).fill.gradient().unwrap().start.x, 40.0);
+        assert_eq!(art.shape_at(&keys, 25).fill, Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0)));
+        assert!(art.shape_at(&keys, 31).fill.gradient().is_some());
     }
 
     #[test]

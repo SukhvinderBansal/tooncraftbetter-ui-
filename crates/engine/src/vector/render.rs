@@ -64,6 +64,47 @@ pub fn lay(target: &mut Raster, cov: &Coverage, colour: Rgba, how: Lay) {
     }
 }
 
+/// Lays the colour `colour_of` gives each pixel (straight alpha) onto `target` over what is
+/// there, as far as `cov` covers it.
+pub fn lay_by(target: &mut Raster, cov: &Coverage, colour_of: impl Fn(i32, i32) -> Rgba) {
+    let rect = cov.rect.intersect(IRect::from_size(target.width(), target.height()));
+    if rect.is_empty() {
+        return;
+    }
+    let tiles: Vec<(u32, u32)> = target.tiles_in(rect).collect();
+    for (tx, ty) in tiles {
+        let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let area = rect.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+        if area.is_empty() {
+            continue;
+        }
+        let Some(tile) = target.tile_mut(tx, ty) else { continue };
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                let k = cov.at(x, y);
+                if k <= 0.0 {
+                    continue;
+                }
+                let c = colour_of(x, y).clamped();
+                let i = (((y - oy) as u32 * TILE + (x - ox) as u32) * 4) as usize;
+                let Some([r, g, b, a]) = tile.px.get_mut(i..i + 4) else { continue };
+                let under = [*r, *g, *b, *a].map(|v| f32::from(v) / 255.0);
+                let sa = c.a * k;
+                let keep = 1.0 - sa;
+                let out = [
+                    c.r * sa + under[0] * keep,
+                    c.g * sa + under[1] * keep,
+                    c.b * sa + under[2] * keep,
+                    sa + under[3] * keep,
+                ];
+                for (o, v) in [r, g, b, a].into_iter().zip(out) {
+                    *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

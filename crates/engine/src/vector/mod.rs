@@ -2,6 +2,7 @@
 //! drawn, cut, filled and edited as shapes, and drawn into a picture for showing.
 
 pub mod boolean;
+pub mod gradient;
 pub mod outline;
 pub mod path;
 pub mod path_edit;
@@ -31,7 +32,7 @@ pub enum Paint {
     #[default]
     None,
     Colour(Rgba),
-    /// A gradient, kept as read (drawn with its first colour).
+    /// A gradient fill, kept as read (`{"g": …}`, see [`gradient::Gradient`]).
     Gradient(Value),
 }
 
@@ -45,7 +46,34 @@ impl Paint {
         }
     }
 
-    /// The colour it is drawn with.
+    /// The gradient it holds, if it is one.
+    pub fn gradient(&self) -> Option<gradient::Gradient> {
+        match self {
+            Paint::Gradient(v) => gradient::Gradient::read(v),
+            _ => None,
+        }
+    }
+
+    /// A gradient as a paint.
+    pub fn of_gradient(g: &gradient::Gradient) -> Paint {
+        Paint::Gradient(g.json())
+    }
+
+    /// Lays the paint onto `target` as far as `cov` covers each pixel (a gradient's colour taken at
+    /// each pixel's middle); nothing for none.
+    pub fn lay(&self, target: &mut Raster, cov: &Coverage) {
+        match self {
+            Paint::None => {}
+            Paint::Colour(c) => lay(target, cov, *c, Lay::Over),
+            Paint::Gradient(_) => {
+                if let Some(g) = self.gradient() {
+                    render::lay_by(target, cov, |x, y| g.colour_at(Vec2::new(x as f32 + 0.5, y as f32 + 0.5)));
+                }
+            }
+        }
+    }
+
+    /// The colour it stands for where one colour is wanted (a gradient's first stop's).
     pub fn colour(&self) -> Option<Rgba> {
         match self {
             Paint::None => None,
@@ -57,7 +85,8 @@ impl Paint {
         }
     }
 
-    pub(crate) fn read(v: Option<&Value>) -> Paint {
+    /// The paint a fill value holds (`{"c": colour}` or `{"g": gradient}`; none when missing or clear).
+    pub fn read(v: Option<&Value>) -> Paint {
         let Some(v) = v else { return Paint::None };
         if let Some(c) = get(v, "c") {
             let c = Paint::Colour(rgba(c));
@@ -280,15 +309,15 @@ impl VectorShape {
         let clip = IRect::from_size(target.width(), target.height());
         let cut = self.has_stroke() && self.align != StrokeAlign::Center;
         let fill_cov = (self.has_fill() || cut).then(|| coverage(&self.fill_outlines(), FillRule::EvenOdd, clip));
-        if let (Some(colour), Some(cov)) = (self.fill.colour(), fill_cov.as_ref()) {
-            lay(target, cov, colour, Lay::Over);
+        if let Some(cov) = fill_cov.as_ref().filter(|_| self.has_fill()) {
+            self.fill.lay(target, cov);
         }
-        if let Some(colour) = self.stroke.colour().filter(|_| self.has_stroke()) {
+        if self.has_stroke() && !self.stroke.is_none() {
             let mut cov = coverage(&self.stroke_outlines(), FillRule::NonZero, clip);
             if let Some(f) = fill_cov.as_ref().filter(|_| cut) {
                 clip_stroke(&mut cov, f, self.align);
             }
-            lay(target, &cov, colour, Lay::Over);
+            self.stroke.lay(target, &cov);
         }
     }
 
@@ -587,7 +616,31 @@ mod tests {
     }
 
     #[test]
-    fn gradients_are_kept_and_drawn_by_their_first_colour() {
+    fn a_gradient_fill_is_drawn_across_the_shape_from_its_start_to_its_end() {
+        // a square 0 … 40 filled red to blue from x 0 to 40
+        let g = json!({"g": {"v": 1, "t": 0, "s": [0, 0], "e": [40, 0], "g": {"v": 1, "c": [
+            {"v": 1, "c": {"r": 1, "g": 0, "b": 0, "a": 1}, "l": 0},
+            {"v": 1, "c": {"r": 0, "g": 0, "b": 1, "a": 1}, "l": 1}]}}});
+        let s = VectorShape::filled(&[square(0.0, 0.0, 40.0, 40.0)], Rgba::BLACK);
+        let s = VectorShape { fill: Paint::read(Some(&g)), ..s };
+        let r = VectorArt { shapes: vec![s.clone()] }.render(48, 48);
+        let [r0, _, b0, a0] = r.pixel(0, 20);
+        let [r1, _, b1, _] = r.pixel(19, 20);
+        let [r2, _, b2, _] = r.pixel(39, 20);
+        assert!(r0 > 245 && b0 < 10 && a0 == 255, "{:?}", r.pixel(0, 20));
+        assert!((120..=135).contains(&r1) && (120..=135).contains(&b1), "{:?}", r.pixel(19, 20));
+        assert!(r2 < 10 && b2 > 245, "{:?}", r.pixel(39, 20));
+        // the same down the column; outside the shape nothing
+        assert_eq!(r.pixel(19, 5), r.pixel(19, 35));
+        assert_eq!(r.pixel(44, 20), [0, 0, 0, 0]);
+        // a gradient stroke the same way
+        let stroked = VectorShape { fill: Paint::None, stroke: Paint::read(Some(&g)), stroke_width: 4.0, ..s };
+        let r = VectorArt { shapes: vec![stroked] }.render(48, 48);
+        assert!(r.pixel(0, 20)[0] > 200 && r.pixel(40, 20)[2] > 200, "{:?} {:?}", r.pixel(0, 20), r.pixel(40, 20));
+    }
+
+    #[test]
+    fn gradients_are_kept_as_read_and_stand_for_their_first_colour() {
         let g = json!({"g": {"v": 1, "t": 0, "s": [0, 0], "e": [1, 1],
             "g": {"v": 1, "c": [{"v": 1, "c": {"r": 1, "g": 0, "b": 0, "a": 1}, "l": 0}]}}});
         let v = json!({"p": {"s": [{"p": [{"p": [0, 0]}, {"p": [4, 0]}, {"p": [4, 4]}]}]}, "f": g});

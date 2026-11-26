@@ -84,8 +84,8 @@ pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectIn
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow, KeyPress};
 pub use groups::Refused;
 pub use keys::{
-    KEY_ROWS, KeyMenuAction, KeyRowAction, KeyRowInfo, KeyTrack, NO_KEY_TO_EASE, key_menu_action_label,
-    key_row_action_label,
+    KEY_ROWS, KeyLabelRelease, KeyLabelSlide, KeyMenuAction, KeyRowAction, KeyRowInfo, KeyTrack, NO_KEY_TO_EASE,
+    key_menu_action_label, key_row_action_label,
 };
 pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
@@ -559,6 +559,8 @@ pub struct Editor {
     /// Keyframe mode's picked property row and key; Settings' keyframe options and the easing new
     /// keys take.
     key_pick: keys::KeyPick,
+    /// A press on a keyframe mode property row's label: a tap or a swipe (see `keys::swipe`).
+    key_label: Option<keys::LabelPress>,
     /// Keyframe mode's groups of rows opened into their rows.
     key_groups_open: std::collections::HashSet<keys::KeyGroup>,
     /// Keyframe mode's rows hidden, by the timeline row they show under (its id).
@@ -740,6 +742,7 @@ impl Editor {
             merge_pasted: None,
             notice: None,
             key_pick: keys::KeyPick::default(),
+            key_label: None,
             key_groups_open: std::collections::HashSet::new(),
             key_hidden: std::collections::HashMap::new(),
             curves_alert: false,

@@ -1,0 +1,122 @@
+use tooncraft_engine::easing::{EaseKind, Easing};
+use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::keyframes::{KeyValue, OPACITY, ROTATION};
+use tooncraft_engine::project::Project;
+
+use super::*;
+use crate::editor::reorder::{SWIPE_BACK_SECONDS, SWIPE_STRIP};
+use crate::editor::{KeyLabelRelease as R, Viewport};
+
+/// One row with one painted drawing over frames 1 to 10, keyframe mode on: Opacity keys on frames
+/// 1, 4 and 7, Rotation on 1 and 7.
+fn editor() -> Editor {
+    let mut e = Editor::new(Project::new("t", 200, 100, 24));
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    let v = e.view().to_screen();
+    assert!(e.stroke_begin(v.apply(Vec2::new(50.0, 50.0)), 1.0));
+    e.stroke_to(v.apply(Vec2::new(150.0, 50.0)), 1.0);
+    e.stroke_end();
+    for _ in 0..9 {
+        e.extend_drawing();
+    }
+    e.set_keyframe_mode(true);
+    let index = e.selected_drawing_layer();
+    let l = &mut e.current_drawing_mut().unwrap().layers[index];
+    let linear = Easing::new(EaseKind::Linear);
+    for (channel, keys) in [(OPACITY, vec![(0, 1.0), (3, 0.5), (6, 0.2)]), (ROTATION, vec![(0, 0.0), (6, 2.0)])] {
+        for (f, v) in keys {
+            super::super::key(&mut l.keyframes, channel, f, KeyValue::Float(v), &linear, None);
+        }
+    }
+    e
+}
+
+/// Property row `label`'s place.
+fn row(e: &Editor, label: &str) -> usize {
+    e.key_rows().iter().position(|r| r.label == label).unwrap()
+}
+
+/// The selected rows' places.
+fn selected(e: &Editor) -> Vec<usize> {
+    e.key_rows().iter().enumerate().filter(|(_, r)| r.selected).map(|(i, _)| i).collect()
+}
+
+/// A press on row `r`'s label at (10, 10) through `moves` (offsets from there), let go at `now`.
+fn press(e: &mut Editor, r: usize, moves: &[(f32, f32)], now: f64) -> R {
+    assert!(e.key_label_press(r, Vec2::new(10.0, 10.0)));
+    for (i, (dx, dy)) in moves.iter().enumerate() {
+        e.key_label_move(Vec2::new(10.0 + dx, 10.0 + dy), now - 0.05 * (moves.len() - i) as f64);
+    }
+    e.key_label_release(now)
+}
+
+#[test]
+fn a_swipe_to_the_right_puts_a_property_row_in_the_selection_and_another_takes_it_out() {
+    let mut e = editor();
+    let (rot, opa) = (row(&e, "Rotation"), row(&e, "Opacity"));
+    // a tap (a little wobble) picks Rotation alone, a second its menu; a key of it selected
+    assert_eq!(press(&mut e, rot, &[(3.0, 2.0)], 1.0), R::Tap { menu: false });
+    assert_eq!(selected(&e), [rot]);
+    // (no key menu at a first tap)
+    assert!(!e.tap_key(rot, 7));
+    let keys = e.picked_keys();
+    assert_eq!(keys.len(), 1);
+    // Opacity swiped right: it joins Rotation, the key and the row tapped last stay, no menu
+    assert_eq!(press(&mut e, opa, &[(12.0, 1.0), (30.0, 2.0), (45.0, 3.0)], 2.0), R::Swiped);
+    let mut both = vec![rot, opa];
+    both.sort_unstable();
+    assert_eq!(selected(&e), both);
+    assert_eq!(e.picked_keys(), keys);
+    assert_eq!(e.key_pick.row, Some(rot));
+    // swiped again it leaves; Rotation swiped, the last one, leaves too: none selected
+    assert_eq!(press(&mut e, opa, &[(15.0, 0.0)], 3.0), R::Swiped);
+    assert_eq!(selected(&e), [rot]);
+    assert_eq!(press(&mut e, rot, &[(15.0, 0.0)], 4.0), R::Swiped);
+    assert!(selected(&e).is_empty());
+    assert_eq!(e.key_pick.row, None);
+    // swiped into an empty selection: alone; a tap on it then opens its menu
+    assert_eq!(press(&mut e, opa, &[(20.0, -2.0)], 5.0), R::Swiped);
+    assert_eq!(selected(&e), [opa]);
+    assert_eq!(press(&mut e, opa, &[], 6.0), R::Tap { menu: true });
+    // the press is over
+    assert!(!e.key_label_pressed());
+}
+
+#[test]
+fn only_a_level_move_to_the_right_swipes_and_the_label_follows_then_goes_back() {
+    let mut e = editor();
+    let (rot, opa) = (row(&e, "Rotation"), row(&e, "Opacity"));
+    assert_eq!(press(&mut e, rot, &[], 1.0), R::Tap { menu: false });
+    // to the left: the label doesn't move, nothing changes
+    assert_eq!(press(&mut e, opa, &[(-20.0, 0.0), (-60.0, 1.0)], 2.0), R::Ignored);
+    assert_eq!(selected(&e), [rot]);
+    // up or down before anything else: neither a tap nor a swipe
+    assert_eq!(press(&mut e, opa, &[(2.0, 14.0), (40.0, 14.0)], 3.0), R::Ignored);
+    assert_eq!(selected(&e), [rot]);
+    // a swipe that turns down within its first moves is called off
+    assert_eq!(press(&mut e, opa, &[(14.0, 1.0), (16.0, 30.0)], 4.0), R::Ignored);
+    assert_eq!(selected(&e), [rot]);
+    // the label follows the pointer, dragging behind it past the strip, and goes back once let go
+    assert!(e.key_label_press(opa, Vec2::new(10.0, 10.0)));
+    e.key_label_move(Vec2::new(40.0, 11.0), 5.0);
+    assert_eq!(e.key_label_slide(5.0), Some(KeyLabelSlide { row: opa as u32, offset: 30.0 }));
+    assert!(e.key_label_pressed());
+    e.key_label_move(Vec2::new(210.0, 12.0), 5.1);
+    let far = e.key_label_slide(5.1).unwrap().offset;
+    assert!(far > SWIPE_STRIP && far < 200.0, "{far}");
+    assert_eq!(e.key_label_release(5.2), R::Swiped);
+    assert!(!e.key_label_pressed());
+    let half = e.key_label_slide(5.2 + SWIPE_BACK_SECONDS / 2.0).unwrap().offset;
+    assert!(half > 0.0 && half < far, "{half}");
+    assert_eq!(e.key_label_slide(5.2 + SWIPE_BACK_SECONDS), None);
+    // called off by the system: nothing changes, the label goes back
+    assert!(e.key_label_press(rot, Vec2::new(10.0, 10.0)));
+    e.key_label_move(Vec2::new(30.0, 10.0), 6.0);
+    e.key_label_cancel(6.0);
+    assert!(!e.key_label_pressed());
+    assert!(e.key_label_slide(6.05).is_some_and(|s| s.offset > 0.0));
+    assert_eq!(e.key_label_release(6.1), R::Ignored);
+    // no such row
+    assert!(!e.key_label_press(99, Vec2::ZERO));
+    assert!(!e.swipe_key_row(99));
+}

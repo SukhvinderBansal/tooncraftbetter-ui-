@@ -38,12 +38,15 @@ use super::Editor;
 use super::bone_tool::{RigHost, bone_value};
 
 mod select;
+mod swipe;
 
 #[cfg(test)]
 mod rows_tests;
 
 pub(crate) use select::{CopiedKeys, KeyDrag};
 pub use select::{KeyMenuAction, key_menu_action_label};
+pub(crate) use swipe::LabelPress;
+pub use swipe::{KeyLabelRelease, KeyLabelSlide};
 
 /// A property row: its label, the channels it stands for, the effect whose keys they are (none: the
 /// layer's own, or the camera's), the header shown above it (on a section's first row), the group

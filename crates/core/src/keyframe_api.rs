@@ -109,6 +109,38 @@ impl Session {
         self.edit(|e| e.tap_key_row(row as usize))
     }
 
+    /// A press goes down on property row `row`'s label at (`x`, `y`) (interface units): a tap or a
+    /// swipe, told by its moves and its release. False when there is no such row.
+    pub fn key_label_press(&self, row: u32, x: f32, y: f32) -> bool {
+        self.edit(|e| e.key_label_press(row as usize, tooncraft_engine::geom::Vec2::new(x, y)))
+    }
+
+    /// The label's press moves to (`x`, `y`) at time `now` (seconds).
+    pub fn key_label_move(&self, x: f32, y: f32, now: f64) {
+        self.edit(|e| e.key_label_move(tooncraft_engine::geom::Vec2::new(x, y), now));
+    }
+
+    /// The label's press is let go at time `now`: a tap picks the row (its menu due when it was
+    /// picked already), a swipe to the right puts it into the selected rows or takes it out.
+    pub fn key_label_release(&self, now: f64) -> crate::editor::KeyLabelRelease {
+        self.edit(|e| e.key_label_release(now))
+    }
+
+    /// The system took the label's press: nothing happens, a swiped label goes back.
+    pub fn key_label_cancel(&self, now: f64) {
+        self.edit(|e| e.key_label_cancel(now));
+    }
+
+    /// Whether a label's press is being followed (its moves and release are wanted).
+    pub fn key_label_pressed(&self) -> bool {
+        self.edit(|e| e.key_label_pressed())
+    }
+
+    /// The label shown moved right at time `now` by a swipe, or going back after one.
+    pub fn key_label_slide(&self, now: f64) -> Option<crate::editor::KeyLabelSlide> {
+        self.edit(|e| e.key_label_slide(now))
+    }
+
     /// A tap on the header over property row `row`: it and the rows under it selected; true when
     /// it was selected so already (its menu opens).
     pub fn tap_key_header(&self, row: u32) -> bool {

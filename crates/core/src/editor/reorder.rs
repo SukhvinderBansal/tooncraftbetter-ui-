@@ -60,7 +60,7 @@ pub const GROUP_EDGE: f32 = 0.15;
 /// [`SWIPE_CHECKS`] moves call the swipe off when they aren't.
 pub const SWIPE_LEVEL: f32 = 5.0;
 pub const SWIPE_RATIO: f32 = 1.6;
-const SWIPE_CHECKS: u8 = 3;
+pub(super) const SWIPE_CHECKS: u8 = 3;
 /// How far a swiped row follows the pointer, and how it drags behind it further on.
 pub const SWIPE_STRIP: f32 = 50.0;
 const SWIPE_ELASTIC: f32 = 0.015;
@@ -76,7 +76,7 @@ pub const COUNT_TEXT: f32 = 17.0;
 const PAPER: Id = Id::MAX;
 
 /// How far right a row swiped `dx` across shows (none to the left).
-fn swipe_offset(dx: f32) -> f32 {
+pub(super) fn swipe_offset(dx: f32) -> f32 {
     if dx <= SWIPE_STRIP {
         dx.max(0.0)
     } else {
@@ -86,7 +86,7 @@ fn swipe_offset(dx: f32) -> f32 {
 }
 
 /// Whether a press's move `d` is level enough to swipe.
-fn level(d: Vec2) -> bool {
+pub(super) fn level(d: Vec2) -> bool {
     d.y.abs() < SWIPE_LEVEL || d.y.abs() * SWIPE_RATIO < d.x.abs()
 }
 
@@ -273,7 +273,7 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
 }
 
 /// The system's ease-in-out and ease-in curves.
-pub(super) fn ease_in_out(t: f32) -> f32 {
+pub(crate) fn ease_in_out(t: f32) -> f32 {
     bezier(0.42, 0.0, 0.58, 1.0, t)
 }
 

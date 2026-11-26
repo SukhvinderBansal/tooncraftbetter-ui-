@@ -704,38 +704,61 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         return;
     }
     let top = if alone { k::first_card_top_untabbed(tabs.top()) } else { k::first_card_top(tabs.bottom()) };
+    // the cards below the tabs scroll up and down in the column (the wheel or a trackpad over it),
+    // every card laid out and the column showing its part
+    let window = Rect::from_min_max(pos2(panel.left(), top), panel.max);
+    let visible = window.height().max(0.0);
+    let mut scroll = chrome::scroll_within(state.properties_scroll, state.properties_content, visible);
+    if state.popover.is_none() && ui.rect_contains_pointer(window) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        scroll = chrome::scroll_within(scroll - wheel, state.properties_content, visible);
+    }
+    state.properties_scroll = scroll;
+    let mut column = ui.new_child(egui::UiBuilder::new().id_salt("properties cards").max_rect(window));
+    column.set_clip_rect(window.intersect(ui.clip_rect()));
+    let first = top - scroll;
+    let bottom = cards_column(&mut column, session, state, (panel.left() + 7.0, first, w), (alone, animation));
+    // how far the cards reach, a card's gap below the last
+    state.properties_content = bottom - first + k::CARD_INSET;
+}
+
+/// The Properties panel's cards from `top` down (from `left`, `w` wide), for the animation layer's
+/// tab (`animation`) or the drawing layer's, a group of rows shown `alone`; the last one's bottom.
+fn cards_column(
+    ui: &mut Ui,
+    session: &Session,
+    state: &mut UiState,
+    (left, top, w): (f32, f32, f32),
+    (alone, animation): (bool, bool),
+) -> f32 {
+    let p = ui.painter().clone();
     // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
     // (with a parallax in the scene) Parallax
     if session.camera_selected() {
-        let y = k::next_card_top(crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, true));
+        let effects = crate::effects::cards(ui, session, state, left, top, w, true);
         // a picked effect: its own cards close the panel
-        if y >= panel.bottom() || session.effect_picked(true) {
-            return;
+        if session.effect_picked(true) {
+            return effects;
         }
-        let mut y = crate::transform::card(ui, session, state, panel.left() + 7.0, y, w);
+        let mut y = crate::transform::card(ui, session, state, left, k::next_card_top(effects), w);
         for settings in session.camera_cards() {
-            if k::next_card_top(y) >= panel.bottom() {
-                break;
-            }
-            let at = (panel.left() + 7.0, k::next_card_top(y), w);
-            y = crate::effects::settings_card(ui, session, state, at, true, &settings);
+            y = crate::effects::settings_card(ui, session, state, (left, k::next_card_top(y), w), true, &settings);
         }
-        return;
+        return y;
     }
     // a sound row's piece: its Audio card alone
-    if crate::audio_ui::card(ui, session, panel.left() + 7.0, top, w).is_some() {
-        return;
+    if let Some(bottom) = crate::audio_ui::card(ui, session, left, top, w) {
+        return bottom;
     }
-    let y = k::next_card_top(crate::effects::cards(ui, session, state, panel.left() + 7.0, top, w, animation));
+    let effects = crate::effects::cards(ui, session, state, left, top, w, animation);
     // a picked effect: its own cards close the panel (Blending and Transform come back without)
     if session.effect_picked(animation) {
-        return;
+        return effects;
     }
-    let blending =
-        Rect::from_min_size(pos2(panel.left() + 7.0, y), vec2(w, k::card_height(k::SLIDER_ROW + k::CARD_ROW)));
-    if blending.top() > panel.bottom() {
-        return;
-    }
+    let blending = Rect::from_min_size(
+        pos2(left, k::next_card_top(effects)),
+        vec2(w, k::card_height(k::SLIDER_ROW + k::CARD_ROW)),
+    );
     card(&p, blending, "Blending");
     let slider = Rect::from_min_size(pos2(blending.left(), blending.top() + k::CARD_HEADER), vec2(w, k::SLIDER_ROW));
     if animation {
@@ -755,98 +778,84 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
             state.blend_scroll = None;
         }
     }
+    let mut far = blending.bottom();
     if !animation || alone {
-        let bottom =
-            crate::transform::card(ui, session, state, panel.left() + 7.0, k::next_card_top(blending.bottom()), w);
+        let bottom = crate::transform::card(ui, session, state, left, k::next_card_top(blending.bottom()), w);
+        far = bottom;
         // a group of rows: the Group card, its Loop Mode
         if let Some(picker) = session.loop_picker().filter(|_| alone) {
-            let group = Rect::from_min_size(
-                pos2(panel.left() + 7.0, k::next_card_top(bottom)),
-                vec2(w, k::card_height(k::CARD_ROW)),
-            );
-            if group.top() < panel.bottom() {
-                card(&p, group, "Group");
-                let mode = Rect::from_min_size(pos2(group.left(), group.top() + k::CARD_HEADER), vec2(w, k::CARD_ROW));
-                choice_row(&p, mode, "Loop Mode", &picker.label);
-                if ui.interact(mode, ui.scope_id().with("loop mode"), Sense::click()).clicked() {
-                    state.loop_page = true;
-                    state.blend_scroll = None;
-                }
+            let group = Rect::from_min_size(pos2(left, k::next_card_top(bottom)), vec2(w, k::card_height(k::CARD_ROW)));
+            card(&p, group, "Group");
+            let mode = Rect::from_min_size(pos2(group.left(), group.top() + k::CARD_HEADER), vec2(w, k::CARD_ROW));
+            choice_row(&p, mode, "Loop Mode", &picker.label);
+            if ui.interact(mode, ui.scope_id().with("loop mode"), Sense::click()).clicked() {
+                state.loop_page = true;
+                state.blend_scroll = None;
             }
+            far = group.bottom();
         }
         // a path layer: its Corner Radius, Path Style and Trim cards; a text layer: its Font,
         // Style, Layout and Trim cards
         if !alone {
             let mut y = bottom;
             for settings in session.path_cards().into_iter().chain(session.text_cards()) {
-                if k::next_card_top(y) >= panel.bottom() {
-                    break;
-                }
-                let at = (panel.left() + 7.0, k::next_card_top(y), w);
-                y = crate::effects::settings_card(ui, session, state, at, false, &settings);
+                y = crate::effects::settings_card(ui, session, state, (left, k::next_card_top(y), w), false, &settings);
+                far = far.max(y);
             }
         }
         // a symbol layer: the Symbol card (its clip, loop and rate) and the Time card
         if let Some(symbol) = session.symbol_card().filter(|_| !alone) {
-            let card_rect = Rect::from_min_size(
-                pos2(panel.left() + 7.0, k::next_card_top(bottom)),
-                vec2(w, k::card_height(k::CARD_ROW * 4.0)),
-            );
-            if card_rect.top() < panel.bottom() {
-                card(&p, card_rect, "Symbol");
-                let row = |n: usize| {
-                    let y = card_rect.top() + k::CARD_HEADER + n as f32 * k::CARD_ROW;
-                    Rect::from_min_size(pos2(card_rect.left(), y), vec2(w, k::CARD_ROW))
-                };
-                choice_row(&p, row(0), "Clip", &symbol.clip_name);
-                if ui.interact(row(0), ui.scope_id().with("symbol clip"), Sense::click()).clicked() {
-                    state.clip_page = true;
-                    state.blend_scroll = None;
-                }
-                choice_row(&p, row(1), "Loop Mode", &symbol.loop_label);
-                if ui.interact(row(1), ui.scope_id().with("symbol loop"), Sense::click()).clicked() {
-                    state.symbol_loop_page = true;
-                    state.blend_scroll = None;
-                }
-                if toggle_row(ui, row(2), "Use own Frame Rate", symbol.own_rate, "symbol own rate") {
-                    session.set_symbol_own_rate(!symbol.own_rate);
-                }
-                if toggle_row(ui, row(3), "Muted", symbol.muted, "symbol muted") {
-                    session.set_symbol_muted(!symbol.muted);
-                }
+            let card_rect =
+                Rect::from_min_size(pos2(left, k::next_card_top(bottom)), vec2(w, k::card_height(k::CARD_ROW * 4.0)));
+            card(&p, card_rect, "Symbol");
+            let row = |n: usize| {
+                let y = card_rect.top() + k::CARD_HEADER + n as f32 * k::CARD_ROW;
+                Rect::from_min_size(pos2(card_rect.left(), y), vec2(w, k::CARD_ROW))
+            };
+            choice_row(&p, row(0), "Clip", &symbol.clip_name);
+            if ui.interact(row(0), ui.scope_id().with("symbol clip"), Sense::click()).clicked() {
+                state.clip_page = true;
+                state.blend_scroll = None;
+            }
+            choice_row(&p, row(1), "Loop Mode", &symbol.loop_label);
+            if ui.interact(row(1), ui.scope_id().with("symbol loop"), Sense::click()).clicked() {
+                state.symbol_loop_page = true;
+                state.blend_scroll = None;
+            }
+            if toggle_row(ui, row(2), "Use own Frame Rate", symbol.own_rate, "symbol own rate") {
+                session.set_symbol_own_rate(!symbol.own_rate);
+            }
+            if toggle_row(ui, row(3), "Muted", symbol.muted, "symbol muted") {
+                session.set_symbol_muted(!symbol.muted);
             }
             let time = Rect::from_min_size(
-                pos2(panel.left() + 7.0, k::next_card_top(card_rect.bottom())),
+                pos2(left, k::next_card_top(card_rect.bottom())),
                 vec2(w, k::time_card_height(symbol.markers)),
             );
-            if time.top() < panel.bottom() {
-                card(&p, time, "Time");
-                // while the clip has frame markers: Select From Markers first, opening its picker
-                let mut y = time.top() + k::CARD_HEADER;
-                if symbol.markers {
-                    let row = Rect::from_min_size(pos2(time.left(), y), vec2(w, k::PICKER_ROW));
-                    if picker_row(ui, row, "Select From Markers", "select from markers") {
-                        state.markers.picker_page = true;
-                        state.markers.picker_scroll = 0.0;
-                    }
-                    y += k::PICKER_ROW;
+            card(&p, time, "Time");
+            // while the clip has frame markers: Select From Markers first, opening its picker
+            let mut y = time.top() + k::CARD_HEADER;
+            if symbol.markers {
+                let row = Rect::from_min_size(pos2(time.left(), y), vec2(w, k::PICKER_ROW));
+                if picker_row(ui, row, "Select From Markers", "select from markers") {
+                    state.markers.picker_page = true;
+                    state.markers.picker_scroll = 0.0;
                 }
-                let slider = Rect::from_min_size(pos2(time.left(), y), vec2(w, k::SLIDER_ROW));
-                let range = (symbol.time, symbol.time_min, symbol.time_max);
-                if let Some(v) = number_row(ui, slider, "Time", range, "symbol time") {
-                    session.set_symbol_time(v);
-                }
+                y += k::PICKER_ROW;
             }
+            let slider = Rect::from_min_size(pos2(time.left(), y), vec2(w, k::SLIDER_ROW));
+            let range = (symbol.time, symbol.time_min, symbol.time_max);
+            if let Some(v) = number_row(ui, slider, "Time", range, "symbol time") {
+                session.set_symbol_time(v);
+            }
+            far = far.max(time.bottom());
         }
     }
     if animation && !alone {
         let playback = Rect::from_min_size(
-            pos2(panel.left() + 7.0, k::next_card_top(blending.bottom())),
+            pos2(left, k::next_card_top(blending.bottom())),
             vec2(w, k::card_height(k::CARD_ROW * 2.0)),
         );
-        if playback.bottom() > panel.bottom() {
-            return;
-        }
         card(&p, playback, "Playback");
         let tl = session.timeline();
         let sel = tl.rows.iter().find(|r| r.selected).map_or(0, |r| r.index);
@@ -859,5 +868,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 session.row_action(sel, action);
             }
         }
+        far = playback.bottom();
     }
+    far
 }

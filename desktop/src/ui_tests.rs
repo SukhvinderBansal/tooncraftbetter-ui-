@@ -289,6 +289,66 @@ fn the_wheel_over_an_open_panel_leaves_the_canvas_where_it_is() {
 }
 
 #[test]
+fn the_properties_cards_scroll_under_the_wheel_when_they_dont_fit() {
+    let ctx = context();
+    let session = Session::new();
+    // a blur, a shadow and a stroke (none picked): with Blending and Transform, more than a short
+    // window's panel shows above the timeline
+    for kind in [100, 101, 128] {
+        session.add_effect(false, kind);
+    }
+    session.select_effect(None);
+    let mut state = UiState::default();
+    state.properties_open = true;
+    let screen = (1440.0, 600.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // the quick guide adding an effect brings, put away (it covers the panel)
+    for _ in 0..8 {
+        if session.quick_guide(screen.0, screen.1).is_none() {
+            break;
+        }
+        session.quick_guide_skip();
+    }
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.quick_guide(screen.0, screen.1).is_none());
+    let content = state.properties_content;
+    assert!(content > 450.0, "{content}");
+    assert_eq!(state.properties_scroll, 0.0);
+    let wheel = |at: egui::Pos2, dy: f32| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    // down over the panel: the cards go up, no further than the last one's bottom
+    let before = session.revision();
+    feed_at(&ctx, screen, wheel(egui::pos2(1250.0, 220.0), -2000.0), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 20, |ui| ui::editor(ui, &session, &mut state));
+    let most = state.properties_scroll;
+    assert!(most > 0.0 && most < content - 100.0, "{most} of {content}");
+    assert_eq!(session.revision(), before, "the canvas stays");
+    // the same content laid out again (it doesn't grow as it scrolls)
+    assert!((state.properties_content - content).abs() < 1.0);
+    // up again: back to the top
+    feed_at(&ctx, screen, wheel(egui::pos2(1250.0, 220.0), 4000.0), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 20, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.properties_scroll, 0.0);
+    // a tall window shows them all: nothing to scroll
+    frames(&ctx, (1440.0, 2000.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    feed_at(&ctx, (1440.0, 2000.0), wheel(egui::pos2(1250.0, 220.0), -2000.0), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, (1440.0, 2000.0), 20, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.properties_scroll, 0.0);
+}
+
+#[test]
 fn the_export_and_settings_pages_take_taps_after_one_on_their_ground() {
     let ctx = context();
     let session = Session::new();

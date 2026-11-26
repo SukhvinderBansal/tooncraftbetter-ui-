@@ -74,6 +74,9 @@ pub struct UiState {
     pub scene_openings: u64,
     /// The Properties panel shows the drawing layer (0) or its animation layer (1).
     pub properties_tab: usize,
+    /// How far the Properties panel's cards are scrolled, and how tall they were last laid out.
+    pub properties_scroll: f32,
+    pub properties_content: f32,
     pub properties_open: bool,
     pub popover: Option<Popover>,
     /// The timeline row a row menu is for, and the row being renamed with its name so far.

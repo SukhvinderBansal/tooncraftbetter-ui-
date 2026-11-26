@@ -110,6 +110,21 @@ pub const MENU_LABEL_SIZE: f32 = 15.4;
 pub const MENU_ICON: f32 = 44.0;
 pub const MENU_ARROW: f32 = 12.0;
 
+/// While the gradient slider shows (at the content's top, 26 tall), the page under it gives up
+/// this much: Classic's square and the wheel that much smaller and lower (the wheel kept in the
+/// middle), Values' rows lower by a share of it, less the lower they sit ([`values_shift`]).
+pub const GRADIENT_SHIFT: f32 = 36.0;
+/// Where the Values page ends (the last track's bottom).
+const VALUES_END: f32 = 458.0;
+
+/// How far a part of the Values page at `y` (from the popover's top) moves down while the
+/// gradient slider shows: all of [`GRADIENT_SHIFT`] at the content's top, nothing at the page's end.
+#[uniffi::export]
+pub fn values_shift(y: f32) -> f32 {
+    let k = if y.is_finite() { ((VALUES_END - y) / (VALUES_END - TOP)).clamp(0.0, 1.0) } else { 0.0 };
+    GRADIENT_SHIFT * k
+}
+
 /// The sizes above, for an interface that can't read constants.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ColourSizes {
@@ -179,6 +194,7 @@ pub struct ColourSizes {
     pub menu_label_size: f32,
     pub menu_icon: f32,
     pub menu_arrow: f32,
+    pub gradient_shift: f32,
 }
 
 #[uniffi::export]
@@ -250,6 +266,7 @@ pub fn colour_sizes() -> ColourSizes {
         menu_label_size: MENU_LABEL_SIZE,
         menu_icon: MENU_ICON,
         menu_arrow: MENU_ARROW,
+        gradient_shift: GRADIENT_SHIFT,
     }
 }
 

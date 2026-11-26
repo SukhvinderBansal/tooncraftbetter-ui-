@@ -33,6 +33,7 @@ pub mod export;
 mod export_api;
 mod fonts_api;
 mod gesture_api;
+mod gradient_api;
 mod grid_api;
 mod guides_api;
 mod hierarchy_api;

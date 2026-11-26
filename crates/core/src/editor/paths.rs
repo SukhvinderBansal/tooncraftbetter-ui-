@@ -62,8 +62,8 @@ fn set_plain(art: &mut PathArt, channel: &str, value: &KeyValue) {
     match channel {
         path_layer::FILL | path_layer::STROKE => {
             let KeyValue::Other(v) = value else { return };
-            let paint = path_layer::fill_value_colour(v).map_or(Paint::None, Paint::Colour);
-            let paint = if paint.is_none() { Paint::None } else { paint };
+            // a colour (clear: none) or a gradient
+            let paint = Paint::read(Some(v));
             if channel == path_layer::FILL {
                 art.shape.fill = paint;
             } else {
@@ -580,6 +580,10 @@ impl Editor {
     /// The colour a path layer's well shows at the current frame (`stroke`: its stroke's), clear
     /// for none.
     pub(super) fn path_colour(&self, id: tooncraft_engine::project::Id, stroke: bool) -> Option<Rgba> {
+        // a gradient: its selected stop's
+        if let Some(g) = self.path_gradient(id, stroke) {
+            return g.stops.get(self.gradient_stop_of(g.stops.len())).map(|s| s.colour);
+        }
         let l = self.current_drawing()?.layers.iter().find(|l| l.id == id)?;
         let channel = if stroke { path_layer::STROKE } else { path_layer::FILL };
         match l.path.as_ref()?.value_at(&l.keyframes, channel, self.local_frame().unwrap_or(0))? {
@@ -598,17 +602,30 @@ impl Editor {
         c: Rgba,
         exact: bool,
     ) -> bool {
+        // a gradient: the colour goes to its selected stop (its alpha kept unless `exact`)
+        if let Some(mut g) = self.path_gradient(id, stroke) {
+            let i = self.gradient_stop_of(g.stops.len());
+            let Some(s) = g.stops.get_mut(i) else { return false };
+            s.colour = if exact { c.clamped() } else { c.clamped().with_alpha(s.colour.a) };
+            return self.set_path_paint(id, stroke, Paint::of_gradient(&g));
+        }
+        let was = self.path_colour(id, stroke).map_or(0.0, |w| w.a);
+        let c = if exact { c.clamped() } else { c.clamped().with_alpha(if was > 0.0 { was } else { 1.0 }) };
+        self.set_path_paint(id, stroke, Paint::Colour(c))
+    }
+
+    /// Sets a path layer's fill or stroke to `paint`, keyed as its sliders are; changes in a row
+    /// make one undo step.
+    pub(super) fn set_path_paint(&mut self, id: tooncraft_engine::project::Id, stroke: bool, paint: Paint) -> bool {
         let Some(i) = self.current_drawing().and_then(|d| d.layers.iter().position(|l| l.id == id)) else {
             return false;
         };
-        let was = self.path_colour(id, stroke).map_or(0.0, |w| w.a);
-        let c = if exact { c.clamped() } else { c.clamped().with_alpha(if was > 0.0 { was } else { 1.0 }) };
         let keying = self.opacity_keying();
         let channel = if stroke { path_layer::STROKE } else { path_layer::FILL };
-        let value = KeyValue::Other(path_layer::fill_value(&Paint::Colour(c)));
+        let value = KeyValue::Other(path_layer::fill_value(&paint));
         // the path tool's new paths are stroked (or filled) once a colour is set here
         let style = self.path_style();
-        let shown = c.a > 0.0;
+        let shown = !paint.is_none();
         self.set_path_style(if stroke {
             PathStyle { stroked: shown, ..style }
         } else {

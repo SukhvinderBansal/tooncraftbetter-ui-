@@ -42,6 +42,7 @@ pub mod crop;
 pub mod effect_menu;
 mod effects;
 mod flatten;
+pub mod gradients;
 pub mod grid;
 mod group_loop;
 mod groups;
@@ -583,6 +584,11 @@ pub struct Editor {
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
     colour_target: Option<(effects::Well, f32)>,
+    /// The gradient stop the picker edits, whether the colour picker is open (the gradient's
+    /// canvas gizmo shows only then) and a press on that gizmo.
+    gradient_stop: usize,
+    picker_open: bool,
+    gradient_press: Option<gradients::GizmoPress>,
     /// The drawing guides' state beyond the project's (the Edit Guides page, a handle held, the
     /// stroke's hold).
     ge: guides::GuideEdit,
@@ -756,6 +762,9 @@ impl Editor {
             effects: tooncraft_engine::effects::EffectCache::default(),
             effect_pick: None,
             colour_target: None,
+            gradient_stop: 0,
+            picker_open: false,
+            gradient_press: None,
             ge: guides::GuideEdit::default(),
             xf: transform::TransformState::default(),
             crop: None,
@@ -1613,6 +1622,16 @@ impl Editor {
 
     /// Swaps the two swatches (a bound layer's two colours, alpha and all).
     pub fn swap_colours(&mut self) {
+        // a path layer's stroke and fill, either a gradient: the two swapped whole
+        if let Some(Bound::Path { id, .. }) = self.colour_bound()
+            && let (Some(stroke), Some(fill)) = (self.path_paint(id, true), self.path_paint(id, false))
+            && (stroke.gradient().is_some() || fill.gradient().is_some())
+        {
+            self.set_path_paint(id, true, fill);
+            self.set_path_paint(id, false, stroke);
+            self.changed();
+            return;
+        }
         if let Some(b) = self.colour_bound()
             && let (Some(front), Some(back)) = (self.bound_colour(b, true), self.bound_colour(b, false))
         {

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.EffectControl
 import io.github.artcraftandroid.tooncraft.core.GuidePath
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.guidePageLooks
@@ -86,6 +87,7 @@ fun GuidesPage(
     width: Float,
     bottom: Float,
     onColourWell: (Float, Float) -> Unit,
+    onChoice: (Boolean, ULong, EffectControl) -> Unit = { _, _, _ -> },
 ): Boolean {
     val editing = remember(vm.version) { s.editingGuides() }
     if (!editing) return false
@@ -109,7 +111,7 @@ fun GuidesPage(
     for (card in cards) {
         val h = settingsCardHeight(card)
         if (y + h > bottom) break
-        SettingsCard(s, vm, left + 7f, y, width - 14f, true, card, onColourWell)
+        SettingsCard(s, vm, left + 7f, y, width - 14f, true, card, onColourWell, onChoice = onChoice)
         y += h + 12f
     }
     return true

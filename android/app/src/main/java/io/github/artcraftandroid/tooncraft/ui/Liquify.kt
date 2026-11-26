@@ -4,21 +4,27 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.EffectControl
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.brushSizes
@@ -64,7 +70,7 @@ fun LiquifyButton(s: Session, vm: CanvasViewModel, w: Float, drop: Float, labels
 /**
  * Liquify's popover beside the tool bar, its arrow toward the smudge tool at [anchorY]: its bar with the title, then
  * the mode rows (the chosen one lit) and the Filter, Intensity and Reset rows on one ground, scrolled when it is
- * shorter than they are.
+ * shorter than they are. The Filter row pushes its list in the popover (its bar going back to Liquify).
  */
 @Composable
 fun LiquifyPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Float, onClose: () -> Unit) {
@@ -95,6 +101,31 @@ fun LiquifyPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Float, on
             drawLine(rgb(t.popoverBorder), androidx.compose.ui.geometry.Offset(size.width - density, 0f), androidx.compose.ui.geometry.Offset(0f, size.height / 2), density)
             drawLine(rgb(t.popoverBorder), androidx.compose.ui.geometry.Offset(0f, size.height / 2), androidx.compose.ui.geometry.Offset(size.width - density, size.height), density)
         }
+    }
+    // the Filter row's list pushed in the popover: back to Liquify on its bar, the list under it (it goes back when
+    // the row no longer shows)
+    var filtering by remember { mutableStateOf<Triple<Boolean, ULong, EffectControl>?>(null) }
+    filtering?.let { key ->
+        val (r, id, control) = key
+        val picker = remember(vm.version, key) { s.choicePicker(r, id, control) }
+        if (picker == null) {
+            androidx.compose.runtime.SideEffect { filtering = null }
+            return
+        }
+        val sizes = remember { brushSizes() }
+        At(left, top, looks.width, looks.bar) {
+            Row(
+                Modifier.fillMaxSize().clickable { filtering = null },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
+                Label(looks.title, sizes.pickerBackSize, rgb(t.secondaryLabel))
+            }
+        }
+        Box(Modifier.offset(left.dp, (top + looks.bar).dp).size(looks.width.dp, (height - looks.bar).dp).clipToBounds()) {
+            PickerList(vm, picker, key, height - looks.bar) { s.chooseEffectOption(r, id, control, it) }
+        }
+        return
     }
     At(left + looks.titleX, top, looks.width - looks.titleX, looks.bar) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(looks.title, looks.titleSize, rgb(t.foreground), semibold = true) }
@@ -133,7 +164,7 @@ fun LiquifyPopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Float, on
             }
             var ry = modes.size * looks.modeRow
             card.rows.forEach { spec ->
-                SettingRow(s, vm, looks.sectionInset, ry, inner, false, card.id, spec, { _, _ -> }, {}, {})
+                SettingRow(s, vm, looks.sectionInset, ry, inner, false, card.id, spec, { _, _ -> }, {}, {}) { r, id, c -> filtering = Triple(r, id, c) }
                 ry += spec.height
             }
         }

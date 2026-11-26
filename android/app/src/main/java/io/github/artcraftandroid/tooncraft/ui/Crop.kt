@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.EffectControl
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.transformLooks
 import kotlin.math.hypot
@@ -95,13 +96,14 @@ fun CropPage(
     width: Float,
     bottom: Float,
     onColourWell: (Float, Float) -> Unit,
+    onChoice: (Boolean, ULong, EffectControl) -> Unit = { _, _, _ -> },
 ) {
     val cards = remember(vm.version) { s.cropCards() }
     var y = top + 50f
     for (card in cards) {
         val h = settingsCardHeight(card)
         if (y + h > bottom) break
-        SettingsCard(s, vm, left + 7f, y, width - 14f, true, card, onColourWell)
+        SettingsCard(s, vm, left + 7f, y, width - 14f, true, card, onColourWell, onChoice = onChoice)
         y += h + 12f
     }
 }

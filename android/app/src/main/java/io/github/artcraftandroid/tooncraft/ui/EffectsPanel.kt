@@ -101,6 +101,7 @@ fun EffectsCards(
     onColourWell: (Float, Float) -> Unit,
     onLink: (EffectControl) -> Unit = {},
     onMenu: (Boolean, Boolean, Float, Float) -> Unit = { _, _, _, _ -> },
+    onChoice: (Boolean, ULong, EffectControl) -> Unit = { _, _, _ -> },
 ): Float {
     val t = Look.theme
     val version = vm.version
@@ -189,7 +190,7 @@ fun EffectsCards(
     }
     var bottom = y + height
     val cards = remember(version, row) { s.effectCards(row) }
-    cards.forEach { card -> bottom = SettingsCard(s, vm, x, nextCardTop(bottom), w, row, card, onColourWell, onLink = onLink) }
+    cards.forEach { card -> bottom = SettingsCard(s, vm, x, nextCardTop(bottom), w, row, card, onColourWell, onLink = onLink, onChoice = onChoice) }
     return bottom
 }
 
@@ -268,7 +269,10 @@ fun settingsCardHeight(card: EffectCard): Float =
 /** A card's head over its rows: none (a little space) for an untitled one, a path layer's Corner Radius. */
 fun settingsCardHead(card: EffectCard): Float = if (card.title.isEmpty()) 8f else cardMetrics.header
 
-/** A card of settings rows at [x], [top], [w] wide (an effect's, or a path layer's): its title and rows. Returns its bottom. */
+/**
+ * A card of settings rows at [x], [top], [w] wide (an effect's, or a path layer's): its title and rows. A list row
+ * calls [onChoice] with the card's row flag and id and the row, for the page it pushes. Returns its bottom.
+ */
 @Composable
 fun SettingsCard(
     s: Session,
@@ -281,12 +285,13 @@ fun SettingsCard(
     onColourWell: (Float, Float) -> Unit,
     onTypeface: () -> Unit = {},
     onLink: (EffectControl) -> Unit = {},
+    onChoice: (Boolean, ULong, EffectControl) -> Unit = { _, _, _ -> },
 ): Float {
     val cardH = settingsCardHeight(card)
     CardBack(x, top, w, cardH, card.title)
     var ry = top + settingsCardHead(card)
     card.rows.forEach { spec ->
-        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell, onTypeface, onLink)
+        SettingRow(s, vm, x, ry, w, row, card.id, spec, onColourWell, onTypeface, onLink, onChoice)
         ry += spec.height
     }
     return top + cardH
@@ -306,6 +311,7 @@ internal fun SettingRow(
     onColourWell: (Float, Float) -> Unit,
     onTypeface: () -> Unit,
     onLink: (EffectControl) -> Unit,
+    onChoice: (Boolean, ULong, EffectControl) -> Unit = { _, _, _ -> },
 ) {
     val t = Look.theme
     val m = cardMetrics
@@ -347,29 +353,11 @@ internal fun SettingRow(
             }
         }
         is EffectRowKind.Choice -> {
-            var open by remember { mutableStateOf(false) }
-            // the Typeface row pushes its own page (its list long, each name in its own font)
+            // the row pushes its list's page over the panel (the Typeface row its own, its list long, each name in its
+            // own font)
             val typeface = spec.control == EffectControl.TEXT_TYPEFACE
-            ChoiceRow(x, y, w, spec.label, k.options.getOrElse(k.chosen.toInt()) { "" }) { if (typeface) onTypeface() else open = !open }
-            if (open) {
-                val listW = 180f
-                val listX = x + w - listW - 8f
-                Box(Modifier.offset(listX.dp, (y + spec.height).dp).size(listW.dp, (16f + 38f * k.options.size).dp).popoverCard())
-                k.options.forEachIndexed { i, option ->
-                    At(listX, y + spec.height + 8f + 38f * i, listW, 38f) {
-                        Row(
-                            Modifier.fillMaxSize().clickable {
-                                s.chooseEffectOption(row, id, spec.control, i.toUInt())
-                                open = false
-                                vm.changed()
-                            }.padding(start = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(24.dp)) { if (i.toUInt() == k.chosen) Label("✓", 16f, rgb(t.accent1)) }
-                            Label(option, 16.5f, rgb(t.menuLabel))
-                        }
-                    }
-                }
+            ChoiceRow(x, y, w, spec.label, k.options.getOrElse(k.chosen.toInt()) { "" }) {
+                if (typeface) onTypeface() else onChoice(row, id, spec.control)
             }
         }
         is EffectRowKind.Number -> {

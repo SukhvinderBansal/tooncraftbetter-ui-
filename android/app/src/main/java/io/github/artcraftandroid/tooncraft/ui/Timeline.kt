@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
+import io.github.artcraftandroid.tooncraft.core.KeyLabelRelease
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -578,8 +579,20 @@ private fun RowCell(
         }
     }
     if (!selected) return
-    // the property rows' labels (a tap picks the row, a second its menu), each group's header on the
-    // line above its first (a tap selects it with its rows, a second its menu)
+    // a swipe on a property label: the label shown moved right while it follows the finger, and
+    // going back after (frames kept coming meanwhile)
+    var labelClock by remember { mutableDoubleStateOf(nowSeconds()) }
+    val slide = remember(vm.version, labelClock) { s.keyLabelSlide(labelClock) }
+    val sliding = slide != null
+    LaunchedEffect(sliding) {
+        while (sliding) {
+            withFrameNanos { labelClock = it / 1e9 }
+            if (s.keyLabelSlide(labelClock) == null) break
+        }
+    }
+    // the property rows' labels (a tap picks the row, a second its menu; a swipe to the right puts
+    // it among the selected rows or takes it out), each group's header on the line above its first
+    // (a tap selects it with its rows, a second its menu)
     keys.forEachIndexed { k, key ->
         val y = z.timelineRow + key.line.toInt() * z.keyRow
         key.header?.let { header ->
@@ -604,25 +617,50 @@ private fun RowCell(
             }
         }
         Box(Modifier.offset(0.dp, y.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
+        // swiped: the label moved right over the strip behind it
+        val shift = slide?.takeIf { it.row.toInt() == k }?.offset ?: 0f
+        if (shift > 0f) SwipeStrip(z.keyInset, y, shift, z.keyRow - 1f)
         Box(
-            Modifier.offset(z.keyInset.dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
+            Modifier.offset((z.keyInset + shift).dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
                 .background(rgb(if (key.selected) t.rowSelected else t.row), RoundedCornerShape(4.dp))
                 .then(
                     if (live) {
-                        Modifier.clickable {
-                            if (s.tapKeyRow(k.toUInt())) onKeyMenu(y)
-                            vm.changed()
+                        // the press goes to the core: a tap picks the row (its menu on the picked one),
+                        // a swipe to the right puts it among the selected rows or takes it out
+                        Modifier.pointerInput(k) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                val u = density
+                                if (!s.keyLabelPress(k.toUInt(), down.position.x / u, down.position.y / u)) return@awaitEachGesture
+                                var released = false
+                                while (!released) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    s.keyLabelMove(change.position.x / u, change.position.y / u, nowSeconds())
+                                    // a swipe keeps the press (the list doesn't scroll under it)
+                                    if (s.keyLabelSlide(nowSeconds()) != null) change.consume()
+                                    vm.changed()
+                                    released = !change.pressed
+                                }
+                                if (!released) {
+                                    s.keyLabelCancel(nowSeconds())
+                                } else {
+                                    val outcome = s.keyLabelRelease(nowSeconds())
+                                    if (outcome is KeyLabelRelease.Tap && outcome.menu) onKeyMenu(y)
+                                }
+                                vm.changed()
+                            }
                         }
                     } else {
                         Modifier
                     },
                 ),
         )
-        At(z.keyLabelX, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
+        At(z.keyLabelX + shift, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(key.label, 12f, rgb(if (key.selected) t.selectedForeground else t.keyLabel)) }
         }
         if (key.closable) {
-            At(z.keyCrossX, y, z.keyRow, z.keyRow - 1f) {
+            At(z.keyCrossX + shift, y, z.keyRow, z.keyRow - 1f) {
                 Canvas(
                     Modifier.fillMaxSize().then(
                         if (live) {

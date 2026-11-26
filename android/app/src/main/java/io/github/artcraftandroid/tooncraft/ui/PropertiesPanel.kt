@@ -116,6 +116,9 @@ fun PropertiesPanel(
     var typefacing by remember { mutableStateOf(false) }
     var hierarchy by remember { mutableStateOf(false) }
     var bindings by remember { mutableStateOf(false) }
+    // the page a settings card's list row pushed: the card's row flag and id, and the row
+    var choosing by remember { mutableStateOf<Triple<Boolean, ULong, EffectControl>?>(null) }
+    val onChoice = { r: Boolean, id: ULong, c: EffectControl -> choosing = Triple(r, id, c) }
     var propScroll by remember { mutableFloatStateOf(0f) }
     var propContent by remember { mutableFloatStateOf(0f) }
     val version = vm.version
@@ -125,11 +128,17 @@ fun PropertiesPanel(
     At(left + 15.5f, top, 200f, z.panelHeader) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Properties", 20.6f, rgb(t.panelTitle), semibold = true) }
     }
+    // a settings card's list row's page (the Liquify popover's goes in the popover)
+    choosing?.let { key ->
+        val (r, id, control) = key
+        PickerPage(vm, left, top, z.panelWidth, bottom - top, key, load = { s.choicePicker(r, id, control) }, pick = { s.chooseEffectOption(r, id, control, it) }) { choosing = null }
+        return
+    }
     // the Edit Guides page takes the column while it is open
-    if (GuidesPage(s, vm, left, top, z.panelWidth, bottom, onColourWell)) return
+    if (GuidesPage(s, vm, left, top, z.panelWidth, bottom, onColourWell, onChoice)) return
     // so does the crop tool's while it is in hand
     if (remember(version) { s.cropping() }) {
-        CropPage(s, vm, left, top, z.panelWidth, bottom, onColourWell)
+        CropPage(s, vm, left, top, z.panelWidth, bottom, onColourWell, onChoice)
         return
     }
     // a row with no drawing on the frame: the header alone
@@ -211,7 +220,7 @@ fun PropertiesPanel(
         // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
         // (with a parallax in the scene) Parallax
         if (camera) {
-            val effectsEnd = EffectsCards(s, vm, left + 7f, top0, cw, true, onAdd = { adding = true }, onColourWell = onColourWell, onMenu = onEffectMenu)
+            val effectsEnd = EffectsCards(s, vm, left + 7f, top0, cw, true, onAdd = { adding = true }, onColourWell = onColourWell, onMenu = onEffectMenu, onChoice = onChoice)
             far = maxOf(far, effectsEnd)
             var cy = nextCardTop(effectsEnd)
             // a picked effect: its own cards close the panel
@@ -221,7 +230,7 @@ fun PropertiesPanel(
             cy = nextCardTop(cy + transformH)
             val cards = remember(version) { s.cameraCards() }
             cards.forEach { card ->
-                if (cy + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell)
+                if (cy + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell, onChoice = onChoice)
                 far = maxOf(far, cy + settingsCardHeight(card))
                 cy = nextCardTop(cy + settingsCardHeight(card))
             }
@@ -258,7 +267,7 @@ fun PropertiesPanel(
                 else -> {}
             }
         }
-        val effectsEnd = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink, onMenu = onEffectMenu)
+        val effectsEnd = EffectsCards(s, vm, left + 7f, cardsTop, cw, row, onAdd = { adding = true }, onColourWell = onColourWell, onLink = onLink, onMenu = onEffectMenu, onChoice = onChoice)
         far = maxOf(far, effectsEnd)
         var y = nextCardTop(effectsEnd)
         // a picked effect: its own cards close the panel (Blending and Transform come back without)
@@ -303,7 +312,7 @@ fun PropertiesPanel(
         val pathCards = remember(version) { if (!row) s.pathCards() + s.textCards() else emptyList() }
         var py = under
         pathCards.forEach { card ->
-            if (py + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell) { typefacing = true }
+            if (py + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, py, cw, false, card, onColourWell, onTypeface = { typefacing = true }, onChoice = onChoice)
             far = maxOf(far, py + settingsCardHeight(card))
             py = nextCardTop(py + settingsCardHeight(card))
         }
@@ -357,10 +366,9 @@ fun PropertiesPanel(
 }
 
 /**
- * A list pushed over the panel ([left], [top], [width] by [height]), the Blend Mode's or the Group
- * card's Loop Mode's ([load], for [key]): back to Properties, then the items in their groups
- * (headings in capitals), the current one lit and scrolled to; a pick ([pick], its place counted
- * through the groups) takes at once and the page stays.
+ * A list pushed over the panel ([left], [top], [width] by [height]), the Blend Mode's, a Loop Mode's or a settings
+ * card's list row's ([load], for [key]): back to Properties, then the list (see [PickerList]); a pick ([pick], its
+ * place counted through the groups) takes at once and the page stays. It goes back when [load] has none.
  */
 @Composable
 private fun PickerPage(
@@ -382,7 +390,30 @@ private fun PickerPage(
         return
     }
     val quiet = remember { MutableInteractionSource() }
-    // the current mode's row brought into view as the page opens
+    Column(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches()) {
+        Row(
+            Modifier.fillMaxWidth().height(z.editorHeader.dp).background(rgb(t.background3))
+                .clickable(interactionSource = quiet, indication = null, onClick = onBack),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
+            Label("Properties", z.pickerBackSize, rgb(t.secondaryLabel))
+        }
+        PickerList(vm, picker, key, height - z.editorHeader, pick)
+    }
+}
+
+/**
+ * A pushed page's list, [room] tall: the items in their groups (headings in capitals), each with its picture first
+ * when its group has them, the current one lit and brought into view as the page opens (for [key]); a pick ([pick],
+ * its place counted through the groups) takes at once.
+ */
+@Composable
+internal fun PickerList(vm: CanvasViewModel, picker: BlendPicker, key: Any, room: Float, pick: (UInt) -> Unit) {
+    val t = Look.theme
+    val z = remember { brushSizes() }
+    val quiet = remember { MutableInteractionSource() }
+    // the current item's row brought into view as the page opens
     val heading = 40.5f
     val step = z.pickerRow + 1f
     var length = 0f
@@ -396,44 +427,44 @@ private fun PickerPage(
             n++
         }
     }
-    val room = height - z.editorHeader
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     androidx.compose.runtime.LaunchedEffect(key) {
         scroll.scrollTo(((chosenEnd - room).coerceIn(0f, (length - room).coerceAtLeast(0f)) * density).toInt())
     }
-    Column(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).background(rgb(t.background2)).blockTouches()) {
-        Row(
-            Modifier.fillMaxWidth().height(z.editorHeader.dp).background(rgb(t.background3))
-                .clickable(interactionSource = quiet, indication = null, onClick = onBack),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Canvas(Modifier.padding(start = 1.dp).size(40.dp)) { drawIcon(Icon.BACK, rgb(t.secondaryLabel), rgb(t.background3)) }
-            Label("Properties", z.pickerBackSize, rgb(t.secondaryLabel))
-        }
-        Column(Modifier.verticalScroll(scroll)) {
-            var index = 0u
-            for (group in picker.groups) {
-                group.title?.let {
-                    Box(Modifier.fillMaxWidth().height(39.5.dp).padding(start = 17.dp, top = 12.dp), contentAlignment = Alignment.CenterStart) {
-                        Label(it, 13.5f, rgb(t.sheetLabel))
+    Column(Modifier.fillMaxWidth().height(room.coerceAtLeast(0f).dp).verticalScroll(scroll)) {
+        var index = 0u
+        for (group in picker.groups) {
+            group.title?.let {
+                Box(Modifier.fillMaxWidth().height(39.5.dp).padding(start = 17.dp, top = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    Label(it, 13.5f, rgb(t.sheetLabel))
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
+            }
+            group.items.forEachIndexed { k, item ->
+                val i = index
+                val on = picker.chosen == i
+                val under = if (on) rgb(t.accent3) else rgb(t.background3)
+                val icon = group.icons.getOrNull(k)
+                Row(
+                    Modifier.fillMaxWidth().height(z.pickerRow.dp).background(under)
+                        .clickable(interactionSource = quiet, indication = null) {
+                            pick(i)
+                            vm.changed()
+                        }.padding(start = z.pickerInset.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // a picture first, in a square as tall as the row, then the name after it
+                    if (icon != null) {
+                        Box(Modifier.size(z.pickerIconBox.dp), contentAlignment = Alignment.Center) {
+                            Canvas(Modifier.size(z.pickerIcon.dp)) { drawIcon(icon, rgb(t.text), under) }
+                        }
+                        Box(Modifier.size(z.pickerIconGap.dp))
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
+                    Label(item, z.pickerLabelSize, rgb(t.text))
                 }
-                for (item in group.items) {
-                    val i = index
-                    val on = picker.chosen == i
-                    Box(
-                        Modifier.fillMaxWidth().height(z.pickerRow.dp).background(if (on) rgb(t.accent3) else rgb(t.background3))
-                            .clickable(interactionSource = quiet, indication = null) {
-                                pick(i)
-                                vm.changed()
-                            }.padding(start = 16.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) { Label(item, z.pickerLabelSize, rgb(t.text)) }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
-                    index++
-                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
+                index++
             }
         }
     }

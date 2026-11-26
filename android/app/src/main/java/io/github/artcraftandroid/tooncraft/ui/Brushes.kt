@@ -1,5 +1,13 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.input.pointer.PointerType
+import io.github.artcraftandroid.tooncraft.core.cardSizes
+import io.github.artcraftandroid.tooncraft.core.sliderFollowAlong
+import io.github.artcraftandroid.tooncraft.core.sliderGrip
+import io.github.artcraftandroid.tooncraft.core.sliderKnobSize
+import io.github.artcraftandroid.tooncraft.core.sliderLift
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -645,7 +653,18 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
     when (val kind = row.kind) {
         is RowKind.Slider -> {
             val control by rememberUpdatedState(row.control)
+            // the thumb grows while a press holds it and shrinks back after (frames kept coming)
             var dragging by remember { mutableStateOf(false) }
+            var since by remember { mutableDoubleStateOf(Double.NEGATIVE_INFINITY) }
+            var clock by remember { mutableDoubleStateOf(nowSeconds()) }
+            val seconds = remember { cardSizes().sliderKnobSeconds }
+            LaunchedEffect(dragging, since) {
+                if (since.isFinite()) {
+                    do {
+                        withFrameNanos { clock = it / 1e9 }
+                    } while (clock - since < seconds)
+                }
+            }
             Box(rowModifier) {
                 Box(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterStart) {
                     T(row.label, Z.labelSize, BrushColours.label)
@@ -653,19 +672,34 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                 }
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(Unit) {
-                        val x0 = inset * density
-                        fun at(x: Float) = ((x - x0) / (size.width - 2 * x0).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        // a press jumps the thumb to the finger and holds it: finer up or down from the
+                        // track (the core's grip); let go, the value of the lift's last moment dropped
                         awaitEachGesture {
                             val down = awaitFirstDown()
+                            val u = density
+                            val x0 = inset
+                            val length = (size.width / u - 2 * inset).coerceAtLeast(1f)
+                            val start = ((down.position.x / u - x0) / length).coerceIn(0f, 1f)
+                            var grip = sliderGrip(start, 0f, nowSeconds())
                             dragging = true
-                            s.setEditorSlider(control, at(down.position.x))
+                            since = nowSeconds()
+                            s.setEditorSlider(control, start)
                             vm.changed()
-                            drag(down.id) {
-                                s.setEditorSlider(control, at(it.position.x))
+                            val released = drag(down.id) {
+                                grip = sliderFollowAlong(grip, x0, length, it.position.x / u, it.position.y / u - 43.5f, nowSeconds())
+                                s.setEditorSlider(control, grip.t)
                                 vm.changed()
                                 it.consume()
                             }
+                            if (released) {
+                                val kept = sliderLift(grip, nowSeconds(), down.type == PointerType.Stylus)
+                                if (kept != grip.t) {
+                                    s.setEditorSlider(control, kept)
+                                    vm.changed()
+                                }
+                            }
                             dragging = false
+                            since = nowSeconds()
                         }
                     },
                 ) {
@@ -676,7 +710,7 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                     val x = x0 + (x1 - x0) * kind.position.coerceIn(0f, 1f)
                     drawRoundRect(BrushColours.track, Offset(x0, y - 2 * u), Size(x1 - x0, 4 * u), CornerRadius(2 * u))
                     drawRoundRect(rgb(t.sliderFill), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
-                    drawCircle(rgb(t.thumb), (if (dragging) 15f else 6f) * u, Offset(x, y))
+                    drawCircle(rgb(t.thumb), sliderKnobSize(dragging, since, clock) / 2f * u, Offset(x, y))
                 }
             }
         }
@@ -814,16 +848,27 @@ private fun Picker(s: Session, vm: CanvasViewModel, view: BrushEditorView, h: Fl
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
                 }
-                for (item in group.items) {
+                group.items.forEachIndexed { k, item ->
                     val i = index
                     val on = view.pickerChosen == i
-                    Box(
-                        Modifier.fillMaxWidth().height(Z.pickerRow.dp).background(if (on) BrushColours.pickerSelected else rgb(t.background3)).tap {
+                    val under = if (on) BrushColours.pickerSelected else rgb(t.background3)
+                    val icon = group.icons.getOrNull(k)
+                    Row(
+                        Modifier.fillMaxWidth().height(Z.pickerRow.dp).background(under).tap {
                             s.chooseInEditorPicker(i)
                             vm.changed()
-                        }.padding(start = 16.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) { T(item, Z.pickerLabelSize, rgb(t.text)) }
+                        }.padding(start = Z.pickerInset.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // a style's picture first (the line's caps and joins), then its name
+                        if (icon != null) {
+                            Box(Modifier.size(Z.pickerIconBox.dp), contentAlignment = Alignment.Center) {
+                                Canvas(Modifier.size(Z.pickerIcon.dp)) { drawIcon(icon, rgb(t.text), under) }
+                            }
+                            Box(Modifier.size(Z.pickerIconGap.dp))
+                        }
+                        T(item, Z.pickerLabelSize, rgb(t.text))
+                    }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(rgb(t.background4)))
                     index++
                 }

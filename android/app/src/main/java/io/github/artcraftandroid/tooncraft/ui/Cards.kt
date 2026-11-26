@@ -13,9 +13,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -26,6 +31,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.core.CardSizes
@@ -33,6 +39,11 @@ import io.github.artcraftandroid.tooncraft.core.cardSizes
 import io.github.artcraftandroid.tooncraft.core.chevronPoints
 import io.github.artcraftandroid.tooncraft.core.sliderKnobX
 import io.github.artcraftandroid.tooncraft.core.SliderDrag
+import io.github.artcraftandroid.tooncraft.core.SliderGrip
+import io.github.artcraftandroid.tooncraft.core.sliderFollow
+import io.github.artcraftandroid.tooncraft.core.sliderGrip
+import io.github.artcraftandroid.tooncraft.core.sliderKnobSize
+import io.github.artcraftandroid.tooncraft.core.sliderLift
 import io.github.artcraftandroid.tooncraft.core.sliderDrag
 import io.github.artcraftandroid.tooncraft.core.sliderPress
 import io.github.artcraftandroid.tooncraft.core.sliderValueAt
@@ -88,43 +99,90 @@ fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: 
     val change by rememberUpdatedState(onValue)
     val now by rememberUpdatedState(value)
     val panel by rememberUpdatedState(LocalPanelScroll.current)
+    // the knob grows while a press holds it and shrinks back after (frames kept coming meanwhile)
+    var knobHeld by remember { mutableStateOf(false) }
+    var knobSince by remember { mutableDoubleStateOf(Double.NEGATIVE_INFINITY) }
+    var knobClock by remember { mutableDoubleStateOf(nowSeconds()) }
+    LaunchedEffect(knobHeld, knobSince) {
+        if (knobSince.isFinite()) {
+            do {
+                withFrameNanos { knobClock = it / 1e9 }
+            } while (knobClock - knobSince < k.sliderKnobSeconds)
+        }
+    }
     RowLabel(x, y, w, k.sliderLabelMiddle, label)
     RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
     // the touch area: the card's width and 24 round the track's middle
     At(x, y + k.sliderTrackMiddle - 12f, w, 24f) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(w) {
+                // a press holding the knob: the core's grip follows the finger (finer up or down from
+                // the track); let go, the value of the lift's last moment dropped
+                fun take(start: Float, at: Double) {
+                    knobHeld = true
+                    knobSince = at
+                    change(start)
+                }
+                fun letGo(grip: SliderGrip, released: Boolean, pen: Boolean) {
+                    val at = nowSeconds()
+                    if (released) {
+                        val kept = sliderLift(grip, at, pen)
+                        if (kept != grip.t) change(kept)
+                    }
+                    knobHeld = false
+                    knobSince = at
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val held = sliderPress(w, now, down.position.x / density, down.position.y / density - 12f)
+                    val pen = down.type == PointerType.Stylus
+                    val u = density
+                    val held = sliderPress(w, now, down.position.x / u, down.position.y / u - 12f)
                     down.consume()
                     if (held != null) {
-                        change(sliderValueHeld(w, down.position.x / density, held))
-                        drag(down.id) {
-                            change(sliderValueHeld(w, it.position.x / density, held))
+                        val start = sliderValueHeld(w, down.position.x / u, held)
+                        var grip = sliderGrip(start, held, nowSeconds())
+                        take(start, nowSeconds())
+                        val released = drag(down.id) {
+                            grip = sliderFollow(grip, w, it.position.x / u, it.position.y / u - 12f, nowSeconds())
+                            change(grip.t)
                             it.consume()
                         }
+                        letGo(grip, released, pen)
                         return@awaitEachGesture
                     }
                     // away from the knob: the way the drag goes decides (every change taken here,
                     // so the window only scrolls when this says)
                     var way = SliderDrag.UNDECIDED
+                    var grip: SliderGrip? = null
                     while (true) {
                         val event = awaitPointerEvent()
                         val c = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!c.pressed) {
-                            if (way == SliderDrag.UNDECIDED) change(sliderValueAt(w, c.position.x / density))
+                            if (way == SliderDrag.UNDECIDED) change(sliderValueAt(w, c.position.x / u))
+                            grip?.let { letGo(it, true, pen) }
                             c.consume()
                             break
                         }
                         if (way == SliderDrag.UNDECIDED) {
-                            way = sliderDrag((c.position.x - down.position.x) / density, (c.position.y - down.position.y) / density, panel?.canScroll == true)
+                            way = sliderDrag((c.position.x - down.position.x) / u, (c.position.y - down.position.y) / u, panel?.canScroll == true)
                         }
                         when (way) {
-                            SliderDrag.SLIDER -> change(sliderValueAt(w, c.position.x / density))
+                            // the knob jumps to the finger, then the grip follows it
+                            SliderDrag.SLIDER -> {
+                                val g = grip
+                                if (g == null) {
+                                    val start = sliderValueAt(w, c.position.x / u)
+                                    grip = sliderGrip(start, 0f, nowSeconds())
+                                    take(start, nowSeconds())
+                                } else {
+                                    val next = sliderFollow(g, w, c.position.x / u, c.position.y / u - 12f, nowSeconds())
+                                    grip = next
+                                    change(next.t)
+                                }
+                            }
                             // the finger's own move (the row moves with what it scrolls: the change
                             // from the last event, both measured where the row is now)
-                            SliderDrag.SCROLL -> panel?.scroll?.invoke(-(c.position.y - c.previousPosition.y) / density)
+                            SliderDrag.SCROLL -> panel?.scroll?.invoke(-(c.position.y - c.previousPosition.y) / u)
                             SliderDrag.UNDECIDED -> {}
                         }
                         c.consume()
@@ -139,9 +197,10 @@ fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: 
             val right = size.width - k.pad * u
             val knob = sliderKnobX(w, value) * u
             val start = if (from <= 0f) left else sliderKnobX(w, from) * u
+            val diameter = sliderKnobSize(knobHeld, knobSince, knobClock)
             drawRoundRect(rgb(t.cardTrack), Offset(left, cy - half), Size(right - left, 2 * half), CornerRadius(half))
             drawRoundRect(rgb(t.sliderFill), Offset(minOf(start, knob), cy - half), Size(kotlin.math.abs(knob - start), 2 * half), CornerRadius(half))
-            drawCircle(rgb(t.sliderFill), k.sliderKnob / 2f * u, Offset(knob, cy))
+            drawCircle(rgb(t.sliderFill), diameter / 2f * u, Offset(knob, cy))
         }
     }
 }

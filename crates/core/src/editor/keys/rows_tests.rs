@@ -99,11 +99,14 @@ fn rows_hide_by_their_cross_or_menu_and_come_back_with_show_all_properties() {
     assert!(!e.tap_key_header(1), "only a row with a header over it");
     assert!(e.tap_key_header(0));
     assert_eq!(e.key_row_menu(), vec![vec![R::Hide, R::ShowAllProperties], vec![R::Copy], vec![R::DeleteKeyframes]]);
-    // a tap on one of its rows: that row's menu, the header no longer the one acted on
+    // a tap on one of its rows: that row's menu (the header stays selected, no longer the one the
+    // menu acts on); a tap on the selected header: its menu at once
     assert!(e.tap_key_row(3));
-    assert!(!e.key_rows()[0].header_selected);
-    assert!(!e.tap_key_header(0));
+    assert!(e.key_rows()[0].header_selected);
+    assert!(!e.key_pick.header);
     assert!(e.tap_key_header(0));
+    assert!(e.key_pick.header);
+    assert_eq!(rows(&e), [0, 1, 2, 3]);
     // Hide on the header: the whole section goes, the layer's header moves up with its rows
     assert!(e.key_row_action(R::Hide));
     assert_eq!(labels(&e), ["Position", "Opacity"]);

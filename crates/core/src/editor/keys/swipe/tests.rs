@@ -50,6 +50,74 @@ fn press(e: &mut Editor, r: usize, moves: &[(f32, f32)], now: f64) -> R {
     e.key_label_release(now)
 }
 
+/// A press on the header over row `r`, as [`press`].
+fn header_press(e: &mut Editor, r: usize, moves: &[(f32, f32)], now: f64) -> R {
+    assert!(e.key_header_press(r, Vec2::new(10.0, 10.0)));
+    for (i, (dx, dy)) in moves.iter().enumerate() {
+        e.key_label_move(Vec2::new(10.0 + dx, 10.0 + dy), now - 0.05 * (moves.len() - i) as f64);
+    }
+    e.key_label_release(now)
+}
+
+/// The rows whose header is selected.
+fn headers_selected(e: &Editor) -> Vec<usize> {
+    e.key_rows().iter().enumerate().filter(|(_, r)| r.header_selected).map(|(i, _)| i).collect()
+}
+
+#[test]
+fn a_header_swiped_joins_the_selection_alone_and_leaves_it_again() {
+    let mut e = editor();
+    assert!(e.add_effect(false, tooncraft_engine::effects::DROP_SHADOW));
+    let headers: Vec<usize> =
+        e.key_rows().iter().enumerate().filter(|(_, r)| r.header.is_some()).map(|(i, _)| i).collect();
+    assert_eq!(headers, [0, 4]);
+    let (rot, pos) = (row(&e, "Rotation"), row(&e, "Position"));
+    assert_eq!(press(&mut e, rot, &[], 1.0), R::Tap { menu: false });
+    // the layer's header swiped right: it joins alone (none of its rows), Rotation still the row
+    // the menu acts on
+    assert_eq!(header_press(&mut e, 4, &[(12.0, 1.0), (40.0, 2.0)], 2.0), R::Swiped);
+    assert_eq!(headers_selected(&e), [4]);
+    assert_eq!(selected(&e), [rot]);
+    assert_eq!((e.key_pick.row, e.key_pick.header), (Some(rot), false));
+    // the shadow's header too; then a row swiped in keeps both headers
+    assert_eq!(header_press(&mut e, 0, &[(15.0, 0.0)], 3.0), R::Swiped);
+    assert_eq!(headers_selected(&e), [0, 4]);
+    assert_eq!(press(&mut e, pos, &[(15.0, 0.0)], 4.0), R::Swiped);
+    assert_eq!(headers_selected(&e), [0, 4]);
+    assert_eq!(selected(&e), [pos, rot]);
+    // a tap on a selected header: its menu at once, the selection kept
+    assert_eq!(header_press(&mut e, 4, &[], 5.0), R::Tap { menu: true });
+    assert_eq!((e.key_pick.row, e.key_pick.header), (Some(4), true));
+    assert_eq!(headers_selected(&e), [0, 4]);
+    assert_eq!(selected(&e), [pos, rot]);
+    // swiped out again: the one the menu acted on goes with it
+    assert_eq!(header_press(&mut e, 4, &[(15.0, 0.0)], 6.0), R::Swiped);
+    assert_eq!(headers_selected(&e), [0]);
+    assert_eq!((e.key_pick.row, e.key_pick.header), (None, false));
+    // a tap on a header not selected: it and its rows alone
+    assert_eq!(header_press(&mut e, 4, &[], 7.0), R::Tap { menu: false });
+    assert_eq!(headers_selected(&e), [4]);
+    assert_eq!(selected(&e), [4, 5, 6, 7]);
+    // a row not selected tapped: it alone, the header let go
+    assert_eq!(press(&mut e, 0, &[], 8.0), R::Tap { menu: false });
+    assert!(headers_selected(&e).is_empty());
+    assert_eq!(selected(&e), [0]);
+    // the header's label is the one that slides
+    assert!(e.key_header_press(4, Vec2::new(10.0, 10.0)));
+    e.key_label_move(Vec2::new(30.0, 10.0), 9.0);
+    assert_eq!(e.key_label_slide(9.0), Some(KeyLabelSlide { row: 4, header: true, offset: 20.0 }));
+    assert_eq!(e.key_label_release(9.1), R::Swiped);
+    // a row hidden above it: the header's selection follows its section (now over row 3)
+    assert_eq!(headers_selected(&e), [4]);
+    assert!(e.hide_key_row(0));
+    assert_eq!(headers_selected(&e), [3]);
+    assert!(selected(&e).is_empty());
+    // no header over a row: no press, no swipe
+    assert!(!e.key_header_press(1, Vec2::ZERO));
+    assert!(!e.swipe_key_header(1));
+    assert!(!e.swipe_key_header(99));
+}
+
 #[test]
 fn a_swipe_to_the_right_puts_a_property_row_in_the_selection_and_another_takes_it_out() {
     let mut e = editor();
@@ -99,7 +167,7 @@ fn only_a_level_move_to_the_right_swipes_and_the_label_follows_then_goes_back() 
     // the label follows the pointer, dragging behind it past the strip, and goes back once let go
     assert!(e.key_label_press(opa, Vec2::new(10.0, 10.0)));
     e.key_label_move(Vec2::new(40.0, 11.0), 5.0);
-    assert_eq!(e.key_label_slide(5.0), Some(KeyLabelSlide { row: opa as u32, offset: 30.0 }));
+    assert_eq!(e.key_label_slide(5.0), Some(KeyLabelSlide { row: opa as u32, header: false, offset: 30.0 }));
     assert!(e.key_label_pressed());
     e.key_label_move(Vec2::new(210.0, 12.0), 5.1);
     let far = e.key_label_slide(5.1).unwrap().offset;

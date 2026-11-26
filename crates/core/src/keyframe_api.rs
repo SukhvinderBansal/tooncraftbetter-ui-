@@ -142,9 +142,15 @@ impl Session {
     }
 
     /// A tap on the header over property row `row`: it and the rows under it selected; true when
-    /// it was selected so already (its menu opens).
+    /// it was selected already (its menu opens).
     pub fn tap_key_header(&self, row: u32) -> bool {
         self.edit(|e| e.tap_key_header(row as usize))
+    }
+
+    /// A press goes down on the header over property row `row` at (`x`, `y`): a tap or a swipe,
+    /// told by the label's moves and release as a row's press is. False when the row has no header.
+    pub fn key_header_press(&self, row: u32, x: f32, y: f32) -> bool {
+        self.edit(|e| e.key_header_press(row as usize, tooncraft_engine::geom::Vec2::new(x, y)))
     }
 
     /// The "×" of property row `row`: the row hidden (until Show All Properties).

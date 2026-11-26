@@ -1,10 +1,11 @@
-//! A press on a keyframe mode property row's label: let go where it went down, a tap (see
-//! [`Editor::tap_key_row`]); moved off nearly level before anything else, a swipe, as a row of the
-//! Layers panel or the timeline is swiped. The label follows the pointer to the right (dragging
-//! behind it past the swipe strip) and, let go however far it went, the row joins the selected
-//! rows or, selected already, leaves them, even the last one; the keys, the row tapped last and
-//! the menus stay as they were. Then the label goes back to its place. A move mostly up or down
-//! within the first few moves calls the swipe off; a swipe to the left does nothing.
+//! A press on a keyframe mode property row's label, or on a section's header: let go where it went
+//! down, a tap (see [`Editor::tap_key_row`], [`Editor::tap_key_header`]); moved off nearly level
+//! before anything else, a swipe, as a row of the Layers panel or the timeline is swiped. The label
+//! follows the pointer to the right (dragging behind it past the swipe strip) and, let go however
+//! far it went, the row (or the header alone, not the rows under it) joins the selected ones or,
+//! selected already, leaves them, even the last one; the keys, the row tapped last and the menus
+//! stay as they were. Then the label goes back to its place. A move mostly up or down within the
+//! first few moves calls the swipe off; a swipe to the left does nothing.
 
 use std::collections::BTreeSet;
 
@@ -18,16 +19,18 @@ use crate::editor::reorder::{HOLD_SLOP, SWIPE_BACK_SECONDS, SWIPE_CHECKS, ease_i
 pub enum KeyLabelRelease {
     /// Neither a tap nor a swipe that did something (moved off up or down, or swiped left).
     Ignored,
-    /// A tap: the row picked (see [`Editor::tap_key_row`]); `menu` when its menu is due.
+    /// A tap: the row (or header) picked (see [`Editor::tap_key_row`]); `menu` when its menu is due.
     Tap { menu: bool },
-    /// A swipe: the row joined the selected rows or left them.
+    /// A swipe: the row (or header) joined the selected ones or left them.
     Swiped,
 }
 
-/// A label shown moved right by a swipe (`offset` interface units), or going back after one.
+/// A label shown moved right by a swipe (`offset` interface units), or going back after one: row
+/// `row`'s, or (`header`) the header's over it.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct KeyLabelSlide {
     pub row: u32,
+    pub header: bool,
     pub offset: f32,
 }
 
@@ -44,10 +47,12 @@ enum Phase {
     Back { since: f64, from: f32 },
 }
 
-/// A press on property row `row`'s label, from `start` (interface units) to `at`.
+/// A press on property row `row`'s label (`header`: on the header over it), from `start`
+/// (interface units).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LabelPress {
     row: usize,
+    header: bool,
     start: Vec2,
     phase: Phase,
 }
@@ -58,7 +63,17 @@ impl Editor {
         if row >= self.key_specs().len() {
             return false;
         }
-        self.key_label = Some(LabelPress { row, start: at, phase: Phase::Holding });
+        self.key_label = Some(LabelPress { row, header: false, start: at, phase: Phase::Holding });
+        true
+    }
+
+    /// A press goes down on the header over property row `row` at `at`. False when the row has no
+    /// header over it.
+    pub fn key_header_press(&mut self, row: usize, at: Vec2) -> bool {
+        if !self.key_specs().get(row).is_some_and(|s| s.header.is_some()) {
+            return false;
+        }
+        self.key_label = Some(LabelPress { row, header: true, start: at, phase: Phase::Holding });
         true
     }
 
@@ -85,18 +100,22 @@ impl Editor {
         self.changed();
     }
 
-    /// The press is let go at time `now`: a tap picks the row, a swipe to the right puts it into
-    /// the selected rows or takes it out.
+    /// The press is let go at time `now`: a tap picks the row (or header), a swipe to the right
+    /// puts it into the selected ones or takes it out.
     pub fn key_label_release(&mut self, now: f64) -> KeyLabelRelease {
         let Some(press) = self.key_label else { return KeyLabelRelease::Ignored };
         match press.phase {
             Phase::Holding => {
                 self.key_label = None;
-                KeyLabelRelease::Tap { menu: self.tap_key_row(press.row) }
+                let menu = if press.header { self.tap_key_header(press.row) } else { self.tap_key_row(press.row) };
+                KeyLabelRelease::Tap { menu }
             }
             Phase::Swiping { offset, .. } => {
                 self.key_label = Some(LabelPress { phase: Phase::Back { since: now, from: offset }, ..press });
-                if offset > 0.0 && self.swipe_key_row(press.row) {
+                let swipe = |e: &mut Editor| {
+                    if press.header { e.swipe_key_header(press.row) } else { e.swipe_key_row(press.row) }
+                };
+                if offset > 0.0 && swipe(self) {
                     KeyLabelRelease::Swiped
                 } else {
                     self.changed();
@@ -144,7 +163,7 @@ impl Editor {
             }
             Phase::Holding | Phase::Failed => return None,
         };
-        Some(KeyLabelSlide { row: press.row as u32, offset })
+        Some(KeyLabelSlide { row: press.row as u32, header: press.header, offset })
     }
 
     /// Property row `row` swiped to the right: it joins the selected rows, or, selected, leaves
@@ -158,12 +177,36 @@ impl Editor {
         if !rows.remove(&row) {
             rows.insert(row);
         }
+        let headers = self.picked_headers();
+        self.take_swiped(rows, headers);
+        true
+    }
+
+    /// The header over property row `row` swiped to the right: it alone (not the rows under it)
+    /// joins the selected ones, or, selected, leaves them. The rest as [`Editor::swipe_key_row`].
+    /// False when the row has no header over it.
+    pub fn swipe_key_header(&mut self, row: usize) -> bool {
+        if !self.key_specs().get(row).is_some_and(|s| s.header.is_some()) {
+            return false;
+        }
+        let mut headers = self.picked_headers();
+        if !headers.remove(&row) {
+            headers.insert(row);
+        }
+        let rows = self.picked_rows();
+        self.take_swiped(rows, headers);
+        true
+    }
+
+    /// Selects `rows` and `headers` after a swipe: the row (or header) tapped last stays the one
+    /// the menu acts on while it stays selected.
+    fn take_swiped(&mut self, rows: BTreeSet<usize>, headers: BTreeSet<usize>) {
         let (last, header) = (self.key_pick.row, self.key_pick.header);
-        let last = last.filter(|r| rows.contains(r));
+        let last = last.filter(|r| if header { headers.contains(r) } else { rows.contains(r) });
         self.set_picked_rows(last, rows);
+        self.key_pick.headers = headers;
         self.key_pick.header = header && last.is_some();
         self.changed();
-        true
     }
 }
 

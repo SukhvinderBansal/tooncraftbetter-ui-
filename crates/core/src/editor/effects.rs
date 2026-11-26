@@ -669,6 +669,7 @@ impl Editor {
             self.key_pick.row = None;
             self.key_pick.header = false;
             self.key_pick.rows.clear();
+            self.key_pick.headers.clear();
         }
     }
 

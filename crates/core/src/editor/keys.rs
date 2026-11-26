@@ -9,7 +9,9 @@
 //!
 //! Rows and keys are selected apart: a tap on a row's label selects it alone (on a selected row it
 //! opens the row's menu instead), as a tap on one of its keys does; the keys keep their selection
-//! through a label's tap. A tap on a header selects every row under it (again: the header's menu).
+//! through a label's tap. A tap on a header selects it and every row under it (again: the header's
+//! menu); a header is selected as a row is, so a swipe puts it alone among the selected or takes it
+//! out.
 //! Add Keyframe keys every selected row at the current frame; Delete Keyframe takes each selected
 //! row's selected keys (a row without any: its key at the current frame); the easing popover shows
 //! the first selected key's curve and sets every selected key's (a selected row without any: its key
@@ -288,7 +290,7 @@ pub struct KeyRowInfo {
     /// The header on the line above it (the first row of an effect's rows: the effect's name; of
     /// the layer's own while effects' rows are shown: its kind).
     pub header: Option<String>,
-    /// Its header is selected (with every row under it).
+    /// Its header is selected.
     pub header_selected: bool,
     /// The line it is on under the selected row, headers counted (a row is a line tall).
     pub line: u32,
@@ -306,6 +308,8 @@ pub(super) struct KeyPick {
     /// Every selected row (by place among the rows shown), while the timeline row they were
     /// selected under (`rows_on`, its id) is the selected one.
     pub rows: BTreeSet<usize>,
+    /// The rows whose header is selected (the first row of each such section), on the same terms.
+    pub headers: BTreeSet<usize>,
     pub rows_on: Option<Id>,
     /// The selected keys: each its row and its frame as that row's keys count (from the drawing's
     /// first, 0).
@@ -660,7 +664,7 @@ impl Editor {
         }
         let picked = self.picked_keys();
         let rows = self.picked_rows();
-        let header_picked = self.key_pick.row.filter(|r| self.key_pick.header && rows.contains(r));
+        let headers = self.picked_headers();
         let drag = self.key_drag_now();
         let mut line = 0;
         let mut out: Vec<KeyRowInfo> = self
@@ -698,7 +702,7 @@ impl Editor {
                     .collect();
                 picked.sort_unstable();
                 picked.dedup();
-                let header_selected = header.is_some() && header_picked == Some(i);
+                let header_selected = header.is_some() && headers.contains(&i);
                 let selected = rows.contains(&i);
                 KeyRowInfo { label, keys, selected, picked, header, header_selected, line: at, closable: false }
             })
@@ -734,11 +738,23 @@ impl Editor {
         }
     }
 
-    /// Selects property rows `rows` (under the selected timeline row), `row` the one tapped last.
+    /// The property rows whose header is selected, as long as they were selected under the selected
+    /// timeline row.
+    pub(super) fn picked_headers(&self) -> BTreeSet<usize> {
+        if self.key_pick.rows_on.is_some() && self.key_pick.rows_on == self.timeline_row_id() {
+            self.key_pick.headers.clone()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
+    /// Selects property rows `rows` (under the selected timeline row) and no header, `row` the one
+    /// tapped last.
     pub(super) fn set_picked_rows(&mut self, row: Option<usize>, rows: BTreeSet<usize>) {
         self.key_pick.row = row;
         self.key_pick.header = false;
         self.key_pick.rows = rows;
+        self.key_pick.headers.clear();
         self.key_pick.rows_on = self.timeline_row_id();
     }
 
@@ -786,17 +802,19 @@ impl Editor {
     }
 
     /// A tap on the header over property row `row`: it and every row under it become the selected
-    /// rows (the keys kept); on the header selected so, its menu is due (true).
+    /// ones (the keys kept); on a selected header its menu is due (true), the selection kept.
     pub fn tap_key_header(&mut self, row: usize) -> bool {
         let specs = self.key_specs();
         let Some(owner) = specs.get(row).filter(|s| s.header.is_some()).map(|s| s.owner) else { return false };
-        let under: BTreeSet<usize> =
-            specs.iter().enumerate().filter(|(_, s)| s.owner == owner).map(|(i, _)| i).collect();
-        let due = self.key_pick.header && self.key_pick.row == Some(row) && self.picked_rows() == under;
+        let due = self.picked_headers().contains(&row);
         if !due {
+            let under: BTreeSet<usize> =
+                specs.iter().enumerate().filter(|(_, s)| s.owner == owner).map(|(i, _)| i).collect();
             self.set_picked_rows(Some(row), under);
-            self.key_pick.header = true;
+            self.key_pick.headers.insert(row);
         }
+        self.key_pick.row = Some(row);
+        self.key_pick.header = true;
         self.changed();
         due
     }
@@ -1004,10 +1022,17 @@ impl Editor {
             return;
         }
         let to = |i: usize| before.get(i).and_then(|t| now.iter().position(|n| n == t));
+        // a header goes with its section, over that section's first row now
+        let specs = self.key_specs();
+        let header_to = |i: usize| {
+            let owner = before.get(i)?.owner;
+            specs.iter().position(|s| s.header.is_some() && s.owner == owner)
+        };
         let p = &mut self.key_pick;
-        p.row = p.row.and_then(to);
+        p.row = if p.header { p.row.and_then(header_to) } else { p.row.and_then(to) };
         p.header &= p.row.is_some();
         p.rows = p.rows.iter().filter_map(|r| to(*r)).collect();
+        p.headers = p.headers.iter().filter_map(|r| header_to(*r)).collect();
         p.keys = p.keys.iter().filter_map(|(r, l)| to(*r).map(|r| (r, *l))).collect();
         p.menu = None;
     }
@@ -1100,7 +1125,10 @@ impl Editor {
     pub fn pick_key_row(&mut self, row: Option<usize>) {
         let row = row.filter(|r| *r < self.key_specs().len());
         let rows: BTreeSet<usize> = row.into_iter().collect();
-        let differs = self.key_pick.row != row || self.key_pick.header || self.picked_rows() != rows;
+        let differs = self.key_pick.row != row
+            || self.key_pick.header
+            || self.picked_rows() != rows
+            || !self.picked_headers().is_empty();
         if differs || !self.key_pick.keys.is_empty() {
             self.set_picked_rows(row, rows);
             self.key_pick.keys.clear();

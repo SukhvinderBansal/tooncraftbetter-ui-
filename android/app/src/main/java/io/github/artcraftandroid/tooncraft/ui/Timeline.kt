@@ -592,69 +592,38 @@ private fun RowCell(
     }
     // the property rows' labels (a tap picks the row, a second its menu; a swipe to the right puts
     // it among the selected rows or takes it out), each group's header on the line above its first
-    // (a tap selects it with its rows, a second its menu)
+    // (a tap selects it with its rows, a second its menu; a swipe puts it alone among the selected
+    // or takes it out)
     keys.forEachIndexed { k, key ->
         val y = z.timelineRow + key.line.toInt() * z.keyRow
         key.header?.let { header ->
             val top = y - z.keyRow
             Box(Modifier.offset(0.dp, top.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
+            // swiped: the header moved right over the strip behind it
+            val headerShift = slide?.takeIf { it.header && it.row.toInt() == k }?.offset ?: 0f
+            if (headerShift > 0f) SwipeStrip(z.keyInset, top, headerShift, z.keyRow - 1f)
+            val ground = when {
+                key.headerSelected -> Modifier.background(rgb(t.rowSecondary), RoundedCornerShape(4.dp))
+                headerShift > 0f -> Modifier.background(rgb(t.background2), RoundedCornerShape(4.dp))
+                else -> Modifier
+            }
             Box(
-                Modifier.offset(z.keyInset.dp, top.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
-                    .then(if (key.headerSelected) Modifier.background(rgb(t.rowSecondary), RoundedCornerShape(4.dp)) else Modifier)
-                    .then(
-                        if (live) {
-                            Modifier.clickable {
-                                if (s.tapKeyHeader(k.toUInt())) onKeyMenu(top)
-                                vm.changed()
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
+                Modifier.offset((z.keyInset + headerShift).dp, top.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
+                    .then(ground)
+                    .then(if (live) Modifier.keyLabelInput(s, vm, k, true, top, onKeyMenu) else Modifier),
             )
-            At(z.keyLabelX, top, z.layerColumn - z.keyLabelX, z.keyRow) {
+            At(z.keyLabelX + headerShift, top, z.layerColumn - z.keyLabelX, z.keyRow) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(header, 13f, rgb(t.keyLabel), semibold = true) }
             }
         }
         Box(Modifier.offset(0.dp, y.dp).size(z.keyInset.dp, z.keyRow.dp).background(rgb(t.keyStrip)))
         // swiped: the label moved right over the strip behind it
-        val shift = slide?.takeIf { it.row.toInt() == k }?.offset ?: 0f
+        val shift = slide?.takeIf { !it.header && it.row.toInt() == k }?.offset ?: 0f
         if (shift > 0f) SwipeStrip(z.keyInset, y, shift, z.keyRow - 1f)
         Box(
             Modifier.offset((z.keyInset + shift).dp, y.dp).size((z.layerColumn - z.keyInset).dp, (z.keyRow - 1f).dp)
                 .background(rgb(if (key.selected) t.rowSelected else t.row), RoundedCornerShape(4.dp))
-                .then(
-                    if (live) {
-                        // the press goes to the core: a tap picks the row (its menu on the picked one),
-                        // a swipe to the right puts it among the selected rows or takes it out
-                        Modifier.pointerInput(k) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown()
-                                val u = density
-                                if (!s.keyLabelPress(k.toUInt(), down.position.x / u, down.position.y / u)) return@awaitEachGesture
-                                var released = false
-                                while (!released) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    s.keyLabelMove(change.position.x / u, change.position.y / u, nowSeconds())
-                                    // a swipe keeps the press (the list doesn't scroll under it)
-                                    if (s.keyLabelSlide(nowSeconds()) != null) change.consume()
-                                    vm.changed()
-                                    released = !change.pressed
-                                }
-                                if (!released) {
-                                    s.keyLabelCancel(nowSeconds())
-                                } else {
-                                    val outcome = s.keyLabelRelease(nowSeconds())
-                                    if (outcome is KeyLabelRelease.Tap && outcome.menu) onKeyMenu(y)
-                                }
-                                vm.changed()
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+                .then(if (live) Modifier.keyLabelInput(s, vm, k, false, y, onKeyMenu) else Modifier),
         )
         At(z.keyLabelX + shift, y, z.keyCrossX - z.keyLabelX, z.keyRow) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(key.label, 12f, rgb(if (key.selected) t.selectedForeground else t.keyLabel)) }
@@ -1171,5 +1140,44 @@ private fun BottomBar(
                 ) { Label(text, size, rgb(t.icon)) }
             }
         }
+    }
+}
+
+/**
+ * A press on property row [k]'s label (or, [header], the header's over it) given to the core: a tap
+ * picks it (on a picked one its menu, opened at [menuY]); a swipe to the right puts it among the
+ * selected or takes it out, the press kept so the list doesn't scroll under it.
+ */
+private fun Modifier.keyLabelInput(
+    s: Session,
+    vm: CanvasViewModel,
+    k: Int,
+    header: Boolean,
+    menuY: Float,
+    onKeyMenu: (Float) -> Unit,
+): Modifier = pointerInput(k, header) {
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val u = density
+        val x = down.position.x / u
+        val y = down.position.y / u
+        val took = if (header) s.keyHeaderPress(k.toUInt(), x, y) else s.keyLabelPress(k.toUInt(), x, y)
+        if (!took) return@awaitEachGesture
+        var released = false
+        while (!released) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            s.keyLabelMove(change.position.x / u, change.position.y / u, nowSeconds())
+            if (s.keyLabelSlide(nowSeconds()) != null) change.consume()
+            vm.changed()
+            released = !change.pressed
+        }
+        if (!released) {
+            s.keyLabelCancel(nowSeconds())
+        } else {
+            val outcome = s.keyLabelRelease(nowSeconds())
+            if (outcome is KeyLabelRelease.Tap && outcome.menu) onKeyMenu(menuY)
+        }
+        vm.changed()
     }
 }

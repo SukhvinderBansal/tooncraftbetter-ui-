@@ -50,7 +50,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import androidx.compose.ui.input.pointer.PointerType
+import io.github.artcraftandroid.tooncraft.core.BarSliderLift
 import io.github.artcraftandroid.tooncraft.core.GuideMenu
+import io.github.artcraftandroid.tooncraft.core.barSliderFollow
+import io.github.artcraftandroid.tooncraft.core.barSliderGrip
+import io.github.artcraftandroid.tooncraft.core.barSliderKnobX
+import io.github.artcraftandroid.tooncraft.core.barSliderLift
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
@@ -117,6 +123,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         propertiesOpen = false
     }
     var popover by remember { mutableStateOf<Popover?>(null) }
+    // the top bar's Size or Strength slider's preview while open
+    var sliderPreview by remember { mutableStateOf<SliderPreviewAt?>(null) }
     // the Add Audio alert (Add Layer › Audio)
     var addAudio by remember { mutableStateOf(false) }
     var addMedia by remember { mutableStateOf<io.github.artcraftandroid.tooncraft.core.RowAddItem?>(null) }
@@ -275,7 +283,13 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, onPathModes = { x, y ->
             popover = if (popover == Popover.PATH_MODES) null else Popover.PATH_MODES
             anchor = Offset(x, y)
-        })
+        }, onSliderPress = { strength, left, bottom, width ->
+            val opened = sliderPreviewPressed(s, strength, left, bottom, width)
+            if (opened != null) {
+                popover = null
+                sliderPreview = opened
+            }
+        }, onSliderLift = { strength, lift -> sliderPreview = sliderPreviewLifted(sliderPreview, strength, lift) })
         // left-handed, the tool bar goes right and the other bar and the panel left
         val sides = remember(version, w) { editorSides(w, s.appearance().leftHanded) }
         // the tool bar: the bone tools while a rig is selected
@@ -539,6 +553,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 TextMenuPopover(s, vm, w)
             }
         }
+        sliderPreview?.let { at -> SliderPreviewPopover(s, vm, w, at) { sliderPreview = null } }
         // Perspective or Warp picked on a layer without a selection: edit its whole content?
         val scalingAsk = remember(version) { s.scalingPrompt() }
         if (scalingAsk != null) {
@@ -615,6 +630,8 @@ private fun TopBar(
     onSelectionModes: (Float, Float) -> Unit,
     onSelectionMore: (Float, Float) -> Unit,
     onPathModes: (Float, Float) -> Unit,
+    onSliderPress: (Boolean, Float, Float, Float) -> Unit,
+    onSliderLift: (Boolean, BarSliderLift) -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
@@ -703,14 +720,25 @@ private fun TopBar(
             Canvas(Modifier.fillMaxSize().clickable(onClick = onFillMore)) { drawIcon(Icon.MORE, rgb(t.foreground)) }
         }
     } else {
+        // each opens its preview while held (kept after a tap on the knob)
         At(sizeLeft, drop, sw, z.topBar) {
-            BarSlider(tools.size, Modifier.fillMaxSize()) {
+            BarSlider(
+                tools.size,
+                Modifier.fillMaxSize(),
+                onPress = { onSliderPress(false, sizeLeft, drop + z.topBar, sw) },
+                onLift = { onSliderLift(false, it) },
+            ) {
                 s.setBrushSize(it)
                 vm.changed()
             }
         }
         At(strengthLeft, drop, sw, z.topBar) {
-            BarSlider(tools.strength, Modifier.fillMaxSize()) {
+            BarSlider(
+                tools.strength,
+                Modifier.fillMaxSize(),
+                onPress = { onSliderPress(true, strengthLeft, drop + z.topBar, sw) },
+                onLift = { onSliderLift(true, it) },
+            ) {
                 s.setBrushStrength(it)
                 vm.changed()
             }
@@ -753,22 +781,43 @@ private fun io.github.artcraftandroid.tooncraft.core.Tool.hasBrush(): Boolean = 
     else -> false
 }
 
-/** The top bar's slider: a 4-unit track filled left of a 30-unit thumb. */
+/**
+ * The top bar's slider: a 4-unit track filled left of a 30-unit thumb. A press on the knob holds it
+ * where taken, elsewhere it jumps there; up or down from the track it moves finer; let go, the
+ * lift's last moment is dropped (the core's grip). [onPress] and [onLift] say when it is taken and
+ * how it was let go.
+ */
 @Composable
-fun BarSlider(value: Float, modifier: Modifier, onChange: (Float) -> Unit) {
+fun BarSlider(value: Float, modifier: Modifier, onPress: () -> Unit = {}, onLift: (BarSliderLift) -> Unit = {}, onChange: (Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     val change by rememberUpdatedState(onChange)
+    val pressed by rememberUpdatedState(onPress)
+    val lifted by rememberUpdatedState(onLift)
+    val now by rememberUpdatedState(value)
     Canvas(
         modifier.pointerInput(Unit) {
-            val half = z.sliderThumb / 2f * density
-            fun at(x: Float) = ((x - half) / (size.width - 2 * half).coerceAtLeast(1f)).coerceIn(0f, 1f)
             awaitEachGesture {
                 val down = awaitFirstDown()
-                change(at(down.position.x))
-                drag(down.id) {
-                    change(at(it.position.x))
+                val pen = down.type == PointerType.Stylus
+                val u = density
+                val width = size.width / u
+                val middle = size.height / u / 2f
+                var grip = barSliderGrip(width, now, down.position.x / u, down.position.y / u - middle, nowSeconds())
+                down.consume()
+                change(grip.t)
+                pressed()
+                val released = drag(down.id) {
+                    grip = barSliderFollow(grip, width, it.position.x / u, it.position.y / u - middle, nowSeconds())
+                    change(grip.t)
                     it.consume()
+                }
+                if (released) {
+                    val lift = barSliderLift(grip, nowSeconds(), pen)
+                    if (lift.value != grip.t) change(lift.value)
+                    lifted(lift)
+                } else {
+                    lifted(BarSliderLift(grip.t, false))
                 }
             }
         },
@@ -777,7 +826,7 @@ fun BarSlider(value: Float, modifier: Modifier, onChange: (Float) -> Unit) {
         val half = z.sliderThumb / 2f * u
         val y = size.height / 2
         val track = z.sliderTrack * u
-        val x = half + (size.width - 2 * half) * value.coerceIn(0f, 1f)
+        val x = barSliderKnobX(size.width / u, value.coerceIn(0f, 1f)) * u
         drawRoundRect(rgb(t.sliderTrack), topLeft = Offset(0f, y - track / 2), size = Size(size.width, track), cornerRadius = CornerRadius(track / 2))
         drawRoundRect(rgb(t.sliderFill), topLeft = Offset(0f, y - track / 2), size = Size(x, track), cornerRadius = CornerRadius(track / 2))
         drawCircle(Color.Black.copy(alpha = 0.16f), radius = half, center = Offset(x, y + u))

@@ -602,6 +602,68 @@ pub fn projects_sizes() -> ProjectsSizes {
     }
 }
 
+/// How long the cells take to scroll a new project into sight (not measured: the system's own
+/// scroll animation).
+pub const SCROLL_TO_SECONDS: f32 = 0.3;
+
+/// How tall the cells' content is (from the top of the area under the search field) with `count`
+/// cells on a screen `width` wide: the grid's rows with the space above the first and under the
+/// last, or the list's rows.
+#[uniffi::export]
+pub fn content_height(width: f32, list: bool, count: u32) -> f32 {
+    if list {
+        count as f32 * LIST_ROW
+    } else {
+        let g = grid_layout(width);
+        let rows = count.div_ceil(g.columns.max(1)) as f32;
+        GRID_TOP - LIST_TOP + rows * g.pitch - ROW_GAP + BOTTOM_INSET
+    }
+}
+
+/// Cell `index`'s top and bottom in the cells' content (a grid cell its whole height, a list row
+/// its whole row).
+fn cell_span(width: f32, list: bool, index: u32) -> (f32, f32) {
+    if list {
+        let top = index as f32 * LIST_ROW;
+        (top, top + LIST_ROW)
+    } else {
+        let g = grid_layout(width);
+        let top = GRID_TOP - LIST_TOP + (index / g.columns.max(1)) as f32 * g.pitch;
+        (top, top + CELL_HEIGHT)
+    }
+}
+
+/// The scroll that brings cell `index` (of `count`) into sight in the cells' area, `height` tall
+/// on a screen `width` wide, scrolled `scroll` now: as it is while the cell shows whole, else moved
+/// as little as brings it in (its top to the area's top when it is above or taller than the area,
+/// its bottom to the area's bottom when it is below), within the content's ends.
+#[uniffi::export]
+pub fn scroll_to_show(width: f32, height: f32, list: bool, count: u32, index: u32, scroll: f32) -> f32 {
+    let height = if height.is_finite() { height.max(0.0) } else { 0.0 };
+    let most = (content_height(width, list, count) - height).max(0.0);
+    let scroll = if scroll.is_finite() { scroll.clamp(0.0, most) } else { 0.0 };
+    if index >= count {
+        return scroll;
+    }
+    let (top, bottom) = cell_span(width, list, index);
+    let to = if top < scroll || bottom - top > height {
+        top
+    } else if bottom > scroll + height {
+        bottom - height
+    } else {
+        scroll
+    };
+    to.clamp(0.0, most)
+}
+
+/// Where a scroll from `from` to `to` is `elapsed` seconds after it began: eased in and out over
+/// [`SCROLL_TO_SECONDS`], then exactly `to` (so an interface knows it is over).
+#[uniffi::export]
+pub fn scroll_between(from: f32, to: f32, elapsed: f32) -> f32 {
+    let t = if elapsed.is_finite() { (elapsed / SCROLL_TO_SECONDS).max(0.0) } else { 1.0 };
+    if t >= 1.0 { to } else { from + (to - from) * t * t * (3.0 - 2.0 * t) }
+}
+
 /// A drag resting on a folder opens it only over the middle of its cell: this far in from each
 /// side, as a share of the cell's width and height. The dragged picture is lifted this much larger.
 pub const DROP_MIDDLE: f32 = 0.2;
@@ -755,5 +817,46 @@ mod tests {
         assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, f32::NAN), sheet_origin(640.0, 1024.0));
         // the popover, 297 tall (y 94 to 391)
         assert!((view_popover_height() - 297.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_cell_is_scrolled_into_sight_by_as_little_as_brings_it_in() {
+        // portrait (two columns, rows 293 apart from 20 down), twenty cells in an area 900 tall:
+        // the content 20 + 10 × 293 − 40 + 50 = 2960, scrolled at most 2060
+        let (w, h) = (744.0, 900.0);
+        assert_eq!(content_height(w, false, 20), 2960.0);
+        assert_eq!(content_height(w, false, 21), 3253.0);
+        assert_eq!(content_height(w, true, 20), 1200.0);
+        // cells already in sight: the scroll stays (row 2 runs 606 to 859, inside 0..900)
+        assert_eq!(scroll_to_show(w, h, false, 20, 5, 0.0), 0.0);
+        assert_eq!(scroll_to_show(w, h, false, 20, 0, 0.0), 0.0);
+        // below: its bottom to the area's bottom (row 3 ends 1152; the last row 2910)
+        assert_eq!(scroll_to_show(w, h, false, 20, 6, 0.0), 252.0);
+        assert_eq!(scroll_to_show(w, h, false, 20, 19, 0.0), 2010.0);
+        // above: its top to the area's top (the first row from 20; row 2 from 606)
+        assert_eq!(scroll_to_show(w, h, false, 20, 0, 1500.0), 20.0);
+        assert_eq!(scroll_to_show(w, h, false, 20, 4, 1500.0), 606.0);
+        // part in sight counts as out of it: row 4 (1192 to 1445) scrolled 1300 comes down to 1192
+        assert_eq!(scroll_to_show(w, h, false, 20, 8, 1300.0), 1192.0);
+        // landscape, three columns: cell 7 is on row 2
+        assert_eq!(scroll_to_show(1133.0, 500.0, false, 9, 7, 0.0), 606.0 + 253.0 - 500.0);
+        // the list: rows 60 tall from 0
+        assert_eq!(scroll_to_show(w, 500.0, true, 40, 30, 0.0), 1360.0);
+        assert_eq!(scroll_to_show(w, 500.0, true, 40, 3, 1360.0), 180.0);
+        // an area shorter than a cell: its top; within the content's ends; nothing past the last
+        assert_eq!(scroll_to_show(w, 100.0, false, 20, 4, 0.0), 606.0);
+        assert_eq!(scroll_to_show(w, 4000.0, false, 20, 19, 0.0), 0.0);
+        assert_eq!(scroll_to_show(w, h, false, 20, 20, 300.0), 300.0);
+        assert_eq!(scroll_to_show(w, h, false, 20, 20, 9000.0), 2060.0);
+        assert_eq!(scroll_to_show(w, f32::NAN, false, 20, 19, f32::NAN), 2657.0);
+        // the animation: from and to at its ends (exactly), half way at half time, only going on
+        assert_eq!(scroll_between(100.0, 700.0, 0.0), 100.0);
+        assert_eq!(scroll_between(100.0, 700.0, SCROLL_TO_SECONDS), 700.0);
+        assert_eq!(scroll_between(0.1, 0.3, 5.0), 0.3);
+        assert!((scroll_between(100.0, 700.0, SCROLL_TO_SECONDS / 2.0) - 400.0).abs() < 1e-3);
+        let path: Vec<f32> = (0..=30).map(|i| scroll_between(100.0, 700.0, i as f32 * 0.01)).collect();
+        assert!(path.windows(2).all(|p| p[0] <= p[1]), "{path:?}");
+        assert!(path[3] - path[0] < path[16] - path[13], "eased in");
+        assert_eq!(scroll_between(100.0, 700.0, f32::NAN), 700.0);
     }
 }

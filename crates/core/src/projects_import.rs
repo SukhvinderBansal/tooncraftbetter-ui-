@@ -5,8 +5,9 @@
 //! The sheet shows at once: "Importing", and "Importing PSD" while a PSD is read and made into a
 //! project (its part of the bar filled half by reading the file, half as its layers are taken in);
 //! Cancel stops the import before its next block, layer or file (the files taken in before it
-//! stay). Once it is over, what it did is told once: the project to open (a PSD picked alone),
-//! and the first file that couldn't be taken in, or else the first note.
+//! stay). Once it is over, what it did is told once: the project to open (a PSD picked alone) or
+//! else the one project made to scroll to (a file picked alone), and the first file that couldn't
+//! be taken in, or else the first note.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -25,6 +26,9 @@ use crate::{FileError, Session};
 pub struct ProjectsImportReport {
     /// The project to open now: a PSD's, when it was the only file picked.
     pub open: Option<String>,
+    /// The new project the screen scrolls to (see [`ProjectLibrary::scroll_to_item`]): the one made
+    /// of a project file picked alone (a PSD picked alone opens instead).
+    pub show: Option<String>,
     /// What to tell: the first file that couldn't be taken in and why, or else the first note.
     pub message: Option<String>,
     /// How many files were taken in.
@@ -141,11 +145,15 @@ pub(crate) fn run(
         match library.import_told(session, &name, bytes, picked, progress) {
             Ok(made) => {
                 report.taken += 1;
-                if let ProjectImport::Psd { path, note: told, .. } = made {
-                    report.open = report.open.or(path);
-                    if note.is_none() {
-                        note = told;
+                match made {
+                    ProjectImport::Psd { path, note: told, .. } => {
+                        report.open = report.open.or(path);
+                        if note.is_none() {
+                            note = told;
+                        }
                     }
+                    ProjectImport::Project { id } if picked == 1 => report.show = Some(id),
+                    _ => {}
                 }
             }
             Err(_) if job.cancelled() => break,

@@ -1686,6 +1686,17 @@ impl ProjectLibrary {
         }
     }
 
+    /// The scroll that brings item `id` into sight (as [`crate::projects::scroll_to_show`] says)
+    /// in the cells' area `width` × `height`, scrolled `scroll` now, as the screen shows its items
+    /// (sorted and searched, grid or list); none while the open folder doesn't show it.
+    pub fn scroll_to_item(&self, id: String, width: f32, height: f32, scroll: f32) -> Option<f32> {
+        let mut st = self.inner.lock();
+        let items = st.items();
+        let index = items.iter().position(|i| i.id == id)?;
+        let (list, count) = (st.view == ViewMode::List, items.len());
+        Some(crate::projects::scroll_to_show(width, height, list, count as u32, index as u32, scroll))
+    }
+
     /// What is being dragged (nothing without a drag).
     pub fn dragging(&self) -> Vec<String> {
         self.inner.lock().drag.as_ref().map(|d| d.ids.clone()).unwrap_or_default()
@@ -2056,6 +2067,34 @@ mod tests {
         assert_eq!(again.inner.lock().settings.opened.get(&moved).copied(), before);
         let said = projfile::peek(&std::fs::read(dir.0.join(&moved)).unwrap()).unwrap();
         assert_eq!((said.name.as_str(), said.opened, said.created), ("Again", Some(second), Some(second)));
+    }
+
+    #[test]
+    fn the_cells_scroll_to_an_item_the_open_folder_shows() {
+        let dir = Scratch::new("scroll-to");
+        let l = dir.library();
+        for i in 0..9 {
+            l.create(config(&format!("P{i}"), 16, 16, 24)).unwrap();
+        }
+        let folder = l.add_folder().unwrap();
+        l.set_sort(SortOrder::Name);
+        // by name: P0 … P8, then the folder; portrait, two columns: P7 is on row 3 (899 to 1152)
+        assert_eq!(names(&l)[7], "P7");
+        assert_eq!(l.scroll_to_item("P7.tsproj".into(), 744.0, 900.0, 0.0), Some(252.0));
+        assert_eq!(l.scroll_to_item("P0.tsproj".into(), 744.0, 900.0, 600.0), Some(20.0));
+        assert_eq!(l.scroll_to_item("P1.tsproj".into(), 744.0, 900.0, 0.0), Some(0.0));
+        // the list: row 7 of 60 (420 to 480) in an area 300 tall
+        l.set_view_mode(ViewMode::List);
+        assert_eq!(l.scroll_to_item("P7.tsproj".into(), 744.0, 300.0, 0.0), Some(180.0));
+        l.set_view_mode(ViewMode::Grid);
+        // nothing for what isn't shown: searched away, in another folder, gone
+        l.set_search("P1".into());
+        assert_eq!(l.scroll_to_item("P7.tsproj".into(), 744.0, 900.0, 0.0), None);
+        assert_eq!(l.scroll_to_item("P1.tsproj".into(), 744.0, 900.0, 50.0), Some(0.0));
+        l.set_search(String::new());
+        l.tap(folder.clone());
+        assert_eq!(l.scroll_to_item("P7.tsproj".into(), 744.0, 900.0, 0.0), None);
+        assert_eq!(l.scroll_to_item("Nothing.tsproj".into(), 744.0, 900.0, 0.0), None);
     }
 
     #[test]

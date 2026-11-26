@@ -79,6 +79,12 @@ fn psd(layers: usize, side: u32) -> Vec<u8> {
     })
 }
 
+/// A project file of a project called `name`.
+fn project(name: &str) -> Vec<u8> {
+    let p = tooncraft_engine::project::Project::create(name, 16, 16, 24);
+    tooncraft_engine::projfile::write(&p, &tooncraft_engine::projfile::EditState::default(), 1_763_028_000).unwrap()
+}
+
 /// Waits for the Import to end, noting each sheet seen (its title and how far): what it did.
 fn watch(l: &ProjectLibrary) -> (Vec<(String, f32)>, ProjectsImportReport) {
     let mut seen: Vec<(String, f32)> = Vec::new();
@@ -124,7 +130,7 @@ fn a_psd_picked_alone_imports_under_its_sheet_and_opens() {
     let path = dir.0.join("library").join("Poster.tsproj");
     assert_eq!(
         report,
-        ProjectsImportReport { open: Some(path.to_string_lossy().into_owned()), message: None, taken: 1 }
+        ProjectsImportReport { open: Some(path.to_string_lossy().into_owned()), show: None, message: None, taken: 1 }
     );
     assert!(!l.importing() && l.import_done().is_none(), "told once");
     assert_eq!(l.view().items[0].name, "Poster");
@@ -156,6 +162,47 @@ fn several_files_are_taken_in_turn_and_the_first_failure_is_told() {
     assert!(seen.iter().any(|(t, _)| t == IMPORTING_PSD));
     assert!(seen.iter().all(|(t, _)| t == IMPORTING || t == IMPORTING_PSD));
     assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1), "{seen:?}");
+}
+
+#[test]
+fn a_project_file_picked_alone_is_the_one_the_cells_scroll_to() {
+    let dir = Scratch::new("show");
+    let l = dir.library();
+    let session = Session::new();
+    // eleven projects by name (the new one, "P05 New", lands in the middle), a folder open
+    let folder = l.add_folder().unwrap();
+    l.tap(folder.clone());
+    for i in 0..10 {
+        l.create(config(&format!("P{i:02}"))).unwrap();
+    }
+    l.set_sort(crate::SortOrder::Name);
+    let file = dir.file("Walk.tsproj", &project("P05 New"));
+    assert!(Arc::clone(&l).start_import(Arc::clone(&session), vec![file]));
+    let (_, report) = watch(&l);
+    let id = format!("{folder}/P05 New.tsproj");
+    assert_eq!(report, ProjectsImportReport { open: None, show: Some(id.clone()), message: None, taken: 1 });
+    // seventh by name (after "P05"): row 3 of the portrait grid (899 to 1152), its bottom brought
+    // to the bottom of an area 900 or 500 tall scrolled to the top, its top to the top of one
+    // scrolled past it
+    let shown: Vec<String> = l.view().items.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(shown.iter().position(|i| *i == id), Some(6));
+    assert_eq!(l.scroll_to_item(id.clone(), 744.0, 900.0, 0.0), Some(252.0));
+    assert_eq!(l.scroll_to_item(id.clone(), 744.0, 500.0, 0.0), Some(652.0));
+    assert_eq!(l.scroll_to_item(id.clone(), 744.0, 500.0, 1200.0), Some(899.0));
+    assert_eq!(l.scroll_to_item(id, 744.0, 500.0, 700.0), Some(700.0));
+    // several files, or one that fails, or one that makes no project: nothing to scroll to
+    let two = vec![dir.file("A.tsproj", &project("A")), dir.file("B.tsproj", &project("B"))];
+    assert!(Arc::clone(&l).start_import(Arc::clone(&session), two));
+    let (_, report) = watch(&l);
+    assert_eq!((report.taken, report.show), (2, None));
+    assert!(Arc::clone(&l).start_import(Arc::clone(&session), vec![dir.file("Bad.tsproj", b"no")]));
+    let (_, report) = watch(&l);
+    assert_eq!((report.taken, report.show.is_none(), report.message.is_some()), (0, true, true));
+}
+
+/// A New Project form's values for a small project called `name`.
+fn config(name: &str) -> crate::library::ProjectConfig {
+    crate::library::ProjectConfig { name: name.to_owned(), width: 16, height: 16, fps: 24, keyframing: false }
 }
 
 #[test]

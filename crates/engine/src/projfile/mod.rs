@@ -26,7 +26,7 @@ pub mod zip;
 use std::path::Path;
 
 pub use ids::{FileIds, Kind, is_clip_name, random_uuid};
-pub use json::parse_date;
+pub use json::{date, parse_date};
 pub use zip::{ZipReader, ZipWriter};
 
 use crate::onion::OnionSkin;

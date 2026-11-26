@@ -719,12 +719,23 @@ impl Inner {
         }
     }
 
-    /// The project at `path` read whole, `change` made to it, written to `to` (beside, then over).
+    /// The project at `path` read whole, `change` made to it, written to `to` (beside, then over)
+    /// with the dates it had: when it was last opened and made stay as they were (as the file says,
+    /// else as its file's times say), so a rename moves it in no order.
     fn rewrite(&mut self, path: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<(), FileError> {
+        let meta = std::fs::metadata(path).map_err(|e| io(e, path))?;
+        let said = self.summary(path, &meta);
         let bytes = std::fs::read(path).map_err(|e| io(e, path))?;
         let mut opened = projfile::read(&bytes)?;
         change(&mut opened.project);
-        let out = projfile::write(&opened.project, &opened.state, self.stamp().div_euclid(1000))?;
+        let seconds = |t: std::io::Result<SystemTime>| millis(t).map(|ms| ms.div_euclid(1000));
+        let file_time = seconds(meta.modified());
+        let last_opened = said.as_ref().and_then(|s| s.opened).or(file_time).unwrap_or(0);
+        if opened.project.file.created.is_none() {
+            let made = said.as_ref().and_then(|s| s.created).or(seconds(meta.created())).or(file_time);
+            opened.project.file.created = made.map(projfile::date);
+        }
+        let out = projfile::write(&opened.project, &opened.state, last_opened)?;
         write_whole(to, &out).map_err(|e| io(e, to))
     }
 
@@ -1205,8 +1216,8 @@ impl ProjectLibrary {
         }
     }
 
-    /// Names project or folder `id` `name` (its file follows); returns its id now. A blank name
-    /// leaves it as it was.
+    /// Names project or folder `id` `name` (its file follows); returns its id now. A project keeps
+    /// when it was made and last opened. A blank name leaves it as it was.
     pub fn rename(&self, id: String, name: String) -> Result<String, FileError> {
         let mut st = self.inner.lock();
         let name = name.trim().to_owned();
@@ -2001,6 +2012,50 @@ mod tests {
         l.create(config("E", 16, 16, 24)).unwrap();
         l.rename("E.tsproj".into(), "F".into()).unwrap();
         assert_eq!(names(&l), ["F", "D", "B", "A"]);
+    }
+
+    #[test]
+    fn a_renamed_project_keeps_when_it_was_made_and_last_opened() {
+        let dir = Scratch::new("rename-dates");
+        let l = dir.library();
+        // Old made (and so opened) a minute before New
+        let second = 4_000_000_000_i64;
+        l.inner.lock().clock = second * 1000;
+        l.create(config("Old", 16, 16, 24)).unwrap();
+        l.inner.lock().clock = (second + 60) * 1000;
+        l.create(config("New", 16, 16, 24)).unwrap();
+        let dates = |l: &ProjectLibrary, name: &str| {
+            l.view().items.iter().find(|i| i.name == name).map(|i| (i.modified, i.created)).unwrap()
+        };
+        let old = dates(&l, "Old");
+        assert_eq!(old, (second * 1000 + 1, second * 1000 + 1));
+        // renamed an hour later: both dates as they were, so it stays behind New in both orders
+        l.inner.lock().clock = (second + 3600) * 1000;
+        let id = l.rename("Old.tsproj".into(), "Renamed".into()).unwrap();
+        assert_eq!(id, "Renamed.tsproj");
+        assert_eq!(dates(&l, "Renamed"), old);
+        assert_eq!(names(&l), ["New", "Renamed"]);
+        l.set_sort(SortOrder::LastCreated);
+        assert_eq!(names(&l), ["New", "Renamed"]);
+        // its file says so too, with the new name
+        let said = projfile::peek(&std::fs::read(dir.0.join(&id)).unwrap()).unwrap();
+        assert_eq!((said.name.as_str(), said.opened, said.created), ("Renamed", Some(second), Some(second)));
+        // and the next run, from whole seconds
+        let again = dir.library();
+        assert_eq!(dates(&again, "Renamed"), (second * 1000, second * 1000));
+        assert_eq!(names(&again), ["New", "Renamed"]);
+        again.set_sort(SortOrder::LastModified);
+        assert_eq!(names(&again), ["New", "Renamed"]);
+        // renamed in a folder: the same
+        let folder = again.add_folder().unwrap();
+        again.with_inner_move(&[id], std::slice::from_ref(&folder));
+        let inside = format!("{folder}/Renamed.tsproj");
+        let before = again.inner.lock().settings.opened.get(&inside).copied();
+        again.inner.lock().clock = (second + 7200) * 1000;
+        let moved = again.rename(inside, "Again".into()).unwrap();
+        assert_eq!(again.inner.lock().settings.opened.get(&moved).copied(), before);
+        let said = projfile::peek(&std::fs::read(dir.0.join(&moved)).unwrap()).unwrap();
+        assert_eq!((said.name.as_str(), said.opened, said.created), ("Again", Some(second), Some(second)));
     }
 
     #[test]

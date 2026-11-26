@@ -97,6 +97,14 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
             p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], fill, Stroke::NONE));
             p.line_segment([a0 + vec2(-0.5, 0.0), tip], edge);
             p.line_segment([tip, a1 + vec2(-0.5, 0.0)], edge);
+            // the Filter row's list pushed in the popover: back to Liquify on its bar, the list
+            // under it
+            if let Some((row, id, control)) =
+                state.choice_page.filter(|(_, _, c)| *c == tooncraft_core::editor::EffectControl::LiquifyFilter)
+            {
+                filter_page(ui, session, state, (card, view), (row, id, control));
+                return;
+            }
             p.text(
                 pos2(left + l.title_x, top + l.bar / 2.0),
                 Align2::LEFT_CENTER,
@@ -158,4 +166,47 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
             }
         });
     card.union(Rect::from_points(&[a0, tip, a1]))
+}
+
+/// The Filter row's list pushed in the popover `card` (its rows in `view`, under the bar): the bar
+/// goes back to Liquify, the list (see `picker_list`) takes a pick at once and stays. It goes back
+/// when the row no longer shows.
+fn filter_page(
+    ui: &mut Ui,
+    session: &Session,
+    state: &mut UiState,
+    (card, view): (Rect, Rect),
+    (row, id, control): (bool, u64, tooncraft_core::editor::EffectControl),
+) {
+    let s = tooncraft_core::brush_sizes();
+    let l = tooncraft_core::liquify_looks();
+    let p = ui.painter().clone();
+    let middle = card.top() + l.bar / 2.0;
+    icons::draw_on(
+        &p,
+        Rect::from_center_size(pos2(card.left() + 21.0, middle), vec2(40.0, 40.0)),
+        Icon::Back,
+        c(theme().secondary_label),
+        c(theme().background3),
+    );
+    p.text(
+        pos2(card.left() + 36.0, middle),
+        Align2::LEFT_CENTER,
+        &l.title,
+        egui::FontId::proportional(s.picker_back_size),
+        c(theme().secondary_label),
+    );
+    let bar = Rect::from_min_max(card.min, pos2(card.right(), card.top() + l.bar));
+    if ui.interact(bar, ui.scope_id().with("liquify filter back"), Sense::click()).clicked() {
+        state.choice_page = None;
+        state.blend_scroll = None;
+        return;
+    }
+    let Some(picker) = session.choice_picker(row, id, control) else {
+        state.choice_page = None;
+        return;
+    };
+    if let Some(index) = crate::properties::picker_list(ui, state, view, &picker, ("liquify filter", row)) {
+        session.choose_effect_option(row, id, control, index);
+    }
 }

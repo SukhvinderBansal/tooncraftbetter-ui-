@@ -97,7 +97,7 @@ fn every_popover_keeps_on_a_small_screen_without_panicking() {
 fn every_page_and_menu_keeps_on_a_small_screen_without_panicking() {
     let ctx = context();
     for screen in SCREENS {
-        for page in 0..10 {
+        for page in 0..11 {
             let session = Session::new();
             session.set_timeline_expanded(true);
             let mut state = UiState::default();
@@ -113,6 +113,12 @@ fn every_page_and_menu_keeps_on_a_small_screen_without_panicking() {
                 6 => state.export.open(&session),
                 7 => state.add_menu = Some(screen.1 / 2.0),
                 8 => state.layer_menu = Some((0, screen.1 / 2.0)),
+                9 => {
+                    // a stroke's Alignment list pushed (a page for a settings card's row)
+                    session.add_effect(false, 128);
+                    let id = session.effect_card(false).map_or(0, |c| c.id);
+                    state.choice_page = Some((false, id, tooncraft_core::editor::EffectControl::Alignment));
+                }
                 _ => state.fullscreen = true,
             }
             frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
@@ -454,4 +460,43 @@ fn taps_on_a_quick_guide_or_an_alert_over_the_canvas_leave_the_drawing_alone() {
         assert!(!alert || state.sound.add_alert, "the alert stays up");
         assert!(!session.tool_state().can_undo, "nothing painted under the {}", if alert { "alert" } else { "guide" });
     }
+}
+
+#[test]
+fn a_settings_list_row_pushes_its_page_where_a_pick_takes_at_once() {
+    use tooncraft_core::chrome::cards as k;
+    use tooncraft_core::editor::EffectControl;
+    let ctx = context();
+    let session = Session::new();
+    // a stroke (picked): its card under the Effects card, Width then Alignment
+    session.add_effect(false, 128);
+    let id = session.effect_card(false).unwrap().id;
+    let mut state = UiState::default();
+    let panel =
+        egui::Rect::from_min_size(egui::pos2(1000.0, 60.0), egui::vec2(tooncraft_core::chrome::PANEL_WIDTH, 800.0));
+    let show = |ui: &mut egui::Ui, state: &mut UiState| crate::properties::show(ui, &session, state, panel);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| show(ui, &mut state));
+    let effects = k::first_card_top(panel.top() + 82.0) + k::effects_card_height(1);
+    let row = k::next_card_top(effects) + k::CARD_HEADER + k::SLIDER_ROW + k::CARD_ROW / 2.0;
+    feed(&ctx, click_at(egui::pos2(panel.center().x, row)), |ui| show(ui, &mut state));
+    assert_eq!(state.choice_page, Some((false, id, EffectControl::Alignment)));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| show(ui, &mut state));
+    // the page: back, the heading, Outside / Center / Inside; Inside picked, the page staying
+    let s = tooncraft_core::brush_sizes();
+    let item = |i: f32| panel.top() + s.editor_header + 40.5 + (s.picker_row + 1.0) * i + s.picker_row / 2.0;
+    feed(&ctx, click_at(egui::pos2(panel.center().x, item(2.0))), |ui| show(ui, &mut state));
+    assert_eq!(session.choice_picker(false, id, EffectControl::Alignment).unwrap().label, "Inside");
+    assert!(state.choice_page.is_some(), "the page stays after a pick");
+    feed(&ctx, click_at(egui::pos2(panel.center().x, item(1.0))), |ui| show(ui, &mut state));
+    assert_eq!(session.choice_picker(false, id, EffectControl::Alignment).unwrap().label, "Center");
+    // back to the panel, the row showing the pick
+    feed(&ctx, click_at(egui::pos2(panel.left() + 40.0, panel.top() + s.editor_header / 2.0)), |ui| {
+        show(ui, &mut state)
+    });
+    assert_eq!(state.choice_page, None);
+    // the page goes back by itself when its row goes (the effect deleted under it)
+    state.choice_page = Some((false, id, EffectControl::Alignment));
+    session.delete_effect(false, id);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| show(ui, &mut state));
+    assert_eq!(state.choice_page, None);
 }

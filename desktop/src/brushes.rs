@@ -31,8 +31,10 @@ pub struct BrushUi {
     sheet_scroll: f32,
     /// The brush's name while it is being typed.
     renaming: Option<String>,
-    /// The slider being dragged (its thumb grows).
-    dragging: Option<Control>,
+    /// The slider a press holds: the core's grip on it and when the press went down (its thumb
+    /// grows); the slider let go last and when (its thumb shrinking back).
+    dragging: Option<(Control, tooncraft_core::chrome::slider::SliderGrip, f64)>,
+    let_go: Option<(Control, f64)>,
     /// The library's menus: "+" open; a brush's (collection, brush) and a collection's, each with
     /// the point its arrow points at.
     add_menu: bool,
@@ -738,23 +740,61 @@ fn draw_row(
                 theme().editor_label,
             );
             text(p, pos2(x1, r.top() + 22.0), Align2::RIGHT_CENTER, value, regular(s.value_size), theme().editor_label);
+            use tooncraft_core::chrome::slider::{slider_follow_along, slider_grip, slider_knob_size, slider_lift};
             let ty = r.top() + 43.5;
             let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
             let response = ui.interact(r, id, Sense::click_and_drag());
             let mut pos = position.clamp(0.0, 1.0);
-            if (response.dragged() || response.clicked())
-                && let Some(at) = response.interact_pointer_pos()
+            let now = ui.input(|i| i.time);
+            let at = ui.input(|i| i.pointer.interact_pos()).or(response.interact_pointer_pos());
+            let length = (x1 - x0).max(1.0);
+            let down = response.is_pointer_button_down_on();
+            let mine = st.dragging.as_ref().is_some_and(|(c, _, _)| *c == row.control);
+            // a press jumps the thumb to the pointer and holds it: finer up or down from the track
+            // (the core's grip); let go, the value of the lift's last moment dropped
+            if down
+                && !mine
+                && let Some(q) = at
             {
-                pos = ((at.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+                pos = ((q.x - x0) / length).clamp(0.0, 1.0);
                 session.set_editor_slider(row.control, pos);
+                st.dragging = Some((row.control, slider_grip(pos, 0.0, now), now));
+            } else if down
+                && let Some((_, grip, _)) = st.dragging.as_mut().filter(|(c, _, _)| *c == row.control)
+                && let Some(q) = at
+            {
+                *grip = slider_follow_along(grip.clone(), x0, length, q.x, q.y - ty, now);
+                pos = grip.t;
+                session.set_editor_slider(row.control, pos);
+            } else if !down && mine {
+                if let Some((_, grip, _)) = st.dragging.take() {
+                    let kept = slider_lift(grip.clone(), now, true);
+                    if kept != grip.t {
+                        pos = kept;
+                        session.set_editor_slider(row.control, pos);
+                    }
+                }
+                st.let_go = Some((row.control, now));
             }
-            st.dragging =
-                if response.dragged() { Some(row.control) } else { st.dragging.filter(|c| *c != row.control) };
-            let tx = x0 + (x1 - x0) * pos;
+            let tx = x0 + length * pos;
             p.rect_filled(track, 2, c(theme().editor_track));
             p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
-            let radius = if st.dragging == Some(row.control) { 15.0 } else { 6.0 };
-            p.circle_filled(pos2(tx, ty), radius, c(theme().thumb));
+            let size = match (&st.dragging, st.let_go) {
+                (Some((c, _, since)), _) if *c == row.control => slider_knob_size(true, *since, now),
+                (_, Some((c, since))) if c == row.control => slider_knob_size(false, since, now),
+                _ => slider_knob_size(false, f64::NEG_INFINITY, now),
+            };
+            // frames while the thumb grows or shrinks
+            let held = st.dragging.as_ref().is_some_and(|(c, _, _)| *c == row.control);
+            let end = if held {
+                tooncraft_core::chrome::slider::SLIDER_KNOB_HELD
+            } else {
+                tooncraft_core::chrome::cards::SLIDER_KNOB
+            };
+            if (size - end).abs() > 1e-3 {
+                ui.ctx().request_repaint();
+            }
+            p.circle_filled(pos2(tx, ty), size / 2.0, c(theme().thumb));
         }
         RowKind::Toggle { on } => {
             text(
@@ -969,13 +1009,27 @@ fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorV
             p.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, sep));
             y += 1.0;
         }
-        for item in &group.items {
+        for (k, item) in group.items.iter().enumerate() {
             let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
             let on = view.picker_chosen == Some(index);
-            p.rect_filled(row, 0, c(if on { theme().accent3 } else { theme().background3 }));
+            let under = if on { theme().accent3 } else { theme().background3 };
+            p.rect_filled(row, 0, c(under));
+            // a style's picture first (the line's caps and joins), then its name
+            let mut name_x = x0 + s.picker_inset;
+            if let Some(icon) = group.icons.get(k).copied() {
+                let middle = pos2(name_x + s.picker_icon_box / 2.0, row.center().y);
+                icons::draw_on(
+                    p,
+                    Rect::from_center_size(middle, vec2(s.picker_icon, s.picker_icon)),
+                    icon,
+                    c(theme().text),
+                    c(under),
+                );
+                name_x += s.picker_icon_box + s.picker_icon_gap;
+            }
             text(
                 p,
-                pos2(x0 + 16.0, row.center().y),
+                pos2(name_x, row.center().y),
                 Align2::LEFT_CENTER,
                 item,
                 regular(s.picker_label_size),

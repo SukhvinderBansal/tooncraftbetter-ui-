@@ -52,8 +52,20 @@ pub(crate) fn chevron(p: &egui::Painter, right: f32, middle: f32) {
     }
 }
 
+/// A slider held by a press (kept between frames): the core's grip, when the press went down and
+/// where the pointer was last.
+#[derive(Clone)]
+struct Held {
+    grip: tooncraft_core::chrome::slider::SliderGrip,
+    since: f64,
+    last: egui::Pos2,
+}
+
 /// A slider row: its label and value over the track and knob (filled from `from`, 0..1 of the
-/// range, to the value `t`). Returns where a touch set it (0..1).
+/// range, to the value `t`). Returns where a touch set it (0..1). A press on the knob holds it where
+/// it was taken, one elsewhere jumps it to the pointer (the core's rule; the panel here has no drag
+/// of its own to hand an up-or-down drag to); held, the knob grows, moves finer the further the
+/// pointer goes up or down, and the value of the lift's last moment is dropped (the core's).
 pub(crate) fn slider_row(
     ui: &mut Ui,
     r: Rect,
@@ -62,6 +74,9 @@ pub(crate) fn slider_row(
     (t, from): (f32, f32),
     id: egui::Id,
 ) -> Option<f32> {
+    use tooncraft_core::chrome::slider::{
+        SLIDER_KNOB_SECONDS, slider_follow, slider_grip, slider_knob_size, slider_lift,
+    };
     let p = ui.painter().clone();
     row_label(&p, r, k::SLIDER_LABEL_MIDDLE, label);
     p.text(
@@ -76,21 +91,65 @@ pub(crate) fn slider_row(
     let track =
         Rect::from_min_max(pos2(r.left() + k::ROW_PAD, middle - half), pos2(r.right() - k::ROW_PAD, middle + half));
     let response = ui.interact(track.expand2(vec2(6.0, 12.0)), id, Sense::click_and_drag());
+    let now = ui.input(|i| i.time);
+    let at = ui.input(|i| i.pointer.interact_pos()).or(response.interact_pointer_pos());
+    let down = response.is_pointer_button_down_on();
+    let held_key = id.with("held");
+    let let_go_key = id.with("let go");
+    let mut held: Option<Held> = ui.ctx().memory_mut(|m| m.data.get_temp(held_key));
     let mut out = None;
-    // a press on the knob holds it where it was taken; one elsewhere jumps to the pointer (the
-    // core's rule; the panel here has no drag of its own to hand an up-or-down drag to)
-    if response.drag_started() || response.clicked() {
-        let origin = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
-        let press = origin.and_then(|o| k::slider_press(r.width(), t, o.x - r.left(), o.y - middle));
-        ui.ctx().memory_mut(|m| m.data.insert_temp(id, press.unwrap_or(0.0)));
+    if down && held.is_none() {
+        // the press: the knob taken where it was, or jumped to the pointer
+        let origin = ui.input(|i| i.pointer.press_origin()).or(at);
+        if let Some(o) = origin {
+            let taken = k::slider_press(r.width(), t, o.x - r.left(), o.y - middle).unwrap_or(0.0);
+            let start = k::slider_value_held(r.width(), o.x - r.left(), taken);
+            held = Some(Held { grip: slider_grip(start, taken, now), since: now, last: o });
+            out = Some(start);
+        }
     }
-    let held = ui.ctx().memory_mut(|m| m.data.get_temp::<f32>(id)).unwrap_or(0.0);
-    if (response.dragged() || response.clicked())
-        && let Some(at) = response.interact_pointer_pos()
-    {
-        out = Some(k::slider_value_held(r.width(), at.x - r.left(), held));
+    if let Some(h) = held.as_mut() {
+        if down {
+            if let Some(q) = at.filter(|q| *q != h.last) {
+                h.grip = slider_follow(h.grip.clone(), r.width(), q.x - r.left(), q.y - middle, now);
+                h.last = q;
+                out = Some(h.grip.t);
+            }
+        } else {
+            // let go: the value the lift's last moment set dropped (a mouse or a pen: a pen's
+            // moment)
+            let kept = slider_lift(h.grip.clone(), now, true);
+            if kept != h.grip.t {
+                out = Some(kept);
+            }
+        }
     }
-    let x = r.left() + k::slider_knob_x(r.width(), out.unwrap_or(t));
+    let shown_t = out.unwrap_or(t);
+    let knob = match held.as_ref().filter(|_| down) {
+        Some(h) => slider_knob_size(true, h.since, now),
+        None => {
+            let since = if held.is_some() {
+                ui.ctx().memory_mut(|m| m.data.insert_temp(let_go_key, now));
+                now
+            } else {
+                ui.ctx().memory_mut(|m| m.data.get_temp::<f64>(let_go_key)).unwrap_or(f64::NEG_INFINITY)
+            };
+            slider_knob_size(false, since, now)
+        }
+    };
+    // frames while the knob grows or shrinks
+    let growing = held.as_ref().is_some_and(|h| down && now - h.since < SLIDER_KNOB_SECONDS)
+        || (!down && (knob - k::SLIDER_KNOB).abs() > 1e-3);
+    if growing {
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().memory_mut(|m| match held.filter(|_| down) {
+        Some(h) => {
+            m.data.insert_temp(held_key, h);
+        }
+        None => m.data.remove::<Held>(held_key),
+    });
+    let x = r.left() + k::slider_knob_x(r.width(), shown_t);
     let from = if from <= 0.0 { track.left() } else { r.left() + k::slider_knob_x(r.width(), from) };
     p.rect_filled(track, half, c(theme().card_track));
     p.rect_filled(
@@ -98,7 +157,7 @@ pub(crate) fn slider_row(
         half,
         c(theme().slider_fill),
     );
-    p.circle_filled(pos2(x, middle), k::SLIDER_KNOB / 2.0, c(theme().slider_fill));
+    p.circle_filled(pos2(x, middle), knob / 2.0, c(theme().slider_fill));
     out
 }
 
@@ -202,6 +261,19 @@ fn blend_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
     }
 }
 
+/// The page a settings card's list row pushed over the panel (see `picker_page`): the core's
+/// list for that row, a pick taken at once. It goes back when the row no longer shows.
+fn choice_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
+    let Some((row, id, control)) = state.choice_page else { return };
+    let Some(picker) = session.choice_picker(row, id, control) else {
+        state.choice_page = None;
+        return;
+    };
+    if let Some(index) = picker_page(ui, state, panel, &picker, ("choice", row)) {
+        session.choose_effect_option(row, id, control, index);
+    }
+}
+
 /// The Group card's Loop Mode list pushed over the panel (see `picker_page`).
 fn loop_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let Some(picker) = session.loop_picker() else {
@@ -246,6 +318,7 @@ fn page_head(ui: &mut Ui, state: &mut UiState, panel: Rect) -> Option<Rect> {
         state.typeface_page = false;
         state.bone_hierarchy_page = false;
         state.bone_bindings_page = false;
+        state.choice_page = None;
         state.blend_scroll = None;
         return None;
     }
@@ -548,9 +621,8 @@ fn import_fonts(session: &Session, state: &mut UiState) {
     }
 }
 
-/// A list pushed over the panel: back to Properties, then the items in their groups (headings in
-/// capitals), the current one lit; a pick (its place, counted through the groups) takes at once
-/// and the page stays. Back closes every pushed page.
+/// A list pushed over the panel: back to Properties, then the list (see `picker_list`). Back
+/// closes every pushed page.
 fn picker_page(
     ui: &mut Ui,
     state: &mut UiState,
@@ -558,9 +630,22 @@ fn picker_page(
     picker: &tooncraft_core::BlendPicker,
     key: (&str, bool),
 ) -> Option<u32> {
+    let head = page_head(ui, state, panel)?;
+    picker_list(ui, state, Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max), picker, key)
+}
+
+/// A pushed page's list in `list`: the items in their groups (headings in capitals), each with its
+/// picture first when the group has them, the current one lit and scrolled to as it opens; a pick
+/// (its place, counted through the groups) takes at once and the page stays.
+pub(crate) fn picker_list(
+    ui: &mut Ui,
+    state: &mut UiState,
+    list: Rect,
+    picker: &tooncraft_core::BlendPicker,
+    key: (&str, bool),
+) -> Option<u32> {
     let s = tooncraft_core::brush_sizes();
     let p = ui.painter().clone();
-    let head = page_head(ui, state, panel)?;
     // the list's height, and where the current mode's row ends in it
     let heading = 40.5;
     let step = s.picker_row + 1.0;
@@ -576,17 +661,16 @@ fn picker_page(
             n += 1;
         }
     }
-    let room = (panel.bottom() - head.bottom()).max(0.0);
+    let room = list.height().max(0.0);
     let most = (length - room).max(0.0);
     let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
-    let wheel = if ui.rect_contains_pointer(panel) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    let wheel = if ui.rect_contains_pointer(list) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
     let scroll = (scroll - wheel).clamp(0.0, most);
     state.blend_scroll = Some(scroll);
-    let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
     let p = p.with_clip_rect(list);
     let sep = c(theme().background4);
-    let (x0, x1) = (panel.left(), panel.right());
-    let mut y = head.bottom() - scroll;
+    let (x0, x1) = (list.left(), list.right());
+    let mut y = list.top() - scroll;
     let mut index = 0u32;
     let mut picked = None;
     for group in &picker.groups {
@@ -602,13 +686,22 @@ fn picker_page(
             p.line_segment([pos2(x0, y + 0.5), pos2(x1, y + 0.5)], Stroke::new(1.0, sep));
             y += 1.0;
         }
-        for item in &group.items {
+        for (k, item) in group.items.iter().enumerate() {
             let line = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
-            if line.top() < panel.bottom() && line.bottom() > list.top() {
+            if line.top() < list.bottom() && line.bottom() > list.top() {
                 let on = picker.chosen == Some(index);
-                p.rect_filled(line, 0, c(if on { theme().accent3 } else { theme().background3 }));
+                let under = if on { theme().accent3 } else { theme().background3 };
+                p.rect_filled(line, 0, c(under));
+                // a picture first, in a square as tall as the row, then the name after it
+                let mut name_x = x0 + s.picker_inset;
+                if let Some(icon) = group.icons.get(k).copied() {
+                    let middle = pos2(name_x + s.picker_icon_box / 2.0, line.center().y);
+                    let square = Rect::from_center_size(middle, vec2(s.picker_icon, s.picker_icon));
+                    crate::icons::draw_on(&p, square, icon, c(theme().text), c(under));
+                    name_x += s.picker_icon_box + s.picker_icon_gap;
+                }
                 p.text(
-                    pos2(x0 + 16.0, line.center().y),
+                    pos2(name_x, line.center().y),
                     Align2::LEFT_CENTER,
                     item,
                     FontId::proportional(s.picker_label_size),
@@ -637,6 +730,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         semibold(20.6),
         c(theme().panel_title),
     );
+    // a settings card's list row's page (the Liquify popover's goes in the popover)
+    if state.choice_page.is_some_and(|(_, _, control)| control != tooncraft_core::editor::EffectControl::LiquifyFilter)
+    {
+        choice_page(ui, session, state, panel);
+        return;
+    }
     // the Edit Guides page takes the column while it is open
     if crate::guides::page(ui, session, state, panel) {
         return;

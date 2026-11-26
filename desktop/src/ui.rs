@@ -150,8 +150,9 @@ pub struct UiState {
     pub notice: Option<(String, f64)>,
     /// The title-only alert a backup ended in, when it came and how long it stays.
     pub backup_notice: Option<(String, f64, f32)>,
-    /// The Add Effect page shows over the Properties panel, with its search so far; the effect
-    /// setting whose list is open, and the number being typed.
+    /// The Add Effect page shows over the Properties panel, with its search so far; the page a
+    /// settings card's list row pushed (the card's row flag and id, the row), and the number being
+    /// typed.
     pub effects_page: bool,
     /// The Blend Mode picker pushed in the Properties panel.
     pub blend_page: bool,
@@ -165,7 +166,7 @@ pub struct UiState {
     /// How far its list is scrolled (none: not yet, so it opens on the current mode).
     pub blend_scroll: Option<f32>,
     pub effect_search: String,
-    pub effect_choice: Option<tooncraft_core::editor::EffectControl>,
+    pub choice_page: Option<(bool, u64, tooncraft_core::editor::EffectControl)>,
     pub effect_number: Option<(tooncraft_core::editor::EffectControl, String)>,
     /// The text row being typed into (a bone's name), with what is typed.
     pub effect_text: Option<(tooncraft_core::editor::EffectControl, String)>,
@@ -181,6 +182,8 @@ pub struct UiState {
     pub list_press: Option<(tooncraft_core::LayerList, usize)>,
     /// A press is held on the timeline's frames grid.
     pub grid_press: bool,
+    /// The keyframe mode property row whose label a press is held on (a tap or a swipe).
+    pub key_label: Option<usize>,
     /// The Symbol card's Loop Mode list, or its Clip list, is pushed over the Properties panel.
     pub symbol_loop_page: bool,
     pub clip_page: bool,
@@ -926,6 +929,12 @@ pub fn popover_card(p: &egui::Painter, rect: Rect) {
 }
 
 fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, tl: &tooncraft_core::TimelineInfo) {
+    // the Liquify popover's pushed Filter list goes with the popover (it opens on its rows again)
+    if state.popover != Some(Popover::Liquify)
+        && state.choice_page.is_some_and(|(_, _, c)| c == tooncraft_core::editor::EffectControl::LiquifyFilter)
+    {
+        state.choice_page = None;
+    }
     let Some(which) = state.popover else { return };
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("popover"));
     let p = ui.ctx().layer_painter(layer);

@@ -314,16 +314,15 @@ pub(crate) fn setting_row(
             let value = options.get(*chosen as usize).cloned().unwrap_or_default();
             crate::properties::choice_row(&p, r, &spec.label, &value);
             let response = ui.interact(r, key, Sense::click());
-            // the Typeface row pushes its own page (its list long, each name in its own font)
-            if response.clicked() && spec.control == EffectControl::TextTypeface {
-                state.typeface_page = true;
+            // the row pushes its list's page over the panel (the Typeface row its own, its list
+            // long, each name in its own font)
+            if response.clicked() {
+                if spec.control == EffectControl::TextTypeface {
+                    state.typeface_page = true;
+                } else {
+                    state.choice_page = Some((row, id, spec.control));
+                }
                 state.blend_scroll = None;
-                state.effect_choice = None;
-            } else if response.clicked() {
-                state.effect_choice = if state.effect_choice == Some(spec.control) { None } else { Some(spec.control) };
-            }
-            if state.effect_choice == Some(spec.control) {
-                choice_list(ui, session, state, r, row, id, spec.control, options, *chosen);
             }
         }
         EffectRowKind::Number { value, text } => {
@@ -408,7 +407,6 @@ pub(crate) fn setting_row(
                     }
                     _ => {}
                 }
-                state.effect_choice = None;
             }
         }
         EffectRowKind::Button { fill, ink } => {
@@ -472,53 +470,6 @@ pub(crate) fn setting_row(
             }
         }
     }
-}
-
-/// The list a choice row opens, under it.
-fn choice_list(
-    ui: &mut Ui,
-    session: &Session,
-    state: &mut UiState,
-    r: Rect,
-    row: bool,
-    id: u64,
-    control: EffectControl,
-    options: &[String],
-    chosen: u32,
-) {
-    let width = 180.0;
-    let list =
-        Rect::from_min_size(pos2(r.right() - width - 8.0, r.bottom()), vec2(width, 16.0 + 38.0 * options.len() as f32));
-    egui::Area::new(ui.scope_id().with(("effect choice", id)))
-        .constrain(false)
-        .order(egui::Order::Foreground)
-        .fixed_pos(list.min)
-        .show(ui.ctx(), |ui| {
-            // the list is this area's, so a press on it finds the list
-            ui.allocate_rect(list, Sense::hover());
-            let p = ui.painter().clone();
-            crate::ui::popover_card(&p, list);
-            for (k, option) in options.iter().enumerate() {
-                let line =
-                    Rect::from_min_size(pos2(list.left(), list.top() + 8.0 + 38.0 * k as f32), vec2(width, 38.0));
-                if k as u32 == chosen {
-                    let m = pos2(line.left() + 22.0, line.center().y);
-                    p.line_segment([m + vec2(-6.0, 0.0), m + vec2(-2.0, 4.0)], Stroke::new(2.0, c(theme().accent1)));
-                    p.line_segment([m + vec2(-2.0, 4.0), m + vec2(6.0, -5.0)], Stroke::new(2.0, c(theme().accent1)));
-                }
-                p.text(
-                    pos2(line.left() + 40.0, line.center().y),
-                    Align2::LEFT_CENTER,
-                    option,
-                    FontId::proportional(16.5),
-                    c(theme().menu_label),
-                );
-                if ui.interact(line, ui.scope_id().with(("effect option", k)), Sense::click()).clicked() {
-                    session.choose_effect_option(row, id, control, k as u32);
-                    state.effect_choice = None;
-                }
-            }
-        });
 }
 
 /// The Add Effect page, over the panel: back to Properties, the title, a search field and the

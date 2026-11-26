@@ -85,6 +85,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
             session.add_effect(false, kind);
         }
     }
+    // `properties-stroke-align`: a stroke picked, its Alignment list's page pushed (set to Inside);
+    // `properties-path-cap`: a hexagon's path layer, its Cap Style list's page pushed
+    if scene == "properties-stroke-align" {
+        session.add_effect(false, 128);
+        if let Some(card) = session.effect_card(false) {
+            let control = tooncraft_core::editor::EffectControl::Alignment;
+            session.choose_effect_option(false, card.id, control, 2);
+            state.choice_page = Some((false, card.id, control));
+        }
+    }
+    if scene == "properties-path-cap" {
+        session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+        let control = tooncraft_core::editor::EffectControl::PathCap;
+        if let Some(card) = session.path_cards().into_iter().find(|c| c.rows.iter().any(|r| r.control == control)) {
+            state.choice_page = Some((false, card.id, control));
+        }
+    }
     if scene == "properties-blend-row" {
         state.properties_tab = 1;
         state.blend_page = true;

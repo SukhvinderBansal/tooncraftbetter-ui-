@@ -507,8 +507,14 @@ fn row_cell(
     if !selected {
         return;
     }
-    // keyframe mode's property labels (a tap picks the row, a second its menu), each group's header
-    // on the line above its first (a tap selects it with its rows, a second its menu)
+    // keyframe mode's property labels (a tap picks the row, a second its menu; a swipe to the right
+    // puts it among the selected rows or takes it out, the label following), each group's header on
+    // the line above its first (a tap selects it with its rows, a second its menu)
+    let now = ui.input(|i| i.time);
+    let slide = session.key_label_slide(now);
+    if slide.is_some() {
+        ui.ctx().request_repaint();
+    }
     for (k, key) in keys.iter().enumerate() {
         let y = row_rect.bottom() + key.line as f32 * chrome::KEY_ROW;
         if let Some(header) = &key.header {
@@ -549,10 +555,16 @@ fn row_cell(
             pos2(cell.left() + chrome::KEY_INSET, y),
             pos2(cell.left() + chrome::LAYER_COLUMN, y + chrome::KEY_ROW - 1.0),
         );
-        p.rect_filled(label_cell, 4, c(if key.selected { theme().row_selected } else { theme().row }));
+        // swiped: the label moved right over the strip behind it
+        let shift = slide.filter(|s| s.row as usize == k).map_or(0.0, |s| s.offset);
+        if shift > 0.0 {
+            crate::reorder::swipe_strip(p, label_cell, shift);
+        }
+        let shown = label_cell.translate(vec2(shift, 0.0));
+        p.rect_filled(shown, 4, c(if key.selected { theme().row_selected } else { theme().row }));
         label(
             p,
-            pos2(cell.left() + chrome::KEY_LABEL_X, label_cell.center().y),
+            pos2(cell.left() + chrome::KEY_LABEL_X + shift, label_cell.center().y),
             Align2::LEFT_CENTER,
             &key.label,
             12.0,
@@ -563,19 +575,64 @@ fn row_cell(
             vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
         );
         if key.closable {
-            crate::icons::draw_on(p, cross, Icon::Cross, c(theme().key_label), c(theme().row));
+            crate::icons::draw_on(
+                p,
+                cross.translate(vec2(shift, 0.0)),
+                Icon::Cross,
+                c(theme().key_label),
+                c(theme().row),
+            );
         }
-        // a tap picks the row; on the picked row, its menu opens
-        if live
-            && ui.interact(label_cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked()
-            && session.tap_key_row(k as u32)
-        {
-            state.popover = Some(Popover::KeyRowMenu);
-            state.popover_anchor = pos2(label_cell.left() + 110.0, label_cell.top());
+        if live {
+            key_label_input(ui, session, state, k, label_cell, key.closable.then_some(cross));
         }
         // the "×" hides the row (over the label's tap)
         if live && key.closable && ui.interact(cross, ui.scope_id().with(("key cross", k)), Sense::click()).clicked() {
             session.hide_key_row(k as u32);
+        }
+    }
+}
+
+/// A press on property row `k`'s label (`cell`, the "×" in `cross` left to its own tap) followed
+/// for the core: it goes down there, its moves and its release told. Let go, a tap picks the row
+/// (on the picked row its menu opens); a swipe to the right puts it among the selected rows or
+/// takes it out.
+fn key_label_input(ui: &Ui, session: &Session, state: &mut UiState, k: usize, cell: Rect, cross: Option<Rect>) {
+    // the label takes the press (what lies under it doesn't)
+    ui.interact(cell, ui.scope_id().with(("key row", k)), Sense::click_and_drag());
+    let (pressed, down, released, at, now) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            i.pointer.interact_pos(),
+            i.time,
+        )
+    });
+    if pressed
+        && state.popover.is_none()
+        && let Some(p) = at
+        && cell.contains(p)
+        && ui.rect_contains_pointer(cell)
+        && !cross.is_some_and(|x| x.contains(p))
+        && session.key_label_press(k as u32, p.x, p.y)
+    {
+        state.key_label = Some(k);
+        ui.ctx().request_repaint();
+        return;
+    }
+    if state.key_label != Some(k) {
+        return;
+    }
+    if let Some(p) = at {
+        session.key_label_move(p.x, p.y, now);
+    }
+    if released || !down {
+        state.key_label = None;
+        ui.ctx().request_repaint();
+        if let tooncraft_core::editor::KeyLabelRelease::Tap { menu: true } = session.key_label_release(now) {
+            state.popover = Some(Popover::KeyRowMenu);
+            state.popover_anchor = pos2(cell.left() + 110.0, cell.top());
         }
     }
 }

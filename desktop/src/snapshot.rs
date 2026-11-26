@@ -102,6 +102,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             state.choice_page = Some((false, card.id, control));
         }
     }
+    // `slider-preview`: the Size slider's preview kept after a tap on its knob (a 24 px brush);
+    // `slider-preview-strength`: the Strength slider's while held (at 60 %)
+    if scene == "slider-preview" || scene == "slider-preview-strength" {
+        let strength = scene.ends_with("strength");
+        session.set_brush_size(0.045);
+        session.set_brush_strength(0.6);
+        let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, tooncraft_core::chrome::TOP_BAR));
+        let (size, strength_rect) = crate::ui::option_rects(bar, tooncraft_core::Tool::Brush);
+        let r = if strength { strength_rect } else { size };
+        state.slider_preview = Some(crate::slider_preview::PreviewUi::new(strength, r, !strength));
+        state.popover = Some(crate::ui::Popover::SliderPreview);
+    }
     if scene == "properties-blend-row" {
         state.properties_tab = 1;
         state.blend_page = true;

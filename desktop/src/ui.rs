@@ -182,8 +182,9 @@ pub struct UiState {
     pub list_press: Option<(tooncraft_core::LayerList, usize)>,
     /// A press is held on the timeline's frames grid.
     pub grid_press: bool,
-    /// The keyframe mode property row whose label a press is held on (a tap or a swipe).
-    pub key_label: Option<usize>,
+    /// The keyframe mode property row whose label (or, true, header) a press is held on (a tap or a
+    /// swipe).
+    pub key_label: Option<(usize, bool)>,
     /// The Symbol card's Loop Mode list, or its Clip list, is pushed over the Properties panel.
     pub symbol_loop_page: bool,
     pub clip_page: bool,
@@ -201,6 +202,8 @@ pub struct UiState {
     /// drawing layer's, its id, its name so far).
     pub effect_menu: Option<crate::effects::EffectMenuAt>,
     pub effect_rename: Option<(bool, u64, String)>,
+    /// The top bar's Size or Strength slider's preview while open.
+    pub slider_preview: Option<crate::slider_preview::PreviewUi>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +250,8 @@ pub enum Popover {
     /// marker, or Set Marker).
     CursorMenu,
     MarkerInfo,
+    /// The top bar's Size or Strength slider's preview (`slider_preview` says which).
+    SliderPreview,
 }
 
 /// Sound's part of the interface's state lives in `audio_ui`.
@@ -726,7 +731,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         (size, strength)
     };
     if fill {
-        if let Some(v) = slider(ui, size, tools.threshold, "threshold") {
+        if let Some(v) = slider(ui, size, tools.threshold, "threshold").value {
             session.set_fill_threshold(v);
         }
         // More: the fill settings
@@ -742,12 +747,17 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             state.settings.open(tooncraft_core::SettingsTab::Tools, true);
         }
     } else {
-        if let Some(v) = slider(ui, size, tools.size, "size") {
+        // each opens its preview while held (kept after a tap on the knob)
+        let s = slider(ui, size, tools.size, "size");
+        if let Some(v) = s.value {
             session.set_brush_size(v);
         }
-        if let Some(v) = slider(ui, strength, tools.strength, "strength") {
+        crate::slider_preview::follow(session, state, s.pressed, s.lifted, false, size);
+        let s = slider(ui, strength, tools.strength, "strength");
+        if let Some(v) = s.value {
             session.set_brush_strength(v);
         }
+        crate::slider_preview::follow(session, state, s.pressed, s.lifted, true, strength);
         if let Some(r) = liquify {
             let (r, label) = if state.labels {
                 (r.translate(vec2(0.0, chrome::LABELS_SLIDER_DROP)), Some(bar.top() + chrome::LABELS_TEXT_Y))
@@ -783,7 +793,7 @@ fn has_options(tool: Tool) -> bool {
 
 /// The places of the tool's two options on the top bar, right-aligned before the fullscreen
 /// button: the size and strength sliders, or the fill tool's Threshold slider and More.
-fn option_rects(bar: Rect, tool: Tool) -> (Rect, Rect) {
+pub(crate) fn option_rects(bar: Rect, tool: Tool) -> (Rect, Rect) {
     let w = chrome::slider_width(bar.width());
     let right = bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET - 23.0;
     if tool == Tool::Fill {
@@ -822,29 +832,70 @@ fn fillet(p: &egui::Painter, corner: Pos2, radius: f32, colour: Color32) {
     }
 }
 
-/// The top bar's slider: a 4-unit track, filled left of a 30-unit thumb. Returns a new value
-/// while dragged.
-fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
-    let half = chrome::SLIDER_THUMB / 2.0;
-    let (x0, x1) = (rect.left() + half, rect.right() - half);
+/// What a top bar slider did this frame: the value to set (while held, or as let go), whether a
+/// press took it, and how it was let go.
+#[derive(Default)]
+struct BarSlide {
+    value: Option<f32>,
+    pressed: bool,
+    lifted: Option<tooncraft_core::chrome::slider::BarSliderLift>,
+}
+
+/// The top bar's slider: a 4-unit track, filled left of a 30-unit thumb. A press on the knob holds
+/// it where taken, elsewhere it jumps there; up or down from the track it moves finer, and let go
+/// the lift's last moment is dropped (the core's grip).
+fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> BarSlide {
+    use tooncraft_core::chrome::slider::{
+        SliderGrip, bar_slider_follow, bar_slider_grip, bar_slider_knob_x, bar_slider_lift,
+    };
+    let id = ui.scope_id().with(id);
+    let response = ui.interact(rect, id, Sense::click_and_drag());
     let y = rect.center().y;
-    let mut v = value.clamp(0.0, 1.0);
-    let mut changed = None;
-    if (response.dragged() || response.clicked())
-        && let Some(at) = response.interact_pointer_pos()
-    {
-        v = ((at.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-        changed = Some(v);
+    let now = ui.input(|i| i.time);
+    let at = ui.input(|i| i.pointer.interact_pos()).or(response.interact_pointer_pos());
+    let down = response.is_pointer_button_down_on();
+    let key = id.with("grip");
+    let mut grip: Option<(SliderGrip, Pos2)> = ui.ctx().memory_mut(|m| m.data.get_temp(key));
+    let mut out = BarSlide::default();
+    if down && grip.is_none() {
+        let origin = ui.input(|i| i.pointer.press_origin()).or(at);
+        if let Some(o) = origin {
+            let g = bar_slider_grip(rect.width(), value, o.x - rect.left(), o.y - y, now);
+            out.value = Some(g.t);
+            out.pressed = true;
+            grip = Some((g, o));
+        }
     }
+    if let Some((g, last)) = grip.as_mut() {
+        if down {
+            if let Some(q) = at.filter(|q| q != last) {
+                *g = bar_slider_follow(g.clone(), rect.width(), q.x - rect.left(), q.y - y, now);
+                *last = q;
+                out.value = Some(g.t);
+            }
+        } else {
+            // let go (a mouse or a pen: a pen's moment dropped)
+            let lift = bar_slider_lift(g.clone(), now, true);
+            out.value = Some(lift.value);
+            out.lifted = Some(lift);
+        }
+    }
+    ui.ctx().memory_mut(|m| match grip.filter(|_| down) {
+        Some(g) => {
+            m.data.insert_temp(key, g);
+        }
+        None => m.data.remove::<(SliderGrip, Pos2)>(key),
+    });
+    let v = out.value.unwrap_or(value).clamp(0.0, 1.0);
+    let half = chrome::SLIDER_THUMB / 2.0;
     let p = ui.painter();
     let track = Rect::from_min_max(pos2(rect.left(), y - 2.0), pos2(rect.right(), y + 2.0));
     p.rect_filled(track, 2, c(theme().slider_track));
-    let tx = x0 + (x1 - x0) * v;
+    let tx = rect.left() + bar_slider_knob_x(rect.width(), v);
     p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(theme().slider_fill));
     p.circle_filled(pos2(tx, y + 1.0), half, Color32::from_black_alpha(40));
     p.circle_filled(pos2(tx, y), half, c(theme().slider_fill));
-    changed
+    out
 }
 
 fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Tool) {
@@ -1148,6 +1199,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             crate::selection::MoreOutcome::SoftEdge => {
                 state.popover = Some(Popover::SoftEdge);
+                return;
+            }
+        },
+        Popover::SliderPreview => match crate::slider_preview::popover(ui, session, state, screen) {
+            Some(r) => r,
+            None => {
+                state.popover = None;
                 return;
             }
         },

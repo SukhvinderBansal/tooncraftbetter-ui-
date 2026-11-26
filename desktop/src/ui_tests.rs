@@ -500,3 +500,48 @@ fn a_settings_list_row_pushes_its_page_where_a_pick_takes_at_once() {
     frames(&ctx, (1440.0, 900.0), 2, |ui| show(ui, &mut state));
     assert_eq!(state.choice_page, None);
 }
+
+#[test]
+fn the_size_slider_shows_its_preview_while_held_and_keeps_it_after_a_tap_on_its_knob() {
+    use tooncraft_core::chrome::slider::bar_slider_knob_x;
+    let ctx = context();
+    let session = Session::new();
+    session.tap_tool(tooncraft_core::editor::Tool::Brush);
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // 1440 wide: Strength from 1165 to 1371, Size 212 before it; the knob's middle on the bar's
+    let (size_left, strength_left, width) = (953.0, 1165.0, 206.0);
+    let before = session.tool_state();
+    let knob = egui::pos2(size_left + bar_slider_knob_x(width, before.size), 25.0);
+    // a quick still press on the knob: the preview opens and stays, the size as it was
+    feed(&ctx, click_at(knob), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(ui::Popover::SliderPreview));
+    assert!(state.slider_preview.as_ref().is_some_and(|p| p.kept && !p.strength));
+    assert_eq!(session.tool_state().size, before.size);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(ui::Popover::SliderPreview));
+    // a drag on the Strength knob: its preview while held, gone when let go, the strength moved
+    let knob = egui::pos2(strength_left + bar_slider_knob_x(width, before.strength), 25.0);
+    let to = egui::pos2((knob.x - 60.0).max(strength_left + 20.0), 25.0);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let held = vec![egui::Event::PointerMoved(knob), press(knob, true), egui::Event::PointerMoved(to)];
+    feed(&ctx, held, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(ui::Popover::SliderPreview));
+    assert!(state.slider_preview.as_ref().is_some_and(|p| !p.kept && p.strength));
+    feed(&ctx, vec![egui::Event::PointerMoved(to), press(to, false)], |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    assert!(session.tool_state().strength < before.strength);
+    // the smudge's Strength shows none
+    session.tap_tool(tooncraft_core::editor::Tool::Smudge);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let t = session.tool_state();
+    let knob = egui::pos2(strength_left + bar_slider_knob_x(width, t.strength), 25.0);
+    feed(&ctx, vec![egui::Event::PointerMoved(knob), press(knob, true)], |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    feed(&ctx, vec![press(knob, false)], |ui| ui::editor(ui, &session, &mut state));
+}

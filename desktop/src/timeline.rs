@@ -509,7 +509,8 @@ fn row_cell(
     }
     // keyframe mode's property labels (a tap picks the row, a second its menu; a swipe to the right
     // puts it among the selected rows or takes it out, the label following), each group's header on
-    // the line above its first (a tap selects it with its rows, a second its menu)
+    // the line above its first (a tap selects it with its rows, a second its menu; a swipe puts it
+    // alone among the selected or takes it out)
     let now = ui.input(|i| i.time);
     let slide = session.key_label_slide(now);
     if slide.is_some() {
@@ -528,18 +529,20 @@ fn row_cell(
                 pos2(cell.left() + chrome::KEY_INSET, top),
                 pos2(cell.left() + chrome::LAYER_COLUMN, top + chrome::KEY_ROW - 1.0),
             );
-            if key.header_selected {
-                p.rect_filled(header_cell, 4, c(theme().row_secondary));
+            // swiped: the header moved right over the strip behind it
+            let shift = slide.filter(|s| s.header && s.row as usize == k).map_or(0.0, |s| s.offset);
+            if shift > 0.0 {
+                crate::reorder::swipe_strip(p, header_cell, shift);
+                p.rect_filled(header_cell.translate(vec2(shift, 0.0)), 4, c(theme().background2));
             }
-            if live
-                && ui.interact(header_cell, ui.scope_id().with(("key header", k)), Sense::click()).clicked()
-                && session.tap_key_header(k as u32)
-            {
-                state.popover = Some(Popover::KeyRowMenu);
-                state.popover_anchor = pos2(header_cell.left() + 110.0, header_cell.top());
+            if key.header_selected {
+                p.rect_filled(header_cell.translate(vec2(shift, 0.0)), 4, c(theme().row_secondary));
+            }
+            if live {
+                key_label_input(ui, session, state, (k, true), header_cell, None);
             }
             p.text(
-                pos2(cell.left() + chrome::KEY_LABEL_X, top + chrome::KEY_ROW / 2.0),
+                pos2(cell.left() + chrome::KEY_LABEL_X + shift, top + chrome::KEY_ROW / 2.0),
                 Align2::LEFT_CENTER,
                 header,
                 crate::ui::semibold(13.0),
@@ -556,7 +559,7 @@ fn row_cell(
             pos2(cell.left() + chrome::LAYER_COLUMN, y + chrome::KEY_ROW - 1.0),
         );
         // swiped: the label moved right over the strip behind it
-        let shift = slide.filter(|s| s.row as usize == k).map_or(0.0, |s| s.offset);
+        let shift = slide.filter(|s| !s.header && s.row as usize == k).map_or(0.0, |s| s.offset);
         if shift > 0.0 {
             crate::reorder::swipe_strip(p, label_cell, shift);
         }
@@ -584,7 +587,7 @@ fn row_cell(
             );
         }
         if live {
-            key_label_input(ui, session, state, k, label_cell, key.closable.then_some(cross));
+            key_label_input(ui, session, state, (k, false), label_cell, key.closable.then_some(cross));
         }
         // the "×" hides the row (over the label's tap)
         if live && key.closable && ui.interact(cross, ui.scope_id().with(("key cross", k)), Sense::click()).clicked() {
@@ -593,13 +596,20 @@ fn row_cell(
     }
 }
 
-/// A press on property row `k`'s label (`cell`, the "×" in `cross` left to its own tap) followed
-/// for the core: it goes down there, its moves and its release told. Let go, a tap picks the row
-/// (on the picked row its menu opens); a swipe to the right puts it among the selected rows or
-/// takes it out.
-fn key_label_input(ui: &Ui, session: &Session, state: &mut UiState, k: usize, cell: Rect, cross: Option<Rect>) {
+/// A press on property row `k`'s label (or, `header`, the header's over it; `cell`, the "×" in
+/// `cross` left to its own tap) followed for the core: it goes down there, its moves and its
+/// release told. Let go, a tap picks the row or header (on a picked one its menu opens); a swipe to
+/// the right puts it among the selected or takes it out.
+fn key_label_input(
+    ui: &Ui,
+    session: &Session,
+    state: &mut UiState,
+    (k, header): (usize, bool),
+    cell: Rect,
+    cross: Option<Rect>,
+) {
     // the label takes the press (what lies under it doesn't)
-    ui.interact(cell, ui.scope_id().with(("key row", k)), Sense::click_and_drag());
+    ui.interact(cell, ui.scope_id().with(("key row", k, header)), Sense::click_and_drag());
     let (pressed, down, released, at, now) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
@@ -615,13 +625,17 @@ fn key_label_input(ui: &Ui, session: &Session, state: &mut UiState, k: usize, ce
         && cell.contains(p)
         && ui.rect_contains_pointer(cell)
         && !cross.is_some_and(|x| x.contains(p))
-        && session.key_label_press(k as u32, p.x, p.y)
+        && (if header {
+            session.key_header_press(k as u32, p.x, p.y)
+        } else {
+            session.key_label_press(k as u32, p.x, p.y)
+        })
     {
-        state.key_label = Some(k);
+        state.key_label = Some((k, header));
         ui.ctx().request_repaint();
         return;
     }
-    if state.key_label != Some(k) {
+    if state.key_label != Some((k, header)) {
         return;
     }
     if let Some(p) = at {

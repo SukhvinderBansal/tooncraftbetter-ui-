@@ -35,6 +35,10 @@ pub struct ProjectsUi {
     pub message: Option<String>,
     search: String,
     scroll: f32,
+    /// A project an Import made, to scroll into sight on the next frame.
+    show_item: Option<String>,
+    /// The cells scrolling into sight: from, to, and when it began.
+    scroll_to: Option<(f32, f32, f64)>,
     /// The screen's safe insets at the top and bottom (the bars of a system that has them).
     pub insets: (f32, f32),
     /// A press closed a popover: until it is let go, it reaches nothing under it.
@@ -196,6 +200,7 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
             library.back();
             st.search.clear();
             st.scroll = 0.0;
+            st.scroll_to = None;
         }
     } else {
         text(
@@ -239,16 +244,30 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
     let area =
         Rect::from_min_max(pos2(screen.left(), top + pj::LIST_TOP), pos2(screen.right(), screen.bottom() - bar_h));
     let grid = tooncraft_core::projects::grid_layout(screen.width());
-    let content_h = match view.view {
-        ViewMode::Grid => {
-            let rows = view.items.len().div_ceil(grid.columns.max(1) as usize) as f32;
-            pj::GRID_TOP - pj::LIST_TOP + rows * grid.pitch - pj::ROW_GAP + pj::BOTTOM_INSET
+    let list = view.view == ViewMode::List;
+    let content_h = tooncraft_core::projects::content_height(screen.width(), list, view.items.len() as u32);
+    // a project an Import made scrolls into sight
+    let now = ui.input(|i| i.time);
+    if let Some(id) = st.show_item.take()
+        && let Some(to) = library.scroll_to_item(id, screen.width(), area.height(), st.scroll)
+        && to != st.scroll
+    {
+        st.scroll_to = Some((st.scroll, to, now));
+    }
+    if let Some((from, to, began)) = st.scroll_to {
+        st.scroll = tooncraft_core::projects::scroll_between(from, to, (now - began) as f32);
+        if st.scroll == to {
+            st.scroll_to = None;
         }
-        ViewMode::List => view.items.len() as f32 * pj::LIST_ROW,
-    };
+        ui.ctx().request_repaint();
+    }
     let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| area.contains(at));
     if hovered && !modal && st.popover.is_none() {
-        st.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        if wheel != 0.0 {
+            st.scroll -= wheel;
+            st.scroll_to = None;
+        }
     }
     st.scroll = st.scroll.clamp(0.0, (content_h - area.height()).max(0.0));
     let mut cells = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -775,8 +794,8 @@ pub(crate) fn start_import(library: &Arc<ProjectLibrary>, st: &mut ProjectsUi, f
 }
 
 /// Each frame: the progress sheet while an Import runs (Cancel stopping it), and what it did once
-/// it is over: the first file it couldn't take (or a note) told, and the project to open (a PSD
-/// picked alone).
+/// it is over: the first file it couldn't take (or a note) told, the project to open (a PSD picked
+/// alone), and the one to scroll into sight (a project file picked alone).
 fn import_sheet(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) -> Option<String> {
     if let Some(sheet) = library.progress_sheet() {
         if crate::export::progress_sheet(ui, screen, &sheet.title, Some(sheet.fraction), sheet.cancellable) {
@@ -794,6 +813,7 @@ fn import_sheet(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, scre
     if st.message.is_none() {
         st.message = report.message;
     }
+    st.show_item = report.show;
     ui.ctx().request_repaint();
     report.open
 }
@@ -867,6 +887,7 @@ fn view_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, view
         if clicked {
             library.set_view_mode(mode);
             st.scroll = 0.0;
+            st.scroll_to = None;
         }
         y += pj::POPOVER_ROW;
     }

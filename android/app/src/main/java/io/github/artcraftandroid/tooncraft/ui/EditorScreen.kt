@@ -851,8 +851,10 @@ private fun RightBar(
     val z = Look.sizes
     val x = w - z.sideBar
     At(x, z.topBar, z.button, z.button) {
+        // a path layer's gradient: its colours evenly spaced across the disc
+        val stops = remember(vm.version) { s.wellGradient(true) }
         Canvas(Modifier.fillMaxSize().clickable(onClick = onColour)) {
-            drawCircle(rgb(tools.colour), radius = 15f * density)
+            if (stops.isEmpty()) drawCircle(rgb(tools.colour), radius = 15f * density) else gradientWell(stops, 15f * density)
             drawCircle(Color(0xFF707070), radius = 15f * density, style = androidx.compose.ui.graphics.drawscope.Stroke(width = density))
         }
     }

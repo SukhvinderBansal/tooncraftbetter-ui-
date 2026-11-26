@@ -55,7 +55,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import androidx.compose.runtime.DisposableEffect
+import io.github.artcraftandroid.tooncraft.core.ColourKind
 import io.github.artcraftandroid.tooncraft.core.ColourPickerView
+import io.github.artcraftandroid.tooncraft.core.valuesShift
 import io.github.artcraftandroid.tooncraft.core.ColourState
 import io.github.artcraftandroid.tooncraft.core.ColourTab
 import io.github.artcraftandroid.tooncraft.core.Icon
@@ -156,8 +159,19 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
         vm.changed()
     }
     val onHold = { p: UInt, k: UInt, at: Offset -> slotMenu = Triple(p, k, at) }
-    val source = remember { MutableInteractionSource() }
-    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+    // a gradient stop's Delete menu (the stop, its handle's top)
+    var stopMenu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
+    // the gradient's canvas gizmo shows while the popover is open; a press on it goes to it
+    DisposableEffect(Unit) {
+        s.setColourPickerOpen(true)
+        vm.changed()
+        onDispose {
+            s.setColourPickerOpen(false)
+            vm.changed()
+        }
+    }
+    Box(Modifier.fillMaxSize().colourGround(s, vm, onMenu = { i, at -> stopMenu = i to at }, onClose = onClose))
+    GradientGizmoLayer(s, vm)
     Box(Modifier.offset(left.dp, top.dp).size(pw.dp, ph.dp).popoverCard().blockTouches())
     At(left + pw - 1f, anchorY - 13f, 13f, 26f) {
         Canvas(Modifier.fillMaxSize()) {
@@ -172,19 +186,26 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
     // the grabber
     Box(Modifier.offset((left + 180f).dp, (top + 6.5f).dp).size(40.dp, 6.dp).background(rgb(Look.theme.outline), RoundedCornerShape(3.dp)))
     Swatches(s, vm, state, left, top)
+    // a path layer's stroke or fill: the Solid / Linear / Radial buttons; a gradient's slider over
+    // the page, which gives up room for it
+    val fill = remember(vm.version) { s.colourFill() }
+    if (fill != null) GradientKindButtons(s, vm, fill.kind, left, top, pw)
+    val gradient = fill?.takeIf { it.kind != ColourKind.SOLID && view.tab != ColourTab.PALETTES }
+    val shift = if (gradient != null) z.gradientShift else 0f
+    if (gradient != null) GradientSlider(s, vm, gradient, left, top) { i, at -> stopMenu = i to at }
     when (view.tab) {
         ColourTab.WHEEL -> {
-            Wheel(s, vm, left, top)
+            Wheel(s, vm, left, top, shift)
             Recent(s, vm, state.recent, left, top)
             CurrentPalette(s, vm, view, left, top, onHold)
         }
         ColourTab.VALUES -> {
-            Values(s, vm, view, left, top)
+            Values(s, vm, view, left, top, shift)
             CurrentPalette(s, vm, view, left, top, onHold)
         }
         ColourTab.PALETTES -> Palettes(s, vm, left, top, renaming, { renaming = null }, { p, at -> menu = p to at }, onHold)
         else -> {
-            Classic(s, vm, state, left, top)
+            Classic(s, vm, state, left, top, shift)
             Recent(s, vm, state.recent, left, top)
             CurrentPalette(s, vm, view, left, top, onHold)
         }
@@ -200,6 +221,13 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
                 PaletteAction.IMPORT -> importer.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
                 PaletteAction.DELETE -> confirmDelete = palette
             }
+            vm.changed()
+        }
+    }
+    stopMenu?.let { (stop, at) ->
+        SlotMenu(w, at, onClose = { stopMenu = null }) {
+            stopMenu = null
+            s.deleteGradientStop(stop)
             vm.changed()
         }
     }
@@ -227,18 +255,21 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
 private fun Swatches(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float) {
     val z = ColourLook.z
     val r = z.swatchRadius
+    // a gradient's colours evenly spaced across the disc
+    val back = remember(vm.version) { s.wellGradient(false) }
+    val front = remember(vm.version) { s.wellGradient(true) }
     At(left + z.swatchX + z.swatchGap - r, top + z.swatchY - r, 2 * r, 2 * r) {
         Canvas(Modifier.fillMaxSize().clickable {
             s.swapColours()
             vm.changed()
         }) {
-            drawCircle(rgb(state.secondary))
+            if (back.isEmpty()) drawCircle(rgb(state.secondary)) else gradientWell(back, size.minDimension / 2f)
             drawCircle(rgb(Look.theme.swatchRing), style = Stroke(density))
         }
     }
     At(left + z.swatchX - r, top + z.swatchY - r, 2 * r, 2 * r) {
         Canvas(Modifier.fillMaxSize()) {
-            drawCircle(rgb(state.primary))
+            if (front.isEmpty()) drawCircle(rgb(state.primary)) else gradientWell(front, size.minDimension / 2f)
             drawCircle(Color.White, size.minDimension / 2f - density, style = Stroke(2 * density))
         }
     }
@@ -246,13 +277,14 @@ private fun Swatches(s: Session, vm: CanvasViewModel, state: ColourState, left: 
 
 /** Classic: the saturation and brightness square and the hue bar. */
 @Composable
-private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float) {
+private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float, shift: Float) {
     val z = ColourLook.z
     val current by rememberUpdatedState(state)
-    At(left + z.left, top + z.top, z.width, z.squareHeight) {
+    val squareHeight = z.squareHeight - shift
+    At(left + z.left, top + z.top + shift, z.width, squareHeight) {
         Canvas(Modifier.fillMaxSize().touches { _, x, y ->
             val sat = (x / z.width).coerceIn(0f, 1f)
-            val v = 1f - (y / z.squareHeight).coerceIn(0f, 1f)
+            val v = 1f - (y / squareHeight).coerceIn(0f, 1f)
             s.setColourHsv(current.hue, sat, v)
             vm.changed()
         }) {
@@ -402,11 +434,11 @@ private fun CurrentPalette(s: Session, vm: CanvasViewModel, view: ColourPickerVi
 
 /** Wheel: the ring of hues round the triangle (white, the hue and black at its corners). */
 @Composable
-private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float) {
+private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float, shift: Float) {
     val z = ColourLook.z
-    val side = z.wheelSide
-    val l = remember(vm.version) { s.wheelLayout(side) }
-    At(left + z.wheelLeft, top + z.top, side, side) {
+    val side = z.wheelSide - shift
+    val l = remember(vm.version, side) { s.wheelLayout(side) }
+    At(left + z.wheelLeft + shift / 2f, top + z.top + shift, side, side) {
         Canvas(Modifier.fillMaxSize().touches { phase, x, y ->
             s.wheelTouch(phase, x, y, side)
             vm.changed()
@@ -433,17 +465,19 @@ private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float) {
 
 /** Values: Red, Green and Blue, the hexadecimal field, then Hue, Saturation and Brightness. */
 @Composable
-private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float) {
+private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float, shift: Float) {
     val z = ColourLook.z
     val sliders = remember(vm.version) { s.colourValues() }
+    // with the gradient slider, each part lower by its share of the room given up
+    fun down(y: Float) = if (shift > 0f) y + valuesShift(y) else y
     sliders.forEachIndexed { i, slider ->
         val mid = z.valueLabelMid.getOrNull(i) ?: return@forEachIndexed
         val trackTop = z.valueTrackTop.getOrNull(i) ?: return@forEachIndexed
-        ValueRow(s, vm, slider, left, top, mid, trackTop)
+        ValueRow(s, vm, slider, left, top, down(mid), down(trackTop))
     }
     // the hexadecimal field: a tap types in it; Return sets the colour, leaving it doesn't
     val fx = left + z.left
-    val fy = top + z.hexTop
+    val fy = top + down(z.hexTop)
     val shape = RoundedCornerShape(z.hexRadius.dp)
     Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).background(rgb(Look.theme.row), shape).border(1.dp, rgb(Look.theme.fieldBorder), shape))
     TextAt(fx + z.hexInset, fy + z.hexHeight / 2f, "Hexadecimal", z.valueTextSize, rgb(Look.theme.menuLabel))

@@ -4,7 +4,10 @@
 //! out, keeps the New Project sheet's recent sizes, and remembers the project open last so that
 //! the app opens it again.
 //!
-//! The folder also keeps, hidden from the screen, the library's own settings (`.library`). Delete
+//! The folder also keeps, hidden from the screen, the library's own settings (`.library`), the
+//! folders' dates among them: a folder was last changed when something went into it or out of it
+//! (made, imported, copied, moved or deleted there), not when a project inside was saved or
+//! renamed, and was made when it was made, whatever its directory's times say. Delete
 //! takes projects and folders away for good, after the screen's alert. Files are written whole
 //! (beside, then moved over) and read leniently: a file that isn't a project shows as damaged,
 //! never as an error.
@@ -319,6 +322,16 @@ struct Settings {
     demo: Option<String>,
     /// The demo was deleted: it isn't put back.
     demo_hidden: bool,
+    /// Each folder's dates, by its id.
+    folders: BTreeMap<String, FolderDates>,
+}
+
+/// A folder's dates (milliseconds since 1970): when something last went into it or out of it, and
+/// when it was made (kept in whole seconds between runs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FolderDates {
+    modified: i64,
+    created: i64,
 }
 
 impl Settings {
@@ -365,7 +378,21 @@ impl Settings {
             .unwrap_or_default();
         let demo = text("demo").filter(|p| parts(p).is_some()).map(str::to_owned);
         let demo_hidden = v.get("demoHidden").and_then(Value::as_bool).unwrap_or(false);
-        Settings { sort, recent, last, opened, demo, demo_hidden }
+        let folders = v
+            .get("folders")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(id, _)| parts(id).is_some())
+                    .filter_map(|(id, d)| {
+                        let modified = d.get("m").and_then(Value::as_i64)?;
+                        let created = d.get("c").and_then(Value::as_i64).map_or(modified, |c| c.saturating_mul(1000));
+                        Some((id.clone(), FolderDates { modified, created }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Settings { sort, recent, last, opened, demo, demo_hidden, folders }
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -381,6 +408,11 @@ impl Settings {
             .map(|c| json!({"w": c.width, "h": c.height, "fps": c.fps, "workflow": u8::from(c.keyframing)}))
             .collect();
         let opened: BTreeMap<&String, i64> = self.opened.iter().map(|(id, t)| (id, t.div_euclid(1000))).collect();
+        let folders: BTreeMap<&String, Value> = self
+            .folders
+            .iter()
+            .map(|(id, d)| (id, json!({"m": d.modified, "c": d.created.div_euclid(1000)})))
+            .collect();
         let v = json!({
             "v": 1,
             "sort": sort,
@@ -389,6 +421,7 @@ impl Settings {
             "opened": opened,
             "demo": self.demo,
             "demoHidden": self.demo_hidden,
+            "folders": folders,
         });
         serde_json::to_vec_pretty(&v).unwrap_or_default()
     }
@@ -531,6 +564,64 @@ impl Inner {
         self.clock
     }
 
+    /// The dates of folder `id` (`meta` its directory's): as kept, else its directory's times now,
+    /// kept from then on (saved by the caller).
+    fn folder_dates(&mut self, id: &str, meta: &std::fs::Metadata) -> FolderDates {
+        if let Some(d) = self.settings.folders.get(id) {
+            return *d;
+        }
+        let modified = millis(meta.modified()).unwrap_or(0);
+        let created = millis(meta.created()).unwrap_or(modified);
+        let d = FolderDates { modified, created };
+        self.settings.folders.insert(id.to_owned(), d);
+        d
+    }
+
+    /// Something went into the folder `dir_id` (its names) or out of it: it was changed now (the
+    /// library's top has no date). Saved by the caller.
+    fn touch_folder(&mut self, dir_id: &[String]) {
+        if dir_id.is_empty() {
+            return;
+        }
+        let id = dir_id.join("/");
+        let Some(path) = self.path_of(&id) else { return };
+        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let mut d = self.folder_dates(&id, &meta);
+        d.modified = self.stamp();
+        self.settings.folders.insert(id, d);
+    }
+
+    /// The folder `id` is in (its names; none at the top).
+    fn parent_of(id: &str) -> Vec<String> {
+        let mut names: Vec<String> = id.split('/').map(str::to_owned).collect();
+        names.pop();
+        names
+    }
+
+    /// A folder made now at `id`: made and changed now.
+    fn folder_made(&mut self, id: &str) {
+        let now = self.stamp();
+        self.settings.folders.insert(id.to_owned(), FolderDates { modified: now, created: now });
+    }
+
+    /// Forgets the dates of the folder `id` and those inside it (gone).
+    fn forget_folder(&mut self, id: &str) {
+        let inside = format!("{id}/");
+        self.settings.folders.retain(|f, _| f != id && !f.starts_with(&inside));
+    }
+
+    /// Forgets the dates of folders that are no longer there.
+    fn forget_gone_folders(&mut self) {
+        let before = self.settings.folders.len();
+        let root = self.root.clone();
+        self.settings
+            .folders
+            .retain(|id, _| parts(id).is_some_and(|p| p.iter().fold(root.clone(), |r, n| r.join(n)).is_dir()));
+        if self.settings.folders.len() != before {
+            self.save_settings();
+        }
+    }
+
     fn id_in(&self, dir_id: &[String], name: &str) -> String {
         let mut parts: Vec<&str> = dir_id.iter().map(String::as_str).collect();
         parts.push(name);
@@ -595,6 +686,8 @@ impl Inner {
             let inside: Vec<String> = e.id.split('/').map(str::to_owned).collect();
             item.name = file_name;
             item.detail = folder_detail(self.entries(&e.path, &inside).len());
+            let dates = self.folder_dates(&e.id, &e.meta);
+            (item.modified, item.created) = (dates.modified, dates.created);
             return item;
         }
         let stamp = nanos(e.meta.modified());
@@ -627,7 +720,12 @@ impl Inner {
         let dir = self.dir();
         let folder = self.folder.clone();
         let entries = self.entries(&dir, &folder);
+        let known = self.settings.folders.len();
         let mut items: Vec<LibraryItem> = entries.iter().map(|e| self.item(e)).collect();
+        // folders seen for the first time keep the dates they were found with
+        if self.settings.folders.len() != known {
+            self.save_settings();
+        }
         // the open folder's names that hold the search, in any case (accents count)
         let search = self.search.trim().to_lowercase();
         if !search.is_empty() {
@@ -714,6 +812,14 @@ impl Inner {
             self.made.remove(&from);
             self.made.insert(to, t);
         }
+        // folders keep their dates wherever they go
+        let folders: Vec<(String, String, FolderDates)> =
+            self.settings.folders.iter().filter_map(|(id, d)| follow(id).map(|to| (id.clone(), to, *d))).collect();
+        for (from, to, d) in folders {
+            self.settings.folders.remove(&from);
+            self.settings.folders.insert(to, d);
+            changed = true;
+        }
         if changed {
             self.save_settings();
         }
@@ -765,6 +871,16 @@ impl Inner {
     /// made at the moment `now`.
     fn duplicate_folder(&mut self, from: &Path, to: &Path, depth: usize, now: i64) -> Result<(), FileError> {
         std::fs::create_dir(to).map_err(|e| io(e, to))?;
+        // the copy starts with the original's dates; what goes into it changes it now
+        if let (Some(from_id), Some(to_id), Ok(meta)) = (self.id_of(from), self.id_of(to), std::fs::metadata(from)) {
+            let mut d = self.folder_dates(&from_id, &meta);
+            let holds = std::fs::read_dir(from)
+                .is_ok_and(|mut l| l.any(|e| e.is_ok_and(|e| shown(&e.file_name().to_string_lossy()))));
+            if holds {
+                d.modified = now;
+            }
+            self.settings.folders.insert(to_id, d);
+        }
         if depth > MOST_DEPTH {
             return Ok(());
         }
@@ -823,6 +939,10 @@ impl Inner {
                     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let new_id = self.id_in(into, &name);
                     self.moved(id, &new_id);
+                    // the folder it left and the one it went into were changed now
+                    self.touch_folder(&Inner::parent_of(id));
+                    self.touch_folder(into);
+                    self.save_settings();
                     moved += 1;
                 }
                 Err(e) => {
@@ -1068,6 +1188,7 @@ impl ProjectLibrary {
         inner.take_in_former_project();
         inner.put_in_demo();
         inner.empty_old_deleted();
+        inner.forget_gone_folders();
         Arc::new(ProjectLibrary { inner: Mutex::new(inner), import: Mutex::new(None) })
     }
 
@@ -1279,6 +1400,10 @@ impl ProjectLibrary {
                 log::error!("duplicating {}: {e}", item.id);
                 first_error.get_or_insert(e);
             }
+            // the copy went into the open folder
+            let open = st.folder.clone();
+            st.touch_folder(&open);
+            st.save_settings();
         }
         first_error.map_or(Ok(()), Err)
     }
@@ -1329,6 +1454,9 @@ impl ProjectLibrary {
                     }
                     st.settings.opened.retain(|o, _| !within(o));
                     st.made.retain(|o, _| !within(o));
+                    // the folder it was in changed now; a folder's own dates go with it
+                    st.forget_folder(&id);
+                    st.touch_folder(&Inner::parent_of(&id));
                     st.save_settings();
                 }
                 Err(e) => {
@@ -1362,13 +1490,18 @@ impl ProjectLibrary {
 
     /// A new folder, "Unnamed", in the open folder; returns its id (to rename it at once).
     pub fn add_folder(&self) -> Result<String, FileError> {
-        let st = self.inner.lock();
+        let mut st = self.inner.lock();
         let dir = st.dir();
         let to =
             unused(&dir, UNNAMED, None, None).ok_or_else(|| FileError::Io { reason: "no free folder name".into() })?;
         std::fs::create_dir_all(&to).map_err(|e| io(e, &to))?;
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(st.id_in(&st.folder, &name))
+        let id = st.id_in(&st.folder, &name);
+        st.folder_made(&id);
+        let open = st.folder.clone();
+        st.touch_folder(&open);
+        st.save_settings();
+        Ok(id)
     }
 
     /// Create in the New Project sheet: a new project of `config` in the open folder, kept among
@@ -1393,6 +1526,8 @@ impl ProjectLibrary {
         let id = st.id_in(&st.folder, &name);
         st.made.insert(id.clone(), now);
         st.leave_select_mode();
+        let open = st.folder.clone();
+        st.touch_folder(&open);
         st.opened_at(&id, now).ok_or_else(|| FileError::Io { reason: format!("no item {id}") })
     }
 
@@ -1470,6 +1605,8 @@ impl ProjectLibrary {
         let id = st.id_in(&st.folder, &name);
         let now = st.stamp();
         st.settings.opened.insert(id.clone(), now);
+        let open = st.folder.clone();
+        st.touch_folder(&open);
         st.save_settings();
         Ok(ProjectImport::Project { id })
     }
@@ -1627,6 +1764,8 @@ impl ProjectLibrary {
                         std::fs::create_dir_all(&to).map_err(|e| io(e, &to))?;
                         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let folder_id = st.id_in(&open, &name);
+                        st.folder_made(&folder_id);
+                        st.touch_folder(&open);
                         let mut both = drag.ids.clone();
                         both.push(id.clone());
                         let into: Vec<String> = folder_id.split('/').map(str::to_owned).collect();
@@ -1876,6 +2015,78 @@ mod tests {
         assert_eq!(names(&l).last().map(String::as_str), Some("Corrupted"));
         // the folder says how much it holds
         assert_eq!(l.view().items.iter().find(|i| i.kind == ItemKind::Folder).unwrap().detail, "0 items");
+    }
+
+    #[test]
+    fn a_folders_dates_move_only_when_something_goes_in_or_out() {
+        let dir = Scratch::new("folder-dates");
+        let l = dir.library();
+        // the library's clock set to a second's start: each date after the one before by a millisecond
+        let ms = 4_000_000_000_000_i64;
+        l.inner.lock().clock = ms;
+        let dates = |l: &ProjectLibrary, id: &str| {
+            l.view().items.iter().find(|i| i.id == id).map(|i| (i.modified, i.created)).unwrap()
+        };
+        let a = l.rename(l.add_folder().unwrap(), "A".into()).unwrap();
+        let b = l.rename(l.add_folder().unwrap(), "B".into()).unwrap();
+        assert_eq!((dates(&l, &a), dates(&l, &b)), ((ms + 1, ms + 1), (ms + 2, ms + 2)));
+        assert_eq!(names(&l), ["B", "A"]);
+        // a project made in a folder changes it
+        l.tap(a.clone());
+        let one = l.create(config("One", 16, 16, 24)).unwrap();
+        l.back();
+        assert_eq!(dates(&l, &a), (ms + 4, ms + 1));
+        assert_eq!(names(&l), ["A", "B"]);
+        l.tap(b.clone());
+        l.create(config("Two", 16, 16, 24)).unwrap();
+        l.back();
+        assert_eq!(names(&l), ["B", "A"]);
+        // the project in A saved again (as the editor saves: beside, then over) a moment later, and
+        // renamed: A doesn't move (its directory's time does)
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let bytes = std::fs::read(&one).unwrap();
+        crate::write_whole(Path::new(&one), &bytes).unwrap();
+        l.rename("A/One.tsproj".into(), "Uno".into()).unwrap();
+        assert_eq!(names(&l), ["B", "A"]);
+        assert_eq!(dates(&l, &a), (ms + 4, ms + 1));
+        // the next run: the same, made dates in whole seconds as the settings keep them
+        let again = dir.library();
+        assert_eq!(names(&again), ["B", "A"]);
+        assert_eq!(dates(&again, &a), (ms + 4, ms));
+        drop(again);
+        // deleted from a folder: it changed
+        l.delete_items(vec!["A/Uno.tsproj".into()]).unwrap();
+        assert_eq!(dates(&l, &a), (ms + 7, ms + 1));
+        assert_eq!(names(&l), ["A", "B"]);
+        // moved: the folder left and the one gone into both changed, in that order
+        assert_eq!(l.with_inner_move(&["B/Two.tsproj".into()], std::slice::from_ref(&a)), 1);
+        assert_eq!((dates(&l, &b).0, dates(&l, &a).0), (ms + 8, ms + 9));
+        assert_eq!(names(&l), ["A", "B"]);
+        // a folder copied: the copy made when the folder was, changed now (it holds something)
+        l.long_press(a.clone());
+        l.duplicate_selected().unwrap();
+        assert_eq!(dates(&l, "A Copy"), (ms + 10, ms + 1));
+        assert_eq!(names(&l), ["A Copy", "A", "B"]);
+        l.set_sort(SortOrder::LastCreated);
+        assert_eq!(names(&l), ["B", "A", "A Copy"]);
+        l.set_sort(SortOrder::LastModified);
+        // renamed: its dates go with it
+        let was = dates(&l, &b);
+        let c = l.rename(b.clone(), "C".into()).unwrap();
+        assert_eq!(dates(&l, &c), was);
+        // a folder made by hand: its directory's times when first seen, kept from then on
+        std::fs::create_dir(dir.0.join("Hand")).unwrap();
+        let hand = dates(&l, "Hand");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::fs::write(dir.0.join("Hand").join("x.tsproj"), b"not a project").unwrap();
+        assert_eq!(dates(&l, "Hand"), hand);
+        // a folder deleted: its dates forgotten
+        l.delete_items(vec![c.clone()]).unwrap();
+        assert!(!l.inner.lock().settings.folders.contains_key(&c));
+        let kept: Value = serde_json::from_slice(&std::fs::read(dir.0.join(SETTINGS)).unwrap()).unwrap();
+        assert_eq!(kept["folders"]["A"]["m"].as_i64(), Some(ms + 9));
+        assert_eq!(kept["folders"]["A"]["c"].as_i64(), Some(ms / 1000));
+        assert!(kept["folders"].get("C").is_none());
     }
 
     #[test]

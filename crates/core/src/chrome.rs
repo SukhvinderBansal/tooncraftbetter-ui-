@@ -6,6 +6,7 @@ use crate::alert::Bounds;
 
 pub mod cards;
 pub mod markers;
+pub mod slider;
 
 /// A theme's colours, `0xRRGGBB`: the dark one and the light one (Settings › Appearance › Theme),
 /// [`DARK`] and [`LIGHT`]. Most are the foreground at some alpha over the ground they sit on,

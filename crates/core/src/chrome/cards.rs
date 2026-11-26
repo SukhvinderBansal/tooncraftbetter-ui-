@@ -243,6 +243,9 @@ pub struct CardSizes {
     pub slider_track_middle: f32,
     pub slider_track: f32,
     pub slider_knob: f32,
+    /// The knob while a press holds it, and how long it takes to grow to it or shrink back.
+    pub slider_knob_held: f32,
+    pub slider_knob_seconds: f32,
     pub choice_value: f32,
     pub choice_value_right: f32,
     pub chevron_line: f32,
@@ -286,6 +289,8 @@ pub fn card_sizes() -> CardSizes {
         slider_track_middle: SLIDER_TRACK_MIDDLE,
         slider_track: SLIDER_TRACK,
         slider_knob: SLIDER_KNOB,
+        slider_knob_held: super::slider::SLIDER_KNOB_HELD,
+        slider_knob_seconds: super::slider::SLIDER_KNOB_SECONDS as f32,
         choice_value: CHOICE_VALUE,
         choice_value_right: CHOICE_VALUE_RIGHT,
         chevron_line: CHEVRON_LINE,

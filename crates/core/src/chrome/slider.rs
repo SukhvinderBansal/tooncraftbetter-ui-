@@ -5,8 +5,15 @@
 //! jumping as the level changes; and let go, the value the finger set in its last moments (younger
 //! than 0.033 s for a finger, 0.005 s for a pen) is dropped for the one before, so lifting doesn't
 //! nudge it. The interfaces keep the [`SliderGrip`] a press gives and hand it back with each move.
+//!
+//! The top bar's sliders (Size, Strength, the fill tool's Threshold) go the same way with a knob 30
+//! at rest and held, its middle travelling from half a knob in from the slider's left to half a
+//! knob in from its right; a press on the knob holds it where it was taken, anywhere else it jumps
+//! to the finger. A press on the knob let go within 0.3 s, the value never more than 0.02 from
+//! where it was, is a tap: the value goes back to what it was before the press.
 
 use super::cards::{ROW_PAD, SLIDER_KNOB};
+use crate::chrome::SLIDER_THUMB;
 
 /// The knob while held, and how long it takes to grow to it or shrink back.
 pub const SLIDER_KNOB_HELD: f32 = 30.0;
@@ -21,12 +28,19 @@ pub const SLIDER_FINE_STRETCH: f32 = 0.75;
 pub const SLIDER_RECENT: usize = 5;
 pub const SLIDER_LIFT_FINGER: f64 = 0.033;
 pub const SLIDER_LIFT_PEN: f64 = 0.005;
+/// A press on a top bar slider's knob is a tap while the value stays this near where it was and
+/// it is let go this soon.
+pub const BAR_TAP_CHANGE: f32 = 0.02;
+pub const BAR_TAP_SECONDS: f64 = 0.3;
 
 /// A slider held by a press: the knob held `held` right of its middle (from
 /// [`super::cards::slider_press`], 0 when it jumped to the finger), how fine it moves now
 /// (`level`, 0: it follows the finger), where its stretched track starts (`origin`, moved so the
 /// value stays when the level changes), the value it set last (`t`, 0 … 1) and its last few values
-/// with their times (seconds), oldest first.
+/// with their times (seconds), oldest first; then the value before the press (`before`), whether
+/// the press went down on the knob (`on_knob`), when (`since`), and whether it has gone past a tap
+/// (`moved`: the value more than [`BAR_TAP_CHANGE`] from `before`, or held longer than
+/// [`BAR_TAP_SECONDS`]).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SliderGrip {
     pub held: f32,
@@ -35,6 +49,18 @@ pub struct SliderGrip {
     pub t: f32,
     pub times: Vec<f64>,
     pub values: Vec<f32>,
+    pub before: f32,
+    pub on_knob: bool,
+    pub since: f64,
+    pub moved: bool,
+}
+
+/// A top bar slider let go: the value it keeps, and whether the press was a tap on its knob (the
+/// value back to what it was; the Size and Strength sliders' preview stays open to type into).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct BarSliderLift {
+    pub value: f32,
+    pub tap: bool,
 }
 
 /// The knob's travel on a card `width` wide: from its middle's first place, how far.
@@ -58,7 +84,18 @@ fn keep(grip: &mut SliderGrip, now: f64) {
 pub fn slider_grip(t: f32, held: f32, now: f64) -> SliderGrip {
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
     let held = if held.is_finite() { held } else { 0.0 };
-    let mut grip = SliderGrip { held, level: 0, origin: 0.0, t, times: Vec::new(), values: Vec::new() };
+    let mut grip = SliderGrip {
+        held,
+        level: 0,
+        origin: 0.0,
+        t,
+        times: Vec::new(),
+        values: Vec::new(),
+        before: t,
+        on_knob: false,
+        since: now,
+        moved: false,
+    };
     keep(&mut grip, now);
     grip
 }
@@ -121,6 +158,74 @@ pub fn slider_knob_size(held: bool, since: f64, now: f64) -> f32 {
     let eased = crate::editor::reorder::ease_in_out(t);
     let (a, b) = if held { (SLIDER_KNOB, SLIDER_KNOB_HELD) } else { (SLIDER_KNOB_HELD, SLIDER_KNOB) };
     a + (b - a) * eased
+}
+
+/// The knob's travel on a top bar slider `width` wide: from its middle's first place, how far.
+fn bar_travel(width: f32) -> (f32, f32) {
+    let from = SLIDER_THUMB / 2.0;
+    (from, (width - SLIDER_THUMB).max(1e-6))
+}
+
+/// A top bar slider's knob's middle from the slider's left on a slider `width` wide set at `t`.
+#[uniffi::export]
+pub fn bar_slider_knob_x(width: f32, t: f32) -> f32 {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let (from, length) = bar_travel(width);
+    from + length * t
+}
+
+/// Whether a press that has set `grip`'s value is still a tap at time `now`.
+fn note_moved(grip: &mut SliderGrip, now: f64) {
+    if !grip.moved && ((grip.t - grip.before).abs() > BAR_TAP_CHANGE || now - grip.since > BAR_TAP_SECONDS) {
+        grip.moved = true;
+    }
+}
+
+/// A press at time `now` on a top bar slider `width` wide set at `t`, `x` from its left and `y`
+/// from its middle: on the knob it holds the knob where it took it, anywhere else the knob jumps
+/// to the finger (the grip's `t`, the value to set now).
+#[uniffi::export]
+pub fn bar_slider_grip(width: f32, t: f32, x: f32, y: f32, now: f64) -> SliderGrip {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let (from, length) = bar_travel(width);
+    let off = if x.is_finite() { x - bar_slider_knob_x(width, t) } else { 0.0 };
+    let half = SLIDER_THUMB / 2.0;
+    let on_knob = x.is_finite() && y.is_finite() && off.abs() <= half && y.abs() <= half;
+    let (start, held) = if on_knob {
+        (t, off)
+    } else if x.is_finite() {
+        (((x - from) / length).clamp(0.0, 1.0), 0.0)
+    } else {
+        (t, 0.0)
+    };
+    let mut grip = slider_grip(start, held, now);
+    grip.before = t;
+    grip.on_knob = on_knob;
+    note_moved(&mut grip, now);
+    grip
+}
+
+/// The finger holding a top bar slider `width` wide by `grip` is at `x` from its left and `y` from
+/// its middle at time `now`: the grip with the value it sets (finer the further up or down).
+#[uniffi::export]
+pub fn bar_slider_follow(grip: SliderGrip, width: f32, x: f32, y: f32, now: f64) -> SliderGrip {
+    let (from, length) = bar_travel(width);
+    let mut grip = slider_follow_along(grip, from, length, x, y, now);
+    note_moved(&mut grip, now);
+    grip
+}
+
+/// A top bar slider held by `grip` let go at time `now` (by a `pen` or a finger): the value it
+/// keeps (its lift's last moments dropped, as [`slider_lift`]), or, a tap on its knob, the value
+/// it had before the press.
+#[uniffi::export]
+pub fn bar_slider_lift(grip: SliderGrip, now: f64, pen: bool) -> BarSliderLift {
+    let value = slider_lift(grip.clone(), now, pen);
+    let mut grip = grip;
+    grip.t = value;
+    note_moved(&mut grip, now);
+    let tap = grip.on_knob && !grip.moved;
+    BarSliderLift { value: if tap { grip.before } else { value }, tap }
 }
 
 #[cfg(test)]
@@ -231,5 +336,72 @@ mod tests {
         // slow at first (ease in and out)
         assert!(slider_knob_size(true, 0.0, 0.01) - SLIDER_KNOB < (SLIDER_KNOB_HELD - SLIDER_KNOB) * 0.1);
         assert_eq!(slider_knob_size(true, 0.0, f64::NAN), SLIDER_KNOB_HELD);
+    }
+
+    #[test]
+    fn a_top_bar_slider_holds_its_knob_where_taken_jumps_elsewhere_and_moves_finer_off_the_track() {
+        // 206 wide: the knob's middle from 15 to 191
+        let w = crate::chrome::SLIDER_WIDE;
+        assert_eq!(bar_slider_knob_x(w, 0.0), 15.0);
+        assert_eq!(bar_slider_knob_x(w, 1.0), w - 15.0);
+        // set at 0.5 (its middle at 103): taken 6 right of its middle, it keeps that place
+        let g = bar_slider_grip(w, 0.5, 109.0, 4.0, 0.0);
+        assert!(g.on_knob && !g.moved);
+        assert_eq!((g.t, g.held, g.before), (0.5, 6.0, 0.5));
+        let g = bar_slider_follow(g, w, 129.0, 4.0, 0.5);
+        assert!((bar_slider_knob_x(w, g.t) - 123.0).abs() < 1e-3);
+        assert!(g.moved);
+        // pressed off the knob it jumps to the finger, and that is no tap
+        let g = bar_slider_grip(w, 0.5, 59.0, 0.0, 1.0);
+        assert!(!g.on_knob && g.moved);
+        assert!((bar_slider_knob_x(w, g.t) - 59.0).abs() < 1e-3);
+        assert_eq!(g.before, 0.5);
+        // above the knob's 30 (16 up): not on it
+        assert!(!bar_slider_grip(w, 0.5, 103.0, -16.0, 1.0).on_knob);
+        // 50 below the track: one level finer, 35 across moves it 20
+        let g = bar_slider_grip(w, 0.5, 103.0, 0.0, 2.0);
+        let g = bar_slider_follow(g, w, 103.0, 50.0, 2.1);
+        assert_eq!(g.level, 1);
+        let before = g.t;
+        let g = bar_slider_follow(g, w, 138.0, 50.0, 2.2);
+        assert!(((g.t - before) * (w - 30.0) - 20.0).abs() < 1e-3, "{}", (g.t - before) * (w - 30.0));
+        // not a number: nothing taken, the value as it was
+        let g = bar_slider_grip(w, 0.25, f32::NAN, 0.0, 3.0);
+        assert_eq!((g.t, g.on_knob), (0.25, false));
+    }
+
+    #[test]
+    fn a_quick_still_press_on_a_top_bar_knob_is_a_tap_that_keeps_the_value() {
+        let w = crate::chrome::SLIDER_NARROW;
+        let mid = bar_slider_knob_x(w, 0.4);
+        // down on the knob, a wobble of a point, let go at 0.2 s: a tap, the value as before
+        let g = bar_slider_grip(w, 0.4, mid + 3.0, 2.0, 10.0);
+        let g = bar_slider_follow(g, w, mid + 4.0, 2.0, 10.1);
+        assert_eq!(bar_slider_lift(g, 10.2, false), BarSliderLift { value: 0.4, tap: true });
+        // held past 0.3 s: no tap, the value it set kept
+        let g = bar_slider_grip(w, 0.4, mid, 0.0, 20.0);
+        let g = bar_slider_follow(g, w, mid + 1.0, 0.0, 20.1);
+        let lift = bar_slider_lift(g.clone(), 20.5, false);
+        assert!(!lift.tap);
+        assert_eq!(lift.value, g.t);
+        // moved more than 0.02 and back within the time: no tap (it went past once)
+        let g = bar_slider_grip(w, 0.4, mid, 0.0, 30.0);
+        let g = bar_slider_follow(g, w, mid + 10.0, 0.0, 30.05);
+        assert!(g.moved);
+        let g = bar_slider_follow(g, w, mid, 0.0, 30.1);
+        assert!(!bar_slider_lift(g, 30.2, false).tap);
+        // a quick press off the knob: no tap (it jumped)
+        let g = bar_slider_grip(w, 0.4, mid + 20.0, 0.0, 40.0);
+        let lift = bar_slider_lift(g.clone(), 40.1, false);
+        assert!(!lift.tap);
+        assert_eq!(lift.value, g.t);
+        // a drag let go with a flick: the flick's last moments dropped, as the cards' sliders
+        let mut g = bar_slider_grip(w, 0.1, bar_slider_knob_x(w, 0.1), 0.0, 50.0);
+        for (at, x) in [(50.1, 60.0), (50.2, 80.0), (50.21, 120.0)] {
+            g = bar_slider_follow(g, w, x, 0.0, at);
+        }
+        let lift = bar_slider_lift(g, 50.24, false);
+        assert!(!lift.tap);
+        assert!((bar_slider_knob_x(w, lift.value) - 80.0).abs() < 1e-3);
     }
 }

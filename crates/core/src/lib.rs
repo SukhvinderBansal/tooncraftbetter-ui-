@@ -56,6 +56,7 @@ mod reorder_api;
 mod selection_api;
 pub mod settings;
 mod settings_api;
+mod slider_preview;
 pub mod sound;
 mod sound_api;
 mod text_api;
@@ -167,6 +168,7 @@ pub use settings_api::{
     SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
     settings_sizes, settings_tabs,
 };
+pub use slider_preview::{SliderPreview, SliderPreviewLook, slider_preview_look, slider_preview_place};
 pub use sound::{RecordingStage, RecordingView, SoundOut, meter_colour};
 pub use sound_api::{
     RecordingSizes, SoundAddItem, SoundSamples, SoundToDecode, recording_denied_text, recording_sizes, recording_title,

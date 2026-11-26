@@ -4,8 +4,18 @@
 //! under a header with its kind while it or its row has effects; with Settings' Only Show
 //! Properties of the Selected Effect, the layer's selected effect's alone), groups (Scale, a
 //! shadow's Offset, Control Points and each point) opened into their rows and closed again from the
-//! row's menu, picking a row or a key, Add Keyframe, Delete Keyframe and Delete Keyframes, the
-//! easing of the keys picked, and the opacity slider keying where keys are kept.
+//! row's menu, selecting rows and keys (see [`select`]), Add Keyframe, Delete Keyframe and Delete
+//! Keyframes, the easing of the keys selected, and the opacity slider keying where keys are kept.
+//!
+//! Rows and keys are selected apart: a tap on a row's label selects it alone (on a selected row it
+//! opens the row's menu instead), as a tap on one of its keys does; the keys keep their selection
+//! through a label's tap. Add Keyframe keys every selected row at the current frame; Delete
+//! Keyframe takes each selected row's selected keys (a row without any: its key at the current
+//! frame); the easing popover shows the first selected key's curve and sets every selected key's
+//! (a selected row without any: its key at or before the current frame). A change in how many keys
+//! the layer has lets the selected keys go.
+
+use std::collections::BTreeSet;
 
 use tooncraft_engine::easing::Easing;
 use tooncraft_engine::effects::{EffectKind, TimelineEntry, default_name};
@@ -18,6 +28,11 @@ use tooncraft_engine::vector::path_layer;
 
 use super::Editor;
 use super::bone_tool::{RigHost, bone_value};
+
+mod select;
+
+pub(crate) use select::{CopiedKeys, KeyDrag};
+pub use select::{KeyMenuAction, key_menu_action_label};
 
 /// A property row: its label, the channels it stands for, the effect whose keys they are (none: the
 /// layer's own, or the camera's), the header shown above it (on a group's first row), the group it
@@ -47,7 +62,11 @@ pub enum KeyRowAction {
     CollapseGroup,
     /// The row's group opened into its rows.
     ExpandGroup,
-    /// Every key of the row's channels deleted.
+    /// Every key of every selected row put on the clipboard.
+    Copy,
+    /// The copied keys pasted into the selected rows on their own frames.
+    Paste,
+    /// Every key of every selected row deleted.
     DeleteKeyframes,
 }
 
@@ -56,6 +75,8 @@ pub fn key_row_action_label(action: KeyRowAction) -> String {
     match action {
         KeyRowAction::CollapseGroup => "Collapse Property Group",
         KeyRowAction::ExpandGroup => "Expand Property Group",
+        KeyRowAction::Copy => "Copy",
+        KeyRowAction::Paste => "Paste",
         KeyRowAction::DeleteKeyframes => "Delete Keyframes",
     }
     .to_owned()
@@ -161,8 +182,8 @@ pub struct KeyRowInfo {
     /// The frames (of the scene, from 1) its keys are on.
     pub keys: Vec<u32>,
     pub selected: bool,
-    /// The frame of its picked key, if one is.
-    pub picked: Option<u32>,
+    /// The frames of its selected keys (where they are being dragged to while a drag moves them).
+    pub picked: Vec<u32>,
     /// The header on the line above it (the first row of an effect's rows: the effect's name; of
     /// the layer's own while effects' rows are shown: its kind).
     pub header: Option<String>,
@@ -170,12 +191,23 @@ pub struct KeyRowInfo {
     pub line: u32,
 }
 
-/// The row and key picked in keyframe mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The property rows and keys selected in keyframe mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct KeyPick {
+    /// The row tapped last (its label's menu acts on it), one of `rows`.
     pub row: Option<usize>,
-    /// The picked key's frame, counted from the drawing's first (0).
-    pub key: Option<i64>,
+    /// Every selected row (by place among the rows shown), while the timeline row they were
+    /// selected under (`rows_on`, its id) is the selected one.
+    pub rows: BTreeSet<usize>,
+    pub rows_on: Option<Id>,
+    /// The selected keys: each its row and its frame as that row's keys count (from the drawing's
+    /// first, 0).
+    pub keys: BTreeSet<(usize, i64)>,
+    /// The timeline row and the current drawing (their ids) the keys were selected on: on another,
+    /// none are. Another timeline row selected lets them go.
+    pub of: Option<(Option<Id>, Option<Id>)>,
+    /// The key menu, due after a tap (see [`select`]).
+    pub menu: Option<select::KeyMenuOn>,
 }
 
 /// The value a property holds where it has no keys: the plain value (`t` the transform, with
@@ -233,6 +265,21 @@ fn kind_of(channel: &str) -> u8 {
     }
 }
 
+/// The value of a channel at a frame in a row's keys (the plain value where it has none).
+type ValueAt<'a> = dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue> + 'a;
+
+/// The kind of value a channel keeping `value` keeps: a colour (`{"r", "g", "b"}` with `"a"` for one
+/// with alpha: a text layer's, an effect's) as one, a whole number (a pixelate's size) as one,
+/// whatever its channel's id; else as `channel` says.
+fn value_kind(value: &KeyValue, channel: &str) -> u8 {
+    match value {
+        KeyValue::Other(v) if v.get("r").is_some() && v.get("a").is_none() => keyframes::RGB,
+        KeyValue::Other(v) if v.get("r").is_some() => keyframes::RGBA,
+        KeyValue::Int(_) => keyframes::INT,
+        _ => kind_of(channel),
+    }
+}
+
 /// Keys `channel` at `local` with `value` (the first key also on frame 0 when `first` asks and
 /// the channel had none).
 pub(super) fn key(
@@ -243,15 +290,7 @@ pub(super) fn key(
     easing: &Easing,
     first: Option<KeyValue>,
 ) {
-    // a colour (`{"r", "g", "b"}` with `"a"` for one with alpha: a text layer's, an effect's) is kept
-    // as one, a whole number (a pixelate's size) as one, whatever its channel's id
-    let kind = match &value {
-        KeyValue::Other(v) if v.get("r").is_some() && v.get("a").is_none() => keyframes::RGB,
-        KeyValue::Other(v) if v.get("r").is_some() => keyframes::RGBA,
-        KeyValue::Int(_) => keyframes::INT,
-        _ => kind_of(channel),
-    };
-    let Some(c) = k.channel_mut(channel, kind) else { return };
+    let Some(c) = k.channel_mut(channel, value_kind(&value, channel)) else { return };
     if c.keys.is_empty()
         && local != 0
         && let Some(base) = first
@@ -415,51 +454,58 @@ impl Editor {
         }
     }
 
-    /// As [`Editor::edit_keyed`], on a row's keys: the effect's (a bone's value where a channel has
-    /// no keys its rest value, a point's its plain place), else those keyframe mode shows.
-    fn edit_keys_of(
+    /// Runs `f` on a row's keys (with the value of a channel at a frame there): the effect's (a
+    /// bone's value where a channel has no keys its rest value, a point's its plain place), else
+    /// those keyframe mode shows (the camera's, or the selected layer's of the current drawing). No
+    /// undo step; whether it changed them.
+    fn change_keys_of(
         &mut self,
         rig: Option<RigHost>,
-        mut f: impl FnMut(&mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
+        f: &mut dyn FnMut(&mut Keyframes, &ValueAt<'_>) -> bool,
     ) -> bool {
-        let Some(host) = rig else { return self.edit_keyed(f) };
-        let Some(kind) = self.effect_of(host).map(|e| e.kind.clone()) else { return false };
-        let value = move |k: &Keyframes, c: &str, local: i64| match &kind {
-            EffectKind::Bones(bones) => bone_value(bones, k, c, local),
-            other => other.keyed(k, local).channel_value(c),
-        };
-        self.step(|e| {
-            let Some(x) = e.effect_list_mut(host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect)) else {
+        if let Some(host) = rig {
+            let Some(kind) = self.effect_of(host).map(|e| e.kind.clone()) else { return false };
+            let value = move |k: &Keyframes, c: &str, local: i64| match &kind {
+                EffectKind::Bones(bones) => bone_value(bones, k, c, local),
+                other => other.keyed(k, local).channel_value(c),
+            };
+            let Some(x) = self.effect_list_mut(host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect))
+            else {
                 return false;
             };
-            f(&mut x.keyframes, &value)
-        })
-    }
-
-    /// Runs `f` on the keys keyframe mode shows (with the value of a channel at a frame there), one
-    /// undo step when it changes something.
-    fn edit_keyed(
-        &mut self,
-        mut f: impl FnMut(&mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
-    ) -> bool {
+            return f(&mut x.keyframes, &value);
+        }
         if let Some(i) = self.keyed_camera() {
-            return self.step(|e| {
-                let Some(r) = e.clip_mut().and_then(|c| c.layers.get_mut(i)) else { return false };
-                let t = r.transform;
-                f(&mut r.keyframes, &|k: &Keyframes, c: &str, local: i64| value_of(&t, 1.0, k, c, local))
-            });
+            let Some(r) = self.clip_mut().and_then(|c| c.layers.get_mut(i)) else { return false };
+            let t = r.transform;
+            return f(&mut r.keyframes, &|k: &Keyframes, c: &str, local: i64| value_of(&t, 1.0, k, c, local));
         }
         let index = self.selected_drawing_layer();
-        self.edit_drawing_layer(index, |l| {
-            let probe = std::cell::RefCell::new(l.clone());
-            let mut keys = std::mem::take(&mut l.keyframes);
-            let changed = f(&mut keys, &|k: &Keyframes, c: &str, local: i64| {
-                let mut probe = probe.borrow_mut();
-                probe.keyframes = k.clone();
-                value_at(&probe, c, local)
-            });
-            l.keyframes = keys;
-            redraw_path(l, changed);
+        let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
+        let probe = std::cell::RefCell::new(l.clone());
+        let mut keys = std::mem::take(&mut l.keyframes);
+        let changed = f(&mut keys, &|k: &Keyframes, c: &str, local: i64| {
+            let mut probe = probe.borrow_mut();
+            probe.keyframes = k.clone();
+            value_at(&probe, c, local)
+        });
+        l.keyframes = keys;
+        redraw_path(l, changed);
+        changed
+    }
+
+    /// As [`Editor::change_keys_of`] on each of `rigs`' keys in turn (`f` told whose), all one undo
+    /// step.
+    fn edit_rows_keys(
+        &mut self,
+        rigs: &[Option<RigHost>],
+        mut f: impl FnMut(Option<RigHost>, &mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
+    ) -> bool {
+        self.step(|e| {
+            let mut changed = false;
+            for &rig in rigs {
+                changed |= e.change_keys_of(rig, &mut |k, v| f(rig, k, v));
+            }
             changed
         })
     }
@@ -478,11 +524,14 @@ impl Editor {
     }
 
     /// Keyframe mode's property rows for the selected layer of the current drawing (none on an
-    /// empty frame).
+    /// empty frame). While a drag moves keys they show where they would land.
     pub fn key_rows(&self) -> Vec<KeyRowInfo> {
         if self.keyed().is_none() {
             return Vec::new();
         }
+        let picked = self.picked_keys();
+        let rows = self.picked_rows();
+        let drag = self.key_drag_now();
         let mut line = 0;
         self.key_specs()
             .into_iter()
@@ -494,24 +543,84 @@ impl Editor {
                 let shown = self.keys_of(rig);
                 let start = shown.map_or(1, |(_, s)| s);
                 let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
-                let mut keys: Vec<u32> = channels
+                let mut locals: Vec<i64> = channels
                     .iter()
                     .filter_map(|c| shown.and_then(|(k, _)| k.channel(c)))
-                    .flat_map(|c| c.keys.iter().filter_map(|k| clip_frame(k.frame)))
+                    .flat_map(|c| c.keys.iter().map(|k| k.frame))
                     .collect();
+                // the keys a drag moves, where they would land (in place of keys there)
+                let (moved, shift) = drag.as_ref().map_or((Vec::new(), 0), |(keys, shift)| {
+                    (keys.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect::<Vec<i64>>(), *shift)
+                });
+                if shift != 0 && !moved.is_empty() {
+                    locals.retain(|l| !moved.contains(l) && !moved.iter().any(|m| m + shift == *l));
+                    locals.extend(moved.iter().map(|m| m + shift));
+                }
+                let mut keys: Vec<u32> = locals.into_iter().filter_map(clip_frame).collect();
                 keys.sort_unstable();
                 keys.dedup();
-                let selected = self.key_pick.row == Some(i);
-                KeyRowInfo {
-                    label,
-                    keys,
-                    selected,
-                    picked: if selected { self.key_pick.key.and_then(clip_frame) } else { None },
-                    header,
-                    line: at,
-                }
+                let mut picked: Vec<u32> = picked
+                    .iter()
+                    .filter(|(r, _)| *r == i)
+                    .map(|(_, l)| if moved.contains(l) { l + shift } else { *l })
+                    .filter_map(clip_frame)
+                    .collect();
+                picked.sort_unstable();
+                picked.dedup();
+                KeyRowInfo { label, keys, selected: rows.contains(&i), picked, header, line: at }
             })
             .collect()
+    }
+
+    /// The selected timeline row's id.
+    fn timeline_row_id(&self) -> Option<Id> {
+        self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id)
+    }
+
+    /// The selected keys, as long as they were selected on the selected row and the current drawing.
+    pub(super) fn picked_keys(&self) -> BTreeSet<(usize, i64)> {
+        if self.key_pick.of == Some((self.timeline_row_id(), self.current_drawing_id())) {
+            self.key_pick.keys.clone()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
+    /// The selected property rows, as long as they were selected under the selected timeline row.
+    pub(super) fn picked_rows(&self) -> BTreeSet<usize> {
+        if self.key_pick.rows_on.is_some() && self.key_pick.rows_on == self.timeline_row_id() {
+            self.key_pick.rows.clone()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
+    /// Selects property rows `rows` (under the selected timeline row), `row` the one tapped last.
+    pub(super) fn set_picked_rows(&mut self, row: Option<usize>, rows: BTreeSet<usize>) {
+        self.key_pick.row = row;
+        self.key_pick.rows = rows;
+        self.key_pick.rows_on = self.timeline_row_id();
+    }
+
+    /// Selects `keys` (on the selected row and the current drawing).
+    pub(super) fn set_picked_keys(&mut self, keys: BTreeSet<(usize, i64)>) {
+        self.key_pick.of = Some((self.timeline_row_id(), self.current_drawing_id()));
+        self.key_pick.keys = keys;
+    }
+
+    /// The selected rows that are shown, with what they stand for.
+    fn picked_specs(&self) -> Vec<(usize, KeySpec)> {
+        let rows = self.picked_rows();
+        self.key_specs().into_iter().enumerate().filter(|(i, _)| rows.contains(i)).collect()
+    }
+
+    /// How many keys the rows shown keep, every effect's counted.
+    pub(super) fn keys_total(&self) -> usize {
+        rigs_of(&self.key_specs())
+            .into_iter()
+            .filter_map(|rig| self.keys_of(rig))
+            .map(|(k, _)| k.channels.iter().map(|c| c.keys.len()).sum::<usize>())
+            .sum()
     }
 
     /// How many lines keyframe mode's rows take under the selected row, their headers counted.
@@ -519,24 +628,29 @@ impl Editor {
         self.key_rows().last().map_or(0, |r| r.line + 1)
     }
 
-    /// A tap on property row `row`: picks it (no key); on the row already picked, its menu is due
-    /// (true).
+    /// A tap on property row `row`'s label: a row not selected becomes the only one selected (the
+    /// keys kept); on a selected row its menu is due (true).
     pub fn tap_key_row(&mut self, row: usize) -> bool {
-        if self.key_pick == (KeyPick { row: Some(row), key: None }) && row < self.key_specs().len() {
-            return true;
+        if row >= self.key_specs().len() {
+            return false;
         }
-        self.pick_key_row(Some(row));
-        false
+        let due = self.picked_rows().contains(&row);
+        if due {
+            self.key_pick.row = Some(row);
+        } else {
+            self.key_row_step(row);
+        }
+        self.changed();
+        due
     }
 
-    /// What the picked row's menu offers, in its groups: Collapse Property Group on a row from an
-    /// open group, Expand Property Group on a group's row; Delete Keyframes while its channels have
-    /// keys.
+    /// What the row's menu offers (the row tapped last), in its groups: Collapse Property Group on
+    /// a row from an open group, Expand Property Group on a group's row; Copy, and Paste while
+    /// copied keys fit a selected row; Delete Keyframes.
     pub fn key_row_menu(&self) -> Vec<Vec<KeyRowAction>> {
         let Some(spec) = self.key_pick.row.and_then(|r| self.key_specs().into_iter().nth(r)) else {
             return Vec::new();
         };
-        let mut groups = Vec::new();
         let mut first = Vec::new();
         if spec.parent.is_some() {
             first.push(KeyRowAction::CollapseGroup);
@@ -544,19 +658,18 @@ impl Editor {
         if spec.group.is_some() {
             first.push(KeyRowAction::ExpandGroup);
         }
-        groups.push(first);
-        let keyed = self
-            .keys_of(spec.rig)
-            .is_some_and(|(k, _)| spec.channels.iter().any(|c| k.channel(c).is_some_and(|c| !c.keys.is_empty())));
-        if keyed {
-            groups.push(vec![KeyRowAction::DeleteKeyframes]);
+        let mut clip = vec![KeyRowAction::Copy];
+        if self.can_paste_keys() {
+            clip.push(KeyRowAction::Paste);
         }
+        let mut groups = vec![first, clip, vec![KeyRowAction::DeleteKeyframes]];
         groups.retain(|g| !g.is_empty());
         groups
     }
 
-    /// Runs the picked row's menu action. Opening or closing a group picks the row in its place
-    /// (not an undo step); Delete Keyframes is one.
+    /// Runs the row's menu action. Opening or closing a group selects the row in its place alone
+    /// (not an undo step); Copy takes every key of every selected row; Paste and Delete Keyframes
+    /// (every key of every selected row) are one undo step each.
     pub fn key_row_action(&mut self, action: KeyRowAction) -> bool {
         let Some(row) = self.key_pick.row else { return false };
         let Some(spec) = self.key_specs().into_iter().nth(row) else { return false };
@@ -564,7 +677,7 @@ impl Editor {
             KeyRowAction::ExpandGroup => {
                 let Some(g) = spec.group else { return false };
                 self.key_groups_open.insert(g);
-                self.key_pick = KeyPick { row: Some(row), key: None };
+                self.pick_key_row(Some(row));
                 self.changed();
                 true
             }
@@ -572,65 +685,72 @@ impl Editor {
                 let Some(g) = spec.parent else { return false };
                 self.key_groups_open.remove(&g);
                 let at = self.key_specs().iter().position(|s| s.group.as_ref() == Some(&g));
-                self.key_pick = KeyPick { row: at, key: None };
+                self.pick_key_row(at);
                 self.changed();
                 true
             }
+            KeyRowAction::Copy => {
+                let rows: Vec<usize> = self.picked_rows().into_iter().collect();
+                self.copy_keys(&rows, None);
+                true
+            }
+            KeyRowAction::Paste => self.paste_keys(None),
             KeyRowAction::DeleteKeyframes => {
-                let channels = spec.channels;
-                let done = self.edit_keys_of(spec.rig, |keys, _| {
+                let specs = self.picked_specs();
+                let done = self.edit_rows_keys(&rigs_of_picked(&specs), |rig, keys, _| {
                     let before = keys.channels.len();
-                    keys.channels.retain(|c| !channels.contains(&c.id));
+                    let gone: Vec<&String> =
+                        specs.iter().filter(|(_, s)| s.rig == rig).flat_map(|(_, s)| &s.channels).collect();
+                    keys.channels.retain(|c| !gone.contains(&&c.id));
                     keys.channels.len() != before
                 });
                 if done {
-                    self.key_pick.key = None;
+                    self.key_pick.keys.clear();
                 }
                 done
             }
         }
     }
 
-    /// Picks property row `row` (no key), or none.
+    /// Selects property row `row` alone (no key), or none.
     pub fn pick_key_row(&mut self, row: Option<usize>) {
         let row = row.filter(|r| *r < self.key_specs().len());
-        if self.key_pick.row != row || self.key_pick.key.is_some() {
-            self.key_pick = KeyPick { row, key: None };
+        let rows: BTreeSet<usize> = row.into_iter().collect();
+        if self.key_pick.row != row || self.picked_rows() != rows || !self.key_pick.keys.is_empty() {
+            self.set_picked_rows(row, rows);
+            self.key_pick.keys.clear();
             self.changed();
         }
     }
 
-    /// Picks the key of row `row` on scene frame `frame` (and goes to that frame).
+    /// Selects the key of row `row` on scene frame `frame` alone, with its row (and goes to that
+    /// frame).
     pub fn pick_key(&mut self, row: usize, frame: u32) -> bool {
-        let specs = self.key_specs();
-        let Some(spec) = specs.get(row) else { return false };
-        let Some((keyframes, start)) = self.keys_of(spec.rig) else { return false };
-        let local = i64::from(frame) - i64::from(start);
-        let found = spec.channels.iter().filter_map(|c| keyframes.channel(c)).any(|c| c.key_at(local).is_some());
-        if !found {
-            return false;
-        }
-        self.key_pick = KeyPick { row: Some(row), key: Some(local) };
+        let Some(local) = self.key_on(row, frame) else { return false };
         self.go_to_frame(frame);
+        self.set_picked_rows(Some(row), BTreeSet::from([row]));
+        self.set_picked_keys(BTreeSet::from([(row, local)]));
         self.changed();
         true
     }
 
-    /// Whether a key is picked (the curves and Delete Keyframe show).
+    /// Whether a property row is selected (the curves, Add Keyframe and Delete Keyframe show).
     pub fn key_picked(&self) -> bool {
-        self.key_pick.key.is_some()
+        let n = self.key_specs().len();
+        self.picked_rows().iter().any(|r| *r < n)
     }
 
-    /// Add Keyframe: a key on the current frame in the picked row's channels, holding the value
-    /// there. One undo step.
+    /// Add Keyframe: a key on the current frame in every selected row's channels, holding the value
+    /// there. One undo step; the selected keys are let go (the layer has more).
     pub fn add_keyframe(&mut self) -> bool {
-        let Some(row) = self.key_pick.row else { return false };
-        let Some(KeySpec { channels, rig, .. }) = self.key_specs().into_iter().nth(row) else { return false };
-        let Some(local) = self.local_of(rig) else { return false };
+        let specs = self.picked_specs();
+        let rigs = rigs_of_picked(&specs);
+        let locals: Vec<(Option<RigHost>, Option<i64>)> = rigs.iter().map(|r| (*r, self.local_of(*r))).collect();
         let (easing, first) = (self.default_easing.clone(), self.first_frame_key);
-        let done = self.edit_keys_of(rig, |keys, value_at| {
+        let done = self.edit_rows_keys(&rigs, |rig, keys, value_at| {
+            let Some(local) = locals.iter().find(|(r, _)| *r == rig).and_then(|(_, l)| *l) else { return false };
             let mut changed = false;
-            for c in &channels {
+            for c in specs.iter().filter(|(_, s)| s.rig == rig).flat_map(|(_, s)| &s.channels) {
                 let Some(value) = value_at(keys, c, local) else { continue };
                 let had = keys.channel(c).and_then(|ch| ch.key_at(local)).is_some();
                 let base = first.then(|| value_at(keys, c, 0)).flatten();
@@ -640,92 +760,114 @@ impl Editor {
             changed
         });
         if done {
-            self.key_pick.key = Some(local);
+            self.key_pick.keys.clear();
         }
         done
     }
 
-    /// Delete Keyframe: the picked key goes (from each channel of its row). One undo step.
+    /// Delete Keyframe: from each selected row its selected keys (a row without any: its key at the
+    /// current frame), from each of its channels. One undo step; the selected keys are let go.
     pub fn delete_keyframe(&mut self) -> bool {
-        let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
-        let Some(KeySpec { channels, rig, .. }) = self.key_specs().into_iter().nth(row) else { return false };
-        let done = self.edit_keys_of(rig, |keys, _| {
+        let specs = self.picked_specs();
+        let rigs = rigs_of_picked(&specs);
+        let picked = self.picked_keys();
+        let locals: Vec<(Option<RigHost>, Option<i64>)> = rigs.iter().map(|r| (*r, self.local_of(*r))).collect();
+        let done = self.edit_rows_keys(&rigs, |rig, keys, _| {
+            let local = locals.iter().find(|(r, _)| *r == rig).and_then(|(_, l)| *l);
             let mut changed = false;
-            for c in &channels {
-                if let Some(ch) = keys.channels.iter_mut().find(|ch| ch.id == *c) {
-                    changed |= ch.remove(local);
+            for (i, spec) in specs.iter().filter(|(_, s)| s.rig == rig) {
+                let mine: Vec<i64> = picked.iter().filter(|(r, _)| r == i).map(|(_, l)| *l).collect();
+                let frames: Vec<i64> = if mine.is_empty() { local.into_iter().collect() } else { mine };
+                for ch in keys.channels.iter_mut().filter(|ch| spec.channels.contains(&ch.id)) {
+                    for f in &frames {
+                        changed |= ch.remove(*f);
+                    }
                 }
             }
             keys.channels.retain(|c| !c.keys.is_empty());
             changed
         });
         if done {
-            self.key_pick.key = None;
+            self.key_pick.keys.clear();
         }
         done
     }
 
-    /// Moves the picked key to scene frame `to` (a key there gives way). One undo step.
+    /// Moves the selected keys together by as many frames as takes the first of them to scene frame
+    /// `to` (each kept within its drawing). One undo step.
     pub fn move_picked_key(&mut self, to: u32) -> bool {
-        let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
-        let Some(KeySpec { channels, rig, .. }) = self.key_specs().into_iter().nth(row) else { return false };
-        let Some(start) = self.keys_of(rig).map(|(_, s)| i64::from(s)) else { return false };
-        let target = (i64::from(to) - start).max(0);
-        if target == local {
+        let picked: Vec<(usize, i64)> = self.picked_keys().into_iter().collect();
+        let Some(&(row, local)) = picked.first() else { return false };
+        let Some(start) = self.key_specs().get(row).and_then(|s| self.keys_of(s.rig)).map(|(_, s)| i64::from(s)) else {
             return false;
-        }
-        let done = self.edit_keys_of(rig, |keys, _| {
-            let mut moved = false;
-            for c in &channels {
-                if let Some(ch) = keys.channels.iter_mut().find(|ch| ch.id == *c) {
-                    moved |= ch.move_key(local, target);
-                }
-            }
-            moved
-        });
-        if done {
-            self.key_pick.key = Some(target);
-        }
-        done
+        };
+        let shift = self.key_shift(&picked, i64::from(to) - start - local);
+        self.move_keys(&picked, shift)
     }
 
-    /// The picked key's easing.
+    /// The easing the popover shows: the first selected key's, row by row (a selected row without
+    /// selected keys: its key at the current frame).
     pub fn picked_easing(&self) -> Option<Easing> {
-        let (row, local) = (self.key_pick.row?, self.key_pick.key?);
-        let KeySpec { channels, rig, .. } = self.key_specs().into_iter().nth(row)?;
-        let (keyframes, _) = self.keys_of(rig)?;
-        channels
-            .iter()
-            .filter_map(|c| keyframes.channel(c))
-            .find_map(|c| c.keys.iter().find(|k| k.frame == local))
-            .map(|k| k.easing.clone())
+        let picked = self.picked_keys();
+        for (i, spec) in self.picked_specs() {
+            let Some((keys, _)) = self.keys_of(spec.rig) else { continue };
+            let mine: Vec<i64> = picked.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect();
+            let frames: Vec<i64> = if mine.is_empty() { self.local_of(spec.rig).into_iter().collect() } else { mine };
+            let found = spec
+                .channels
+                .iter()
+                .filter_map(|c| keys.channel(c))
+                .find_map(|c| c.keys.iter().find(|k| frames.contains(&k.frame)));
+            if let Some(k) = found {
+                return Some(k.easing.clone());
+            }
+        }
+        None
     }
 
-    /// Gives the picked key (in each channel of its row) `easing`. Changes in a row make one undo
-    /// step (a slider dragged).
+    /// Gives every selected key of every selected row `easing` (a selected row without selected
+    /// keys: its key at or before the current frame, in each channel). Changes in a row make one
+    /// undo step (a slider dragged).
     pub fn set_picked_easing(&mut self, easing: Easing) -> bool {
-        let (Some(row), Some(local)) = (self.key_pick.row, self.key_pick.key) else { return false };
-        let Some(KeySpec { channels, rig, .. }) = self.key_specs().into_iter().nth(row) else { return false };
-        if let Some(host) = rig {
-            return self.step_merging(("easing", host.effect), |e| {
-                e.effect_list_mut(host.row)
-                    .and_then(|l| l.iter_mut().find(|x| x.id == host.effect))
-                    .is_some_and(|x| ease_keys(&mut x.keyframes, &channels, local, &easing))
-            });
-        }
-        if let Some(i) = self.keyed_camera() {
-            let Some(id) = self.clip().and_then(|c| c.layers.get(i)).map(|r| r.id) else { return false };
-            return self.step_merging(("easing", id), |e| {
-                let Some(r) = e.clip_mut().and_then(|c| c.layers.get_mut(i)) else { return false };
-                ease_keys(&mut r.keyframes, &channels, local, &easing)
-            });
-        }
-        let index = self.selected_drawing_layer();
-        let Some(id) = self.keyed_layer().map(|(l, _)| l.id) else { return false };
+        let picked = self.picked_keys();
+        type Plan = (Option<RigHost>, Vec<String>, Vec<i64>, Option<i64>);
+        let plan: Vec<Plan> = self
+            .picked_specs()
+            .into_iter()
+            .map(|(i, s)| {
+                let mine = picked.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect();
+                (s.rig, s.channels, mine, self.local_of(s.rig))
+            })
+            .collect();
+        let rigs = rigs_in(plan.iter().map(|p| p.0));
+        let Some(id) = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id) else { return false };
         self.step_merging(("easing", id), |e| {
-            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
-            let changed = ease_keys(&mut l.keyframes, &channels, local, &easing);
-            redraw_path(l, changed);
+            let mut changed = false;
+            for &rig in &rigs {
+                changed |= e.change_keys_of(rig, &mut |keys, _| {
+                    let mut eased = false;
+                    for (_, channels, frames, local) in plan.iter().filter(|p| p.0 == rig) {
+                        for ch in keys.channels.iter_mut().filter(|ch| channels.contains(&ch.id)) {
+                            let targets: Vec<i64> = if frames.is_empty() {
+                                local
+                                    .and_then(|l| ch.keys.iter().rev().find(|k| k.frame <= l))
+                                    .map(|k| k.frame)
+                                    .into_iter()
+                                    .collect()
+                            } else {
+                                frames.clone()
+                            };
+                            for k in ch.keys.iter_mut().filter(|k| targets.contains(&k.frame)) {
+                                if k.easing != easing {
+                                    k.easing = easing.clone();
+                                    eased = true;
+                                }
+                            }
+                        }
+                    }
+                    eased
+                });
+            }
             changed
         })
     }
@@ -743,19 +885,25 @@ impl Editor {
     }
 }
 
-/// Gives the keys of `channels` on frame `local` `easing`; whether any changed.
-fn ease_keys(keys: &mut Keyframes, channels: &[String], local: i64, easing: &Easing) -> bool {
-    let mut changed = false;
-    for c in channels {
-        let Some(ch) = keys.channels.iter_mut().find(|ch| ch.id == *c) else { continue };
-        if let Some(k) = ch.keys.iter_mut().find(|k| k.frame == local)
-            && k.easing != *easing
-        {
-            k.easing = easing.clone();
-            changed = true;
+/// The containers `rigs` names, each once, in the order first named.
+fn rigs_in(rigs: impl Iterator<Item = Option<RigHost>>) -> Vec<Option<RigHost>> {
+    let mut out = Vec::new();
+    for r in rigs {
+        if !out.contains(&r) {
+            out.push(r);
         }
     }
-    changed
+    out
+}
+
+/// The keys' containers of `specs`, each once.
+fn rigs_of(specs: &[KeySpec]) -> Vec<Option<RigHost>> {
+    rigs_in(specs.iter().map(|s| s.rig))
+}
+
+/// The keys' containers of selected rows, each once.
+fn rigs_of_picked(specs: &[(usize, KeySpec)]) -> Vec<Option<RigHost>> {
+    rigs_in(specs.iter().map(|(_, s)| s.rig))
 }
 
 /// A path layer whose keys changed draws its picture again (for the frame it shows).
@@ -848,7 +996,8 @@ mod tests {
         assert!(e.add_keyframe());
         assert_eq!(opacity_keys(&e), vec![0, 4]);
         assert_eq!(e.key_rows()[3].keys, vec![1, 5]);
-        assert_eq!(e.key_rows()[3].picked, Some(5));
+        // the layer has more keys: none stays selected, the row does
+        assert!(e.key_rows()[3].picked.is_empty() && e.key_rows()[3].selected);
         // again on the same frame: nothing new
         assert!(!e.add_keyframe());
         // Scale keys both of its channels; Position keys where the layer is
@@ -982,15 +1131,17 @@ mod tests {
         assert!(e.add_effect(false, effects::DROP_SHADOW));
         assert!(e.add_effect(false, effects::WARP));
         let labels = |e: &Editor| e.key_rows().into_iter().map(|r| r.label).collect::<Vec<_>>();
+        // the row's own items, then Copy and Delete Keyframes
+        let menu = |first: Vec<A>| vec![first, vec![A::Copy], vec![A::DeleteKeyframes]];
         // a tap picks the shadow's Offset; a second tap opens its menu
         assert!(!e.tap_key_row(3));
         assert!(e.tap_key_row(3));
-        assert_eq!(e.key_row_menu(), vec![vec![A::ExpandGroup]]);
+        assert_eq!(e.key_row_menu(), menu(vec![A::ExpandGroup]));
         assert!(e.key_row_action(A::ExpandGroup));
         assert_eq!(labels(&e)[3..6], ["Offset X", "Offset Y", "Control Points"]);
         // a row from the open group closes it
         e.pick_key_row(Some(4));
-        assert_eq!(e.key_row_menu(), vec![vec![A::CollapseGroup]]);
+        assert_eq!(e.key_row_menu(), menu(vec![A::CollapseGroup]));
         assert!(e.key_row_action(A::CollapseGroup));
         assert_eq!(labels(&e)[3], "Offset");
         assert!(e.key_rows()[3].selected);
@@ -1001,18 +1152,18 @@ mod tests {
         assert_eq!(e.key_rows().len(), 4 + 16 + 4);
         assert_eq!(labels(&e)[4 + 9], "Control 2, 3");
         e.pick_key_row(Some(4 + 9));
-        assert_eq!(e.key_row_menu(), vec![vec![A::CollapseGroup, A::ExpandGroup]]);
+        assert_eq!(e.key_row_menu(), menu(vec![A::CollapseGroup, A::ExpandGroup]));
         assert!(e.key_row_action(A::ExpandGroup));
         assert_eq!(labels(&e)[13..15], ["Control 2, 3 X", "Control 2, 3 Y"]);
         assert_eq!(e.key_rows().len(), 4 + 17 + 4);
-        // a key on its Y: Delete Keyframes offered, and takes it (one undo step)
+        // a key on its Y: Delete Keyframes takes it (one undo step)
         e.go_to_frame(3);
         e.pick_key_row(Some(14));
         assert!(e.add_keyframe());
         let warp = |e: &Editor| e.current_drawing().unwrap().layers[0].effects[1].keyframes.clone();
         assert_eq!(warp(&e).channels.len(), 1);
         assert!(warp(&e).channel("cy,1,2").is_some());
-        assert_eq!(e.key_row_menu(), vec![vec![A::CollapseGroup], vec![A::DeleteKeyframes]]);
+        assert_eq!(e.key_row_menu(), menu(vec![A::CollapseGroup]));
         assert!(e.key_row_action(A::DeleteKeyframes));
         assert!(warp(&e).channels.is_empty());
         assert!(e.undo());
@@ -1048,7 +1199,7 @@ mod tests {
         assert_eq!(opacity_keys(&e), vec![0, 6]);
         assert!(e.delete_keyframe());
         assert_eq!(opacity_keys(&e), vec![0]);
-        assert!(!e.key_picked());
+        assert!(e.picked_keys().is_empty() && e.key_picked());
         assert!(!e.pick_key(3, 9));
     }
 }

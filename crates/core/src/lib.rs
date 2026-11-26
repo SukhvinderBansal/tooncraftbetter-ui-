@@ -115,11 +115,11 @@ pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};
 pub use editor::{
     CellInfo, ClipAction, ClipActionState, ClipLibraryItem, ClipLibraryView, DragPreview, DrawingLayerInfo,
     DrawingMenuAt, Editor, GizmoLine, GizmoPoint, GizmoPolyline, GridCell, GridPicture, GridRect, GridView, GridWindow,
-    KeyRowAction, KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab, LiquifyModeRow,
-    ListDragView, PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash, SelectionMode,
-    SelectionOverlay, ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem, TextMove, TextQuad,
-    TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu, TransformMenuItem,
-    TransformValues, Viewport, key_row_action_label,
+    KeyMenuAction, KeyRowAction, KeyRowInfo, LOOP_MODES, LayerList, LibraryDropTarget, LibraryItemKind, LibraryTab,
+    LiquifyModeRow, ListDragView, PathMode, PointGizmo, RowInfo, ScalingMode, SelectionAction, SelectionDash,
+    SelectionMode, SelectionOverlay, ShapePreset, SymbolCard, SymbolPath, TextGizmo, TextInputState, TextMenuItem,
+    TextMove, TextQuad, TimelineInfo, Tool, TransformAction, TransformField, TransformGizmo, TransformMenu,
+    TransformMenuItem, TransformValues, Viewport, key_menu_action_label, key_row_action_label,
 };
 pub use editor::{CropGizmo, CropHandle, CropLabel};
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};

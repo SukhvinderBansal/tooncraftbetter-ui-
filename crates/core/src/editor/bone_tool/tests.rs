@@ -238,7 +238,8 @@ fn keyframe_mode_lists_the_selected_bones_rows_first_while_the_tool_is_in_hand()
     assert!(e.add_keyframe());
     assert_eq!(keys_of(&e, "bs,0"), [(0, 100.0), (4, 100.0)]);
     assert_eq!(e.key_rows()[2].keys, [1, 5]);
-    assert_eq!(e.key_rows()[2].picked, Some(5));
+    // the layer has more keys: none stays selected
+    assert!(e.key_rows()[2].picked.is_empty());
     // picked, eased, moved and deleted as the layer's own
     assert!(e.pick_key(2, 5));
     let bounce = tooncraft_engine::easing::Easing::new(tooncraft_engine::easing::EaseKind::Bounce);

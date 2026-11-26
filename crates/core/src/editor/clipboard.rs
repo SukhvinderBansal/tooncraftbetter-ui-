@@ -49,6 +49,8 @@ pub(crate) enum Copied {
     Rows(Vec<AnimationLayer>),
     /// Effects as they were (the Effects card's Copy).
     Effects(Vec<tooncraft_engine::effects::Effect>),
+    /// Keys by property (the key menu's and the property row menu's Copy).
+    Keys(Vec<super::keys::CopiedKeys>),
 }
 
 /// The frames drawings span: the first one's first frame and the frames from it to the last end.
@@ -219,9 +221,13 @@ impl Editor {
         self.can_paste_drawings() || self.can_paste_layers() || self.can_paste_rows()
     }
 
-    /// The keyboard's Paste: rows above the selected one, drawings along the rows, or layers as new
-    /// layers.
+    /// The keyboard's Paste: keys into the selected property rows on their own frames, rows above the
+    /// selected one, drawings along the rows, or layers as new layers.
     pub fn paste(&mut self) -> bool {
+        // copied keys: into the selected property rows, on their own frames
+        if matches!(self.clipboard, Some(Copied::Keys(_))) {
+            return self.paste_keys(None);
+        }
         if self.can_paste_rows() {
             self.paste_rows(false)
         } else if self.can_paste_drawings() {
@@ -614,7 +620,7 @@ mod tests {
         assert_eq!(e.frame(), 4);
         assert_eq!(
             tap(&mut e, at(0, 4), 1.0),
-            Some(DrawingMenuAt { frame: 4, y: chrome::TIMELINE_ROW / 2.0, cell_menu: None })
+            Some(DrawingMenuAt { frame: 4, y: chrome::TIMELINE_ROW / 2.0, cell_menu: None, key_menu: false })
         );
         assert_eq!(e.drawing_menu(), vec![vec![A::SelectMultiple], vec![A::AddDrawing, A::Duplicate]]);
         // with drawings copied, Paste comes first, and pastes on the empty frame

@@ -83,7 +83,7 @@ pub use crop::{CropGizmo, CropHandle, CropLabel};
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow};
 pub use groups::Refused;
-pub use keys::{KEY_ROWS, KeyRowAction, KeyRowInfo, key_row_action_label};
+pub use keys::{KEY_ROWS, KeyMenuAction, KeyRowAction, KeyRowInfo, key_menu_action_label, key_row_action_label};
 pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
 pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
@@ -2812,6 +2812,9 @@ impl Editor {
         self.end_stroke();
         if index < self.clip().map_or(0, |c| c.layers.len()) && index != self.layer {
             self.clear_secondary();
+            // keyframe mode's selected keys are the row's it leaves (its selected property rows stay
+            // with it)
+            self.key_pick.keys.clear();
             self.drop_lift();
             self.layer = index;
             self.drawing_layer = 0;

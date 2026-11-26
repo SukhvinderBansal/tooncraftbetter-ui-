@@ -119,12 +119,24 @@ impl Session {
         self.edit(|e| e.key_row_action(action))
     }
 
-    /// Picks the key of row `row` on frame `frame`.
+    /// Selects the key of row `row` on frame `frame` alone.
     pub fn pick_key(&self, row: u32, frame: u32) -> bool {
         self.edit(|e| e.pick_key(row as usize, frame))
     }
 
-    /// Whether a key is picked: the curves button and Delete Keyframe show.
+    /// What the key menu offers (after a tap on a selected key, or on a selected row's empty
+    /// frame), in its groups.
+    pub fn key_menu(&self) -> Vec<Vec<crate::editor::KeyMenuAction>> {
+        self.edit(|e| e.key_menu())
+    }
+
+    /// Runs the key menu's action.
+    pub fn key_menu_action(&self, action: crate::editor::KeyMenuAction) -> bool {
+        self.edit(|e| e.key_menu_action(action))
+    }
+
+    /// Whether a property row is selected: the curves button, Add Keyframe and Delete Keyframe
+    /// show.
     pub fn key_picked(&self) -> bool {
         self.edit(|e| e.key_picked())
     }
@@ -137,12 +149,12 @@ impl Session {
         self.edit(|e| e.delete_keyframe())
     }
 
-    /// Moves the picked key to frame `to`.
+    /// Moves the selected keys together, the first of them to frame `to`.
     pub fn move_picked_key(&self, to: u32) -> bool {
         self.edit(|e| e.move_picked_key(to))
     }
 
-    /// The picked key's easing, for the popover.
+    /// The selected keys' easing (the first's), for the popover.
     pub fn easing(&self) -> Option<EasingView> {
         self.edit(|e| e.picked_easing()).map(|e| view(&e))
     }

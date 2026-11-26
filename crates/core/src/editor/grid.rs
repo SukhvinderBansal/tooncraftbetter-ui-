@@ -4,7 +4,9 @@
 //! A tap on a cell selects its row and frame, dropping everything selected beside them; a tap on the
 //! current drawing or on one selected beside it opens the drawing menu, keeping them; a tap on the
 //! selected row's empty current frame opens the empty frame's menu. A tap on a keyframe-mode
-//! property row picks the key there (or the row and the frame).
+//! property row selects the key there or the row (and may open the key menu); in keyframe mode the
+//! rectangle selects keys too, and a key held still lifts and is dragged along its row (see
+//! `keys::select`).
 //!
 //! Tapping once and then pressing again within [`DOUBLE_TAP_DISTANCE`] of the tap and dragging draws
 //! a rectangle (Settings › Gestures, on by default); the drawing menu's Select Multiple arms one drag
@@ -32,6 +34,7 @@ use tooncraft_engine::project::Id;
 
 use super::Editor;
 use super::groups::{LockedGroup, Refused};
+use super::keys::KeyDrag;
 use super::reorder::{
     ANIMATION_SECONDS, CANCEL_DRIFT, HOLD_SECONDS, HOLD_SLOP, LIFT_SCALE, LayerList, START_DISTANCE, ease_in,
     ease_in_out, jitter, progress,
@@ -121,12 +124,14 @@ pub struct GridView {
 /// Where to open the drawing menu after a tap: over frame `frame`'s column, at height `y` (grid
 /// units): the tapped drawing's row's top, or the middle of a tapped empty frame. `cell_menu`: a
 /// transform row's cell was tapped, so its own one-item menu opens instead (the row's place among
-/// the scene's rows, for `Session::row_cell_menu`).
+/// the scene's rows, for `Session::row_cell_menu`). `key_menu`: a property row was tapped, so the
+/// key menu opens (`Session::key_menu`), `y` that row's top.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct DrawingMenuAt {
     pub frame: u32,
     pub y: f32,
     pub cell_menu: Option<u32>,
+    pub key_menu: bool,
 }
 
 /// What lies under a point of the grid.
@@ -208,6 +213,8 @@ pub(crate) struct GridPress {
     refused: bool,
     /// Keyframe mode as it was before the lift turned it off.
     keyframes: Option<bool>,
+    /// A key the press landed on, which a hold may lift (instead of a cell).
+    key: Option<KeyDrag>,
 }
 
 /// The grid's own state beside the press: the last tap (for a double tap), whether Select Multiple
@@ -381,12 +388,14 @@ impl Editor {
     pub(crate) fn grid_tap(&mut self, at: Vec2, fw: f32) -> Option<DrawingMenuAt> {
         match self.grid_spot(at, fw) {
             Spot::Key { key, frame } => {
-                let keyed = self.key_rows().get(key).is_some_and(|k| k.keys.contains(&frame));
-                if !(keyed && self.pick_key(key, frame)) {
-                    self.pick_key_row(Some(key));
-                    self.go_to_frame(frame);
-                }
-                None
+                let due =
+                    if self.key_on(key, frame).is_some() { self.tap_key(key, frame) } else { self.tap_key_space(key) };
+                due.then(|| DrawingMenuAt {
+                    frame: self.frame,
+                    y: self.key_row_top(key),
+                    cell_menu: None,
+                    key_menu: true,
+                })
             }
             Spot::Cell { row, frame } => {
                 let (rows, _, _) = self.grid_rows();
@@ -398,7 +407,7 @@ impl Editor {
                 {
                     self.grid.menu = Some((row, id));
                     let frame = if span.contains(&self.frame) { self.frame } else { frame };
-                    return Some(DrawingMenuAt { frame, y: top, cell_menu: None });
+                    return Some(DrawingMenuAt { frame, y: top, cell_menu: None, key_menu: false });
                 }
                 // a transform row's cell selected beside, or the selected one tapped on the current
                 // frame: its own menu, over the current frame's column
@@ -408,7 +417,12 @@ impl Editor {
                     && (self.secondary_rows.contains(&id) || (row == self.layer && frame == self.frame))
                 {
                     self.grid.menu = None;
-                    return Some(DrawingMenuAt { frame: self.frame, y: top, cell_menu: Some(row as u32) });
+                    return Some(DrawingMenuAt {
+                        frame: self.frame,
+                        y: top,
+                        cell_menu: Some(row as u32),
+                        key_menu: false,
+                    });
                 }
                 let tapped = self.drawing_on(row, frame);
                 let current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
@@ -418,7 +432,7 @@ impl Editor {
                     // over the tapped drawing: the current frame's column on the current one, else
                     // the tapped frame's
                     let frame = if current { self.frame } else { frame };
-                    return Some(DrawingMenuAt { frame, y: top, cell_menu: None });
+                    return Some(DrawingMenuAt { frame, y: top, cell_menu: None, key_menu: false });
                 }
                 // a tap that changes nothing on an empty frame: its menu, at the cell's middle
                 let unchanged = row == self.layer && frame == self.frame;
@@ -426,7 +440,12 @@ impl Editor {
                 self.go_to_frame(frame);
                 if unchanged && !self.cell_on(row, frame) {
                     self.grid.menu = None;
-                    return Some(DrawingMenuAt { frame, y: top + chrome::TIMELINE_ROW / 2.0, cell_menu: None });
+                    return Some(DrawingMenuAt {
+                        frame,
+                        y: top + chrome::TIMELINE_ROW / 2.0,
+                        cell_menu: None,
+                        key_menu: false,
+                    });
                 }
                 None
             }
@@ -451,6 +470,12 @@ impl Editor {
         });
         let boxing = self.grid.armed || (self.grid.double_tap && near_tap);
         let held = if boxing { None } else { self.held_at(at, fw) };
+        let key = match self.grid_spot(at, fw) {
+            Spot::Key { key, frame } if !boxing && self.key_on(key, frame).is_some() => {
+                Some(KeyDrag { row: key, frame, ..KeyDrag::default() })
+            }
+            _ => None,
+        };
         self.grid.press = Some(GridPress {
             start: at,
             at,
@@ -463,6 +488,7 @@ impl Editor {
             checked: false,
             refused: false,
             keyframes: None,
+            key,
         });
     }
 
@@ -549,8 +575,23 @@ impl Editor {
         items
     }
 
-    /// Lifts the held cell once the press has been held long enough.
+    /// Lifts the held cell (or key) once the press has been held long enough.
     fn grid_advance(&mut self, now: f64) {
+        let key = self.grid.press.as_ref().and_then(|p| match (&p.phase, &p.key) {
+            (Phase::Pressed { boxing: false }, Some(k)) if now >= p.pressed + HOLD_SECONDS => Some(k.clone()),
+            _ => None,
+        });
+        if let Some(k) = key {
+            let items = self.key_on(k.row, k.frame).map(|local| self.key_drag_items(k.row, local)).unwrap_or_default();
+            if let Some(p) = self.grid.press.as_mut() {
+                if let Some(held) = p.key.as_mut() {
+                    held.keys = items;
+                }
+                p.phase = Phase::Lifted { from: p.at };
+            }
+            self.changed();
+            return;
+        }
         let lift = self.grid.press.as_ref().and_then(|p| match (&p.phase, p.held) {
             (Phase::Pressed { boxing: false }, Some(h)) if now >= p.pressed + HOLD_SECONDS => Some(h),
             _ => None,
@@ -590,11 +631,55 @@ impl Editor {
             Phase::Selecting => self.select_in_box(),
             Phase::Lifted { from } if (at - from).length() > START_DISTANCE => {
                 p.phase = Phase::Dragging(Hover::default());
-                self.hover();
+                if p.key.is_some() { self.key_hover() } else { self.hover() }
             }
-            Phase::Dragging(_) => self.hover(),
+            Phase::Dragging(_) => {
+                if p.key.is_some() {
+                    self.key_hover();
+                } else {
+                    self.hover();
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Works out how far the dragged keys move with the pointer where it is now: the frame under it
+    /// less the held key's (kept so that each stays within its bounds). The first time, a locked or
+    /// hidden row says so and nothing moves.
+    fn key_hover(&mut self) {
+        let Some(p) = self.grid.press.as_ref() else { return };
+        if !p.checked {
+            let refusal = self.key_drag_refusal();
+            if let Some(k) = self.grid.press.as_mut().and_then(|p| {
+                p.checked = true;
+                p.key.as_mut()
+            }) {
+                k.refused = refusal.is_some();
+            }
+            if refusal.is_some() {
+                self.locked_prompt = refusal;
+            }
+        }
+        let Some(p) = self.grid.press.as_ref() else { return };
+        let Some(k) = p.key.as_ref().filter(|k| !k.refused) else { return };
+        let w = p.window;
+        let x = p.at.x.clamp(w.left, w.left + w.width.max(0.0));
+        let frame = chrome::frame_at(x, p.frame_width, 0.0);
+        let shift = self.key_shift(&k.keys, i64::from(frame) - i64::from(k.frame));
+        if let Some(k) = self.grid.press.as_mut().and_then(|p| p.key.as_mut())
+            && k.shift != shift
+        {
+            k.shift = shift;
+            self.changed();
+        }
+    }
+
+    /// The keys a drag moves and how far, while it does.
+    pub(super) fn key_drag_now(&self) -> Option<(Vec<(usize, i64)>, i64)> {
+        let p = self.grid.press.as_ref()?;
+        let k = p.key.as_ref()?;
+        matches!(p.phase, Phase::Dragging(_)).then(|| (k.keys.clone(), k.shift))
     }
 
     /// The row place and frame under the dragging pointer: none above or below the grid; the row
@@ -697,10 +782,26 @@ impl Editor {
                 self.grid.last_tap = None;
                 None
             }
+            Phase::Lifted { .. } if p.key.is_some() => {
+                self.grid.press = None;
+                self.grid.last_tap = None;
+                self.changed();
+                None
+            }
             Phase::Lifted { .. } => {
                 self.restore_keyframes();
                 if let Some(p) = self.grid.press.as_mut() {
                     p.phase = Phase::Settling { since: now };
+                }
+                self.changed();
+                None
+            }
+            Phase::Dragging(_) if p.key.is_some() => {
+                let k = p.key.clone().unwrap_or_default();
+                self.grid.press = None;
+                self.grid.last_tap = None;
+                if !k.refused {
+                    self.move_keys(&k.keys, k.shift);
                 }
                 self.changed();
                 None
@@ -736,6 +837,12 @@ impl Editor {
         self.restore_keyframes();
         self.grid.last_tap = None;
         let Some(p) = self.grid.press.as_mut() else { return };
+        // a key lifted or dragged goes back
+        if p.key.is_some() && matches!(p.phase, Phase::Lifted { .. } | Phase::Dragging(_)) {
+            self.grid.press = None;
+            self.changed();
+            return;
+        }
         match p.phase {
             Phase::Selecting => {
                 self.grid.armed = false;
@@ -799,7 +906,7 @@ impl Editor {
         };
         let held = p.held.and_then(|h| self.grid_cell(h.item));
         match &p.phase {
-            Phase::Pressed { boxing } => view.animating = !boxing && p.held.is_some(),
+            Phase::Pressed { boxing } => view.animating = !boxing && (p.held.is_some() || p.key.is_some()),
             Phase::Selecting => {
                 let (lo, hi) = box_of(p.start, p.at);
                 view.selecting = Some(GridRect { x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y });
@@ -915,6 +1022,10 @@ impl Editor {
         let Some(p) = self.grid.press.clone() else { return };
         let fw = p.frame_width;
         let (lo, hi) = box_of(p.start, p.at);
+        // in keyframe mode: the property rows it spans and the keys it meets
+        if self.keyframe_mode {
+            self.select_keys_in(lo, hi, fw);
+        }
         // the selected row stays inside the rectangle's rows: the row under the pointer otherwise
         let (rows, _, _) = self.grid_rows();
         let covers = |r: &GridRow| hi.y >= r.top && lo.y <= r.top + chrome::TIMELINE_ROW;
@@ -1259,7 +1370,10 @@ mod tests {
     #[test]
     fn a_double_tap_and_drag_selects_every_cell_the_rectangle_meets_beside_the_current_one() {
         let mut e = editor();
-        assert_eq!(tap(&mut e, at(0, 1), 0.0), Some(DrawingMenuAt { frame: 1, y: 0.0, cell_menu: None }));
+        assert_eq!(
+            tap(&mut e, at(0, 1), 0.0),
+            Some(DrawingMenuAt { frame: 1, y: 0.0, cell_menu: None, key_menu: false })
+        );
         e.grid_press(at(0, 1) + Vec2::new(4.0, 4.0), FW, WIN, 0.2);
         e.grid_move(at(1, 4), 0.25);
         let view = e.grid_view(0.0).unwrap();
@@ -1379,7 +1493,7 @@ mod tests {
         assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);
         assert_eq!(
             tap(&mut e, at(1, 3), 1.0),
-            Some(DrawingMenuAt { frame: 3, y: chrome::TIMELINE_ROW, cell_menu: None })
+            Some(DrawingMenuAt { frame: 3, y: chrome::TIMELINE_ROW, cell_menu: None, key_menu: false })
         );
         assert_eq!(e.frame(), 1);
         assert_eq!(beside(&e), vec![vec![2, 4], vec![1, 2, 4], vec![]]);

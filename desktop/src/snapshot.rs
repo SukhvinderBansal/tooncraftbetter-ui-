@@ -114,6 +114,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         state.slider_preview = Some(crate::slider_preview::PreviewUi::new(strength, r, !strength));
         state.popover = Some(crate::ui::Popover::SliderPreview);
     }
+    // `colour-gradient`: a hexagon's path layer filled with a linear gradient (red, a middle stop,
+    // black), the colour popover open over it with the gizmo on the canvas
+    if scene == "colour-gradient" {
+        session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+        session.set_colour(0xE5_43_2B);
+        session.set_colour_kind(tooncraft_core::editor::gradients::ColourKind::Linear);
+        session.add_gradient_stop(0.4);
+        session.set_colour(0xF2_C9_4C);
+        state.popover = Some(crate::ui::Popover::Colour);
+        state.popover_anchor =
+            egui::pos2(w - tooncraft_core::chrome::SIDE_BAR / 2.0, tooncraft_core::chrome::TOP_BAR + 25.0);
+    }
     if scene == "properties-blend-row" {
         state.properties_tab = 1;
         state.blend_page = true;

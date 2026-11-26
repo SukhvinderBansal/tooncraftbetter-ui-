@@ -935,7 +935,14 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
     };
     let colour = button(0.0);
     let response = ui.interact(colour, ui.scope_id().with("colour"), Sense::click());
-    icons::colour_disc(ui.painter(), colour.center(), c(tools.colour));
+    // a path layer's gradient: its colours evenly spaced across the disc
+    let stops = session.well_gradient(true);
+    if stops.is_empty() {
+        icons::colour_disc(ui.painter(), colour.center(), c(tools.colour));
+    } else {
+        crate::gradient::well(ui.painter(), colour.center(), 15.0, &stops);
+        ui.painter().circle_stroke(colour.center(), 15.0, Stroke::new(1.0, Color32::from_rgb(0x70, 0x70, 0x70)));
+    }
     if response.clicked() {
         state.popover = if state.popover == Some(Popover::Colour) { None } else { Some(Popover::Colour) };
         state.popover_anchor = colour.center();
@@ -980,6 +987,8 @@ pub fn popover_card(p: &egui::Painter, rect: Rect) {
 }
 
 fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, tl: &tooncraft_core::TimelineInfo) {
+    // the gradient's canvas gizmo shows while the colour popover is open
+    session.set_colour_picker_open(state.popover == Some(Popover::Colour));
     // the Liquify popover's pushed Filter list goes with the popover (it opens on its rows again)
     if state.popover != Some(Popover::Liquify)
         && state.choice_page.is_some_and(|(_, _, c)| c == tooncraft_core::editor::EffectControl::LiquifyFilter)

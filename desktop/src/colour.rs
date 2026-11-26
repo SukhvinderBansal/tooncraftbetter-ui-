@@ -8,6 +8,7 @@
 use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::colours::{self as k, ColourTab};
+use tooncraft_core::editor::gradients::ColourKind;
 use tooncraft_core::{ColourPickerView, ColourState, PaletteAction, PaletteView, Phase, Session, ValueSlider, hsv_rgb};
 
 use crate::icons;
@@ -38,6 +39,8 @@ pub struct ColourUi {
     wheel_down: bool,
     /// A menu or alert was over the popover when this frame began.
     overlay: bool,
+    /// The gradient slider's and gizmo's own state.
+    pub gradient: crate::gradient::GradientUi,
 }
 
 impl ColourUi {
@@ -54,7 +57,11 @@ impl ColourUi {
     }
 
     fn overlay_open(&self) -> bool {
-        self.menu.is_some() || self.slot_menu.is_some() || self.confirm_delete.is_some() || self.message.is_some()
+        self.menu.is_some()
+            || self.slot_menu.is_some()
+            || self.confirm_delete.is_some()
+            || self.message.is_some()
+            || self.gradient.menu.is_some()
     }
 }
 
@@ -89,19 +96,30 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
             let state = session.colour_state();
             let view = session.colour_picker();
             swatches(ui, session, &p, card, &state);
+            // a path layer's stroke or fill: the Solid / Linear / Radial buttons; a gradient's
+            // slider over the page, which gives up room for it
+            let fill = session.colour_fill();
+            if let Some(f) = fill.as_ref() {
+                crate::gradient::kind_buttons(ui, session, &p, card, f.kind);
+            }
+            let gradient = fill.filter(|f| f.kind != ColourKind::Solid && view.tab != ColourTab::Palettes);
+            let shift = if gradient.is_some() { k::GRADIENT_SHIFT } else { 0.0 };
+            if let Some(f) = gradient.as_ref() {
+                crate::gradient::slider(ui, session, &mut st.gradient, &p, card, f);
+            }
             match view.tab {
                 ColourTab::Wheel => {
-                    wheel(ui, session, st, &p, card);
+                    wheel(ui, session, st, &p, card, shift);
                     recent(ui, session, &p, card, &state.recent);
                     current_palette(ui, session, st, &p, card, &view);
                 }
                 ColourTab::Values => {
-                    values(ui, session, st, &p, card, &view);
+                    values(ui, session, st, &p, card, &view, shift);
                     current_palette(ui, session, st, &p, card, &view);
                 }
                 ColourTab::Palettes => palettes(ui, session, st, &p, card),
                 ColourTab::Classic | ColourTab::Pick => {
-                    classic(ui, session, &p, card, &state);
+                    classic(ui, session, &p, card, &state, shift);
                     recent(ui, session, &p, card, &state.recent);
                     current_palette(ui, session, st, &p, card, &view);
                 }
@@ -116,6 +134,9 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
     if let Some((palette, slot, at)) = st.slot_menu {
         slot_menu(ui, session, st, palette, slot, at);
     }
+    crate::gradient::stop_menu(ui, session, &mut st.gradient);
+    // the gradient's canvas gizmo: a press it takes keeps the popover open
+    let gizmo = crate::gradient::gizmo(ui, session, &mut st.gradient, card);
     if ui.input(|i| i.pointer.any_released()) {
         st.drag = None;
     }
@@ -145,16 +166,27 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
         st.message = None;
     }
     // picking closes the popover, so the canvas can be tapped
-    (!picked.get()).then_some(card)
+    (!picked.get()).then_some(if gizmo { screen } else { card })
 }
 
 /// The secondary swatch behind (a tap swaps them), the primary in front with a white ring.
 fn swatches(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state: &ColourState) {
     let primary = card.min + vec2(k::SWATCH_X, k::SWATCH_Y);
     let secondary = primary + vec2(k::SWATCH_GAP, 0.0);
-    p.circle_filled(secondary, k::SWATCH_RADIUS, c(state.secondary));
+    // a gradient's colours evenly spaced across the disc
+    let back = session.well_gradient(false);
+    if back.is_empty() {
+        p.circle_filled(secondary, k::SWATCH_RADIUS, c(state.secondary));
+    } else {
+        crate::gradient::well(p, secondary, k::SWATCH_RADIUS, &back);
+    }
     p.circle_stroke(secondary, k::SWATCH_RADIUS, Stroke::new(1.0, c(theme().swatch_ring)));
-    p.circle_filled(primary, k::SWATCH_RADIUS, c(state.primary));
+    let front = session.well_gradient(true);
+    if front.is_empty() {
+        p.circle_filled(primary, k::SWATCH_RADIUS, c(state.primary));
+    } else {
+        crate::gradient::well(p, primary, k::SWATCH_RADIUS, &front);
+    }
     p.circle_stroke(primary, k::SWATCH_RADIUS - 1.0, Stroke::new(2.0, Color32::WHITE));
     let swap = Rect::from_center_size(secondary + vec2(10.0, 0.0), vec2(20.0, 40.0));
     if ui.interact(swap, ui.scope_id().with("swap"), Sense::click()).clicked() {
@@ -191,8 +223,9 @@ fn gradient_grid(p: &egui::Painter, r: Rect, cols: usize, rows: usize, colour: i
 
 /// Classic: the saturation and brightness square (white at the top left, the hue at the top
 /// right, black along the bottom) and the hue bar.
-fn classic(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state: &ColourState) {
-    let square = Rect::from_min_size(card.min + vec2(k::LEFT, k::TOP), vec2(k::WIDTH, k::SQUARE_HEIGHT));
+fn classic(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state: &ColourState, shift: f32) {
+    let square =
+        Rect::from_min_size(card.min + vec2(k::LEFT, k::TOP + shift), vec2(k::WIDTH, k::SQUARE_HEIGHT - shift));
     let hue = state.hue;
     // the corners rounded: the gradient drawn inset by them over a backing of its corner colours
     let r = k::SQUARE_RADIUS;
@@ -348,9 +381,9 @@ fn current_palette(
 }
 
 /// Wheel: the ring of hues round the triangle that turns with the hue.
-fn wheel(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, card: Rect) {
-    let side = k::WHEEL_SIDE;
-    let origin = card.min + vec2(k::WHEEL_LEFT, k::TOP);
+fn wheel(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, card: Rect, shift: f32) {
+    let side = k::WHEEL_SIDE - shift;
+    let origin = card.min + vec2(k::WHEEL_LEFT + shift / 2.0, k::TOP + shift);
     let l = session.wheel_layout(side);
     let pt = |w: tooncraft_core::WheelPoint| origin + vec2(w.x, w.y);
     // the triangle: the hue, white and black at its corners, blended between them
@@ -402,14 +435,24 @@ fn wheel(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, c
 }
 
 /// Values: Red, Green and Blue, the hexadecimal field, then Hue, Saturation and Brightness.
-fn values(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, card: Rect, view: &ColourPickerView) {
+fn values(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut ColourUi,
+    p: &egui::Painter,
+    card: Rect,
+    view: &ColourPickerView,
+    shift: f32,
+) {
     let font = FontId::proportional(k::VALUE_TEXT_SIZE);
+    // with the gradient slider, each part lower by its share of the room given up
+    let down = |y: f32| if shift > 0.0 { y + k::values_shift(y) } else { y };
     for (i, slider) in session.colour_values().iter().enumerate() {
         let (Some(&mid), Some(&top)) = (k::VALUE_LABEL_MID.get(i), k::VALUE_TRACK_TOP.get(i)) else { continue };
-        value_slider(ui, session, p, card, slider, mid, top, &font);
+        value_slider(ui, session, p, card, slider, down(mid), down(top), &font);
     }
     // the hexadecimal field: a tap types in it; Return sets the colour, leaving it doesn't
-    let field = Rect::from_min_size(card.min + vec2(k::LEFT, k::HEX_TOP), vec2(k::WIDTH, k::HEX_HEIGHT));
+    let field = Rect::from_min_size(card.min + vec2(k::LEFT, down(k::HEX_TOP)), vec2(k::WIDTH, k::HEX_HEIGHT));
     p.rect_filled(field, k::HEX_RADIUS, c(theme().row));
     p.rect_stroke(field, k::HEX_RADIUS, Stroke::new(1.0, c(theme().field_border)), StrokeKind::Inside);
     let caption = pos2(field.left() + k::HEX_INSET, field.center().y);

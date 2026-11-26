@@ -545,3 +545,36 @@ fn the_size_slider_shows_its_preview_while_held_and_keeps_it_after_a_tap_on_its_
     assert_eq!(state.popover, None);
     feed(&ctx, vec![press(knob, false)], |ui| ui::editor(ui, &session, &mut state));
 }
+
+#[test]
+fn the_colour_popover_turns_a_path_layer_to_a_gradient_and_its_slider_puts_stops_in() {
+    use tooncraft_core::editor::gradients::ColourKind;
+    let ctx = context();
+    let session = Session::new();
+    // a hexagon's path layer, the transform tool in hand: the colour button is bound to its fill
+    session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // the popover left of the colour button (1415, 75): its card from (966, 59.5), 400 wide
+    state.popover = Some(ui::Popover::Colour);
+    state.popover_anchor = egui::pos2(1415.0, 75.0);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.colour_fill().map(|f| f.kind), Some(ColourKind::Solid));
+    assert!(session.gradient_gizmo().is_none());
+    // Linear, the middle of the three buttons at the top right
+    feed(&ctx, click_at(egui::pos2(1301.0, 89.5)), |ui| ui::editor(ui, &session, &mut state));
+    let fill = session.colour_fill().unwrap();
+    assert_eq!((fill.kind, fill.stops.len()), (ColourKind::Linear, 2));
+    assert_eq!(state.popover, Some(ui::Popover::Colour));
+    // the canvas gizmo shows while the popover is open
+    assert_eq!(session.gradient_gizmo().map(|g| g.handles.len()), Some(2));
+    // a tap on the slider's track half way: a stop put in, selected
+    feed(&ctx, click_at(egui::pos2(966.0 + 200.0, 59.5 + 64.5 + 13.0)), |ui| ui::editor(ui, &session, &mut state));
+    let fill = session.colour_fill().unwrap();
+    assert_eq!((fill.stops.len(), fill.selected), (3, 1));
+    assert!((fill.stops[1].at - 0.5).abs() < 0.01, "{}", fill.stops[1].at);
+    // closed: the gizmo goes
+    state.popover = None;
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.gradient_gizmo().is_none());
+}

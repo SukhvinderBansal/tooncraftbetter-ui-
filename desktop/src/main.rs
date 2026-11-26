@@ -20,6 +20,7 @@ mod effects;
 mod export;
 mod fallback_fonts;
 mod gestures;
+mod gradient;
 mod guides;
 mod guides_card;
 mod hierarchy;

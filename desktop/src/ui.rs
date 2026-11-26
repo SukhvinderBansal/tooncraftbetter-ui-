@@ -205,8 +205,10 @@ pub enum Popover {
     Loop,
     Colour,
     RowMenu,
-    /// A keyframe mode property row's menu (the picked row's).
+    /// A keyframe mode property row's menu (the row tapped last).
     KeyRowMenu,
+    /// The key menu (a selected key tapped again, or a selected row's empty frame).
+    KeyMenu,
     /// The timeline's "+": a group of rows or a row.
     AddRowMenu,
     DrawingMenu,
@@ -1070,6 +1072,24 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             if let Some(action) = picked {
                 state.popover = None;
                 session.key_row_action(action);
+                return;
+            }
+            r
+        }
+        Popover::KeyMenu => {
+            let groups: Vec<Vec<_>> = session
+                .key_menu()
+                .into_iter()
+                .map(|g| g.into_iter().map(|a| (a, tooncraft_core::key_menu_action_label(a))).collect())
+                .collect();
+            if groups.is_empty() {
+                state.popover = None;
+                return;
+            }
+            let (picked, r) = crate::popovers::menu_above(ui, "key menu", state.popover_anchor, 230.0, &groups);
+            if let Some(action) = picked {
+                state.popover = None;
+                session.key_menu_action(action);
                 return;
             }
             r

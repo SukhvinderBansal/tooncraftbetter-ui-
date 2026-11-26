@@ -18,7 +18,7 @@ fn tick() -> f64 {
     })
 }
 
-const POPOVERS: [Popover; 26] = [
+const POPOVERS: [Popover; 27] = [
     Popover::Menu,
     Popover::Fps,
     Popover::Onion,
@@ -26,6 +26,7 @@ const POPOVERS: [Popover; 26] = [
     Popover::Colour,
     Popover::RowMenu,
     Popover::KeyRowMenu,
+    Popover::KeyMenu,
     Popover::AddRowMenu,
     Popover::DrawingMenu,
     Popover::Scenes,

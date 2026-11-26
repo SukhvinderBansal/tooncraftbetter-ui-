@@ -564,8 +564,8 @@ fn eye_rect(row: Rect) -> Rect {
     Rect::from_center_size(pos2(row.left() + chrome::ROW_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0))
 }
 
-/// Keyframe mode's property rows from `top` down in the cells: the picked row's band over the
-/// drawing and each key's diamond.
+/// Keyframe mode's property rows from `top` down in the cells: each selected row's band over the
+/// drawing and each key's diamond (the selected ones tinted).
 fn key_rows(
     clip: &egui::Painter,
     top: f32,
@@ -577,7 +577,7 @@ fn key_rows(
     let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
     for row in keys {
         let y = top + row.line as f32 * chrome::KEY_ROW;
-        // the picked row's band over the drawing's frames
+        // a selected row's band over the drawing's frames
         if row.selected
             && let Some(d) = drawing
         {
@@ -592,7 +592,7 @@ fn key_rows(
             let r = chrome::KEY_DIAMOND / 2.0;
             let diamond =
                 vec![centre + vec2(0.0, -r), centre + vec2(r, 0.0), centre + vec2(0.0, r), centre + vec2(-r, 0.0)];
-            if row.picked == Some(f) {
+            if row.picked.contains(&f) {
                 clip.add(egui::Shape::convex_polygon(diamond, c(theme().key_picked), Stroke::new(1.5, c(theme().key))));
             } else {
                 clip.add(egui::Shape::convex_polygon(
@@ -848,12 +848,13 @@ fn grid_input(
         if released || !down {
             state.grid_press = false;
             if let Some(menu) = session.grid_release(now) {
-                // a transform row's cell: its own menu
+                // a transform row's cell: its own menu; a property row: the key menu
                 state.popover = Some(match menu.cell_menu {
                     Some(row) => {
                         state.menu_row = row as usize;
                         Popover::CellMenu
                     }
+                    None if menu.key_menu => Popover::KeyMenu,
                     None => Popover::DrawingMenu,
                 });
                 state.popover_anchor = pos2(

@@ -527,6 +527,12 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             session.answer_warp_prompt(answer);
         }
     }
+    // the curves button with no keyframe to show
+    if let Some(title) = session.curves_alert()
+        && crate::projects::top_alert(ui, screen, &title, "", &[("OK", false)]).is_some()
+    {
+        session.dismiss_curves_alert();
+    }
     // a drag refused by a locked group: unlock it?
     if let Some(ask) = session.locked_group_prompt() {
         let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];

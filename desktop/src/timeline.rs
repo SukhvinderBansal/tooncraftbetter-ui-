@@ -291,7 +291,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let inner = column.shrink2(vec2(line, 0.0));
     let selected = tl.rows.iter().position(|r| r.selected);
     if let Some(sel) = sel_row {
-        key_rows(&clip, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of);
+        let pressed = view.as_ref().and_then(|v| v.key_press);
+        key_rows(&clip, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, pressed);
     }
     let framed = selected.map(|sel| Rect::from_min_size(pos2(col.x, y_of(sel)), vec2(col.width, chrome::TIMELINE_ROW)));
     let tint = |r: Rect| {
@@ -507,7 +508,7 @@ fn row_cell(
         return;
     }
     // keyframe mode's property labels (a tap picks the row, a second its menu), each group's header
-    // on the line above its first
+    // on the line above its first (a tap selects it with its rows, a second its menu)
     for (k, key) in keys.iter().enumerate() {
         let y = row_rect.bottom() + key.line as f32 * chrome::KEY_ROW;
         if let Some(header) = &key.header {
@@ -517,6 +518,20 @@ fn row_cell(
                 0,
                 c(theme().key_strip),
             );
+            let header_cell = Rect::from_min_max(
+                pos2(cell.left() + chrome::KEY_INSET, top),
+                pos2(cell.left() + chrome::LAYER_COLUMN, top + chrome::KEY_ROW - 1.0),
+            );
+            if key.header_selected {
+                p.rect_filled(header_cell, 4, c(theme().row_secondary));
+            }
+            if live
+                && ui.interact(header_cell, ui.scope_id().with(("key header", k)), Sense::click()).clicked()
+                && session.tap_key_header(k as u32)
+            {
+                state.popover = Some(Popover::KeyRowMenu);
+                state.popover_anchor = pos2(header_cell.left() + 110.0, header_cell.top());
+            }
             p.text(
                 pos2(cell.left() + chrome::KEY_LABEL_X, top + chrome::KEY_ROW / 2.0),
                 Align2::LEFT_CENTER,
@@ -547,7 +562,9 @@ fn row_cell(
             pos2(cell.left() + chrome::KEY_CROSS_X, y),
             vec2(chrome::KEY_ROW, chrome::KEY_ROW - 1.0),
         );
-        crate::icons::draw_on(p, cross, Icon::Cross, c(theme().key_label), c(theme().row));
+        if key.closable {
+            crate::icons::draw_on(p, cross, Icon::Cross, c(theme().key_label), c(theme().row));
+        }
         // a tap picks the row; on the picked row, its menu opens
         if live
             && ui.interact(label_cell, ui.scope_id().with(("key row", k)), Sense::click()).clicked()
@@ -555,6 +572,10 @@ fn row_cell(
         {
             state.popover = Some(Popover::KeyRowMenu);
             state.popover_anchor = pos2(label_cell.left() + 110.0, label_cell.top());
+        }
+        // the "×" hides the row (over the label's tap)
+        if live && key.closable && ui.interact(cross, ui.scope_id().with(("key cross", k)), Sense::click()).clicked() {
+            session.hide_key_row(k as u32);
         }
     }
 }
@@ -565,18 +586,30 @@ fn eye_rect(row: Rect) -> Rect {
 }
 
 /// Keyframe mode's property rows from `top` down in the cells: each selected row's band over the
-/// drawing and each key's diamond (the selected ones tinted).
+/// drawing (a selected header's on its line), and each key's diamond (the selected ones tinted;
+/// the one `pressed` holds down shrunk as it says).
 fn key_rows(
     clip: &egui::Painter,
     top: f32,
     keys: &[tooncraft_core::KeyRowInfo],
     tl: &TimelineInfo,
     x_of: &dyn Fn(u32) -> f32,
+    pressed: Option<tooncraft_core::KeyPress>,
 ) {
     let fw = tl.frame_width;
     let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
-    for row in keys {
+    for (k, row) in keys.iter().enumerate() {
         let y = top + row.line as f32 * chrome::KEY_ROW;
+        // a selected header's band on its line, in the secondary accent
+        if row.header_selected
+            && let Some(d) = drawing
+        {
+            let band = Rect::from_min_size(
+                pos2(x_of(d.start), y - chrome::KEY_ROW),
+                vec2(chrome::cell_width(d.length, fw), chrome::KEY_ROW - 1.0),
+            );
+            clip.rect_filled(band, 4, c(theme().row_secondary));
+        }
         // a selected row's band over the drawing's frames
         if row.selected
             && let Some(d) = drawing
@@ -589,7 +622,8 @@ fn key_rows(
         }
         for &f in &row.keys {
             let centre = pos2(x_of(f) + (fw - 1.0) / 2.0, y + chrome::KEY_ROW / 2.0);
-            let r = chrome::KEY_DIAMOND / 2.0;
+            let held = pressed.filter(|p| p.row as usize == k && p.frame == f).map_or(1.0, |p| p.scale);
+            let r = chrome::KEY_DIAMOND / 2.0 * held;
             let diamond =
                 vec![centre + vec2(0.0, -r), centre + vec2(r, 0.0), centre + vec2(0.0, r), centre + vec2(-r, 0.0)];
             if row.picked.contains(&f) {
@@ -1029,7 +1063,8 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         let curves_open = state.popover == Some(Popover::Easing);
         let curves = sq(chrome::CURVES_X);
         if icon_button(ui, curves, Icon::Curves, curves_open, true, "curves").clicked() {
-            state.popover = if curves_open { None } else { Some(Popover::Easing) };
+            // the popover, or (no key to show) the core's alert
+            state.popover = if !curves_open && session.open_curves() { Some(Popover::Easing) } else { None };
             state.popover_anchor = pos2(curves.center().x, bar.top());
         }
         let delete = Rect::from_min_size(

@@ -52,6 +52,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** Something went wrong, to say on the projects screen. */
     var message by mutableStateOf<String?>(null)
 
+    /** A project an Import made, for the projects screen to scroll into sight. */
+    var showItem by mutableStateOf<String?>(null)
+
     private val main = Handler(Looper.getMainLooper())
 
     /** The thread saves run on: one at a time, below the screen's threads. */
@@ -322,7 +325,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * What the projects screen's Import did, once it is over: the first file it couldn't take (or
-     * a note) told, the PSD's new project opened when the core says, the copies let go of.
+     * a note) told, the PSD's new project opened when the core says, the one project file picked
+     * scrolled into sight, the copies let go of.
      */
     fun imported(report: ProjectsImportReport) {
         val copies = importCopies
@@ -330,6 +334,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         Thread { copies.forEach { File(it.path).delete() } }.start()
         report.message?.let { if (message == null) message = it }
         report.open?.let { open(it) }
+        showItem = report.show
         changed()
     }
 

@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -84,12 +85,14 @@ import io.github.artcraftandroid.tooncraft.core.ProgressSheet
 import io.github.artcraftandroid.tooncraft.core.ViewMode
 import io.github.artcraftandroid.tooncraft.core.alertLayout
 import io.github.artcraftandroid.tooncraft.core.alertSizes
+import io.github.artcraftandroid.tooncraft.core.contentHeight
 import io.github.artcraftandroid.tooncraft.core.coreVersion
 import io.github.artcraftandroid.tooncraft.core.descriptionFrame
 import io.github.artcraftandroid.tooncraft.core.gridLayout
 import io.github.artcraftandroid.tooncraft.core.headerPositions
 import io.github.artcraftandroid.tooncraft.core.headerTextWidths
 import io.github.artcraftandroid.tooncraft.core.projectsSizes
+import io.github.artcraftandroid.tooncraft.core.scrollBetween
 import io.github.artcraftandroid.tooncraft.core.selectBarLayout
 import io.github.artcraftandroid.tooncraft.core.thumbFrame
 import io.github.artcraftandroid.tooncraft.core.viewPopoverHeight
@@ -217,15 +220,22 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         val areaTop = top + z.listTop
         val grid = gridLayout(w)
         val columns = grid.columns.toInt().coerceAtLeast(1)
-        val contentH = when (view.view) {
-            ViewMode.GRID -> {
-                val rows = (view.items.size + columns - 1) / columns
-                z.gridTop - z.listTop + rows * grid.pitch - (grid.pitch - Projects.CELL_HEIGHT) + z.bottomInset
-            }
-            ViewMode.LIST -> view.items.size * z.listRow
-        }
+        val contentH = contentHeight(w, view.view == ViewMode.LIST, view.items.size.toUInt())
         // what a drag is over: the open folder's title, a cell, the ground among them, or nothing
         val density = LocalDensity.current.density
+        // a project an Import made scrolls into sight, as the core says
+        LaunchedEffect(vm.showItem) {
+            val id = vm.showItem ?: return@LaunchedEffect
+            vm.showItem = null
+            val from = scroll.value / density
+            val to = lib.scrollToItem(id, w, h - areaTop - barH, from) ?: return@LaunchedEffect
+            val began = withFrameNanos { it }
+            while (true) {
+                val at = withFrameNanos { now -> scrollBetween(from, to, (now - began) / 1e9f) }
+                scroll.scrollTo((at * density).toInt())
+                if (at == to) break
+            }
+        }
         fun dropTarget(at: Offset): DropTarget =
             lib.dropTarget(w, h - areaTop - barH, at.x, at.y - scroll.value / density, scroll.value / density)
         fun now() = android.os.SystemClock.uptimeMillis() / 1000.0

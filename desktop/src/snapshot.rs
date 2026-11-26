@@ -114,9 +114,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         state.slider_preview = Some(crate::slider_preview::PreviewUi::new(strength, r, !strength));
         state.popover = Some(crate::ui::Popover::SliderPreview);
     }
-    // `colour-gradient`: a hexagon's path layer filled with a linear gradient (red, a middle stop,
+    // `gradient-picker`: a hexagon's path layer filled with a linear gradient (red, a middle stop,
     // black), the colour popover open over it with the gizmo on the canvas
-    if scene == "colour-gradient" {
+    if scene == "gradient-picker" {
         session.add_shape(tooncraft_core::ShapePreset::Hexagon);
         session.set_colour(0xE5_43_2B);
         session.set_colour_kind(tooncraft_core::editor::gradients::ColourKind::Linear);

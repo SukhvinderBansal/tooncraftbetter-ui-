@@ -210,3 +210,20 @@ fn swapping_swatches_swaps_a_gradient_whole_and_wells_show_its_colours() {
     e.tap_tool(Tool::Brush);
     assert!(e.well_gradient(true).is_empty());
 }
+
+#[test]
+fn a_new_shapes_fill_takes_a_gradient_and_its_new_stop_takes_the_colour_picked() {
+    let s = crate::Session::with_canvas(400, 300, 24);
+    s.add_shape(crate::ShapePreset::Hexagon);
+    s.set_colour(0xE5_43_2B);
+    assert!(s.set_colour_kind(ColourKind::Linear));
+    let f = s.colour_fill().unwrap();
+    assert_eq!(f.stops.iter().map(|st| (st.colour, st.at)).collect::<Vec<_>>(), [(0xE5432B, 0.0), (0, 1.0)]);
+    assert!(s.add_gradient_stop(0.4));
+    let f = s.colour_fill().unwrap();
+    assert_eq!((f.stops.len(), f.selected), (3, 1));
+    assert_ne!(f.stops[1].colour, 0, "{:?}", f.stops);
+    s.set_colour(0xF2_C9_4C);
+    let f = s.colour_fill().unwrap();
+    assert_eq!(f.stops[1].colour, 0xF2C94C, "{:?}", f.stops);
+}

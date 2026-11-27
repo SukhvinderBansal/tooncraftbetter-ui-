@@ -77,6 +77,26 @@ pub fn fill_picture(colour: Rgba) -> Raster {
     r
 }
 
+/// `pixels` laid over a picture of its size filled with `paper`'s colour (a [`fill_picture`]):
+/// what a symbol layer's own effects run over while its clip's paper fills everything round it
+/// (the effects then work on the paper too, within the layer's picture).
+pub fn over_paper(pixels: &Raster, paper: &Raster) -> Raster {
+    let colour = paper.pixel(1, 1);
+    let tile = std::sync::Arc::new(crate::raster::Tile {
+        px: colour.repeat(crate::raster::TILE_BYTES / 4).into_boxed_slice(),
+        version: crate::raster::next_version(),
+    });
+    let mut out = Raster::new(pixels.width(), pixels.height());
+    let (cols, rows) = out.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            out.set_tile(tx, ty, Some(tile.clone()));
+        }
+    }
+    out.composite_over(pixels, 1.0);
+    out
+}
+
 /// Whether symbol clip `clip`'s paper shows where it is drawn for a symbol layer at its frame
 /// `frame`: shown and included in symbols; and whether it then fills everything round the symbol
 /// (infinite, drawn without a camera) rather than its page or its camera's frame.
@@ -844,6 +864,39 @@ mod tests {
         // hidden: none
         p.symbols[0].clip.background_visible = false;
         assert_eq!(shown(&p), (vec![255, 0, 0, 255], vec![255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_symbols_own_effects_run_over_the_paper_that_fills_everything_round_it() {
+        let mut p = Project::new("s", 8, 8, 24);
+        let mut back = p.new_animation_layer("Back");
+        back.drawings[0].layers[0].pixels.paste(0, 0, 8, 8, &[255, 0, 0, 255].repeat(64));
+        p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(1, 1, 1, 1, &[0, 255, 0, 255]);
+        p.scenes[0].layers.push(back);
+        let mut clip = p.scenes[0].clone();
+        p.symbol_from_drawing(&mut clip, (8, 8), 0, 0).unwrap();
+        p.scenes[0] = clip;
+        // its clip's paper white, infinite and included: it covers the red
+        p.symbols[0].clip.background_in_symbols = true;
+        let shown = |p: &Project| {
+            let c = p.with_symbols_at(&p.scenes[0], 1, (8, 8));
+            let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+            let f = render::frame(&c, &p.file, 1, (8, 8), 8, 8, Resampling::Nearest, cap);
+            let at = |x: usize, y: usize| f[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].to_vec();
+            (at(1, 1), at(5, 5))
+        };
+        assert_eq!(shown(&p), (vec![0, 255, 0, 255], vec![255, 255, 255, 255]));
+        // a chroma key on the symbol keyed to white takes its paper away too: the red shows
+        let id = p.new_id();
+        let mut key = crate::effects::Effect::new(id, crate::effects::CHROMA_KEY);
+        key.kind = crate::effects::EffectKind::ChromaKey { colour: Rgba::WHITE, threshold: 0.12, feathering: 0.0 };
+        p.scenes[0].layers[0].drawings[0].layers[0].effects.push(key);
+        assert_eq!(shown(&p), (vec![0, 255, 0, 255], vec![255, 0, 0, 255]));
+        // the picture its effects run over: the paper's colour under the symbol's own
+        let pixels = &p.with_symbols_at(&p.scenes[0], 1, (8, 8)).layers[0].drawings[0].layers[0];
+        let paper = pixels.symbol.as_ref().and_then(|u| u.fills.clone()).unwrap();
+        let under = over_paper(&pixels.pixels, &paper);
+        assert_eq!((under.pixel(1, 1), under.pixel(6, 6)), ([0, 255, 0, 255], [255, 255, 255, 255]));
     }
     #[test]
     fn create_symbol_on_rows_puts_one_row_of_their_name_where_they_were() {

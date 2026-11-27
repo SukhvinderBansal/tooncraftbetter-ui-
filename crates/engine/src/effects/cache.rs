@@ -284,6 +284,19 @@ impl EffectCache {
         let layer = |l: &'a DrawingLayer| {
             // a layer showing its own pixels can be drawn again from its shapes or text
             let own = self.get(l.id);
+            // a symbol whose clip's paper fills everything: that paper under it (its own effects'
+            // picture holds it already)
+            if let Some(paper) = l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| own.is_none()) {
+                let m = crate::symbol::FILL_EVERYWHERE;
+                let under: Shown<'a> = (paper, 1.0, m, BlendMode::Normal, None);
+                let over: Shown<'a> =
+                    (&l.pixels, 1.0, self.world(row, l, time, local, fps, true), BlendMode::Normal, None);
+                return crate::layered::grouped(
+                    l.blend,
+                    l.opacity_at(local),
+                    vec![Layered::One(under), Layered::One(over)],
+                );
+            }
             let redraw = match own {
                 Some(_) => None,
                 None => l
@@ -462,6 +475,9 @@ impl EffectCache {
                 continue;
             }
             live.insert(l.id);
+            // a symbol whose clip's paper fills everything round it: its effects run over that
+            // paper too (within its picture), the paper's colour part of what they're made from
+            let paper = l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| !effects.is_empty());
             // the effects work in the layer's own space; a shadow in global space reads its turn
             // and scale
             let m = self.world(row, l, time, local, fps, true);
@@ -469,8 +485,14 @@ impl EffectCache {
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
             let place = (Masking::default(), 0, 0, false, true);
-            let key = Key { sources: vec![(fingerprint(&l.pixels), 0, bits(linear), place)], effects, cap, bend };
+            let mut sources = vec![(fingerprint(&l.pixels), 0, bits(linear), place)];
+            if let Some(p) = paper {
+                sources.push((vec![u64::from(u32::from_le_bytes(p.pixel(1, 1)))], 1, [0; 6], place));
+            }
+            let key = Key { sources, effects, cap, bend };
             if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
+                let papered = paper.map(|p| crate::symbol::over_paper(&l.pixels, p));
+                let own = papered.as_ref().unwrap_or(&l.pixels);
                 let size = (l.pixels.width(), l.pixels.height());
                 let bent =
                     key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|b| bones::vector::bent_art(l.shapes()?, b));
@@ -483,7 +505,7 @@ impl EffectCache {
                 let made = match (art, text) {
                     (None, None) => {
                         let shaped = bent.as_ref().map(|art| art.render(size.0, size.1));
-                        let made = render::apply(shaped.as_ref().unwrap_or(&l.pixels), &key.effects, cap, linear);
+                        let made = render::apply(shaped.as_ref().unwrap_or(own), &key.effects, cap, linear);
                         match &key.bend {
                             Some(bend) if l.is_pixel() => {
                                 bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), bend).or(made)

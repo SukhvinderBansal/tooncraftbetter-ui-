@@ -388,8 +388,10 @@ pub fn frame_stack_of<'a>(
             let back = back_map(world);
             let pixels = fx.and_then(|fx| fx.get(l.id)).unwrap_or(&l.pixels);
             let opacity = l.opacity_at(local);
-            match l.symbol.as_ref().and_then(|u| u.fills.as_ref()) {
-                // a symbol whose clip's paper fills everything: that paper under it
+            let effected = fx.and_then(|fx| fx.get(l.id)).is_some();
+            match l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| !effected) {
+                // a symbol whose clip's paper fills everything: that paper under it (its own
+                // effects' picture holds it already)
                 Some(paper) => {
                     let under = (paper, 1.0, back_map(crate::symbol::FILL_EVERYWHERE), BlendMode::Normal);
                     let over = (pixels, 1.0, back, BlendMode::Normal);

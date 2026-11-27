@@ -67,7 +67,13 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
             let opacity = layer.opacity_at(local);
             let matrix = fx.world(row, layer, time, local, clip.fps, true).then(view);
             let blend = layer.blend.mode();
-            let fills = layer.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| opacity > 0.0);
+            // a symbol whose clip's paper fills everything: that paper under it (its own effects'
+            // picture holds it already)
+            let fills = layer
+                .symbol
+                .as_ref()
+                .and_then(|u| u.fills.as_ref())
+                .filter(|_| opacity > 0.0 && fx.get(layer.id).is_none());
             let part = match fx.get(layer.id) {
                 _ if opacity <= 0.0 => None,
                 Some(pixels) => Some(Part { pixels, vector: None, opacity, blend, matrix }),

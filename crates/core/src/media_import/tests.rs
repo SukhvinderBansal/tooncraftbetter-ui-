@@ -297,3 +297,48 @@ fn a_psd_from_the_library_goes_into_the_open_clip_as_one_undo_step() {
     assert_eq!(report.failed, ["Bad.psd: the file is damaged, or isn't a PSD the app reads"]);
     assert!(crate::library_import::library_import_endings(false).contains(&"psd".to_owned()));
 }
+
+#[test]
+fn a_project_file_comes_into_the_open_project_whole_and_the_library_stays_open() {
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("project");
+    // a project of the open one's size and rate: a scene with a row, a clip in a folder
+    let (w, h, fps) = s.edit(|e| (e.project.width, e.project.height, e.project.scenes[0].fps));
+    let mut src = tooncraft_engine::project::Project::new("Other", w, h, fps);
+    src.scenes[0].layers[0].name = "Theirs".to_owned();
+    let clip = src.new_clip("Walk", (w, h), fps);
+    let f = src.new_folder("Moves", None, 1);
+    src.move_to_folder(&[tooncraft_engine::folders::FolderItem::Clip(clip)], Some(f), 1);
+    let bytes = tooncraft_engine::projfile::write(&src, &Default::default(), 0).unwrap();
+    s.open_clip_library();
+    let scenes = s.edit(|e| e.project.scenes.len());
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Other.tsproj", &bytes)]));
+    let report = done(&s);
+    assert_eq!((report.clips, report.close_library), (2, false), "{:?}", report.failed);
+    assert!(report.failed.is_empty());
+    s.edit(|e| {
+        // its scene after ours, its clip and folder; nothing in the open scene
+        assert_eq!(e.project.scenes.len(), scenes + 1);
+        assert_eq!(e.project.scenes.last().unwrap().layers[0].name, "Theirs");
+        assert!(e.project.symbols.iter().any(|s| s.clip.name == "Walk"));
+        assert!(e.project.folders.iter().any(|f| f.name == "Moves"));
+        // and saved: read back the same
+        let saved = tooncraft_engine::projfile::write(&e.project, &Default::default(), 0).unwrap();
+        let back = tooncraft_engine::projfile::read(&saved).unwrap().project;
+        assert_eq!(back.scenes.len(), scenes + 1);
+        assert_eq!(back.scenes.last().unwrap().layers[0].name, "Theirs");
+        let walk = back.symbols.iter().find(|s| s.clip.name == "Walk").unwrap().clip.id;
+        let moves = back.folders.iter().find(|f| f.name == "Moves").unwrap();
+        assert_eq!(moves.children, [tooncraft_engine::folders::FolderItem::Clip(walk)]);
+    });
+    assert_eq!(row_names(&s), ["Layer 1"]);
+    // one undo takes it all out
+    assert!(s.edit(|e| e.undo()));
+    assert_eq!(s.edit(|e| e.project.scenes.len()), scenes);
+    assert!(s.edit(|e| e.project.folders.is_empty()));
+    // a damaged file: told, nothing taken
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Broken.tsproj", &bytes[..bytes.len() / 2])]));
+    let report = done(&s);
+    assert_eq!(report.clips, 0);
+    assert!(report.failed[0].contains(crate::library_import::UNREADABLE_PROJECT), "{:?}", report.failed);
+}

@@ -29,6 +29,7 @@ pub mod lift;
 pub mod liquify;
 pub mod markers;
 pub mod mask;
+pub mod merge;
 pub mod moves;
 pub mod onion;
 pub mod paint;

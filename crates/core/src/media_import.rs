@@ -9,6 +9,11 @@
 //! read), and Cancel. Cancel stops the import before its next block or file: the files read before
 //! it go in, the one being read and those after it don't, and nothing is told.
 //!
+//! A project file picked in the Library is taken into the open project whole (see
+//! [`tooncraft_engine::merge`]): its clips (its scenes too, after the open project's own when the
+//! canvas size and frame rate are the same), videos, sounds and folders, its folders and loose
+//! items in the Library's open folder; nothing goes into the open clip and the Library stays open.
+//!
 //! From the Library, one file picked goes into the open clip as well (a movie's clip as a symbol,
 //! a sound on a new sound row, a picture as Add Layer › Image puts it) and the Library closes;
 //! several stay in the Library alone (but still pictures with Settings' Import Images as Symbols
@@ -74,6 +79,7 @@ pub const IMPORTING_IMAGE: &str = "Importing Image";
 pub const IMPORTING_GIF: &str = "Importing GIF";
 pub const IMPORTING_SEQUENCE: &str = "Importing Image Sequence";
 pub const IMPORTING_PSD: &str = "Importing PSD";
+pub const IMPORTING_PROJECT: &str = "Importing Project";
 
 /// The sheet's title for an import as a whole.
 fn import_title(target: ImportFor) -> &'static str {
@@ -142,6 +148,7 @@ pub(crate) enum Taken {
     Brushes(String, Vec<u8>),
     Palette(Vec<u8>),
     Psd(String, Vec<u8>),
+    Project(String, Vec<u8>),
 }
 
 fn ending(name: &str) -> String {
@@ -238,6 +245,11 @@ fn take(
             Taken::Palette(bytes)
         });
     }
+    if target == ImportFor::Library && end == crate::library_import::PROJECT_ENDING {
+        nested(IMPORTING_PROJECT);
+        let bytes = read_file(job, &f.path, base, share)?;
+        return Ok(Taken::Project(f.name.clone(), bytes));
+    }
     if target == ImportFor::Library && crate::psd_import::PSD_ENDINGS.contains(&end.as_str()) {
         nested(IMPORTING_PSD);
         let bytes = read_file(job, &f.path, base, share)?;
@@ -252,7 +264,6 @@ fn take(
         Ok(p) => Ok(Taken::Picture(f.name.clone(), p)),
         Err(why) => Err(match end.as_str() {
             "ttf" | "otf" => "fonts can't be taken into the Library".to_owned(),
-            "tsproj" => "projects open from the projects screen".to_owned(),
             _ => why,
         }),
     }
@@ -293,9 +304,11 @@ pub(crate) fn gather(
 }
 
 impl Session {
-    /// What `taken` (of `files` picked) holds put in for `target`; `report` told of it.
-    fn put_in(&self, target: ImportFor, files: usize, taken: Vec<Taken>, report: &mut ImportReport) {
+    /// What `taken` (of `files` picked) holds put in for `target`; `report` told of it. How many
+    /// project files were taken in (the Library stays open for them).
+    fn put_in(&self, target: ImportFor, files: usize, taken: Vec<Taken>, report: &mut ImportReport) -> u32 {
         let as_symbols = self.with(|st| st.prefs.on(Pref::ImagesAsSymbols));
+        let mut projects = 0;
         let mut pictures = Vec::new();
         let (mut movies, mut sounds) = (Vec::new(), Vec::new());
         for t in taken {
@@ -310,6 +323,16 @@ impl Session {
                 Taken::Palette(bytes) => match self.import_palette(bytes) {
                     Ok(_) => report.others += 1,
                     Err(e) => report.failed.push(e.to_string()),
+                },
+                // into the open project whole, each one an undo step
+                Taken::Project(name, bytes) => match self.edit(|e| e.import_project_file(&bytes)) {
+                    Ok(m) => {
+                        projects += 1;
+                        report.clips += u32::try_from(m.scenes + m.clips).unwrap_or(u32::MAX);
+                        report.videos += u32::try_from(m.videos).unwrap_or(u32::MAX);
+                        report.sounds += u32::try_from(m.sounds).unwrap_or(u32::MAX);
+                    }
+                    Err(why) => report.failed.push(format!("{name}: {why}")),
                 },
                 // into the open clip, each one an undo step
                 Taken::Psd(name, bytes) => {
@@ -380,6 +403,7 @@ impl Session {
                 }
             }
         }
+        projects
     }
 }
 
@@ -442,7 +466,7 @@ impl Session {
         let gathered = job.gathered.lock().take()?;
         self.with(|st| st.import = None);
         let mut report = ImportReport::default();
-        self.put_in(job.target, job.files, gathered.taken, &mut report);
+        let projects = self.put_in(job.target, job.files, gathered.taken, &mut report);
         // one alert: the first file that wasn't taken (none when that was Cancel's)
         let stopped = job.cancelled() && gathered.failed.is_none();
         let first = if stopped { None } else { gathered.failed.or_else(|| report.failed.first().cloned()) };
@@ -451,6 +475,7 @@ impl Session {
             && job.files == 1
             && report.failed.is_empty()
             && !job.cancelled()
+            && projects == 0
             && report.clips + report.videos + report.sounds + report.others > 0;
         Some(report)
     }

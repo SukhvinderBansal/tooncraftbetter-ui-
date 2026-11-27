@@ -43,7 +43,7 @@ impl Folder {
         Folder { id, name: name.to_owned(), modified: now_ms, created: now_ms.div_euclid(1000), children: Vec::new() }
     }
 
-    fn put(&mut self, item: FolderItem, now_ms: i64) {
+    pub(crate) fn put(&mut self, item: FolderItem, now_ms: i64) {
         if !self.children.contains(&item) {
             self.children.push(item);
             self.modified = now_ms;
@@ -66,7 +66,7 @@ impl Project {
         self.folders.iter().find(|f| f.id == id)
     }
 
-    fn folder_mut(&mut self, id: Id) -> Option<&mut Folder> {
+    pub(crate) fn folder_mut(&mut self, id: Id) -> Option<&mut Folder> {
         self.folders.iter_mut().find(|f| f.id == id)
     }
 

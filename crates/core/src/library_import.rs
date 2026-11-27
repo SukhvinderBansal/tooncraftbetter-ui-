@@ -37,6 +37,10 @@ pub const PICTURE_ENDINGS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bm
 /// The brushes and palettes it hands on.
 pub const BRUSH_ENDINGS: [&str; 3] = ["tsbrush", "tsbrushes", "abr"];
 pub const PALETTE_ENDINGS: [&str; 2] = ["palette", "json"];
+/// The app's own project files (taken into the open project whole).
+pub const PROJECT_ENDING: &str = "tsproj";
+/// Why a project file wasn't taken in.
+pub const UNREADABLE_PROJECT: &str = "it couldn't be read as a project";
 
 /// The widest or tallest picture read (larger ones are refused before they are decoded); what is
 /// over the canvas's own limit is shrunk to fit it.
@@ -64,6 +68,7 @@ pub fn library_import_endings(photos: bool) -> Vec<String> {
         endings.extend(BRUSH_ENDINGS);
         endings.extend(PALETTE_ENDINGS);
         endings.extend(crate::psd_import::PSD_ENDINGS);
+        endings.push(PROJECT_ENDING);
     }
     endings.into_iter().map(str::to_owned).collect()
 }

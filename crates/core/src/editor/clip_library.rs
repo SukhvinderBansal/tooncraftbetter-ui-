@@ -298,6 +298,22 @@ impl Editor {
             .collect()
     }
 
+    /// Project file `bytes` taken into the open project whole (see [`tooncraft_engine::merge`]),
+    /// its folders and loose items into the Library's open folder: one undo step. What came in;
+    /// why not when the file can't be read as a project.
+    pub(crate) fn import_project_file(&mut self, bytes: &[u8]) -> Result<tooncraft_engine::merge::Merged, String> {
+        let opened = tooncraft_engine::projfile::read(bytes)
+            .map_err(|_| crate::library_import::UNREADABLE_PROJECT.to_owned())?;
+        let (into, now) = (self.open_folder(), crate::unix_now_ms());
+        let mut merged = tooncraft_engine::merge::Merged::default();
+        self.step(|e| {
+            merged = e.project.merge(opened.project, into, now);
+            true
+        });
+        self.forget_symbol_pictures();
+        Ok(merged)
+    }
+
     /// The folder open in the Library: the last one opened, while it is there (else the root).
     pub(crate) fn open_folder(&self) -> Option<Id> {
         self.clip_library.open.last().copied().filter(|f| self.project.folder(*f).is_some())

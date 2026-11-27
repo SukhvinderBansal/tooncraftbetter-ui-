@@ -25,7 +25,7 @@ pub mod zip;
 
 use std::path::Path;
 
-pub use ids::{FileIds, Kind, is_clip_name, random_uuid};
+pub use ids::{FileIds, Kind, is_clip_name, is_plain, random_uuid};
 pub use json::{date, parse_date};
 pub use zip::{ZipReader, ZipWriter};
 
@@ -238,6 +238,24 @@ pub fn read(bytes: &[u8]) -> Result<Opened, Error> {
 /// picture standing for it, nothing of its scenes.
 pub fn peek(bytes: &[u8]) -> Result<Summary, Error> {
     read::summary(&zip_source(bytes)?)
+}
+
+/// The UUID a project file keeps its project under (its archive's top folder), as far as the file
+/// still shows it: from the archive's list, or else (a damaged archive) from its first entry's own
+/// header. None when neither names a plain folder.
+pub fn folder_uuid(bytes: &[u8]) -> Option<String> {
+    let top = |name: &str| name.split_once('/').map(|(t, _)| t).filter(|t| is_plain(t)).map(str::to_owned);
+    if let Some(found) =
+        zip::ZipReader::new(bytes).and_then(|zip| zip.names().filter(|n| !n.starts_with("__MACOSX/")).find_map(&top))
+    {
+        return Some(found);
+    }
+    // a local header: its mark, then the name's length at 26 and the name from 30
+    if bytes.get(..4)? != b"PK\x03\x04" {
+        return None;
+    }
+    let len = usize::from(u16::from_le_bytes([*bytes.get(26)?, *bytes.get(27)?]));
+    top(std::str::from_utf8(bytes.get(30..30 + len)?).ok()?)
 }
 
 /// The project folder in an archive.

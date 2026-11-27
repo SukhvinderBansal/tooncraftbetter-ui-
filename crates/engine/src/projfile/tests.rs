@@ -3661,3 +3661,20 @@ fn frame_markers_are_written_and_read_back() {
     let older = with_clip_record(&bytes, |c| c["v"] = json!(3));
     assert!(read(&older).unwrap().project.scenes[0].markers.is_empty());
 }
+
+#[test]
+fn a_damaged_project_file_still_names_its_uuid_by_its_first_entry() {
+    let (p, state) = sample();
+    let bytes = write(&p, &state, NOW).unwrap();
+    assert_eq!(folder_uuid(&bytes).as_deref(), Some(p.file.project.as_str()));
+    // cut short: no list at its end, the first entry's header still names the folder
+    let cut = &bytes[..200.min(bytes.len())];
+    assert!(read(cut).is_err());
+    assert_eq!(folder_uuid(cut).as_deref(), Some(p.file.project.as_str()));
+    // its header gone too, or never a project's
+    assert_eq!(folder_uuid(&bytes[..20]), None);
+    assert_eq!(folder_uuid(b"not a project"), None);
+    let mut zip = ZipWriter::new(NOW);
+    zip.file("loose.txt", b"x");
+    assert_eq!(folder_uuid(&zip.finish()), None, "no folder");
+}

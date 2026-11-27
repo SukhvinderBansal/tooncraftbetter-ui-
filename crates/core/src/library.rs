@@ -25,6 +25,9 @@ use tooncraft_engine::psdfile::build::Progress;
 
 use crate::{FileError, Thumbnail, unix_now_ms, write_whole};
 
+mod damaged;
+pub use damaged::{DamagedMenu, DamagedPlace, RestoreOutcome, damaged_notice_seconds, damaged_popover_place};
+
 /// The library's own settings, beside the projects.
 const SETTINGS: &str = ".library";
 /// Where earlier versions kept deleted projects for a while (emptied now; hidden from the screen).
@@ -134,6 +137,8 @@ pub enum TapOutcome {
     OpenedFolder,
     /// In select mode: the cell was checked or unchecked.
     Toggled,
+    /// A damaged project's cell: its popover opens (see [`ProjectLibrary::damaged_menu`]).
+    DamagedMenu,
     Nothing,
 }
 
@@ -525,6 +530,8 @@ struct Inner {
     /// When each project made while the library is open was made, to the millisecond (its file
     /// keeps whole seconds), by its id.
     made: BTreeMap<String, i64>,
+    /// Where the projects' backups are kept (see [`crate::backup`]).
+    backups: PathBuf,
 }
 
 /// The projects in a folder, for the projects screen.
@@ -1173,7 +1180,7 @@ impl ProjectLibrary {
         }
         let settings = std::fs::read(root.join(SETTINGS)).map(|b| Settings::read(&b)).unwrap_or_default();
         let mut inner = Inner {
-            root,
+            root: root.clone(),
             folder: Vec::new(),
             search: String::new(),
             selecting: false,
@@ -1184,6 +1191,7 @@ impl ProjectLibrary {
             drag: None,
             clock: 0,
             made: BTreeMap::new(),
+            backups: crate::backup::folder_beside(&root),
         };
         inner.take_in_former_project();
         inner.put_in_demo();
@@ -1276,7 +1284,7 @@ impl ProjectLibrary {
                 Some(path) => TapOutcome::OpenProject { path },
                 None => TapOutcome::Nothing,
             },
-            ItemKind::Damaged => TapOutcome::Nothing,
+            ItemKind::Damaged => TapOutcome::DamagedMenu,
         }
     }
 
@@ -1314,17 +1322,21 @@ impl ProjectLibrary {
         true
     }
 
-    /// Edit in the select bar: the one checked project, to open in the editor.
-    pub fn edit_selected(&self) -> Option<String> {
+    /// Edit in the select bar, as a tap on the one checked item: a project to open in the editor,
+    /// or a damaged project's popover (select mode staying).
+    pub fn edit_selected(&self) -> TapOutcome {
         let mut st = self.inner.lock();
         let picked = st.selected_items();
-        let [one] = picked.as_slice() else { return None };
-        if one.kind != ItemKind::Project {
-            return None;
+        let [one] = picked.as_slice() else { return TapOutcome::Nothing };
+        match one.kind {
+            ItemKind::Project => {
+                let id = one.id.clone();
+                st.leave_select_mode();
+                st.opened(&id).map_or(TapOutcome::Nothing, |path| TapOutcome::OpenProject { path })
+            }
+            ItemKind::Damaged => TapOutcome::DamagedMenu,
+            ItemKind::Folder => TapOutcome::Nothing,
         }
-        let id = one.id.clone();
-        st.leave_select_mode();
-        st.opened(&id)
     }
 
     /// The one checked item, for Rename in the select bar.
@@ -2160,7 +2172,7 @@ mod tests {
         l.set_selecting(true);
         l.tap(id.clone());
         assert_eq!(l.selected_one().map(|i| i.name), Some("Three".to_owned()));
-        let path = l.edit_selected().unwrap();
+        let TapOutcome::OpenProject { path } = l.edit_selected() else { panic!("Edit opens it") };
         assert!(path.ends_with("Three.tsproj"));
         assert!(!l.view().selecting);
         // delete: the alert names the one item (several: the selected projects), select mode ends
@@ -2323,7 +2335,7 @@ mod tests {
         let mut kinds: Vec<(ItemKind, String)> = l.view().items.iter().map(|i| (i.kind, i.name.clone())).collect();
         kinds.sort_by(|a, b| a.1.cmp(&b.1));
         assert_eq!(kinds, [(ItemKind::Damaged, "Corrupted".to_owned()), (ItemKind::Project, "Unnamed".to_owned())]);
-        assert_eq!(l.tap("Broken.tsproj".into()), TapOutcome::Nothing);
+        assert_eq!(l.tap("Broken.tsproj".into()), TapOutcome::DamagedMenu);
         assert!(l.thumbnail("Broken.tsproj".into(), 8, 8).is_none());
         // imports: a project file in the open folder, under its name; the same project again gets an
         // id of its own; what isn't a project, a brush or a font is refused

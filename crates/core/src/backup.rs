@@ -241,6 +241,11 @@ pub fn backup_card_layout(top: f32, crumb: bool, light: bool) -> BackupCard {
     }
 }
 
+/// The folder the backups go in: beside the app's folder `dir` (its settings' or its projects').
+pub(crate) fn folder_beside(dir: &Path) -> PathBuf {
+    dir.with_file_name("Backup")
+}
+
 /// The folder of backups of the project named `name` with UUID `id`, in `backups`.
 pub(crate) fn folder_for(backups: &Path, name: &str, id: &str) -> PathBuf {
     let stem = crate::library::safe_stem(&format!("{name} ({id})"));

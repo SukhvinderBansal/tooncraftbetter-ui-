@@ -28,7 +28,7 @@ impl State {
 
     /// The folder backups go in: beside the settings' folder.
     fn backups_dir(&self) -> Option<PathBuf> {
-        Some(self.settings_dir.as_ref()?.with_file_name("Backup"))
+        Some(backup::folder_beside(self.settings_dir.as_ref()?))
     }
 }
 

@@ -344,10 +344,14 @@ internal fun SettingRow(
                 ) {
                     val u = density
                     val r = 15f * u
-                    // a checker's halves under the colour, so its alpha shows
-                    drawCircle(Color.White, r)
-                    drawArc(rgb(0xC8C8C8u), 45f, 180f, true, Offset(center.x - r, center.y - r), Size(2 * r, 2 * r))
-                    drawCircle(Color(k.r.coerceIn(0f, 1f), k.g.coerceIn(0f, 1f), k.b.coerceIn(0f, 1f), k.a.coerceIn(0f, 1f)), r)
+                    if (k.stops.isEmpty()) {
+                        // a checker's halves under the colour, so its alpha shows
+                        checkerDisc(r)
+                        drawCircle(Color(k.r.coerceIn(0f, 1f), k.g.coerceIn(0f, 1f), k.b.coerceIn(0f, 1f), k.a.coerceIn(0f, 1f)), r)
+                    } else {
+                        // a gradient: its colours evenly spaced across the well at 45°, over the checker
+                        gradientWell(k.stops, r, checker = true)
+                    }
                     drawCircle(rgb(t.fieldBorder), r, style = Stroke(u))
                 }
             }

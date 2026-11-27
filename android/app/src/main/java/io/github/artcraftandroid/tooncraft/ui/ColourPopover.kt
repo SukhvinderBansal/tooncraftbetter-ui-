@@ -30,7 +30,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -196,7 +198,7 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
     when (view.tab) {
         ColourTab.WHEEL -> {
             Wheel(s, vm, left, top, shift)
-            Recent(s, vm, state.recent, left, top)
+            Recent(s, vm, state, left, top)
             CurrentPalette(s, vm, view, left, top, onHold)
         }
         ColourTab.VALUES -> {
@@ -206,7 +208,7 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
         ColourTab.PALETTES -> Palettes(s, vm, left, top, renaming, { renaming = null }, { p, at -> menu = p to at }, onHold)
         else -> {
             Classic(s, vm, state, left, top, shift)
-            Recent(s, vm, state.recent, left, top)
+            Recent(s, vm, state, left, top)
             CurrentPalette(s, vm, view, left, top, onHold)
         }
     }
@@ -307,9 +309,10 @@ private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: F
     }
 }
 
-/** The recent colours: the title, the strip, the first ten (newest first); a tap takes one. */
+/** The recent colours: the title, the strip, the first ten (newest first; a gradient's colours corner to corner); a tap takes one. */
 @Composable
-private fun Recent(s: Session, vm: CanvasViewModel, recent: List<UInt>, left: Float, top: Float) {
+private fun Recent(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float) {
+    val recent = state.recent
     val z = ColourLook.z
     TextAt(left + z.left, top + z.recentMid, "Recent", z.titleSize, rgb(Look.theme.secondaryLabel))
     val shape = RoundedCornerShape(z.gridRadius.dp)
@@ -322,10 +325,12 @@ private fun Recent(s: Session, vm: CanvasViewModel, recent: List<UInt>, left: Fl
             topEnd = if (i == COLUMNS - 1) r else 0.dp,
             bottomEnd = if (i == COLUMNS - 1) r else 0.dp,
         )
+        val stops = state.recentStops.getOrNull(i).orEmpty()
+        val ground = if (stops.isEmpty()) Modifier.background(rgb(colour), cell) else Modifier.clip(cell).drawBehind { gradientCell(stops, Offset.Zero, size) }
         Box(
             Modifier.offset((left + z.left + i * z.cell).dp, (top + z.recentTop).dp).size(z.cell.dp, z.recentHeight.dp)
-                .background(rgb(colour), cell).clickable {
-                    s.setColour(colour)
+                .then(ground).clickable {
+                    s.tapRecentColour(i.toUInt())
                     vm.changed()
                 },
         )
@@ -338,7 +343,8 @@ private fun Recent(s: Session, vm: CanvasViewModel, recent: List<UInt>, left: Fl
  * parent's units), and a colour held and then dragged onto another slot moves there.
  */
 @Composable
-private fun PaletteGrid(s: Session, vm: CanvasViewModel, palette: UInt, slots: List<UInt?>, x: Float, y: Float, onHold: (UInt, UInt, Offset) -> Unit) {
+private fun PaletteGrid(s: Session, vm: CanvasViewModel, palette: UInt, view: PaletteView, x: Float, y: Float, onHold: (UInt, UInt, Offset) -> Unit) {
+    val slots = view.slots
     val z = ColourLook.z
     val cell = z.cell
     val current by rememberUpdatedState(slots)
@@ -406,7 +412,12 @@ private fun PaletteGrid(s: Session, vm: CanvasViewModel, palette: UInt, slots: L
                 val colour = rgb(slots.getOrNull(i) ?: z.emptySlot)
                 val o = Offset(col * c, row * c)
                 val corner = i == 0 || i == COLUMNS - 1 || i == COLUMNS * (ROWS - 1) || i == COLUMNS * ROWS - 1
-                if (corner) {
+                val stops = view.stops.getOrNull(i).orEmpty()
+                if (stops.isNotEmpty()) {
+                    // a gradient: its colours corner to corner, rounded with the grid's corner
+                    val round = { k: Int -> if (i == k) r else CornerRadius.Zero }
+                    gradientCell(stops, o, Size(c, c), listOf(round(0), round(COLUMNS - 1), round(COLUMNS * ROWS - 1), round(COLUMNS * (ROWS - 1))))
+                } else if (corner) {
                     // rounded, then squared off on the sides away from the grid's corner
                     drawRoundRect(colour, o, Size(c, c), r)
                     drawRect(colour, Offset(if (col == 0) o.x + c / 2f else o.x, o.y), Size(c / 2f, c))
@@ -429,7 +440,7 @@ private fun PaletteGrid(s: Session, vm: CanvasViewModel, palette: UInt, slots: L
 private fun CurrentPalette(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float, onHold: (UInt, UInt, Offset) -> Unit) {
     val z = ColourLook.z
     TextAt(left + z.left, top + z.paletteMid, view.palette.name, z.titleSize, rgb(Look.theme.secondaryLabel))
-    PaletteGrid(s, vm, view.currentPalette, view.palette.slots, left + z.left, top + z.paletteTop, onHold)
+    PaletteGrid(s, vm, view.currentPalette, view.palette, left + z.left, top + z.paletteTop, onHold)
 }
 
 /** Wheel: the ring of hues round the triangle (white, the hue and black at its corners). */
@@ -656,7 +667,7 @@ private fun PaletteCell(
             }
         }
     }
-    PaletteGrid(s, vm, i, palette.slots, z.left, gridTop, onHold)
+    PaletteGrid(s, vm, i, palette, z.left, gridTop, onHold)
 }
 
 /** A palette's menu left of its "more" button ([more] its middle), the arrow pointing right at it. */

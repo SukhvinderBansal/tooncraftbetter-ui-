@@ -20,6 +20,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.ColourFill
 import io.github.artcraftandroid.tooncraft.core.ColourKind
+import io.github.artcraftandroid.tooncraft.core.GradientStopView
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.colourSizes
 import io.github.artcraftandroid.tooncraft.core.gradientLooks
@@ -34,16 +35,45 @@ private object GradientLook {
 /** `hex` at [alpha]. */
 private fun tint(hex: UInt, alpha: Float): Color = rgb(hex).copy(alpha = alpha.coerceIn(0f, 1f))
 
-/** A well's disc of [radius] (pixels) round the scope's middle showing [colours] evenly spaced along the 45° line. */
-fun DrawScope.gradientWell(colours: List<UInt>, radius: Float) {
+/** A stop's colour with its alpha. */
+private fun stopColour(s: GradientStopView): Color = tint(s.colour, s.alpha)
+
+/** [stops]' colours evenly spaced from [from] to [to] (one stop: its colour). */
+private fun evenBrush(stops: List<GradientStopView>, from: Offset, to: Offset): Brush =
+    if (stops.size > 1) Brush.linearGradient(stops.map(::stopColour), start = from, end = to)
+    else androidx.compose.ui.graphics.SolidColor(stops.firstOrNull()?.let(::stopColour) ?: Color.Transparent)
+
+/** A checker's two halves under a well of [radius] (pixels) round the scope's middle, so a see-through colour shows. */
+fun DrawScope.checkerDisc(radius: Float) {
+    drawCircle(Color.White, radius)
+    drawArc(rgb(0xC8C8C8u), 45f, 180f, true, Offset(center.x - radius, center.y - radius), androidx.compose.ui.geometry.Size(2 * radius, 2 * radius))
+}
+
+/**
+ * A well's disc of [radius] (pixels) round the scope's middle showing [stops]' colours evenly spaced along the 45° line
+ * (top left to bottom right), over the checker when one is see-through ([checker]: always).
+ */
+fun DrawScope.gradientWell(stops: List<GradientStopView>, radius: Float, checker: Boolean = false) {
+    if (checker || stops.any { it.alpha < 1f }) checkerDisc(radius)
     val c = center
     val reach = radius * 0.7071f
-    val brush = if (colours.size > 1) {
-        Brush.linearGradient(colours.map { rgb(it) }, start = Offset(c.x - reach, c.y - reach), end = Offset(c.x + reach, c.y + reach))
-    } else {
-        androidx.compose.ui.graphics.SolidColor(rgb(colours.firstOrNull() ?: 0u))
-    }
-    drawCircle(brush, radius, c)
+    drawCircle(evenBrush(stops, Offset(c.x - reach, c.y - reach), Offset(c.x + reach, c.y + reach)), radius, c)
+}
+
+/**
+ * A palette's or the recent colours' cell at [topLeft], [size] big (pixels): [stops]' colours evenly spaced from its top
+ * left corner to its bottom right, its corners rounded by [corners] (top left, top right, bottom right, bottom left).
+ */
+fun DrawScope.gradientCell(
+    stops: List<GradientStopView>,
+    topLeft: Offset,
+    size: androidx.compose.ui.geometry.Size,
+    corners: List<CornerRadius> = emptyList(),
+) {
+    val brush = evenBrush(stops, topLeft, Offset(topLeft.x + size.width, topLeft.y + size.height))
+    val at = { k: Int -> corners.getOrElse(k) { CornerRadius.Zero } }
+    val shape = androidx.compose.ui.geometry.RoundRect(androidx.compose.ui.geometry.Rect(topLeft, size), at(0), at(1), at(2), at(3))
+    drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(shape) }, brush)
 }
 
 /** The Solid, Linear and Radial buttons at the popover's top right (its card at [left], [top], [pw] wide), the kind shown ringed. */

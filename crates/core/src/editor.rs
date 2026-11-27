@@ -1099,6 +1099,10 @@ impl Editor {
             self.commit_open_area();
             self.close_transform_menu();
             let leaving = self.tool == Tool::Pointer;
+            // points the box moved: the selection goes with them
+            if leaving {
+                self.commit_points();
+            }
             // the text being edited is let go
             self.text_edit = None;
             // the bone rows come and go with the bone tool
@@ -2893,6 +2897,8 @@ impl Editor {
             // with it)
             self.key_pick.keys.clear();
             self.drop_lift();
+            self.commit_points();
+            self.let_points_go();
             self.layer = index;
             self.drawing_layer = 0;
             self.changed();
@@ -3207,6 +3213,8 @@ impl Editor {
             self.secondary_layers.clear();
             self.end_stroke();
             self.drop_lift();
+            self.commit_points();
+            self.let_points_go();
             self.drawing_layer = index;
             self.changed();
             self.liquify_settle();
@@ -3642,6 +3650,8 @@ impl Editor {
         // keyframe mode's hidden rows and open groups as the file keeps them; nothing selected
         self.take_kept_tracks(&state.hidden_tracks, &state.open_tracks);
         self.key_pick = keys::KeyPick::default();
+        // the selected path layer's selected points as the file keeps them
+        self.take_kept_points(&state.selected_points);
         self.flip = (false, false);
         self.ge = guides::GuideEdit::default();
         self.fit();
@@ -3683,6 +3693,7 @@ impl Editor {
             symbol_views,
             hidden_tracks,
             open_tracks,
+            selected_points: self.kept_points(),
         }
     }
 

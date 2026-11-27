@@ -172,10 +172,13 @@ impl Editor {
         };
         let m = QUICK_MARGIN;
         let area = Selection::of(Shape::Rect([x0 - m, y0 - m, x1 + m, y1 + m]));
-        self.step(|e| {
+        let done = self.step(|e| {
             e.set_selection(Some(area));
             true
-        })
+        });
+        // a path layer's points inside it are marked
+        self.mark_selected_points();
+        done
     }
 
     /// Lets the selection go (the top bar's Deselect, the right bar's button), dropping what it
@@ -184,10 +187,13 @@ impl Editor {
         let open = self.sel.open.take().is_some();
         if self.sel.area.is_none() {
             if open {
+                self.let_points_go();
                 self.changed();
             }
             return open;
         }
+        // a path layer's points the selection marked go with it
+        self.let_points_go();
         if self.drop_lift() {
             return true;
         }

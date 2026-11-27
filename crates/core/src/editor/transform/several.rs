@@ -189,6 +189,7 @@ impl Editor {
             lift: false,
             target: None,
             multi: true,
+            points: false,
         })
     }
 

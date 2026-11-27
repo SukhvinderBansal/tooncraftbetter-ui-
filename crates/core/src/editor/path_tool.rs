@@ -221,12 +221,15 @@ pub(crate) struct PathToolState {
     guides: Vec<(Vec2, Vec2)>,
 }
 
-/// What the path tool shows over the selected path layer, in interface units.
+/// What the path tool shows over the selected path layer, in interface units (the selection tool
+/// and the transform tool show its points too, none of them touchable there).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PointGizmo {
-    /// Each point, and whether it shows at full strength (else dimmed: some other is selected).
+    /// Each point, whether it shows at full strength (else dimmed), and its size as a share of a
+    /// point's full size.
     pub points: Vec<GizmoPoint>,
     pub full: Vec<bool>,
+    pub sizes: Vec<f32>,
     /// The one point selected alone, and the knobs at its handles' ends (each joined to it).
     pub selected: Option<GizmoPoint>,
     pub knobs: Vec<GizmoPoint>,
@@ -236,6 +239,10 @@ pub struct PointGizmo {
 
 /// A point's or knob's square (touched this plus the padding round it), interface units.
 const POINT_BOX: f32 = 16.0;
+/// The selection tool's unselected points' size, and the transform tool's selected points' (shares
+/// of a point's full size).
+pub const SELECTION_POINT: f32 = 0.4;
+pub const TRANSFORM_POINT: f32 = 0.6;
 const POINT_PADDING: f32 = 12.0;
 /// A touch this near the selected path's outline puts a point in (interface units), looking
 /// along each piece this often.
@@ -302,28 +309,46 @@ fn auto_handles(sub: &Subpath, p: usize) -> (Vec2, Vec2) {
 /// or keyframe mode adds them (not on a layer holding an older file's whole-path keys), else its
 /// own value. Whether it changed.
 fn set_point(keying: &OpacityKeying, l: &mut DrawingLayer, s: usize, p: usize, point: PathPoint) -> bool {
-    if !(point.at.is_finite() && point.inward.is_none_or(Vec2::is_finite) && point.outward.is_none_or(Vec2::is_finite))
-    {
-        return false;
-    }
-    let channel = point_channel(s, p);
-    let legacy = l.keyframes.channel(LEGACY_PATH).is_some();
-    let keyed = l.keyframes.channel(&channel).is_some_and(|c| !c.keys.is_empty());
-    let Some(art) = l.path.as_mut() else { return false };
+    set_points(keying, l, &[(s, p, point)])
+}
+
+/// Sets several points of path layer `l` at once, each as [`set_point`] does, drawing the layer
+/// again once. Whether any changed.
+pub(in crate::editor) fn set_points(
+    keying: &OpacityKeying,
+    l: &mut DrawingLayer,
+    points: &[(usize, usize, PathPoint)],
+) -> bool {
+    let Some(art) = l.path.as_ref() else { return false };
     let before = (art.clone(), l.keyframes.clone());
-    if !legacy && (keyed || keying.adds()) {
-        let (inward, outward) = offsets(&point);
-        let base = keying.first_key().then(|| art.value_at(&Keyframes::default(), &channel, 0)).flatten();
-        keying.key_at(&mut l.keyframes, &channel, KeyValue::Point { at: point.at, inward, outward }, base);
-    } else {
-        let Some(q) = art.shape.subpaths.get_mut(s).and_then(|sub| sub.points.get_mut(p)) else { return false };
-        *q = point;
+    for &(s, p, point) in points {
+        put_point(keying, l, s, p, point);
     }
     let changed = l.path.as_ref().is_some_and(|a| *a != before.0) || l.keyframes != before.1;
     if changed {
         l.redraw();
     }
     changed
+}
+
+/// Puts point `(s, p)` of path layer `l` at `point`, keyed or plain (see [`set_point`]), without
+/// drawing the layer again.
+fn put_point(keying: &OpacityKeying, l: &mut DrawingLayer, s: usize, p: usize, point: PathPoint) {
+    if !(point.at.is_finite() && point.inward.is_none_or(Vec2::is_finite) && point.outward.is_none_or(Vec2::is_finite))
+    {
+        return;
+    }
+    let channel = point_channel(s, p);
+    let legacy = l.keyframes.channel(LEGACY_PATH).is_some();
+    let keyed = l.keyframes.channel(&channel).is_some_and(|c| !c.keys.is_empty());
+    let Some(art) = l.path.as_mut() else { return };
+    if !legacy && (keyed || keying.adds()) {
+        let (inward, outward) = offsets(&point);
+        let base = keying.first_key().then(|| art.value_at(&Keyframes::default(), &channel, 0)).flatten();
+        keying.key_at(&mut l.keyframes, &channel, KeyValue::Point { at: point.at, inward, outward }, base);
+    } else if let Some(q) = art.shape.subpaths.get_mut(s).and_then(|sub| sub.points.get_mut(p)) {
+        *q = point;
+    }
 }
 
 impl Editor {
@@ -369,7 +394,7 @@ impl Editor {
 
     /// The selected drawing layer's index when it is a path layer the path tool can edit (it and
     /// its row shown and unlocked).
-    fn editable_path(&self) -> Option<usize> {
+    pub(in crate::editor) fn editable_path(&self) -> Option<usize> {
         let row = self.clip()?.layers.get(self.layer)?;
         let i = self.selected_drawing_layer();
         let l = self.current_drawing()?.layers.get(i)?;
@@ -390,9 +415,45 @@ impl Editor {
         }
     }
 
-    fn select_points(&mut self, i: usize, points: Vec<(usize, usize)>) {
+    pub(in crate::editor) fn select_points(&mut self, i: usize, points: Vec<(usize, usize)>) {
         self.pt.selected_on = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.id);
         self.pt.selected = points;
+    }
+
+    /// Lets the selected points go (another layer selected, the selection let go).
+    pub(in crate::editor) fn let_points_go(&mut self) {
+        if !self.pt.selected.is_empty() {
+            self.pt.selected.clear();
+            self.changed();
+        }
+    }
+
+    /// The selected layer's selected points, as the project file keeps them.
+    pub(in crate::editor) fn kept_points(&self) -> Vec<(usize, usize)> {
+        let mut points = self.selected_on(self.selected_drawing_layer()).to_vec();
+        points.sort_unstable();
+        points
+    }
+
+    /// The selected points the project file kept, on the selected layer when it is a path layer
+    /// (those it hasn't left out).
+    pub(in crate::editor) fn take_kept_points(&mut self, points: &[(usize, usize)]) {
+        self.pt.selected.clear();
+        self.pt.selected_on = None;
+        let i = self.selected_drawing_layer();
+        let Some(runs) = self
+            .current_drawing()
+            .and_then(|d| d.layers.get(i))
+            .and_then(|l| l.path.as_ref())
+            .map(|a| a.shape.subpaths.clone())
+        else {
+            return;
+        };
+        let there: Vec<(usize, usize)> =
+            points.iter().copied().filter(|(s, p)| runs.get(*s).is_some_and(|r| *p < r.points.len())).collect();
+        if !there.is_empty() {
+            self.select_points(i, there);
+        }
     }
 
     /// Path layer `i`'s runs as they show at the current frame (before rounding and trimming), and
@@ -413,11 +474,21 @@ impl Editor {
         subs.get(s)?.points.get(p).copied()
     }
 
-    /// What the path tool shows over the selected path layer.
+    /// What shows of the selected path layer's points: the path tool's (every point, the others
+    /// dimmed once one is selected; the one selected alone with its handles; snapping's guides); the
+    /// selection tool's (the selected points full size, the others smaller and dimmed); the
+    /// transform tool's while it edits the selected points (those alone, smaller).
     pub fn path_gizmo(&self) -> Option<PointGizmo> {
-        if self.tool != Tool::Path || self.playing() {
+        if self.playing() {
             return None;
         }
+        let editing = match self.tool {
+            Tool::Path => true,
+            Tool::Selection => false,
+            Tool::Pointer if self.transforms_points() => false,
+            _ => return None,
+        };
+        let transform = self.tool == Tool::Pointer;
         let i = self.editable_path()?;
         let (subs, to, _) = self.path_on_screen(i)?;
         let density = self.viewport.density.max(1e-3);
@@ -425,11 +496,24 @@ impl Editor {
         let selected = self.selected_on(i);
         let mut points = Vec::new();
         let mut full = Vec::new();
+        let mut sizes = Vec::new();
         for (s, sub) in subs.iter().enumerate() {
             for (p, q) in sub.points.iter().enumerate() {
-                points.push(pt(to.apply(q.at)));
-                full.push(selected.is_empty() || selected.contains(&(s, p)));
+                let picked = selected.contains(&(s, p));
+                let (shown, strong, size) = match (editing, transform) {
+                    (true, _) => (true, selected.is_empty() || picked, 1.0),
+                    (false, false) => (true, picked, if picked { 1.0 } else { SELECTION_POINT }),
+                    (false, true) => (picked, true, TRANSFORM_POINT),
+                };
+                if shown {
+                    points.push(pt(to.apply(q.at)));
+                    full.push(strong);
+                    sizes.push(size);
+                }
             }
+        }
+        if !editing {
+            return Some(PointGizmo { points, full, sizes, selected: None, knobs: Vec::new(), guides: Vec::new() });
         }
         let single = self.single_on(i).and_then(|(s, p)| subs.get(s)?.points.get(p).copied());
         let knobs = single
@@ -441,7 +525,7 @@ impl Editor {
             .iter()
             .map(|(a, b)| GizmoLine { x0: a.x / density, y0: a.y / density, x1: b.x / density, y1: b.y / density })
             .collect();
-        Some(PointGizmo { points, full, selected: single.map(|q| pt(to.apply(q.at))), knobs, guides })
+        Some(PointGizmo { points, full, sizes, selected: single.map(|q| pt(to.apply(q.at))), knobs, guides })
     }
 
     /// The point or knob a press at screen point `at` takes on path layer `i`: the nearest whose
@@ -683,7 +767,7 @@ impl Editor {
     }
 
     /// Runs `f` on layer `i` of the current drawing; whether it changed it.
-    fn edit_layer(&mut self, i: usize, f: impl FnOnce(&mut DrawingLayer) -> bool) -> bool {
+    pub(in crate::editor) fn edit_layer(&mut self, i: usize, f: impl FnOnce(&mut DrawingLayer) -> bool) -> bool {
         self.current_drawing_mut().and_then(|d| d.layers.get_mut(i)).is_some_and(f)
     }
 

@@ -246,6 +246,10 @@ impl Editor {
     /// The selection tool's stroke ends: a rectangle or ellipse is added, a lasso closed (or left
     /// waiting, closed by hand); a tap on a waiting lasso's start closes it.
     pub(super) fn selection_end(&mut self) {
+        // a path layer's points inside the selection (the area drawn counted) are marked
+        if self.selection_drawing() {
+            self.mark_selected_points();
+        }
         let manual = self.sel.manual_close;
         let Some(open) = self.sel.open.as_mut().filter(|o| o.drawing) else { return };
         open.drawing = false;
@@ -260,6 +264,10 @@ impl Editor {
 
     /// The selection tool's stroke is called off: what it drew goes.
     pub(super) fn selection_cancel(&mut self) {
+        // the points are marked as at any stroke's end
+        if self.selection_drawing() {
+            self.mark_selected_points();
+        }
         let Some(open) = self.sel.open.as_mut().filter(|o| o.drawing) else { return };
         open.drawing = false;
         open.held = None;

@@ -42,6 +42,7 @@ use super::keys::{key, value_of};
 use super::{Editor, Snapshot};
 
 pub(crate) mod path_keys;
+mod points;
 mod several;
 
 // ---- the gizmo's looks (interface units, colours as 0xRRGGBB) ----
@@ -367,6 +368,8 @@ struct Drag {
     lift: bool,
     /// It holds the box round several things.
     multi: bool,
+    /// It holds the box round a path layer's selected points.
+    points: bool,
     /// What it moves when not lifted pixels.
     target: Option<Target>,
     /// The layer's transform at the frame (keys over plain values) as the press began, and the
@@ -408,6 +411,10 @@ pub(super) struct TransformState {
     bounds: HashMap<Id, (u64, IRect)>,
     /// The box round several selected things, as the gesture left it.
     multi: Option<several::MultiBox>,
+    /// The box round a path layer's selected points, as the gesture left it, and when a tap on it
+    /// last opened its menu (a second soon after takes up the path tool).
+    points: Option<points::PointsBox>,
+    points_tap: Option<f64>,
 }
 
 impl Default for TransformState {
@@ -426,6 +433,8 @@ impl Default for TransformState {
             angle: None,
             bounds: HashMap::new(),
             multi: None,
+            points: None,
+            points_tap: None,
         }
     }
 }
@@ -508,6 +517,8 @@ struct Framed {
     /// What it frames when not lifted pixels nor several things.
     target: Option<Target>,
     multi: bool,
+    /// It frames a path layer's selected points.
+    points: bool,
 }
 
 /// What the transform tool moves.
@@ -999,17 +1010,32 @@ impl Editor {
                 lift: true,
                 target: None,
                 multi: false,
+                points: false,
             });
         }
         // several things selected: one box round them all (none while one of them is hidden or locked)
         if let Some(parts) = self.multi_parts() {
             return if parts.is_empty() { None } else { self.multi_framed(&parts) };
         }
+        // a path layer's selected points
+        if let Some(f) = self.points_framed() {
+            return Some(f);
+        }
         let target = self.transform_target()?;
         let (bounds, pivot) = self.target_box(target)?;
         let (parent, full) = self.target_maps(target)?;
         let (_, was) = self.target_now(target)?;
-        Some(Framed { bounds, pivot, parent, full, was, lift: false, target: Some(target), multi: false })
+        Some(Framed {
+            bounds,
+            pivot,
+            parent,
+            full,
+            was,
+            lift: false,
+            target: Some(target),
+            multi: false,
+            points: false,
+        })
     }
 
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
@@ -1053,8 +1079,9 @@ impl Editor {
             }
             None => (Vec::new(), None, Vec::new()),
         };
-        // lifted pixels and several things have no pivot of their own unless the temporary one is on
-        let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi) || self.sel.temporary_pivot);
+        // lifted pixels, several things and points have no pivot of their own unless the temporary
+        // one is on
+        let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi || f.points) || self.sel.temporary_pivot);
         Some(TransformGizmo {
             corners: pl.handles.iter().take(4).map(|p| pt(*p)).collect(),
             handles,
@@ -1261,7 +1288,7 @@ impl Editor {
         });
         // the pivot only moves with pivot editing on (lifted pixels': their temporary pivot on);
         // else a press there takes the layer
-        let pivot_moves = if f.lift || f.multi { self.sel.temporary_pivot } else { self.xf.pivot_editing };
+        let pivot_moves = if f.lift || f.multi || f.points { self.sel.temporary_pivot } else { self.xf.pivot_editing };
         let bent = if f.lift && self.xf.scaling.bends() { self.bent_grab(&f, at) } else { None };
         // the motion path's keys and knobs lie over the box
         let on_path = f.target.and_then(|t| self.path_grab(t, at));
@@ -1279,13 +1306,13 @@ impl Editor {
             Grab::Move { on_box }
         };
         let was = f.was;
-        // lifted pixels scale about the opposite handle and turn about their box's middle (both
-        // about the temporary pivot while it is on)
+        // lifted pixels and points scale about the opposite handle and turn about their box's
+        // middle (both about the temporary pivot while it is on)
         let anchor = match grab {
-            Grab::Handle(i) if f.lift && !self.sel.temporary_pivot => handle_point(b, opposite(i)),
+            Grab::Handle(i) if (f.lift || f.points) && !self.sel.temporary_pivot => handle_point(b, opposite(i)),
             _ => pivot,
         };
-        let start = if f.lift || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
+        let start = if f.lift || f.points || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
         // a warp point dragged comes to the front
         if let (Grab::WarpPoint(k), Some(lift)) = (grab, self.sel.lift.as_mut()) {
             lift.distortion.warp.bring_to_front(k);
@@ -1309,6 +1336,7 @@ impl Editor {
             before: self.snapshot(),
             lift: f.lift,
             multi: f.multi,
+            points: f.points,
             target: f.target,
             was,
             start,
@@ -1397,6 +1425,11 @@ impl Editor {
             self.changed();
             return;
         }
+        if drag.points {
+            self.apply_points(&drag.was, &new, drag.grab == Grab::Pivot);
+            self.changed();
+            return;
+        }
         if let Some(t) = drag.target {
             self.set_target_transform(t, &drag.was, &new);
         }
@@ -1474,6 +1507,18 @@ impl Editor {
                 if quick {
                     self.path_tap(drag.grab);
                 }
+            } else if quick && on_gizmo && drag.points {
+                // on the points' box: a second tap soon after the first takes up the path tool
+                let now = self.pen_time;
+                let double =
+                    matches!((self.xf.points_tap, now), (Some(a), Some(b)) if b >= a && b - a <= points::DOUBLE_TAP);
+                if double {
+                    self.xf.points_tap = None;
+                    self.tap_tool(super::Tool::Path);
+                } else {
+                    self.xf.points_tap = now;
+                    self.xf.menu = true;
+                }
             } else if quick && on_gizmo {
                 self.xf.menu = true;
             } else if quick && self.has_selection() {
@@ -1490,6 +1535,12 @@ impl Editor {
         }
         if self.project != drag.before.project {
             self.recentre_after(drag.target);
+            if drag.points
+                && let Some((t, id)) = self.xf.points.as_ref().map(|b| (b.transform, b.layer))
+            {
+                self.points_settled(id);
+                self.keep_points(t);
+            }
             if drag.multi {
                 self.recentre_multi();
                 if let Some(t) = self.xf.multi.as_ref().map(|m| m.transform) {
@@ -1538,6 +1589,9 @@ impl Editor {
             if drag.multi {
                 self.keep_multi(drag.was);
             }
+            if drag.points {
+                self.keep_points(drag.was);
+            }
             self.xf.guides.clear();
             self.xf.angle = None;
             self.changed();
@@ -1556,6 +1610,10 @@ impl Editor {
         let targets = match drag.target {
             _ if self.xf.snapping && drag.multi => {
                 let skip = self.multi_skip();
+                self.snap_targets(None, &skip)
+            }
+            _ if self.xf.snapping && drag.points => {
+                let skip = self.points_skip();
                 self.snap_targets(None, &skip)
             }
             Some(t) if self.xf.snapping => self.snap_targets(Some(t), &[]),
@@ -1867,6 +1925,9 @@ impl Editor {
         if self.multi_parts().is_some() {
             return self.flip_several(horizontally);
         }
+        if self.transforms_points() {
+            return self.flip_points(horizontally);
+        }
         let Some(target) = self.transform_target() else { return false };
         let Some((_, pivot)) = self.target_box(target) else { return false };
         let Some((parent, _)) = self.target_maps(target) else { return false };
@@ -1951,6 +2012,19 @@ impl Editor {
             };
             let duplicate = TransformMenuItem { action: TransformAction::Duplicate, label: "Duplicate".to_owned() };
             let groups = vec![vec![pivot], vec![duplicate]];
+            return Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups });
+        }
+        // a path layer's selected points: their temporary pivot, and Edit Bones on a rigged layer
+        if f.points {
+            let pivot = TransformMenuItem {
+                action: TransformAction::ToggleTemporaryPivot,
+                label: if self.sel.temporary_pivot { "Disable Pivot" } else { "Enable Pivot" }.to_owned(),
+            };
+            let mut groups = vec![vec![pivot]];
+            if self.bones_to_edit().is_some() {
+                let bones = TransformMenuItem { action: TransformAction::EditBones, label: "Edit Bones".to_owned() };
+                groups.push(vec![bones]);
+            }
             return Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups });
         }
         // several things: their temporary pivot (while the handles scale), and Duplicate

@@ -55,6 +55,25 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** A project an Import made, for the projects screen to scroll into sight. */
     var showItem by mutableStateOf<String?>(null)
 
+    /** The damaged project whose popover shows on the projects screen, and where its picture is. */
+    var damaged by mutableStateOf<io.github.artcraftandroid.tooncraft.ui.DamagedAt?>(null)
+
+    /** Each cell's picture as last laid out, for the popover Edit opens. */
+    val pictures = HashMap<String, io.github.artcraftandroid.tooncraft.ui.DamagedAt>()
+
+    /** A title-only alert the projects screen shows for a while (a restore that couldn't be made). */
+    var notice by mutableStateOf<String?>(null)
+
+    /** What a tap (or Edit) on a cell came to: a project opened, or a damaged one's popover at [picture]. */
+    fun tapped(outcome: io.github.artcraftandroid.tooncraft.core.TapOutcome, picture: io.github.artcraftandroid.tooncraft.ui.DamagedAt) {
+        when (outcome) {
+            is io.github.artcraftandroid.tooncraft.core.TapOutcome.OpenProject -> open(outcome.path)
+            is io.github.artcraftandroid.tooncraft.core.TapOutcome.DamagedMenu -> damaged = picture
+            else -> {}
+        }
+        changed()
+    }
+
     private val main = Handler(Looper.getMainLooper())
 
     /** The thread saves run on: one at a time, below the screen's threads. */
@@ -370,6 +389,16 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun exportSelected(context: Context) {
         val files = library.exportSelected()
         changed()
+        share(context, files)
+    }
+
+    /** The damaged project popover's Export (its alert answered OK): its file as it is, shared. */
+    fun exportDamaged(context: Context, id: String) {
+        share(context, listOfNotNull(library.exportDamaged(id)))
+    }
+
+    /** Project files handed to the system's share sheet. */
+    private fun share(context: Context, files: List<io.github.artcraftandroid.tooncraft.core.ExportFile>) {
         if (files.isEmpty()) return
         val dir = File(context.cacheDir, "export").apply {
             deleteRecursively()

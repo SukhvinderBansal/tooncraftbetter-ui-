@@ -80,6 +80,10 @@ import io.github.artcraftandroid.tooncraft.core.DragView
 import io.github.artcraftandroid.tooncraft.core.DropOutcome
 import io.github.artcraftandroid.tooncraft.core.DropTarget
 import io.github.artcraftandroid.tooncraft.core.TapOutcome
+import io.github.artcraftandroid.tooncraft.core.Bounds
+import io.github.artcraftandroid.tooncraft.core.RestoreOutcome
+import io.github.artcraftandroid.tooncraft.core.damagedNoticeSeconds
+import io.github.artcraftandroid.tooncraft.core.damagedPopoverPlace
 import io.github.artcraftandroid.tooncraft.core.DeletePrompt
 import io.github.artcraftandroid.tooncraft.core.ProgressSheet
 import io.github.artcraftandroid.tooncraft.core.ViewMode
@@ -172,6 +176,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     var sheet by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmDelete by remember { mutableStateOf<DeletePrompt?>(null) }
+    var exportDamaged by remember { mutableStateOf<String?>(null) }
     // a cell being dragged: where the finger is (in the cells' content), and the held cell
     var dragAt by remember { mutableStateOf<Offset?>(null) }
     var dragItem by remember { mutableStateOf<LibraryItem?>(null) }
@@ -211,7 +216,8 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         val h = maxHeight.value
         val top = 0f
         val bottomInset = 0f
-        val modal = sheet || confirmDelete != null || vm.message != null || lib.importing()
+        val modal = sheet || confirmDelete != null || vm.message != null || exportDamaged != null || lib.importing()
+        val covered = modal || popover != null || vm.damaged != null
         val xs = headerPositions(w)
         val widths = headerTextWidths()
 
@@ -282,7 +288,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
                         ViewMode.GRID -> {
                             val x = z.inset + (i % columns) * (grid.cellWidth + grid.gap)
                             val y = z.gridTop - z.listTop + (i / columns) * grid.pitch
-                            GridCell(vm, lib, thumbs, view, item, x, y, grid.cellWidth, grid.thumbHeight, renaming, modal || popover != null,
+                            GridCell(vm, lib, thumbs, view, item, x, y, grid.cellWidth, grid.thumbHeight, renaming, covered,
                                 cellDrag, onRename = { renaming = it })
                             // the folder a drag rests on flickers before it opens
                             val dv = dragView
@@ -291,7 +297,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
                                     .background(rgb(k.background).copy(alpha = 1f - dv.targetAlpha)))
                             }
                         }
-                        ViewMode.LIST -> ListRow(vm, lib, thumbs, view, item, i * z.listRow, w, renaming, modal || popover != null,
+                        ViewMode.LIST -> ListRow(vm, lib, thumbs, view, item, i * z.listRow, w, renaming, covered,
                             cellDrag, onRename = { renaming = it })
                     }
                 }
@@ -375,6 +381,24 @@ fun ProjectsScreen(vm: CanvasViewModel) {
             ProjectsPopover.VIEW -> ViewPopover(vm, lib, view, xs.getOrElse(3) { 0f } + 25f, top + z.header) { popover = null }
             ProjectsPopover.HELP -> HelpCard(w, h) { popover = null }
             null -> {}
+        }
+        vm.damaged?.let { at ->
+            DamagedCard(vm, lib, at, w, h, areaTop - scroll.value / density,
+                onExport = { exportDamaged = it }, onDelete = { confirmDelete = it })
+        }
+        exportDamaged?.let { id ->
+            val message = remember(id) { lib.damagedMenu(id)?.exportMessage ?: "" }
+            Alert(w, h, "", message, listOf("Cancel" to false, "OK" to false)) { i ->
+                exportDamaged = null
+                if (i == 1) vm.exportDamaged(context, id)
+            }
+        }
+        vm.notice?.let { title ->
+            LaunchedEffect(title) {
+                delay((damagedNoticeSeconds() * 1000f).toLong())
+                vm.notice = null
+            }
+            Alert(w, h, title, "", emptyList()) {}
         }
         confirmDelete?.let { ask ->
             Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, "Delete" to true)) { i ->
@@ -558,8 +582,8 @@ class CellDrag(val start: (LibraryItem, Offset) -> Unit, val move: (Offset) -> U
  * drag (select mode with it checked), which follows the finger until it is let go. Positions are
  * in the cells' content: the box's own place ([x], [y]) plus the finger's in it.
  */
-private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: LibraryItem, blocked: Boolean, cellDrag: CellDrag, x: Float, y: Float): Modifier =
-    pointerInput(item.id, blocked, x, y) {
+private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: LibraryItem, blocked: Boolean, cellDrag: CellDrag, x: Float, y: Float, picture: DamagedAt): Modifier =
+    pointerInput(item.id, blocked, x, y, picture) {
         if (blocked) return@pointerInput
         fun content(p: Offset) = Offset(x + p.x / density, y + p.y / density)
         awaitEachGesture {
@@ -570,10 +594,7 @@ private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: Libra
                 if (waitForUpOrCancellation() == null) lost = true else released = true
             }
             if (released) {
-                when (val outcome = lib.tap(item.id)) {
-                    is TapOutcome.OpenProject -> vm.open(outcome.path)
-                    else -> vm.changed()
-                }
+                vm.tapped(lib.tap(item.id), picture)
                 return@awaitEachGesture
             }
             if (lost) return@awaitEachGesture
@@ -608,7 +629,9 @@ private fun GridCell(
     val frame = if (item.kind == ItemKind.PROJECT) thumbFrame(cellW, item.width, item.height) else listOf(0f, cellW)
     val tx = x + frame.getOrElse(0) { 0f }
     val tw = frame.getOrElse(1) { cellW }
-    Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).press(vm, lib, item, blocked, cellDrag, tx, y))
+    val picture = DamagedAt(item.id, tx, y, tw, thumbH)
+    vm.pictures[item.id] = picture
+    Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).press(vm, lib, item, blocked, cellDrag, tx, y, picture))
     Picture(lib, thumbs, item, tx, y, tw, thumbH, z.folderWidth, view.selecting && item.selected && !folder)
     if (view.selecting) CheckCircle(x + cellW / 2f, y + z.checkY, item.selected)
     val desc = descriptionFrame(cellW, if (folder) z.folderWidth else tw)
@@ -640,9 +663,11 @@ private fun ListRow(
 ) {
     val k = Look.projects
     val z = Projects.sizes
-    Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked, cellDrag, 0f, y))
     val tx = z.listThumbX
     val ty = y + z.listThumbY
+    val picture = DamagedAt(item.id, tx, ty, z.listThumb, z.listThumb)
+    vm.pictures[item.id] = picture
+    Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked, cellDrag, 0f, y, picture))
     Picture(lib, thumbs, item, tx, ty, z.listThumb, z.listThumb, z.listThumb, false)
     if (view.selecting) CheckCircle(tx + z.listThumb / 2f, ty + z.listThumb / 2f, item.selected)
     NameLine(
@@ -684,7 +709,10 @@ private fun SelectBar(
         At(xs.getOrElse(i) { 0f } - pad, barTop, tw + 2 * pad, z.selectBar) {
             Box(Modifier.fillMaxSize().clickable(enabled = enabled && !modal) {
                 when (i) {
-                    0 -> lib.editSelected()?.let { vm.open(it) }
+                    0 -> {
+                        val id = lib.selectedOne()?.id
+                        vm.tapped(lib.editSelected(), id?.let { vm.pictures[it] } ?: DamagedAt(id ?: "", w / 2f, h / 2f, 0f, 0f))
+                    }
                     1 -> lib.selectedOne()?.let { onRename(it.id to it.name) }
                     2 -> vm.exportSelected(context)
                     3 -> vm.duplicateSelected()
@@ -792,6 +820,75 @@ private fun HelpCard(w: Float, h: Float, onClose: () -> Unit) {
         y += z.helpRow
         if (i + 1 < rows.size) {
             Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpSeparator)))
+            y += 1f
+        }
+    }
+}
+
+/** Where a cell's picture is, in the cells' content (the damaged project's popover points at it). */
+data class DamagedAt(val id: String, val x: Float, val y: Float, val w: Float, val h: Float)
+
+/**
+ * The damaged project's popover pointing at its cell's picture ([at], shifted by [shift] from the
+ * cells' content onto the screen): its title and file name, then Restore from Backup, Export and
+ * Delete; a tap outside closes it. Export asks first ([onExport]); Delete's alert goes to [onDelete].
+ */
+@Composable
+private fun DamagedCard(vm: CanvasViewModel, lib: ProjectLibrary, at: DamagedAt, w: Float, h: Float, shift: Float, onExport: (String) -> Unit, onDelete: (DeletePrompt?) -> Unit) {
+    val k = Look.projects
+    val z = Projects.sizes
+    val menu = remember(at.id, vm.version) { lib.damagedMenu(at.id) }
+    if (menu == null) {
+        LaunchedEffect(at) { vm.damaged = null }
+        return
+    }
+    Outside { vm.damaged = null }
+    val place = damagedPopoverPlace(w, h, Bounds(at.x, at.y + shift, at.w, at.h))
+    val card = place.card
+    Box(
+        Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp)
+            .background(rgb(k.helpFill), RoundedCornerShape(z.helpRadius.dp))
+            .border(1.dp, rgb(k.helpBorder), RoundedCornerShape(z.helpRadius.dp))
+            .blockTouches(),
+    )
+    val arrowTop = if (place.arrowUp) place.tipY else place.tipY - z.arrow - 1f
+    At(place.tipX - z.arrowBase / 2f, arrowTop, z.arrowBase, z.arrow + 1f) {
+        Canvas(Modifier.fillMaxSize()) {
+            val (tip, base) = if (place.arrowUp) 0f to size.height else size.height to 0f
+            val path = Path().apply {
+                moveTo(0f, base)
+                lineTo(size.width / 2f, tip)
+                lineTo(size.width, base)
+            }
+            drawPath(Path().apply { addPath(path); close() }, rgb(k.helpFill))
+            drawPath(path, rgb(k.helpBorder), style = Stroke(width = density))
+        }
+    }
+    val cx = card.x + card.width / 2f
+    TextAt(cx, card.y + 25.5f, menu.title, 14.5f, rgb(k.helpTitle), FontWeight.SemiBold, Alignment.Center, card.width)
+    TextAt(cx, card.y + 47.5f, menu.description, 14.5f, rgb(k.helpVersion), align = Alignment.Center, width = card.width)
+    var y = card.y + z.helpHeader
+    Box(Modifier.offset(card.x.dp, y.dp).size(card.width.dp, 1.dp).background(rgb(k.helpBorder)))
+    y += 1f
+    menu.rows.forEachIndexed { i, label ->
+        At(card.x, y, card.width, z.helpRow) {
+            Box(Modifier.fillMaxSize().clickable {
+                vm.damaged = null
+                when (i) {
+                    0 -> when (val outcome = lib.restoreDamaged(at.id)) {
+                        is RestoreOutcome.Opened -> vm.open(outcome.path)
+                        is RestoreOutcome.Refused -> vm.notice = outcome.title
+                    }
+                    1 -> onExport(at.id)
+                    else -> onDelete(lib.damagedDeletePrompt(at.id))
+                }
+                vm.changed()
+            })
+        }
+        TextAt(cx, y + z.helpRow / 2f, label, 18.5f, rgb(k.helpRow), align = Alignment.Center, width = card.width)
+        y += z.helpRow
+        if (i + 1 < menu.rows.size) {
+            Box(Modifier.offset(card.x.dp, y.dp).size(card.width.dp, 1.dp).background(rgb(k.helpSeparator)))
             y += 1f
         }
     }

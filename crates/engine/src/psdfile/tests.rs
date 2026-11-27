@@ -275,6 +275,7 @@ fn our_live_text_smart_objects_shapes_and_timing_read_back() {
     let shape = PsdShape {
         subpaths: vec![(true, vec![[[10.0, 5.0]; 3], [[30.0, 5.0]; 3], [[20.0, 25.0], [20.0, 25.0], [20.0, 25.0]]])],
         fill: Some(PsdPaint::Solid([255.0, 0.0, 51.0])),
+        filled: true,
         size: [20.0, 20.0],
         stroke: Some(PsdStroke {
             paint: PsdPaint::Solid([0.0, 0.0, 255.0]),
@@ -334,9 +335,9 @@ fn our_live_text_smart_objects_shapes_and_timing_read_back() {
     assert!(*closed);
     assert_eq!(knots.len(), 3);
     assert!((knots[2][1][0] - 20.0).abs() < 1e-4 && (knots[2][1][1] - 25.0).abs() < 1e-4);
-    assert_eq!(sh.fill, Some([1.0, 0.0, 0.2]));
+    assert_eq!(sh.fill, Some(shape::PsdPaintProps::Colour([1.0, 0.0, 0.2])));
     let st = sh.stroke.unwrap();
-    assert_eq!((st.colour, st.opacity, st.width), ([0.0, 0.0, 1.0], 0.5, 3.0));
+    assert_eq!((st.paint, st.opacity, st.width), (shape::PsdPaintProps::Colour([0.0, 0.0, 1.0]), 0.5, 3.0));
     assert_eq!(
         (st.cap.as_str(), st.join.as_str(), st.align.as_str()),
         ("strokeStyleRoundCap", "strokeStyleBevelJoin", "strokeStyleAlignInside")
@@ -386,6 +387,104 @@ impl RawLayer {
             extra_channel: false,
         }
     }
+}
+
+#[test]
+fn a_gradient_fill_is_read_as_the_reference_reads_it() {
+    use crate::export::psd::{Value as V, descriptor};
+    use shape::{PsdGradientProps, PsdPaintProps, paint};
+    let read = |items: &[(&'static str, V)]| {
+        let mut bytes = 16u32.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&descriptor(items));
+        paint(&descriptor::versioned(&bytes).unwrap())
+    };
+    let rgb = |r: f64, g: f64, b: f64| {
+        V::Class("RGBC", vec![("Rd  ", V::Double(r)), ("Grn ", V::Double(g)), ("Bl  ", V::Double(b))])
+    };
+    let stop = |c: V, at: V| {
+        V::Class("Clrt", vec![("Clr ", c), ("Type", V::Enum("Clry", "UsrS")), ("Lctn", at), ("Mdpn", V::Long(50))])
+    };
+    let opacity =
+        |pc: f64, unit: &'static [u8; 4]| V::Class("TrnS", vec![("Opct", V::Unit(unit, pc)), ("Lctn", V::Long(0))]);
+    let colours = || {
+        V::List(vec![
+            stop(rgb(255.0, 0.0, 51.0), V::Long(0)),
+            // another colour model, or a place that isn't a whole number: left out
+            stop(V::Class("HSBC", vec![("H   ", V::Unit(b"#Ang", 0.0))]), V::Long(100)),
+            stop(rgb(0.0, 0.0, 0.0), V::Double(0.5)),
+            stop(rgb(0.0, 153.0, 255.0), V::Long(1024)),
+            // past the end: the end
+            stop(rgb(255.0, 255.0, 255.0), V::Long(9000)),
+        ])
+    };
+    let grad = |opacities: (&'static str, V), intr: Option<f64>| {
+        let mut items = vec![("Nm  ", V::Text("Custom".into())), ("GrdF", V::Enum("GrdF", "CstS"))];
+        if let Some(i) = intr {
+            items.push(("Intr", V::Double(i)));
+        }
+        items.push(("Clrs", colours()));
+        items.push(opacities);
+        V::Named("Custom", "Grdn", items)
+    };
+    // radial, turned 30 degrees counterclockwise, at 150 % (cut at 100), its opacities under `Trns`
+    // (the files' key, never read): every stop opaque
+    let half = || V::List(vec![opacity(50.0, b"#Prc"), opacity(100.0, b"#Prc")]);
+    let g = read(&[
+        ("Dthr", V::Bool(false)),
+        ("Angl", V::Unit(b"#Ang", 30.0)),
+        ("Type", V::Enum("GrdT", "Rdl ")),
+        ("Scl ", V::Unit(b"#Prc", 150.0)),
+        ("Grad", grad(("Trns", half()), Some(4096.0))),
+    ]);
+    let Some(PsdPaintProps::Gradient(g)) = g else { panic!("{g:?}") };
+    assert!(g.radial);
+    assert!((g.turn + 30.0_f32.to_radians()).abs() < 1e-6, "{}", g.turn);
+    assert_eq!(g.scale, 1.0);
+    let colour = |r: f64, gr: f64, b: f64, a: f32| [(r / 255.0) as f32, (gr / 255.0) as f32, (b / 255.0) as f32, a];
+    assert_eq!(
+        g.stops,
+        [
+            (colour(255.0, 0.0, 51.0, 1.0), 0.0),
+            (colour(0.0, 153.0, 255.0, 1.0), 0.25),
+            (colour(255.0, 255.0, 255.0, 1.0), 1.0)
+        ]
+    );
+    // a list under `TrnS`: each colour stop in turn takes an opacity over 255 (one in another unit
+    // passed over); no `Intr`: places over 4096; another kind of gradient linear; an angle in
+    // another unit none; no scale 100 %
+    let opacities = V::List(vec![opacity(51.0, b"#Prc"), opacity(10.0, b"#Pxl"), opacity(255.0, b"#Prc")]);
+    let g = read(&[
+        ("Angl", V::Unit(b"#Pxl", 30.0)),
+        ("Type", V::Enum("GrdT", "Dmnd")),
+        ("Grad", grad(("TrnS", opacities), None)),
+    ]);
+    let Some(PsdPaintProps::Gradient(g)) = g else { panic!("{g:?}") };
+    assert_eq!((g.radial, g.turn, g.scale), (false, 0.0, 1.0));
+    let alphas: Vec<f32> = g.stops.iter().map(|(c, _)| c[3]).collect();
+    assert_eq!(alphas, [0.2, 1.0, 1.0]);
+    assert_eq!(g.stops[1].1, 0.25);
+    // `Intr` 0: every place the last (0 over 0 too); a scale of 0 or less none
+    let g = read(&[("Scl ", V::Unit(b"#Prc", -5.0)), ("Grad", grad(("Trns", half()), Some(0.0)))]);
+    let Some(PsdPaintProps::Gradient(g)) = g else { panic!("{g:?}") };
+    let places: Vec<f32> = g.stops.iter().map(|s| s.1).collect();
+    assert_eq!((places, g.scale), (vec![1.0, 1.0, 1.0], 0.0));
+    // a colour first: the colour (the stroke content's and the fill's form)
+    assert_eq!(read(&[("Clr ", rgb(0.0, 0.0, 255.0))]), Some(PsdPaintProps::Colour([0.0, 0.0, 1.0])));
+    assert_eq!(read(&[("Nm  ", V::Text("x".into()))]), None);
+    // the line: through the middle of the bounds 8..32 x 6..22, the bounds' reach along it times
+    // the scale each way (linear), or out from the middle (radial)
+    let line = |radial: bool, deg: f32, scale: f32| {
+        PsdGradientProps { radial, turn: -deg.to_radians(), scale, stops: Vec::new() }.line([8.0, 6.0], [24.0, 16.0])
+    };
+    let close = |(a, b): ([f32; 2], [f32; 2]), (c, d): ([f32; 2], [f32; 2])| {
+        [a[0] - c[0], a[1] - c[1], b[0] - d[0], b[1] - d[1]].iter().all(|v| v.abs() < 1e-4)
+    };
+    assert!(close(line(false, 0.0, 1.0), ([8.0, 14.0], [32.0, 14.0])));
+    // up the page (90 degrees counterclockwise), half way: 4 of the 8 up from the middle
+    assert!(close(line(true, 90.0, 0.5), ([20.0, 14.0], [20.0, 10.0])));
+    // corner to corner: the diagonal's reach
+    let diagonal = -(16.0_f32.atan2(24.0)).to_degrees();
+    assert!(close(line(false, diagonal, 1.0), ([8.0, 6.0], [32.0, 22.0])));
 }
 
 /// A PSD written plainly for tests (raw channels, 8 bits).

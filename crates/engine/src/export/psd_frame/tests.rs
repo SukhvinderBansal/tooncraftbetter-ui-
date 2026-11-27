@@ -276,18 +276,17 @@ fn a_vector_layer_is_kept_as_a_closed_folder_of_its_shapes_unless_rasterized() {
     let fixed = |at: usize| i32::from_be_bytes(anchor[at..at + 4].try_into().unwrap()) as f64 / 16_777_216.0;
     assert_eq!(&anchor[..2], &[0, 2]);
     assert!((fixed(10) - 0.2).abs() < 1e-6 && (fixed(14) - 0.35).abs() < 1e-6);
-    // the fill's colour; the stroke style: no stroke for the filled, a half-blue stroke 3 wide for
-    // the outlined, its fill off
+    // the fill's colour; the stroke style only for the stroked one (a half-blue stroke 3 wide, its
+    // fill off), none for the filled one
     let soco = filled.block(b"SoCo").unwrap();
     assert!(soco.windows(4).any(|w| w == b"RGBC"));
-    let vstk = |r: &crate::export::psd::tests::Rec| r.block(b"vstk").unwrap().to_vec();
     let enabled = |d: &[u8], k: &str| {
         let at = d.windows(k.len()).position(|w| w == k.as_bytes()).unwrap() + k.len();
         assert_eq!(&d[at..at + 4], b"bool");
         d[at + 4] == 1
     };
-    let (a, b) = (vstk(filled), vstk(outlined));
-    assert_eq!((enabled(&a, "strokeEnabled"), enabled(&a, "fillEnabled")), (false, true));
+    assert!(filled.block(b"vstk").is_none());
+    let b = outlined.block(b"vstk").unwrap().to_vec();
     assert_eq!((enabled(&b, "strokeEnabled"), enabled(&b, "fillEnabled")), (true, false));
     let width = b.windows(20).position(|w| w == b"strokeStyleLineWidth").unwrap() + 20;
     assert_eq!(&b[width..width + 8], b"UntF#Pxl");
@@ -391,6 +390,63 @@ fn a_path_layer_keeps_its_pixels_with_its_path_and_a_gradient_fill_and_stroke() 
     assert_eq!(content.get("Type"), &DVal::Enum("GrdT".into(), "Rdl ".into()));
     assert!((content.get("Angl").f64() - 90.0).abs() < 1e-3);
     assert!((content.get("Scl ").f64() - 100.0).abs() < 1e-3);
+}
+
+#[test]
+fn the_stroke_style_is_left_out_for_a_stroke_that_shows_nothing_and_the_fill_switch_follows_alpha() {
+    use crate::colour::Rgba;
+    use crate::geom::Vec2;
+    use crate::vector::gradient::{Gradient, GradientKind, Stop};
+    use crate::vector::{Paint, VectorShape};
+    let square = vec![Vec2::new(5.0, 2.0), Vec2::new(10.0, 2.0), Vec2::new(10.0, 7.0), Vec2::new(5.0, 7.0)];
+    let clear = |a: Rgba| Gradient {
+        kind: GradientKind::Linear,
+        stops: vec![Stop { colour: a, at: 0.0 }, Stop { colour: Rgba::new(0.0, 0.0, 1.0, 0.0), at: 1.0 }],
+        start: Vec2::new(5.0, 2.0),
+        end: Vec2::new(10.0, 7.0),
+    };
+    let shape = |fill: Paint, stroke: Paint, width: f32| VectorShape {
+        fill,
+        stroke,
+        stroke_width: width,
+        ..VectorShape::filled(std::slice::from_ref(&square), Rgba::new(1.0, 0.0, 0.0, 1.0))
+    };
+    let red = Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
+    let clear_red = Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 0.0));
+    let shapes = vec![
+        // a clear red stroke, an all-clear gradient stroke, no stroke, an unseen width: no style
+        shape(red.clone(), clear_red.clone(), 3.0),
+        shape(red.clone(), Paint::of_gradient(&clear(Rgba::new(1.0, 0.0, 0.0, 0.0))), 3.0),
+        shape(red.clone(), Paint::None, 3.0),
+        shape(red.clone(), red.clone(), 0.0),
+        // a stroke that shows: the style, the fill switch off for a clear red fill (its colour still
+        // written) and for an all-clear gradient (still its gradient), on for a stop that shows
+        shape(clear_red.clone(), red.clone(), 1.0),
+        shape(Paint::of_gradient(&clear(Rgba::new(1.0, 0.0, 0.0, 0.0))), red.clone(), 1.0),
+        shape(Paint::of_gradient(&clear(Rgba::new(1.0, 0.0, 0.0, 0.1))), red.clone(), 1.0),
+    ];
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    let mut v = p.new_vector_layer("Ink");
+    v.vector.as_mut().unwrap().shapes = shapes;
+    v.redraw();
+    clip.layers[0].drawings[0].layers = vec![v];
+    let f = export(&clip, PsdSettings::default());
+    // bottom first: the paper, the folder's end, the shapes in order, the folder
+    let records = &f.records[2..9];
+    let styled: Vec<bool> = records.iter().map(|r| r.block(b"vstk").is_some()).collect();
+    assert_eq!(styled, [false, false, false, false, true, true, true]);
+    let fill_on = |r: &crate::export::psd::tests::Rec| {
+        let mut c = Cursor::new(r.block(b"vstk").unwrap());
+        c.u32();
+        c.descriptor().get("fillEnabled").clone()
+    };
+    let on: Vec<DVal> = records[4..].iter().map(fill_on).collect();
+    assert_eq!(on, [DVal::Bool(false), DVal::Bool(false), DVal::Bool(true)]);
+    let mut c = Cursor::new(records[4].block(b"SoCo").unwrap());
+    c.u32();
+    assert_eq!(c.descriptor().get("Clr ").obj().get("Rd  ").f64(), 255.0);
+    assert!(records[5].block(b"GdFl").is_some() && records[5].block(b"SoCo").is_none());
 }
 
 #[test]

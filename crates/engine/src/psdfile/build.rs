@@ -30,6 +30,7 @@ use std::collections::HashMap;
 
 use super::canvas::{Entry, Picture, blend_of, crop, fit_within, layer_rgba, place, tree};
 use super::descriptor::{Descriptor, Value, versioned};
+use super::shape::PsdPaintProps;
 use super::text::PsdTextProps;
 use super::timing::seconds;
 use super::{ColourMode, Divider, Psd, PsdError, Record, damaged};
@@ -44,6 +45,7 @@ use crate::project::{
 };
 use crate::text::{TextAlign, TextArt};
 use crate::transform::Transform;
+use crate::vector::gradient::{Gradient, GradientKind, Stop};
 use crate::vector::path::{PathPoint, Subpath};
 use crate::vector::path_layer::PathArt;
 use crate::vector::{Paint, StrokeAlign, VectorShape};
@@ -761,7 +763,7 @@ impl<'a> Job<'a, '_, '_> {
             None => r.vector_path(w, h).map(|p| p.0).unwrap_or_default(),
         };
         let pt = |p: [f64; 2]| Vec2::new(p[0] as f32, p[1] as f32);
-        let subpaths = parts
+        let subpaths: Vec<Subpath> = parts
             .iter()
             .map(|(closed, knots)| Subpath {
                 closed: *closed,
@@ -775,18 +777,30 @@ impl<'a> Job<'a, '_, '_> {
                     .collect(),
             })
             .collect();
-        // a plain colour, else a gradient's first, unless the stroke style says it isn't filled
-        let fill = match shape.as_ref().and_then(|s| s.fill) {
-            Some(c) => Some(c),
-            None if filled(r) => gradient_colour(r),
-            None => None,
+        // a colour, or a gradient across the path's bounds (unless the stroke style says it isn't
+        // filled)
+        let (origin, size) = bounds_of(&subpaths);
+        let paint = |p: &PsdPaintProps, alpha: f32| match p {
+            PsdPaintProps::Colour([cr, cg, cb]) => Paint::Colour(Rgba::new(*cr as f32, *cg as f32, *cb as f32, alpha)),
+            PsdPaintProps::Gradient(g) => {
+                let (start, end) = g.line(origin, size);
+                Paint::of_gradient(&Gradient {
+                    kind: if g.radial { GradientKind::Radial } else { GradientKind::Linear },
+                    stops: g
+                        .stops
+                        .iter()
+                        .map(|([cr, cg, cb, ca], at)| Stop { colour: Rgba::new(*cr, *cg, *cb, *ca), at: *at })
+                        .collect(),
+                    start: Vec2::new(start[0], start[1]),
+                    end: Vec2::new(end[0], end[1]),
+                })
+            }
         };
-        let fill =
-            fill.map_or(Paint::None, |[cr, cg, cb]| Paint::Colour(Rgba::new(cr as f32, cg as f32, cb as f32, 1.0)));
+        let fill = shape.as_ref().and_then(|s| s.fill.as_ref()).map_or(Paint::None, |f| paint(f, 1.0));
         let mut vs = VectorShape { subpaths, fill, ..VectorShape::default() };
         if let Some(st) = shape.as_ref().and_then(|s| s.stroke.as_ref()) {
-            let [cr, cg, cb] = st.colour;
-            vs.stroke = Paint::Colour(Rgba::new(cr as f32, cg as f32, cb as f32, st.opacity as f32));
+            // a colour at the stroke's opacity; a gradient's stops as they are
+            vs.stroke = paint(&st.paint, st.opacity as f32);
             vs.stroke_width = st.width as f32;
             vs.cap = match st.cap.as_str() {
                 "strokeStyleRoundCap" => crate::brush::LineCap::Round,
@@ -1156,21 +1170,15 @@ fn colour_of(c: &Descriptor) -> Option<Rgba> {
     Some(Rgba::new(part("Rd  ")?, part("Grn ")?, part("Bl  ")?, 1.0))
 }
 
-/// Whether a shape record says it is filled (its stroke style's switch; filled without one).
-fn filled(r: &Record<'_>) -> bool {
-    r.block(b"vstk").and_then(|d| versioned(d).ok()).and_then(|s| s.bool("fillEnabled")).unwrap_or(true)
-}
-
-/// A gradient fill's first colour (`GdFl`, or `vscg` holding a gradient).
-fn gradient_colour(r: &Record<'_>) -> Option<[f64; 3]> {
-    let d = match r.block(b"GdFl") {
-        Some(data) => versioned(data).ok()?,
-        None => versioned(r.block(b"vscg")?.get(4..)?).ok()?,
-    };
-    let stops = d.object("Grad")?.list("Clrs")?;
-    let c = stops.first()?.object()?.object("Clr ")?;
-    let part = |k: &str| c.number(k).map(|v| (v / 255.0).clamp(0.0, 1.0));
-    Some([part("Rd  ")?, part("Grn ")?, part("Bl  ")?])
+/// The bounds of a path's parts as drawn (their curves flattened): the corner and the size, nothing
+/// for no points.
+fn bounds_of(subpaths: &[Subpath]) -> ([f32; 2], [f32; 2]) {
+    let mut points = subpaths.iter().flat_map(|s| s.flatten(crate::vector::path::FLATNESS)).filter(|p| p.is_finite());
+    let Some(first) = points.next() else { return ([0.0; 2], [0.0; 2]) };
+    let (lo, hi) = points.fold((first, first), |(lo, hi), p| {
+        (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
+    });
+    ([lo.x, lo.y], [hi.x - lo.x, hi.y - lo.y])
 }
 
 /// A transform from a matrix's turn, scale (and flip) `m` and where its origin lands, then scaled

@@ -405,3 +405,114 @@ fn into_an_open_clip_a_still_picture_goes_on_the_selected_row_where_there_is_roo
         ("Layer 2", 1, 1)
     );
 }
+
+/// A path layer 8..32 x 6..22 on a 40 x 30 scene, filled by `fill` and stroked 2 wide by `stroke`.
+fn path_scene(fill: &crate::vector::gradient::Gradient, stroke: &crate::vector::gradient::Gradient) -> (Project, Clip) {
+    use crate::vector::path::Subpath;
+    use crate::vector::path_layer::PathArt;
+    let mut p = Project::new("t", 40, 30, 24);
+    let mut clip = p.scenes[0].clone();
+    let corners = [Vec2::new(8.0, 6.0), Vec2::new(32.0, 6.0), Vec2::new(32.0, 22.0), Vec2::new(8.0, 22.0)];
+    let art = PathArt {
+        shape: VectorShape {
+            subpaths: vec![Subpath::polygon(&corners)],
+            fill: Paint::of_gradient(fill),
+            stroke: Paint::of_gradient(stroke),
+            stroke_width: 2.0,
+            ..VectorShape::default()
+        },
+        ..PathArt::default()
+    };
+    let l = p.new_path_layer("Shape", art);
+    let mut row = p.new_animation_layer("Shapes");
+    row.drawings[0].layers = vec![l];
+    clip.layers = vec![row];
+    (p, clip)
+}
+
+/// The fill and the stroke of the first path layer of `p`'s first scene's first drawing.
+fn path_paints(p: &Project) -> (Paint, Paint) {
+    let d = &p.scenes[0].layers[0].drawings[0];
+    let shape = &d.layers.iter().find_map(|l| l.path.as_ref()).unwrap().shape;
+    (shape.fill.clone(), shape.stroke.clone())
+}
+
+#[test]
+fn path_layer_gradients_of_ours_come_back_the_same_across_their_paths() {
+    // a linear fill corner to corner and a radial stroke from the middle to a corner (as new
+    // gradients start), their stops at whole steps (8 bits a part, places over 4096)
+    let c = |r: f32, g: f32, b: f32| Rgba::new(r / 255.0, g / 255.0, b / 255.0, 1.0);
+    let fill = Gradient {
+        kind: GradientKind::Linear,
+        stops: vec![
+            Stop { colour: c(255.0, 0.0, 51.0), at: 0.0 },
+            Stop { colour: c(0.0, 153.0, 255.0), at: 0.25 },
+            Stop { colour: c(255.0, 255.0, 255.0), at: 1.0 },
+        ],
+        start: Vec2::new(8.0, 6.0),
+        end: Vec2::new(32.0, 22.0),
+    };
+    let stroke = Gradient {
+        kind: GradientKind::Radial,
+        stops: vec![Stop { colour: c(0.0, 0.0, 0.0), at: 0.0 }, Stop { colour: c(255.0, 102.0, 0.0), at: 1.0 }],
+        start: Vec2::new(20.0, 14.0),
+        end: Vec2::new(32.0, 22.0),
+    };
+    let (p, clip) = path_scene(&fill, &stroke);
+    let composite = drawn(&p, &clip, 1);
+    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048);
+    let (q, _) = import(&bytes, PsdOptions::default());
+    let (f, s) = path_paints(&q);
+    let same = |back: Option<Gradient>, want: &Gradient| {
+        let back = back.unwrap();
+        assert_eq!((back.kind, back.stops.len()), (want.kind, want.stops.len()));
+        for (a, b) in back.stops.iter().zip(&want.stops) {
+            let d =
+                [a.colour.r - b.colour.r, a.colour.g - b.colour.g, a.colour.b - b.colour.b, a.colour.a - b.colour.a];
+            assert!(d.iter().all(|v| v.abs() < 1e-6) && a.at == b.at, "{a:?} {b:?}");
+        }
+        assert!((back.start - want.start).length() < 1e-3, "{:?} {:?}", back.start, want.start);
+        assert!((back.end - want.end).length() < 1e-3, "{:?} {:?}", back.end, want.end);
+    };
+    same(f.gradient(), &fill);
+    same(s.gradient(), &stroke);
+    // drawn as the file's own picture, within a level
+    let ours = drawn(&q, &q.scenes[0], 1);
+    let merged = Psd::read(&bytes).unwrap().merged_pixels().unwrap().unwrap();
+    let (max, mean) = difference(&ours, &merged);
+    assert!(max <= 1 && mean < 0.2, "max {max} mean {mean}");
+}
+
+#[test]
+fn a_gradient_comes_back_through_the_middle_of_its_path_opaque_and_within_its_reach() {
+    // a linear fill a quarter of the way along the top edge, half-clear at its end; a radial
+    // stroke reaching past the path's corner
+    let fill = Gradient {
+        kind: GradientKind::Linear,
+        stops: vec![
+            Stop { colour: Rgba::new(1.0, 0.0, 0.0, 1.0), at: 0.0 },
+            Stop { colour: Rgba::new(0.0, 0.0, 1.0, 0.5), at: 1.0 },
+        ],
+        start: Vec2::new(8.0, 6.0),
+        end: Vec2::new(14.0, 6.0),
+    };
+    let stroke = Gradient {
+        kind: GradientKind::Radial,
+        start: Vec2::new(20.0, 14.0),
+        end: Vec2::new(44.0, 14.0),
+        ..fill.clone()
+    };
+    let (p, clip) = path_scene(&fill, &stroke);
+    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &drawn(&p, &clip, 1), "Test", 2048);
+    let (q, _) = import(&bytes, PsdOptions::default());
+    let (f, s) = path_paints(&q);
+    // the line kept its length and turn but runs through the middle of the path (the file keeps no
+    // offset); every stop opaque (the opacity stops aren't read back)
+    let f = f.gradient().unwrap();
+    assert!((f.start - Vec2::new(17.0, 14.0)).length() < 1e-3 && (f.end - Vec2::new(23.0, 14.0)).length() < 1e-3);
+    assert_eq!(f.stops.iter().map(|s| s.colour.a).collect::<Vec<_>>(), [1.0, 1.0]);
+    // 24 long from the middle, twice the path's reach along it (12): cut to the reach
+    let s = s.gradient().unwrap();
+    assert_eq!(s.kind, GradientKind::Radial);
+    assert!((s.start - Vec2::new(20.0, 14.0)).length() < 1e-3 && (s.end - Vec2::new(32.0, 14.0)).length() < 1e-3);
+}

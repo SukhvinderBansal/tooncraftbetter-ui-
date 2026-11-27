@@ -675,16 +675,12 @@ fn live_text(art: &TextArt, l: &DrawingLayer, local: i64, m: Affine) -> Option<P
 }
 
 /// What paint `p` lays in a PSD, where `m` puts its shape on the canvas: its colour (0..255 a
-/// part), or its gradient with its line on the canvas; none when it shows nothing (clear, or a
-/// gradient whose stops are all clear).
+/// part, whatever its alpha), or its gradient with its line on the canvas; none for no paint.
 fn psd_paint(p: &crate::vector::Paint, m: Affine) -> Option<PsdPaint> {
     if p.is_none() {
         return None;
     }
     if let Some(g) = p.gradient() {
-        if !g.stops.iter().any(|s| s.colour.a > 0.0) {
-            return None;
-        }
         let at = |v: crate::geom::Vec2| {
             let q = m.apply(v);
             [q.x, q.y]
@@ -697,6 +693,14 @@ fn psd_paint(p: &crate::vector::Paint, m: Affine) -> Option<PsdPaint> {
         }));
     }
     p.colour().map(|c| PsdPaint::Solid([c.r, c.g, c.b].map(|v| v.clamp(0.0, 1.0) * 255.0)))
+}
+
+/// Whether paint `p` shows anything: a colour above 0 alpha, or a gradient with a stop above it.
+fn shows(p: &crate::vector::Paint) -> bool {
+    match p.gradient() {
+        Some(g) => g.stops.iter().any(|s| s.colour.a > 0.0),
+        None => !p.is_none() && p.colour().is_some_and(|c| c.a > 0.0),
+    }
 }
 
 /// A vector shape as a PSD keeps it, where `m` puts it on the canvas: its path's points and
@@ -720,14 +724,17 @@ fn psd_shape(shape: &crate::vector::VectorShape, m: Affine) -> PsdShape {
         .collect();
     let fill = psd_paint(&shape.fill, m);
     let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
-    let stroke = psd_paint(&shape.stroke, m).filter(|_| shape.stroke_width > 0.0).map(|paint| PsdStroke {
-        paint,
-        opacity: shape.stroke.colour().map_or(1.0, |c| c.a.clamp(0.0, 1.0)),
-        width: shape.stroke_width * if scale.is_finite() { scale } else { 1.0 },
-        cap: shape.cap,
-        join: shape.join,
-        align: shape.align,
-    });
+    let stroke =
+        psd_paint(&shape.stroke, m).filter(|_| shows(&shape.stroke) && shape.stroke_width > 0.0).map(|paint| {
+            PsdStroke {
+                paint,
+                opacity: shape.stroke.colour().map_or(1.0, |c| c.a.clamp(0.0, 1.0)),
+                width: shape.stroke_width * if scale.is_finite() { scale } else { 1.0 },
+                cap: shape.cap,
+                join: shape.join,
+                align: shape.align,
+            }
+        });
     // the path's bounds on the canvas
     let points: Vec<crate::geom::Vec2> = shape
         .subpaths
@@ -748,7 +755,7 @@ fn psd_shape(shape: &crate::vector::VectorShape, m: Affine) -> PsdShape {
         }
         None => [0.0; 2],
     };
-    PsdShape { subpaths, fill, stroke, size }
+    PsdShape { subpaths, fill, filled: shows(&shape.fill), stroke, size }
 }
 
 #[cfg(test)]

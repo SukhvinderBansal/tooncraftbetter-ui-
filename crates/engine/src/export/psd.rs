@@ -49,8 +49,12 @@ pub struct PsdShape {
     /// Each part of the path: whether it is closed, and its points, each as the control point
     /// before it, the point, and the control point after it.
     pub subpaths: Vec<(bool, Vec<[[f32; 2]; 3]>)>,
-    /// The fill, none when it isn't filled.
+    /// The fill as written (a clear colour's colour, a gradient whatever its stops), none when
+    /// there is no paint at all.
     pub fill: Option<PsdPaint>,
+    /// Whether the fill shows anything: a colour above 0 alpha, or a gradient with a stop above it.
+    pub filled: bool,
+    /// The stroke, none when it shows nothing or has no width.
     pub stroke: Option<PsdStroke>,
     /// The width and height of the path's bounds (canvas pixels): what a gradient's scale is
     /// measured against.
@@ -406,7 +410,10 @@ fn record(
                 Some(PsdPaint::Solid(c)) => tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb(*c))]))),
                 None => tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb([0.0; 3]))]))),
             }
-            tagged(&mut extra, b"vstk", &versioned(&stroke_style(shape)));
+            // the stroke style only for a stroke that shows (its fill switch then with it)
+            if let Some(stroke) = &shape.stroke {
+                tagged(&mut extra, b"vstk", &versioned(&stroke_style(shape, stroke)));
+            }
         }
         if let Some(t) = layer.timing {
             tagged(&mut extra, b"shmd", &metadata(t, id));
@@ -602,17 +609,9 @@ fn vector_mask(shape: &PsdShape, width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// A shape's stroke style: whether it is stroked and filled, the stroke's width, ends, corners,
-/// side of the path, opacity and colour.
-fn stroke_style(shape: &PsdShape) -> Vec<u8> {
-    let s = shape.stroke.clone().unwrap_or(PsdStroke {
-        paint: PsdPaint::Solid([0.0; 3]),
-        opacity: 1.0,
-        width: 1.0,
-        cap: LineCap::Butt,
-        join: LineJoin::Miter,
-        align: StrokeAlign::Center,
-    });
+/// A shape's stroke style for its stroke `s`: stroked, whether it is filled, the stroke's width,
+/// ends, corners, side of the path, opacity and colour.
+fn stroke_style(shape: &PsdShape, s: &PsdStroke) -> Vec<u8> {
     let cap = match s.cap {
         LineCap::Butt => "strokeStyleButtCap",
         LineCap::Round => "strokeStyleRoundCap",
@@ -637,8 +636,8 @@ fn stroke_style(shape: &PsdShape) -> Vec<u8> {
         "strokeStyle",
         &[
             ("strokeStyleVersion", Value::Long(2)),
-            ("strokeEnabled", Value::Bool(shape.stroke.is_some())),
-            ("fillEnabled", Value::Bool(shape.fill.is_some())),
+            ("strokeEnabled", Value::Bool(true)),
+            ("fillEnabled", Value::Bool(shape.filled)),
             ("strokeStyleLineWidth", Value::Unit(b"#Pxl", f64::from(s.width))),
             ("strokeStyleLineDashOffset", Value::Unit(b"#Pnt", 0.0)),
             ("strokeStyleMiterLimit", Value::Double(10.0)),
@@ -658,7 +657,7 @@ fn stroke_style(shape: &PsdShape) -> Vec<u8> {
 
 /// The half of the extent of a box `size` (width and height) along a line turned `angle` (radians)
 /// through its middle: how far from its middle the line meets its edge.
-fn half_extent(angle: f32, [w, h]: [f32; 2]) -> f32 {
+pub(crate) fn half_extent(angle: f32, [w, h]: [f32; 2]) -> f32 {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
     // the turn folded into the first quarter
     let mut a = angle % TAU;

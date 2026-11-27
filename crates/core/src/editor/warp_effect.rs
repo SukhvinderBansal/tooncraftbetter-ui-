@@ -113,6 +113,7 @@ impl Editor {
         self.tool == Tool::Pointer
             && self.xf.scaling == ScalingMode::Warp
             && self.warp_host().is_some()
+            && !self.bends_paths()
             && self.lift_target().is_none()
     }
 
@@ -124,7 +125,7 @@ impl Editor {
             ScalingMode::Perspective => self.perspective_host(),
             _ => return,
         };
-        if host.is_none() && self.lift_target().is_none() && self.sel.lift.is_none() {
+        if host.is_none() && self.lift_target().is_none() && self.sel.lift.is_none() && !self.bends_paths() {
             self.xf.scaling = ScalingMode::Uniform;
         }
     }

@@ -603,3 +603,81 @@ fn a_recent_gradient_is_drawn_and_a_tap_on_it_puts_it_back_on_the_path_layer() {
     assert_eq!((fill.kind, fill.stops.len()), (ColourKind::Linear, 2));
     assert_eq!(fill.stops[0].colour, 0xE5432B);
 }
+
+/// A press of the mouse at `a` dragged to `b` in steps, let go.
+fn drag_events(a: egui::Pos2, b: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut out = vec![egui::Event::PointerMoved(a), button(a, true)];
+    out.extend((1..=6).map(|k| egui::Event::PointerMoved(a + (b - a) * (k as f32 / 6.0))));
+    out.extend([button(b, false), egui::Event::PointerMoved(b)]);
+    out
+}
+
+#[test]
+fn a_filled_shape_cut_along_a_selection_strip_moves_its_middle_into_a_copy_above() {
+    use tooncraft_core::Tool;
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // a hexagon's path layer in the middle of the view (its points at its top, bottom and the four
+    // corners at its sides)
+    session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let g = session.transform_gizmo().unwrap();
+    let (c0, c2) = (g.corners[0], g.corners[2]);
+    // the hexagon's box spans 6.7 to 93.3 of its 100 across: a point at `u` of the 100 and `v` down
+    let at = |u: f32, v: f32| {
+        let (w, h) = (c2.x - c0.x, c2.y - c0.y);
+        egui::pos2(c0.x + (u - 6.699) / 86.603 * w, c0.y + v / 100.0 * h)
+    };
+    // a strip from 20 to 40 across, taller than the shape: no point inside it (drawn by the
+    // selection tool with the mouse as the system hands it over)
+    session.tap_tool(Tool::Selection);
+    session.set_selection_mode(tooncraft_core::SelectionMode::Rectangle);
+    let mouse = |phase, p: egui::Pos2, time: f64| tooncraft_core::PointerEvent {
+        id: 0,
+        phase,
+        kind: tooncraft_core::PointerKind::Mouse,
+        x: p.x,
+        y: p.y,
+        pressure: 1.0,
+        radius: 0.0,
+        tilt: 0.0,
+        orientation: 0.0,
+        time,
+    };
+    let (a, b) = (at(20.0, -20.0), at(40.0, 120.0));
+    session.pointer(mouse(tooncraft_core::Phase::Down, a, 1.0));
+    for k in 1..=6 {
+        session.pointer(mouse(tooncraft_core::Phase::Move, a + (b - a) * (k as f32 / 6.0), 1.0 + 0.05 * f64::from(k)));
+    }
+    session.pointer(mouse(tooncraft_core::Phase::Up, b, 1.4));
+    assert!(session.has_selection());
+    session.tap_tool(Tool::Pointer);
+    let layers = session.drawing_layers().len();
+    // the box hugs the strip's part of the shape: 20 to 40 across
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let g = session.transform_gizmo().unwrap();
+    assert!((g.corners[0].x - at(20.0, 0.0).x).abs() < 0.5, "{:?} {:?}", g.corners[0], at(20.0, 0.0));
+    assert!((g.corners[2].x - at(40.0, 0.0).x).abs() < 0.5);
+    // dragged down by the mouse: a copy right above holds the moved strip, one undo step
+    feed(&ctx, drag_events(at(30.0, 50.0), at(30.0, 50.0) + egui::vec2(0.0, 60.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    let after = session.drawing_layers();
+    assert_eq!(after.len(), layers + 1);
+    assert_eq!(after[0].name, after[1].name);
+    // Warp is picked with no question and shows its sixteen points on the moved strip
+    assert!(session.set_scaling_mode(tooncraft_core::ScalingMode::Warp));
+    assert!(session.scaling_prompt().is_none());
+    assert_eq!(session.transform_gizmo().map(|g| g.warp_points.len()), Some(16));
+    assert!(session.set_scaling_mode(tooncraft_core::ScalingMode::Uniform));
+    assert!(session.undo());
+    assert_eq!(session.drawing_layers().len(), layers);
+}

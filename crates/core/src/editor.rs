@@ -206,6 +206,9 @@ struct Snapshot {
     /// those on the step's other side (after it for an undo step, before it for a redo step).
     keys: KeysThen,
     keys_other: Option<KeysThen>,
+    /// The transform tool's box round paths cut along the selection, and round selected points,
+    /// as they were then.
+    boxes: (Option<transform::CutBox>, Option<transform::points::PointsBox>),
 }
 
 /// Keyframe mode's rows and keys selected at a moment, and the rows shown then (what each is).
@@ -862,6 +865,7 @@ impl Editor {
             origins: self.origins.clone(),
             keys: self.keys_now(),
             keys_other: None,
+            boxes: (self.xf.cut.clone(), self.xf.points.clone()),
         }
     }
 
@@ -904,6 +908,8 @@ impl Editor {
         self.sel.lift = None;
         self.sel.open = None;
         self.set_selection(s.selection);
+        // the transform tool's boxes round cut paths and selected points as they were
+        (self.xf.cut, self.xf.points) = s.boxes;
         self.clamp_place();
         // the rows and layers selected beside them come back as they were
         (self.secondary_rows, self.secondary_layers, self.secondary_drawings) = s.secondary;

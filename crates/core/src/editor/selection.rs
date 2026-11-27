@@ -210,6 +210,8 @@ impl Editor {
         self.drop_lift();
         area.inverted = !area.inverted;
         self.set_selection(Some(area));
+        // a path layer's points are marked again
+        self.mark_selected_points();
         true
     }
 

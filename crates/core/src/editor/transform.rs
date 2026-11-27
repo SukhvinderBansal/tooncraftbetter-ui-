@@ -41,9 +41,13 @@ use tooncraft_engine::transform::{CHANNELS, Transform, mapped_bounds, parents_at
 use super::keys::{key, value_of};
 use super::{Editor, Snapshot};
 
+mod cut;
 pub(crate) mod path_keys;
-mod points;
+pub(super) mod points;
 mod several;
+
+pub(super) use cut::CutBox;
+use cut::distorted;
 
 // ---- the gizmo's looks (interface units, colours as 0xRRGGBB) ----
 
@@ -370,6 +374,8 @@ struct Drag {
     multi: bool,
     /// It holds the box round a path layer's selected points.
     points: bool,
+    /// It holds the box round paths cut along the selection.
+    cut: bool,
     /// What it moves when not lifted pixels.
     target: Option<Target>,
     /// The layer's transform at the frame (keys over plain values) as the press began, and the
@@ -413,8 +419,10 @@ pub(super) struct TransformState {
     multi: Option<several::MultiBox>,
     /// The box round a path layer's selected points, as the gesture left it, and when a tap on it
     /// last opened its menu (a second soon after takes up the path tool).
-    points: Option<points::PointsBox>,
+    pub(super) points: Option<points::PointsBox>,
     points_tap: Option<f64>,
+    /// The paths cut along the selection, as the gesture left them.
+    pub(super) cut: Option<cut::CutBox>,
 }
 
 impl Default for TransformState {
@@ -435,6 +443,7 @@ impl Default for TransformState {
             multi: None,
             points: None,
             points_tap: None,
+            cut: None,
         }
     }
 }
@@ -519,6 +528,15 @@ struct Framed {
     multi: bool,
     /// It frames a path layer's selected points.
     points: bool,
+    /// It frames paths cut along the selection.
+    cut: bool,
+}
+
+impl Framed {
+    /// Whether Perspective and Warp bend what it frames (lifted pixels, a cut's parts, points).
+    fn bendable(&self) -> bool {
+        self.lift || self.cut || self.points
+    }
 }
 
 /// What the transform tool moves.
@@ -700,6 +718,12 @@ impl Editor {
         if self.xf.scaling == mode || !self.scaling_mode_usable(mode) {
             return false;
         }
+        // paths with a selection (cut along it, or their selected points) are bent by themselves
+        if mode.bends() && self.bends_paths() {
+            self.xf.scaling = mode;
+            self.changed();
+            return true;
+        }
         // without a selection they work on the layer's effect (or ask to add one)
         if mode == ScalingMode::Warp && self.lift_target().is_none() {
             return self.pick_warp_mode();
@@ -721,6 +745,12 @@ impl Editor {
     /// pixel layer's pixels).
     pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
         !mode.bends() || matches!(self.transform_target(), Some(Target::Layer(_)))
+    }
+
+    /// Whether Perspective and Warp bend paths now (a cut along the selection, or selected points),
+    /// with no effect and no question.
+    pub(super) fn bends_paths(&self) -> bool {
+        self.transforms_cut() || self.transforms_points()
     }
 
     /// The mode waiting for the answer to whether to edit the layer's whole content.
@@ -1011,6 +1041,7 @@ impl Editor {
                 target: None,
                 multi: false,
                 points: false,
+                cut: false,
             });
         }
         // several things selected: one box round them all (none while one of them is hidden or locked)
@@ -1020,6 +1051,10 @@ impl Editor {
         // a path layer's selected points
         if let Some(f) = self.points_framed() {
             return Some(f);
+        }
+        // paths cut along the selection
+        if let Some(f) = self.cut_framed() {
+            return f;
         }
         let target = self.transform_target()?;
         let (bounds, pivot) = self.target_box(target)?;
@@ -1035,6 +1070,7 @@ impl Editor {
             target: Some(target),
             multi: false,
             points: false,
+            cut: false,
         })
     }
 
@@ -1052,7 +1088,7 @@ impl Editor {
             return self.perspective_effect_gizmo();
         }
         let f = self.framed()?;
-        if f.lift && self.xf.scaling.bends() {
+        if f.bendable() && self.xf.scaling.bends() {
             return self.bent_gizmo(&f);
         }
         let (b, pivot, full) = (f.bounds, f.pivot, f.full);
@@ -1081,7 +1117,7 @@ impl Editor {
         };
         // lifted pixels, several things and points have no pivot of their own unless the temporary
         // one is on
-        let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi || f.points) || self.sel.temporary_pivot);
+        let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi || f.points || f.cut) || self.sel.temporary_pivot);
         Some(TransformGizmo {
             corners: pl.handles.iter().take(4).map(|p| pt(*p)).collect(),
             handles,
@@ -1110,10 +1146,9 @@ impl Editor {
     /// The gizmo bending lifted pixels: the bent box's corners as handles (Perspective), or the
     /// warp grid's points and lines on the bent box (Warp).
     fn bent_gizmo(&self, f: &Framed) -> Option<TransformGizmo> {
-        let lift = self.sel.lift.as_ref()?;
+        let (b, t, d) = self.bent_parts(f.lift, f.cut, f.points)?;
         let density = self.viewport.density.max(1e-3);
-        let full = lift.matrix().then(f.parent);
-        let (d, b) = (lift.distortion, lift.bounds);
+        let full = t.matrix().then(f.parent);
         let pt = |p: Vec2| {
             let s = full.apply(p);
             GizmoPoint { x: s.x / density, y: s.y / density }
@@ -1191,17 +1226,49 @@ impl Editor {
         if light { 0x000000 } else { 0xFFFFFF }
     }
 
-    /// Where screen point `at` lies on lifted pixels' box, in fractions of it (a warp's points:
-    /// before the perspective).
-    fn bent_at(&self, parent: Affine, at: Vec2, warp: bool) -> Option<Vec2> {
-        let lift = self.sel.lift.as_ref()?;
-        let q = lift.matrix().then(parent).inverse()?.apply(at);
-        let [x0, y0, x1, y1] = lift.bounds;
+    /// What Perspective and Warp bend: lifted pixels (`lift`), a cut's parts (`cut`) or selected
+    /// points: their box (their own coordinates), how it is moved, and how it is bent.
+    fn bent_parts(&self, lift: bool, cut: bool, points: bool) -> Option<([f32; 4], Transform, Distortion)> {
+        if lift {
+            let l = self.sel.lift.as_ref()?;
+            return Some((l.bounds, l.transform, l.distortion));
+        }
+        if cut {
+            let c = self.xf.cut.as_ref()?;
+            return Some((c.bounds?, c.transform, c.distortion));
+        }
+        if points {
+            let b = self.xf.points.as_ref()?;
+            return Some((b.bounds, b.transform, b.distortion));
+        }
+        None
+    }
+
+    /// Where screen point `at` lies on the bent box (`drag`'s), in fractions of it (a warp's
+    /// points: before the perspective).
+    fn bent_at(&self, drag: &Drag, at: Vec2, warp: bool) -> Option<Vec2> {
+        let (b, t, d) = self.bent_parts(drag.lift, drag.cut, drag.points)?;
+        let q = t.matrix().then(drag.parent).inverse()?.apply(at);
+        let [x0, y0, x1, y1] = b;
         let fr = Vec2::new((q.x - x0) / (x1 - x0), (q.y - y0) / (y1 - y0));
         if !fr.is_finite() {
             return None;
         }
-        if warp { lift.distortion.perspective.back(fr) } else { Some(fr) }
+        if warp { d.perspective.back(fr) } else { Some(fr) }
+    }
+
+    /// The bent box's distortion made `d`: lifted pixels', or a cut's or points' written again.
+    fn set_bent(&mut self, drag: &Drag, d: Distortion) {
+        if drag.lift {
+            if let Some(lift) = self.sel.lift.as_mut() {
+                lift.distortion = d;
+            }
+        } else if drag.cut {
+            let t = self.xf.cut.as_ref().map(|c| c.transform).unwrap_or_default();
+            self.apply_cut(t, d);
+        } else if drag.points {
+            self.bend_points(d);
+        }
     }
 
     /// The motion path of the target (when its position has two keys or more): where its pivot
@@ -1288,13 +1355,15 @@ impl Editor {
         });
         // the pivot only moves with pivot editing on (lifted pixels': their temporary pivot on);
         // else a press there takes the layer
-        let pivot_moves = if f.lift || f.multi || f.points { self.sel.temporary_pivot } else { self.xf.pivot_editing };
-        let bent = if f.lift && self.xf.scaling.bends() { self.bent_grab(&f, at) } else { None };
+        let pivot_moves =
+            if f.lift || f.multi || f.points || f.cut { self.sel.temporary_pivot } else { self.xf.pivot_editing };
+        let bending = f.bendable() && self.xf.scaling.bends();
+        let bent = if bending { self.bent_grab(&f, at) } else { None };
         // the motion path's keys and knobs lie over the box
         let on_path = f.target.and_then(|t| self.path_grab(t, at));
         let grab = if let Some(g) = on_path.or(bent) {
             g
-        } else if f.lift && self.xf.scaling.bends() {
+        } else if bending {
             Grab::Move { on_box }
         } else if let Some(i) = handle {
             Grab::Handle(i)
@@ -1309,26 +1378,32 @@ impl Editor {
         // lifted pixels and points scale about the opposite handle and turn about their box's
         // middle (both about the temporary pivot while it is on)
         let anchor = match grab {
-            Grab::Handle(i) if (f.lift || f.points) && !self.sel.temporary_pivot => handle_point(b, opposite(i)),
+            Grab::Handle(i) if (f.lift || f.points || f.cut) && !self.sel.temporary_pivot => {
+                handle_point(b, opposite(i))
+            }
             _ => pivot,
         };
-        let start = if f.lift || f.points || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
+        let start = if f.lift || f.points || f.cut || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
         // a warp point dragged comes to the front
-        if let (Grab::WarpPoint(k), Some(lift)) = (grab, self.sel.lift.as_mut()) {
-            lift.distortion.warp.bring_to_front(k);
+        if let Grab::WarpPoint(k) = grab {
+            if f.lift {
+                if let Some(lift) = self.sel.lift.as_mut() {
+                    lift.distortion.warp.bring_to_front(k);
+                }
+            } else if f.cut {
+                if let Some(c) = self.xf.cut.as_mut() {
+                    c.distortion.warp.bring_to_front(k);
+                }
+            } else if let Some(p) = self.xf.points.as_mut() {
+                p.distortion.warp.bring_to_front(k);
+            }
         }
-        let distortion = self.sel.lift.as_ref().map(|l| l.distortion).unwrap_or_default();
+        let distortion = self.bent_parts(f.lift, f.cut, f.points).map(|(_, _, d)| d).unwrap_or_default();
         let path_targets = match (on_path, f.target) {
             (Some(_), Some(t)) => self.path_points(t).map(|pp| pp.screen).unwrap_or_default(),
             _ => Vec::new(),
         };
-        let grabbed = match grab {
-            Grab::Corner(_) | Grab::WarpPoint(_) => {
-                self.bent_at(parent, at, matches!(grab, Grab::WarpPoint(_))).unwrap_or(Vec2::ZERO)
-            }
-            _ => Vec2::ZERO,
-        };
-        self.xf.drag = Some(Drag {
+        let mut drag = Drag {
             grab,
             from: at,
             time: self.pen_time,
@@ -1337,6 +1412,7 @@ impl Editor {
             lift: f.lift,
             multi: f.multi,
             points: f.points,
+            cut: f.cut,
             target: f.target,
             was,
             start,
@@ -1344,9 +1420,13 @@ impl Editor {
             full,
             bounds: b,
             distortion,
-            grabbed,
+            grabbed: Vec2::ZERO,
             path_targets,
-        });
+        };
+        if let Grab::Corner(_) | Grab::WarpPoint(_) = grab {
+            drag.grabbed = self.bent_at(&drag, at, matches!(grab, Grab::WarpPoint(_))).unwrap_or(Vec2::ZERO);
+        }
+        self.xf.drag = Some(drag);
         self.changed();
         true
     }
@@ -1354,10 +1434,9 @@ impl Editor {
     /// The corner (Perspective) or warp point (Warp) of lifted pixels' bent box under screen
     /// point `at`.
     fn bent_grab(&self, f: &Framed, at: Vec2) -> Option<Grab> {
-        let lift = self.sel.lift.as_ref()?;
+        let (b, t, d) = self.bent_parts(f.lift, f.cut, f.points)?;
         let density = self.viewport.density.max(1e-3);
-        let full = lift.matrix().then(f.parent);
-        let (d, b) = (lift.distortion, lift.bounds);
+        let full = t.matrix().then(f.parent);
         let reach = (HANDLE / 2.0 + HIT_PADDING) * density;
         // the nearest handle within reach
         let nearest = |points: Vec<(usize, Vec2)>| {
@@ -1406,7 +1485,8 @@ impl Editor {
         }
         // each move starts again from the project as the press found it (what snapping pulls to
         // stays where it was then)
-        if !drag.lift {
+        // (a cut is written again whole from what it kept)
+        if !drag.lift && !drag.cut {
             self.project = drag.before.project.clone();
         }
         let new = self.dragged(&drag, at, density);
@@ -1427,6 +1507,11 @@ impl Editor {
         }
         if drag.points {
             self.apply_points(&drag.was, &new, drag.grab == Grab::Pivot);
+            self.changed();
+            return;
+        }
+        if drag.cut {
+            self.apply_cut_move(&new, drag.grab == Grab::Pivot);
             self.changed();
             return;
         }
@@ -1455,7 +1540,7 @@ impl Editor {
                 self.xf.guides.push(guide_y(at.y, t, (at.x, at.x)));
             }
         }
-        let Some(now) = self.bent_at(drag.parent, at, warp) else { return };
+        let Some(now) = self.bent_at(drag, at, warp) else { return };
         let delta = now - drag.grabbed;
         let mut d = drag.distortion;
         if warp {
@@ -1477,9 +1562,7 @@ impl Editor {
             self.changed();
             return;
         }
-        if let Some(lift) = self.sel.lift.as_mut() {
-            lift.distortion = d;
-        }
+        self.set_bent(drag, d);
         self.changed();
     }
 
@@ -1507,7 +1590,7 @@ impl Editor {
                 if quick {
                     self.path_tap(drag.grab);
                 }
-            } else if quick && on_gizmo && drag.points {
+            } else if quick && on_gizmo && (drag.points || drag.cut) {
                 // on the points' box: a second tap soon after the first takes up the path tool
                 let now = self.pen_time;
                 let double =
@@ -1585,7 +1668,16 @@ impl Editor {
                 self.changed();
                 return;
             }
+            let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
+            if drag.cut {
+                // the cut, the selection and the copies made as they were
+                self.xf.cut = drag.before.boxes.0.clone();
+                self.set_selection(drag.before.selection.clone());
+            }
             self.project = drag.before.project;
+            if let Some(k) = chosen.and_then(|id| self.current_drawing()?.layers.iter().position(|l| l.id == id)) {
+                self.drawing_layer = k;
+            }
             if drag.multi {
                 self.keep_multi(drag.was);
             }
@@ -1614,6 +1706,10 @@ impl Editor {
             }
             _ if self.xf.snapping && drag.points => {
                 let skip = self.points_skip();
+                self.snap_targets(None, &skip)
+            }
+            _ if self.xf.snapping && drag.cut => {
+                let skip = self.cut_skip();
                 self.snap_targets(None, &skip)
             }
             Some(t) if self.xf.snapping => self.snap_targets(Some(t), &[]),
@@ -1928,6 +2024,9 @@ impl Editor {
         if self.transforms_points() {
             return self.flip_points(horizontally);
         }
+        if self.transforms_cut() {
+            return self.flip_cut(horizontally);
+        }
         let Some(target) = self.transform_target() else { return false };
         let Some((_, pivot)) = self.target_box(target) else { return false };
         let Some((parent, _)) = self.target_maps(target) else { return false };
@@ -2014,8 +2113,9 @@ impl Editor {
             let groups = vec![vec![pivot], vec![duplicate]];
             return Some(TransformMenu { x: anchor.x, y: anchor.y, width: MENU_WIDTH, groups });
         }
-        // a path layer's selected points: their temporary pivot, and Edit Bones on a rigged layer
-        if f.points {
+        // a path layer's selected points, or paths cut along the selection: their temporary pivot,
+        // and Edit Bones on a rigged layer
+        if f.points || f.cut {
             let pivot = TransformMenuItem {
                 action: TransformAction::ToggleTemporaryPivot,
                 label: if self.sel.temporary_pivot { "Disable Pivot" } else { "Enable Pivot" }.to_owned(),

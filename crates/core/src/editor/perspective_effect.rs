@@ -97,6 +97,7 @@ impl Editor {
         self.tool == Tool::Pointer
             && self.xf.scaling == ScalingMode::Perspective
             && self.perspective_host().is_some()
+            && !self.bends_paths()
             && self.lift_target().is_none()
     }
 

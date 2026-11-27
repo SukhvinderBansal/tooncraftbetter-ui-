@@ -190,6 +190,7 @@ impl Editor {
             target: None,
             multi: true,
             points: false,
+            cut: false,
         })
     }
 

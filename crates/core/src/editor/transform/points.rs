@@ -5,16 +5,21 @@
 //! their anchors in the layer's own space, turning and scaling with the layer. Its moves, turns,
 //! scales and flips move, turn, scale and mirror each selected point with its handles, keyed as the
 //! path tool's edits are (the others stay); its handles scale about the opposite handle and turn
-//! about its middle (both about the temporary pivot while that is on). A double tap on the box takes
-//! up the path tool. Letting the selection go lets the points go too.
+//! about its middle (both about the temporary pivot while that is on). In Perspective and Warp modes
+//! the box's corners, or its warp grid's points, bend the selected points: each point is taken where
+//! the bent box takes it, its handles by where their ends go (a warp first giving a straight piece's
+//! ends handles at its thirds, so it bends). Every change is written from the points as the box
+//! found them. A double tap on the box takes up the path tool. Letting the selection go lets the
+//! points go too.
 
+use tooncraft_engine::distort::Distortion;
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::project::Id;
 use tooncraft_engine::selection::Area;
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path::{PathPoint, Subpath};
 
-use super::{Framed, Target, aabb, flipped, middle};
+use super::{Framed, Target, aabb, distorted, flipped, middle};
 use crate::editor::Editor;
 
 /// The fewest selected points the transform tool frames by themselves (fewer: the layer).
@@ -32,14 +37,16 @@ struct PointsTarget {
 }
 
 /// The box round a path layer's selected points: the layer (its id), the points, the box (the
-/// layer's space) and how the gesture has moved it since, and the path as the box last left it
-/// (any other change makes the box again, upright round them).
+/// layer's space) and how the gesture has moved and bent it since, the path as the box found it,
+/// and as it last left it (any other change makes the box again, upright round them).
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::editor) struct PointsBox {
     pub layer: Id,
     pub points: Vec<(usize, usize)>,
     pub bounds: [f32; 4],
     pub transform: Transform,
+    pub distortion: Distortion,
+    pub saved: Vec<Subpath>,
     pub left: Vec<Subpath>,
 }
 
@@ -94,8 +101,8 @@ impl Editor {
             .points
             .as_ref()
             .filter(|b| b.layer == id && b.points == picked && b.left == runs)
-            .map(|b| (b.bounds, b.transform));
-        let (bounds, mut transform) = match kept {
+            .map(|b| (b.bounds, b.transform, b.distortion));
+        let (bounds, mut transform, distortion) = match kept {
             Some(k) => k,
             None => {
                 let anchors: Vec<Vec2> =
@@ -106,10 +113,20 @@ impl Editor {
                     return None;
                 }
                 let t = Transform { auto_pivot: false, ..Transform::still_at(middle(b)) };
-                self.xf.points = Some(PointsBox { layer: id, points: picked, bounds: b, transform: t, left: runs });
-                (b, t)
+                self.xf.points = Some(PointsBox {
+                    layer: id,
+                    points: picked,
+                    bounds: b,
+                    transform: t,
+                    distortion: Distortion::default(),
+                    saved: runs.clone(),
+                    left: runs,
+                });
+                (b, t, Distortion::default())
             }
         };
+        // bent: the box round where the bend takes the box
+        let bounds = if distortion.is_flat() { bounds } else { distortion.reach(bounds) };
         // without the temporary pivot it turns and scales about its middle
         if !self.sel.temporary_pivot {
             transform = transform.with_pivot(middle(bounds));
@@ -125,6 +142,7 @@ impl Editor {
             target: None,
             multi: false,
             points: true,
+            cut: false,
         })
     }
 
@@ -167,33 +185,41 @@ impl Editor {
         }
     }
 
-    /// The box moved from `was` to `new`: each selected point (and its handles) changed the same
-    /// way (a moved pivot moves none).
-    pub(super) fn apply_points(&mut self, was: &Transform, new: &Transform, pivot_only: bool) {
+    /// The box moved to `new` (from `_was`): each selected point (and its handles) written again
+    /// from where the box found it (a moved pivot moves none).
+    pub(super) fn apply_points(&mut self, _was: &Transform, new: &Transform, pivot_only: bool) {
         let Some(b) = self.xf.points.clone() else { return };
         if !pivot_only {
-            let Some(inv) = was.matrix().inverse() else { return };
-            self.move_points(&b, inv.then(new.matrix()));
+            self.place_points(&b, *new, b.distortion);
         }
         self.keep_points(*new);
     }
 
-    /// The box's selected points changed by `d` (the layer's space to itself), their handles with
-    /// them, keyed as the path tool's edits are. Whether anything changed.
-    fn move_points(&mut self, b: &PointsBox, d: Affine) -> bool {
+    /// The box bent by `d` (its move kept): the selected points written again.
+    pub(super) fn bend_points(&mut self, d: Distortion) {
+        let Some(b) = self.xf.points.clone() else { return };
+        self.place_points(&b, b.transform, d);
+        if let Some(pb) = self.xf.points.as_mut() {
+            pb.distortion = d;
+        }
+        self.keep_points(b.transform);
+    }
+
+    /// The box's selected points where the box moved by `t` and bent by `dist` takes them from
+    /// where it found them, their handles by where their ends go, keyed as the path tool's edits
+    /// are. Whether anything changed.
+    fn place_points(&mut self, b: &PointsBox, t: Transform, dist: Distortion) -> bool {
         let Some(i) = self.current_drawing().and_then(|dr| dr.layers.iter().position(|l| l.id == b.layer)) else {
             return false;
         };
-        let Some(runs) = self.shown_runs(i) else { return false };
-        let moved: Vec<(usize, usize, PathPoint)> = b
-            .points
-            .iter()
-            .filter_map(|&(s, p)| {
-                let q = runs.get(s)?.points.get(p)?;
-                let at = |v: Vec2| d.apply(v);
-                Some((s, p, PathPoint { at: at(q.at), inward: q.inward.map(at), outward: q.outward.map(at) }))
-            })
-            .collect();
+        let (m, bounds) = (t.matrix(), b.bounds);
+        let bent = tooncraft_engine::vector::cut::bent(
+            &b.saved,
+            |x: Vec2| m.apply(distorted(bounds, &dist, x)),
+            !dist.warp.is_flat(),
+        );
+        let moved: Vec<(usize, usize, PathPoint)> =
+            b.points.iter().filter_map(|&(s, p)| Some((s, p, *bent.get(s)?.points.get(p)?))).collect();
         let keying = self.opacity_keying();
         self.edit_layer(i, |l| crate::editor::path_tool::set_points(&keying, l, &moved))
     }
@@ -213,7 +239,7 @@ impl Editor {
         let d = f.parent.then(mirror).then(back);
         let boxed = Transform { position: d.apply(f.was.position), ..flipped(f.was, f.parent, across) };
         self.step(|e| {
-            let changed = e.move_points(&b, d);
+            let changed = e.place_points(&b, boxed, b.distortion);
             e.points_settled(b.layer);
             e.keep_points(boxed);
             changed
@@ -223,6 +249,7 @@ impl Editor {
     /// The transform tool put down, or another layer selected: when the box moved the points, the
     /// selection goes (the points with it).
     pub(in crate::editor) fn commit_points(&mut self) {
+        self.commit_cut();
         self.xf.points_tap = None;
         if self.xf.points.take().is_some_and(|b| !b.transform.is_identity()) {
             self.clear_selection();

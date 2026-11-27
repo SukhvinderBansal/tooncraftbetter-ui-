@@ -467,6 +467,8 @@ pub enum DrawingAction {
     ExtendToEnd,
     ReverseDrawings,
     CreateSymbol,
+    /// Each selected drawing's layers made rows of their own.
+    SeparateLayers,
     Clear,
     Delete,
 }
@@ -485,6 +487,7 @@ pub fn drawing_action_label(action: DrawingAction) -> String {
         DrawingAction::ExtendToEnd => "Extend to End",
         DrawingAction::ReverseDrawings => "Reverse Drawings",
         DrawingAction::CreateSymbol => "Create Symbol",
+        DrawingAction::SeparateLayers => "Separate Layers",
         DrawingAction::Clear => "Clear",
         DrawingAction::Delete => "Delete",
     }

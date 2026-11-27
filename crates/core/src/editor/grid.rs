@@ -1256,7 +1256,10 @@ impl Editor {
         if chosen.len() >= 2 && chosen.iter().all(|d| self.row_of_drawing(*d) == Some(row)) {
             second.push(A::ReverseDrawings);
         }
-        let third = if chosen.len() == 1 { vec![A::CreateSymbol] } else { Vec::new() };
+        let mut third = if chosen.len() == 1 { vec![A::CreateSymbol] } else { Vec::new() };
+        if self.can_separate_layers(row, id) {
+            third.push(A::SeparateLayers);
+        }
         let mut groups = vec![first, second, third, vec![A::Clear, A::Delete]];
         groups.retain(|g| !g.is_empty());
         groups
@@ -1288,6 +1291,7 @@ impl Editor {
             DrawingAction::Clear => self.clear_chosen_drawings(),
             DrawingAction::Delete => self.delete_chosen_drawings(),
             DrawingAction::CreateSymbol => target.is_some_and(|(row, id)| self.create_symbol_from_drawing(row, id)),
+            DrawingAction::SeparateLayers => self.separate_layers(),
             DrawingAction::ExtendToEnd => false,
         }
     }
@@ -1758,13 +1762,13 @@ mod tests {
     fn the_drawing_menu_offers_what_the_selection_allows() {
         use DrawingAction as A;
         let mut e = editor();
-        // one drawing, on its first frame
+        // one drawing (of several layers), on its first frame
         assert!(tap(&mut e, at(0, 1), 0.0).is_some());
         assert_eq!(
             e.drawing_menu(),
             vec![
                 vec![A::Copy, A::SelectAllLayers, A::SelectMultiple],
-                vec![A::CreateSymbol],
+                vec![A::CreateSymbol, A::SeparateLayers],
                 vec![A::Clear, A::Delete],
             ]
         );

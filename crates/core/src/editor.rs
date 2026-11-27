@@ -64,6 +64,7 @@ pub mod reorder;
 pub mod row_merge;
 mod select_tool;
 mod selection;
+mod separate;
 mod shapes;
 pub(crate) mod sound;
 mod symbols;

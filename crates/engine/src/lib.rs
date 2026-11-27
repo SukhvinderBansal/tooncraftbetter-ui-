@@ -41,6 +41,7 @@ pub mod projfile;
 pub mod psdfile;
 pub mod raster;
 pub mod selection;
+pub mod separate;
 pub mod smudge;
 pub mod symbol;
 pub mod text;

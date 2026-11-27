@@ -313,7 +313,7 @@ impl Editor {
     }
 
     /// Puts the keys of rows `rows` on the clipboard (only those within scene frames `range`, when
-    /// given), by property.
+    /// given), by property; with none to copy the clipboard keeps what it held.
     pub(super) fn copy_keys(&mut self, rows: &[usize], range: Option<(u32, u32)>) {
         let specs = self.key_specs();
         let mut copied: Vec<CopiedKeys> = Vec::new();
@@ -329,7 +329,9 @@ impl Editor {
                 }
             }
         }
-        self.put_on_clipboard(Copied::Keys(copied));
+        if !copied.is_empty() {
+            self.put_on_clipboard(Copied::Keys(copied));
+        }
     }
 
     /// The kind of value property `channel` of a row's keys keeps (as its keys say, else as its
@@ -513,7 +515,8 @@ impl Editor {
     }
 
     /// Keyframe mode's rectangle from `lo` to `hi` (grid units, frames `fw` wide): the property
-    /// rows it spans become the selected rows and the keys it meets the selected keys.
+    /// rows and the headers it spans become the selected ones (a header alone, as a swipe puts
+    /// it) and the keys it meets the selected keys.
     pub(crate) fn select_keys_in(
         &mut self,
         lo: tooncraft_engine::geom::Vec2,
@@ -523,12 +526,18 @@ impl Editor {
         let band = self.key_band_top();
         let rows = self.key_rows();
         let mut picked_rows = BTreeSet::new();
+        let mut headers = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let specs = self.key_specs();
+        let spans = |top: f32| hi.y >= top && lo.y < top + crate::chrome::KEY_ROW;
         for (i, row) in rows.iter().enumerate() {
             let Some(band) = band else { break };
             let top = band + row.line as f32 * crate::chrome::KEY_ROW;
-            if hi.y < top || lo.y >= top + crate::chrome::KEY_ROW {
+            // the header on the line above the section's first row
+            if row.header.is_some() && spans(top - crate::chrome::KEY_ROW) {
+                headers.insert(i);
+            }
+            if !spans(top) {
                 continue;
             }
             picked_rows.insert(i);
@@ -543,6 +552,7 @@ impl Editor {
             }
         }
         self.set_picked_rows(picked_rows.first().copied(), picked_rows);
+        self.key_pick.headers = headers;
         self.set_picked_keys(keys);
     }
 

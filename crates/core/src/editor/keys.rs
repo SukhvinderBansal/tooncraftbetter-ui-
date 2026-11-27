@@ -1147,15 +1147,17 @@ impl Editor {
         true
     }
 
-    /// Whether a property row is selected (the curves, Add Keyframe and Delete Keyframe show).
+    /// Whether a property row or a header is selected (the curves, Add Keyframe and Delete Keyframe
+    /// show). A header alone has no keys of its own: those act on nothing, the curves bring their
+    /// alert.
     pub fn key_picked(&self) -> bool {
         let n = self.key_specs().len();
-        self.picked_rows().iter().any(|r| *r < n)
+        self.picked_rows().iter().chain(&self.picked_headers()).any(|r| *r < n)
     }
 
     /// The curves button: true when the easing popover opens (a selected key's curve to show, or a
-    /// selected row's key on the current frame); with no row selected nothing happens; else the
-    /// alert saying no keyframe is selected comes up.
+    /// selected row's key on the current frame); with no row or header selected nothing happens;
+    /// else the alert saying no keyframe is selected comes up.
     pub fn open_curves(&mut self) -> bool {
         if !self.key_picked() {
             return false;

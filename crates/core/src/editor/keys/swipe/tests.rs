@@ -188,3 +188,63 @@ fn only_a_level_move_to_the_right_swipes_and_the_label_follows_then_goes_back() 
     assert!(!e.key_label_press(99, Vec2::ZERO));
     assert!(!e.swipe_key_row(99));
 }
+
+#[test]
+fn the_rectangle_takes_the_headers_it_spans_and_a_header_alone_acts_on_nothing() {
+    use crate::editor::KeyRowAction as A;
+    use crate::editor::clipboard::Copied;
+    let mut e = editor();
+    assert!(e.add_effect(false, tooncraft_engine::effects::DROP_SHADOW));
+    // the shadow's header on line 0 over its four rows (lines 1 to 4), the layer's on line 5 over
+    // Position, Rotation, Scale and Opacity (rows 4 to 7, lines 6 to 9)
+    let band = e.key_band_top().unwrap();
+    let line = |l: u32| band + l as f32 * crate::chrome::KEY_ROW + 15.0;
+    let fw = 40.0;
+    // over the layer's header and its first two rows: the header and those rows
+    e.select_keys_in(Vec2::new(0.0, line(5)), Vec2::new(10.0 * fw, line(7)), fw);
+    assert_eq!((headers_selected(&e), selected(&e)), (vec![4], vec![4, 5]));
+    // from the shadow's last row to the layer's header: that row and the header
+    e.select_keys_in(Vec2::new(0.0, line(4)), Vec2::new(fw, line(5)), fw);
+    assert_eq!((headers_selected(&e), selected(&e)), (vec![4], vec![3]));
+    // over both headers' sections: both headers
+    e.select_keys_in(Vec2::new(0.0, line(0)), Vec2::new(fw, line(9)), fw);
+    assert_eq!(headers_selected(&e), [0, 4]);
+    assert_eq!(selected(&e), (0..8).collect::<Vec<_>>());
+    // rows alone: no header
+    e.select_keys_in(Vec2::new(0.0, line(6)), Vec2::new(fw, line(6)), fw);
+    assert!(headers_selected(&e).is_empty());
+    assert_eq!(selected(&e), [4]);
+    // the layer's Opacity keys copied (the shadow has an Opacity row of its own, above)
+    let opa = e.key_rows().iter().rposition(|r| r.label == "Opacity").unwrap();
+    assert_eq!(opa, 7);
+    e.pick_key_row(Some(opa));
+    assert!(e.tap_key_row(opa));
+    assert!(e.key_row_action(A::Copy));
+    fn copied(e: &Editor) -> Vec<(String, usize)> {
+        match &e.clipboard {
+            Some(Copied::Keys(k)) => k.iter().map(|c| (c.id.clone(), c.keys.len())).collect(),
+            _ => Vec::new(),
+        }
+    }
+    let held = copied(&e);
+    assert_eq!(held, [(OPACITY.to_owned(), 3)]);
+    // the layer's header alone: swiped in, the row swiped out, then tapped for its menu
+    assert!(e.swipe_key_header(4));
+    assert!(e.swipe_key_row(opa));
+    assert_eq!((headers_selected(&e), selected(&e)), (vec![4], vec![]));
+    assert!(e.tap_key_header(4));
+    // its menu offers no Paste (nothing of the header's takes keys); Copy keeps the clipboard,
+    // Delete Keyframes, Add Keyframe and Delete Keyframe change nothing
+    assert_eq!(e.key_row_menu(), vec![vec![A::Hide], vec![A::Copy], vec![A::DeleteKeyframes]]);
+    let before = e.current_drawing().unwrap().layers[e.selected_drawing_layer()].keyframes.clone();
+    assert!(e.key_row_action(A::Copy));
+    assert_eq!(copied(&e), held);
+    assert!(!e.key_row_action(A::DeleteKeyframes));
+    assert!(!e.add_keyframe());
+    assert!(!e.delete_keyframe());
+    assert_eq!(e.current_drawing().unwrap().layers[e.selected_drawing_layer()].keyframes, before);
+    // the curves' buttons show; the curves bring the alert (no key to show)
+    assert!(e.key_picked());
+    assert!(!e.open_curves());
+    assert!(e.curves_alert().is_some());
+}

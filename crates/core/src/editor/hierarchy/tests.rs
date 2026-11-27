@@ -222,3 +222,136 @@ fn the_popovers_measures_and_colours_are_the_lists_and_themes() {
     assert_eq!(DARK.hierarchy_tree_ground, DARK.background3);
     assert_eq!((LIGHT.hierarchy_row, LIGHT.hierarchy_tree_ground), (LIGHT.background4, LIGHT.background2));
 }
+
+/// A scene of transform layer "T" (moved 50 across) over rows "A", "B" and "C" (each a drawing over
+/// frames 1–10): A and B follow T, C follows A; row `selected` selected.
+fn rig(selected: usize) -> (Editor, [u64; 4]) {
+    let mut p = Project::new("h", 200, 100, 24);
+    let mut t = p.new_transform_row((200, 100));
+    t.transform.position = Vec2::new(50.0, 0.0);
+    let mut rows = vec![t];
+    for name in ["A", "B", "C"] {
+        let mut r = p.new_animation_layer(name);
+        r.drawings = vec![p.new_drawing(1, 10)];
+        rows.push(r);
+    }
+    let ids = [rows[0].id, rows[1].id, rows[2].id, rows[3].id];
+    let c = &mut p.scenes[0];
+    c.layers = rows;
+    c.hierarchy.add(ids[0], None, 0);
+    c.hierarchy.add(ids[1], Some(ids[0]), 0);
+    c.hierarchy.add(ids[2], Some(ids[0]), 1);
+    c.hierarchy.add(ids[3], Some(ids[1]), 0);
+    c.settle_groups();
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    e.select_layer(selected);
+    (e, ids)
+}
+
+fn hierarchy(e: &Editor) -> tooncraft_engine::hierarchy::Hierarchy {
+    e.clip().unwrap().hierarchy.clone()
+}
+
+#[test]
+fn a_duplicate_follows_its_original_s_parent_and_a_lone_root_s_copy_stays_out() {
+    let (mut e, [t, a, b, c]) = rig(1);
+    assert!(e.duplicate_layer(1));
+    let copy = e.clip().unwrap().layers[1].id;
+    assert_ne!(copy, a);
+    // at the end of T's list (on top in the popover), following T; C stays under A
+    let h = hierarchy(&e);
+    assert_eq!(h.children_of(t), [a, b, copy]);
+    assert_eq!((h.children_of(a), h.roots.clone()), (&[c][..], vec![t]));
+    assert_eq!(origin(&e, "A"), Vec2::new(50.0, 0.0));
+    assert!(e.undo());
+    // T duplicated alone: its copy isn't in the hierarchy
+    e.select_layer(0);
+    assert!(e.duplicate_layer(0));
+    let t2 = e.clip().unwrap().layers[0].id;
+    assert!(!hierarchy(&e).contains(t2) && hierarchy(&e).children_of(t) == [a, b]);
+    // T and A duplicated together: A's copy follows T's copy, which becomes a root on top
+    assert!(e.undo());
+    e.select_layer(0);
+    e.secondary_rows = vec![a];
+    assert!(e.duplicate_chosen(crate::editor::LayerList::Rows, 0));
+    let h = hierarchy(&e);
+    let rows: Vec<u64> = e.clip().unwrap().layers.iter().map(|r| r.id).collect();
+    let (t2, a2) = (rows[0], rows[2]);
+    assert!(![t, a, b, c].contains(&t2) && ![t, a, b, c].contains(&a2), "{rows:?}");
+    assert_eq!(h.children_of(t2), [a2]);
+    assert_eq!(h.roots, [t, t2]);
+    assert_eq!(h.children_of(t), [a, b]);
+}
+
+#[test]
+fn pasted_rows_follow_the_parent_they_followed_when_the_scene_has_it() {
+    let (mut e, [t, a, b, _]) = rig(1);
+    assert!(e.copy_rows(1));
+    assert!(e.paste_rows(false));
+    let pasted = e.clip().unwrap().layers[1].id;
+    assert_eq!(hierarchy(&e).children_of(t), [a, b, pasted]);
+    // into another scene: no T there, so the copy follows nothing
+    assert!(e.add_scene());
+    assert!(e.paste_rows(false));
+    assert!(hierarchy(&e).is_empty());
+    // T and A copied as two rows: A's copy follows the T it followed, T's copy nothing
+    let (mut e, [t, a, b, _]) = rig(0);
+    e.secondary_rows = vec![a];
+    assert!(e.copy_rows(0));
+    assert!(e.paste_rows(false));
+    let rows: Vec<u64> = e.clip().unwrap().layers.iter().map(|r| r.id).collect();
+    let (t2, a2) = (rows[0], rows[1]);
+    let h = hierarchy(&e);
+    assert_eq!(h.children_of(t), [a, b, a2]);
+    assert!(!h.contains(t2));
+}
+
+#[test]
+fn a_deleted_row_takes_what_followed_it_out_of_the_hierarchy_in_one_step() {
+    let (mut e, [t, a, b, c]) = rig(1);
+    assert_eq!(origin(&e, "C"), Vec2::new(50.0, 0.0));
+    assert!(e.delete_layer(1));
+    let h = hierarchy(&e);
+    // C followed A: out too, back where its own place puts it
+    assert!(!h.contains(a) && !h.contains(c));
+    assert_eq!(h.children_of(t), [b]);
+    assert_eq!(origin(&e, "C"), Vec2::ZERO);
+    assert!(e.undo());
+    assert_eq!(hierarchy(&e).children_of(a), [c]);
+    assert_eq!(origin(&e, "C"), Vec2::new(50.0, 0.0));
+}
+
+#[test]
+fn create_symbol_puts_the_new_row_under_the_parent_its_rows_shared() {
+    let (mut e, [t, a, b, c]) = rig(1);
+    e.secondary_rows = vec![b];
+    assert!(e.create_symbol_from_rows(1));
+    let rows: Vec<(u64, String)> = e.clip().unwrap().layers.iter().map(|r| (r.id, r.name.clone())).collect();
+    let made = rows.iter().find(|(id, _)| ![t, a, b, c].contains(id)).unwrap().0;
+    let h = hierarchy(&e);
+    // the new row under T, C (which followed A) under the new row; A and B gone from the scene's
+    assert_eq!(h.children_of(t), [made]);
+    assert_eq!(h.children_of(made), [c]);
+    assert!(!h.contains(a) && !h.contains(b));
+    assert_eq!(origin(&e, "C"), Vec2::new(50.0, 0.0));
+    // the clip keeps the links among the rows it got (A's list, C kept out)
+    let clip = &e.project.symbols.last().unwrap().clip;
+    assert!(clip.hierarchy.roots.is_empty());
+    assert_eq!(clip.hierarchy.children, vec![(a, vec![])]);
+    // rows following different parents: the new row follows nothing and C drops out
+    let (mut e, [_, a, b, c]) = rig(1);
+    let mut t2 = e.project.new_transform_row((200, 100));
+    t2.name = "T2".to_owned();
+    let t2_id = t2.id;
+    let scene = &mut e.project.scenes[0];
+    scene.layers.push(t2);
+    scene.hierarchy.remove_keeping_children(b);
+    scene.hierarchy.add(t2_id, None, 1);
+    scene.hierarchy.add(b, Some(t2_id), 0);
+    e.secondary_rows = vec![b];
+    assert!(e.create_symbol_from_rows(1));
+    let h = hierarchy(&e);
+    assert!(!h.contains(c) && !h.contains(a) && !h.contains(b));
+    assert!(h.children.iter().all(|(_, kids)| kids.is_empty()));
+}

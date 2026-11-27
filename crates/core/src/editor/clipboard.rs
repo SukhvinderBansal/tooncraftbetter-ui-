@@ -88,6 +88,13 @@ impl Editor {
     pub(super) fn put_on_clipboard(&mut self, copied: Copied) {
         self.clipboard = Some(copied);
         self.clipboard_from = self.project.file.project.clone();
+        self.clipboard_links.clear();
+    }
+
+    /// The transform hierarchy's parents of rows `rows` (by id) in the open clip, for pasting.
+    pub(super) fn row_links(&self, rows: &[AnimationLayer]) -> Vec<(Id, Id)> {
+        let Some(c) = self.clip() else { return Vec::new() };
+        rows.iter().filter_map(|r| Some((r.id, c.hierarchy.parent_of(r.id)?))).collect()
     }
 
     /// Whether what is on the clipboard came from another project.
@@ -117,7 +124,9 @@ impl Editor {
         if rows.is_empty() {
             return false;
         }
+        let links = self.row_links(&rows);
         self.put_on_clipboard(Copied::Rows(rows));
+        self.clipboard_links = links;
         self.changed();
         true
     }
@@ -314,9 +323,12 @@ impl Editor {
 
     /// Adds the copied rows right above the selected row, beside it, their drawings on the frames
     /// they were on; with `retime`, a copied group of rows is moved to start on the current frame.
-    /// The lowest copied row is selected. One undo step.
+    /// The lowest copied row is selected. In the transform hierarchy, a copy follows the copy of
+    /// the row its original followed when both were copied together (a group with what is in it),
+    /// else that row itself when the scene has it. One undo step.
     pub fn paste_rows(&mut self, retime: bool) -> bool {
         let Some(Copied::Rows(rows)) = self.clipboard.clone().filter(|_| self.can_paste_rows()) else { return false };
+        let links = self.clipboard_links.clone();
         let (w, h) = self.canvas_size();
         let elsewhere = self.copied_elsewhere();
         self.step(|e| {
@@ -325,6 +337,17 @@ impl Editor {
             let Some(depth) = clip.layers.get(at).map(|r| r.depth) else { return false };
             let scene_end = clip.length();
             let mut copies = copy_rows(&mut e.project, &rows);
+            // each copied row's record (a copied top with what is in it), and its copy
+            let records: Vec<usize> = rows
+                .iter()
+                .scan(0usize, |n, r| {
+                    if r.depth == 0 {
+                        *n += 1;
+                    }
+                    Some(*n)
+                })
+                .collect();
+            let pairs: Vec<(Id, Id)> = rows.iter().zip(&copies).map(|(o, c)| (o.id, c.id)).collect();
             for r in &mut copies {
                 r.fill_reference = false;
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
@@ -350,6 +373,15 @@ impl Editor {
             let Some(&lowest) = tops.last() else { return false };
             let Some(clip) = e.clip_mut() else { return false };
             clip.layers.splice(at..at, copies);
+            let record_of = |id: Id| pairs.iter().position(|(o, _)| *o == id).and_then(|k| records.get(k)).copied();
+            clip.link_copies(
+                &pairs,
+                |o| links.iter().find(|(c, _)| *c == o).map(|(_, p)| *p),
+                |o, parent| {
+                    let together = record_of(o).is_some() && record_of(o) == record_of(parent);
+                    together.then(|| pairs.iter().find(|(s, _)| *s == parent).map(|(_, c)| *c)).flatten()
+                },
+            );
             e.layer = at + lowest;
             e.drawing_layer = 0;
             e.clear_secondary_in_step()

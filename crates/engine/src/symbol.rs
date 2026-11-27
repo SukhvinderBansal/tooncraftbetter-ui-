@@ -279,6 +279,7 @@ impl Project {
         let depth = clip.layers.get(first)?.depth;
         let last = blocks.iter().map(|&(i, _)| clip.last_frame(i)).max().unwrap_or(1).max(1);
         let centre = rows_centre(clip, &blocks, frame).unwrap_or(Vec2::ZERO);
+        let (inner, common, kept) = moved_hierarchy(clip, &blocks);
         let mut moved = Vec::new();
         for &(i, end) in blocks.iter().rev() {
             let block: Vec<AnimationLayer> = clip.layers.drain(i..end.min(clip.layers.len())).collect();
@@ -294,14 +295,24 @@ impl Project {
         let name = name.unwrap_or_else(|| self.next_symbol_name());
         let symbol = self.new_symbol(&name, size, clip.fps, moved);
         if let Some(s) = self.symbol_mut(symbol) {
+            s.clip.hierarchy = inner;
             s.clip.settle_groups();
         }
         let layer = self.new_symbol_layer("Layer 1", symbol, centre);
         let mut row = self.new_animation_layer(&name);
         row.depth = depth;
         row.drawings = vec![Drawing { id: self.new_id(), start: 1, length: last, layers: vec![layer] }];
+        let new_row = row.id;
         let at = first.min(clip.layers.len());
         clip.layers.insert(at, row);
+        // with one parent the moved rows followed, the new row follows it, and what followed them
+        // follows the new row
+        if let Some(parent) = common {
+            clip.hierarchy.add(new_row, Some(parent), 0);
+            for k in kept {
+                clip.hierarchy.add(k, Some(new_row), 0);
+            }
+        }
         clip.settle_groups();
         let mut pictures = SymbolPictures::of(&self.file);
         let (fps, outer) = (clip.fps, clip.id);
@@ -311,6 +322,53 @@ impl Project {
         }
         Some(at)
     }
+}
+
+/// The transform hierarchy as Create Symbol moves rows `blocks` of `clip` (each with what is in
+/// it) into a new clip: the new clip's (the old roots among them, and the lists of those of them
+/// that were parents, kept to them); the one parent the selected rows followed, if they all
+/// followed the same one (rows following none don't count, one not moved); and the rows that
+/// followed moved rows and stay. The moved rows leave the scene's hierarchy with everything under
+/// them.
+fn moved_hierarchy(clip: &mut Clip, blocks: &[(usize, usize)]) -> (crate::hierarchy::Hierarchy, Option<Id>, Vec<Id>) {
+    let moved: Vec<Id> =
+        blocks.iter().flat_map(|&(i, end)| clip.layers.get(i..end).unwrap_or_default().iter().map(|r| r.id)).collect();
+    let tops: Vec<Id> = blocks.iter().filter_map(|&(i, _)| clip.layers.get(i).map(|r| r.id)).collect();
+    let old = clip.hierarchy.clone();
+    // the parent the selected rows follow, top first: a different one clears it for good
+    let mut common: Option<Id> = None;
+    let mut broken = false;
+    for id in &tops {
+        let Some(p) = old.parent_of(*id) else { continue };
+        match common {
+            None if !broken => common = Some(p),
+            Some(c) if c != p => {
+                common = None;
+                broken = true;
+            }
+            _ => {}
+        }
+    }
+    let common = common.filter(|c| !moved.contains(c));
+    let inner = crate::hierarchy::Hierarchy {
+        roots: old.roots.iter().copied().filter(|r| moved.contains(r)).collect(),
+        children: old
+            .children
+            .iter()
+            .filter(|(p, _)| moved.contains(p))
+            .map(|(p, c)| (*p, c.iter().copied().filter(|x| moved.contains(x)).collect()))
+            .collect(),
+    };
+    let mut kept: Vec<Id> = Vec::new();
+    for m in &moved {
+        for c in clip.hierarchy.children_of(*m) {
+            if !moved.contains(c) && !kept.contains(c) {
+                kept.push(*c);
+            }
+        }
+        clip.hierarchy.remove_with_children(*m);
+    }
+    (inner, common, kept)
 }
 
 /// The middle of what drawing `d` shows at scene frame `frame`, in its row's space: the box round

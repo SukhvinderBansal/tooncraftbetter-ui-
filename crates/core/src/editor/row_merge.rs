@@ -210,6 +210,8 @@ impl Editor {
             let Some(at) = clip.layers.iter().position(|r| r.id == upper_id) else { return false };
             clip.layers.insert(at, row);
             clip.layers.retain(|r| r.id != upper_id && r.id != lower_id);
+            // both rows go as a delete takes them: out of the transform hierarchy with what followed them
+            clip.drop_from_hierarchy(&[upper_id, lower_id]);
             clip.settle_groups();
             e.layer = at;
             e.drawing_layer = 0;

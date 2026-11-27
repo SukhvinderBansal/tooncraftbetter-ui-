@@ -166,8 +166,11 @@ impl Project {
         let mut copy = self.symbols.get(at)?.clone();
         copy.clip.id = self.new_id();
         copy.clip.name = format!("{} Copy", copy.clip.name);
+        let mut renewed: Vec<(Id, Id)> = Vec::new();
         for row in &mut copy.clip.layers {
+            let was = row.id;
             row.id = self.new_id();
+            renewed.push((was, row.id));
             self.renew_effects(&mut row.effects);
             for d in &mut row.drawings {
                 d.id = self.new_id();
@@ -177,6 +180,12 @@ impl Project {
                 }
             }
         }
+        // the transform hierarchy over the copies (ids it doesn't know kept)
+        copy.clip.hierarchy = copy
+            .clip
+            .hierarchy
+            .remapped(|id| Some(renewed.iter().find(|(was, _)| *was == id).map_or(id, |(_, now)| *now)));
+        copy.clip.settle_groups();
         let new = copy.clip.id;
         self.symbols.insert(at + 1, copy);
         Some(new)

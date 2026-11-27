@@ -231,6 +231,7 @@ impl Editor {
         let primary = nest.get(self.primary_of(list)).map(|e| e.id);
         self.step(|e| {
             let mut chosen = None;
+            let mut pairs: Vec<(Id, Id)> = Vec::new();
             // from the bottom up, so the places above stay where they are
             for &t in blocks.iter().rev() {
                 let end = groups::block_end(&nest, t);
@@ -257,6 +258,7 @@ impl Editor {
                             continue;
                         };
                         let copies = copy_rows(&mut e.project, &block);
+                        pairs.extend(block.iter().zip(&copies).map(|(o, c)| (o.id, c.id)));
                         let found = block
                             .iter()
                             .zip(&copies)
@@ -273,6 +275,9 @@ impl Editor {
                 if let Some(id) = copied.and_then(|c| c.first().copied()) {
                     chosen = Some(id);
                 }
+            }
+            if let Some(clip) = e.clip_mut().filter(|_| list == LayerList::Rows) {
+                crate::editor::link_duplicates(clip, &pairs);
             }
             if let Some(k) = chosen.and_then(|id| e.nest_of(list).iter().position(|n| n.id == id)) {
                 e.set_primary_in_step(list, k);
@@ -301,6 +306,13 @@ impl Editor {
         let primary = self.primary_of(list);
         let above = (0..primary).filter(|i| !gone.contains(i)).count();
         let done = self.step(|e| {
+            // rows leave the transform hierarchy with what followed them
+            if list == LayerList::Rows
+                && let Some(c) = e.clip_mut()
+            {
+                let ids: Vec<Id> = gone.iter().filter_map(|&i| c.layers.get(i).map(|r| r.id)).collect();
+                c.drop_from_hierarchy(&ids);
+            }
             for &i in gone.iter().rev() {
                 match list {
                     LayerList::DrawingLayers => {

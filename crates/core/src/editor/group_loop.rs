@@ -144,7 +144,9 @@ impl Editor {
         if rows.is_empty() {
             return false;
         }
+        let links = self.row_links(&rows);
         self.put_on_clipboard(super::clipboard::Copied::Rows(rows));
+        self.clipboard_links = links;
         self.changed();
         true
     }

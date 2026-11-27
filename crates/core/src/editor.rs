@@ -627,6 +627,8 @@ pub struct Editor {
     /// from (by its UUID).
     clipboard: Option<clipboard::Copied>,
     clipboard_from: String,
+    /// Copied rows' parents in the transform hierarchy then (row, parent).
+    clipboard_links: Vec<(Id, Id)>,
     /// A press on a row of the Layers panel or the timeline, and the drag it may become.
     drag: Option<reorder::ListDrag>,
     /// A locked group a move would have left or joined: the alert asking to unlock it.
@@ -683,6 +685,18 @@ pub(crate) fn open_clip_of(project: &Project, scene: usize, symbol: Option<Id>) 
         Some(id) => project.symbol(id).map(|s| &s.clip),
         None => project.scenes.get(scene),
     }
+}
+
+/// Rows duplicated in `clip` (`(original, copy)` in `pairs`) linked into its transform hierarchy:
+/// each copy at the end of the list of its original's parent, or of that parent's copy when it was
+/// duplicated too (a copy of a row that followed nothing stays out).
+pub(crate) fn link_duplicates(clip: &mut Clip, pairs: &[(Id, Id)]) {
+    let before = clip.hierarchy.clone();
+    clip.link_copies(
+        pairs,
+        |o| before.parent_of(o),
+        |_, parent| pairs.iter().find(|(s, _)| *s == parent).map(|(_, c)| *c),
+    );
 }
 
 impl Editor {
@@ -787,6 +801,7 @@ impl Editor {
             text_drag_selects: false,
             clipboard: None,
             clipboard_from: String::new(),
+            clipboard_links: Vec::new(),
             drag: None,
             locked_prompt: None,
             grid: grid::GridState::default(),
@@ -3423,14 +3438,17 @@ impl Editor {
                 return false;
             };
             let copies = groups::copy_rows(&mut e.project, &block);
+            let pairs: Vec<(Id, Id)> = block.iter().zip(&copies).map(|(o, c)| (o.id, c.id)).collect();
             let Some(clip) = e.clip_mut() else { return false };
             clip.layers.splice(index..index, copies);
+            link_duplicates(clip, &pairs);
             e.layer = index;
             e.clear_secondary_in_step()
         })
     }
 
-    /// Deletes the row (a group with what is in it); a scene keeps at least one.
+    /// Deletes the row (a group with what is in it); a scene keeps at least one. In the transform
+    /// hierarchy what followed it follows nothing now.
     pub fn delete_layer(&mut self, index: usize) -> bool {
         let done = self.step(|e| match e.clip_mut() {
             Some(c) if index < c.layers.len() => {
@@ -3438,7 +3456,8 @@ impl Editor {
                 if end - index >= c.layers.len() {
                     return false;
                 }
-                c.layers.drain(index..end);
+                let gone: Vec<Id> = c.layers.drain(index..end).map(|r| r.id).collect();
+                c.drop_from_hierarchy(&gone);
                 true
             }
             _ => false,

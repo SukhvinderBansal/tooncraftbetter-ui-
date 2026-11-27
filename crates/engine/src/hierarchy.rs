@@ -150,6 +150,19 @@ impl Hierarchy {
         }
     }
 
+    /// The roots made again from the lists: what is someone's child leaves them, then each parent
+    /// that is nobody's child and not yet a root joins them at the end (on top).
+    pub fn update_roots(&mut self) {
+        let children: HashSet<Id> = self.children.iter().flat_map(|(_, c)| c.iter().copied()).collect();
+        self.roots.retain(|r| !children.contains(r));
+        let parents: Vec<Id> = self.children.iter().map(|(p, _)| *p).collect();
+        for p in parents {
+            if !children.contains(&p) && !self.roots.contains(&p) {
+                self.roots.push(p);
+            }
+        }
+    }
+
     /// Everything in it: the roots, then each list's parent and children.
     pub fn items(&self) -> Vec<Id> {
         let mut seen = HashSet::new();
@@ -269,6 +282,45 @@ impl Followed {
     /// The links' maps at scene frame `frame`, one after another (the innermost first).
     pub fn matrix_at(&self, frame: u32, modifiers: bool) -> Affine {
         self.links.iter().rev().fold(Affine::IDENTITY, |m, l| m.then(l.matrix_at(frame, modifiers)))
+    }
+}
+
+impl Clip {
+    /// Rows `gone` (deleted) taken out of the hierarchy with everything under them: what followed
+    /// them follows nothing now (and isn't moved to stay where it showed).
+    pub fn drop_from_hierarchy(&mut self, gone: &[Id]) {
+        for id in gone {
+            self.hierarchy.remove_with_children(*id);
+        }
+    }
+
+    /// Copies of rows linked into the hierarchy as a duplicate or a paste links them: each copy
+    /// (`(source, copy)` of `pairs`) whose source followed a parent (`parent_of`) goes at the end
+    /// of the list (on top) of that parent's copy when `copy_of` gives one (for the copied row and
+    /// its parent), else of the parent itself when the scene has it; a copy whose source followed
+    /// nothing stays out. Then, when anything was linked, the roots are made again from the lists.
+    pub fn link_copies(
+        &mut self,
+        pairs: &[(Id, Id)],
+        parent_of: impl Fn(Id) -> Option<Id>,
+        copy_of: impl Fn(Id, Id) -> Option<Id>,
+    ) {
+        let mut linked = false;
+        for &(source, copy) in pairs {
+            let Some(parent) = parent_of(source) else { continue };
+            let target = match copy_of(source, parent) {
+                Some(c) => c,
+                None if self.layers.iter().any(|r| r.id == parent) => parent,
+                None => continue,
+            };
+            if target != copy && !self.hierarchy.would_loop(copy, target) {
+                self.hierarchy.add(copy, Some(target), usize::MAX);
+                linked = true;
+            }
+        }
+        if linked {
+            self.hierarchy.update_roots();
+        }
     }
 }
 

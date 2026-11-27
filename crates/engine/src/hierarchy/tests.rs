@@ -201,8 +201,71 @@ fn a_moved_row_keeps_its_place_under_its_new_parent() {
 }
 
 #[test]
+fn a_transform_layer_s_keys_lengthen_the_scene_as_the_camera_s_do() {
+    let mut p = Project::new("h", 200, 100, 24);
+    let mut t = p.new_transform_row((200, 100));
+    let mut r = p.new_animation_layer("R");
+    r.drawings = vec![p.new_drawing(1, 10)];
+    p.scenes[0].layers = vec![t.clone(), r.clone()];
+    // no keys: it counts as reaching frame 1, the row's ten frames decide
+    assert_eq!(p.scenes[0].last_frame(0), 1);
+    assert_eq!(p.scenes[0].length(), 10);
+    // a key kept at frame 39 (frame 40 on the timeline) makes the scene 39 frames long, as kept
+    key_moves(&mut t, &[(0, Vec2::ZERO), (39, Vec2::new(50.0, 0.0))]);
+    p.scenes[0].layers = vec![t, r.clone()];
+    assert_eq!(p.scenes[0].last_frame(0), 39);
+    assert_eq!(p.scenes[0].length(), 39);
+    // a plain row's keys don't count
+    let mut plain = p.new_animation_layer("K");
+    plain.drawings = vec![p.new_drawing(1, 2)];
+    key_moves(&mut plain, &[(0, Vec2::ZERO), (59, Vec2::ZERO)]);
+    p.scenes[0].layers = vec![plain, r];
+    assert_eq!(p.scenes[0].length(), 10);
+}
+
+#[test]
 fn a_new_transform_layer_has_a_square_box_round_its_origin() {
     let t = TransformLayer::new((1920, 1080));
     assert_eq!(t.bounds, [-216.0, -216.0, 432.0, 432.0]);
     assert_eq!(t.corners(), [-216.0, -216.0, 216.0, 216.0]);
+}
+
+#[test]
+fn a_duplicated_clip_s_hierarchy_links_its_own_copies() {
+    let (mut p, [t, r, ..]) = scene();
+    let mut clip = p.scenes[0].clone();
+    clip.id = p.new_id();
+    clip.hierarchy.add(t, None, 0);
+    clip.hierarchy.add(r, Some(t), 0);
+    p.symbols.push(crate::symbol::Symbol { clip: clip.clone(), width: 200, height: 100 });
+    let copy = p.duplicate_symbol(clip.id).unwrap();
+    let c = &p.symbol(copy).unwrap().clip;
+    let (t2, r2) = (c.layers[0].id, c.layers[1].id);
+    assert!(t2 != t && r2 != r);
+    assert_eq!(c.hierarchy.roots, [t2]);
+    assert_eq!(c.hierarchy.children_of(t2), [r2]);
+    // the copy's row follows the copy of the transform layer (100 across)
+    assert_eq!(origin(c, 1, 1), Vec2::new(100.0, 0.0));
+}
+
+#[test]
+fn copies_link_under_their_parents_copy_or_their_parent_and_roots_follow_the_lists() {
+    let (mut p, [t, r, parent, _]) = scene();
+    let c = &mut p.scenes[0];
+    c.hierarchy.add(t, None, 0);
+    c.hierarchy.add(r, Some(t), 0);
+    c.hierarchy.add(parent, Some(t), 1);
+    // a copy of r alone (id 900): under t, at the end
+    c.link_copies(&[(r, 900)], |o| if o == r { Some(t) } else { None }, |_, _| None);
+    assert_eq!(c.hierarchy.children_of(t), [r, parent, 900]);
+    // t and r copied together (901, 902): r's copy under t's copy, which becomes a root on top
+    c.link_copies(&[(t, 901), (r, 902)], |o| if o == r { Some(t) } else { None }, |_, p| (p == t).then_some(901));
+    assert_eq!(c.hierarchy.children_of(901), [902]);
+    assert_eq!(c.hierarchy.roots, [t, 901]);
+    // a parent the scene hasn't: nothing linked
+    c.link_copies(&[(r, 903)], |_| Some(77_777), |_, _| None);
+    assert!(!c.hierarchy.contains(903));
+    // a deleted row takes its subtree out
+    c.drop_from_hierarchy(&[t]);
+    assert!(!c.hierarchy.contains(r) && !c.hierarchy.contains(900) && c.hierarchy.roots == [901]);
 }

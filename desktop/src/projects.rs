@@ -43,6 +43,13 @@ pub struct ProjectsUi {
     pub insets: (f32, f32),
     /// A press closed a popover: until it is let go, it reaches nothing under it.
     swallow: bool,
+    /// The damaged project whose popover shows (with the picture it points at), the one whose
+    /// Export asks first, and a restore's title-only alert since when.
+    damaged: Option<(String, Rect)>,
+    export_damaged: Option<String>,
+    notice: Option<(String, f64)>,
+    /// Each cell's picture as last drawn, for the popover Edit opens.
+    pictures: HashMap<String, Rect>,
     /// A cell is being dragged: where the pointer was last, what it was over, and the held cell
     /// (its picture follows the pointer, also out of the folder it was in).
     drag: Option<(Pos2, DropTarget, Option<LibraryItem>)>,
@@ -53,6 +60,8 @@ pub struct ProjectsUi {
 pub enum Pop {
     View,
     Help,
+    /// The damaged project's (see [`ProjectsUi`]'s `damaged`).
+    Damaged,
 }
 
 /// The New Project sheet's values as typed.
@@ -137,7 +146,11 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
     p.rect_filled(screen, 0, c(looks().background));
     let top = screen.top() + top_inset;
     let importing = library.importing();
-    let modal = st.sheet.is_some() || st.confirm_delete.is_some() || st.message.is_some() || importing;
+    let modal = st.sheet.is_some()
+        || st.confirm_delete.is_some()
+        || st.message.is_some()
+        || st.export_damaged.is_some()
+        || importing;
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
     }
@@ -315,7 +328,40 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
     match st.popover {
         Some(Pop::View) => view_popover(ui, library, st, &view, pos2(x_at(3) + 25.0, top + pj::HEADER)),
         Some(Pop::Help) => help_card(ui, st, screen),
+        Some(Pop::Damaged) => {
+            if let Some(path) = damaged_popover(ui, library, st, screen) {
+                open = Some(path);
+            }
+        }
         None => {}
+    }
+    if st.popover != Some(Pop::Damaged) {
+        st.damaged = None;
+    }
+    if let Some(id) = st.export_damaged.clone() {
+        let message = library.damaged_menu(id.clone()).map(|m| m.export_message).unwrap_or_default();
+        match alert(ui, screen, "", &message, &[("Cancel", false), ("OK", false)]) {
+            Some(1) => {
+                st.export_damaged = None;
+                if let Some(file) = library.export_damaged(id) {
+                    save_out(st, &file);
+                }
+            }
+            Some(_) => st.export_damaged = None,
+            None => {}
+        }
+    }
+    if let Some((title, since)) = st.notice.clone()
+        && !crate::backup::notice(
+            ui,
+            screen,
+            (&title, ""),
+            since,
+            tooncraft_core::library::damaged_notice_seconds(),
+            ui.input(|i| i.time),
+        )
+    {
+        st.notice = None;
     }
     if let Some(ask) = st.confirm_delete.clone() {
         delete_alert(ui, library, st, screen, ask);
@@ -494,8 +540,17 @@ fn name_line(
     }
 }
 
-/// What a tap, long press or drag on a cell's picture does.
-fn press(response: &egui::Response, library: &ProjectLibrary, item: &LibraryItem, modal: bool) -> Option<String> {
+/// What a tap, long press or drag on a cell's picture (`picture`) does: a project to open; a
+/// damaged project's popover pointing at the picture.
+fn press(
+    response: &egui::Response,
+    library: &ProjectLibrary,
+    st: &mut ProjectsUi,
+    item: &LibraryItem,
+    picture: Rect,
+    modal: bool,
+) -> Option<String> {
+    st.pictures.insert(item.id.clone(), picture);
     if modal {
         return None;
     }
@@ -509,12 +564,23 @@ fn press(response: &egui::Response, library: &ProjectLibrary, item: &LibraryItem
         library.long_press(item.id.clone());
         return None;
     }
-    if response.clicked()
-        && let TapOutcome::OpenProject { path } = library.tap(item.id.clone())
-    {
-        return Some(path);
+    if response.clicked() {
+        return tapped(library.tap(item.id.clone()), st, &item.id, picture);
     }
     None
+}
+
+/// What a tap (or Edit) on item `id` came to: the project to open, or its popover opened.
+fn tapped(outcome: TapOutcome, st: &mut ProjectsUi, id: &str, picture: Rect) -> Option<String> {
+    match outcome {
+        TapOutcome::OpenProject { path } => Some(path),
+        TapOutcome::DamagedMenu => {
+            st.damaged = Some((id.to_owned(), picture));
+            st.popover = Some(Pop::Damaged);
+            None
+        }
+        _ => None,
+    }
 }
 
 fn grid_cell(
@@ -562,7 +628,7 @@ fn grid_cell(
         regular(pj::DETAIL_SIZE),
         c(looks().detail),
     );
-    press(&response, library, item, modal)
+    press(&response, library, st, item, thumb, modal)
 }
 
 fn list_row(
@@ -603,7 +669,7 @@ fn list_row(
         [pos2(row.left() + pj::LIST_TEXT_X, y), pos2(row.right() - pj::INSET, y)],
         Stroke::new(1.0, c(looks().separator)),
     );
-    press(&response, library, item, modal)
+    press(&response, library, st, item, thumb, modal)
 }
 
 /// A cell's box on the screen, by its place in the list.
@@ -746,7 +812,12 @@ fn select_bar(
             continue;
         }
         match i {
-            0 => open = library.edit_selected(),
+            0 => {
+                let id = library.selected_one().map(|i| i.id).unwrap_or_default();
+                let middle = Rect::from_center_size(screen.center(), vec2(1.0, 1.0));
+                let picture = st.pictures.get(&id).copied().unwrap_or(middle);
+                open = tapped(library.edit_selected(), st, &id, picture);
+            }
             1 => {
                 if let Some(item) = library.selected_one() {
                     st.renaming = Some((item.id, item.name));
@@ -821,23 +892,32 @@ fn import_sheet(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, scre
 /// Export: each checked project's file, saved where the user says.
 fn export(library: &ProjectLibrary, st: &mut ProjectsUi) {
     for file in library.export_selected() {
-        let Some(to) =
-            rfd::FileDialog::new().set_file_name(&file.file_name).add_filter("Project", &["tsproj"]).save_file()
-        else {
-            continue;
-        };
-        if let Err(e) = std::fs::copy(&file.path, &to) {
-            st.message = Some(format!("{} couldn't be saved: {e}", to.display()));
-        }
+        save_out(st, &file);
+    }
+}
+
+/// A project file handed out: saved where the system's dialog says.
+fn save_out(st: &mut ProjectsUi, file: &tooncraft_core::ExportFile) {
+    let Some(to) = rfd::FileDialog::new().set_file_name(&file.file_name).add_filter("Project", &["tsproj"]).save_file()
+    else {
+        return;
+    };
+    if let Err(e) = std::fs::copy(&file.path, &to) {
+        st.message = Some(format!("{} couldn't be saved: {e}", to.display()));
     }
 }
 
 /// A popover card with its arrow pointing up at `tip`.
 pub(crate) fn popover_with_arrow(p: &egui::Painter, card: Rect, tip: Pos2, fill: Color32, edge: Color32) {
+    popover_toward(p, card, tip, true, fill, edge);
+}
+
+/// A popover card with its arrow pointing up (`up`) or down at `tip`.
+fn popover_toward(p: &egui::Painter, card: Rect, tip: Pos2, up: bool, fill: Color32, edge: Color32) {
     let half = pj::ARROW_BASE / 2.0;
     p.rect_filled(card, pj::POPOVER_RADIUS, fill);
     p.rect_stroke(card, pj::POPOVER_RADIUS, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let base = card.top() + 0.5;
+    let base = if up { card.top() + 0.5 } else { card.bottom() - 0.5 };
     p.add(egui::Shape::convex_polygon(
         vec![pos2(tip.x - half, base), tip, pos2(tip.x + half, base)],
         fill,
@@ -845,6 +925,73 @@ pub(crate) fn popover_with_arrow(p: &egui::Painter, card: Rect, tip: Pos2, fill:
     ));
     p.line_segment([pos2(tip.x - half, base), tip], Stroke::new(1.0, edge));
     p.line_segment([tip, pos2(tip.x + half, base)], Stroke::new(1.0, edge));
+}
+
+/// The damaged project's popover pointing at its cell's picture: its title and file name, then
+/// Restore from Backup, Export and Delete; a tap outside closes it. Returns a restored project to
+/// open.
+fn damaged_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) -> Option<String> {
+    let (id, picture) = st.damaged.clone()?;
+    let Some(menu) = library.damaged_menu(id.clone()) else {
+        st.popover = None;
+        return None;
+    };
+    let cell = tooncraft_core::alert::Bounds {
+        x: picture.left() - screen.left(),
+        y: picture.top() - screen.top(),
+        width: picture.width(),
+        height: picture.height(),
+    };
+    let place = tooncraft_core::library::damaged_popover_place(screen.width(), screen.height(), cell);
+    let card =
+        Rect::from_min_size(screen.min + vec2(place.card.x, place.card.y), vec2(place.card.width, place.card.height));
+    let tip = screen.min + vec2(place.tip_x, place.tip_y);
+    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("damaged"));
+    let p = ui.ctx().layer_painter(layer);
+    popover_toward(&p, card, tip, place.arrow_up, c(looks().help_fill), c(looks().help_border));
+    sink(ui, card, "damaged");
+    let title_at = pos2(card.center().x, card.top() + 25.5);
+    text(&p, title_at, Align2::CENTER_CENTER, &menu.title, semibold(14.5), c(looks().help_title));
+    let name_at = pos2(card.center().x, card.top() + 47.5);
+    text(&p, name_at, Align2::CENTER_CENTER, &menu.description, regular(14.5), c(looks().help_version));
+    let mut y = card.top() + pj::HELP_HEADER;
+    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(looks().help_border)));
+    y += 1.0;
+    let mut picked = None;
+    for (i, label) in menu.rows.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::HELP_ROW));
+        text(&p, r.center(), Align2::CENTER_CENTER, label, regular(18.5), c(looks().help_row));
+        let area = egui::Area::new(ui.scope_id().with(("damaged row", i)))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min);
+        if area.show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()).clicked()).inner {
+            picked = Some(i);
+        }
+        y += pj::HELP_ROW;
+        if i + 1 < menu.rows.len() {
+            p.line_segment(
+                [pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)],
+                Stroke::new(1.0, c(looks().help_separator)),
+            );
+            y += 1.0;
+        }
+    }
+    let arrow = Rect::from_two_pos(tip, pos2(tip.x, if place.arrow_up { card.top() } else { card.bottom() }));
+    close_on_click_outside(ui, st, card.union(arrow));
+    let picked = picked?;
+    st.popover = None;
+    match picked {
+        0 => match library.restore_damaged(id) {
+            tooncraft_core::library::RestoreOutcome::Opened { path } => return Some(path),
+            tooncraft_core::library::RestoreOutcome::Refused { title } => {
+                st.notice = Some((title, ui.input(|i| i.time)));
+            }
+        },
+        1 => st.export_damaged = Some(id),
+        _ => st.confirm_delete = library.damaged_delete_prompt(id),
+    }
+    None
 }
 
 /// The view popover under the view mode button (`anchor` its bottom middle): Grid or List, and

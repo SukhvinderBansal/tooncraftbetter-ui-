@@ -2,6 +2,7 @@
 //! drawn, cut, filled and edited as shapes, and drawn into a picture for showing.
 
 pub mod boolean;
+pub mod cut;
 pub mod gradient;
 pub mod outline;
 pub mod path;

@@ -6,6 +6,11 @@ use tooncraft_engine::easing::{EaseKind, EaseMode, Easing, MOST_BACK_INTENSITY, 
 use crate::Session;
 use crate::editor::KeyRowInfo;
 
+/// What Migrate Legacy Keyframes' alert says.
+pub const MIGRATE_MESSAGE: &str = "This layer's path keys are kept in an older form. Make them keys of each \
+    of its points? Points its keyed paths add or leave out are let go, so the layer can look different \
+    between its keys.";
+
 /// How many points the easing popover's graph is drawn through.
 pub const CURVE_POINTS: usize = 101;
 
@@ -177,6 +182,23 @@ impl Session {
     /// The curves button's alert's OK.
     pub fn dismiss_curves_alert(&self) {
         self.edit(|e| e.dismiss_curves_alert());
+    }
+
+    /// Migrate Legacy Keyframes' alert while it is up: its title, message ([`MIGRATE_MESSAGE`]) and
+    /// the button going ahead (beside Cancel).
+    pub fn migrate_prompt(&self) -> Option<crate::brush_api::Confirm> {
+        self.edit(|e| {
+            e.migrate_prompt().then(|| crate::brush_api::Confirm {
+                title: "Migrate Legacy Keyframes".to_owned(),
+                message: MIGRATE_MESSAGE.to_owned(),
+                confirm: "Migrate".to_owned(),
+            })
+        })
+    }
+
+    /// The alert's answer: migrate (one undo step) or leave the keys as they are.
+    pub fn answer_migrate_prompt(&self, go: bool) -> bool {
+        self.edit(|e| e.answer_migrate_prompt(go))
     }
 
     /// What the picked property row's menu offers, in its groups.

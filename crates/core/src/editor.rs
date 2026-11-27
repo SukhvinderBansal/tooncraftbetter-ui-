@@ -589,6 +589,8 @@ pub struct Editor {
     key_hidden: std::collections::HashMap<Id, std::collections::BTreeSet<keys::KeyTrack>>,
     /// The "no keyframes selected" alert is up (the curves button with no key to show).
     curves_alert: bool,
+    /// The property row menu's Migrate Legacy Keyframes is asking first.
+    migrate_asking: bool,
     /// Settings' Only Show Properties of the Selected Effect.
     only_selected_effect: bool,
     auto_keys: bool,
@@ -789,6 +791,7 @@ impl Editor {
             key_groups_open: std::collections::HashSet::new(),
             key_hidden: std::collections::HashMap::new(),
             curves_alert: false,
+            migrate_asking: false,
             only_selected_effect: false,
             auto_keys: true,
             first_frame_key: true,
@@ -3679,6 +3682,7 @@ impl Editor {
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         self.project = project;
+        self.migrate_asking = false;
         self.origins.clear();
         self.entered.clear();
         self.forget_symbol_pictures();

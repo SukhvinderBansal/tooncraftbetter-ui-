@@ -146,6 +146,8 @@ pub enum KeyRowAction {
     Paste,
     /// Every key of every selected row deleted.
     DeleteKeyframes,
+    /// An older file's keys of a path layer's whole paths made keys of each point (asked first).
+    MigrateLegacyKeyframes,
 }
 
 #[uniffi::export]
@@ -160,6 +162,7 @@ pub fn key_row_action_label(action: KeyRowAction) -> String {
         KeyRowAction::Copy => "Copy",
         KeyRowAction::Paste => "Paste",
         KeyRowAction::DeleteKeyframes => "Delete Keyframes",
+        KeyRowAction::MigrateLegacyKeyframes => "Migrate Legacy Keyframes",
     }
     .to_owned()
 }
@@ -850,6 +853,11 @@ impl Editor {
                     }
                 }
             }
+            // a path layer's keys of whole paths (an older file's)
+            let legacy = spec.channels.len() == 1 && spec.channels.iter().all(|c| c == path_layer::LEGACY_PATH);
+            if own && legacy && self.keyed_layer().is_some_and(|(l, _)| l.is_path()) {
+                first.push(KeyRowAction::MigrateLegacyKeyframes);
+            }
         }
         let mut clip = vec![KeyRowAction::Copy];
         if self.can_paste_keys() {
@@ -914,7 +922,40 @@ impl Editor {
                 }
                 done
             }
+            KeyRowAction::MigrateLegacyKeyframes => {
+                self.migrate_asking = true;
+                self.changed();
+                true
+            }
         }
+    }
+
+    /// Whether Migrate Legacy Keyframes is asking first.
+    pub fn migrate_prompt(&self) -> bool {
+        self.migrate_asking
+    }
+
+    /// Migrate Legacy Keyframes answered: going ahead, the selected path layer's keys of whole
+    /// paths become keys of each of its points (see [`path_layer::migrate_legacy`]), one undo step.
+    /// Whether they did.
+    pub fn answer_migrate_prompt(&mut self, go: bool) -> bool {
+        if !std::mem::take(&mut self.migrate_asking) {
+            return false;
+        }
+        self.changed();
+        if !go {
+            return false;
+        }
+        let k = self.selected_drawing_layer();
+        self.step(|e| {
+            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(k)) else { return false };
+            let Some(art) = l.path.clone() else { return false };
+            if !path_layer::migrate_legacy(&mut l.keyframes, &art) {
+                return false;
+            }
+            l.redraw();
+            true
+        })
     }
 
     /// The rows and keys selected now are those the undo step just taken brings back when redone

@@ -389,3 +389,59 @@ fn hidden_rows_and_open_groups_stay_in_the_project_file() {
     f.open(back.project, &back.state);
     assert_eq!(labels(&f)[..5], ["Blur Radius", "Color", "Opacity", "Offset X", "Offset Y"]);
 }
+
+#[test]
+fn a_path_layers_older_whole_path_keys_migrate_from_their_rows_menu_after_asking() {
+    use serde_json::json;
+    use tooncraft_engine::vector::path_layer::{LEGACY_PATH, PathArt};
+    let mut e = editor();
+    // an older file's path layer whose two keyed paths have two and three points
+    let key = |f: i64, vl: serde_json::Value| json!({"v": 1, "f": f, "vl": vl, "e": {"tp": 0}});
+    let pt = |x: f64| json!({"v": 1, "po": [x, 10], "in": null, "ou": null, "pT": 0});
+    let record = json!({
+        "v": 1, "op": {"v": 1, "k": [key(0, json!(1))]}, "bM": 0, "tf": {},
+        "p": {"v": 1, "k": [
+            key(0, json!({"v": 1, "cp": [pt(10.0), pt(50.0)], "cl": false})),
+            key(4, json!({"v": 1, "cp": [pt(20.0), pt(90.0), pt(120.0)], "cl": false})),
+        ]},
+        "sC": {"v": 1, "k": [key(0, json!({"v": 1, "c": {"r": 1, "g": 0, "b": 0, "a": 1}, "g": null}))]},
+        "sW": {"v": 1, "k": [key(0, json!(4))]},
+        "fC": {"v": 1, "k": [key(0, json!({"v": 1, "c": {"r": 0, "g": 0, "b": 0, "a": 0}, "g": null}))]},
+        "sT": {"v": 1, "k": [key(0, json!(0))]}, "eT": {"v": 1, "k": [key(0, json!(1))]},
+        "jS": 0, "cS": 0, "sA": 1
+    });
+    let (art, channels) = PathArt::read_legacy(&record);
+    let mut l = e.project.new_path_layer("P", art);
+    l.keyframes = Keyframes { channels };
+    e.current_drawing_mut().unwrap().layers = vec![l];
+    e.select_drawing_layer(0);
+    let row = labels(&e).iter().position(|s| s == "Control Points").unwrap();
+    assert!(!labels(&e).iter().any(|s| s == "Corner Radius"));
+    // selected, then its menu: Migrate Legacy Keyframes after the row's own items
+    assert!(!e.tap_key_row(row));
+    assert!(e.tap_key_row(row));
+    assert_eq!(e.key_row_menu()[0], vec![R::Hide, R::MigrateLegacyKeyframes]);
+    // another row has none
+    assert!(!e.tap_key_row(0));
+    assert!(!e.key_row_menu()[0].contains(&R::MigrateLegacyKeyframes));
+    // asked, and called off: nothing changes
+    e.tap_key_row(row);
+    assert!(e.key_row_action(R::MigrateLegacyKeyframes));
+    assert!(e.migrate_prompt());
+    assert!(!e.answer_migrate_prompt(false));
+    assert!(!e.migrate_prompt());
+    assert!(layer_keys(&e).channel(LEGACY_PATH).is_some());
+    // asked again and gone ahead: each point keyed, one undo step
+    assert!(e.key_row_action(R::MigrateLegacyKeyframes));
+    assert!(e.answer_migrate_prompt(true));
+    let keys = layer_keys(&e);
+    assert!(keys.channel(LEGACY_PATH).is_none());
+    let frames = |id: &str| keys.channel(id).unwrap().keys.iter().map(|k| k.frame).collect::<Vec<_>>();
+    assert_eq!((frames("cp,0,0"), frames("cp,0,1"), frames("cr,0,1")), (vec![0, 4], vec![0, 4], vec![0, 4]));
+    assert!(keys.channel("cp,0,2").is_none(), "the point the layer's own path lacks is let go");
+    assert!(labels(&e).iter().any(|s| s == "Corner Radius"));
+    assert!(e.undo());
+    assert!(layer_keys(&e).channel(LEGACY_PATH).is_some());
+    // nothing asking, nothing done
+    assert!(!e.answer_migrate_prompt(true));
+}

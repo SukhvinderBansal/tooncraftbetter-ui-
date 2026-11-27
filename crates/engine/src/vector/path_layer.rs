@@ -272,10 +272,13 @@ impl PathArt {
     pub fn keyed_at(&self, keys: &Keyframes, local: i64) -> (VectorShape, BTreeMap<(usize, usize), f32>, f32, f32) {
         let mut shape = self.shape.clone();
         let mut corners = self.corners.clone();
-        if let Some((a, _)) = keys.channel(LEGACY_PATH).and_then(|c| c.span_at(local))
+        if let Some((a, next)) = keys.channel(LEGACY_PATH).and_then(|c| c.span_at(local))
             && let KeyValue::Other(v) = a
         {
-            (shape.subpaths, corners) = legacy_path(v);
+            (shape.subpaths, corners) = match next {
+                Some((KeyValue::Other(w), t)) if t > 0.0 => legacy_tween(v, w, t),
+                _ => legacy_path(v),
+            };
         }
         if let Some(fill) = keys.channel(FILL).and_then(|c| fill_at(c, local)) {
             shape.fill = fill;
@@ -443,6 +446,87 @@ fn legacy_path(v: &Value) -> (Vec<Subpath>, BTreeMap<(usize, usize), f32>) {
         return (Vec::new(), corners);
     }
     (vec![Subpath { points, closed: bool_at(v, "cl").unwrap_or(false) }], corners)
+}
+
+/// Migrate Legacy Keyframes: an older file's channel of whole paths (`lcp`, kept where its paths
+/// differ in their points) made the current keys of each point of the layer's path. Every key of
+/// the old channel keys, at its frame and with its easing, each point of the path it has (its
+/// place, handles and corner radius, 0 where it has none); a point it lacks gets no key there,
+/// points past the layer's own are let go. The old channel goes. Whether there was one.
+pub fn migrate_legacy(keys: &mut Keyframes, art: &PathArt) -> bool {
+    let Some(at) = keys.channels.iter().position(|c| c.id == LEGACY_PATH && !c.keys.is_empty()) else {
+        return false;
+    };
+    let old = keys.channels.remove(at);
+    for k in &old.keys {
+        let KeyValue::Other(path) = &k.value else { continue };
+        let points = array_at(path, "cp");
+        // an older path is one run: the layer's first
+        let Some(run) = art.shape.subpaths.first() else { continue };
+        for (j, p) in points.iter().take(run.points.len()).enumerate() {
+            let (place, inward, outward) = legacy_point(p);
+            let radius = f64_at(p, "r").map_or(0.0, |r| r as f32);
+            let radius = if radius.is_finite() { radius } else { 0.0 };
+            if let Some(c) = keys.channel_mut(&point_channel(0, j), keyframes::POINT) {
+                c.set(k.frame, KeyValue::Point { at: place, inward, outward }, &k.easing);
+            }
+            if let Some(c) = keys.channel_mut(&corner_channel(0, j), keyframes::FLOAT) {
+                c.set(k.frame, KeyValue::Float(radius), &k.easing);
+            }
+        }
+    }
+    true
+}
+
+/// An older path's point: its place, its handles (offsets from it) and its corner's radius.
+type LegacyPoint = (Vec2, Vec2, Vec2, f32);
+
+/// An older path's points as its keys hold them, and whether it is closed.
+fn legacy_points(v: &Value) -> (Vec<LegacyPoint>, bool) {
+    let points = array_at(v, "cp")
+        .iter()
+        .take(MOST_POINTS)
+        .map(|p| {
+            let (at, i, o) = legacy_point(p);
+            let r = f64_at(p, "r").map_or(0.0, |r| r as f32);
+            (at, i, o, if r.is_finite() { r } else { 0.0 })
+        })
+        .collect();
+    (points, bool_at(v, "cl").unwrap_or(false))
+}
+
+/// Two older paths tweened `t` of the way from `a` to `b`: the one with fewer points takes copies of
+/// its last up to the other's count, then each point's place, handles and radius move straight; the
+/// first's open or closed kept. One subpath and its corners' radii.
+fn legacy_tween(a: &Value, b: &Value, t: f32) -> (Vec<Subpath>, BTreeMap<(usize, usize), f32>) {
+    let ((mut pa, closed), (mut pb, _)) = (legacy_points(a), legacy_points(b));
+    let n = pa.len().max(pb.len());
+    for list in [&mut pa, &mut pb] {
+        if let Some(&last) = list.last() {
+            list.resize(n, last);
+        }
+    }
+    let mut corners = BTreeMap::new();
+    let points: Vec<PathPoint> = pa
+        .iter()
+        .zip(&pb)
+        .enumerate()
+        .map(|(j, (&(a0, ai, ao, ar), &(b0, bi, bo, br)))| {
+            let mix = |x: Vec2, y: Vec2| x + (y - x) * t;
+            let at = mix(a0, b0);
+            let (i, o) = (mix(ai, bi), mix(ao, bo));
+            let r = ar + (br - ar) * t;
+            if r != 0.0 {
+                corners.insert((0, j), r);
+            }
+            let handle = |d: Vec2| (d != Vec2::ZERO).then_some(at + d);
+            PathPoint { at, inward: handle(i), outward: handle(o) }
+        })
+        .collect();
+    if points.is_empty() {
+        return (Vec::new(), corners);
+    }
+    (vec![Subpath { points, closed }], corners)
 }
 
 /// A fill channel's value at `frame`: colours mixed between keys, a gradient tweened toward a
@@ -694,6 +778,90 @@ mod tests {
         let (_, channels) = PathArt::read_legacy(&uneven);
         assert!(channels.iter().any(|c| c.id == LEGACY_PATH && c.keys.len() == 2));
         assert!(!channels.iter().any(|c| c.id.starts_with("cp,")));
+    }
+
+    #[test]
+    fn migrating_an_older_channel_of_whole_paths_keys_each_point_the_paths_have() {
+        let key = |f: i64, vl: Value, tp: i64| json!({"v": 1, "f": f, "vl": vl, "e": {"tp": tp}});
+        let pt = |x: f64, r: Option<f64>| match r {
+            Some(r) => json!({"v": 1, "po": [x, 0], "in": [-1, 0], "ou": [2, 0], "pT": 0, "r": r}),
+            None => json!({"v": 1, "po": [x, 0], "in": null, "ou": null, "pT": 0}),
+        };
+        let path = |pts: Vec<Value>| json!({"v": 1, "cp": pts, "cl": false});
+        // the first key's path has two points; the second three (one more, let go); the third one
+        let layer = json!({
+            "v": 1, "op": {"v": 1, "k": [key(0, json!(1), 0)]}, "bM": 0, "tf": {},
+            "p": {"v": 1, "k": [
+                key(0, path(vec![pt(0.0, None), pt(10.0, Some(4.0))]), 0),
+                key(6, path(vec![pt(2.0, None), pt(20.0, Some(2.0)), pt(30.0, None)]), 1),
+                key(9, path(vec![pt(5.0, None)]), 0),
+            ]},
+            "sC": {"v": 1, "k": [key(0, json!({"v": 1, "c": {"r": 1, "g": 0, "b": 0, "a": 1}, "g": null}), 0)]},
+            "sW": {"v": 1, "k": [key(0, json!(3), 0)]},
+            "fC": {"v": 1, "k": [key(0, json!({"v": 1, "c": {"r": 0, "g": 0, "b": 0, "a": 0}, "g": null}), 0)]},
+            "sT": {"v": 1, "k": [key(0, json!(0), 0)]}, "eT": {"v": 1, "k": [key(0, json!(1), 0)]},
+            "jS": 0, "cS": 0, "sA": 1
+        });
+        let (art, channels) = PathArt::read_legacy(&layer);
+        let mut keys = Keyframes { channels };
+        assert!(keys.channel(LEGACY_PATH).is_some());
+        // before: the whole paths tween (frame 3 halfway, the first padded with its last point)
+        let before = art.keyed_at(&keys, 3).0;
+        assert_eq!(before.subpaths[0].points.len(), 3);
+        assert_eq!(before.subpaths[0].points[1].at, Vec2::new(15.0, 0.0));
+        assert!(migrate_legacy(&mut keys, &art));
+        assert!(keys.channel(LEGACY_PATH).is_none(), "the old channel goes");
+        let ids: Vec<&str> = keys.channels.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["cp,0,0", "cr,0,0", "cp,0,1", "cr,0,1"]);
+        let frames = |id: &str| keys.channel(id).unwrap().keys.iter().map(|k| k.frame).collect::<Vec<_>>();
+        // point 0 is in every path; point 1 not in the last
+        assert_eq!((frames("cp,0,0"), frames("cp,0,1"), frames("cr,0,1")), (vec![0, 6, 9], vec![0, 6], vec![0, 6]));
+        let c = keys.channel("cp,0,1").unwrap();
+        assert_eq!(
+            c.keys[1].value,
+            KeyValue::Point { at: Vec2::new(20.0, 0.0), inward: Vec2::new(-1.0, 0.0), outward: Vec2::new(2.0, 0.0) }
+        );
+        assert_eq!(c.keys[1].easing, keys.channel("cp,0,0").unwrap().keys[1].easing, "each key's easing");
+        assert_eq!(keys.channel("cr,0,0").unwrap().keys[0].value, KeyValue::Float(0.0));
+        // now the points move between their keys, their radii with them
+        let (shape, corners, _, _) = art.keyed_at(&keys, 3);
+        assert_eq!(shape.subpaths[0].points.len(), 2, "the layer's own points");
+        assert_eq!(shape.subpaths[0].points[0].at, Vec2::new(1.0, 0.0));
+        assert_eq!(corners.get(&(0, 1)), Some(&3.0));
+        // nothing more to migrate
+        assert!(!migrate_legacy(&mut keys, &art));
+    }
+
+    #[test]
+    fn an_older_channel_of_whole_paths_tweens_padding_the_shorter_with_its_last_point() {
+        let key = |f: i64, vl: Value| json!({"v": 1, "f": f, "vl": vl, "e": {"tp": 0}});
+        let pt = |x: f64, r: f64| json!({"v": 1, "po": [x, 0], "in": null, "ou": [2, 0], "pT": 0, "r": r});
+        let layer = json!({
+            "v": 1, "op": {"v": 1, "k": [key(0, json!(1))]}, "bM": 0, "tf": {},
+            "p": {"v": 1, "k": [
+                key(0, json!({"v": 1, "cp": [pt(0.0, 0.0), pt(10.0, 4.0)], "cl": true})),
+                key(10, json!({"v": 1, "cp": [pt(20.0, 0.0), pt(30.0, 0.0), pt(50.0, 2.0)], "cl": false})),
+            ]},
+            "sC": {"v": 1, "k": [key(0, json!({"v": 1, "c": {"r": 1, "g": 0, "b": 0, "a": 1}, "g": null}))]},
+            "sW": {"v": 1, "k": [key(0, json!(3))]},
+            "fC": {"v": 1, "k": [key(0, json!({"v": 1, "c": {"r": 0, "g": 0, "b": 0, "a": 0}, "g": null}))]},
+            "sT": {"v": 1, "k": [key(0, json!(0))]}, "eT": {"v": 1, "k": [key(0, json!(1))]},
+            "jS": 0, "cS": 0, "sA": 1
+        });
+        let (art, channels) = PathArt::read_legacy(&layer);
+        let keys = Keyframes { channels };
+        assert!(keys.channel(LEGACY_PATH).is_some());
+        // halfway: three points, the first path's last standing in for its missing third
+        let (shape, corners, _, _) = art.keyed_at(&keys, 5);
+        let run = &shape.subpaths[0];
+        let xs: Vec<f32> = run.points.iter().map(|p| p.at.x).collect();
+        assert_eq!(xs, vec![10.0, 20.0, 30.0]);
+        assert!(run.closed, "the first path's");
+        assert_eq!(run.points[0].outward, Some(Vec2::new(12.0, 0.0)));
+        assert_eq!((corners.get(&(0, 1)), corners.get(&(0, 2))), (Some(&2.0), Some(&3.0)));
+        // on the keys, each path as it is
+        assert_eq!(art.keyed_at(&keys, 0).0.subpaths[0].points.len(), 2);
+        assert_eq!(art.keyed_at(&keys, 10).0.subpaths[0].points.len(), 3);
     }
 
     #[test]

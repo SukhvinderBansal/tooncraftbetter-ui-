@@ -843,3 +843,63 @@ fn a_filled_shape_cut_along_a_selection_strip_moves_its_middle_into_a_copy_above
     assert!(session.undo());
     assert_eq!(session.drawing_layers().len(), layers);
 }
+
+#[test]
+fn a_damaged_cell_opens_its_popover_whose_restore_opens_the_newest_backup() {
+    let dir = std::env::temp_dir().join(format!("tooncraft-damaged-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let projects = dir.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join(".library"), br#"{"v": 1, "demoHidden": true}"#).unwrap();
+    let library = ProjectLibrary::new(projects.to_string_lossy().into_owned());
+    let config = tooncraft_core::library::ProjectConfig {
+        name: "Walk".into(),
+        width: 32,
+        height: 16,
+        fps: 12,
+        keyframing: false,
+    };
+    let file = std::path::PathBuf::from(library.create(config).unwrap());
+    let good = std::fs::read(&file).unwrap();
+    // the project's UUID: its archive's top folder, named by its first entry
+    let len = usize::from(u16::from_le_bytes([good[26], good[27]]));
+    let name = std::str::from_utf8(&good[30..30 + len]).unwrap();
+    let uuid = name.split('/').next().unwrap().to_owned();
+    let backups = dir.join("Backup").join(format!("Walk ({uuid})"));
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("Backup 1.tsproj"), &good).unwrap();
+    std::fs::write(&file, &good[..300]).unwrap();
+    let ctx = context();
+    let mut st = crate::projects::ProjectsUi::default();
+    let screen = (1440.0, 900.0);
+    let mut opened = None;
+    let mut show = |ctx: &egui::Context, st: &mut crate::projects::ProjectsUi, events: Vec<egui::Event>| {
+        feed_at(ctx, screen, events, |ui| {
+            if let Some(path) = crate::projects::show(ui, &library, st) {
+                opened = Some(path);
+            }
+        });
+    };
+    show(&ctx, &mut st, vec![egui::Event::PointerGone]);
+    // the first cell's picture: its popover under it
+    let g = tooncraft_core::projects::grid_layout(screen.0);
+    let picture = tooncraft_core::alert::Bounds {
+        x: tooncraft_core::projects::INSET,
+        y: tooncraft_core::projects::GRID_TOP,
+        width: g.cell_width,
+        height: g.thumb_height,
+    };
+    show(&ctx, &mut st, click_at(egui::pos2(picture.x + picture.width / 2.0, picture.y + picture.height / 2.0)));
+    assert_eq!(st.popover, Some(crate::projects::Pop::Damaged));
+    let place = tooncraft_core::library::damaged_popover_place(screen.0, screen.1, picture);
+    assert!(place.arrow_up);
+    let restore = egui::pos2(
+        place.card.x + place.card.width / 2.0,
+        place.card.y + tooncraft_core::projects::HELP_HEADER + 1.0 + tooncraft_core::projects::HELP_ROW / 2.0,
+    );
+    show(&ctx, &mut st, click_at(restore));
+    assert_eq!(opened.as_deref().map(std::path::PathBuf::from), Some(file.clone()));
+    assert_eq!(std::fs::read(&file).unwrap(), good);
+    assert_eq!(st.popover, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

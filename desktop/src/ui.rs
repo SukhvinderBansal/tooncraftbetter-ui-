@@ -128,6 +128,9 @@ pub struct UiState {
     pub mouse_releases: u32,
     /// Touches held on the canvas.
     touches: Vec<u64>,
+    /// A pen hovering over the canvas: when it last moved there (egui's clock). The system says
+    /// nothing when it leaves the hover range, so a hover not heard of for [`HOVER_LOST`] ends.
+    hovered: Option<f64>,
     /// A pen's tilt from upright (radians) by touch, where the system gives it.
     pub pen_tilt: std::collections::HashMap<u64, f32>,
     /// When the session started, for the selection's moving dashes.
@@ -595,6 +598,13 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             session.answer_warp_prompt(answer);
         }
     }
+    // a property row's Migrate Legacy Keyframes: go ahead?
+    if let Some(ask) = session.migrate_prompt() {
+        let buttons = [("Cancel", false), (ask.confirm.as_str(), false)];
+        if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+            session.answer_migrate_prompt(i == 1);
+        }
+    }
     // the curves button with no keyframe to show
     if let Some(title) = session.curves_alert()
         && crate::projects::top_alert(ui, screen, &title, "", &[("OK", false)]).is_some()
@@ -670,16 +680,26 @@ fn crumb_show(ui: &mut Ui, session: &Session, (r, layout, path): Crumb) {
 /// a pen hovers): the stamp's outline in black, as the core places it.
 fn brush_cursor(ui: &Ui, session: &Session) {
     let Some(b) = session.brush_cursor() else { return };
-    let (c0, s0) = (b.angle.cos(), b.angle.sin());
-    let points: Vec<Pos2> = (0..48)
-        .map(|i| {
-            let a = i as f32 / 48.0 * std::f32::consts::TAU;
-            let (x, y) = (a.cos() * b.width / 2.0, a.sin() * b.height / 2.0);
-            pos2(b.x + x * c0 - y * s0, b.y + x * s0 + y * c0)
-        })
-        .collect();
     let colour = Color32::from_black_alpha((b.opacity.clamp(0.0, 1.0) * 255.0) as u8);
-    ui.painter().add(egui::Shape::closed_line(points, egui::Stroke::new(b.line, colour)));
+    let stroke = egui::Stroke::new(b.line, colour);
+    if b.outline.is_empty() {
+        // a round tip: its ellipse
+        let (c0, s0) = (b.angle.cos(), b.angle.sin());
+        let points: Vec<Pos2> = (0..48)
+            .map(|i| {
+                let a = i as f32 / 48.0 * std::f32::consts::TAU;
+                let (x, y) = (a.cos() * b.width / 2.0, a.sin() * b.height / 2.0);
+                pos2(b.x + x * c0 - y * s0, b.y + x * s0 + y * c0)
+            })
+            .collect();
+        ui.painter().add(egui::Shape::closed_line(points, stroke));
+    } else {
+        // any other tip: the loops round its picture, as the core lays them
+        for lp in &b.outline {
+            let points: Vec<Pos2> = lp.iter().map(|p| pos2(p.x, p.y)).collect();
+            ui.painter().add(egui::Shape::closed_line(points, stroke));
+        }
+    }
     ui.ctx().request_repaint();
 }
 
@@ -1490,6 +1510,10 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
 }
 
+/// How long a hovering pen may go unheard of before its hover ends (seconds; our choice: the
+/// system doesn't say when a pen leaves its hover range).
+const HOVER_LOST: f64 = 1.0;
+
 /// Hands the canvas's pointers to the core, in screen pixels.
 fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32, covered: &[Rect]) {
     // on the canvas, clear of the bars and panels on it, and under no card of its own (a quick
@@ -1539,8 +1563,26 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
         let now = state.pointer_time(&event, frame_time);
         match event {
             egui::Event::WindowFocused(false) => lift(state),
+            // a pen moving over the canvas before it touches (the system reports a hovering pen
+            // as a touch that moves without starting, its pressure none)
+            egui::Event::Touch { id, phase: egui::TouchPhase::Move, pos, force: None, .. }
+                if !state.touches.contains(&id.0) =>
+            {
+                if free(pos) && !popover_open {
+                    let (x, y) = px(pos);
+                    let tilt = state.pen_tilt.get(&id.0).copied().unwrap_or(0.0);
+                    session.pen_hover(x, y, 0.0, tilt, 0.0);
+                    state.hovered = Some(frame_time);
+                } else if state.hovered.take().is_some() {
+                    session.pen_hover_end();
+                }
+            }
+            egui::Event::PointerGone if state.hovered.take().is_some() => session.pen_hover_end(),
             egui::Event::Touch { id, phase, pos, force, .. } => {
                 let key = id.0;
+                if phase == egui::TouchPhase::Start && state.hovered.take().is_some() {
+                    session.pen_hover_end();
+                }
                 let phase = match phase {
                     egui::TouchPhase::Start => {
                         if !free(pos) || popover_open {
@@ -1651,6 +1693,10 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     }
     if std::mem::take(&mut state.mouse_releases) > seen_releases {
         lift(state);
+    }
+    if state.hovered.is_some_and(|t| frame_time - t > HOVER_LOST) {
+        state.hovered = None;
+        session.pen_hover_end();
     }
     // the middle button pans
     if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {

@@ -952,3 +952,74 @@ fn a_tap_on_the_papers_row_selects_it_and_its_cards_change_the_paper() {
     feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
     assert!(!session.paper_selected());
 }
+
+#[test]
+fn a_pen_hovering_over_the_canvas_shows_the_brush_outline_until_it_touches_or_goes() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.tap_tool(tooncraft_core::Tool::Brush);
+    session.settings_toggle(tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::HoverPreview }, true);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let at = egui::pos2(720.0, 450.0);
+    // the system's hovering pen: a touch moving that never started, no pressure
+    let hover = |pos: egui::Pos2| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(9),
+        phase: egui::TouchPhase::Move,
+        pos,
+        force: None,
+    };
+    feed(&ctx, vec![hover(at)], |ui| ui::editor(ui, &session, &mut state));
+    let c = session.brush_cursor().expect("an outline while the pen hovers");
+    assert!((c.x - 720.0).abs() < 1.0 && (c.y - 450.0).abs() < 1.0, "{} {}", c.x, c.y);
+    assert_eq!(c.opacity, 1.0, "no height from the system: full");
+    // the pointer gone from the window: the hover ends
+    feed(&ctx, vec![egui::Event::PointerGone], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+    // hovering again, then not heard of for over a second
+    feed(&ctx, vec![hover(at)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_some());
+    frames(&ctx, (1440.0, 900.0), 12, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+    // the pen touching ends it too; a mouse moving is no pen
+    feed(&ctx, vec![hover(at)], |ui| ui::editor(ui, &session, &mut state));
+    let touch = |phase| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(9),
+        phase,
+        pos: at,
+        force: Some(0.5),
+    };
+    feed(&ctx, vec![touch(egui::TouchPhase::Start)], |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, vec![touch(egui::TouchPhase::End)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+    feed(&ctx, vec![egui::Event::PointerMoved(at)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+}
+
+#[test]
+fn remove_partial_vector_overlaps_asks_then_works_under_its_sheet_and_tells_when_done() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.settings.open(tooncraft_core::SettingsTab::Info, false);
+    state.popover = Some(Popover::Settings);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let button =
+        tooncraft_core::SettingsControl::Button { button: tooncraft_core::SettingsButton::RemoveVectorOverlaps };
+    let outcome = session.settings_button(button);
+    frames(&ctx, (1440.0, 900.0), 1, |ui| state.settings.outcome(ui, outcome.clone()));
+    assert_eq!(state.settings.showing(), (true, false, None));
+    // the alert's right button (Yes), found down the right half of its card
+    for y in (300..700).step_by(6) {
+        feed(&ctx, click_at(egui::pos2(794.0, y as f32)), |ui| ui::editor(ui, &session, &mut state));
+        if !state.settings.showing().0 {
+            break;
+        }
+    }
+    assert!(!state.settings.showing().0, "Yes was found");
+    // the sheet shows, the work runs once it has, and the notice says it is done
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.settings.showing().2.as_deref(), Some("Removed Partial Vector Overlaps"));
+}

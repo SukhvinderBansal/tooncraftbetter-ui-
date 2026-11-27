@@ -5,7 +5,8 @@
 use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::{
-    Session, SettingsCard, SettingsControl, SettingsItem, SettingsKind, SettingsOutcome, SettingsTab, settings_tabs,
+    Session, SettingsButton, SettingsCard, SettingsControl, SettingsItem, SettingsKind, SettingsOutcome, SettingsTab,
+    settings_tabs,
 };
 
 use crate::icons::{self, Icon};
@@ -57,9 +58,13 @@ pub struct SettingsUi {
     /// An alert without buttons (a backup's end, a cleanup's), its title and message, when it came
     /// (the interface's clock) and how long it stays.
     notice: Option<(String, String, f64, f32)>,
-    /// Clean Up Project Storage's progress sheet (title, message), and whether it has been drawn
-    /// (the cleanup runs once it shows).
+    /// A progress sheet (title, message), whether it has been drawn (the work runs once it shows),
+    /// and the button whose work it is (none: Clean Up Project Storage's).
     working: Option<(String, String, bool)>,
+    work: Option<SettingsButton>,
+    /// An alert asking before a button's work: title, message, the button going ahead and whether
+    /// it is red, and the button whose work it is.
+    confirm: Option<(String, String, String, bool, SettingsButton)>,
     /// A button closed the sheet (Crop).
     close: bool,
 }
@@ -81,6 +86,18 @@ impl SettingsUi {
 
     pub fn show_choices(&mut self, control: SettingsControl) {
         self.picker = Some(control);
+    }
+
+    /// Shows what a button did, as a tap on it would (for tests).
+    #[cfg(test)]
+    pub(crate) fn outcome(&mut self, ui: &Ui, outcome: SettingsOutcome) {
+        show(ui, self, outcome);
+    }
+
+    /// The alert asking first, the progress sheet and the notice showing now (for tests).
+    #[cfg(test)]
+    pub(crate) fn showing(&self) -> (bool, bool, Option<String>) {
+        (self.confirm.is_some(), self.working.is_some(), self.notice.as_ref().map(|n| n.0.clone()))
     }
 }
 
@@ -124,7 +141,10 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) 
         crate::export::progress_sheet(ui, screen, &title, None, false);
         if drawn {
             // the sheet is on the screen: the work runs (the page is built again after)
-            let outcome = session.clean_up_storage();
+            let outcome = match st.work.take() {
+                Some(button) => session.settings_work(button),
+                None => session.clean_up_storage(),
+            };
             st.working = None;
             show(ui, st, outcome);
         } else {
@@ -138,6 +158,18 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) 
         let now = ui.input(|i| i.time);
         if !crate::backup::notice(ui, screen, (&title, &message), since, seconds, now) {
             st.notice = None;
+        }
+        return Some(screen);
+    }
+    if let Some((title, message, confirm, destructive, button)) = st.confirm.clone() {
+        draw_sheet(ui, session, st, screen, tab);
+        let buttons = [("Cancel", false), (confirm.as_str(), destructive)];
+        if let Some(i) = crate::projects::top_alert(ui, screen, &title, &message, &buttons) {
+            st.confirm = None;
+            if i == 1 {
+                let outcome = session.settings_confirmed(button);
+                show(ui, st, outcome);
+            }
         }
         return Some(screen);
     }
@@ -170,7 +202,8 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) 
     Some(screen)
 }
 
-/// Shows what a button did: an alert, a notice, the cleanup's progress sheet, or the sheet closed.
+/// Shows what a button did: an alert (or one asking first), a notice, a progress sheet, or the
+/// sheet closed.
 fn show(ui: &Ui, st: &mut SettingsUi, outcome: SettingsOutcome) {
     match outcome {
         SettingsOutcome::Alert { title, message } => st.alert = Some((title, message)),
@@ -179,7 +212,16 @@ fn show(ui: &Ui, st: &mut SettingsUi, outcome: SettingsOutcome) {
         }
         SettingsOutcome::CleanUp { title, message } => {
             st.working = Some((title, message, false));
+            st.work = None;
             ui.ctx().request_repaint();
+        }
+        SettingsOutcome::Working { title, button } => {
+            st.working = Some((title, String::new(), false));
+            st.work = Some(button);
+            ui.ctx().request_repaint();
+        }
+        SettingsOutcome::Confirm { title, message, confirm, destructive, button } => {
+            st.confirm = Some((title, message, confirm, destructive, button));
         }
         SettingsOutcome::Close => st.close = true,
         SettingsOutcome::Nothing => {}

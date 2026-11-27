@@ -618,6 +618,78 @@ fn drag_events(a: egui::Pos2, b: egui::Pos2) -> Vec<egui::Event> {
     out
 }
 
+/// A session holding a hexagon's path layer in the middle of the view, the selection tool in hand
+/// (rectangles), and where a point `u` of the hexagon's 100 across and `v` down lies on the screen
+/// (its box spans 6.7 to 93.3 across; points at its top, bottom and the four corners at its sides).
+fn hexagon_for_selection(
+    ctx: &egui::Context,
+    state: &mut UiState,
+) -> (std::sync::Arc<Session>, impl Fn(f32, f32) -> egui::Pos2 + use<>) {
+    let session = Session::new();
+    frames(ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, state));
+    session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+    frames(ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, state));
+    let g = session.transform_gizmo().unwrap();
+    let (c0, c2) = (g.corners[0], g.corners[2]);
+    let at = move |u: f32, v: f32| {
+        let (w, h) = (c2.x - c0.x, c2.y - c0.y);
+        egui::pos2(c0.x + (u - 6.699) / 86.603 * w, c0.y + v / 100.0 * h)
+    };
+    session.tap_tool(tooncraft_core::Tool::Selection);
+    session.set_selection_mode(tooncraft_core::SelectionMode::Rectangle);
+    (session, at)
+}
+
+/// The transform tool's box round what the selection holds of the hexagon, across (screen).
+fn selected_span(ctx: &egui::Context, session: &Session, state: &mut UiState) -> (f32, f32) {
+    session.tap_tool(tooncraft_core::Tool::Pointer);
+    frames(ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, session, state));
+    let g = session.transform_gizmo().unwrap();
+    (g.corners[0].x, g.corners[2].x)
+}
+
+#[test]
+fn a_rectangle_selection_drawn_by_mouse_events_holds_the_strip_under_it() {
+    // one event a frame, the frames a tenth of a second apart on egui's clock (as a slow drag)
+    let ctx = context();
+    let mut state = UiState::default();
+    let (session, at) = hexagon_for_selection(&ctx, &mut state);
+    feed(&ctx, drag_events(at(20.0, -20.0), at(40.0, 120.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.has_selection());
+    let (l, r) = selected_span(&ctx, &session, &mut state);
+    assert!((l - at(20.0, 0.0).x).abs() < 0.5, "{l} {}", at(20.0, 0.0).x);
+    assert!((r - at(40.0, 0.0).x).abs() < 0.5, "{r} {}", at(40.0, 0.0).x);
+}
+
+#[test]
+fn a_fast_drag_whose_events_come_in_one_frame_keeps_each_ones_time() {
+    // the whole drag handed over in one frame, its events 20 ms apart as the system gave them: each
+    // is the core's at its own time (one time for all would keep only the first move, the
+    // selection tool taking one point a 1/60 s)
+    let ctx = context();
+    let mut state = UiState::default();
+    let (session, at) = hexagon_for_selection(&ctx, &mut state);
+    let events = drag_events(at(20.0, -20.0), at(40.0, 120.0));
+    let start = std::time::Instant::now();
+    let step = std::time::Duration::from_millis(20);
+    for (k, e) in events.iter().enumerate() {
+        state.pointer_came(e, start + step * k as u32);
+    }
+    state.frame_begins(start + step * events.len() as u32);
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))),
+        time: Some(tick()),
+        events,
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |ui| ui::editor(ui, &session, &mut state)).textures_delta.clear();
+    state.frame_ends();
+    assert!(session.has_selection());
+    let (l, r) = selected_span(&ctx, &session, &mut state);
+    assert!((l - at(20.0, 0.0).x).abs() < 0.5, "{l} {}", at(20.0, 0.0).x);
+    assert!((r - at(40.0, 0.0).x).abs() < 0.5, "{r} {}", at(40.0, 0.0).x);
+}
+
 #[test]
 fn a_filled_shape_cut_along_a_selection_strip_moves_its_middle_into_a_copy_above() {
     use tooncraft_core::Tool;

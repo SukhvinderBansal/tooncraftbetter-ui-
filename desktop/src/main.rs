@@ -339,7 +339,13 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
+        let before = screen.egui.egui_input().events.len();
         let response = screen.egui.on_window_event(&screen.window, &event);
+        // when each pointer event came (egui hands a frame's events over at the frame's time)
+        let came = std::time::Instant::now();
+        for e in screen.egui.egui_input().events.get(before..).unwrap_or_default() {
+            self.ui.pointer_came(e, came);
+        }
         // a release egui may leave out (the pointer gone from the window): the canvas's stroke ends
         if let WindowEvent::MouseInput {
             state: winit::event::ElementState::Released,
@@ -385,6 +391,7 @@ impl ApplicationHandler for App {
                     let mut picked = None;
                     self.projects.session = Some(Arc::clone(&session));
                     screen.frame(&session, false, |ui| picked = projects::show(ui, &library, &mut self.projects));
+                    self.ui.frame_ends();
                     // a frame asked for later (fonts being read for a project's name): woken then
                     if let Some(after) = screen.repaint_after {
                         event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + after));
@@ -414,7 +421,9 @@ impl ApplicationHandler for App {
                 let menu_open = session.text_gizmo(true).is_some_and(|g| !g.menu.is_empty());
                 self.ui.clipboard =
                     if menu_open { screen.egui.clipboard_text().filter(|t| !t.is_empty()) } else { None };
+                self.ui.frame_begins(std::time::Instant::now());
                 screen.frame(&session, true, |ui| ui::editor(ui, &session, &mut self.ui));
+                self.ui.frame_ends();
                 // releases are the canvas's to count in the frame they came before
                 self.ui.mouse_releases = 0;
                 // a frame asked for later: woken then

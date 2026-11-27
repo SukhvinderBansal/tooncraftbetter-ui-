@@ -125,8 +125,14 @@ pub struct UiState {
     touches: Vec<u64>,
     /// A pen's tilt from upright (radians) by touch, where the system gives it.
     pub pen_tilt: std::collections::HashMap<u64, f32>,
-    /// When the session started, for the pointers' time.
+    /// When the session started, for the selection's moving dashes.
     started: Option<std::time::Instant>,
+    /// The pointer events the system handed over since the last frame, each with when it came:
+    /// egui hands a frame's events over together at the frame's time, and the canvas gives the
+    /// core each one's own.
+    pointer_stamps: Vec<(egui::Event, std::time::Instant)>,
+    /// When the frame now drawn took its events.
+    frame_began: Option<std::time::Instant>,
     /// The projects screen was asked for (the menu's Projects, or the wide bar's).
     pub to_projects: bool,
     /// The brush library and editor's own state.
@@ -257,9 +263,45 @@ pub enum Popover {
 /// Sound's part of the interface's state lives in `audio_ui`.
 pub use crate::audio_ui::SoundUi;
 
+/// The most pointer events kept between two frames (a window left without frames keeps the newest).
+const POINTER_STAMPS: usize = 4096;
+
 impl UiState {
     fn now(&mut self) -> f64 {
         self.started.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64()
+    }
+
+    /// The system handed `event` (a pointer's) over to egui at `at`.
+    pub fn pointer_came(&mut self, event: &egui::Event, at: std::time::Instant) {
+        if matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::Touch { .. })
+        {
+            if self.pointer_stamps.len() >= POINTER_STAMPS {
+                self.pointer_stamps.remove(0);
+            }
+            self.pointer_stamps.push((event.clone(), at));
+        }
+    }
+
+    /// The next frame takes the events handed over until `at`.
+    pub fn frame_begins(&mut self, at: std::time::Instant) {
+        self.frame_began = Some(at);
+    }
+
+    /// The frame is drawn: its events' times are spent.
+    pub fn frame_ends(&mut self) {
+        self.pointer_stamps.clear();
+        self.frame_began = None;
+    }
+
+    /// When `event` came, on egui's clock (`frame_time` the frame's): its own time when the system
+    /// handed it over this frame, else the frame's.
+    fn pointer_time(&mut self, event: &egui::Event, frame_time: f64) -> f64 {
+        let Some(k) = self.pointer_stamps.iter().position(|(e, _)| e == event) else { return frame_time };
+        let came = self.pointer_stamps.drain(..=k).next_back().map(|(_, at)| at);
+        match (came, self.frame_began) {
+            (Some(came), Some(began)) => frame_time - began.saturating_duration_since(came).as_secs_f64(),
+            _ => frame_time,
+        }
     }
 }
 
@@ -1445,7 +1487,9 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
         || state.add_menu.is_some()
         || state.layer_menu.is_some()
         || state.effect_menu.is_some();
-    let now = state.now();
+    // the frame's time on egui's clock (the frames' own in tests); each event's own where the
+    // system said when it came
+    let frame_time = ui.input(|i| i.time);
     let px = |p: Pos2| (p.x * ppp, p.y * ppp);
     // the mouse's stroke ends where it was last: the button let go where egui didn't see it, or
     // the window losing the keyboard (the system then sends the release elsewhere)
@@ -1462,11 +1506,12 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 radius: 0.0,
                 tilt: 0.0,
                 orientation: 0.0,
-                time: now,
+                time: frame_time,
             });
         }
     };
     for event in events {
+        let now = state.pointer_time(&event, frame_time);
         match event {
             egui::Event::WindowFocused(false) => lift(state),
             egui::Event::Touch { id, phase, pos, force, .. } => {

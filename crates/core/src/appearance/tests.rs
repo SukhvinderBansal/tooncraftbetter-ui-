@@ -108,3 +108,38 @@ fn hovering_shows_the_outline_fading_near_the_top_of_the_range() {
     s.tap_tool(Tool::Smudge);
     assert!(s.brush_cursor().is_some(), "the smudge shares the hover preview");
 }
+
+#[test]
+fn a_pictured_tips_outline_goes_round_its_picture_on_the_stamp() {
+    let s = Session::with_canvas(400, 400, 24);
+    s.set_viewport(800.0, 800.0, 2.0, 0.0, 0.0, 0.0, 0.0);
+    s.tap_tool(Tool::Brush);
+    s.settings_toggle(SettingsControl::Pref { pref: Pref::HoverPreview }, true);
+    // the round tip: its ellipse, no loops
+    s.pen_hover(400.0, 300.0, 0.0, 0.0, 0.0);
+    let round = s.brush_cursor().unwrap();
+    assert!(round.outline.is_empty());
+    // a flat tip: one loop round it, across the stamp's width and a third of its height
+    s.edit(|e| {
+        assert!(e.open_brush_editor());
+        e.edit_brush(|b| b.working.shape = "tooncraft.texture.shape.flat_tip".into());
+        e.close_brush_editor(true);
+    });
+    let c = s.brush_cursor().unwrap();
+    assert_eq!(c.outline.len(), 1);
+    let xs: Vec<f32> = c.outline[0].iter().map(|p| p.x).collect();
+    let ys: Vec<f32> = c.outline[0].iter().map(|p| p.y).collect();
+    let span = |v: &[f32]| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(span(&xs) > 0.8 * c.width && span(&xs) <= c.width + 1e-3, "{} of {}", span(&xs), c.width);
+    assert!(span(&ys) < 0.4 * c.height, "{} of {}", span(&ys), c.height);
+    // round its middle, in interface units
+    let mid =
+        |v: &[f32]| (v.iter().cloned().fold(f32::MIN, f32::max) + v.iter().cloned().fold(f32::MAX, f32::min)) / 2.0;
+    assert!((mid(&xs) - 200.0).abs() < 0.05 * c.width && (mid(&ys) - 150.0).abs() < 0.05 * c.width);
+    // the view turned a quarter: the loop stands up
+    s.move_view(400.0, 300.0, 0.0, 0.0, 1.0, std::f32::consts::FRAC_PI_2);
+    let c = s.brush_cursor().unwrap();
+    let xs: Vec<f32> = c.outline[0].iter().map(|p| p.x).collect();
+    let ys: Vec<f32> = c.outline[0].iter().map(|p| p.y).collect();
+    assert!(span(&ys) > 0.8 * c.width && span(&xs) < 0.4 * c.width, "{} {}", span(&xs), span(&ys));
+}

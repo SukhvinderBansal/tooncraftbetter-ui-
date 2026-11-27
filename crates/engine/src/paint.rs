@@ -115,6 +115,11 @@ impl Look {
         self.grain_blend
     }
 
+    /// Whether its stamps are the plain round (no picture, not inverted).
+    pub(crate) fn is_round(&self) -> bool {
+        self.shape.is_none() && !self.inverted
+    }
+
     /// How far a stamp of `radius` can reach from its centre.
     pub(crate) fn reach(&self, radius: f32) -> f32 {
         if self.shape.is_some() || self.inverted { radius * std::f32::consts::SQRT_2 } else { radius }

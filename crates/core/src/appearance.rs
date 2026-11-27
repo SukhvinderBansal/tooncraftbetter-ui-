@@ -73,8 +73,10 @@ pub fn editor_sides(width: f32, left_handed: bool) -> EditorSides {
 
 /// The brush's outline on the screen: an outline of its stamp (interface units), its middle, its
 /// width and height, its turn (radians, clockwise on the screen), its opacity and line, drawn in
-/// black over the canvas.
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+/// black over the canvas. A round tip's is the ellipse they make; any other tip's, the closed
+/// loops of `outline` round what it covers at all (its picture turned, flipped and stretched as
+/// its stamp is).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct BrushCursor {
     pub x: f32,
     pub y: f32,
@@ -83,6 +85,7 @@ pub struct BrushCursor {
     pub angle: f32,
     pub opacity: f32,
     pub line: f32,
+    pub outline: Vec<Vec<crate::GizmoPoint>>,
 }
 
 /// Where the pen is for the outline: drawing (the latest event while a stroke is laid) or
@@ -144,14 +147,27 @@ impl State {
         let tool = self.editor.tool();
         let switch = cursor_switch(tool)?;
         let density = self.editor.viewport().density.max(1e-3);
-        let out = |(at, w, h, angle): (Vec2, f32, f32, f32), opacity: f32| BrushCursor {
-            x: at.x / density,
-            y: at.y / density,
-            width: w / density,
-            height: h / density,
-            angle,
-            opacity,
-            line: CURSOR_LINE,
+        let tip = tooncraft_engine::brush::footprint::stamp_outline(self.editor.brush());
+        let out = |(at, w, h, angle): (Vec2, f32, f32, f32), opacity: f32| {
+            let (sin, cos) = angle.sin_cos();
+            // the tip's loops (in its square, −1..1 each way) laid on the stamp
+            let place = |p: &Vec2| {
+                let (x, y) = (p.x * w / 2.0, p.y * h / 2.0);
+                crate::GizmoPoint { x: (at.x + x * cos - y * sin) / density, y: (at.y + x * sin + y * cos) / density }
+            };
+            let outline = tip
+                .as_ref()
+                .map_or_else(Vec::new, |loops| loops.iter().map(|lp| lp.iter().map(place).collect()).collect());
+            BrushCursor {
+                x: at.x / density,
+                y: at.y / density,
+                width: w / density,
+                height: h / density,
+                angle,
+                opacity,
+                line: CURSOR_LINE,
+                outline,
+            }
         };
         if self.editor.stroking() {
             let (at, p, tilt, lean) = self.cursor.drawing?;

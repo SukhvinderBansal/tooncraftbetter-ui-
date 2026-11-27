@@ -11,6 +11,7 @@
 pub mod abr;
 pub mod blend;
 pub mod file;
+pub mod footprint;
 pub mod pack;
 pub mod smoothing;
 pub mod stroke;

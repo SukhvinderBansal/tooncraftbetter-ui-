@@ -87,9 +87,9 @@ fun PathModeList(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
 }
 
 /**
- * The selected path layer's points over the canvas while the path tool is in hand: snapping's guides, the selected
- * point's handles (lines to their knobs), then the points, the dimmed ones first. Read again whenever the session
- * changes or a pointer moves on the canvas.
+ * The selected path layer's points over the canvas: snapping's guides, the selected point's handles (lines to their
+ * knobs), then the points at their sizes, the dimmed ones first (the path tool's; the selection tool's and the
+ * transform tool's, shown only). Read again whenever the session changes or a pointer moves on the canvas.
  */
 @Composable
 fun PathGizmoOverlay(s: Session, vm: CanvasViewModel) {
@@ -115,10 +115,11 @@ fun PathGizmoOverlay(s: Session, vm: CanvasViewModel) {
             val alpha = if (full) 1f else l.pathKeyDimmed
             g.points.forEachIndexed { i, p ->
                 if (g.full.getOrNull(i) != full) return@forEachIndexed
-                val r = l.handle / 2f * u
+                val size = g.sizes.getOrNull(i) ?: 1f
+                val r = l.handle / 2f * u * size
                 drawCircle(rgb(l.handleOuter).copy(alpha = alpha), r, o(p))
-                drawCircle(rgb(l.handleRing).copy(alpha = alpha), r - l.handleRingWidth * u, o(p))
-                drawCircle(rgb(l.handleMiddle).copy(alpha = alpha), l.handleMiddleSide / 2f * u, o(p))
+                drawCircle(rgb(l.handleRing).copy(alpha = alpha), r - l.handleRingWidth * u * size, o(p))
+                drawCircle(rgb(l.handleMiddle).copy(alpha = alpha), l.handleMiddleSide / 2f * u * size, o(p))
             }
         }
     }

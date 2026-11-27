@@ -116,6 +116,11 @@ impl<'g> GroupOf<'g> {
 }
 
 /// How a group's loop is kept (`lm`).
+/// Selected path points as the file keeps them: `[{"s": run, "p": point}…]`.
+fn points(list: &[(usize, usize)]) -> Value {
+    Value::Array(list.iter().map(|(s, p)| json!({"s": s, "p": p})).collect())
+}
+
 fn loop_mode_raw(mode: LoopMode) -> u8 {
     match mode {
         LoopMode::Normal => 0,
@@ -2495,6 +2500,9 @@ impl<'a> Writer<'a> {
             if !view.open_tracks.is_empty() {
                 m.insert("eC".into(), self.tracks(&view.open_tracks));
             }
+            if !view.selected_points.is_empty() {
+                m.insert("sPC".into(), points(&view.selected_points));
+            }
             if !view.magnetic {
                 m.insert("mT".into(), json!(false));
             }
@@ -2556,6 +2564,9 @@ impl<'a> Writer<'a> {
         }
         if view.open_tracks != then.open_tracks {
             m.insert("eC".into(), self.tracks(&view.open_tracks));
+        }
+        if view.selected_points != then.selected_points {
+            m.insert("sPC".into(), points(&view.selected_points));
         }
         // each scene's own, where it changed (an older file keeps one for every scene: the open
         // scene's)

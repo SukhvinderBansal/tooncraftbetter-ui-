@@ -512,6 +512,25 @@ fn keyframe_modes_hidden_rows_and_open_groups_are_kept_by_row() {
 }
 
 #[test]
+fn the_selected_path_points_are_kept_as_runs_and_places() {
+    let (p, state) = sample();
+    let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert!(first.state.selected_points.is_empty());
+    let state = EditState { selected_points: vec![(0, 2), (1, 0)], ..first.state.clone() };
+    let bytes = write(&first.project, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["sPC"], json!([{"s": 0, "p": 2}, {"s": 1, "p": 0}]));
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.state.selected_points, [(0, 2), (1, 0)]);
+    // none selected again: an empty list; a fresh file writes them too
+    let none = EditState { selected_points: Vec::new(), ..back.state.clone() };
+    let es = meta(&tables(&unpack(&write(&back.project, &none, NOW).unwrap()).1["data"]), "eS");
+    assert_eq!(es["sPC"], json!([]));
+    let fresh = read(&write(&back.project, &back.state, NOW).unwrap()).unwrap();
+    assert_eq!(fresh.state.selected_points, [(0, 2), (1, 0)]);
+}
+
+#[test]
 fn drawings_selected_beside_the_current_one_are_kept() {
     let (p, mut state) = sample();
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();

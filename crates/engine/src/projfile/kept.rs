@@ -524,6 +524,7 @@ pub struct EditView {
     /// and channel, in order.
     pub hidden_tracks: Vec<(String, Vec<(String, String)>)>,
     pub open_tracks: Vec<(String, Vec<(String, String)>)>,
+    pub selected_points: Vec<(usize, usize)>,
 }
 
 /// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
@@ -580,6 +581,7 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
             .collect(),
         hidden_tracks: tracks(&state.hidden_tracks),
         open_tracks: tracks(&state.open_tracks),
+        selected_points: state.selected_points.clone(),
     }
 }
 

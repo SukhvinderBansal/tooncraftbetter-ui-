@@ -62,6 +62,8 @@ const MOST_JSON: usize = 64 << 20;
 pub const MOST_FRAMES: i64 = 100_000;
 /// The most drawing layers read (each keeps a canvas-sized table of tiles).
 const MOST_LAYERS: usize = 100_000;
+/// The most selected path points read.
+const MOST_POINTS: usize = 100_000;
 /// The largest picture read, in pixels.
 const MOST_PIXELS: usize = 4096 * 4096;
 /// How deep groups may nest.
@@ -2277,6 +2279,16 @@ impl Reader {
         };
         st.hidden_tracks = tracks("hC");
         st.open_tracks = tracks("eC");
+        // the selected layer's selected path points: each `{"s": run, "p": point}`
+        let index = |v: &Value, k: &str| i64_at(v, k).and_then(|n| usize::try_from(n).ok());
+        let mut points: Vec<(usize, usize)> = array_at(e, "sPC")
+            .iter()
+            .take(MOST_POINTS)
+            .filter_map(|v| Some((index(v, "s")?, index(v, "p")?)))
+            .collect();
+        points.sort_unstable();
+        points.dedup();
+        st.selected_points = points;
         let open_view = st.scene_views.get(st.scene).copied().unwrap_or_else(|| view_of(e));
         st.onion_enabled = open_view.onion_enabled;
         st.looping = open_view.looping;

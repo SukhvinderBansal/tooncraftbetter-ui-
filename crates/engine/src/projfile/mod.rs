@@ -100,6 +100,8 @@ pub struct EditState {
     /// timeline row they show under: each a [`KeptTrack`].
     pub hidden_tracks: Vec<(crate::project::Id, Vec<KeptTrack>)>,
     pub open_tracks: Vec<(crate::project::Id, Vec<KeptTrack>)>,
+    /// The selected layer's selected path points (`sPC`): each its run and its place there.
+    pub selected_points: Vec<(usize, usize)>,
 }
 
 /// A property row of keyframe mode as the file names it: whose keys (an effect's, or the layer's
@@ -186,6 +188,7 @@ impl Default for EditState {
             symbol_views: Vec::new(),
             hidden_tracks: Vec::new(),
             open_tracks: Vec::new(),
+            selected_points: Vec::new(),
         }
     }
 }

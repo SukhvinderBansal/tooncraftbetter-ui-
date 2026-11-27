@@ -112,6 +112,19 @@ impl Selection {
         Selection { areas: vec![Area { shape, additive: true }], ..Selection::default() }
     }
 
+    /// Whether canvas point `p` is selected, as a path's points are tested: the last area whose
+    /// outline holds it decides (selected when it adds, unless the selection is inverted); in
+    /// none, selected only when the selection is inverted. The soft edge plays no part.
+    pub fn contains(&self, p: Vec2) -> bool {
+        if !p.is_finite() {
+            return false;
+        }
+        match self.areas.iter().rev().find(|a| shape_holds(&a.shape, p)) {
+            Some(a) => a.additive != self.inverted,
+            None => self.inverted,
+        }
+    }
+
     /// The mask in a picture of `width` × `height` pixels, where `map` takes canvas pixels to the
     /// picture's (the soft edge scaled with it).
     pub fn mask(&self, map: Affine, width: u32, height: u32) -> Raster {
@@ -129,6 +142,37 @@ impl Selection {
         m.drop_clear_tiles();
         m
     }
+}
+
+/// Whether `shape`'s outline holds point `p`: its box first, then winding round it (nonzero, as
+/// the mask is filled); a shape with no area holds nothing.
+fn shape_holds(shape: &Shape, p: Vec2) -> bool {
+    if shape.is_degenerate() {
+        return false;
+    }
+    let outline = shape.outline();
+    let (mut lo, mut hi) = (Vec2::new(f32::INFINITY, f32::INFINITY), Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
+    for q in &outline {
+        lo = Vec2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = Vec2::new(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    if p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y {
+        return false;
+    }
+    let mut winding = 0i32;
+    let n = outline.len();
+    for (k, a) in outline.iter().enumerate() {
+        let Some(b) = outline.get((k + 1) % n) else { continue };
+        let side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+        if a.y <= p.y {
+            if b.y > p.y && side > 0.0 {
+                winding += 1;
+            }
+        } else if b.y <= p.y && side < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding != 0
 }
 
 /// Selects everything in `m` (one shared full tile everywhere).
@@ -314,6 +358,26 @@ mod tests {
 
     fn alpha(m: &Raster, x: u32, y: u32) -> u8 {
         m.pixel(x, y)[3]
+    }
+
+    #[test]
+    fn a_point_is_held_by_the_last_area_round_it_and_inverting_flips_it() {
+        let p = |x: f32, y: f32| Vec2::new(x, y);
+        let mut s = Selection::of(Shape::Rect([0.0, 0.0, 10.0, 10.0]));
+        assert!(s.contains(p(5.0, 5.0)) && !s.contains(p(15.0, 5.0)));
+        // a later area taking away wins where they overlap
+        s.areas.push(Area { shape: Shape::Ellipse([4.0, 4.0, 8.0, 8.0]), additive: false });
+        assert!(!s.contains(p(6.0, 6.0)) && s.contains(p(1.0, 1.0)));
+        // a lasso round a point (nonzero winding, either way round)
+        s.areas.push(Area { shape: Shape::Freehand(vec![p(20.0, 0.0), p(30.0, 0.0), p(25.0, 10.0)]), additive: true });
+        assert!(s.contains(p(25.0, 4.0)) && !s.contains(p(21.0, 9.0)));
+        // inverted: what no area holds is selected, the rest the other way
+        s.inverted = true;
+        assert!(s.contains(p(50.0, 50.0)) && !s.contains(p(1.0, 1.0)) && s.contains(p(6.0, 6.0)));
+        // a tap's area holds nothing; not a number: nothing
+        let tap = Selection::of(Shape::Freehand(vec![p(3.0, 3.0)]));
+        assert!(!tap.contains(p(3.0, 3.0)));
+        assert!(!s.contains(p(f32::NAN, 0.0)));
     }
 
     fn area(shape: Shape, additive: bool) -> Area {

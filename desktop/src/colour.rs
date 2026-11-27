@@ -110,7 +110,7 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
             match view.tab {
                 ColourTab::Wheel => {
                     wheel(ui, session, st, &p, card, shift);
-                    recent(ui, session, &p, card, &state.recent);
+                    recent(ui, session, &p, card, &state);
                     current_palette(ui, session, st, &p, card, &view);
                 }
                 ColourTab::Values => {
@@ -120,7 +120,7 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
                 ColourTab::Palettes => palettes(ui, session, st, &p, card),
                 ColourTab::Classic | ColourTab::Pick => {
                     classic(ui, session, &p, card, &state, shift);
-                    recent(ui, session, &p, card, &state.recent);
+                    recent(ui, session, &p, card, &state);
                     current_palette(ui, session, st, &p, card, &view);
                 }
             }
@@ -178,14 +178,14 @@ fn swatches(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state
     if back.is_empty() {
         p.circle_filled(secondary, k::SWATCH_RADIUS, c(state.secondary));
     } else {
-        crate::gradient::well(p, secondary, k::SWATCH_RADIUS, &back);
+        crate::gradient::well(p, secondary, k::SWATCH_RADIUS, &back, false);
     }
     p.circle_stroke(secondary, k::SWATCH_RADIUS, Stroke::new(1.0, c(theme().swatch_ring)));
     let front = session.well_gradient(true);
     if front.is_empty() {
         p.circle_filled(primary, k::SWATCH_RADIUS, c(state.primary));
     } else {
-        crate::gradient::well(p, primary, k::SWATCH_RADIUS, &front);
+        crate::gradient::well(p, primary, k::SWATCH_RADIUS, &front, false);
     }
     p.circle_stroke(primary, k::SWATCH_RADIUS - 1.0, Stroke::new(2.0, Color32::WHITE));
     let swap = Rect::from_center_size(secondary + vec2(10.0, 0.0), vec2(20.0, 40.0));
@@ -288,8 +288,9 @@ fn cell_corners(i: usize, cols: usize, rows: usize) -> CornerRadius {
     }
 }
 
-/// The recent colours: the title, the strip, the first ten (newest first); a tap takes one.
-fn recent(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, colours: &[u32]) {
+/// The recent colours: the title, the strip, the first ten (newest first; a gradient's colours
+/// corner to corner); a tap takes one.
+fn recent(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state: &ColourState) {
     let grey = c(theme().secondary_label);
     p.text(
         card.min + vec2(k::LEFT, k::RECENT_MID),
@@ -300,29 +301,35 @@ fn recent(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, colours
     );
     let strip = Rect::from_min_size(card.min + vec2(k::LEFT, k::RECENT_TOP), vec2(k::WIDTH, k::RECENT_HEIGHT));
     p.rect_filled(strip, k::GRID_RADIUS, c(k::EMPTY_SLOT));
-    for (i, colour) in colours.iter().take(COLUMNS).enumerate() {
+    for (i, colour) in state.recent.iter().take(COLUMNS).enumerate() {
         let cell =
             Rect::from_min_size(pos2(strip.left() + i as f32 * k::CELL, strip.top()), vec2(k::CELL, k::RECENT_HEIGHT));
-        p.rect_filled(cell, cell_corners(i, COLUMNS, 1), c(*colour));
+        match state.recent_stops.get(i).filter(|s| !s.is_empty()) {
+            Some(stops) => crate::gradient::cell(p, cell, cell_corners(i, COLUMNS, 1), stops),
+            None => {
+                p.rect_filled(cell, cell_corners(i, COLUMNS, 1), c(*colour));
+            }
+        }
         if ui.interact(cell, ui.scope_id().with(("recent", i)), Sense::click()).clicked() {
-            session.set_colour(*colour);
+            session.tap_recent_colour(i as u32);
         }
     }
 }
 
-/// A palette's 10 × 3 grid at `top_left`: its colours, empty slots grey, the grid's corners
-/// rounded. A tap picks a colour (or puts the colour in an empty slot), a held or right-clicked
-/// colour opens its menu, and a colour dragged onto another slot moves there.
+/// A palette's 10 × 3 grid at `top_left`: its colours (a gradient's corner to corner), empty slots
+/// grey, the grid's corners rounded. A tap picks a colour (or puts the colour in an empty slot), a
+/// held or right-clicked colour opens its menu, and a colour dragged onto another slot moves there.
 fn palette_grid(
     ui: &mut Ui,
     session: &Session,
     st: &mut ColourUi,
     p: &egui::Painter,
     top_left: Pos2,
-    (palette, slots): (u32, &[Option<u32>]),
+    (palette, view): (u32, &PaletteView),
     id: &str,
     clip: Rect,
 ) {
+    let slots = &view.slots;
     let released = ui.input(|i| i.pointer.any_released());
     let pointer = ui.input(|i| i.pointer.latest_pos());
     for i in 0..COLUMNS * ROWS {
@@ -330,7 +337,12 @@ fn palette_grid(
         let cell =
             Rect::from_min_size(top_left + vec2(col as f32 * k::CELL, row as f32 * k::CELL), vec2(k::CELL, k::CELL));
         let colour = slots.get(i).copied().flatten();
-        p.rect_filled(cell, cell_corners(i, COLUMNS, ROWS), c(colour.unwrap_or(k::EMPTY_SLOT)));
+        match view.stops.get(i).filter(|s| !s.is_empty()) {
+            Some(stops) => crate::gradient::cell(p, cell, cell_corners(i, COLUMNS, ROWS), stops),
+            None => {
+                p.rect_filled(cell, cell_corners(i, COLUMNS, ROWS), c(colour.unwrap_or(k::EMPTY_SLOT)));
+            }
+        }
         let visible = cell.intersect(clip);
         if !visible.is_positive() {
             continue;
@@ -377,7 +389,7 @@ fn current_palette(
         c(theme().secondary_label),
     );
     let top_left = card.min + vec2(k::LEFT, k::PALETTE_TOP);
-    palette_grid(ui, session, st, p, top_left, (view.current_palette, &view.palette.slots), "slot", card);
+    palette_grid(ui, session, st, p, top_left, (view.current_palette, &view.palette), "slot", card);
 }
 
 /// Wheel: the ring of hues round the triangle that turns with the hue.
@@ -609,7 +621,7 @@ fn palette_cell(
         let ring = Stroke::new(k::CURRENT_RING, c(theme().accent1));
         p.rect_stroke(grid.expand(k::CURRENT_GAP), k::CURRENT_RADIUS, ring, StrokeKind::Middle);
     }
-    palette_grid(ui, session, st, p, grid.min, (i, &palette.slots), "palette slot", clip);
+    palette_grid(ui, session, st, p, grid.min, (i, palette), "palette slot", clip);
 }
 
 /// A palette's menu, left of its "more" button (`more` its middle), the arrow pointing right at

@@ -126,6 +126,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
         state.popover_anchor =
             egui::pos2(w - tooncraft_core::chrome::SIDE_BAR / 2.0, tooncraft_core::chrome::TOP_BAR + 25.0);
     }
+    // `gradient-swatches`: the hexagon's gradient (red, a yellow middle stop, black) put
+    // in a new palette's third slot and made a recent colour, its fill then a plain colour again,
+    // the colour popover open (the recent strip and the palette showing the gradient's cells);
+    // `properties-gradient-well`: the same hexagon, its Properties panel's Path Style wells
+    if scene == "gradient-swatches" || scene == "properties-gradient-well" {
+        session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+        session.set_colour(0xE5_43_2B);
+        session.set_colour_kind(tooncraft_core::editor::gradients::ColourKind::Linear);
+        session.add_gradient_stop(0.4);
+        session.set_colour(0xF2_C9_4C);
+        if scene == "gradient-swatches" {
+            let palette = session.add_palette();
+            session.tap_palette_slot(palette, 2);
+            session.colour_picker_closed();
+            session.set_colour_kind(tooncraft_core::editor::gradients::ColourKind::Solid);
+            state.popover = Some(crate::ui::Popover::Colour);
+            state.popover_anchor =
+                egui::pos2(w - tooncraft_core::chrome::SIDE_BAR / 2.0, tooncraft_core::chrome::TOP_BAR + 25.0);
+        }
+    }
     if scene == "properties-blend-row" {
         state.properties_tab = 1;
         state.blend_page = true;

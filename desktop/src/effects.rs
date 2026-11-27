@@ -285,24 +285,19 @@ pub(crate) fn setting_row(
                 session.set_effect_flag(row, id, spec.control, !on);
             }
         }
-        EffectRowKind::Colour { r: red, g, b, a, .. } => {
+        EffectRowKind::Colour { r: red, g, b, a, stops, .. } => {
             let well_at = pos2(r.right() - k::ROW_PAD - 15.0, middle);
             crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
-            // a round well: a checker's two halves under the colour, so its alpha shows
-            p.circle_filled(well_at, 15.0, egui::Color32::WHITE);
-            p.add(egui::Shape::convex_polygon(
-                (0..=16)
-                    .map(|k| {
-                        let t = std::f32::consts::PI * (0.25 + k as f32 / 16.0);
-                        well_at + vec2(t.cos(), t.sin()) * 15.0
-                    })
-                    .collect(),
-                c(0xC8C8C8),
-                Stroke::NONE,
-            ));
-            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let fill = egui::Color32::from_rgba_unmultiplied(byte(*red), byte(*g), byte(*b), byte(*a));
-            p.circle_filled(well_at, 15.0, fill);
+            if stops.is_empty() {
+                // a round well: a checker's two halves under the colour, so its alpha shows
+                crate::gradient::checker_disc(&p, well_at, 15.0);
+                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let fill = egui::Color32::from_rgba_unmultiplied(byte(*red), byte(*g), byte(*b), byte(*a));
+                p.circle_filled(well_at, 15.0, fill);
+            } else {
+                // a gradient: its colours evenly spaced across the well at 45°, over the checker
+                crate::gradient::well(&p, well_at, 15.0, stops, true);
+            }
             p.circle_stroke(well_at, 15.0, Stroke::new(1.0, c(theme().field_border)));
             let well = Rect::from_center_size(well_at, vec2(36.0, 36.0));
             if ui.interact(well, key, Sense::click()).clicked() && session.edit_card_colour(row, id, spec.control) {

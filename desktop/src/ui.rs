@@ -940,7 +940,7 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
     if stops.is_empty() {
         icons::colour_disc(ui.painter(), colour.center(), c(tools.colour));
     } else {
-        crate::gradient::well(ui.painter(), colour.center(), 15.0, &stops);
+        crate::gradient::well(ui.painter(), colour.center(), 15.0, &stops, false);
         ui.painter().circle_stroke(colour.center(), 15.0, Stroke::new(1.0, Color32::from_rgb(0x70, 0x70, 0x70)));
     }
     if response.clicked() {

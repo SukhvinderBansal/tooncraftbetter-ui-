@@ -578,3 +578,28 @@ fn the_colour_popover_turns_a_path_layer_to_a_gradient_and_its_slider_puts_stops
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
     assert!(session.gradient_gizmo().is_none());
 }
+
+#[test]
+fn a_recent_gradient_is_drawn_and_a_tap_on_it_puts_it_back_on_the_path_layer() {
+    use tooncraft_core::editor::gradients::ColourKind;
+    let ctx = context();
+    let session = Session::new();
+    session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+    session.set_colour(0xE5_43_2B);
+    assert!(session.set_colour_kind(ColourKind::Linear));
+    // the picker closed on the gradient: a recent one, as its stops
+    session.colour_picker_closed();
+    assert_eq!(session.colour_state().recent_stops[0].len(), 2);
+    assert!(session.set_colour_kind(ColourKind::Solid));
+    let mut state = UiState::default();
+    state.popover = Some(ui::Popover::Colour);
+    state.popover_anchor = egui::pos2(1415.0, 75.0);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // the first recent cell (the card from (966, 59.5); the strip 10 in, 464.5 down)
+    feed(&ctx, click_at(egui::pos2(966.0 + 10.0 + 19.0, 59.5 + 464.5 + 18.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    let fill = session.colour_fill().unwrap();
+    assert_eq!((fill.kind, fill.stops.len()), (ColourKind::Linear, 2));
+    assert_eq!(fill.stops[0].colour, 0xE5432B);
+}

@@ -6,7 +6,7 @@ use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, 
 use tooncraft_core::Session;
 use tooncraft_core::colours as k;
 use tooncraft_core::editor::gradients::{
-    ColourFill, ColourKind, gradient_looks, gradient_slider_place, gradient_stop_x,
+    ColourFill, ColourKind, GradientStopView, gradient_looks, gradient_slider_place, gradient_stop_x,
 };
 
 use crate::icons;
@@ -44,15 +44,89 @@ fn disc_by(p: &egui::Painter, centre: Pos2, radius: f32, colour: impl Fn(f32, f3
     p.add(Shape::mesh(mesh));
 }
 
-/// `colours` evenly spaced at place `t` (0 … 1), blended straight.
-fn even(colours: &[u32], t: f32) -> Color32 {
-    c(k::blend_stops(colours, t.clamp(0.0, 1.0)))
+/// `stops`' colours (with their alpha) evenly spaced at place `t` (0 … 1), blended straight.
+fn even(stops: &[GradientStopView], t: f32) -> Color32 {
+    let n = stops.len();
+    let Some(first) = stops.first() else { return Color32::TRANSPARENT };
+    if n == 1 {
+        return tint(first.colour, first.alpha);
+    }
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 } * (n - 1) as f32;
+    let i = (t.floor() as usize).min(n - 2);
+    let f = t - i as f32;
+    let (Some(a), Some(b)) = (stops.get(i), stops.get(i + 1)) else { return Color32::TRANSPARENT };
+    let part = |x: u32, y: u32, shift: u32| {
+        let (x, y) = (((x >> shift) & 0xFF) as f32, ((y >> shift) & 0xFF) as f32);
+        (x + (y - x) * f).round().clamp(0.0, 255.0) as u8
+    };
+    let alpha = a.alpha.clamp(0.0, 1.0) + (b.alpha.clamp(0.0, 1.0) - a.alpha.clamp(0.0, 1.0)) * f;
+    Color32::from_rgba_unmultiplied(
+        part(a.colour, b.colour, 16),
+        part(a.colour, b.colour, 8),
+        part(a.colour, b.colour, 0),
+        (alpha * 255.0).round() as u8,
+    )
 }
 
-/// A well's disc showing a gradient: its colours evenly spaced along the 45° line across it.
-pub fn well(p: &egui::Painter, centre: Pos2, radius: f32, colours: &[u32]) {
+/// A checker's two halves under a well, so a see-through colour shows.
+pub fn checker_disc(p: &egui::Painter, centre: Pos2, radius: f32) {
+    p.circle_filled(centre, radius, Color32::WHITE);
+    p.add(Shape::convex_polygon(
+        (0..=16)
+            .map(|k| {
+                let t = std::f32::consts::PI * (0.25 + k as f32 / 16.0);
+                centre + vec2(t.cos(), t.sin()) * radius
+            })
+            .collect(),
+        c(0xC8C8C8),
+        Stroke::NONE,
+    ));
+}
+
+/// A well's disc showing a gradient: its stops' colours evenly spaced along the 45° line across it
+/// (top left to bottom right), over the checker when one is see-through (`checker`: always).
+pub fn well(p: &egui::Painter, centre: Pos2, radius: f32, stops: &[GradientStopView], checker: bool) {
+    if checker || stops.iter().any(|s| s.alpha < 1.0) {
+        checker_disc(p, centre, radius);
+    }
     // the line from 0.1465 to 0.8535 of the box: across the circle at 45°, top left to bottom right
-    disc_by(p, centre, radius, |u, v| even(colours, ((u + v) / 2.0 * std::f32::consts::SQRT_2 + 1.0) / 2.0));
+    disc_by(p, centre, radius, |u, v| even(stops, ((u + v) / 2.0 * std::f32::consts::SQRT_2 + 1.0) / 2.0));
+}
+
+/// A palette's or the recent colours' cell showing a gradient: its stops' colours evenly spaced
+/// from the cell's top left corner to its bottom right (nothing under see-through ones), its
+/// corners rounded as `corners` says.
+pub fn cell(p: &egui::Painter, r: Rect, corners: egui::CornerRadius, stops: &[GradientStopView]) {
+    let steps = 12u32;
+    let mut mesh = Mesh::default();
+    // a rounded corner's vertex drawn in on the arc, half way round
+    let inset = |radius: u8| f32::from(radius) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    for j in 0..=steps {
+        for i in 0..=steps {
+            let (u, v) = (i as f32 / steps as f32, j as f32 / steps as f32);
+            let mut at = pos2(r.left() + r.width() * u, r.top() + r.height() * v);
+            let corner = match (i, j) {
+                (0, 0) => Some((corners.nw, 1.0, 1.0)),
+                (i, 0) if i == steps => Some((corners.ne, -1.0, 1.0)),
+                (0, j) if j == steps => Some((corners.sw, 1.0, -1.0)),
+                (i, j) if i == steps && j == steps => Some((corners.se, -1.0, -1.0)),
+                _ => None,
+            };
+            if let Some((radius, sx, sy)) = corner {
+                at += vec2(sx, sy) * inset(radius);
+            }
+            mesh.colored_vertex(at, even(stops, (u + v) / 2.0));
+        }
+    }
+    let w = steps + 1;
+    for j in 0..steps {
+        for i in 0..steps {
+            let a = j * w + i;
+            mesh.add_triangle(a, a + 1, a + w);
+            mesh.add_triangle(a + 1, a + w + 1, a + w);
+        }
+    }
+    p.add(Shape::mesh(mesh));
 }
 
 /// The Solid, Linear and Radial buttons at the popover's top right, the kind shown ringed.

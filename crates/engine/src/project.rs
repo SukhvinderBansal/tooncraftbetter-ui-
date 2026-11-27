@@ -591,6 +591,10 @@ pub struct Clip {
     /// The "Background" row: the paper's colour, and whether it shows.
     pub background: Rgba,
     pub background_visible: bool,
+    /// The paper fills everything round the page too (else the page alone).
+    pub background_infinite: bool,
+    /// The paper shows where the clip is drawn for a symbol layer (else never there).
+    pub background_in_symbols: bool,
     /// The frame (from 1) the project's thumbnail shows of it.
     pub thumbnail_frame: u32,
     /// Its transform hierarchy: rows parented to rows (see [`crate::hierarchy`]).
@@ -798,6 +802,8 @@ impl Project {
             layers: vec![layer],
             background: Rgba::WHITE,
             background_visible: true,
+            background_infinite: false,
+            background_in_symbols: false,
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),

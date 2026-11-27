@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use crate::colour::Rgba;
 use crate::easing::EaseKind;
 use crate::export::render::{self, Resampling};
-use crate::geom::{IRect, Vec2};
+use crate::geom::{Affine, IRect, Vec2};
 use crate::keyframes::{KeyValue, Keyframes};
 use crate::playback::LoopMode;
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project, take_in};
@@ -59,6 +59,30 @@ pub struct SymbolUse {
     /// The size of the camera its clip is drawn through, when the clip has one (set with its
     /// picture; not kept in files): its box is then the camera's rectangle.
     pub framed: Option<(u32, u32)>,
+    /// Its clip's paper when it fills everything round the symbol (shown, included in symbols,
+    /// infinite, no camera): a small picture of its colour laid by [`FILL_EVERYWHERE`] under the
+    /// symbol's own (set with its picture; not kept in files).
+    pub fills: Option<Raster>,
+}
+
+/// The map that lays a symbol's [`SymbolUse::fills`] picture over all of the plane: its middle
+/// (pixels 1 to 3) a hundred thousand pixels each way from the canvas's corner.
+pub const FILL_EVERYWHERE: Affine = Affine { a: 1.0e5, b: 0.0, c: 0.0, d: 1.0e5, e: -2.0e5, f: -2.0e5 };
+
+/// The picture [`FILL_EVERYWHERE`] lays: 4 × 4 pixels of `colour`, opaque.
+pub fn fill_picture(colour: Rgba) -> Raster {
+    let px = colour.with_alpha(1.0).premultiplied_bytes();
+    let mut r = Raster::new(4, 4);
+    r.paste(0, 0, 4, 4, &px.repeat(16));
+    r
+}
+
+/// Whether symbol clip `clip`'s paper shows where it is drawn for a symbol layer at its frame
+/// `frame`: shown and included in symbols; and whether it then fills everything round the symbol
+/// (infinite, drawn without a camera) rather than its page or its camera's frame.
+fn paper_in_symbol(clip: &Clip, frame: u32) -> (bool, bool) {
+    let shows = clip.background_visible && clip.background_in_symbols;
+    (shows, shows && clip.background_infinite && framing(clip, frame).is_none())
 }
 
 /// Two are the same when they show the same clip the same way (what was last drawn aside).
@@ -82,6 +106,7 @@ impl SymbolUse {
             mode: LoopMode::Normal,
             loop_bounds: (None, None),
             framed: None,
+            fills: None,
         }
     }
 
@@ -207,7 +232,8 @@ impl Project {
         format!("Symbol {}", self.symbols.len() + 1)
     }
 
-    /// A new symbol clip `name` of `size` at `fps` holding `layers`, over a white paper.
+    /// A new symbol clip `name` of `size` at `fps` holding `layers`, over a white paper that fills
+    /// everything (and isn't drawn where the clip shows in another).
     fn new_symbol(&mut self, name: &str, size: (u32, u32), fps: u32, layers: Vec<AnimationLayer>) -> Id {
         let id = self.new_id();
         let clip = Clip {
@@ -217,6 +243,8 @@ impl Project {
             layers,
             background: Rgba::WHITE,
             background_visible: true,
+            background_infinite: true,
+            background_in_symbols: false,
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
@@ -487,8 +515,10 @@ pub(crate) fn show_drawing(
             _ => Raster::new(canvas.0, canvas.1),
         };
         let framed = found.and_then(|s| framing(&s.clip, at));
+        let fills = found.filter(|s| paper_in_symbol(&s.clip, at).1).map(|s| fill_picture(s.clip.background));
         if let Some(u) = l.symbol.as_mut() {
             u.framed = framed;
+            u.fills = fills;
         }
         l.pixels = fitted(picture, canvas);
         // a picture drawn with a video's picture still coming is drawn again next time
@@ -538,7 +568,9 @@ fn clip_frame(
     let canvas = (s.width.max(1), s.height.max(1));
     let (w, h) = framing(&s.clip, frame).unwrap_or(canvas);
     let mut clip = s.clip.clone();
-    clip.background_visible = false;
+    // its paper on its page (or its camera's frame); one filling everything goes under it instead
+    let (shows, everywhere) = paper_in_symbol(&s.clip, frame);
+    clip.background_visible = shows && !everywhere;
     chain.push(s.clip.id);
     let was = std::mem::replace(&mut pictures.pending, false);
     show_in(symbols, &mut clip, frame, canvas, pictures, chain);
@@ -681,6 +713,8 @@ fn empty_clip(id: Id) -> Clip {
         layers: Vec::new(),
         background: Rgba::WHITE,
         background_visible: false,
+        background_infinite: false,
+        background_in_symbols: false,
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),
@@ -772,6 +806,45 @@ mod tests {
         assert_eq!(p.next_symbol_name(), "Symbol 2");
     }
 
+    #[test]
+    fn a_symbols_paper_shows_inside_it_only_when_included_and_fills_everything_when_infinite() {
+        let mut p = Project::new("s", 8, 8, 24);
+        // under the symbol, a row painted red all over
+        let mut back = p.new_animation_layer("Back");
+        back.drawings[0].layers[0].pixels.paste(0, 0, 8, 8, &[255, 0, 0, 255].repeat(64));
+        // the symbol: a green dot, its clip's paper white and infinite (as Create Symbol makes it)
+        p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(1, 1, 1, 1, &[0, 255, 0, 255]);
+        p.scenes[0].layers.push(back);
+        let mut clip = p.scenes[0].clone();
+        p.symbol_from_drawing(&mut clip, (8, 8), 0, 0).unwrap();
+        // shown at half its size from the canvas's corner: its page the top left quarter
+        clip.layers[0].drawings[0].layers[0].transform = Transform {
+            scale: Vec2::new(0.5, 0.5),
+            pivot: Some(Vec2::ZERO),
+            auto_pivot: false,
+            ..Transform::default()
+        };
+        p.scenes[0] = clip;
+        assert!(p.symbols[0].clip.background_infinite && !p.symbols[0].clip.background_in_symbols);
+        let shown = |p: &Project| {
+            let c = p.with_symbols_at(&p.scenes[0], 1, (8, 8));
+            let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+            let f = render::frame(&c, &p.file, 1, (8, 8), 8, 8, Resampling::Nearest, cap);
+            let at = |x: usize, y: usize| f[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].to_vec();
+            (at(2, 2), at(6, 6))
+        };
+        // not included: the scene's red round the symbol
+        assert_eq!(shown(&p), (vec![255, 0, 0, 255], vec![255, 0, 0, 255]));
+        // included and infinite: white everywhere round it, over the red
+        p.symbols[0].clip.background_in_symbols = true;
+        assert_eq!(shown(&p), (vec![255, 255, 255, 255], vec![255, 255, 255, 255]));
+        // included, a page: white on its quarter alone
+        p.symbols[0].clip.background_infinite = false;
+        assert_eq!(shown(&p), (vec![255, 255, 255, 255], vec![255, 0, 0, 255]));
+        // hidden: none
+        p.symbols[0].clip.background_visible = false;
+        assert_eq!(shown(&p), (vec![255, 0, 0, 255], vec![255, 0, 0, 255]));
+    }
     #[test]
     fn create_symbol_on_rows_puts_one_row_of_their_name_where_they_were() {
         let mut p = Project::new("s", 8, 8, 24);

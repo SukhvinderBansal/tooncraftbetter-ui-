@@ -19,10 +19,11 @@ use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
-use crate::layered::{Layered, clip_part, drawing_part, group_picture, lay, row_items};
+use crate::layered::{Layered, clip_part, drawing_part, group_picture, grouped, lay, row_items};
 use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::projfile::FileIds;
 use crate::raster::{Raster, TILE};
+use crate::symbol::FILL_EVERYWHERE;
 use crate::transform::{is_identity, place};
 use crate::vector::VectorArt;
 
@@ -66,13 +67,27 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
             let opacity = layer.opacity_at(local);
             let matrix = fx.world(row, layer, time, local, clip.fps, true).then(view);
             let blend = layer.blend.mode();
+            let fills = layer.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| opacity > 0.0);
             let part = match fx.get(layer.id) {
                 _ if opacity <= 0.0 => None,
                 Some(pixels) => Some(Part { pixels, vector: None, opacity, blend, matrix }),
-                None if layer.is_clear() => None,
+                None if layer.is_clear() && fills.is_none() => None,
                 None => Some(Part { pixels: &layer.pixels, vector: layer.shapes(), opacity, blend, matrix }),
             };
-            part.map(Layered::One).into_iter().collect()
+            match (fills, part) {
+                (Some(paper), Some(part)) => {
+                    let under = Part {
+                        pixels: paper,
+                        vector: None,
+                        opacity: 1.0,
+                        blend: BlendMode::Normal,
+                        matrix: FILL_EVERYWHERE,
+                    };
+                    let part = Part { opacity: 1.0, blend: BlendMode::Normal, ..part };
+                    grouped(layer.blend, opacity, vec![Layered::One(under), Layered::One(part)])
+                }
+                (_, part) => part.map(Layered::One).into_iter().collect(),
+            }
         };
         let content = drawing_part(d, local, 0..d.layers.len(), layer, |g, op| effected(g.id, op, g.blend.mode()));
         row_items(row, content)
@@ -98,17 +113,20 @@ pub fn frame(
 ) -> Vec<u8> {
     let (w, h) = (width.max(1), height.max(1));
     let mut out = vec![0u8; w as usize * h as usize * 4];
-    if clip.background_visible {
-        let paper = clip.background.with_alpha(1.0).premultiplied_bytes();
+    let page = canvas;
+    // through the camera: its picture in place of the canvas
+    let (canvas, view, camera) =
+        match clip.camera_at(frame).and_then(|(c, m)| Some(((c.width, c.height), m.inverse()?))) {
+            Some((size, view)) => (size, view, true),
+            None => (canvas, Affine::IDENTITY, false),
+        };
+    let paper = clip.background.with_alpha(1.0).premultiplied_bytes();
+    let paper_page = clip.background_visible && camera && !clip.background_infinite;
+    if clip.background_visible && !paper_page {
         for px in out.as_chunks_mut::<4>().0 {
             *px = paper;
         }
     }
-    // through the camera: its picture in place of the canvas
-    let (canvas, view) = match clip.camera_at(frame).and_then(|(c, m)| Some(((c.width, c.height), m.inverse()?))) {
-        Some(through) => through,
-        None => (canvas, Affine::IDENTITY),
-    };
     let same = canvas == (w, h);
     let (sx, sy) = (w as f32 / canvas.0.max(1) as f32, h as f32 / canvas.1.max(1) as f32);
     let mut scratch = Vec::new();
@@ -147,6 +165,12 @@ pub fn frame(
         }
     };
     let like = Raster::new(cw, ch);
+    // a page through a camera: the canvas's rectangle where the camera sees it
+    if paper_page {
+        let mut sheet = Raster::new(page.0.max(1), page.1.max(1));
+        sheet.paste(0, 0, page.0.max(1), page.1.max(1), &paper.repeat(page.0.max(1) as usize * page.1.max(1) as usize));
+        put(&Part { pixels: &sheet, vector: None, opacity: 1.0, blend: BlendMode::Normal, matrix: view }, &mut out);
+    }
     for item in parts(clip, frame, &fx, view) {
         match group_picture(&item, &like, &leaf) {
             Some((together, blend)) => {
@@ -332,7 +356,8 @@ mod tests {
         clip.layers[0] = cam.clone();
         let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
         assert_eq!((at(&f, 50, 1, 40), at(&f, 50, 48, 40)), ([0, 255, 0, 255], [0, 255, 0, 255]));
-        // turned a half turn: the halves swap; moved off the page: the paper shows
+        // turned a half turn: the halves swap; moved off the page: the paper shows only when it
+        // fills everything (else only on its page)
         cam.transform = Transform { rotation: std::f32::consts::PI, ..cam.camera.unwrap().placed_on((100, 80)) };
         clip.layers[0] = cam.clone();
         let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
@@ -340,7 +365,26 @@ mod tests {
         cam.transform.position = crate::geom::Vec2::new(500.0, 500.0);
         clip.layers[0] = cam;
         let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
+        assert_eq!(at(&f, 50, 25, 40), [0, 0, 0, 0]);
+        clip.background_infinite = true;
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 50, 25, 40), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_camera_framing_past_the_page_shows_a_page_paper_on_the_page_alone() {
+        let mut p = Project::new("t", 100, 80, 24);
+        let mut cam = p.new_camera_row((100, 80));
+        let clip = &mut p.scenes[0];
+        clip.background = Rgba::from_rgb_hex(0x0000FF);
+        // a camera as big as the canvas, moved 50 right: its left half on the page's right half
+        cam.transform.position.x += 50.0;
+        clip.layers.insert(0, cam);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!((at(&f, 100, 20, 40), at(&f, 100, 80, 40)), ([0, 0, 255, 255], [0, 0, 0, 0]));
+        clip.background_infinite = true;
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!((at(&f, 100, 20, 40), at(&f, 100, 80, 40)), ([0, 0, 255, 255], [0, 0, 255, 255]));
     }
 
     #[test]

@@ -155,6 +155,21 @@ fn rgb(c: Rgba) -> Value {
     object([("r", num(c.r)), ("g", num(c.g)), ("b", num(c.b))])
 }
 
+/// A new paper record's own keys: its colour, and whether it fills everything and shows inside
+/// symbols (each written only when on).
+fn paper_record(clip: &Clip) -> Value {
+    let mut m = Map::new();
+    m.insert("v".into(), json!(2));
+    m.insert("co".into(), rgb(clip.background));
+    if clip.background_infinite {
+        m.insert("if".into(), json!(true));
+    }
+    if clip.background_in_symbols {
+        m.insert("iS".into(), json!(true));
+    }
+    Value::Object(m)
+}
+
 fn resolution(w: u32, h: u32) -> Value {
     json!({"w": w, "h": h})
 }
@@ -2187,7 +2202,7 @@ impl<'a> Writer<'a> {
 
     fn background(&self, r: &Record, clip: &Clip) -> (Value, bool) {
         let mut patch = Patch::of(&r.json);
-        if let Snap::Background { colour, visible } = &r.snap {
+        if let Snap::Background { colour, visible, infinite, in_symbols } = &r.snap {
             if *colour != clip.background {
                 // from version 2 the colour is a plain one
                 let v2 = i64_at(&r.json, "v").unwrap_or(0) >= 2;
@@ -2196,14 +2211,26 @@ impl<'a> Writer<'a> {
             if *visible != clip.background_visible {
                 patch.set("Vi", json!(clip.background_visible));
             }
+            // kept only while on
+            for (key, then, now) in
+                [("if", *infinite, clip.background_infinite), ("iS", *in_symbols, clip.background_in_symbols)]
+            {
+                if then != now {
+                    if now {
+                        patch.set(key, json!(true));
+                    } else {
+                        patch.remove(key);
+                    }
+                }
+            }
         }
         patch.done(&["LD"], &self.now)
     }
 
     /// A scene's database, and whether anything in it changed since it was read.
-    /// A clip's database: a scene's on the project's canvas, a symbol's (`symbol`) on its own
+    /// A clip's database: a scene's on the project's canvas, a symbol's on its own
     /// (`size`).
-    fn scene(&mut self, clip: &Clip, size: (u32, u32), symbol: bool) -> Result<(Vec<u8>, bool), Error> {
+    fn scene(&mut self, clip: &Clip, size: (u32, u32)) -> Result<(Vec<u8>, bool), Error> {
         let (ids, kept) = (self.ids, self.kept);
         let uuid = ids.uuid(Kind::Object, clip.id);
         let record = kept.records.get(&(Kind::Object, clip.id)).filter(|r| matches!(r.snap, Snap::Clip { .. }));
@@ -2221,7 +2248,9 @@ impl<'a> Writer<'a> {
             }
             None => {
                 let same = matches!(record.map(|r| &r.snap), Some(Snap::Clip { background, background_visible, .. })
-                    if *background == clip.background && *background_visible == clip.background_visible);
+                    if *background == clip.background && *background_visible == clip.background_visible)
+                    && !clip.background_infinite
+                    && !clip.background_in_symbols;
                 if !same {
                     new_paper = true;
                     changed = true;
@@ -2234,7 +2263,7 @@ impl<'a> Writer<'a> {
                             Masking::default(),
                             &self.now,
                         ),
-                        json!({"v": 2, "co": rgb(clip.background), "if": symbol, "iS": false}),
+                        paper_record(clip),
                     );
                     layer_rows.push(layer_row(&paper, 11, &json));
                 }
@@ -2923,7 +2952,7 @@ impl<'a> Writer<'a> {
             .map(|c| (c, (p.width, p.height), false))
             .chain(p.symbols.iter().map(|s| (&s.clip, (s.width, s.height), true)));
         for ((clip, size, symbol), uuid) in clips.zip(scenes.iter().chain(&symbols)) {
-            let (db, changed) = self.scene(clip, size, symbol)?;
+            let (db, changed) = self.scene(clip, size)?;
             files.insert(format!("Animations/{uuid}.tsanim"), Some(Cow::Owned(db)));
             // a clip saved unchanged keeps its thumbnail
             let png = match pk.and_then(|pk| pk.thumbnails.get(uuid)).filter(|_| !changed) {

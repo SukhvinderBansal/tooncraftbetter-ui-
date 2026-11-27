@@ -149,6 +149,8 @@ impl Project {
             layers: vec![row],
             background: Rgba::WHITE,
             background_visible: true,
+            background_infinite: false,
+            background_in_symbols: false,
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),

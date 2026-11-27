@@ -3,13 +3,13 @@
 // or scaled, each canvas pixel looks back into the layer through the inverse map and blends the
 // four pixels nearest (or takes the one under it when the layer is scaled up a lot). The
 // composite may reach past the page: its pixels are the canvas's from the area's corner on. The
-// paper is drawn the same way, on the page only. A layer with a blend mode is laid by `fs_layer_blend`
+// paper is drawn the same way, on the page only (or everywhere). A layer with a blend mode is laid by `fs_layer_blend`
 // onto a copy of what is under it (the backdrop), writing the result in place.
 
 struct LayerParams {
     // rgb: the tint (the paper's colour for the paper); a: 1 to tint
     tint: vec4<f32>,
-    // x: opacity; y: 1 for the paper
+    // x: opacity; y: 1 for the paper; z: 1 for a paper that fills everything
     opacity: vec4<f32>,
     // the map back from the canvas into the layer: (a, b, c, d) and (e, f, moved, nearest)
     back: vec4<f32>,
@@ -57,7 +57,7 @@ fn layer_colour(p: vec4<f32>) -> vec4<f32> {
     let at = p.xy + params.area.xy;
     if (params.opacity.y > 0.5) {
         let page = at.x >= 0.0 && at.y >= 0.0 && at.x < params.area.z && at.y < params.area.w;
-        return select(vec4<f32>(0.0), vec4<f32>(params.tint.rgb, 1.0), page);
+        return select(vec4<f32>(0.0), vec4<f32>(params.tint.rgb, 1.0), page || params.opacity.z > 0.5);
     }
     var c: vec4<f32>;
     if (params.back_move.z < 0.5) {

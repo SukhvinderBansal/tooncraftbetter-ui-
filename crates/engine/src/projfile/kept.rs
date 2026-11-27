@@ -122,6 +122,8 @@ pub enum Snap {
     Background {
         colour: Rgba,
         visible: bool,
+        infinite: bool,
+        in_symbols: bool,
     },
     Row {
         scene: Id,

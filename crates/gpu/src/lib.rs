@@ -8,8 +8,9 @@
 //! composite's area changes; and every time draws that canvas into the target through the view.
 //! The composite covers the page and, past its edges, whatever of the layers reaches into the
 //! part of the plane the view shows: layers moved or scaled past the page show over the surround,
-//! the paper only on the page. While there is a selection, the screen outside it is hatched over
-//! everything.
+//! the paper only on the page (or, an infinite paper, everywhere: the screen round the canvas then
+//! takes its colour in place of the surround and the grid). While there is a selection, the screen
+//! outside it is hatched over everything.
 //!
 //! Groups are laid together in a scratch texture and then laid on as one: a masked group (a base
 //! and the layers clipped to it, its base alone in a second texture, laid on through its alpha) and
@@ -122,6 +123,8 @@ pub struct Frame<'a> {
     pub canvas: (u32, u32),
     /// The paper's colour (sRGB, opaque), or none for a clear canvas.
     pub paper: Option<[f32; 3]>,
+    /// The paper fills everything, not only the page.
+    pub paper_infinite: bool,
     /// Back to front.
     pub layers: Vec<FrameItem<'a>>,
     /// The selection, hatched round over everything.
@@ -241,8 +244,8 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LayerParams {
     tint: [f32; 4],
-    /// The opacity, 1 to draw the paper in place of a layer, and (a group) 1 to keep it where its
-    /// mask isn't and 1 when it has a mask.
+    /// The opacity, 1 to draw the paper in place of a layer (and 1 when it fills everything), and (a
+    /// group) 1 to keep it where its mask isn't and 1 when it has a mask.
     opacity: [f32; 4],
     /// The map back from the canvas into the layer's pixels (a, b, c, d) and (e, f, moved,
     /// nearest).
@@ -820,6 +823,11 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
         let max_side = device.limits().max_texture_dimension_2d;
         let area = composite_area(frame, view, target_size, max_side);
+        // an infinite paper takes the place of the surround and the grid round the canvas
+        let (surround, grid) = match frame.paper {
+            Some([r, g, b]) if frame.paper_infinite => ([r, g, b, 1.0], false),
+            _ => (surround, true),
+        };
         let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
         let wanted = texture_size(area, page, max_side);
         let fits = |c: &CanvasTex| {
@@ -850,7 +858,7 @@ impl Renderer {
             self.compose(device, queue, &mut encoder, frame);
             self.composed = Some(frame.revision);
         }
-        self.display(device, queue, &mut encoder, target, target_size, view, surround);
+        self.display(device, queue, &mut encoder, target, target_size, view, surround, grid);
         if let Some(sel) = frame.selection {
             self.hatch(device, queue, &mut encoder, target, target_size, view, surround, sel);
         }
@@ -942,8 +950,9 @@ impl Renderer {
         // the paper in slot 0, then each layer and masked group in order
         let (back, back_move) = back_params(UNMOVED, false);
         let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
+        let everywhere = if frame.paper_infinite { 1.0 } else { 0.0 };
         let mut params =
-            vec![LayerParams { tint, opacity: [1.0, 1.0, 0.0, 0.0], back, back_move, area, mode: [0.0; 4] }];
+            vec![LayerParams { tint, opacity: [1.0, 1.0, everywhere, 0.0], back, back_move, area, mode: [0.0; 4] }];
         let planned = plan(&frame.layers, 0, area, &mut params);
         let count = params.len() as u64;
         if count > self.params_capacity {
@@ -1165,10 +1174,11 @@ impl Renderer {
         target_size: (u32, u32),
         view: ViewMap,
         surround: [f32; 4],
+        with_grid: bool,
     ) {
         let [r, g, b, a] = surround.map(f64::from);
         let mut pass = begin(encoder, "display", target, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }));
-        if let Some(grid) = self.grid.filter(|g| g.period.is_finite() && g.period >= 1.0) {
+        if let Some(grid) = self.grid.filter(|g| with_grid && g.period.is_finite() && g.period >= 1.0) {
             let p = GridParams { lines: [grid.period, grid.width.max(0.0), 0.0, 0.0], colour: grid.colour };
             queue.write_buffer(&self.grid_params, 0, bytemuck::bytes_of(&p));
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1410,6 +1420,7 @@ mod tests {
         Frame {
             canvas,
             paper: Some([1.0; 3]),
+            paper_infinite: false,
             layers: layers
                 .iter()
                 .enumerate()

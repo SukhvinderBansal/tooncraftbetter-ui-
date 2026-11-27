@@ -659,7 +659,8 @@ impl Reader {
             self.made_row(&row, id);
             rows.push(row);
         }
-        let (background, background_visible) = background.unwrap_or((Rgba::WHITE, false));
+        let (background, background_visible, background_infinite, background_in_symbols) =
+            background.unwrap_or((Rgba::WHITE, false, false, false));
         let name = str_at(&raw.clip, "na").map_or_else(|| format!("Scene {number}"), str::to_owned);
         let fps = f64_at(&raw.clip, "fr").map_or(fps, fps_of);
         // the thumbnail's frame is kept from the third version of the record on (from 1)
@@ -702,8 +703,19 @@ impl Reader {
             };
             self.record((Kind::Object, id), &raw.clip, 0, &[], Inherit::NONE, snap);
         }
-        let mut clip =
-            Clip { id, name, fps, layers: rows, background, background_visible, thumbnail_frame, hierarchy, markers };
+        let mut clip = Clip {
+            id,
+            name,
+            fps,
+            layers: rows,
+            background,
+            background_visible,
+            background_infinite,
+            background_in_symbols,
+            thumbnail_frame,
+            hierarchy,
+            markers,
+        };
         clip.settle_groups();
         clip
     }
@@ -765,7 +777,7 @@ impl Reader {
         inherit: Inherit,
         path: &[String],
         rows: &mut Vec<AnimationLayer>,
-        background: &mut Option<(Rgba, bool)>,
+        background: &mut Option<(Rgba, bool, bool, bool)>,
     ) {
         let raw = cx.raw;
         if path.len() > MOST_NESTING || !cx.layers.insert(uuid.to_owned()) {
@@ -786,9 +798,12 @@ impl Reader {
             11 if background.is_none() => {
                 let colour = get(layer, "co").and_then(first_key).map_or(Rgba::WHITE, rgb);
                 let visible = bool_at(layer, "Vi").unwrap_or(true);
-                *background = Some((colour, visible));
+                // whether it fills everything, and shows inside symbols: off unless said
+                let infinite = bool_at(layer, "if").unwrap_or(false);
+                let in_symbols = bool_at(layer, "iS").unwrap_or(false);
+                *background = Some((colour, visible, infinite, in_symbols));
                 if self.name(Kind::Background, cx.clip, Some(uuid)) {
-                    let snap = Snap::Background { colour, visible };
+                    let snap = Snap::Background { colour, visible, infinite, in_symbols };
                     self.record((Kind::Background, cx.clip), layer, kind, path, inherit, snap);
                 } else {
                     self.keep_layer(cx, uuid, owner, path, 0);
@@ -1739,6 +1754,7 @@ impl Reader {
             mode: if lo.and_then(|l| i64_at(l, "md")) == Some(1) { LoopMode::Boomerang } else { LoopMode::Normal },
             loop_bounds: (lo.and_then(|l| i64_at(l, "s")), lo.and_then(|l| i64_at(l, "e"))),
             framed: None,
+            fills: None,
         };
         let l = DrawingLayer {
             id,

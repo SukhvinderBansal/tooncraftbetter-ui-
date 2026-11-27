@@ -171,6 +171,10 @@ pub const RECENT_COLOURS: usize = 10;
 /// How many steps can be undone.
 pub const UNDO_STEPS: usize = 100;
 
+/// Marks the picture of a symbol's paper filling everything (see `SymbolUse::fills`) apart from
+/// the symbol layer's own: its id with this bit (layers' ids never reach it).
+const FILL_BIT: u64 = 1 << 62;
+
 /// The gap kept around the canvas when it is fitted to the screen, interface units.
 pub const FIT_MARGIN: f32 = 50.0;
 
@@ -3981,6 +3985,7 @@ impl Editor {
             return Frame {
                 canvas: self.canvas_size(),
                 paper: None,
+                paper_infinite: false,
                 layers: Vec::new(),
                 selection: None,
                 revision: self.revision,
@@ -4061,7 +4066,26 @@ impl Editor {
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
                                 // a layer Liquify works on shows through its map
                                 let pixels = self.liquify_preview(l.id).unwrap_or(&l.pixels);
-                                return vec![layer(l.id, self.effects.get(l.id).unwrap_or(pixels), transform, false)];
+                                let shown = self.effects.get(l.id).unwrap_or(pixels);
+                                // a symbol whose clip's paper fills everything: that paper under it
+                                if let Some(paper) = l.symbol.as_ref().and_then(|u| u.fills.as_ref()) {
+                                    let m = tooncraft_engine::symbol::FILL_EVERYWHERE;
+                                    let plain = |id, pixels, transform, nearest| {
+                                        Layered::One(FrameLayer {
+                                            id,
+                                            pixels,
+                                            opacity: 1.0,
+                                            tint: None,
+                                            transform,
+                                            nearest,
+                                            blend: BlendMode::Normal,
+                                        })
+                                    };
+                                    let under = plain(l.id | FILL_BIT, paper, [m.a, m.b, m.c, m.d, m.e, m.f], true);
+                                    let over = plain(l.id, shown, transform, false);
+                                    return tooncraft_engine::layered::grouped(l.blend, opacity, vec![under, over]);
+                                }
+                                return vec![layer(l.id, shown, transform, false)];
                             };
                             // what the layer keeps, and the lifted pixels where they go (bent: as drawn where
                             // they show on the layer)
@@ -4097,7 +4121,14 @@ impl Editor {
             strength,
             time: 0.0,
         });
-        Frame { canvas: self.canvas_size(), paper, layers, selection, revision: self.revision }
+        Frame {
+            canvas: self.canvas_size(),
+            paper,
+            paper_infinite: clip.background_infinite,
+            layers,
+            selection,
+            revision: self.revision,
+        }
     }
 }
 
@@ -4448,6 +4479,28 @@ mod tests {
         e.set_background_visible(false);
         let f = e.render_frame();
         assert!(f.leaves().is_empty() && f.paper.is_none());
+    }
+
+    #[test]
+    fn an_infinite_paper_fills_the_view_and_a_symbols_fills_round_it_once_included() {
+        let mut e = editor();
+        assert!(!e.render_frame().paper_infinite);
+        e.clip_mut().unwrap().background_infinite = true;
+        let f = e.render_frame();
+        assert_eq!((f.paper, f.paper_infinite), (Some([1.0, 1.0, 1.0]), true));
+        // a symbol of a drawing: its clip's paper (infinite) shows round it only once included
+        scribble(&mut e);
+        let id = e.current_drawing_id().unwrap();
+        assert!(e.create_symbol_from_drawing(0, id));
+        let fills = |e: &mut Editor| e.render_frame().leaves().iter().any(|l| l.id & FILL_BIT != 0);
+        assert!(!fills(&mut e));
+        e.project.symbols[0].clip.background_in_symbols = true;
+        e.forget_symbol_pictures();
+        assert!(fills(&mut e));
+        // a page paper (not infinite) shows inside the symbol's own picture instead
+        e.project.symbols[0].clip.background_infinite = false;
+        e.forget_symbol_pictures();
+        assert!(!fills(&mut e));
     }
 
     #[test]

@@ -703,6 +703,8 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         layers: Vec::new(),
         background: tooncraft_engine::colour::Rgba::WHITE,
         background_visible: false,
+        background_infinite: false,
+        background_in_symbols: false,
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),

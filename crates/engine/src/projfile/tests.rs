@@ -3678,3 +3678,37 @@ fn a_damaged_project_file_still_names_its_uuid_by_its_first_entry() {
     zip.file("loose.txt", b"x");
     assert_eq!(folder_uuid(&zip.finish()), None, "no folder");
 }
+
+#[test]
+fn the_papers_infinite_and_symbol_switches_are_read_written_and_kept_only_while_on() {
+    // the first scene's paper (the project holds symbol clips too)
+    let paper_of = |p: &Project, bytes: &[u8]| {
+        let (_, files) = unpack(bytes);
+        let uuid = p.file.uuid(Kind::Object, p.scenes[0].id);
+        let scene = records(&files[&format!("Animations/{uuid}.tsanim")]);
+        scene.layers.values().find(|(kind, _)| *kind == 11).map(|(_, j)| j.clone()).unwrap()
+    };
+    // a new scene's paper: a page, not in symbols, neither key written
+    let (mut p, state) = sample();
+    let paper = paper_of(&p, &write(&p, &state, NOW).unwrap());
+    assert!(paper.get("if").is_none() && paper.get("iS").is_none(), "{paper}");
+    // both on: written, read back
+    p.scenes[0].background_infinite = true;
+    p.scenes[0].background_in_symbols = true;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let paper = paper_of(&p, &bytes);
+    assert_eq!((&paper["if"], &paper["iS"]), (&json!(true), &json!(true)));
+    let back = read(&bytes).unwrap().project;
+    assert!(back.scenes[0].background_infinite && back.scenes[0].background_in_symbols);
+    // read and written unchanged: kept; one turned off: its key gone, the other kept
+    let again = paper_of(&back, &write(&back, &state, NOW).unwrap());
+    assert_eq!((&again["if"], &again["iS"]), (&json!(true), &json!(true)));
+    let mut edited = back.clone();
+    edited.scenes[0].background_infinite = false;
+    let bytes = write(&edited, &state, NOW).unwrap();
+    let paper = paper_of(&edited, &bytes);
+    assert!(paper.get("if").is_none(), "{paper}");
+    assert_eq!(paper["iS"], json!(true));
+    let back = read(&bytes).unwrap().project;
+    assert!(!back.scenes[0].background_infinite && back.scenes[0].background_in_symbols);
+}

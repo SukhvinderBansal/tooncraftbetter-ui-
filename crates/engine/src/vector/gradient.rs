@@ -53,6 +53,31 @@ fn sixteen(v: f32) -> f32 {
     }
 }
 
+/// A gradient's stops as the files keep them (a gradient fill's, and a palette's gradient, which
+/// keeps only these): `{"v": 1, "c": [{"v": 1, "c": RGBA, "l": place}…]}`.
+pub fn stops_json(stops: &[Stop]) -> Value {
+    let stop = |s: &Stop| {
+        let mut m = Map::new();
+        m.insert("v".into(), Value::from(1));
+        m.insert("c".into(), rgba_json(s.colour));
+        m.insert("l".into(), num(s.at));
+        Value::Object(m)
+    };
+    let mut colours = Map::new();
+    colours.insert("v".into(), Value::from(1));
+    colours.insert("c".into(), Value::Array(stops.iter().map(stop).collect()));
+    Value::Object(colours)
+}
+
+/// The stops such a value holds, in its order (not sorted), [`MOST_STOPS`] at most.
+pub fn read_stops(v: &Value) -> Vec<Stop> {
+    array_at(v, "c")
+        .iter()
+        .take(MOST_STOPS)
+        .map(|s| Stop { colour: get(s, "c").map_or(Rgba::BLACK, rgba), at: f64_at(s, "l").map_or(0.0, |l| l as f32) })
+        .collect()
+}
+
 impl Gradient {
     /// A new gradient of `kind` from `colour` (at the start) to opaque black (at the end) across
     /// the rectangle from `origin`, `size` big: a linear one from its top left to its bottom right
@@ -71,18 +96,9 @@ impl Gradient {
     pub fn read(fill: &Value) -> Option<Gradient> {
         let g = get(fill, "g")?;
         let kind = if i64_at(g, "t") == Some(1) { GradientKind::Radial } else { GradientKind::Linear };
-        let colours = get(g, "g").map(|c| array_at(c, "c")).unwrap_or_default();
-        let stops = colours
-            .iter()
-            .take(MOST_STOPS)
-            .map(|s| Stop {
-                colour: get(s, "c").map_or(Rgba::BLACK, rgba),
-                at: f64_at(s, "l").map_or(0.0, |l| l as f32),
-            })
-            .collect();
         Some(Gradient {
             kind,
-            stops,
+            stops: get(g, "g").map(read_stops).unwrap_or_default(),
             start: pair(get(g, "s")).unwrap_or_default(),
             end: pair(get(g, "e")).unwrap_or_default(),
         })
@@ -90,21 +106,11 @@ impl Gradient {
 
     /// As a fill value: `{"g": …}`.
     pub fn json(&self) -> Value {
-        let stop = |s: &Stop| {
-            let mut m = Map::new();
-            m.insert("v".into(), Value::from(1));
-            m.insert("c".into(), rgba_json(s.colour));
-            m.insert("l".into(), num(s.at));
-            Value::Object(m)
-        };
-        let mut colours = Map::new();
-        colours.insert("v".into(), Value::from(1));
-        colours.insert("c".into(), Value::Array(self.stops.iter().map(stop).collect()));
         let point = |p: Vec2| Value::Array(vec![num(p.x), num(p.y)]);
         let mut g = Map::new();
         g.insert("v".into(), Value::from(1));
         g.insert("t".into(), Value::from(i64::from(self.kind == GradientKind::Radial)));
-        g.insert("g".into(), Value::Object(colours));
+        g.insert("g".into(), stops_json(&self.stops));
         g.insert("s".into(), point(self.start));
         g.insert("e".into(), point(self.end));
         let mut fill = Map::new();

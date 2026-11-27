@@ -299,6 +299,101 @@ fn a_vector_layer_is_kept_as_a_closed_folder_of_its_shapes_unless_rasterized() {
 }
 
 #[test]
+fn a_path_layer_keeps_its_pixels_with_its_path_and_a_gradient_fill_and_stroke() {
+    use crate::colour::Rgba;
+    use crate::geom::Vec2;
+    use crate::vector::gradient::{Gradient, GradientKind, Stop};
+    use crate::vector::path::Subpath;
+    use crate::vector::path_layer::PathArt;
+    use crate::vector::{Paint, VectorShape};
+    let mut p = Project::new("t", 20, 10, 24);
+    let mut clip = p.scenes[0].clone();
+    // a square 4..12 x 1..9; a linear fill red to half-clear blue across it from its left to its
+    // right (8 long, the square 8 wide: 100 %), a radial stroke out from its middle
+    let corners = [Vec2::new(4.0, 1.0), Vec2::new(12.0, 1.0), Vec2::new(12.0, 9.0), Vec2::new(4.0, 9.0)];
+    let fill = Gradient {
+        kind: GradientKind::Linear,
+        stops: vec![
+            Stop { colour: Rgba::new(1.0, 0.0, 0.0, 1.0), at: 0.0 },
+            Stop { colour: Rgba::new(0.5, 0.25, 0.0, 1.0), at: 0.3 },
+            Stop { colour: Rgba::new(0.0, 0.0, 1.0, 0.5), at: 1.0 },
+        ],
+        start: Vec2::new(4.0, 5.0),
+        end: Vec2::new(12.0, 5.0),
+    };
+    let stroke =
+        Gradient { kind: GradientKind::Radial, start: Vec2::new(8.0, 5.0), end: Vec2::new(8.0, 1.0), ..fill.clone() };
+    let art = PathArt {
+        shape: VectorShape {
+            subpaths: vec![Subpath::polygon(&corners)],
+            fill: Paint::of_gradient(&fill),
+            stroke: Paint::of_gradient(&stroke),
+            stroke_width: 2.0,
+            ..VectorShape::default()
+        },
+        ..PathArt::default()
+    };
+    let l = p.new_path_layer("Shape 1", art);
+    clip.layers[0].drawings[0].layers = vec![l];
+    let f = export(&clip, PsdSettings::default());
+    let r = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
+    // its pixels, as rasterized
+    let flat = export(&clip, PsdSettings { rasterize_vectors: true, ..PsdSettings::default() });
+    let flat_r = flat.records.iter().find(|r| r.name == "Layer 1").unwrap();
+    assert!(!r.channels.is_empty());
+    assert_eq!((r.rect, &r.channels), (flat_r.rect, &flat_r.channels));
+    assert!(flat_r.block(b"vmsk").is_none() && flat_r.block(b"GdFl").is_none());
+    // the path, and the fill as a gradient fill
+    assert!(r.block(b"vmsk").is_some() && r.block(b"SoCo").is_none());
+    let mut c = Cursor::new(r.block(b"GdFl").unwrap());
+    assert_eq!(c.u32(), 16);
+    let d = c.descriptor();
+    assert_eq!(d.keys(), ["Dthr", "gradientsInterpolationMethod", "Angl", "Type", "Algn", "Scl ", "Grad"]);
+    assert_eq!(d.get("Dthr"), &DVal::Bool(false));
+    assert_eq!(d.get("Algn"), &DVal::Bool(true));
+    assert_eq!(
+        d.get("gradientsInterpolationMethod"),
+        &DVal::Enum("gradientInterpolationMethodType".into(), "Smoo".into())
+    );
+    assert_eq!(d.get("Type"), &DVal::Enum("GrdT".into(), "Lnr ".into()));
+    assert_eq!(d.get("Angl"), &DVal::Unit("#Ang".into(), 0.0));
+    let DVal::Unit(unit, scale) = d.get("Scl ") else { panic!() };
+    assert_eq!(unit, "#Prc");
+    assert!((scale - 100.0).abs() < 1e-3, "{scale}");
+    let grad = d.get("Grad").obj();
+    assert_eq!(grad.class, "Grdn");
+    assert_eq!(grad.keys(), ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"]);
+    assert_eq!((grad.get("GrdF"), grad.get("Intr").f64()), (&DVal::Enum("GrdF".into(), "CstS".into()), 4096.0));
+    let colours = grad.get("Clrs").list();
+    assert_eq!(colours.len(), 3);
+    let second = colours[1].obj();
+    assert_eq!(second.class, "Clrt");
+    let clr = second.get("Clr ").obj();
+    // 8 bits a part, cut: 0.25 x 255 = 63.75 is 63
+    assert_eq!((clr.class.as_str(), clr.get("Rd  ").f64(), clr.get("Grn ").f64()), ("RGBC", 127.0, 63.0));
+    assert_eq!(second.get("Type"), &DVal::Enum("Clry".into(), "UsrS".into()));
+    // places over 4096, cut: 0.3 x 4096 = 1228.8 is 1228
+    assert_eq!((second.get("Lctn"), second.get("Mdpn")), (&DVal::Long(1228), &DVal::Long(50)));
+    let opacities = grad.get("Trns").list();
+    let last = opacities[2].obj();
+    assert_eq!(last.class, "TrnS");
+    assert_eq!((last.get("Opct"), last.get("Lctn")), (&DVal::Unit("#Prc".into(), 50.0), &DVal::Long(4096)));
+    // the stroke: a gradient layer, at full opacity, radial, its radius half the square: 100 %; the
+    // line up the page turned 90 degrees
+    let mut c = Cursor::new(r.block(b"vstk").unwrap());
+    c.u32();
+    let s = c.descriptor();
+    assert_eq!((s.get("strokeEnabled"), s.get("fillEnabled")), (&DVal::Bool(true), &DVal::Bool(true)));
+    assert_eq!(s.get("strokeStyleOpacity"), &DVal::Unit("#Prc".into(), 100.0));
+    assert_eq!(s.get("strokeStyleMiterLimit"), &DVal::Double(10.0));
+    let content = s.get("strokeStyleContent").obj();
+    assert_eq!(content.class, "gradientLayer");
+    assert_eq!(content.get("Type"), &DVal::Enum("GrdT".into(), "Rdl ".into()));
+    assert!((content.get("Angl").f64() - 90.0).abs() < 1e-3);
+    assert!((content.get("Scl ").f64() - 100.0).abs() < 1e-3);
+}
+
+#[test]
 fn a_video_clips_video_and_sound_rows_and_a_camera_leave_nothing() {
     // a video's own clip: its video row over its sound row, a hidden camera and a picture row
     let mut p = Project::new("t", 20, 10, 24);

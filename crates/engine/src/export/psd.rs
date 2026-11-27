@@ -49,16 +49,36 @@ pub struct PsdShape {
     /// Each part of the path: whether it is closed, and its points, each as the control point
     /// before it, the point, and the control point after it.
     pub subpaths: Vec<(bool, Vec<[[f32; 2]; 3]>)>,
-    /// The fill's colour (0..255 a part), none when it isn't filled.
-    pub fill: Option<[f32; 3]>,
+    /// The fill, none when it isn't filled.
+    pub fill: Option<PsdPaint>,
     pub stroke: Option<PsdStroke>,
+    /// The width and height of the path's bounds (canvas pixels): what a gradient's scale is
+    /// measured against.
+    pub size: [f32; 2],
+}
+
+/// What a fill or a stroke lays: one colour (0..255 a part) or a gradient.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PsdPaint {
+    Solid([f32; 3]),
+    Gradient(PsdGradient),
+}
+
+/// A gradient as the PSD gets it: linear or radial, its stops (straight colours, 0..1 a part, and
+/// places, in their order) and its line (canvas pixels).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PsdGradient {
+    pub radial: bool,
+    pub stops: Vec<([f32; 4], f32)>,
+    pub start: [f32; 2],
+    pub end: [f32; 2],
 }
 
 /// A shape's stroke.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PsdStroke {
-    /// Its colour, 0..255 a part, and its opacity, 0..1.
-    pub colour: [f32; 3],
+    /// What it lays, and its opacity, 0..1 (a gradient's stops carry their own).
+    pub paint: PsdPaint,
     pub opacity: f32,
     /// Its full width, canvas pixels.
     pub width: f32,
@@ -99,6 +119,8 @@ pub enum PsdKind<'a> {
     Solid([u8; 3]),
     /// A shape kept as a path, filled and stroked (no pixels).
     Shape(&'a PsdShape),
+    /// A path layer kept live: its pixels (as [`PsdKind::Pixels`]) and its path, fill and stroke.
+    Shaped(&'a Raster, &'a PsdShape),
     /// The start of a folder: the layers after it, up to its [`PsdKind::GroupEnd`], are in it;
     /// `scene` a video timeline's row of clips.
     GroupStart {
@@ -282,7 +304,10 @@ fn record(
     let end = matches!(layer.kind, PsdKind::GroupEnd);
     let folder = end || matches!(layer.kind, PsdKind::GroupStart { .. });
     let (rect, data): ([u32; 4], Vec<(i16, Vec<u8>)>) = match &layer.kind {
-        PsdKind::Pixels(raster) | PsdKind::Text(raster, _) | PsdKind::Placed(raster, _) => {
+        PsdKind::Pixels(raster)
+        | PsdKind::Text(raster, _)
+        | PsdKind::Placed(raster, _)
+        | PsdKind::Shaped(raster, _) => {
             let r = raster.painted_bounds();
             if r.is_empty() {
                 // nothing painted: an empty layer
@@ -372,10 +397,15 @@ fn record(
             tagged(&mut extra, b"SoLd", &placed::smart_object(p));
             tagged(&mut extra, b"PlLd", &placed::placed_layer(p));
         }
-        if let PsdKind::Shape(shape) = layer.kind {
+        if let PsdKind::Shape(shape) | PsdKind::Shaped(_, shape) = layer.kind {
             tagged(&mut extra, b"vmsk", &vector_mask(shape, width, height));
-            let fill = shape.fill.unwrap_or([0.0; 3]);
-            tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb(fill))])));
+            match &shape.fill {
+                Some(PsdPaint::Gradient(g)) => {
+                    tagged(&mut extra, b"GdFl", &versioned(&descriptor(&gradient_fill(g, shape.size))));
+                }
+                Some(PsdPaint::Solid(c)) => tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb(*c))]))),
+                None => tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb([0.0; 3]))]))),
+            }
             tagged(&mut extra, b"vstk", &versioned(&stroke_style(shape)));
         }
         if let Some(t) = layer.timing {
@@ -417,6 +447,8 @@ pub enum Value {
     Object(Vec<(&'static str, Value)>),
     /// A nested descriptor of a class.
     Class(&'static str, Vec<(&'static str, Value)>),
+    /// A nested descriptor with a name, of a class.
+    Named(&'static str, &'static str, Vec<(&'static str, Value)>),
     List(Vec<Value>),
     /// A choice: its type and value.
     Enum(&'static str, &'static str),
@@ -463,6 +495,10 @@ fn value(out: &mut Vec<u8>, v: &Value) {
             out.extend_from_slice(b"Objc");
             out.extend_from_slice(&classed(class, items));
         }
+        Value::Named(name, class, items) => {
+            out.extend_from_slice(b"Objc");
+            out.extend_from_slice(&named(name, class, items));
+        }
         Value::Enum(kind, v) => {
             out.extend_from_slice(b"enum");
             key(out, kind);
@@ -490,8 +526,13 @@ pub fn descriptor(items: &[(&'static str, Value)]) -> Vec<u8> {
 
 /// A descriptor of class `class`: an empty name (its terminator counted), the class, and its items.
 fn classed(class: &str, items: &[(&'static str, Value)]) -> Vec<u8> {
+    named("", class, items)
+}
+
+/// A descriptor named `name` (its terminator counted) of class `class`, and its items.
+fn named(name: &str, class: &str, items: &[(&'static str, Value)]) -> Vec<u8> {
     let mut out = Vec::new();
-    unicode(&mut out, "", true);
+    unicode(&mut out, name, true);
     key(&mut out, class);
     put32(&mut out, u32::try_from(items.len()).unwrap_or(0));
     for (k, v) in items {
@@ -564,8 +605,8 @@ fn vector_mask(shape: &PsdShape, width: u32, height: u32) -> Vec<u8> {
 /// A shape's stroke style: whether it is stroked and filled, the stroke's width, ends, corners,
 /// side of the path, opacity and colour.
 fn stroke_style(shape: &PsdShape) -> Vec<u8> {
-    let s = shape.stroke.unwrap_or(PsdStroke {
-        colour: [0.0; 3],
+    let s = shape.stroke.clone().unwrap_or(PsdStroke {
+        paint: PsdPaint::Solid([0.0; 3]),
         opacity: 1.0,
         width: 1.0,
         cap: LineCap::Butt,
@@ -587,6 +628,11 @@ fn stroke_style(shape: &PsdShape) -> Vec<u8> {
         StrokeAlign::Center => "strokeStyleAlignCenter",
         StrokeAlign::Outside => "strokeStyleAlignOutside",
     };
+    // a gradient stroke at full opacity, its stops carrying their own
+    let (content, opacity) = match &s.paint {
+        PsdPaint::Solid(c) => (Value::Class("solidColorLayer", vec![("Clr ", rgb(*c))]), s.opacity.clamp(0.0, 1.0)),
+        PsdPaint::Gradient(g) => (Value::Class("gradientLayer", gradient_fill(g, shape.size)), 1.0),
+    };
     classed(
         "strokeStyle",
         &[
@@ -595,7 +641,7 @@ fn stroke_style(shape: &PsdShape) -> Vec<u8> {
             ("fillEnabled", Value::Bool(shape.fill.is_some())),
             ("strokeStyleLineWidth", Value::Unit(b"#Pxl", f64::from(s.width))),
             ("strokeStyleLineDashOffset", Value::Unit(b"#Pnt", 0.0)),
-            ("strokeStyleMiterLimit", Value::Double(100.0)),
+            ("strokeStyleMiterLimit", Value::Double(10.0)),
             ("strokeStyleLineCapType", Value::Enum("strokeStyleLineCapType", cap)),
             ("strokeStyleLineJoinType", Value::Enum("strokeStyleLineJoinType", join)),
             ("strokeStyleLineAlignment", Value::Enum("strokeStyleLineAlignment", align)),
@@ -603,12 +649,118 @@ fn stroke_style(shape: &PsdShape) -> Vec<u8> {
             ("strokeStyleStrokeAdjust", Value::Bool(false)),
             ("strokeStyleLineDashSet", Value::List(Vec::new())),
             ("strokeStyleBlendMode", Value::Enum("BlnM", "Nrml")),
-            ("strokeStyleOpacity", Value::Unit(b"#Prc", f64::from(s.opacity.clamp(0.0, 1.0) * 100.0))),
-            ("strokeStyleContent", Value::Class("solidColorLayer", vec![("Clr ", rgb(s.colour))])),
+            ("strokeStyleOpacity", Value::Unit(b"#Prc", f64::from(opacity * 100.0))),
+            ("strokeStyleContent", content),
             ("strokeStyleResolution", Value::Double(f64::from(DPI))),
         ],
     )
 }
+
+/// The half of the extent of a box `size` (width and height) along a line turned `angle` (radians)
+/// through its middle: how far from its middle the line meets its edge.
+fn half_extent(angle: f32, [w, h]: [f32; 2]) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    // the turn folded into the first quarter
+    let mut a = angle % TAU;
+    if a < 0.0 {
+        a += TAU;
+    }
+    if a > FRAC_PI_2 {
+        a = if a <= PI {
+            PI - a
+        } else if a <= PI + FRAC_PI_2 {
+            a - PI
+        } else {
+            TAU - a
+        };
+    }
+    let across = (w * 0.5) / a.cos().abs();
+    let up = (h * 0.5) / a.sin().abs();
+    across.min(up)
+}
+
+/// A gradient as a gradient fill's settings (`GdFl`, or a stroke's gradient content) for a shape
+/// whose path's bounds are `size`: no dither, smooth, its angle (degrees, counterclockwise), linear
+/// or radial, aligned with the layer, its scale (its length over the bounds' extent along it: the
+/// whole extent for a linear one, half of it for a radial one), and its stops: the colours at 8
+/// bits, the opacities, each at its place over 4096, midpoints at 50.
+fn gradient_fill(g: &PsdGradient, size: [f32; 2]) -> Vec<(&'static str, Value)> {
+    let (dx, dy) = (g.end[0] - g.start[0], g.end[1] - g.start[1]);
+    let turn = dy.atan2(dx);
+    let angle = if turn.is_finite() { -turn * 180.0 / 3.141_592_5 } else { 0.0 };
+    let extent = half_extent(turn, size) * if g.radial { 1.0 } else { 2.0 };
+    let scale = dx.hypot(dy) / extent.max(1.192_092_9e-7) * 100.0;
+    let byte = |v: f32| -> f64 {
+        if v <= 0.0 {
+            0.0
+        } else if v >= 1.0 {
+            255.0
+        } else {
+            f64::from((v * 255.0).trunc())
+        }
+    };
+    let place = |at: f32| Value::Long((at * 4096.0) as i32);
+    let colours = g
+        .stops
+        .iter()
+        .map(|([r, gr, b, _], at)| {
+            let clr = vec![
+                ("Rd  ", Value::Double(byte(*r))),
+                ("Grn ", Value::Double(byte(*gr))),
+                ("Bl  ", Value::Double(byte(*b))),
+            ];
+            Value::Class(
+                "Clrt",
+                vec![
+                    ("Clr ", Value::Class("RGBC", clr)),
+                    ("Type", Value::Enum("Clry", "UsrS")),
+                    ("Lctn", place(*at)),
+                    ("Mdpn", Value::Long(50)),
+                ],
+            )
+        })
+        .collect();
+    let opacities = g
+        .stops
+        .iter()
+        .map(|([.., a], at)| {
+            Value::Class(
+                "TrnS",
+                vec![
+                    ("Opct", Value::Unit(b"#Prc", f64::from(a.clamp(0.0, 1.0) * 100.0))),
+                    ("Lctn", place(*at)),
+                    ("Mdpn", Value::Long(50)),
+                ],
+            )
+        })
+        .collect();
+    let finite = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
+    vec![
+        ("Dthr", Value::Bool(false)),
+        ("gradientsInterpolationMethod", Value::Enum("gradientInterpolationMethodType", "Smoo")),
+        ("Angl", Value::Unit(b"#Ang", finite(angle))),
+        ("Type", Value::Enum("GrdT", if g.radial { "Rdl " } else { "Lnr " })),
+        ("Algn", Value::Bool(true)),
+        ("Scl ", Value::Unit(b"#Prc", finite(scale))),
+        (
+            "Grad",
+            Value::Named(
+                GRADIENT_NAME,
+                "Grdn",
+                vec![
+                    ("Nm  ", Value::Text(GRADIENT_NAME.to_owned())),
+                    ("GrdF", Value::Enum("GrdF", "CstS")),
+                    ("Intr", Value::Double(4096.0)),
+                    ("Clrs", Value::List(colours)),
+                    ("Trns", Value::List(opacities)),
+                ],
+            ),
+        ),
+    ]
+}
+
+/// The name a written gradient goes by.
+const GRADIENT_NAME: &str = "Custom";
 
 /// A whole number as a long.
 fn long(v: u32) -> Value {

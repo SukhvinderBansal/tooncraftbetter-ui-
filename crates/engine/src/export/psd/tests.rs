@@ -896,3 +896,62 @@ fn the_files_text_engine_data_has_every_font_once_and_an_entry_a_text_layer() {
     let glyphs = e.at(&["1", "0", "0", "1"]).list();
     assert!(glyphs.iter().any(|g| g.get("0") == &Ed::Text("\u{2029}".into())));
 }
+
+#[test]
+fn a_gradients_extent_folds_its_turn_into_the_first_quarter_and_meets_the_nearer_side() {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    // along the width or the height: half of it
+    assert!(close(half_extent(0.0, [8.0, 4.0]), 4.0));
+    assert!(close(half_extent(FRAC_PI_2, [8.0, 4.0]), 2.0));
+    assert!(close(half_extent(-FRAC_PI_2, [8.0, 4.0]), 2.0));
+    assert!(close(half_extent(PI, [8.0, 4.0]), 4.0));
+    // corner to corner of a square: half the diagonal, whichever way
+    let half_diagonal = 4.0 * std::f32::consts::SQRT_2;
+    for turn in [FRAC_PI_4, 3.0 * FRAC_PI_4, -FRAC_PI_4, -3.0 * FRAC_PI_4, 5.0 * FRAC_PI_4 + 2.0 * PI] {
+        assert!(close(half_extent(turn, [8.0, 8.0]), half_diagonal), "{turn}");
+    }
+    // a wide box at 45 degrees: the top and bottom come first
+    assert!(close(half_extent(FRAC_PI_4, [100.0, 2.0]), std::f32::consts::SQRT_2));
+    // a line of no box: nothing
+    assert_eq!(half_extent(0.3, [0.0, 0.0]), 0.0);
+}
+
+#[test]
+fn a_gradient_fills_settings_give_its_angle_scale_and_stops() {
+    let g = PsdGradient {
+        radial: false,
+        stops: vec![([1.0, 0.0, 0.0, 1.0], 0.0), ([0.0, 0.0, 1.0, 0.25], 1.0)],
+        start: [0.0, 10.0],
+        end: [10.0, 0.0],
+    };
+    let items = gradient_fill(&g, [10.0, 10.0]);
+    let get = |k: &str| items.iter().find(|(key, _)| *key == k).map(|(_, v)| v.clone()).unwrap();
+    // up and right on the page: 45 degrees counterclockwise; corner to corner: 100 %
+    let Value::Unit(_, angle) = get("Angl") else { panic!() };
+    let Value::Unit(_, scale) = get("Scl ") else { panic!() };
+    assert!((angle - 45.0).abs() < 1e-3 && (scale - 100.0).abs() < 1e-3, "{angle} {scale}");
+    // radial: the same line twice the scale (measured against half the extent)
+    let Value::Unit(_, radial) = gradient_fill(&PsdGradient { radial: true, ..g.clone() }, [10.0, 10.0])
+        .into_iter()
+        .find(|(k, _)| *k == "Scl ")
+        .map(|(_, v)| v)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!((radial - 200.0).abs() < 1e-3);
+    // a box of nothing: the scale stays finite
+    let Value::Unit(_, flat) =
+        gradient_fill(&g, [0.0, 0.0]).into_iter().find(|(k, _)| *k == "Scl ").map(|(_, v)| v).unwrap()
+    else {
+        panic!()
+    };
+    assert!(flat.is_finite());
+    // the stops' opacities in percent
+    let Value::Named(name, class, grad) = get("Grad") else { panic!() };
+    assert_eq!((name, class), (GRADIENT_NAME, "Grdn"));
+    let Some((_, Value::List(opacities))) = grad.iter().find(|(k, _)| *k == "Trns") else { panic!() };
+    let Value::Class(_, last) = &opacities[1] else { panic!() };
+    assert_eq!(last[0], ("Opct", Value::Unit(b"#Prc", 25.0)));
+}

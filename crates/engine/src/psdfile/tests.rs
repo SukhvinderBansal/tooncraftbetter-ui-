@@ -235,7 +235,7 @@ fn psd_corpus_reads() {
 
 #[test]
 fn our_live_text_smart_objects_shapes_and_timing_read_back() {
-    use crate::export::psd::{PsdLinked, PsdPlaced, PsdShape, PsdStroke, PsdText, PsdTextStyle, Timing};
+    use crate::export::psd::{PsdLinked, PsdPaint, PsdPlaced, PsdShape, PsdStroke, PsdText, PsdTextStyle, Timing};
     let (w, h) = (40u32, 30u32);
     let ink = Raster::new(w, h);
     let text = PsdText {
@@ -274,9 +274,10 @@ fn our_live_text_smart_objects_shapes_and_timing_read_back() {
     let linked = [PsdLinked { id: "FILE-ID".into(), name: "Symbol 1.psd".into(), data: inner.clone() }];
     let shape = PsdShape {
         subpaths: vec![(true, vec![[[10.0, 5.0]; 3], [[30.0, 5.0]; 3], [[20.0, 25.0], [20.0, 25.0], [20.0, 25.0]]])],
-        fill: Some([255.0, 0.0, 51.0]),
+        fill: Some(PsdPaint::Solid([255.0, 0.0, 51.0])),
+        size: [20.0, 20.0],
         stroke: Some(PsdStroke {
-            colour: [0.0, 0.0, 255.0],
+            paint: PsdPaint::Solid([0.0, 0.0, 255.0]),
             opacity: 0.5,
             width: 3.0,
             cap: crate::brush::LineCap::Round,

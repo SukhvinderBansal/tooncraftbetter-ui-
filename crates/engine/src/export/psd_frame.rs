@@ -27,8 +27,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::psd::{
-    PsdFile, PsdKind, PsdLayer, PsdLinked, PsdPlaced, PsdShape, PsdStroke, PsdText, PsdTextStyle, PsdTimeline, Timing,
-    psd_file,
+    PsdFile, PsdGradient, PsdKind, PsdLayer, PsdLinked, PsdPaint, PsdPlaced, PsdShape, PsdStroke, PsdText,
+    PsdTextStyle, PsdTimeline, Timing, psd_file,
 };
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
@@ -142,6 +142,7 @@ enum Part {
     Placed(Raster, Box<PsdPlaced>),
     Solid([u8; 3]),
     Shape(PsdShape),
+    Shaped(Raster, Box<PsdShape>),
     Start { open: bool, scene: bool },
     End,
 }
@@ -197,6 +198,7 @@ fn write(
                 Part::Placed(r, p) => PsdKind::Placed(r, p),
                 Part::Solid(c) => PsdKind::Solid(*c),
                 Part::Shape(shape) => PsdKind::Shape(shape),
+                Part::Shaped(r, shape) => PsdKind::Shaped(r, shape),
                 Part::Start { open, scene } => PsdKind::GroupStart { open: *open, scene: *scene },
                 Part::End => PsdKind::GroupEnd,
             },
@@ -511,6 +513,14 @@ impl Walk<'_> {
                 PsdPlaced { file, layer: self.job.src.ids.uuid(Kind::Object, l.id), corners: corners(m, size), size };
             return Some(Part::Placed(self.placed(&l.pixels, world), Box::new(placed)));
         }
+        // a path layer: its pixels with its path, fill and stroke
+        if let Some(art) = l.path.as_ref() {
+            if self.job.settings.rasterize_vectors {
+                return None;
+            }
+            let shape = psd_shape(&art.shape_at(&l.keyframes, local), m);
+            return Some(Part::Shaped(self.placed(&l.pixels, world), Box::new(shape)));
+        }
         let art = l.text.as_ref().filter(|_| !self.job.settings.rasterize_text)?;
         let text = live_text(art, l, local, m)?;
         Some(Part::Text(self.placed(&l.pixels, world), Box::new(text)))
@@ -664,8 +674,33 @@ fn live_text(art: &TextArt, l: &DrawingLayer, local: i64, m: Affine) -> Option<P
     })
 }
 
+/// What paint `p` lays in a PSD, where `m` puts its shape on the canvas: its colour (0..255 a
+/// part), or its gradient with its line on the canvas; none when it shows nothing (clear, or a
+/// gradient whose stops are all clear).
+fn psd_paint(p: &crate::vector::Paint, m: Affine) -> Option<PsdPaint> {
+    if p.is_none() {
+        return None;
+    }
+    if let Some(g) = p.gradient() {
+        if !g.stops.iter().any(|s| s.colour.a > 0.0) {
+            return None;
+        }
+        let at = |v: crate::geom::Vec2| {
+            let q = m.apply(v);
+            [q.x, q.y]
+        };
+        return Some(PsdPaint::Gradient(PsdGradient {
+            radial: g.kind == crate::vector::gradient::GradientKind::Radial,
+            stops: g.stops.iter().map(|s| ([s.colour.r, s.colour.g, s.colour.b, s.colour.a], s.at)).collect(),
+            start: at(g.start),
+            end: at(g.end),
+        }));
+    }
+    p.colour().map(|c| PsdPaint::Solid([c.r, c.g, c.b].map(|v| v.clamp(0.0, 1.0) * 255.0)))
+}
+
 /// A vector shape as a PSD keeps it, where `m` puts it on the canvas: its path's points and
-/// controls, its fill's colour and its stroke (its width scaled with `m`).
+/// controls, its fill and its stroke (its width scaled with `m`), and its path's size there.
 fn psd_shape(shape: &crate::vector::VectorShape, m: Affine) -> PsdShape {
     let at = |p: crate::geom::Vec2| {
         let q = m.apply(p);
@@ -683,21 +718,37 @@ fn psd_shape(shape: &crate::vector::VectorShape, m: Affine) -> PsdShape {
             (sp.closed, points)
         })
         .collect();
-    let rgb = |c: crate::colour::Rgba| [c.r, c.g, c.b].map(|v| v.clamp(0.0, 1.0) * 255.0);
-    let fill = (!shape.fill.is_none()).then(|| shape.fill.colour()).flatten().map(rgb);
+    let fill = psd_paint(&shape.fill, m);
     let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
-    let stroke =
-        (!shape.stroke.is_none() && shape.stroke_width > 0.0).then(|| shape.stroke.colour()).flatten().map(|c| {
-            PsdStroke {
-                colour: rgb(c),
-                opacity: c.a.clamp(0.0, 1.0),
-                width: shape.stroke_width * if scale.is_finite() { scale } else { 1.0 },
-                cap: shape.cap,
-                join: shape.join,
-                align: shape.align,
-            }
-        });
-    PsdShape { subpaths, fill, stroke }
+    let stroke = psd_paint(&shape.stroke, m).filter(|_| shape.stroke_width > 0.0).map(|paint| PsdStroke {
+        paint,
+        opacity: shape.stroke.colour().map_or(1.0, |c| c.a.clamp(0.0, 1.0)),
+        width: shape.stroke_width * if scale.is_finite() { scale } else { 1.0 },
+        cap: shape.cap,
+        join: shape.join,
+        align: shape.align,
+    });
+    // the path's bounds on the canvas
+    let points: Vec<crate::geom::Vec2> = shape
+        .subpaths
+        .iter()
+        .flat_map(|s| s.flatten(crate::vector::path::FLATNESS))
+        .map(|p| m.apply(p))
+        .filter(|p| p.is_finite())
+        .collect();
+    let size = match points.first() {
+        Some(first) => {
+            let (lo, hi) = points.iter().fold((*first, *first), |(lo, hi), p| {
+                (
+                    crate::geom::Vec2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    crate::geom::Vec2::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            });
+            [hi.x - lo.x, hi.y - lo.y]
+        }
+        None => [0.0; 2],
+    };
+    PsdShape { subpaths, fill, stroke, size }
 }
 
 #[cfg(test)]

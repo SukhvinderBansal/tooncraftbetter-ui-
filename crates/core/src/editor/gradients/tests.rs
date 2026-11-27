@@ -7,6 +7,7 @@ use tooncraft_engine::vector::{Paint, VectorShape};
 
 use super::*;
 use crate::editor::Viewport;
+use crate::editor::effects::EffectRowKind;
 
 const BLUE: Rgba = Rgba::new(0.0, 0.0, 1.0, 1.0);
 const RED: Rgba = Rgba::new(1.0, 0.0, 0.0, 1.0);
@@ -201,7 +202,8 @@ fn swapping_swatches_swaps_a_gradient_whole_and_wells_show_its_colours() {
     let (mut e, id) = editor();
     e.set_colour(RED);
     assert!(e.set_colour_kind(ColourKind::Linear));
-    assert_eq!(e.well_gradient(true), vec![0xFF0000, 0x000000]);
+    let shown: Vec<(u32, f32)> = e.well_gradient(true).iter().map(|s| (s.colour, s.alpha)).collect();
+    assert_eq!(shown, vec![(0xFF0000, 1.0), (0x000000, 1.0)]);
     assert!(e.well_gradient(false).is_empty());
     e.swap_colours();
     assert!(e.path_paint(id, true).unwrap().gradient().is_some());
@@ -226,4 +228,77 @@ fn a_new_shapes_fill_takes_a_gradient_and_its_new_stop_takes_the_colour_picked()
     s.set_colour(0xF2_C9_4C);
     let f = s.colour_fill().unwrap();
     assert_eq!(f.stops[1].colour, 0xF2C94C, "{:?}", f.stops);
+}
+
+#[test]
+fn a_swatchs_gradient_goes_into_the_slot_its_kind_and_line_kept_or_gives_its_first_colour() {
+    use tooncraft_engine::palette::Swatch;
+    use tooncraft_engine::vector::gradient::Stop;
+    let (mut e, id) = editor();
+    let green = Rgba::new(0.0, 1.0, 0.0, 0.5);
+    let three = vec![Stop { colour: RED, at: 0.0 }, Stop { colour: green, at: 0.6 }, Stop { colour: BLUE, at: 1.0 }];
+    // the slot holds a colour: a new linear gradient across the path's bounds, one undo step
+    e.take_swatch(&Swatch::of_gradient(three.clone()));
+    let g = fill(&e, id).gradient().unwrap();
+    assert_eq!((g.kind, g.start, g.end), (GradientKind::Linear, Vec2::new(20.0, 20.0), Vec2::new(60.0, 60.0)));
+    assert_eq!(g.stops, three);
+    assert!(e.undo());
+    assert_eq!(fill(&e, id), Paint::Colour(BLUE));
+    // the slot holds a radial gradient, its last stop selected: the stops replaced, its kind and
+    // line kept, the selection kept within the new stops
+    assert!(e.set_colour_kind(ColourKind::Radial));
+    e.add_gradient_stop(0.5);
+    e.select_gradient_stop(2);
+    let before = fill(&e, id).gradient().unwrap();
+    let two = vec![Stop { colour: green, at: 0.0 }, Stop { colour: RED, at: 1.0 }];
+    e.take_swatch(&Swatch::of_gradient(two.clone()));
+    let g = fill(&e, id).gradient().unwrap();
+    assert_eq!((g.kind, g.start, g.end, &g.stops), (GradientKind::Radial, before.start, before.end, &two));
+    assert_eq!(e.colour_fill().unwrap().selected, 1);
+    // a colour swatch while it shows a gradient: the selected stop takes it, its alpha kept
+    e.take_swatch(&Swatch::new(BLUE));
+    assert_eq!(fill(&e, id).gradient().unwrap().stops[1].colour, BLUE);
+    // the brush takes no gradient: the first stop's colour, opaque
+    e.tap_tool(Tool::Brush);
+    e.take_swatch(&Swatch::of_gradient(two));
+    assert_eq!(e.colour(), Rgba::new(0.0, 1.0, 0.0, 1.0));
+    e.take_swatch(&Swatch::new(Rgba::new(1.0, 0.0, 0.0, 0.25)));
+    assert_eq!(e.colour(), RED);
+}
+
+#[test]
+fn the_picker_closing_on_a_gradient_makes_it_a_recent_one_and_wells_show_its_stops() {
+    let (mut e, id) = editor();
+    // two colours closed on first, newest first
+    e.tap_tool(Tool::Brush);
+    for c in [0x00FF00, 0xFFFF00] {
+        e.set_colour(Rgba::from_rgb_hex(c));
+        e.colour_picker_closed();
+    }
+    e.tap_tool(Tool::Pointer);
+    assert!(e.set_colour_kind(ColourKind::Linear));
+    assert!(e.picker_value().is_gradient());
+    e.colour_picker_closed();
+    // the gradient first, as its stops; it took out the newest colour (a colour matches any
+    // gradient), the older one stays
+    let recent = e.recent();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].stops().len(), 2);
+    assert_eq!((recent[0].rgb_hex(), recent[1].rgb_hex()), (0x0000FF, 0x00FF00));
+    // the Fill well's picker closing adds what it shows too, and goes back to the brush
+    assert!(e.edit_path_colour(false));
+    e.add_gradient_stop(0.5);
+    e.colour_picker_closed();
+    assert_eq!(e.recent()[0].stops().len(), 3);
+    assert_eq!(e.recent()[1].stops().len(), 2);
+    assert!(e.colour_target.is_none());
+    // the Path Style card's Fill well carries the stops, its colour the first stop's
+    let cards = e.path_cards();
+    let style = cards.iter().find(|c| c.title == "Path Style").unwrap();
+    let EffectRowKind::Colour { r, b, stops, .. } = &style.rows[0].kind else { panic!() };
+    assert_eq!((*r, *b, stops.len()), (0.0, 1.0, 3));
+    assert_eq!(stops[2], GradientStopView { colour: 0x000000, alpha: 1.0, at: 1.0 });
+    let EffectRowKind::Colour { stops, .. } = &style.rows[1].kind else { panic!() };
+    assert!(stops.is_empty());
+    assert!(fill(&e, id).gradient().is_some());
 }

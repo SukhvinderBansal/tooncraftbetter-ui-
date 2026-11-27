@@ -7,8 +7,7 @@
 use std::path::Path;
 
 use serde_json::Value;
-use tooncraft_engine::colour::Rgba;
-use tooncraft_engine::palette::{self, LibraryFile, Palette};
+use tooncraft_engine::palette::{self, LibraryFile, Palette, Swatch};
 use tooncraft_engine::projfile;
 
 use crate::colours::ColourTab;
@@ -261,8 +260,8 @@ pub fn share_file_name(name: &str) -> String {
 /// What the palette folder holds, as read.
 pub struct Kept {
     pub library: PaletteLibrary,
-    /// The recent colours, newest first (none when nothing was kept yet).
-    pub recent: Option<Vec<Rgba>>,
+    /// The recent colours (or gradients' stops), newest first (none when nothing was kept yet).
+    pub recent: Option<Vec<Swatch>>,
     pub tab: Option<ColourTab>,
 }
 
@@ -274,7 +273,7 @@ fn read_json(path: &Path) -> Option<Value> {
 /// file can't be read); palettes the library names but whose files are gone are skipped, and ours
 /// are always there (as they were, at the end, when missing).
 pub fn load(dir: &Path) -> Kept {
-    let recent = read_json(&dir.join(file_name(RECENT_ID))).as_ref().and_then(palette::read).map(|p| p.colours());
+    let recent = read_json(&dir.join(file_name(RECENT_ID))).as_ref().and_then(palette::read).map(|p| p.swatches());
     let tab = read_json(&dir.join(PICKER_FILE))
         .and_then(|v| v.get("tab").and_then(Value::as_str).and_then(ColourTab::from_key));
     let Some(lib) = read_json(&dir.join(LIBRARY_FILE)).as_ref().and_then(palette::read_library) else {
@@ -332,10 +331,10 @@ pub fn remove_palette(dir: &Path, id: &str) -> std::io::Result<()> {
     }
 }
 
-/// Writes the recent colours (newest first) as a palette file.
-pub fn save_recent(dir: &Path, colours: &[Rgba]) -> std::io::Result<()> {
+/// Writes the recent colours and gradients (newest first) as a palette file.
+pub fn save_recent(dir: &Path, colours: &[Swatch]) -> std::io::Result<()> {
     let mut p = Palette::new(RECENT_ID, RECENT_NAME);
-    p.slots = colours.iter().take(p.capacity).map(|&c| Some(palette::Swatch::new(c))).collect();
+    p.slots = colours.iter().take(p.capacity).map(|c| Some(c.clone())).collect();
     save_palette(dir, &p)
 }
 
@@ -355,6 +354,7 @@ pub fn save_all(dir: &Path, lib: &PaletteLibrary) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tooncraft_engine::colour::Rgba;
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("tooncraft-palettes-{name}-{}", std::process::id()));
@@ -463,7 +463,7 @@ mod tests {
         lib.get_mut(i).unwrap().set(2, Rgba::from_rgb_hex(0xABCDEF));
         lib.rename(i, "Mine");
         save_all(&dir, &lib).unwrap();
-        save_recent(&dir, &[Rgba::from_rgb_hex(0x010203), Rgba::WHITE]).unwrap();
+        save_recent(&dir, &[Swatch::new(Rgba::from_rgb_hex(0x010203)), Swatch::new(Rgba::WHITE)]).unwrap();
         save_tab(&dir, ColourTab::Values).unwrap();
         assert!(dir.join(LIBRARY_FILE).exists());
         let again = load(&dir);

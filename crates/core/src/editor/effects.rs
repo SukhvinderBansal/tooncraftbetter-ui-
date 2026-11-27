@@ -205,13 +205,16 @@ pub enum EffectRowKind {
     Toggle {
         on: bool,
     },
-    /// A colour well (straight alpha); `alpha` says whether its picker offers alpha.
+    /// A colour well (straight alpha); `alpha` says whether its picker offers alpha; `stops` a
+    /// gradient's (drawn evenly spaced across the well at 45°, the colour then its first stop's),
+    /// none for one colour.
     Colour {
         r: f32,
         g: f32,
         b: f32,
         a: f32,
         alpha: bool,
+        stops: Vec<super::gradients::GradientStopView>,
     },
     /// A list to pick from, showing the picked one.
     Choice {
@@ -306,7 +309,7 @@ pub(super) fn button(control: EffectControl, label: &str, fill: u32, ink: u32) -
 }
 
 pub(super) fn colour(control: EffectControl, label: &str, c: Rgba, alpha: bool) -> EffectRow {
-    row(control, label, EffectRowKind::Colour { r: c.r, g: c.g, b: c.b, a: c.a, alpha })
+    row(control, label, EffectRowKind::Colour { r: c.r, g: c.g, b: c.b, a: c.a, alpha, stops: Vec::new() })
 }
 
 /// The rows of the card of an effect whose settings at the frame shown are `k`.

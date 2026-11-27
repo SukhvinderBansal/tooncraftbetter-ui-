@@ -218,7 +218,8 @@ pub struct Thumbnail {
 }
 
 /// The colour picker's state: both swatches, the picker's hue, saturation and brightness, and the
-/// recent colours (newest first), colours as `0xRRGGBB`.
+/// recent colours (newest first), colours as `0xRRGGBB`; beside them each recent one's gradient
+/// stops (none for a colour; a gradient's colour is its first stop's).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ColourState {
     pub primary: u32,
@@ -227,6 +228,7 @@ pub struct ColourState {
     pub saturation: f32,
     pub brightness: f32,
     pub recent: Vec<u32>,
+    pub recent_stops: Vec<Vec<editor::gradients::GradientStopView>>,
 }
 
 /// `0xRRGGBB` from hue (degrees), saturation and brightness (0..1).
@@ -1215,6 +1217,7 @@ impl Session {
                 saturation,
                 brightness,
                 recent: e.recent().iter().map(|c| c.rgb_hex()).collect(),
+                recent_stops: e.recent().iter().map(|c| editor::gradients::stop_views(c.stops())).collect(),
             }
         })
     }

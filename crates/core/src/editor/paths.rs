@@ -423,6 +423,23 @@ impl Editor {
             Some(KeyValue::Other(v)) => path_layer::fill_value_colour(&v).unwrap_or(clear),
             _ => clear,
         };
+        // a well: the colour, or a gradient's stops (the colour then its first stop's)
+        let well = |control, label: &str, id: &str| {
+            let mut row = colour(control, label, paint(id), true);
+            let gradient = match value(id) {
+                Some(KeyValue::Other(v)) => Paint::read(Some(&v)).gradient(),
+                _ => None,
+            };
+            if let Some(g) = gradient
+                && let Some(first) = g.stops.first()
+                && let EffectRowKind::Colour { r, g: green, b, a, stops, .. } = &mut row.kind
+            {
+                let c = first.colour;
+                (*r, *green, *b, *a) = (c.r, c.g, c.b, c.a);
+                *stops = super::gradients::stop_views(&g.stops);
+            }
+            row
+        };
         let most = self.path_size_most();
         // the first point selected shows its radius (with none selected, every point takes a
         // change: the first one's shows)
@@ -461,8 +478,8 @@ impl Editor {
                 id: l.id,
                 title: "Path Style".to_owned(),
                 rows: vec![
-                    colour(C::PathFill, "Fill", paint(path_layer::FILL), true),
-                    colour(C::PathStroke, "Stroke", paint(path_layer::STROKE), true),
+                    well(C::PathFill, "Fill", path_layer::FILL),
+                    well(C::PathStroke, "Stroke", path_layer::STROKE),
                     slider(C::PathStrokeWidth, "Stroke Width", width, (0.0, most), Format::Px(1)),
                     choice(C::PathAlignment, "Stroke Alignment", &ALIGNMENTS, align),
                     choice(C::PathCap, "Cap Style", &CAPS, cap),
@@ -843,7 +860,10 @@ mod tests {
         assert_eq!(titles, ["", "Path Style", "Trim"]);
         let labels: Vec<&str> = c[1].1.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["Fill", "Stroke", "Stroke Width", "Stroke Alignment", "Cap Style", "Join Style"]);
-        assert_eq!(c[1].1[0].1, EffectRowKind::Colour { r: 0.0, g: 0.0, b: 1.0, a: 1.0, alpha: true });
+        assert_eq!(
+            c[1].1[0].1,
+            EffectRowKind::Colour { r: 0.0, g: 0.0, b: 1.0, a: 1.0, alpha: true, stops: Vec::new() }
+        );
         assert!(matches!(c[1].1[1].1, EffectRowKind::Colour { a, .. } if a == 0.0));
         assert!(matches!(&c[1].1[3].1, EffectRowKind::Choice { chosen: 1, options } if options[0] == "Inside"));
         assert!(matches!(&c[2].1[1].1, EffectRowKind::Slider { value, text, .. } if *value == 1.0 && text == "100%"));

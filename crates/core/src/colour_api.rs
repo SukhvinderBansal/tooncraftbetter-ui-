@@ -5,9 +5,10 @@
 use std::path::PathBuf;
 
 use tooncraft_engine::colour::Rgba;
-use tooncraft_engine::palette;
+use tooncraft_engine::palette::{self, Swatch};
 
 use crate::colours::{self, ColourTab, ValueChange, ValueKind, ValueSlider, Wheel, WheelLayout, WheelPart};
+use crate::editor::gradients::{GradientStopView, stop_views};
 use crate::palettes::{self, PaletteAction, PaletteError, PaletteLibrary};
 use crate::{Phase, Session, State, Tool};
 
@@ -20,7 +21,7 @@ pub(crate) struct Picker {
     wheel: Option<WheelPart>,
     dir: Option<PathBuf>,
     /// The recent colours as last kept.
-    kept_recent: Vec<u32>,
+    kept_recent: Vec<Swatch>,
 }
 
 impl Default for Picker {
@@ -35,11 +36,14 @@ impl Default for Picker {
     }
 }
 
-/// A palette as the picker shows it: its name and its slots (`0xRRGGBB` or empty).
+/// A palette as the picker shows it: its name, its slots (`0xRRGGBB` or empty; a gradient's first
+/// colour) and beside them each slot's gradient stops (none for a colour or an empty slot; drawn
+/// evenly spaced from the cell's top left corner to its bottom right).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PaletteView {
     pub name: String,
     pub slots: Vec<Option<u32>>,
+    pub stops: Vec<Vec<GradientStopView>>,
     pub current: bool,
 }
 
@@ -55,7 +59,9 @@ pub struct ColourPickerView {
 fn palette_view(p: &palette::Palette, current: bool) -> PaletteView {
     let mut slots = p.slot_colours();
     slots.resize(palette::CAPACITY.max(slots.len()), None);
-    PaletteView { name: p.name.clone(), slots, current }
+    let mut stops: Vec<Vec<GradientStopView>> = p.slot_stops().iter().map(|s| stop_views(s)).collect();
+    stops.resize(slots.len(), Vec::new());
+    PaletteView { name: p.name.clone(), slots, stops, current }
 }
 
 fn index(i: u32) -> usize {
@@ -64,7 +70,7 @@ fn index(i: u32) -> usize {
 
 /// Keeps the recent colours in the palette folder, if they changed since they were last kept.
 pub(crate) fn keep_recent(st: &mut State) {
-    let now: Vec<u32> = st.editor.recent_kept().iter().map(|c| c.rgb_hex()).collect();
+    let now = st.editor.recent_kept().to_vec();
     if now == st.picker.kept_recent {
         return;
     }
@@ -112,7 +118,7 @@ impl Session {
             }
             st.picker.palettes = kept.library;
             st.picker.tab = kept.tab.unwrap_or(ColourTab::Classic);
-            st.picker.kept_recent = st.editor.recent_kept().iter().map(|c| c.rgb_hex()).collect();
+            st.picker.kept_recent = st.editor.recent_kept().to_vec();
             if first && let Err(e) = palettes::save_all(&dir, &st.picker.palettes) {
                 log::warn!("keeping the palettes in {}: {e}", dir.display());
             }
@@ -128,7 +134,12 @@ impl Session {
                 tab: st.picker.tab,
                 hex: palette::hex_text(st.editor.colour().rgb_hex()),
                 palette: lib.current().map_or_else(
-                    || PaletteView { name: String::new(), slots: vec![None; palette::CAPACITY], current: true },
+                    || PaletteView {
+                        name: String::new(),
+                        slots: vec![None; palette::CAPACITY],
+                        stops: vec![Vec::new(); palette::CAPACITY],
+                        current: true,
+                    },
                     |p| palette_view(p, true),
                 ),
                 current_palette: u32::try_from(current).unwrap_or(0),
@@ -238,20 +249,18 @@ impl Session {
         })
     }
 
-    /// A tap on slot `slot` of palette `palette`: a colour there becomes the colour; an empty slot
-    /// takes the colour.
-    ///
-    /// The recent colours take taps too, through [`Session::set_colour`]: they are never changed
-    /// by hand.
+    /// A tap on slot `slot` of palette `palette`: a colour there becomes the colour, a gradient
+    /// goes to a path layer's stroke or fill (else its first colour becomes the colour); an empty
+    /// slot takes what the picker shows (a gradient's stops while it shows one).
     pub fn tap_palette_slot(&self, palette: u32, slot: u32) {
         self.with(|st| {
             let (i, k) = (index(palette), index(slot));
-            let colour = st.editor.colour();
+            let value = st.editor.picker_value();
             let Some(p) = st.picker.palettes.get_mut(i) else { return };
-            match p.colour(k) {
-                Some(c) => st.editor.set_colour(c),
+            match p.swatch(k).cloned() {
+                Some(s) => st.editor.take_swatch(&s),
                 None => {
-                    if p.set(k, colour) {
+                    if p.put(k, value) {
                         keep_palette(st, i);
                     }
                 }
@@ -259,12 +268,23 @@ impl Session {
         });
     }
 
-    /// Puts the colour in slot `slot` of palette `palette`.
+    /// A tap on recent colour `index` (newest first): taken as a palette's slot is; the recent
+    /// colours are never changed by hand.
+    pub fn tap_recent_colour(&self, index: u32) {
+        self.with(|st| {
+            if let Some(s) = st.editor.recent().get(index as usize).cloned() {
+                st.editor.take_swatch(&s);
+            }
+        });
+    }
+
+    /// Puts what the picker shows (a colour or a gradient's stops) in slot `slot` of palette
+    /// `palette`.
     pub fn set_palette_slot(&self, palette: u32, slot: u32) {
         self.with(|st| {
             let (i, k) = (index(palette), index(slot));
-            let colour = st.editor.colour();
-            if st.picker.palettes.get_mut(i).is_some_and(|p| p.set(k, colour)) {
+            let value = st.editor.picker_value();
+            if st.picker.palettes.get_mut(i).is_some_and(|p| p.put(k, value)) {
                 keep_palette(st, i);
             }
         });
@@ -456,6 +476,55 @@ mod tests {
         assert!(s.select_colour_tab(ColourTab::Pick));
         assert_eq!(s.tool_state().tool, Tool::Pipette);
         assert_eq!(s.colour_picker().tab, ColourTab::Wheel);
+    }
+
+    #[test]
+    fn palettes_and_recent_colours_hold_gradients_kept_between_runs() {
+        use crate::editor::gradients::ColourKind;
+        let dir = std::env::temp_dir().join(format!("tooncraft-colour-gradients-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::with_canvas(400, 300, 24);
+        s.set_palette_folder(dir.to_string_lossy().into_owned());
+        // a hexagon path layer (the colour button bound to its fill) made a gradient
+        s.add_shape(crate::ShapePreset::Hexagon);
+        s.set_colour(0xE5_43_2B);
+        assert!(s.set_colour_kind(ColourKind::Linear));
+        // an empty slot takes the gradient's stops
+        let i = s.add_palette();
+        s.tap_palette_slot(i, 2);
+        let view = &s.palettes()[i as usize];
+        assert_eq!((view.slots[2], view.stops[2].len(), view.stops[0].len()), (Some(0xE5432B), 2, 0));
+        assert_eq!(view.stops.len(), view.slots.len());
+        assert_eq!(s.colour_picker().palette.stops[2].len(), 2);
+        // the picker closing makes it a recent one (its stops beside its first colour)
+        s.colour_picker_closed();
+        let c = s.colour_state();
+        assert_eq!((c.recent.first(), c.recent_stops.first().map(Vec::len)), (Some(&0xE5432B), Some(2)));
+        // the fill made a colour again; the palette's gradient tapped: a linear gradient again
+        assert!(s.set_colour_kind(ColourKind::Solid));
+        assert_eq!(s.colour_fill().unwrap().kind, ColourKind::Solid);
+        s.tap_palette_slot(i, 2);
+        let f = s.colour_fill().unwrap();
+        assert_eq!((f.kind, f.stops.len()), (ColourKind::Linear, 2));
+        // and the recent one: the same
+        assert!(s.set_colour_kind(ColourKind::Solid));
+        s.tap_recent_colour(0);
+        assert_eq!(s.colour_fill().unwrap().kind, ColourKind::Linear);
+        // the brush takes its first colour
+        s.tap_tool(Tool::Brush);
+        s.tap_recent_colour(0);
+        assert_eq!(s.colour_state().primary, 0xE5432B);
+        s.tap_recent_colour(9);
+        // kept as stops in both files
+        let again = Session::new();
+        again.set_palette_folder(dir.to_string_lossy().into_owned());
+        assert_eq!(again.palettes()[0].stops[2].len(), 2);
+        assert_eq!(again.colour_state().recent_stops[0].len(), 2);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("tooncraft.palette.recent.palette")).unwrap()).unwrap();
+        assert_eq!(kept["colors"][0]["rgba"], serde_json::Value::Null);
+        assert_eq!(kept["colors"][0]["gradient"]["c"].as_array().map(Vec::len), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

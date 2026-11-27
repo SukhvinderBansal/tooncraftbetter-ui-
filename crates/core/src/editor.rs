@@ -15,6 +15,7 @@ use tooncraft_engine::layered::{Layered, clip_part, drawing_items, drawing_part,
 use tooncraft_engine::mask::Masking;
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
+use tooncraft_engine::palette::Swatch;
 use tooncraft_engine::playback::{Loop, Player};
 use tooncraft_engine::project::{AnimationLayer, Clip, Drawing, Id, MAX_FPS, MIN_FPS, Project};
 use tooncraft_engine::projfile::{EditState, SceneView};
@@ -489,7 +490,7 @@ pub struct Editor {
     /// last (newest first).
     secondary: Rgba,
     hue: f32,
-    recent: Vec<Rgba>,
+    recent: Vec<Swatch>,
     pub onion: OnionSkin,
     onion_enabled: bool,
     pub looping: Loop,
@@ -1645,40 +1646,56 @@ impl Editor {
         self.secondary = primary;
     }
 
-    /// The recent colours the picker shows, newest first (the first ten of those kept).
-    pub fn recent(&self) -> &[Rgba] {
+    /// The recent colours the picker shows, newest first (the first ten of those kept): colours
+    /// or gradients' stops.
+    pub fn recent(&self) -> &[Swatch] {
         self.recent.get(..RECENT_COLOURS).unwrap_or(&self.recent)
     }
 
     /// Every recent colour kept, newest first (thirty at most).
-    pub fn recent_kept(&self) -> &[Rgba] {
+    pub fn recent_kept(&self) -> &[Swatch] {
         &self.recent
     }
 
     /// The recent colours kept from before (the app's), newest first.
-    pub fn set_recent(&mut self, colours: Vec<Rgba>) {
+    pub fn set_recent(&mut self, colours: Vec<Swatch>) {
         self.recent = colours;
         self.recent.truncate(RECENT_KEPT);
         self.changed();
     }
 
-    /// The colour goes to the front of the recent ones (taken out first if it was there: the
-    /// same at 8 bits a part).
-    fn remember_colour(&mut self) {
-        let c = self.colour();
-        self.recent.retain(|r| r.rgb_hex() != c.rgb_hex());
-        self.recent.insert(0, c);
+    /// `value` goes to the front of the recent ones, the first that matches it taken out first
+    /// (the same at 8 bits a part; a colour and a gradient always match, see [`Swatch::matches`]).
+    fn remember(&mut self, value: Swatch) {
+        if let Some(i) = self.recent.iter().position(|r| r.matches(&value)) {
+            self.recent.remove(i);
+        }
+        self.recent.insert(0, value);
         self.recent.truncate(RECENT_KEPT);
     }
 
-    /// A colour picker closed: the colour it ends on joins the recent ones; one opened for an
-    /// effect's well goes back to the brush's colour.
+    /// The colour goes to the front of the recent ones.
+    fn remember_colour(&mut self) {
+        self.remember(Swatch::new(self.colour()));
+    }
+
+    /// What the picker shows: a path layer's gradient (its stops) while it edits one, else the
+    /// colour.
+    pub(crate) fn picker_value(&self) -> Swatch {
+        match self.slot_gradient() {
+            Some((_, g)) if !g.stops.is_empty() => Swatch::of_gradient(g.stops),
+            _ => Swatch::new(self.colour()),
+        }
+    }
+
+    /// A colour picker closed: what it ends on (a colour or a gradient's stops) joins the recent
+    /// ones, whatever it was opened for; one opened for a well goes back to the brush's colour.
     pub fn colour_picker_closed(&mut self) {
+        self.remember(self.picker_value());
         if self.colour_target.is_some() {
             self.end_effect_colour();
             return;
         }
-        self.remember_colour();
         self.changed();
     }
 

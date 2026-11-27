@@ -4,7 +4,7 @@
 use tooncraft_engine::geom::Vec2;
 
 use crate::Session;
-use crate::editor::gradients::{ColourFill, ColourKind, GradientGizmo};
+use crate::editor::gradients::{ColourFill, ColourKind, GradientGizmo, GradientStopView};
 
 #[uniffi::export]
 impl Session {
@@ -75,9 +75,9 @@ impl Session {
         self.edit(|e| e.gradient_cancel());
     }
 
-    /// The colours a swatch shows for a gradient (`front`: the front swatch, else the back one),
-    /// evenly spaced; none for a plain colour.
-    pub fn well_gradient(&self, front: bool) -> Vec<u32> {
+    /// The stops a swatch shows for a gradient (`front`: the front swatch, else the back one),
+    /// drawn evenly spaced with their alpha; none for a plain colour.
+    pub fn well_gradient(&self, front: bool) -> Vec<GradientStopView> {
         self.edit(|e| e.well_gradient(front))
     }
 }

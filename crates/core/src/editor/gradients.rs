@@ -12,6 +12,7 @@
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::keyframes::KeyValue;
+use tooncraft_engine::palette::Swatch;
 use tooncraft_engine::project::Id;
 use tooncraft_engine::vector::gradient::{Gradient, GradientKind};
 use tooncraft_engine::vector::path::FLATNESS;
@@ -180,6 +181,11 @@ fn stop_view(colour: Rgba, at: f32) -> GradientStopView {
     GradientStopView { colour: colour.rgb_hex(), alpha: colour.a.clamp(0.0, 1.0), at }
 }
 
+/// Stops as the interfaces show them.
+pub(crate) fn stop_views(stops: &[tooncraft_engine::vector::gradient::Stop]) -> Vec<GradientStopView> {
+    stops.iter().map(|s| stop_view(s.colour, s.at)).collect()
+}
+
 /// The share of the way from `a` to `b` point `p` stands for: its distance from `a` over the sum
 /// of its distances from both.
 fn distance_share(p: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -233,7 +239,7 @@ impl Editor {
     }
 
     /// The slot and the gradient it holds, if it holds one.
-    fn slot_gradient(&self) -> Option<(PaintSlot, Gradient)> {
+    pub(super) fn slot_gradient(&self) -> Option<(PaintSlot, Gradient)> {
         let s = self.gradient_slot()?;
         Some((s, self.path_gradient(s.id, s.stroke)?))
     }
@@ -299,6 +305,36 @@ impl Editor {
             }
         };
         self.set_slot_paint_once(s, next)
+    }
+
+    /// A palette's or the recent colours' swatch tapped: a colour becomes the colour (the selected
+    /// stop's, while the picker shows a gradient); a gradient's stops go into the slot when it
+    /// takes gradients (in place of the stops of the gradient it holds, its kind and line kept;
+    /// else as a new linear gradient across the path's bounds, one undo step), else its first
+    /// stop's colour becomes the colour.
+    pub fn take_swatch(&mut self, swatch: &Swatch) {
+        if swatch.is_gradient()
+            && let Some(s) = self.gradient_slot()
+        {
+            let paint = self.path_paint(s.id, s.stroke).unwrap_or_default();
+            let g = match paint.gradient() {
+                Some(g) => Gradient { stops: swatch.stops().to_vec(), ..g },
+                None => {
+                    let (origin, size) = self.path_rect(s.id);
+                    Gradient {
+                        kind: GradientKind::Linear,
+                        stops: swatch.stops().to_vec(),
+                        start: origin,
+                        end: origin + size,
+                    }
+                }
+            };
+            self.set_slot_paint_once(s, Paint::of_gradient(&g));
+            self.changed();
+            return;
+        }
+        // the brush's colour is opaque; a well keeps its own alpha
+        self.set_colour(swatch.colour.with_alpha(1.0));
     }
 
     /// Selects stop `i` of the slot's gradient (the picker then edits its colour).
@@ -491,17 +527,16 @@ impl Editor {
         self.gradient_press.is_some()
     }
 
-    /// The colours a well shows for the slot that holds a gradient (its stops' colours, evenly
-    /// spaced, alpha left out): none for a solid colour. `front`: the colour button's front slot.
-    pub fn well_gradient(&self, front: bool) -> Vec<u32> {
+    /// The colours a well shows for the slot that holds a gradient (its stops' colours with their
+    /// alpha, drawn evenly spaced): none for a solid colour. `front`: the colour button's front
+    /// slot.
+    pub fn well_gradient(&self, front: bool) -> Vec<GradientStopView> {
         let slot = match (self.colour_target, self.colour_bound()) {
             (Some((Well::Path { id, stroke }, _)), _) if front => Some((id, stroke)),
             (None, Some(Bound::Path { id, fill_first })) => Some((id, front != fill_first)),
             _ => None,
         };
-        slot.and_then(|(id, stroke)| self.path_gradient(id, stroke))
-            .map(|g| g.stops.iter().map(|s| s.colour.rgb_hex()).collect())
-            .unwrap_or_default()
+        slot.and_then(|(id, stroke)| self.path_gradient(id, stroke)).map(|g| stop_views(&g.stops)).unwrap_or_default()
     }
 }
 

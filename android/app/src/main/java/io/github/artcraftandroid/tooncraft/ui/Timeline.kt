@@ -89,7 +89,7 @@ import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.rulerNumbersTop
 import io.github.artcraftandroid.tooncraft.core.bottomBarFit
 import io.github.artcraftandroid.tooncraft.core.sceneButtonWidth
-import io.github.artcraftandroid.tooncraft.core.timelineHeaderTitled
+import io.github.artcraftandroid.tooncraft.core.timelineHeaderSided
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.rowsScroll
@@ -968,7 +968,9 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
     val titleStyle = TextStyle(fontSize = units(17f), fontFamily = Look.family)
     val titleW = measurer.measure(tl.sceneName, titleStyle).size.width / LocalDensity.current.density
     val sceneW = sceneButtonWidth(titleW)
-    val laid = remember(w, tl.hasEffects, titleW) { timelineHeaderTitled(w, tl.hasEffects, titleW) }
+    // left-handed, its ends change places
+    val leftHanded = remember(vm.version) { s.appearance().leftHanded }
+    val laid = remember(w, tl.hasEffects, titleW, leftHanded) { timelineHeaderSided(w, tl.hasEffects, titleW, leftHanded) }
     val xs = laid.xs
     // too narrow for its buttons, the header scrolls; popovers point at the buttons where they show
     val scroll = rememberScrollState()

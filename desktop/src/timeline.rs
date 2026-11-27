@@ -1007,7 +1007,9 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     let title = ui.painter().layout_no_wrap(tl.scene_name.clone(), egui::FontId::proportional(17.0), Color32::WHITE);
     let title_w = title.size().x;
     let scene_w = chrome::scene_button_width(title_w);
-    let laid = chrome::timeline_header_titled(header.width(), tl.has_effects, title_w);
+    // left-handed, its ends change places
+    let left_handed = session.appearance().left_handed;
+    let laid = chrome::timeline_header_sided(header.width(), tl.has_effects, title_w, left_handed);
     let xs = laid.xs;
     // too narrow for its buttons, the header scrolls
     let (mut bar, off) = scrolled_bar(ui, &mut state.header_scroll, header, laid.content, "header");

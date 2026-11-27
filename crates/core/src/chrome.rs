@@ -950,13 +950,22 @@ pub fn timeline_header(width: f32, fx: bool) -> BarLayout {
 /// As [`timeline_header`], the scene button [`scene_button_width`] for its title `scene_text` wide.
 #[uniffi::export]
 pub fn timeline_header_titled(width: f32, fx: bool, scene_text: f32) -> BarLayout {
+    timeline_header_sided(width, fx, scene_text, false)
+}
+
+/// As [`timeline_header_titled`]; left-handed (`left_handed`) its ends change places: the eject at
+/// the far left, previous and next at the far right, the groups between keeping their order (play
+/// still kept in the middle). The lefts come in the same order of buttons either way.
+#[uniffi::export]
+pub fn timeline_header_sided(width: f32, fx: bool, scene_text: f32, left_handed: bool) -> BarLayout {
     use BarItem::{Fixed, Gap, Middle};
     let b = HEADER_BUTTON;
-    let mut items = vec![Fixed(b), Fixed(b), Gap];
+    // the middle groups: FX, onion skin and loop; the transport; scene and fps
+    let mut middle = Vec::new();
     if fx {
-        items.push(Fixed(FX_WIDTH));
+        middle.push(Fixed(FX_WIDTH));
     }
-    items.extend([
+    middle.extend([
         Fixed(b),
         Fixed(b),
         Gap,
@@ -967,16 +976,32 @@ pub fn timeline_header_titled(width: f32, fx: bool, scene_text: f32) -> BarLayou
         Fixed(scene_button_width(scene_text)),
         Fixed(TITLES_SPACE),
         Fixed(FPS_WIDTH),
-        Gap,
-        Fixed(b),
     ]);
+    let o = usize::from(fx);
+    let m = middle.len();
+    let (items, first, eject): (Vec<BarItem>, usize, usize) = if left_handed {
+        // eject, gap, the middle, gap, previous and next
+        let mut items = vec![Fixed(b), Gap];
+        items.extend(middle);
+        items.extend([Gap, Fixed(b), Fixed(b)]);
+        (items, 2, 0)
+    } else {
+        // previous and next, gap, the middle, gap, eject
+        let mut items = vec![Fixed(b), Fixed(b), Gap];
+        items.extend(middle);
+        items.extend([Gap, Fixed(b)]);
+        (items, 3, 3 + m + 1)
+    };
     let laid = lay_out_bar(width, &items);
     let at = |i: usize| laid.xs.get(i).copied().unwrap_or(0.0);
+    // previous and next
+    let (prev, next) = if left_handed { (2 + m + 1, 2 + m + 2) } else { (0, 1) };
     // the places in `items` of the buttons in the order the interfaces name them
-    let o = usize::from(fx);
-    let mut xs: Vec<f32> = [0, 1, 3 + o, 4 + o, 6 + o, 7 + o, 8 + o, 10 + o, 12 + o, 14 + o].map(at).to_vec();
+    let mut xs: Vec<f32> = vec![at(prev), at(next)];
+    xs.extend([o, 1 + o, 3 + o, 4 + o, 5 + o, 7 + o, 9 + o].map(|k| at(first + k)));
+    xs.push(at(eject));
     if fx {
-        xs.push(at(3));
+        xs.push(at(first));
     }
     BarLayout { xs, content: laid.content }
 }
@@ -1450,6 +1475,39 @@ mod tests {
         let fx = timeline_header(744.0, true);
         near(&fx.xs, &[(10, 123.0), (2, 174.0), (5, 347.0), (9, 694.0)]);
         assert_eq!((slider_width(744.0), slider_width(1133.0)), (165.0, 206.0));
+    }
+
+    #[test]
+    fn left_handed_the_headers_ends_change_places_and_play_stays_in_the_middle() {
+        for (width, fx) in [(744.0, false), (1133.0, false), (744.0, true), (500.0, true)] {
+            let right = timeline_header_sided(width, fx, SCENE_WIDTH - TITLE_PAD, false);
+            let left = timeline_header_sided(width, fx, SCENE_WIDTH - TITLE_PAD, true);
+            assert_eq!(right, timeline_header(width, fx));
+            assert_eq!(left.content, right.content);
+            let b = HEADER_BUTTON;
+            // the eject at the far left, previous and next at the far right
+            assert_eq!(left.xs[9], 0.0);
+            assert!(
+                (left.xs[0] - (left.content - 2.0 * b)).abs() < 1e-3 && (left.xs[1] - (left.content - b)).abs() < 1e-3
+            );
+            // the middle groups in their order, play where it was (the middle while there is room;
+            // at 500 there is none and everything runs on)
+            if width >= 744.0 {
+                assert_eq!(left.xs[5], right.xs[5], "{width} {fx}");
+            }
+            let order = |l: &BarLayout| {
+                let mut named: Vec<usize> = (2..9).collect();
+                if fx {
+                    named.insert(0, 10);
+                }
+                named.windows(2).all(|w| l.xs[w[0]] < l.xs[w[1]])
+            };
+            assert!(order(&left) && order(&right));
+            // nothing overlaps
+            let mut spans: Vec<(f32, f32)> = left.xs.iter().zip(header_widths(fx)).map(|(x, w)| (*x, x + w)).collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0 + 1e-3), "{spans:?}");
+        }
     }
 
     #[test]

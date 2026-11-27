@@ -29,6 +29,8 @@ pub struct Smoother {
     samples: VecDeque<(Sample, f32)>,
     /// The last smoothed places, the newest last.
     recent: VecDeque<Sample>,
+    /// How many pen samples it has taken.
+    taken: usize,
 }
 
 impl Smoother {
@@ -37,7 +39,7 @@ impl Smoother {
         let s = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.0 };
         let k = s.powf(1.8);
         let window = ((MOST_WINDOW as f32 * k).floor() as usize).clamp(1, MOST_WINDOW);
-        Smoother { k, window, by_speed, samples: VecDeque::new(), recent: VecDeque::new() }
+        Smoother { k, window, by_speed, samples: VecDeque::new(), recent: VecDeque::new(), taken: 0 }
     }
 
     /// How many samples the window holds.
@@ -53,6 +55,7 @@ impl Smoother {
     /// The smoothed sample for pen sample `s`: its place and pressure the window's weighted mean,
     /// the rest (tilt, the way the pen leans, time) its own.
     pub fn add(&mut self, s: Sample) -> Sample {
+        self.taken = self.taken.saturating_add(1);
         if !self.smooths() {
             self.remember(s);
             return s;
@@ -104,6 +107,26 @@ impl Smoother {
     /// more the smoothing), in a third of the window's steps, the pressure easing in; empty when
     /// the line is already there.
     pub fn catch_up(&self, pen: Sample) -> Vec<Sample> {
+        self.curve_to(pen, (self.window / 3).max(1))
+    }
+
+    /// The line's reach to the pen at `pen` shown while the stroke goes on (never laid): once a
+    /// twentieth of the window's samples have come and three smoothed places are known, the end's
+    /// curve in a thirtieth of the window's steps (two at least); before then straight to the pen.
+    pub fn tail(&self, pen: Sample) -> Vec<Sample> {
+        let Some(&from) = self.recent.back() else { return Vec::new() };
+        if Vec2::new(pen.x - from.x, pen.y - from.y).length() <= 1e-3 {
+            return Vec::new();
+        }
+        if self.taken >= self.window / 20 && self.recent.len() > 2 {
+            self.curve_to(pen, (self.window / 30).max(2))
+        } else {
+            vec![pen]
+        }
+    }
+
+    /// From where the smoothing reached to `pen` along the end's curve, in `steps` steps.
+    fn curve_to(&self, pen: Sample, steps: usize) -> Vec<Sample> {
         let Some(&from) = self.recent.back() else { return Vec::new() };
         let start = Vec2::new(from.x, from.y);
         let end = Vec2::new(pen.x, pen.y);
@@ -112,7 +135,6 @@ impl Smoother {
         if length.is_nan() || length <= 1e-3 {
             return Vec::new();
         }
-        let steps = (self.window / 3).max(1);
         let to_pen = gap.normalized_or(Vec2::ZERO);
         // the line's way now, and over its last few places
         let back = |k: usize| self.recent.iter().rev().nth(k).map(|q| Vec2::new(q.x, q.y));
@@ -197,5 +219,28 @@ mod tests {
         assert!((third.pressure - (1.0 - (1.0f32 / 3.0).powf(1.6))).abs() < 0.02, "{}", third.pressure);
         // already there: nothing
         assert!(Smoother::new(0.5, false).catch_up(pen).is_empty());
+    }
+
+    #[test]
+    fn the_shown_reach_to_the_pen_is_straight_at_first_then_the_ends_curve_in_fewer_steps() {
+        // 50 %: a window of 287; its twentieth is 14 samples
+        let (s, _) = run(0.5, false, 1.0, 13);
+        let pen = Sample::new(12.0, 0.0, 1.0);
+        assert_eq!(s.tail(pen), vec![pen], "straight to the pen before a twentieth has come");
+        let (s, out) = run(0.5, false, 1.0, 400);
+        let pen = Sample::new(399.0, 0.0, 1.0);
+        let tail = s.tail(pen);
+        // a thirtieth of the window's steps (9), on the end's curve, ending on the pen
+        assert_eq!(tail.len(), 287 / 30);
+        assert_eq!(tail.last().unwrap().x, 399.0);
+        let curve = s.catch_up(pen);
+        assert!((tail[0].x - curve[curve.len() / 9 - 1].x).abs() < 3.0, "{} {}", tail[0].x, curve[0].x);
+        assert!(tail[0].x > out.last().unwrap().x);
+        // a tenth: a window of 15, still two steps at least
+        let (s, _) = run(0.1, false, 1.0, 100);
+        assert_eq!(s.tail(Sample::new(120.0, 0.0, 1.0)).len(), 2);
+        // at the pen already: nothing
+        let (s, out) = run(0.5, false, 0.0, 50);
+        assert!(s.tail(*out.last().unwrap()).is_empty());
     }
 }

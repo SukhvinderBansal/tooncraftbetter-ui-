@@ -149,6 +149,10 @@ prefs! {
     MergeVectorStrokes = "mergeVectorStrokes", "Merge Vector Brush Strokes If Possible", Kind::Toggle(true);
     MinSmoothing = "minSmoothing", "Minimum Smoothing", percent(0.0);
     OverrideSmoothing = "overrideSmoothing", "Override Smoothing Settings", Kind::Toggle(false);
+    /// While Override Smoothing Settings is on, these stand for every brush's own three.
+    SmoothingShowGap = "smoothingShowGap", "Show Smoothing Gap", Kind::Toggle(false);
+    SmoothingCatchUp = "smoothingCatchUp", "Catch Up When Stroke Ends", Kind::Toggle(true);
+    SmoothingAdjust = "smoothingAdjustWithSpeed", "Adjust With Speed", Kind::Toggle(true);
     FreehandSubpaths = "freehandSubpaths", "Add Subpaths in Freehand Mode", Kind::Toggle(false);
     CreateVectorGroups = "createVectorGroups", "Create Vector Groups", Kind::Toggle(false);
     ClosestBone = "closestBone", "Select the Closest Bone When Dragging", Kind::Toggle(true);

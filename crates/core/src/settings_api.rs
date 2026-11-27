@@ -518,6 +518,10 @@ impl State {
         self.editor.set_double_tap_select(p.on(Pref::DoubleTapSelect));
         self.editor.set_drawing_length(p.number(Pref::DrawingLength) as u32);
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
+        self.editor.set_smoothing_overrides(
+            p.on(Pref::OverrideSmoothing)
+                .then(|| (p.on(Pref::SmoothingShowGap), p.on(Pref::SmoothingCatchUp), p.on(Pref::SmoothingAdjust))),
+        );
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_vector_groups(p.index(Pref::VectorWorkflow) == 1);
         self.editor.set_create_vector_groups(p.on(Pref::CreateVectorGroups));
@@ -579,7 +583,14 @@ impl State {
                 self.editor.set_flip(x, y);
             }
             _ => {
+                let overriding = self.prefs.on(Pref::OverrideSmoothing);
                 if self.prefs.set(p, v) {
+                    // switched on, the overrides start from their defaults each time
+                    if p == Pref::OverrideSmoothing && !overriding {
+                        for o in [Pref::SmoothingShowGap, Pref::SmoothingCatchUp, Pref::SmoothingAdjust] {
+                            self.prefs.reset(o);
+                        }
+                    }
                     self.apply_prefs();
                 }
             }
@@ -647,6 +658,10 @@ impl State {
                 ]);
                 brush.push(item(SettingsControl::PressureCurve, "Pressure Curve", SettingsKind::Disclosure));
                 brush.extend(rows(&[P::MinSmoothing, P::OverrideSmoothing]));
+                // the overrides show under their switch while it is on
+                if self.prefs.on(P::OverrideSmoothing) {
+                    brush.extend(rows(&[P::SmoothingShowGap, P::SmoothingCatchUp, P::SmoothingAdjust]));
+                }
                 let fill = tool_api::fill_rows(&self.editor.fill_settings());
                 let fill_groups = fill
                     .into_iter()
@@ -1321,6 +1336,45 @@ mod tests {
         assert_eq!(r.kind, SettingsKind::Value { text: "1920 x 1080px".into() });
         let r = row(&keyboard, SettingsControl::Shortcut { shortcut: Shortcut::Redo });
         assert_eq!(r.kind, SettingsKind::Keys { text: Some("\u{21E7}\u{2318}Z".into()), recording: false });
+    }
+
+    #[test]
+    fn override_smoothing_shows_its_three_switches_starting_from_their_defaults_each_time() {
+        let s = Session::new();
+        let labels = |s: &Session| {
+            rows(&s.settings_page(SettingsTab::Tools)).iter().map(|r| r.label.clone()).collect::<Vec<_>>()
+        };
+        let kind = |s: &Session, pref: Pref| {
+            row(&s.settings_page(SettingsTab::Tools), SettingsControl::Pref { pref }).kind.clone()
+        };
+        let height = |s: &Session| s.settings_page(SettingsTab::Tools).cards[2].height;
+        let shut = height(&s);
+        assert!(!labels(&s).iter().any(|l| l == "Show Smoothing Gap"));
+        let over = SettingsControl::Pref { pref: Pref::OverrideSmoothing };
+        s.settings_toggle(over, true);
+        let l = labels(&s);
+        let at = l.iter().position(|x| x == "Override Smoothing Settings").unwrap();
+        assert_eq!(l[at + 1..at + 4], ["Show Smoothing Gap", "Catch Up When Stroke Ends", "Adjust With Speed"]);
+        assert_eq!(height(&s), shut + 3.0 * ROW);
+        let on = |on: bool| SettingsKind::Toggle { on };
+        let all =
+            |s: &Session| [Pref::SmoothingShowGap, Pref::SmoothingCatchUp, Pref::SmoothingAdjust].map(|p| kind(s, p));
+        assert_eq!(all(&s), [on(false), on(true), on(true)]);
+        // every stroke's brush takes them in place of its own
+        s.settings_toggle(SettingsControl::Pref { pref: Pref::SmoothingShowGap }, true);
+        s.settings_toggle(SettingsControl::Pref { pref: Pref::SmoothingCatchUp }, false);
+        let b = s.edit(|e| e.stroke_brush());
+        assert_eq!((b.show_gap, b.catch_up, b.adjust_with_speed), (true, false, true));
+        // off: the brush's own again, the rows gone; on again: from the defaults
+        s.settings_toggle(over, false);
+        let own = s.edit(|e| e.brush().clone());
+        let b = s.edit(|e| e.stroke_brush());
+        assert_eq!((b.show_gap, b.catch_up), (own.show_gap, own.catch_up));
+        assert_eq!(height(&s), shut);
+        s.settings_toggle(over, true);
+        assert_eq!(all(&s), [on(false), on(true), on(true)]);
+        let b = s.edit(|e| e.stroke_brush());
+        assert_eq!((b.show_gap, b.catch_up, b.adjust_with_speed), (false, true, true));
     }
 
     #[test]

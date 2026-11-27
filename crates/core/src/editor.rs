@@ -253,6 +253,8 @@ struct Stroke {
     turn: f32,
     /// The symmetry guide's copies of each stamp, in the layer's own pixels (none without it).
     copies: Vec<Affine>,
+    /// The pixels the line's reach to the pen (shown, not laid) covers now.
+    tail: tooncraft_engine::geom::IRect,
 }
 
 /// How long the fill tool's press must last before a drag along changes the threshold (seconds).
@@ -517,6 +519,9 @@ pub struct Editor {
     /// pausing goes back to the frame playback started on (kept in `play_from`).
     drawing_length: u32,
     min_smoothing: f32,
+    /// Settings' Override Smoothing Settings: Show Gap, Catch Up When Stroke Ends and Adjust With
+    /// Speed for every brush in place of its own (none: each brush's own).
+    smoothing_overrides: Option<(bool, bool, bool)>,
     reset_on_pause: bool,
     /// Settings › General › Follow the Camera Layer During Playback.
     follow_camera: bool,
@@ -753,6 +758,7 @@ impl Editor {
             split_drawings: true,
             drawing_length: DEFAULT_DRAWING_LENGTH,
             min_smoothing: 0.0,
+            smoothing_overrides: None,
             reset_on_pause: false,
             follow_camera: true,
             play_from: 1,
@@ -1898,6 +1904,33 @@ impl Editor {
         self.min_smoothing = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.0 };
     }
 
+    /// Settings › Tools › Brush › Override Smoothing Settings: Show Gap, Catch Up When Stroke Ends
+    /// and Adjust With Speed for every brush (none: each brush's own).
+    pub fn set_smoothing_overrides(&mut self, overrides: Option<(bool, bool, bool)>) {
+        self.smoothing_overrides = overrides;
+    }
+
+    /// The brush a stroke lays: the held one with its smoothing at least Settings' least and its
+    /// smoothing switches overridden by Settings' when it says so (a dual brush's second brush
+    /// alike).
+    pub(crate) fn stroke_brush(&self) -> BrushSettings {
+        let mut brush = self.brush().clone();
+        let least = self.min_smoothing;
+        let overrides = self.smoothing_overrides;
+        let fit = |b: &mut BrushSettings| {
+            b.smoothing = b.smoothing.max(least);
+            if let Some((gap, catch_up, by_speed)) = overrides {
+                (b.show_gap, b.catch_up, b.adjust_with_speed) = (gap, catch_up, by_speed);
+            }
+        };
+        fit(&mut brush);
+        // a dual brush's second brush smooths by its own smoothing, held to the same least
+        if let Some(second) = brush.dual.as_mut() {
+            fit(second);
+        }
+        brush
+    }
+
     /// Settings › Effects › Effect Render Quality (0 low … 3 ultra).
     pub fn set_effect_quality(&mut self, quality: usize) {
         let quality = quality.min(tooncraft_engine::effects::render::QUALITY_CAPS.len() - 1);
@@ -2123,12 +2156,7 @@ impl Editor {
         let clip = if target.is_pixel() { self.layer_mask(k) } else { None };
         // a locked transparency keeps the layer's alpha as it is
         let alpha_locked = self.alpha_locked(k);
-        let mut brush = self.brush().clone();
-        brush.smoothing = brush.smoothing.max(self.min_smoothing);
-        // a dual brush's second brush smooths by its own smoothing, held to the same least
-        if let Some(second) = brush.dual.as_mut() {
-            second.smoothing = second.smoothing.max(self.min_smoothing);
-        }
+        let brush = self.stroke_brush();
         let size = brush.size_px(self.brush_size()) / world.scale_factor().max(1e-6);
         let mut held = None;
         let paint = if self.tool == Tool::Smudge {
@@ -2179,6 +2207,7 @@ impl Editor {
             back,
             turn: world.rotation(),
             copies,
+            tail: tooncraft_engine::geom::IRect::EMPTY,
         });
         self.stroke_to(at, pressure);
         true
@@ -2246,7 +2275,8 @@ impl Editor {
         self.add_samples(samples);
     }
 
-    /// Canvas samples into the stroke (in the layer's own pixels), painted.
+    /// Canvas samples into the stroke (in the layer's own pixels), painted, and the line's reach
+    /// to the pen shown.
     fn add_samples(&mut self, samples: Vec<Sample>) {
         for sample in samples {
             let Some(stroke) = self.stroke.as_mut() else { return };
@@ -2254,6 +2284,38 @@ impl Editor {
             let dabs = stroke.builder.add(Sample { x: q.x, y: q.y, ..sample });
             self.paint_dabs(&dabs);
         }
+        self.show_tail(true);
+    }
+
+    /// A pixel stroke with smoothing shows where its line will reach the pen, unless its brush
+    /// (or Settings) shows the gap or it doesn't catch up: laid on the layer for showing only,
+    /// taken away and laid again as the pen goes on (`again`), and taken away for good as the
+    /// stroke ends. Not on vector layers, for smudges or wet brushes.
+    fn show_tail(&mut self, again: bool) {
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        if stroke.vector.is_some() {
+            return;
+        }
+        let Painter::Paint(p) = &mut stroke.paint else { return };
+        let old = std::mem::replace(&mut stroke.tail, tooncraft_engine::geom::IRect::EMPTY);
+        let dabs = if again && !p.is_wet() { stroke.builder.tail() } else { Vec::new() };
+        if dabs.is_empty() && old.is_empty() {
+            return;
+        }
+        let dabs = if stroke.copies.is_empty() { dabs } else { guides::with_copies(&dabs, &stroke.copies) };
+        let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
+        let raster = open_clip(&mut self.project, scene, stroke.symbol)
+            .and_then(|c| c.layers.get_mut(layer))
+            .and_then(|r| r.drawings.iter_mut().find(|d| d.id == drawing))
+            .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
+            .map(|l| &mut l.pixels);
+        if let Some(raster) = raster {
+            if !old.is_empty() {
+                p.apply(raster, old);
+            }
+            stroke.tail = p.show(&dabs, raster);
+        }
+        self.changed();
     }
 
     fn paint_dabs(&mut self, dabs: &[tooncraft_engine::brush::Dab]) {
@@ -2389,6 +2451,8 @@ impl Editor {
             let waiting = held.flush();
             self.add_samples(waiting);
         }
+        // the line's shown reach goes: the stroke's end lays its own
+        self.show_tail(false);
         let Some(mut stroke) = self.stroke.take() else { return };
         let dabs = stroke.builder.finish();
         // what the stroke left of the paint load, for the next stroke of a brush that doesn't
@@ -4738,6 +4802,50 @@ mod tests {
         assert!(!g.timeline().looping);
         assert!(g.undo());
         assert_eq!((g.scene_index(), g.timeline().looping), (0, true));
+    }
+
+    #[test]
+    fn a_smoothed_stroke_shows_its_line_reaching_the_pen_unless_the_gap_is_shown() {
+        // the layer's alpha at canvas (x, y)
+        fn alpha(e: &Editor, x: u32, y: u32) -> u8 {
+            e.current_drawing().unwrap().layers[e.selected_drawing_layer()].pixels.pixel(x, y)[3]
+        }
+        let run = |overrides: Option<(bool, bool, bool)>| {
+            let mut e = editor();
+            e.tap_tool(Tool::Brush);
+            let id = e.tool_brush().brush.clone();
+            if let Some((c, b)) = e.library.find(&id)
+                && let Some(b) = e.library.get_mut(c, b)
+            {
+                b.smoothing = 0.6;
+                b.show_gap = false;
+                b.catch_up = true;
+                b.wetness = 0.0;
+            }
+            e.set_smoothing_overrides(overrides);
+            let v = e.view().to_screen();
+            let at = |x: f32| v.apply(Vec2::new(x, 50.0));
+            assert!(e.stroke_begin(at(20.0), 1.0));
+            for k in 1..=120 {
+                e.stroke_to(at(20.0 + k as f32), 1.0);
+            }
+            // the line lags far behind the pen at 140; is it shown reaching it?
+            let near_pen = alpha(&e, 138, 50);
+            e.stroke_end();
+            (near_pen, alpha(&e, 138, 50), e)
+        };
+        let (shown, after, mut e) = run(None);
+        assert!(shown > 0, "the reach shows near the pen");
+        assert!(after > 0, "the end catches up for real");
+        // undone: nothing of the shown reach is left behind
+        assert!(e.undo());
+        assert_eq!(alpha(&e, 138, 50), 0);
+        // Settings' Show Smoothing Gap (or no catching up): the gap shows
+        let (gap, after, _) = run(Some((true, true, true)));
+        assert_eq!(gap, 0);
+        assert!(after > 0);
+        let (gap, after, _) = run(Some((false, false, true)));
+        assert_eq!((gap, after), (0, 0), "no catching up: the line ends where it reached");
     }
 
     #[test]

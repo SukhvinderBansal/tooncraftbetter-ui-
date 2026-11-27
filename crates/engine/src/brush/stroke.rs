@@ -438,6 +438,37 @@ impl StrokeBuilder {
         out
     }
 
+    /// The stamps the line's reach to the pen would lay now, shown while the stroke goes on and
+    /// never laid (the next sample, or the stroke's end, lays its own): with smoothing, when the
+    /// brush catches up when a stroke ends and doesn't show the gap (each brush of a dual brush by
+    /// its own). It changes nothing of the stroke.
+    pub fn tail(&mut self) -> Vec<Dab> {
+        let mut out = Vec::new();
+        if self.brush.catch_up
+            && !self.brush.show_gap
+            && self.smoother.smooths()
+            && let (Some(mut from), Some(pen)) = (self.smoothed, self.last_raw)
+        {
+            let samples = self.smoother.tail(pen);
+            if !samples.is_empty() {
+                // a copy of the stroke as it is lays them (its path and second brush left out)
+                let (path, second) = (std::mem::take(&mut self.path), self.second.take());
+                let mut ghost = self.clone();
+                (self.path, self.second) = (path, second);
+                for to in samples {
+                    let dabs = ghost.walk(from, to);
+                    out.extend(ghost.perfect(dabs));
+                    from = to;
+                }
+                out.extend(ghost.held.take().map(|(_, d)| d));
+            }
+        }
+        if let Some(second) = self.second.as_mut() {
+            out.extend(second.tail().into_iter().map(|d| Dab { second: true, ..d }));
+        }
+        out
+    }
+
     /// Where the smoothed pen went, from the stroke's start: the outline Auto Fill fills.
     pub fn path(&self) -> &[Vec2] {
         &self.path
@@ -956,6 +987,54 @@ mod tests {
         s.add(Sample::new(0.0, 0.0, 1.0));
         s.add(Sample::new(100.0, 0.0, 1.0));
         assert!(s.finish().is_empty());
+    }
+
+    #[test]
+    fn the_shown_reach_to_the_pen_lays_nothing_and_shows_only_when_the_gap_is_hidden() {
+        let pen = |i: usize| Sample::new(i as f32 * 2.0, 0.0, 1.0);
+        let run = |b: &BrushSettings, peek: bool| {
+            let mut s = StrokeBuilder::new(b, 10.0, INK, 3);
+            let mut dabs = Vec::new();
+            let mut tails = Vec::new();
+            for i in 0..60 {
+                dabs.extend(s.add(pen(i)));
+                if peek {
+                    tails.push(s.tail());
+                }
+            }
+            dabs.extend(s.finish());
+            (dabs, tails)
+        };
+        let smooth = brush(|b| b.smoothing = 0.5);
+        let (laid, tails) = run(&smooth, true);
+        // looking changes nothing of the stroke
+        assert_eq!(laid, run(&smooth, false).0);
+        // the last reach goes from where the line is (far behind: its start is anchored) to the pen
+        let last = tails.last().unwrap();
+        assert!(!last.is_empty());
+        assert!((last.last().unwrap().x - 118.0).abs() < 2.0, "{:?}", last.last());
+        assert!(last[0].x < 60.0, "{:?}", last.first());
+        assert!(last.iter().all(|d| d.x >= -1e-3 && d.x <= 118.0 + 1e-3));
+        // shown gap, no catching up, or no smoothing: none
+        for b in [
+            brush(|b| {
+                b.smoothing = 0.5;
+                b.show_gap = true;
+            }),
+            brush(|b| {
+                b.smoothing = 0.5;
+                b.catch_up = false;
+            }),
+            brush(|_| {}),
+        ] {
+            assert!(run(&b, true).1.iter().all(Vec::is_empty));
+        }
+        // a dual brush's second brush shows its own, marked
+        let dual = brush(|b| {
+            b.smoothing = 0.5;
+            b.dual = Some(Box::new(brush(|d| d.smoothing = 0.5)));
+        });
+        assert!(run(&dual, true).1.last().unwrap().iter().any(|d| d.second));
     }
 
     #[test]

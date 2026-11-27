@@ -354,6 +354,59 @@ impl StrokePaint {
         changed
     }
 
+    /// Lays `dabs` onto `target` (the layer being painted) for showing only: the stroke itself is
+    /// left as it was, so working the returned pixels out again ([`StrokePaint::apply`]) takes
+    /// them away. A wet stroke shows none.
+    pub fn show(&mut self, dabs: &[Dab], target: &mut Raster) -> IRect {
+        if self.wet.is_some() || dabs.is_empty() {
+            return IRect::EMPTY;
+        }
+        // the tiles the stamps can reach, kept as they are
+        let bounds = self.before.bounds();
+        let mut reach = IRect::EMPTY;
+        for d in dabs.iter().filter(|d| d.x.is_finite() && d.y.is_finite() && d.radius.is_finite()) {
+            let look = match (&self.second, d.second) {
+                (Some((_, look, _)), true) => *look,
+                _ => self.look,
+            };
+            reach = reach.union(IRect::around(Vec2::new(d.x, d.y), look.reach(d.radius).max(0.5)).intersect(bounds));
+        }
+        if reach.is_empty() {
+            return IRect::EMPTY;
+        }
+        let (cols, _) = self.before.grid();
+        let tiles: Vec<usize> = self.before.tiles_in(reach).map(|(tx, ty)| (ty * cols + tx) as usize).collect();
+        let kept = |m: &Mask| tiles.iter().map(|&i| m.get(i).cloned().flatten()).collect::<Vec<_>>();
+        let mask = kept(&self.mask);
+        let second = self.second.as_ref().map(|(m, _, _)| kept(m));
+        let colours =
+            self.colours.as_ref().map(|c| tiles.iter().map(|&i| c.get(i).cloned().flatten()).collect::<Vec<_>>());
+        let touched = self.touched;
+        let changed = self.add_dabs(dabs);
+        self.apply(target, changed);
+        // the stroke as it was
+        let put = |m: &mut Mask, kept: Vec<Option<Box<[f32]>>>| {
+            for (&i, t) in tiles.iter().zip(kept) {
+                if let Some(slot) = m.get_mut(i) {
+                    *slot = t;
+                }
+            }
+        };
+        put(&mut self.mask, mask);
+        if let (Some((m, _, _)), Some(kept)) = (self.second.as_mut(), second) {
+            put(m, kept);
+        }
+        if let (Some(c), Some(kept)) = (self.colours.as_mut(), colours) {
+            for (&i, t) in tiles.iter().zip(kept) {
+                if let Some(slot) = c.get_mut(i) {
+                    *slot = t;
+                }
+            }
+        }
+        self.touched = touched;
+        changed
+    }
+
     /// Auto Fill: the outline through `path` (canvas pixels, closed back to its start) filled into
     /// the stroke at full strength, as the stroke's colour; nothing with fewer than three places.
     /// Returns the pixels it changed.
@@ -655,6 +708,30 @@ mod tests {
         assert_eq!(layer.pixel(102, 100), [128, 0, 0, 128]);
         assert_eq!(layer.pixel(150, 150), [0, 0, 0, 0]);
         assert_eq!(s.touched(), r);
+    }
+
+    #[test]
+    fn stamps_shown_only_are_taken_away_by_working_the_pixels_out_again() {
+        let mut layer = Raster::new(200, 200);
+        let mut s = StrokePaint::round(&layer, Rgba::from_rgb_hex(0xFF0000), 1.0, PaintMode::Paint);
+        let r = s.add_dabs(&[dab(50.0, 100.0, 10.0)]);
+        s.apply(&mut layer, r);
+        let laid = layer.clone();
+        let touched = s.touched();
+        // shown over what is laid and past it
+        let shown = s.show(&[dab(58.0, 100.0, 10.0), dab(150.0, 100.0, 10.0)], &mut layer);
+        assert_eq!(layer.pixel(150, 100), [255, 0, 0, 255]);
+        assert!(shown.x0 <= 48 && shown.x1 >= 160);
+        assert_eq!(s.touched(), touched, "the stroke is as it was");
+        // worked out again: as laid, every pixel
+        s.apply(&mut layer, shown);
+        let all = layer.bounds();
+        assert_eq!(layer.read_rect(all), laid.read_rect(all));
+        // the stamps laid for real afterwards still paint where the shown ones were
+        let r = s.add_dabs(&[dab(150.0, 100.0, 10.0)]);
+        s.apply(&mut layer, r);
+        assert_eq!(layer.pixel(150, 100), [255, 0, 0, 255]);
+        assert!(s.show(&[], &mut layer).is_empty());
     }
 
     #[test]

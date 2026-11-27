@@ -363,6 +363,20 @@ impl Editor {
         })
     }
 
+    /// Settings › Info › Remove Partial Vector Overlaps: in every scene and clip, the outlines of
+    /// each vector layer's filled shapes (and each group of filled path layers) cut where they meet
+    /// (see [`tooncraft_engine::vector::overlaps`]). The undo history starts afresh after it (it
+    /// can't be undone). How many layers and groups changed.
+    pub fn remove_partial_overlaps(&mut self) -> usize {
+        self.end_stroke();
+        self.drop_lift();
+        let changed = tooncraft_engine::vector::overlaps::remove_partial_overlaps(&mut self.project);
+        self.history = tooncraft_engine::history::History::new(super::UNDO_STEPS);
+        self.forget_symbol_pictures();
+        self.changed();
+        changed
+    }
+
     /// Settings › Info › Convert Vector Groups to Vector Layers: in every scene and clip, every
     /// vector group that can become a vector layer (as Create Vector Layer allows) made one, at
     /// each drawing's first frame, inner ones first. One undo step. How many were.

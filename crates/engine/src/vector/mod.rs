@@ -5,6 +5,7 @@ pub mod boolean;
 pub mod cut;
 pub mod gradient;
 pub mod outline;
+pub mod overlaps;
 pub mod path;
 pub mod path_edit;
 pub mod path_layer;

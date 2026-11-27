@@ -311,6 +311,23 @@ pub enum SettingsOutcome {
     },
     /// The sheet closes (the editor took over: Crop).
     Close,
+    /// An alert asking before `button`'s work goes ahead: its title, message and the button that
+    /// goes ahead (beside Cancel; red when `destructive`). Going ahead, the interface calls
+    /// [`Session::settings_confirmed`] with `button` and shows what it returns.
+    Confirm {
+        title: String,
+        message: String,
+        confirm: String,
+        destructive: bool,
+        button: SettingsButton,
+    },
+    /// The progress sheet with `title` (no bar, no Cancel) while the interface runs
+    /// [`Session::settings_work`] with `button` off its own thread, then shows what that returns
+    /// and builds the page again.
+    Working {
+        title: String,
+        button: SettingsButton,
+    },
 }
 
 /// Clean Up Project Storage's progress sheet, and what it tells when done.
@@ -319,6 +336,16 @@ pub const CLEANING_UP_MESSAGE: &str = "Just a moment";
 pub const CLEANED_UP: &str = "Project Cleanup";
 /// How long the cleanup's notice shows (seconds).
 pub const CLEANED_UP_SECONDS: f32 = 2.0;
+
+/// Remove Partial Vector Overlaps: the alert asking first, its progress sheet, and what it tells
+/// when done (no buttons, gone after 1.2 seconds).
+pub const REMOVE_OVERLAPS_TITLE: &str = "Remove Partial Vector Overlaps?";
+pub const REMOVE_OVERLAPS_MESSAGE: &str = "Every scene and clip is gone through: where the outlines of filled \
+    vector shapes meet, each outline gets a point. This can take a while, saves the project and clears its undo \
+    history. Projects started in this version don't need it.";
+pub const REMOVING_OVERLAPS: &str = "Removing Partial Vector Overlaps";
+pub const REMOVED_OVERLAPS: &str = "Removed Partial Vector Overlaps";
+pub const REMOVED_OVERLAPS_SECONDS: f32 = 1.2;
 
 /// What the cleanup tells: how much room it made.
 pub fn cleaned_up(freed: u64) -> String {
@@ -1049,8 +1076,46 @@ impl Session {
                 });
                 SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), message: String::new(), seconds: 1.0 }
             }
-            // partial vector overlaps aren't made yet
-            SettingsButton::RemoveVectorOverlaps => SettingsOutcome::Nothing,
+            SettingsButton::RemoveVectorOverlaps => SettingsOutcome::Confirm {
+                title: REMOVE_OVERLAPS_TITLE.into(),
+                message: REMOVE_OVERLAPS_MESSAGE.into(),
+                confirm: "Yes".into(),
+                destructive: true,
+                button,
+            },
+        }
+    }
+
+    /// The alert of a [`SettingsOutcome::Confirm`] was answered with its button: the work's
+    /// progress sheet (Remove Partial Vector Overlaps), else nothing.
+    pub fn settings_confirmed(&self, button: SettingsButton) -> SettingsOutcome {
+        match button {
+            SettingsButton::RemoveVectorOverlaps => {
+                SettingsOutcome::Working { title: REMOVING_OVERLAPS.into(), button }
+            }
+            _ => SettingsOutcome::Nothing,
+        }
+    }
+
+    /// The work under a [`SettingsOutcome::Working`] sheet (off the interface's thread), and what
+    /// it tells when done. Remove Partial Vector Overlaps cuts the open project's vector outlines
+    /// where they meet, starts a fresh undo history and saves the project.
+    pub fn settings_work(&self, button: SettingsButton) -> SettingsOutcome {
+        match button {
+            SettingsButton::RemoveVectorOverlaps => {
+                let changed = self.with(|st| st.editor.remove_partial_overlaps());
+                log::info!("removed partial vector overlaps: {changed} layers and groups changed");
+                if let Err(e) = self.save() {
+                    log::warn!("saving the project: {e}");
+                }
+                SettingsOutcome::Notice {
+                    title: REMOVED_OVERLAPS.into(),
+                    message: String::new(),
+                    seconds: REMOVED_OVERLAPS_SECONDS,
+                }
+            }
+            SettingsButton::CleanUpStorage => self.clean_up_storage(),
+            _ => SettingsOutcome::Nothing,
         }
     }
 
@@ -1549,6 +1614,58 @@ mod tests {
         assert_eq!(s.settings_button(SettingsControl::Button { button: SettingsButton::Crop }), SettingsOutcome::Close);
         assert!(s.cropping());
         assert_eq!(s.crop_cards().len(), 2);
+    }
+
+    #[test]
+    fn remove_partial_vector_overlaps_asks_then_cuts_every_outline_where_they_meet_and_clears_undo() {
+        use tooncraft_engine::colour::Rgba;
+        use tooncraft_engine::geom::Vec2;
+        use tooncraft_engine::vector::path::Subpath;
+        use tooncraft_engine::vector::{Paint, VectorArt, VectorShape};
+        let s = Session::with_canvas(32, 32, 12);
+        let square = |x: f32, y: f32| VectorShape {
+            subpaths: vec![Subpath::polygon(&[
+                Vec2::new(x, y),
+                Vec2::new(x + 10.0, y),
+                Vec2::new(x + 10.0, y + 10.0),
+                Vec2::new(x, y + 10.0),
+            ])],
+            fill: Paint::Colour(Rgba::new(0.0, 0.5, 1.0, 1.0)),
+            ..VectorShape::default()
+        };
+        s.add_drawing();
+        s.edit(|e| {
+            let mut v = e.project.new_vector_layer("V");
+            v.vector = Some(VectorArt { shapes: vec![square(0.0, 0.0), square(5.0, 5.0)] });
+            v.redraw();
+            if let Some(d) = e.current_drawing_mut() {
+                d.layers.insert(0, v);
+            }
+        });
+        assert!(s.edit(|e| e.can_undo()));
+        let points = |s: &Session| {
+            s.edit(|e| {
+                let scene = &e.project.scenes[0];
+                let d = scene.layers.iter().flat_map(|r| &r.drawings).find(|d| d.layers.iter().any(|l| l.is_vector()));
+                let l = d.unwrap().layers.iter().find(|l| l.is_vector()).unwrap();
+                l.vector.as_ref().unwrap().shapes.iter().map(|sh| sh.subpaths[0].points.len()).collect::<Vec<_>>()
+            })
+        };
+        let button = SettingsControl::Button { button: SettingsButton::RemoveVectorOverlaps };
+        let SettingsOutcome::Confirm { title, confirm, destructive, button: asked, .. } = s.settings_button(button)
+        else {
+            panic!("no alert first")
+        };
+        assert_eq!((title.as_str(), confirm.as_str(), destructive), (REMOVE_OVERLAPS_TITLE, "Yes", true));
+        assert_eq!(points(&s), vec![4, 4], "asking changes nothing");
+        let SettingsOutcome::Working { title, button: work } = s.settings_confirmed(asked) else { panic!("no sheet") };
+        assert_eq!(title, "Removing Partial Vector Overlaps");
+        let SettingsOutcome::Notice { title, message, seconds } = s.settings_work(work) else { panic!("no notice") };
+        assert_eq!((title.as_str(), message.as_str(), seconds), ("Removed Partial Vector Overlaps", "", 1.2));
+        assert_eq!(points(&s), vec![6, 6]);
+        assert!(!s.edit(|e| e.can_undo()), "a fresh undo history, as a project opened again");
+        // other buttons have nothing to confirm
+        assert_eq!(s.settings_confirmed(SettingsButton::Reset), SettingsOutcome::Nothing);
     }
 
     #[test]

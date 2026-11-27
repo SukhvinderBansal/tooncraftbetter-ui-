@@ -162,6 +162,10 @@ pub enum EffectControl {
     CropHeight,
     CropReset,
     CropApply,
+    /// The paper's cards (see `paper`): its colour, Infinite Background and Include in Symbols.
+    PaperColour,
+    PaperInfinite,
+    PaperInSymbols,
 }
 
 /// Whose colour the colour picker edits while a well is open: an effect's (of the row or the
@@ -188,6 +192,8 @@ pub(super) enum Well {
     Marker {
         index: u32,
     },
+    /// The open clip's paper.
+    Paper,
 }
 
 /// What a settings row shows.
@@ -762,6 +768,7 @@ impl Editor {
         cards.extend(self.text_cards());
         cards.extend(self.guide_cards());
         cards.extend(self.crop_cards());
+        cards.extend(self.paper_cards());
         if self.liquify_shown() {
             cards.push(self.liquify_card());
         }
@@ -814,6 +821,9 @@ impl Editor {
         }
         if super::camera::is_camera_control(control) {
             return self.set_camera_flag(control, on);
+        }
+        if super::paper::is_paper_control(control) {
+            return self.set_paper_flag(control, on);
         }
         self.change_effect(row, id, "effect flag", |e, _| {
             let flag = match (&mut e.kind, control) {
@@ -897,6 +907,9 @@ impl Editor {
         if let Some(slot) = super::guides::colour_slot(control) {
             return self.set_guide_colour(slot, c);
         }
+        if control == EffectControl::PaperColour {
+            return self.set_paper_colour(c);
+        }
         let c = c.clamped();
         self.change_effect(row, id, "effect colour", |e, local| {
             if control != EffectControl::Colour {
@@ -965,6 +978,7 @@ impl Editor {
             Well::Text { id, stroke } => self.text_colour(id, stroke),
             Well::Guide { slot } => self.guide_colour(slot),
             Well::Marker { index } => self.marker_colour(index),
+            Well::Paper => self.paper_colour(),
         }
     }
 
@@ -991,6 +1005,9 @@ impl Editor {
                 // a marker's colour has no alpha
                 let rgb = c.clamped().with_alpha(1.0).rgb_hex();
                 self.edit_marker(index, super::markers::MarkerEdit::Colour { colour: Some(rgb) });
+            }
+            Well::Paper => {
+                self.set_paper_colour(c);
             }
         }
     }

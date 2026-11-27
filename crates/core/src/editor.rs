@@ -55,6 +55,7 @@ pub mod markers;
 mod masks;
 pub mod mesh_tool;
 mod multi;
+mod paper;
 mod path_tool;
 mod paths;
 pub mod perspective_effect;
@@ -458,6 +459,8 @@ pub struct TimelineInfo {
     /// strip of them over its numbers; 30 without).
     pub markers: Vec<markers::MarkerInfo>,
     pub background_visible: bool,
+    /// The paper's row is the selected one (the rows then have none selected).
+    pub paper_selected: bool,
     /// The selected row's drawing on the current frame exists (the delete button shows).
     pub has_drawing: bool,
 }
@@ -974,11 +977,22 @@ impl Editor {
         self.fitted = false;
     }
 
+    /// Keeps the scene, the selected row and the frame in reach: the selected row's place at most
+    /// one past the last row (the paper's row).
     fn clamp_place(&mut self) {
         self.scene = self.scene.min(self.project.scenes.len().saturating_sub(1));
         let rows = self.clip().map_or(0, |c| c.layers.len());
-        self.layer = self.layer.min(rows.saturating_sub(1));
+        self.layer = self.layer.min(rows);
         self.frame = self.frame.max(1);
+    }
+
+    /// After a step that began with a row (not the paper) selected: a selected place past the last
+    /// row (the bottom row taken away) comes back to the last row.
+    fn keep_off_paper(&mut self, paper: bool) {
+        let rows = self.clip().map_or(0, |c| c.layers.len());
+        if !paper && self.layer >= rows {
+            self.layer = rows.saturating_sub(1);
+        }
     }
 
     /// Takes a step that can be undone: `f` changes the editor; if it reports a change, the editor
@@ -988,7 +1002,9 @@ impl Editor {
         // lifted pixels land before anything else changes
         self.drop_lift();
         let mut before = self.snapshot();
+        let paper = self.paper_selected();
         if f(self) {
+            self.keep_off_paper(paper);
             self.settle_groups();
             self.tidy_secondary();
             // redone, the step brings back the rows and keys selected after it
@@ -3189,8 +3205,10 @@ impl Editor {
     }
 
     pub fn property_tabs(&self) -> Vec<String> {
-        // a group of rows and the camera show alone
-        if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| !r.holds_drawings()) {
+        // a group of rows, the camera and the paper show alone
+        if self.paper_selected()
+            || self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| !r.holds_drawings())
+        {
             return Vec::new();
         }
         let kind = self
@@ -3959,6 +3977,7 @@ impl Editor {
             rows,
             markers: self.markers(),
             background_visible: clip.is_some_and(|c| c.background_visible),
+            paper_selected: self.paper_selected(),
             has_drawing: selected_drawing.is_some(),
         }
     }
@@ -4066,9 +4085,12 @@ impl Editor {
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
                                 // a layer Liquify works on shows through its map
                                 let pixels = self.liquify_preview(l.id).unwrap_or(&l.pixels);
-                                let shown = self.effects.get(l.id).unwrap_or(pixels);
+                                let effected = self.effects.get(l.id);
+                                let shown = effected.unwrap_or(pixels);
                                 // a symbol whose clip's paper fills everything: that paper under it
-                                if let Some(paper) = l.symbol.as_ref().and_then(|u| u.fills.as_ref()) {
+                                // (its own effects' picture holds it already)
+                                let fills = l.symbol.as_ref().and_then(|u| u.fills.as_ref());
+                                if let Some(paper) = fills.filter(|_| effected.is_none()) {
                                     let m = tooncraft_engine::symbol::FILL_EVERYWHERE;
                                     let plain = |id, pixels, transform, nearest| {
                                         Layered::One(FrameLayer {

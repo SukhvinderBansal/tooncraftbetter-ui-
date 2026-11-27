@@ -478,7 +478,15 @@ impl Editor {
                 }
                 None
             }
-            Spot::Paper => None,
+            // the paper's row: it is selected, and the frame tapped becomes the current one
+            Spot::Paper => {
+                let (_, top, _) = self.grid_rows();
+                if at.y >= top && at.y < top + chrome::TIMELINE_ROW && self.clip().is_some() {
+                    self.select_paper();
+                    self.go_to_frame(chrome::frame_at(at.x, fw, 0.0));
+                }
+                None
+            }
         }
     }
 

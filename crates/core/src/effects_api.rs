@@ -128,6 +128,7 @@ impl Session {
             EffectControl::PathFill | EffectControl::PathStroke => {
                 e.edit_path_colour(control == EffectControl::PathStroke)
             }
+            EffectControl::PaperColour => e.edit_paper_colour(),
             EffectControl::TextColor | EffectControl::TextStrokeColor => {
                 e.edit_text_colour(control == EffectControl::TextStrokeColor)
             }

@@ -1719,6 +1719,23 @@ impl Session {
         self.edit(|e| e.set_background_visible(visible));
     }
 
+    /// A tap on the timeline's paper row (its header or its cells): the paper's row selected.
+    pub fn select_paper(&self) {
+        self.edit(Editor::select_paper);
+    }
+
+    /// Whether the paper's row is the selected one (the Properties panel shows its cards).
+    pub fn paper_selected(&self) -> bool {
+        self.edit(|e| e.paper_selected())
+    }
+
+    /// The Properties panel's cards while the paper's row is selected (no tabs, nothing above
+    /// them): an untitled one with Color, an untitled one with Infinite Background and Include in
+    /// Symbols. Their rows change through the effects' calls (`edit_card_colour`, `set_effect_flag`).
+    pub fn paper_cards(&self) -> Vec<crate::editor::EffectCard> {
+        self.edit(|e| e.paper_cards())
+    }
+
     pub fn add_layer(&self) {
         self.edit(Editor::add_layer);
     }

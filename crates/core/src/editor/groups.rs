@@ -17,6 +17,8 @@ pub const GROUP_NAME: &str = "Group";
 /// open group, else right above it, beside it (its place and depth).
 pub(crate) fn place_new<T: Nested>(list: &[T], selected: usize) -> (usize, usize) {
     match list.get(selected) {
+        // one past the last: the timeline's paper row selected, the new one goes right above it
+        None if selected == list.len() => (selected, 0),
         None => (0, 0),
         Some(e) if e.is_group() && !e.is_collapsed() => (selected + 1, e.depth() + 1),
         Some(e) => (selected, e.depth()),

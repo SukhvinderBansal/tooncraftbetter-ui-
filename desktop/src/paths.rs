@@ -55,8 +55,9 @@ pub fn mode_list(ui: &mut Ui, session: &Session, anchor: Pos2) -> (Rect, bool) {
 }
 
 /// The selected path layer's points over the canvas (`canvas`: the part of the screen it shows
-/// in): snapping's guides, the selected point's handles (lines to their knobs), then the points,
-/// the dimmed ones first.
+/// in): snapping's guides, the selected point's handles (lines to their knobs), then the points
+/// at their sizes, the dimmed ones first (the path tool's; the selection tool's and the
+/// transform tool's, shown only).
 pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     let Some(g) = session.path_gizmo() else { return };
     let l = transform_looks();
@@ -77,15 +78,16 @@ pub fn gizmo(ui: &Ui, session: &Session, canvas: Rect) {
     }
     for full in [false, true] {
         let alpha = if full { 1.0 } else { l.path_key_dimmed };
-        for (q, f) in g.points.iter().zip(&g.full) {
+        for (k, (q, f)) in g.points.iter().zip(&g.full).enumerate() {
             if *f != full {
                 continue;
             }
+            let size = g.sizes.get(k).copied().unwrap_or(1.0);
             let m = at(*q);
-            let r = l.handle / 2.0;
+            let r = l.handle / 2.0 * size;
             p.circle_filled(m, r, c(l.handle_outer).gamma_multiply(alpha));
-            p.circle_filled(m, r - l.handle_ring_width, c(l.handle_ring).gamma_multiply(alpha));
-            p.circle_filled(m, l.handle_middle_side / 2.0, c(l.handle_middle).gamma_multiply(alpha));
+            p.circle_filled(m, r - l.handle_ring_width * size, c(l.handle_ring).gamma_multiply(alpha));
+            p.circle_filled(m, l.handle_middle_side / 2.0 * size, c(l.handle_middle).gamma_multiply(alpha));
         }
     }
 }

@@ -217,6 +217,17 @@ fun PropertiesPanel(
         SideEffect { propContent = far - top0 + 7f }
         val k = cardMetrics
         val transformH = cardHeight(k.transformRow)
+        // the paper: its two untitled cards (Color; Infinite Background and Include in Symbols)
+        val paperCards = remember(version) { s.paperCards() }
+        if (paperCards.isNotEmpty()) {
+            var cy = top0
+            paperCards.forEach { card ->
+                if (cy + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell, onChoice = onChoice)
+                far = maxOf(far, cy + settingsCardHeight(card))
+                cy = nextCardTop(cy + settingsCardHeight(card))
+            }
+            return@Window
+        }
         // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
         // (with a parallax in the scene) Parallax
         if (camera) {

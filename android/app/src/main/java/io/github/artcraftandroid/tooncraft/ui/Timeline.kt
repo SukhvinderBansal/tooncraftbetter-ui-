@@ -500,15 +500,27 @@ private fun RowCell(
     val z = Look.sizes
     val row = tl.rows.getOrNull(i)
     val index = row?.index ?: 0u
-    val selected = row?.selected == true
+    // the paper's row is selected as the rows are
+    val selected = row?.selected ?: tl.paperSelected
     val ground = if (selected) t.rowSelected else if (row?.secondary == true) t.rowSecondary else t.row
     val under = rgb(ground)
     val ink = rgb(inkOn(ground))
     // the row's rounded box, on the third background, starts past its groups' indent; a masked
     // row's arrow, a group's triangle and folder go before its name
     var shift = indent
+    // the paper's header: a tap selects its row (it can't be lifted; its eye takes its own taps)
+    val paperTap = if (row == null && live && !selected) {
+        Modifier.pointerInput(Unit) {
+            detectTapGestures {
+                s.selectPaper()
+                vm.changed()
+            }
+        }
+    } else {
+        Modifier
+    }
     Box(
-        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = indent.dp)
+        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).then(paperTap).padding(start = indent.dp)
             .background(rgb(t.background3))
             .background(under, RoundedCornerShape(z.rowRadius.dp)),
     )
@@ -791,7 +803,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         val cx = col.x * u
         val cw = col.width * u
         val line = z.columnLine * u
-        val sel = tl.rows.indexOfFirst { it.selected }
+        // the paper's row selected: framed as a row is
+        val sel = tl.rows.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: if (tl.paperSelected) tl.rows.size else -1
         val tint = { top: Float, bottom: Float ->
             if (bottom > top) {
                 drawRect(Color.Black.copy(alpha = t.frameShade.toFloat() / 255f), Offset(cx + line, top), Size(cw - 2 * line, bottom - top))
@@ -1121,7 +1134,7 @@ private fun BottomBar(
     // a video row is selected (they have no drawings); a sound row: Split Audio Clip where
     // Duplicate is, and Extend
     val picked = remember(vm.version, tl.keyframeMode) { tl.keyframeMode && s.keyPicked() }
-    val noTexts = tl.rows.any { it.selected && (it.camera || it.transformLayer || it.video) }
+    val noTexts = tl.paperSelected || tl.rows.any { it.selected && (it.camera || it.transformLayer || it.video) }
     val sound = tl.rows.any { it.selected && it.sound }
     val canSplit = remember(vm.version, sound) { sound && s.canSplitSound() }
     val fromRight = when {

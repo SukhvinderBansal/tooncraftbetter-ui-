@@ -15,6 +15,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let p = ui.painter().clone();
     p.rect_filled(rect, 0, c(theme().background2));
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), chrome::TIMELINE_HEADER));
+    header_press(ui, session, state, header, rect);
     header_bar(ui, session, state, header, tl);
     if !tl.expanded {
         // the hierarchy popover points at a button no longer shown
@@ -983,6 +984,44 @@ fn grid_input(
     Some(view)
 }
 
+/// A press on the header (its buttons too) handed to the core, which decides whether it drags the
+/// timeline's height: held a tenth of a second, the timeline's top edge follows it. What the press
+/// let go this frame did is kept for the buttons and the tap beside them.
+fn header_press(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, timeline: Rect) {
+    state.header_lift = None;
+    let (pressed, released, down, at, time) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_pressed(), p.primary_released(), p.primary_down(), p.interact_pos(), i.time)
+    });
+    if pressed
+        && let Some(p) = at
+        && header.contains(p)
+        && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
+    {
+        session.timeline_header_down(p.x, p.y, timeline.top(), timeline.bottom(), time);
+        state.header_pressed = true;
+        state.header_dragging = false;
+    }
+    if !state.header_pressed {
+        return;
+    }
+    match at {
+        Some(p) if released => {
+            // what it did stays for this frame's buttons and tap
+            state.header_lift = Some(session.timeline_header_up(p.x, p.y, time));
+            state.header_pressed = false;
+            state.header_dragging = false;
+        }
+        Some(p) if down => state.header_dragging |= session.timeline_header_move(p.x, p.y, time),
+        // let go where egui didn't see it
+        _ => {
+            session.timeline_header_cancel();
+            state.header_pressed = false;
+            state.header_dragging = false;
+        }
+    }
+}
+
 /// A bar `rect` holding things `content` wide: when they don't fit it scrolls sideways, dragged or
 /// under the wheel, by `scroll` (kept between none and what overflows); a child of `ui` clipped to
 /// the bar, and the scroll.
@@ -1011,45 +1050,64 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     let left_handed = session.appearance().left_handed;
     let laid = chrome::timeline_header_sided(header.width(), tl.has_effects, title_w, left_handed);
     let xs = laid.xs;
-    // too narrow for its buttons, the header scrolls
+    // too narrow for its buttons, the header scrolls (not while a press drags the height)
+    let before = state.header_scroll;
     let (mut bar, off) = scrolled_bar(ui, &mut state.header_scroll, header, laid.content, "header");
+    if state.header_dragging {
+        state.header_scroll = before;
+    }
     let ui = &mut bar;
+    // a tap beside the buttons (not a press held to drag): the header's menu, while the timeline
+    // has a dragged height; a press that dragged leaves the buttons alone
+    let lift = state.header_lift;
+    let tapped = ui.interact(header, ui.scope_id().with("header tap"), Sense::click());
+    if tapped.clicked()
+        && !lift.is_some_and(|l| l.held)
+        && let Some(at) = tapped.interact_pointer_pos()
+        && session.timeline_header_menu()
+    {
+        state.popover = Some(Popover::TimelineHeight);
+        state.popover_anchor = at;
+    }
+    let dragged = lift.is_some_and(|l| l.dragged) || state.header_dragging;
     let at = |i: usize, w: f32| {
         Rect::from_min_size(
             pos2(header.left() + xs.get(i).copied().unwrap_or(0.0) - off, header.top()),
             vec2(w, chrome::TIMELINE_HEADER),
         )
     };
-    if icon_button(ui, at(0, 50.0), Icon::PreviousFrame, false, true, "previous").clicked() {
+    if icon_button(ui, at(0, 50.0), Icon::PreviousFrame, false, true, "previous").clicked() && !dragged {
         session.previous_frame();
     }
-    if icon_button(ui, at(1, 50.0), Icon::NextFrame, false, true, "next").clicked() {
+    if icon_button(ui, at(1, 50.0), Icon::NextFrame, false, true, "next").clicked() && !dragged {
         session.next_frame();
     }
     // a tap toggles onion skin and the loop; a long press (or the right button) opens their settings
     let onion = at(2, chrome::HEADER_BUTTON);
     let response = icon_button(ui, onion, Icon::Onion, tl.onion_skin, true, "onion");
-    if response.secondary_clicked() || response.long_touched() {
+    if !dragged && (response.secondary_clicked() || response.long_touched()) {
         state.popover = Some(Popover::Onion);
         state.popover_anchor = pos2(onion.center().x, onion.top());
-    } else if response.clicked() {
+    } else if response.clicked() && !dragged {
         session.set_onion_skin(!tl.onion_skin);
     }
     let lp = at(3, chrome::HEADER_BUTTON);
     let response = crate::ui::loop_button(ui, lp, tl.looping, "loop");
-    if response.secondary_clicked() || response.long_touched() {
+    if !dragged && (response.secondary_clicked() || response.long_touched()) {
         state.popover = Some(Popover::Loop);
         state.popover_anchor = pos2(lp.center().x, lp.top());
-    } else if response.clicked() {
+    } else if response.clicked() && !dragged {
         session.set_looping(!tl.looping);
     }
-    if icon_button(ui, at(4, 50.0), Icon::FastReverse, false, true, "fast reverse").clicked() {
+    if icon_button(ui, at(4, 50.0), Icon::FastReverse, false, true, "fast reverse").clicked() && !dragged {
         session.fast_reverse();
     }
-    if icon_button(ui, at(5, 50.0), if tl.playing { Icon::Pause } else { Icon::Play }, false, true, "play").clicked() {
+    if icon_button(ui, at(5, 50.0), if tl.playing { Icon::Pause } else { Icon::Play }, false, true, "play").clicked()
+        && !dragged
+    {
         session.play_pause();
     }
-    if icon_button(ui, at(6, 50.0), Icon::FastForward, false, true, "fast forward").clicked() {
+    if icon_button(ui, at(6, 50.0), Icon::FastForward, false, true, "fast forward").clicked() && !dragged {
         session.fast_forward();
     }
     let p = ui.painter().clone();
@@ -1062,17 +1120,19 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         egui::FontId::proportional(17.0),
         c(theme().icon),
     );
-    if ui.interact(scene, ui.scope_id().with("scenes"), Sense::click()).clicked() {
+    if ui.interact(scene, ui.scope_id().with("scenes"), Sense::click()).clicked() && !dragged {
         state.popover = if state.popover == Some(Popover::Scenes) { None } else { Some(Popover::Scenes) };
         state.popover_anchor = pos2(scene.center().x, scene.top());
     }
     let fps = at(8, chrome::FPS_WIDTH);
     label(&p, fps.center(), Align2::CENTER_CENTER, &format!("{} fps", tl.fps), 16.5, c(theme().icon));
-    if ui.interact(fps, ui.scope_id().with("fps"), Sense::click()).clicked() {
+    if ui.interact(fps, ui.scope_id().with("fps"), Sense::click()).clicked() && !dragged {
         state.popover = if state.popover == Some(Popover::Fps) { None } else { Some(Popover::Fps) };
     }
     let eject = at(9, 50.0);
-    if icon_button(ui, eject, if tl.expanded { Icon::UnEject } else { Icon::Eject }, false, true, "eject").clicked() {
+    if icon_button(ui, eject, if tl.expanded { Icon::UnEject } else { Icon::Eject }, false, true, "eject").clicked()
+        && !dragged
+    {
         session.set_timeline_expanded(!tl.expanded);
     }
     // FX: effects shown or not, once a layer has some
@@ -1084,7 +1144,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
         }
         let colour = c(if tl.effects_enabled { theme().selected_foreground } else { theme().icon });
         p.text(fx.center(), Align2::CENTER_CENTER, "FX", crate::ui::semibold(20.0), colour);
-        if response.clicked() {
+        if response.clicked() && !dragged {
             session.set_effects_enabled(!tl.effects_enabled);
         }
     }

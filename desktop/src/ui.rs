@@ -97,6 +97,11 @@ pub struct UiState {
     pub timeline_pinch: Option<f32>,
     /// The timeline's header and bottom bar scrolled sideways (when too narrow for their buttons).
     pub header_scroll: f32,
+    /// A press on the timeline's header under way (held, it drags the timeline's height), whether
+    /// it drags far enough that its buttons are left alone, and what the one let go this frame did.
+    pub header_pressed: bool,
+    pub header_dragging: bool,
+    pub header_lift: Option<tooncraft_core::HeaderLift>,
     pub bar_scroll: f32,
     /// The Layers panel's add menu (at the button's middle height), a layer's menu (the layer
     /// and its row's middle height), the empty list's Paste (at the tap's height), the layer
@@ -256,6 +261,8 @@ pub enum Popover {
     /// marker, or Set Marker).
     CursorMenu,
     MarkerInfo,
+    /// The timeline header's menu (a tap beside its buttons while it has a dragged height).
+    TimelineHeight,
     /// The top bar's Size or Strength slider's preview (`slider_preview` says which).
     SliderPreview,
 }
@@ -402,7 +409,15 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let timeline_h = if state.fullscreen {
         0.0
     } else {
-        chrome::timeline_height_with_markers(tl.rows.len() as u32 + 1, key_rows, !tl.markers.is_empty(), tl.expanded)
+        // dragged by its header, as tall as the clip keeps it (within the editor's room)
+        chrome::timeline_height_dragged(
+            tl.rows.len() as u32 + 1,
+            key_rows,
+            !tl.markers.is_empty(),
+            tl.expanded,
+            tl.dragged_height,
+            screen.height(),
+        )
     };
     let bars = if state.fullscreen { 0.0 } else { chrome::TOP_BAR };
     let side = if state.fullscreen { 0.0 } else { chrome::SIDE_BAR };
@@ -1304,6 +1319,16 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         Popover::Hierarchy => {
             let anchor = state.hierarchy.button;
             crate::hierarchy::popover(ui, session, &mut state.hierarchy, anchor)
+        }
+        Popover::TimelineHeight => {
+            let item = vec![vec![((), tooncraft_core::RESET_TIMELINE_HEIGHT.to_owned())]];
+            let (picked, r) = crate::popovers::menu_above(ui, "timeline height", state.popover_anchor, 300.0, &item);
+            if picked.is_some() {
+                session.reset_timeline_height();
+                state.popover = None;
+                return;
+            }
+            r
         }
         Popover::CursorMenu => {
             let anchor = state.popover_anchor;

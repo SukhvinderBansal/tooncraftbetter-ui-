@@ -18,7 +18,7 @@ fn tick() -> f64 {
     })
 }
 
-const POPOVERS: [Popover; 27] = [
+const POPOVERS: [Popover; 28] = [
     Popover::Menu,
     Popover::Fps,
     Popover::Onion,
@@ -46,6 +46,7 @@ const POPOVERS: [Popover; 27] = [
     Popover::CellMenu,
     Popover::CursorMenu,
     Popover::MarkerInfo,
+    Popover::TimelineHeight,
 ];
 
 /// The window's least size (`main.rs`), smaller (a small display scaled up, the window maximised
@@ -688,6 +689,95 @@ fn a_fast_drag_whose_events_come_in_one_frame_keeps_each_ones_time() {
     let (l, r) = selected_span(&ctx, &session, &mut state);
     assert!((l - at(20.0, 0.0).x).abs() < 0.5, "{l} {}", at(20.0, 0.0).x);
     assert!((r - at(40.0, 0.0).x).abs() < 0.5, "{r} {}", at(40.0, 0.0).x);
+}
+
+/// `events` fed one a frame, the frames a fiftieth of a second apart (a quick tap).
+fn feed_quick(ctx: &egui::Context, events: Vec<egui::Event>, mut run: impl FnMut(&mut egui::Ui)) {
+    for e in events {
+        let time = CLOCK.with(|c| {
+            c.set(c.get() + 0.02);
+            c.get()
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))),
+            time: Some(time),
+            events: vec![e],
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| run(ui)).textures_delta.clear();
+    }
+}
+
+#[test]
+fn the_timeline_header_held_and_dragged_sets_the_timelines_height_and_its_menu_sets_it_back() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.set_timeline_expanded(true);
+    for _ in 0..7 {
+        session.add_layer();
+    }
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let height = |s: &Session| {
+        let tl = s.timeline();
+        tooncraft_core::chrome::timeline_height_dragged(
+            tl.rows.len() as u32 + 1,
+            0,
+            false,
+            true,
+            tl.dragged_height,
+            900.0,
+        )
+    };
+    // nine rows past the 200 the rows' area shows
+    assert_eq!(height(&session), 324.0);
+    let top = 900.0 - 324.0;
+    // the play button (the header's middle) held a moment and dragged 100 up: the timeline's top
+    // edge with it; play left alone
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let play = egui::pos2(720.0, top + 25.0);
+    let up = egui::pos2(720.0, top - 75.0);
+    let events = vec![
+        egui::Event::PointerMoved(play),
+        button(play, true),
+        egui::Event::PointerMoved(play),
+        egui::Event::PointerMoved(play),
+        egui::Event::PointerMoved(egui::pos2(720.0, top - 25.0)),
+        egui::Event::PointerMoved(up),
+        button(up, false),
+        egui::Event::PointerMoved(up),
+    ];
+    feed(&ctx, events, |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.timeline().playing);
+    assert_eq!(session.timeline().dragged_height, Some(424.0));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(height(&session), 424.0);
+    // a quick tap beside the buttons (right of next): the header's menu, its one item puts the
+    // height back
+    let top = 900.0 - 424.0;
+    let free = egui::pos2(110.0, top + 25.0);
+    feed_quick(&ctx, click_at(free), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::TimelineHeight));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    // the card above the tap (14 under it), its one 38-high row 8 into it
+    let row = egui::pos2(160.0, top + 25.0 - 14.0 - 54.0 + 8.0 + 19.0);
+    feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((session.timeline().dragged_height, state.popover), (None, None));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(height(&session), 324.0);
+    // without a dragged height a tap there opens nothing; a play tap still plays
+    let top = 900.0 - 324.0;
+    let free = egui::pos2(110.0, top + 25.0);
+    feed_quick(&ctx, click_at(free), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    let play = egui::pos2(720.0, top + 25.0);
+    feed_quick(&ctx, click_at(play), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.timeline().playing);
 }
 
 #[test]

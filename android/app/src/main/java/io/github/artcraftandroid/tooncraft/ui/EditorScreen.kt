@@ -588,6 +588,14 @@ fun EditorScreen(vm: CanvasViewModel) {
                 vm.changed()
             }
         }
+        // a property row's Migrate Legacy Keyframes: go ahead?
+        val migrateAsk = remember(version) { s.migratePrompt() }
+        if (migrateAsk != null) {
+            Alert(w, h, migrateAsk.title, migrateAsk.message, listOf("Cancel" to false, migrateAsk.confirm to false)) { choice ->
+                s.answerMigratePrompt(choice == 1)
+                vm.changed()
+            }
+        }
         // the curves button with no keyframe to show
         val curvesAlert = remember(version) { s.curvesAlert() }
         if (curvesAlert != null) {

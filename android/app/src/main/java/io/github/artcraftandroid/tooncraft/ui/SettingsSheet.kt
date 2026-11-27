@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.SettingsButton
 import io.github.artcraftandroid.tooncraft.core.SettingsCard
 import io.github.artcraftandroid.tooncraft.core.SettingsControl
 import io.github.artcraftandroid.tooncraft.core.SettingsItem
@@ -147,23 +148,38 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
     var picker by remember { mutableStateOf<SettingsControl?>(null) }
     var curve by remember { mutableStateOf(false) }
     var alert by remember { mutableStateOf<Pair<String, String>?>(null) }
-    // an alert without buttons (title, message, seconds), and Clean Up's progress sheet
+    // an alert without buttons (title, message, seconds), a progress sheet (its title; the button
+    // whose work it is, none for Clean Up's) and an alert asking before a button's work
     var notice by remember { mutableStateOf<Triple<String, String, Float>?>(null) }
     var working by remember { mutableStateOf<String?>(null) }
+    var work by remember { mutableStateOf<SettingsButton?>(null) }
+    var confirm by remember { mutableStateOf<SettingsOutcome.Confirm?>(null) }
     val onOutcome: (SettingsOutcome) -> Unit = { outcome ->
         when (outcome) {
             is SettingsOutcome.Alert -> alert = outcome.title to outcome.message
             is SettingsOutcome.Notice -> notice = Triple(outcome.title, outcome.message, outcome.seconds)
-            is SettingsOutcome.CleanUp -> working = outcome.title
+            is SettingsOutcome.CleanUp -> {
+                work = null
+                working = outcome.title
+            }
+            is SettingsOutcome.Working -> {
+                work = outcome.button
+                working = outcome.title
+            }
+            is SettingsOutcome.Confirm -> confirm = outcome
             is SettingsOutcome.Close -> onClose()
             else -> {}
         }
     }
-    // the cleanup runs off the main thread while its sheet shows; then what it tells, the page anew
+    // the work runs off the main thread while its sheet shows; then what it tells, the page anew
     LaunchedEffect(working) {
         if (working != null) {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { s.cleanUpStorage() }
+            val button = work
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                if (button != null) s.settingsWork(button) else s.cleanUpStorage()
+            }
             working = null
+            work = null
             onOutcome(result)
             vm.settingsChanged(s)
         }
@@ -270,6 +286,12 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
         TitleNotice(w, h, shownNotice.first, shownNotice.third, shownNotice.second) { notice = null }
     } else if (shownAlert != null) {
         Alert(w, h, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
+    }
+    confirm?.let { ask ->
+        Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, ask.confirm to ask.destructive)) { choice ->
+            confirm = null
+            if (choice == 1) onOutcome(s.settingsConfirmed(ask.button))
+        }
     }
     working?.let { ProgressOverlay(w, h, it, null, null) }
 }

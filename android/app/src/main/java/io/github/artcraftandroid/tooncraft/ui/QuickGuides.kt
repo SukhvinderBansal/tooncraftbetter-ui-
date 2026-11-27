@@ -54,13 +54,25 @@ fun BrushCursorOverlay(s: Session, vm: CanvasViewModel) {
     val c = cursor ?: return
     Canvas(Modifier.fillMaxSize()) {
         val k = density
-        rotateRad(c.angle, Offset(c.x * k, c.y * k)) {
-            drawOval(
-                Color.Black.copy(alpha = c.opacity.coerceIn(0f, 1f)),
-                topLeft = Offset((c.x - c.width / 2f) * k, (c.y - c.height / 2f) * k),
-                size = Size(c.width * k, c.height * k),
-                style = Stroke(c.line * k),
-            )
+        val ink = Color.Black.copy(alpha = c.opacity.coerceIn(0f, 1f))
+        if (c.outline.isEmpty()) {
+            // a round tip: its ellipse
+            rotateRad(c.angle, Offset(c.x * k, c.y * k)) {
+                drawOval(
+                    ink,
+                    topLeft = Offset((c.x - c.width / 2f) * k, (c.y - c.height / 2f) * k),
+                    size = Size(c.width * k, c.height * k),
+                    style = Stroke(c.line * k),
+                )
+            }
+        } else {
+            // any other tip: the loops round its picture, as the core lays them
+            val path = Path()
+            for (loop in c.outline) {
+                loop.forEachIndexed { i, p -> if (i == 0) path.moveTo(p.x * k, p.y * k) else path.lineTo(p.x * k, p.y * k) }
+                path.close()
+            }
+            drawPath(path, ink, style = Stroke(c.line * k))
         }
     }
 }

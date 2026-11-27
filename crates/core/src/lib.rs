@@ -61,6 +61,7 @@ mod slider_preview;
 pub mod sound;
 mod sound_api;
 mod text_api;
+mod timeline_api;
 mod tool_api;
 pub mod touch;
 mod transform_api;
@@ -112,6 +113,7 @@ pub use editor::guides::{
 pub use editor::hierarchy::{HierarchyDrop, HierarchyLists, HierarchyRow};
 pub use editor::pipette::{PipetteLooks, PipetteLoupe};
 pub use editor::sound::SoundCard;
+pub use editor::timeline_drag::{HeaderLift, RESET_TIMELINE_HEIGHT};
 pub use editor::tool_banner::ToolBanner;
 pub use editor::video::VideoRefusal;
 pub use editor::{BoneBar, BoneGizmo, BoneKite, BoneMode};

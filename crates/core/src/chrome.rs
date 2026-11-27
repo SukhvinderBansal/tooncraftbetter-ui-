@@ -697,11 +697,43 @@ pub fn timeline_height_with_keys(rows: u32, key_rows: u32, expanded: bool) -> f3
 /// strip of them over its numbers).
 #[uniffi::export]
 pub fn timeline_height_with_markers(rows: u32, key_rows: u32, markers: bool, expanded: bool) -> f32 {
+    timeline_height_dragged(rows, key_rows, markers, expanded, None, 0.0)
+}
+
+/// A timeline dragged to a height (by its header) keeps its rows' area at most at what that height
+/// leaves beside its bars, the height at most [`DRAGGED_SHARE`] of the editor's less
+/// [`DRAGGED_ROOM`], the rows' area at least [`DRAGGED_LEAST`] (one row).
+pub const DRAGGED_ROOM: f32 = 100.0;
+pub const DRAGGED_SHARE: f32 = 0.9;
+pub const DRAGGED_LEAST: f32 = 50.0;
+
+/// The most the rows' area takes: [`ROWS_CAP`], or for a timeline `dragged` to a height in an
+/// editor `view` high (interface units) what that leaves beside the bars (the ruler taller with
+/// `markers`).
+#[uniffi::export]
+pub fn rows_cap(dragged: Option<f32>, view: f32, markers: bool) -> f32 {
+    let Some(height) = dragged.filter(|h| h.is_finite()) else { return ROWS_CAP };
+    let bars = TIMELINE_HEADER + markers::ruler_height(markers) + TIMELINE_BOTTOM;
+    let most = if view.is_finite() { (view - DRAGGED_ROOM) * DRAGGED_SHARE } else { height };
+    (height.min(most) - bars).max(DRAGGED_LEAST)
+}
+
+/// As [`timeline_height_with_markers`], for a timeline `dragged` to a height (none: its own) in an
+/// editor `view` high: the rows' area up to [`rows_cap`].
+#[uniffi::export]
+pub fn timeline_height_dragged(
+    rows: u32,
+    key_rows: u32,
+    markers: bool,
+    expanded: bool,
+    dragged: Option<f32>,
+    view: f32,
+) -> f32 {
     if !expanded {
         return TIMELINE_HEADER;
     }
     let content = rows as f32 * TIMELINE_ROW + key_rows as f32 * KEY_ROW;
-    TIMELINE_HEADER + markers::ruler_height(markers) + TIMELINE_BOTTOM + content.min(ROWS_CAP)
+    TIMELINE_HEADER + markers::ruler_height(markers) + TIMELINE_BOTTOM + content.min(rows_cap(dragged, view, markers))
 }
 
 /// A scrolled area's offset, kept between none and how far its `content` overflows the `visible`

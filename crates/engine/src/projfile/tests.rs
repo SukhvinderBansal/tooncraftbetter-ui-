@@ -160,12 +160,20 @@ pub(crate) fn sample() -> (Project, EditState) {
     state.keyframe_mode = true;
     state.effects_enabled = false;
     // each scene's own: the open one's as above, the second scene's its own
-    let open = SceneView { onion_enabled: true, looping: state.looping, keyframe_mode: true, frame_width: 80.0 };
+    let open = SceneView {
+        onion_enabled: true,
+        looping: state.looping,
+        keyframe_mode: true,
+        frame_width: 80.0,
+        timeline_height: None,
+    };
+    // the second's timeline dragged to 320 high
     let second = SceneView {
         onion_enabled: false,
         looping: Loop { enabled: true, start: Some(3), end: None, mode: LoopMode::Normal },
         keyframe_mode: false,
         frame_width: 42.5,
+        timeline_height: Some(320.0),
     };
     state.scene_views = vec![open, second];
     (p, state)
@@ -313,7 +321,7 @@ fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
     assert_eq!(
         es["pCS"][3],
         json!({"v": 2, "dWf": 0, "dDD": 1, "nDS": 1, "oSE": false, "lo": {"v": 1, "s": 3, "e": null, "en": true, "md": 0},
-            "tM": 0, "sFW": 42.5, "cTH": null})
+            "tM": 0, "sFW": 42.5, "cTH": 320})
     );
     // what the app leaves out at a new project's values isn't written; what isn't, is
     assert!(es.get("lo").is_none() && es.get("oSE").is_none() && es.get("sFW").is_none());
@@ -322,6 +330,10 @@ fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
     let back = read(&bytes).unwrap();
     assert_eq!(back.state.scene_views, state.scene_views);
     assert_eq!(back.state.scene_view(1).frame_width, 42.5);
+    assert_eq!(
+        (back.state.scene_view(0).timeline_height, back.state.scene_view(1).timeline_height),
+        (None, Some(320.0))
+    );
     let view = back.state.scene_view(1);
     assert!(!view.onion_enabled && !view.keyframe_mode && view.looping.start == Some(3));
     assert!(back.state.onion_enabled && back.state.keyframe_mode);
@@ -333,6 +345,13 @@ fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
     assert_eq!(es2["pCS"][3]["sFW"], json!(12));
     assert_eq!(es2["pCS"][1], es["pCS"][1]);
     assert_eq!(read(&again).unwrap().state.scene_views[1].frame_width, 12.0);
+    // the first scene's timeline dragged: its own part takes the height, the second's stays
+    let mut state3 = back.state.clone();
+    state3.scene_views[0].timeline_height = Some(250.5);
+    let third = write(&back.project, &state3, NOW + 120).unwrap();
+    let es3 = meta(&tables(&unpack(&third).1["data"]), "eS");
+    assert_eq!((&es3["pCS"][1]["cTH"], &es3["pCS"][3]), (&json!(250.5), &es["pCS"][3]));
+    assert_eq!(read(&third).unwrap().state.scene_view(0).timeline_height, Some(250.5));
 }
 
 #[test]
@@ -343,7 +362,13 @@ fn symbol_clips_keep_their_own_loop_onion_skin_timeline_mode_and_frame_width() {
     let clip = p.new_clip("Walk", (100, 50), 12);
     let other = p.new_clip("Never opened", (100, 50), 12);
     let looped = Loop { enabled: true, start: Some(2), end: Some(5), ..Loop::default() };
-    let own = super::SceneView { onion_enabled: false, looping: looped, keyframe_mode: true, frame_width: 120.0 };
+    let own = super::SceneView {
+        onion_enabled: false,
+        looping: looped,
+        keyframe_mode: true,
+        frame_width: 120.0,
+        timeline_height: None,
+    };
     state.symbol_views = vec![(clip, own)];
     let uuid = p.file.uuid(Kind::Object, clip);
     let bytes = write(&p, &state, NOW).unwrap();

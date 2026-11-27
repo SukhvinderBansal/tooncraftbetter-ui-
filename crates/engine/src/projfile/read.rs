@@ -2237,6 +2237,7 @@ impl Reader {
             looping: get(per, "lo").map_or_else(Loop::default, looping),
             keyframe_mode: i64_at(per, "tM") == Some(1),
             frame_width: f64_at(per, "sFW").filter(|w| w.is_finite() && *w > 0.0).map_or(FRAME_WIDTH, |w| w as f32),
+            timeline_height: f64_at(per, "cTH").map(|h| h as f32).filter(|h| h.is_finite()),
         };
         st.scene_views = scenes
             .iter()

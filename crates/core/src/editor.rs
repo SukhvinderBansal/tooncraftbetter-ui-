@@ -69,6 +69,7 @@ pub(crate) mod sound;
 mod symbols;
 pub(crate) mod text;
 pub mod text_edit;
+pub(crate) mod timeline_drag;
 pub mod tool_banner;
 pub(crate) mod transform;
 mod vector;
@@ -436,6 +437,9 @@ pub struct TimelineInfo {
     pub keyframe_mode: bool,
     /// The scene's timeline frame width (interface units): each scene keeps its own.
     pub frame_width: f32,
+    /// The height its timeline was dragged to (interface units), none for its own: each clip keeps
+    /// its own (see [`crate::chrome::timeline_height_dragged`]).
+    pub dragged_height: Option<f32>,
     /// Some layer of the scene has effects (the FX button shows), and whether they show.
     pub has_effects: bool,
     pub effects_enabled: bool,
@@ -511,8 +515,12 @@ pub struct Editor {
     keyframe_mode: bool,
     /// The open scene's timeline frame width (interface units).
     frame_width: f32,
+    /// The height the open clip's timeline was dragged to (interface units), none for its own.
+    timeline_height: Option<f32>,
+    /// A press on the timeline's header under way (it may drag the height).
+    header_press: Option<timeline_drag::HeaderPress>,
     /// What each scene keeps of its own (by the scenes' order) while another clip is open: its
-    /// onion skin switch, loop, timeline mode and frame width.
+    /// onion skin switch, loop, timeline mode, frame width and dragged height.
     scene_views: Vec<SceneView>,
     /// The same for each symbol clip opened, by its clip's id.
     symbol_views: Vec<(Id, SceneView)>,
@@ -739,6 +747,8 @@ impl Editor {
             play_from: 1,
             keyframe_mode: false,
             frame_width: crate::chrome::FRAME_WIDTH,
+            timeline_height: None,
+            header_press: None,
             scene_views: Vec::new(),
             symbol_views: Vec::new(),
             viewing: ViewOf::Scene(0),
@@ -3546,13 +3556,15 @@ impl Editor {
         }
     }
 
-    /// The onion skin switch, loop, timeline mode and frame width the editor shows now.
+    /// The onion skin switch, loop, timeline mode, frame width and dragged timeline height the
+    /// editor shows now.
     fn live_view(&self) -> SceneView {
         SceneView {
             onion_enabled: self.onion_enabled,
             looping: self.looping,
             keyframe_mode: self.keyframe_mode,
             frame_width: self.frame_width,
+            timeline_height: self.timeline_height,
         }
     }
 
@@ -3600,6 +3612,8 @@ impl Editor {
         self.looping = view.looping;
         self.keyframe_mode = view.keyframe_mode;
         self.frame_width = clamp_frame_width(view.frame_width);
+        self.timeline_height = view.timeline_height.filter(|h| h.is_finite());
+        self.header_press = None;
     }
 
     /// When the open clip changed (a symbol entered or left): the last one's own kept and the
@@ -3670,6 +3684,8 @@ impl Editor {
             state.symbol_views.iter().filter(|(id, _)| self.project.symbol(*id).is_some()).copied().collect();
         self.viewing = ViewOf::Scene(self.scene);
         self.frame_width = clamp_frame_width(state.scene_view(self.scene).frame_width);
+        self.timeline_height = state.scene_view(self.scene).timeline_height;
+        self.header_press = None;
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
         // keyframe mode's hidden rows and open groups as the file keeps them; nothing selected
@@ -3926,6 +3942,7 @@ impl Editor {
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
             frame_width: self.frame_width,
+            dragged_height: self.timeline_height,
             has_effects: clip.is_some_and(|c| {
                 c.layers.iter().any(|r| {
                     !r.effects.is_empty() || r.drawings.iter().flat_map(|d| &d.layers).any(|l| !l.effects.is_empty())

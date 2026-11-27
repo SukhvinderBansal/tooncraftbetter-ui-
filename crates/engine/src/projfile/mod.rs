@@ -113,7 +113,8 @@ pub struct KeptTrack {
 }
 
 /// What each scene keeps of its own in the editor: whether the onion skin shows, its loop,
-/// whether the timeline shows keyframes, and the timeline's frame width.
+/// whether the timeline shows keyframes, the timeline's frame width and the height it was dragged
+/// to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneView {
     pub onion_enabled: bool,
@@ -121,6 +122,8 @@ pub struct SceneView {
     pub keyframe_mode: bool,
     /// Interface units.
     pub frame_width: f32,
+    /// The timeline's height as dragged (interface units, `cTH`), none for its own.
+    pub timeline_height: Option<f32>,
 }
 
 /// The timeline's frame width a new scene has (and one the file doesn't say).
@@ -128,7 +131,13 @@ pub const FRAME_WIDTH: f32 = 80.0;
 
 impl Default for SceneView {
     fn default() -> SceneView {
-        SceneView { onion_enabled: false, looping: Loop::default(), keyframe_mode: false, frame_width: FRAME_WIDTH }
+        SceneView {
+            onion_enabled: false,
+            looping: Loop::default(),
+            keyframe_mode: false,
+            frame_width: FRAME_WIDTH,
+            timeline_height: None,
+        }
     }
 }
 
@@ -144,6 +153,7 @@ impl EditState {
                 looping: self.looping,
                 keyframe_mode: self.keyframe_mode,
                 frame_width: width,
+                timeline_height: own.and_then(|v| v.timeline_height),
             };
         }
         own.unwrap_or_default()

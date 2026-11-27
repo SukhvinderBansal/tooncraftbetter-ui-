@@ -2475,7 +2475,7 @@ impl<'a> Writer<'a> {
                 "lo": looping(&v.looping),
                 "tM": u8::from(v.keyframe_mode),
                 "sFW": num(v.frame_width),
-                "cTH": null,
+                "cTH": v.timeline_height.map_or(Value::Null, num),
             }));
         }
         let mut m = json!({
@@ -2592,6 +2592,9 @@ impl<'a> Writer<'a> {
                 }
                 if was.map(|w| w.frame_width) != Some(now.frame_width) {
                     own.insert("sFW".into(), num(now.frame_width));
+                }
+                if was.map(|w| w.timeline_height) != Some(now.timeline_height) {
+                    own.insert("cTH".into(), now.timeline_height.map_or(Value::Null, num));
                 }
             });
         }

@@ -68,6 +68,7 @@ mod selection;
 mod separate;
 mod shapes;
 pub(crate) mod sound;
+pub(crate) mod svg_import;
 mod symbols;
 pub(crate) mod text;
 pub mod text_edit;

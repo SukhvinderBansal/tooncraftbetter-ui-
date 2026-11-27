@@ -51,6 +51,13 @@ pub struct MovieFacts {
 pub const SEQUENCE_ROW: &str = "Image Sequence";
 pub const IMAGE_ROW: &str = "Image";
 
+/// One file of an image sequence: a picture read, or an SVG file's bytes.
+#[derive(Debug)]
+pub(crate) enum SequenceFile {
+    Picture(Picture),
+    Svg(Vec<u8>),
+}
+
 /// The name a file of `name` gives what is made of it: its name without its extension.
 pub fn stem(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -213,27 +220,35 @@ impl Editor {
         self.add_media_row(&name, vec![d])
     }
 
-    /// Pictures taken in (Add Layer › Image Sequence), by their names' order: one new row "Image
-    /// Sequence" right above the selected row, picture k on frame k (from 1), each centred and
-    /// shrunk to fit; the row selected. One undo step.
-    pub(crate) fn import_image_sequence(&mut self, pictures: &mut [(String, Picture)]) -> bool {
-        pictures.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+    /// Pictures and SVG files taken in (Add Layer › Image Sequence), by their names' order: one
+    /// new row "Image Sequence" right above the selected row, file k on frame k (from 1), a picture
+    /// centred and shrunk to fit, an SVG file's shapes as path layers in a group over the drawing's
+    /// layer (see `svg_import`); the row selected. One undo step; how many went in (those that
+    /// can't be read are left out).
+    pub(crate) fn import_image_sequence(&mut self, files: &mut [(String, SequenceFile)]) -> u32 {
+        files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
         let canvas = self.canvas_size();
-        let placed: Vec<Raster> = pictures.iter().filter_map(|(_, p)| placed_picture(p, canvas)).collect();
-        if placed.is_empty() {
-            return false;
-        }
+        let mut count = 0;
         self.step(|e| {
             let mut drawings = Vec::new();
-            for (k, pixels) in placed.into_iter().enumerate() {
-                let mut d = e.project.new_drawing(k as u32 + 1, 1);
-                if let Some(l) = d.layers.first_mut() {
-                    l.pixels = pixels;
-                }
-                drawings.push(d);
+            for (name, file) in files.iter() {
+                let frame = drawings.len() as u32 + 1;
+                let d = match file {
+                    SequenceFile::Picture(p) => placed_picture(p, canvas).map(|pixels| {
+                        let mut d = e.project.new_drawing(frame, 1);
+                        if let Some(l) = d.layers.first_mut() {
+                            l.pixels = pixels;
+                        }
+                        d
+                    }),
+                    SequenceFile::Svg(bytes) => e.svg_frame(name, bytes, frame),
+                };
+                drawings.extend(d);
             }
-            e.add_media_row(SEQUENCE_ROW, drawings)
-        })
+            count = drawings.len() as u32;
+            count > 0 && e.add_media_row(SEQUENCE_ROW, drawings)
+        });
+        count
     }
 
     /// A new row `name` holding `drawings`, right above the selected row, selected (inside a

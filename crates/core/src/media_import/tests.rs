@@ -342,3 +342,40 @@ fn a_project_file_comes_into_the_open_project_whole_and_the_library_stays_open()
     assert_eq!(report.clips, 0);
     assert!(report.failed[0].contains(crate::library_import::UNREADABLE_PROJECT), "{:?}", report.failed);
 }
+
+#[test]
+fn svg_files_from_the_library_and_add_layer_image_go_into_the_open_clips_drawing() {
+    let s = session(Arc::new(Fake::default()));
+    s.open_clip_library();
+    let dir = folder("svg");
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle id="dot" cx="10" cy="10" r="5" fill="#ff0000"/></svg>"##;
+    let before = row_names(&s);
+    let layers = |s: &Session| s.edit(|e| e.drawing_layers().into_iter().map(|l| l.name).collect::<Vec<_>>());
+    assert_eq!(layers(&s), ["Layer 1"]);
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Dot.svg", svg)]));
+    let report = done(&s);
+    assert_eq!((report.clips, report.failed.len()), (1, 0));
+    assert!(report.close_library);
+    // the selected row's drawing: the file's group on top (folded: the panel lists it alone)
+    assert_eq!(row_names(&s), before);
+    assert_eq!(layers(&s), ["Dot", "Layer 1"]);
+    s.undo();
+    assert_eq!(layers(&s), ["Layer 1"]);
+    // one that can't be read: told why
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Bad.svg", b"<svg")]));
+    let report = done(&s);
+    assert_eq!(report.failed, [format!("Bad.svg: {}", crate::editor::svg_import::UNREADABLE_SVG)]);
+    // Add Layer › Image takes one too, by its ending or what it starts with
+    assert!(s.import_image("Dot.svg".to_owned(), svg.to_vec()));
+    assert!(s.import_image("drawing".to_owned(), svg.to_vec()));
+    assert_eq!(layers(&s), ["drawing", "Dot", "Layer 1"]);
+    assert!(!s.import_image("Bad.svg".to_owned(), b"<svg".to_vec()));
+    // the pickers offer them
+    assert!(crate::library_import::library_import_endings(false).contains(&"svg".to_owned()));
+    assert!(crate::library_import::picture_import_endings().contains(&"svg".to_owned()));
+    // an image sequence of SVG files: a frame each
+    assert!(s.start_import(ImportFor::ImageSequence, vec![file(&dir, "a1.svg", svg), file(&dir, "a2.svg", svg)]));
+    let report = done(&s);
+    assert_eq!(report.clips, 2);
+    assert_eq!(row_names(&s)[0], "Image Sequence");
+}

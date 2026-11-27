@@ -140,8 +140,12 @@ impl Session {
     }
 
     /// Add Layer › Image: picture `bytes` (named `name`) put into the open clip, as Settings'
-    /// Import Images as Symbols says. False when it isn't a picture read.
+    /// Import Images as Symbols says; an SVG file's shapes as path layers in the selected row's
+    /// drawing (see `editor::svg_import`). False when it isn't a picture or an SVG read.
     pub fn import_image(&self, name: String, bytes: Vec<u8>) -> bool {
+        if crate::editor::svg_import::is_svg(&name, &bytes) {
+            return self.edit(|e| e.import_svg(&name, &bytes).is_ok());
+        }
         let Ok(picture) = decode_picture(&bytes) else { return false };
         self.with(|st| {
             let as_symbol = st.prefs.on(Pref::ImagesAsSymbols);
@@ -149,13 +153,20 @@ impl Session {
         })
     }
 
-    /// Add Layer › Image Sequence: the pictures among `files` on a new row, one a frame in their
-    /// names' order. How many were put in.
+    /// Add Layer › Image Sequence: the pictures and SVG files among `files` on a new row, one a
+    /// frame in their names' order. How many were put in.
     pub fn import_image_sequence(&self, files: Vec<ImportFile>) -> u32 {
-        let mut pictures: Vec<(String, crate::library_import::Picture)> =
-            files.into_iter().filter_map(|f| decode_picture(&f.bytes).ok().map(|p| (f.name, p))).collect();
-        let n = pictures.len() as u32;
-        if n > 0 && self.edit(|e| e.import_image_sequence(&mut pictures)) { n } else { 0 }
+        use crate::editor::video::SequenceFile;
+        let mut items: Vec<(String, SequenceFile)> = files
+            .into_iter()
+            .filter_map(|f| {
+                if crate::editor::svg_import::is_svg(&f.name, &f.bytes) {
+                    return Some((f.name, SequenceFile::Svg(f.bytes)));
+                }
+                decode_picture(&f.bytes).ok().map(|p| (f.name, SequenceFile::Picture(p)))
+            })
+            .collect();
+        self.edit(|e| e.import_image_sequence(&mut items))
     }
 
     /// Waits up to `ms` milliseconds for the pictures of videos the current frame shows to be

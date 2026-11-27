@@ -153,11 +153,11 @@ fn a_picture_goes_in_as_a_clip_or_as_a_pixel_layer() {
 fn an_image_sequence_is_one_row_a_picture_a_frame_in_name_order() {
     let mut e = editor();
     let mut files = vec![
-        ("f10.png".to_owned(), picture(8, 8, [10, 0, 0, 255])),
-        ("f2.png".to_owned(), picture(8, 8, [2, 0, 0, 255])),
-        ("f1.png".to_owned(), picture(8, 8, [1, 0, 0, 255])),
+        ("f10.png".to_owned(), SequenceFile::Picture(picture(8, 8, [10, 0, 0, 255]))),
+        ("f2.png".to_owned(), SequenceFile::Picture(picture(8, 8, [2, 0, 0, 255]))),
+        ("f1.png".to_owned(), SequenceFile::Picture(picture(8, 8, [1, 0, 0, 255]))),
     ];
-    assert!(e.import_image_sequence(&mut files));
+    assert_eq!(e.import_image_sequence(&mut files), 3);
     assert_eq!(row_names(&e), ["Image Sequence", "Layer 1"]);
     assert_eq!(e.selected_layer(), 0);
     let row = &e.clip().unwrap().layers[0];

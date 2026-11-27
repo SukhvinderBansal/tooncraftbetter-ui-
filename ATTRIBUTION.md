@@ -16,3 +16,9 @@ them.
 | `crates/core/src/brushes.rs` (settings in code) | The default brushes and their collections (Sketching, Inking, Painting, Vector, Texture) | ToonCraft contributors | Original work | MIT OR Apache-2.0 |
 | `crates/core/src/palettes.rs` (colours in code) | The default colour palettes (Basic, Skin, Greys) | ToonCraft contributors | Original work: colours chosen by simple rules (ten hues strong, light and dark; skin tones light to deep; neutral, warm and cool greys) | MIT OR Apache-2.0 |
 | `crates/core/src/icons.rs` (shapes in code) | Interface icons, the brush library's collection icons, the brush editor's tab icons, the colour picker's tab icons and the palette menu's icons among them | ToonCraft contributors | Original work | MIT OR Apache-2.0 |
+
+## Libraries
+
+The libraries the apps are built with are credited in [`NOTICE`](NOTICE) with their licences; among
+them usvg (Apache-2.0 OR MIT, <https://github.com/linebender/resvg>), which reads the SVG files
+taken in as path layers (no picture, font or text of it is bundled).

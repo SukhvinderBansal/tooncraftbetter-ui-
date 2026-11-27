@@ -79,6 +79,7 @@ pub const IMPORTING_IMAGE: &str = "Importing Image";
 pub const IMPORTING_GIF: &str = "Importing GIF";
 pub const IMPORTING_SEQUENCE: &str = "Importing Image Sequence";
 pub const IMPORTING_PSD: &str = "Importing PSD";
+pub const IMPORTING_SVG: &str = "Importing SVG";
 pub const IMPORTING_PROJECT: &str = "Importing Project";
 
 /// The sheet's title for an import as a whole.
@@ -149,6 +150,8 @@ pub(crate) enum Taken {
     Palette(Vec<u8>),
     Psd(String, Vec<u8>),
     Project(String, Vec<u8>),
+    /// An SVG file (its shapes go in as path layers).
+    Svg(String, Vec<u8>),
 }
 
 fn ending(name: &str) -> String {
@@ -250,6 +253,13 @@ fn take(
         let bytes = read_file(job, &f.path, base, share)?;
         return Ok(Taken::Project(f.name.clone(), bytes));
     }
+    if matches!(target, ImportFor::Library | ImportFor::ImageSequence)
+        && crate::editor::svg_import::SVG_ENDINGS.contains(&end.as_str())
+    {
+        nested(IMPORTING_SVG);
+        let bytes = read_file(job, &f.path, base, share)?;
+        return Ok(Taken::Svg(f.name.clone(), bytes));
+    }
     if target == ImportFor::Library && crate::psd_import::PSD_ENDINGS.contains(&end.as_str()) {
         nested(IMPORTING_PSD);
         let bytes = read_file(job, &f.path, base, share)?;
@@ -310,10 +320,17 @@ impl Session {
         let as_symbols = self.with(|st| st.prefs.on(Pref::ImagesAsSymbols));
         let mut projects = 0;
         let mut pictures = Vec::new();
-        let (mut movies, mut sounds) = (Vec::new(), Vec::new());
+        let (mut movies, mut sounds, mut svgs) = (Vec::new(), Vec::new(), Vec::new());
         for t in taken {
             match t {
                 Taken::Picture(name, p) => pictures.push((name, p)),
+                // into the open clip's drawing, each one an undo step (an image sequence's own
+                // frames)
+                Taken::Svg(name, bytes) if target == ImportFor::ImageSequence => svgs.push((name, bytes)),
+                Taken::Svg(name, bytes) => match self.edit(|e| e.import_svg(&name, &bytes)) {
+                    Ok(()) => report.clips += 1,
+                    Err(why) => report.failed.push(format!("{name}: {why}")),
+                },
                 Taken::Movie(name, bytes, facts) => movies.push((name, bytes, facts)),
                 Taken::Sound(name, pcm) => sounds.push((name, pcm)),
                 Taken::Brushes(name, bytes) => match self.import_brushes(bytes, name.clone()) {
@@ -397,10 +414,13 @@ impl Session {
                 }
             }
             ImportFor::ImageSequence => {
-                let n = pictures.len() as u32;
-                if n > 0 && self.edit(|e| e.import_image_sequence(&mut pictures)) {
-                    report.clips += n;
-                }
+                use crate::editor::video::SequenceFile;
+                let mut files: Vec<(String, SequenceFile)> = pictures
+                    .into_iter()
+                    .map(|(name, p)| (name, SequenceFile::Picture(p)))
+                    .chain(svgs.into_iter().map(|(name, bytes)| (name, SequenceFile::Svg(bytes))))
+                    .collect();
+                report.clips += self.edit(|e| e.import_image_sequence(&mut files));
             }
         }
         projects

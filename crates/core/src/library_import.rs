@@ -64,6 +64,9 @@ pub fn library_import_endings(photos: bool) -> Vec<String> {
     let mut endings: Vec<&str> = PICTURE_ENDINGS.to_vec();
     endings.extend(crate::media_import::MOVIE_ENDINGS);
     if !photos {
+        endings.extend(crate::editor::svg_import::SVG_ENDINGS);
+    }
+    if !photos {
         endings.extend(crate::media_import::SOUND_ENDINGS);
         endings.extend(BRUSH_ENDINGS);
         endings.extend(PALETTE_ENDINGS);
@@ -73,10 +76,10 @@ pub fn library_import_endings(photos: bool) -> Vec<String> {
     endings.into_iter().map(str::to_owned).collect()
 }
 
-/// The pictures' endings alone (Add Layer › Image and Image Sequence).
+/// The pictures' endings alone, SVG files with them (Add Layer › Image and Image Sequence).
 #[uniffi::export]
 pub fn picture_import_endings() -> Vec<String> {
-    PICTURE_ENDINGS.iter().map(|s| (*s).to_owned()).collect()
+    PICTURE_ENDINGS.iter().chain(&crate::editor::svg_import::SVG_ENDINGS).map(|s| (*s).to_owned()).collect()
 }
 
 /// A picture read: its size and its frames (straight RGBA, and how long each shows, in

@@ -831,6 +831,15 @@ fn cards_column(
     (alone, animation): (bool, bool),
 ) -> f32 {
     let p = ui.painter().clone();
+    // the paper: its two untitled cards (Color; Infinite Background and Include in Symbols)
+    if session.paper_selected() {
+        let mut y = None;
+        for settings in session.paper_cards() {
+            let at = y.map_or(top, k::next_card_top);
+            y = Some(crate::effects::settings_card(ui, session, state, (left, at, w), true, &settings));
+        }
+        return y.unwrap_or(top);
+    }
     // the camera: its Effects card, its Transform card, then Resolution, Outside Darkening and
     // (with a parallax in the scene) Parallax
     if session.camera_selected() {

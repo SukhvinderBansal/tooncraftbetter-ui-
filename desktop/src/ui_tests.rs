@@ -903,3 +903,52 @@ fn a_damaged_cell_opens_its_popover_whose_restore_opens_the_newest_backup() {
     assert_eq!(st.popover, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_tap_on_the_papers_row_selects_it_and_its_cards_change_the_paper() {
+    use tooncraft_core::chrome::{self, cards as k};
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.set_timeline_expanded(true);
+    state.properties_open = true;
+    state.labels = false;
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let tl = session.timeline();
+    let h = chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, false, true, None, screen.1);
+    let rows_top = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(false);
+    // the paper's header (under the rows), away from its eye
+    let paper = egui::pos2(60.0, rows_top + tl.rows.len() as f32 * chrome::TIMELINE_ROW + 25.0);
+    feed(&ctx, click_at(paper), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.paper_selected() && session.timeline().paper_selected);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    // the Properties panel: no tabs, the Color card, then the switches' card (each untitled: 8
+    // above its rows, 4 under)
+    let panel =
+        crate::layers::panel_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen.0, screen.1)), h, 0.0);
+    let (left, w) = (panel.left() + 7.0, chrome::PANEL_WIDTH - 14.0);
+    let first = k::first_card_top_untabbed(panel.top() + 50.0);
+    let second = k::next_card_top(first + 8.0 + k::CARD_ROW + 4.0);
+    let switch = egui::pos2(left + w - k::ROW_PAD - k::SWITCH_WIDTH / 2.0, second + 8.0 + k::ROW_MIDDLE);
+    feed(&ctx, click_at(switch), |ui| ui::editor(ui, &session, &mut state));
+    let on = |s: &Session| {
+        s.paper_cards().get(1).map(|c| {
+            c.rows
+                .iter()
+                .map(|r| matches!(r.kind, tooncraft_core::editor::EffectRowKind::Toggle { on: true }))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(on(&session), Some(vec![true, false]));
+    // the Color well opens the colour picker on the paper's colour
+    let well = egui::pos2(left + w - k::ROW_PAD - 15.0, first + 8.0 + k::ROW_MIDDLE);
+    feed(&ctx, click_at(well), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Colour));
+    // the picker closed, a row's header selects that row again
+    state.popover = None;
+    session.colour_picker_closed();
+    let row = egui::pos2(60.0, rows_top + 25.0);
+    feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.paper_selected());
+}

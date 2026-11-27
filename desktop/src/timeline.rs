@@ -158,6 +158,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             session.select_layer(row.index);
         }
     }
+    // the paper's header: a tap selects the paper's row (it can't be lifted; its eye is a button
+    // of its own)
+    let paper_header = header_at(n);
+    let paper_press = paper_header.intersect(rows);
+    if paper_press.height() > 0.0 && !tl.paper_selected {
+        let r = ui.interact(paper_press, ui.scope_id().with("paper header"), Sense::click());
+        if r.clicked() && r.interact_pointer_pos().is_none_or(|p| !eye_rect(paper_header).contains(p)) {
+            session.select_paper();
+        }
+    }
     let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
     // the column keeps its rows inside it as they slide
     let column = p.with_clip_rect(Rect::from_min_max(
@@ -290,7 +300,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let line = chrome::COLUMN_LINE;
     let column = Rect::from_min_max(pos2(col.x, rows.top()), pos2(col.right(), rows.bottom()));
     let inner = column.shrink2(vec2(line, 0.0));
-    let selected = tl.rows.iter().position(|r| r.selected);
+    // the paper's row selected: framed as a row is
+    let selected = tl.rows.iter().position(|r| r.selected).or(tl.paper_selected.then_some(n));
     if let Some(sel) = sel_row {
         let pressed = view.as_ref().and_then(|v| v.key_press);
         key_rows(&clip, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, pressed);
@@ -423,7 +434,7 @@ fn row_cell(
 ) {
     let full = Rect::from_min_size(cell.min, vec2(cell.width(), chrome::TIMELINE_ROW));
     let row = tl.rows.get(i);
-    let selected = row.is_some_and(|r| r.selected);
+    let selected = row.map_or(tl.paper_selected, |r| r.selected);
     let under = match () {
         _ if selected => theme().row_selected,
         _ if row.is_some_and(|r| r.secondary) => theme().row_secondary,
@@ -1162,7 +1173,7 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
     let sound = tl.rows.iter().any(|r| r.selected && r.sound);
     let from_right = if keys {
         chrome::DELETE_KEY_WIDTH + 20.0 + 40.0 + chrome::ADD_KEY_WIDTH
-    } else if session.camera_selected() || session.video_selected() {
+    } else if session.camera_selected() || session.video_selected() || tl.paper_selected {
         0.0
     } else if sound {
         if session.can_split_sound() { 246.0 } else { 87.0 }
@@ -1221,8 +1232,9 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         }
         return;
     }
-    // the text buttons sit at the right end (none while the camera is selected: it has no drawings)
-    if session.camera_selected() || session.video_selected() {
+    // the text buttons sit at the right end (none while the camera or the paper is selected: they
+    // have no drawings)
+    if session.camera_selected() || session.video_selected() || tl.paper_selected {
         return;
     }
     // a sound row: Split Audio Clip where Duplicate is, and Extend

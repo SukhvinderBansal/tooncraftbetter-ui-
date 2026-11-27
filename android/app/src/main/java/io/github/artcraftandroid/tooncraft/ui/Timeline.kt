@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import io.github.artcraftandroid.tooncraft.core.KeyLabelRelease
 import androidx.compose.ui.text.TextMeasurer
@@ -73,6 +75,7 @@ import io.github.artcraftandroid.tooncraft.core.RowInfo
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.StripPicture
 import io.github.artcraftandroid.tooncraft.core.Thumbnail
+import io.github.artcraftandroid.tooncraft.core.HeaderLift
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.currentFrameBox
@@ -171,7 +174,7 @@ fun Timeline(
     val t = Look.theme
     val z = Look.sizes
     Box(Modifier.offset(0.dp, top.dp).size(w.dp, height.dp).background(rgb(t.background2)).blockTouches())
-    Header(s, vm, w, top, tl, onFps, onSettings)
+    Header(s, vm, w, top, height, tl, onFps, onSettings)
     if (!tl.expanded) return
     val rulerTop = top + z.timelineHeader
     // with frame markers the ruler is taller: a strip of them over its numbers
@@ -950,17 +953,58 @@ private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float, alpha: Flo
 
 /**
  * A bar at ([x], [y]), [w] by [h], holding things [content] wide: when they don't fit it scrolls
- * sideways by [scroll]; [items] are placed from the content's left.
+ * sideways by [scroll]; [items] are placed from the content's left. [modifier] takes presses
+ * before (and taps after) the items.
  */
 @Composable
-private fun ScrolledBar(x: Float, y: Float, w: Float, h: Float, content: Float, scroll: ScrollState, items: @Composable () -> Unit) {
-    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).horizontalScroll(scroll)) {
+private fun ScrolledBar(x: Float, y: Float, w: Float, h: Float, content: Float, scroll: ScrollState, modifier: Modifier = Modifier, items: @Composable () -> Unit) {
+    Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).then(modifier).horizontalScroll(scroll)) {
         Box(Modifier.size(maxOf(content, w).dp, h.dp)) { items() }
     }
 }
 
+/**
+ * A press on the header (its buttons too) handed to the core, which decides whether it drags the
+ * timeline's height: held a tenth of a second, the timeline's top edge follows it, and once it
+ * drags the buttons under it are let go. [lift] keeps what the last press let go did (a press held
+ * opens no menu). Places are the editor's: the header's [top] and the timeline's [bottom].
+ */
+private fun Modifier.headerDrag(s: Session, vm: CanvasViewModel, top: () -> Float, bottom: () -> Float, lift: (HeaderLift) -> Unit): Modifier =
+    pointerInput(s) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val d = density
+            val at = { p: Offset -> p.x / d to top() + p.y / d }
+            val (x0, y0) = at(down.position)
+            s.timelineHeaderDown(x0, y0, top(), bottom(), down.uptimeMillis / 1000.0)
+            var dragging = false
+            var done = false
+            try {
+                while (true) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val c = e.changes.firstOrNull { it.id == down.id } ?: break
+                    val (x, y) = at(c.position)
+                    val time = c.uptimeMillis / 1000.0
+                    if (!c.pressed) {
+                        val l = s.timelineHeaderUp(x, y, time)
+                        done = true
+                        lift(l)
+                        if (l.dragged || dragging) c.consume()
+                        vm.changed()
+                        break
+                    }
+                    if (s.timelineHeaderMove(x, y, time)) dragging = true
+                    if (dragging) c.consume()
+                    vm.changed()
+                }
+            } finally {
+                if (!done) s.timelineHeaderCancel()
+            }
+        }
+    }
+
 @Composable
-private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
+private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     // the scene button as wide as its title (as drawn here) and the core's padding
@@ -977,6 +1021,22 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
     val density = LocalDensity.current.density
     val shown = { x: Float -> x - scroll.value / density }
     val b = z.headerButton
+    // held, a press drags the timeline's height (the places it reads as they are now: the header
+    // moves as the timeline grows); a quick tap beside the buttons opens the header's menu while the
+    // timeline has a dragged height
+    val latestTop by rememberUpdatedState(top)
+    val latestBottom by rememberUpdatedState(top + height)
+    var lastLift by remember { mutableStateOf<HeaderLift?>(null) }
+    val openMenu by rememberUpdatedState(onSettings)
+    val pressed = Modifier
+        .headerDrag(s, vm, { latestTop }, { latestBottom }) { lastLift = it }
+        .pointerInput(s) {
+            detectTapGestures { p ->
+                // the tap's place on the header as it shows (outside its scroll)
+                val x = p.x / density
+                if (lastLift?.held != true && s.timelineHeaderMenu()) openMenu(Popover.TIMELINE_HEIGHT, x, latestTop + p.y / density)
+            }
+        }
     val items = listOf(
         Triple(Icon.PREVIOUS_FRAME, false) { s.previousFrame() },
         Triple(Icon.NEXT_FRAME, false) { s.nextFrame() },
@@ -986,7 +1046,7 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, tl: Ti
         Triple(if (tl.playing) Icon.PAUSE else Icon.PLAY, false) { s.playPause() },
         Triple(Icon.FAST_FORWARD, false) { s.fastForward() },
     )
-    ScrolledBar(0f, top, w, z.timelineHeader, laid.content, scroll) {
+    ScrolledBar(0f, top, w, z.timelineHeader, laid.content, scroll, pressed) {
         items.forEachIndexed { i, (icon, on, action) ->
             // a long press on the onion skin or loop button opens its settings
             val settings: (() -> Unit)? = when (i) {

@@ -79,13 +79,14 @@ import io.github.artcraftandroid.tooncraft.core.moreWidth
 import io.github.artcraftandroid.tooncraft.core.sliderWidth
 import io.github.artcraftandroid.tooncraft.core.otherBarContent
 import io.github.artcraftandroid.tooncraft.core.scrollWithin
-import io.github.artcraftandroid.tooncraft.core.timelineHeightWithMarkers
+import io.github.artcraftandroid.tooncraft.core.resetTimelineHeightLabel
+import io.github.artcraftandroid.tooncraft.core.timelineHeightDragged
 import io.github.artcraftandroid.tooncraft.core.toolBarContent
 import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, KEY_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU, CURSOR_MENU, MARKER_INFO, EFFECT_MENU }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, KEY_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU, CURSOR_MENU, MARKER_INFO, EFFECT_MENU, TIMELINE_HEIGHT }
 
 /** Keeps touches on the bars from reaching the canvas under them. */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
@@ -204,7 +205,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         val h = maxHeight.value
         val density = LocalDensity.current.density
         val keyRows = remember(version, tl.keyframeMode) { if (tl.keyframeMode) s.keyLines().toInt() else 0 }
-        val timelineH = if (fullscreen) 0f else timelineHeightWithMarkers((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.markers.isNotEmpty(), tl.expanded)
+        // dragged by its header, as tall as the clip keeps it (within the editor's room)
+        val timelineH = if (fullscreen) 0f else timelineHeightDragged((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.markers.isNotEmpty(), tl.expanded, tl.draggedHeight, h)
         val bar = if (fullscreen) 0f else z.topBar
         val side = if (fullscreen) 0f else z.sideBar
         SideEffect {
@@ -513,6 +515,11 @@ fun EditorScreen(vm: CanvasViewModel) {
                         popover = Popover.HIERARCHY
                     }
                 }
+            }
+            Popover.TIMELINE_HEIGHT -> MenuAbove(w, anchor.x, anchor.y, 300f, listOf(listOf(Unit to resetTimelineHeightLabel())), onClose = { popover = null }) {
+                popover = null
+                s.resetTimelineHeight()
+                vm.changed()
             }
             Popover.CURSOR_MENU -> CursorMenuPopover(s, vm, w, anchor.x, anchor.y, onInfo = { i, first ->
                 markerIndex = i

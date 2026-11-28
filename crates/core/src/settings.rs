@@ -132,6 +132,8 @@ prefs! {
     FirstFrameKeyframe = "firstFrameKeyframe", "Always Add a Keyframe on the First Frame", Kind::Toggle(true);
     MergeBehaviour = "mergeBehaviour", "Drawing Layer Merge Behaviour", Kind::Segments(MERGE, 1);
     MergeAfterPaste = "mergeAfterPaste", "Merge Down Pixel and Vector Layers After Pasting", Kind::Toggle(false);
+    /// The easing popover's custom curve's Allow Overshoot (on no page of the sheet).
+    EasingOvershoot = "easingOvershoot", "Allow Overshoot", Kind::Toggle(false);
     EffectQuality = "effectQuality", "Effect Render Quality", Kind::Choice(QUALITY, 2);
     // Tools
     PivotEditing = "pivotEditing", "Layer Pivot Editing Enabled", Kind::Toggle(false);
@@ -516,6 +518,8 @@ pub struct AppSettings {
     pub liquify: LiquifyPrefs,
     /// The quick guides already shown, one bit each (see [`crate::quick_guides::QuickGuide::bit`]).
     pub guides: u64,
+    /// The curve new keys take (the easing popover's Set as Default); none for linear.
+    pub default_easing: Option<tooncraft_engine::easing::Easing>,
 }
 
 /// The smudge tool's Liquify kept between runs: whether it is on, its mode (0 Push … 5
@@ -674,6 +678,11 @@ impl AppSettings {
             d.strength = int(l.get("strength")).map_or(d.strength, |x| x.clamp(0.0, 1.0) as f32);
         }
         s.guides = v.get("shownGuides").and_then(Value::as_u64).unwrap_or(0);
+        s.default_easing = v
+            .get("defaultEasing")
+            .filter(|e| e.is_object())
+            .map(tooncraft_engine::easing::Easing::from_json)
+            .filter(|e| *e != tooncraft_engine::easing::Easing::default());
         s
     }
 
@@ -726,6 +735,7 @@ impl AppSettings {
                 "strength": self.liquify.strength,
             },
             "shownGuides": self.guides,
+            "defaultEasing": self.default_easing.as_ref().map_or(Value::Null, tooncraft_engine::easing::Easing::to_json),
         })
     }
 

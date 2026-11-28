@@ -141,7 +141,9 @@ pub use fonts_api::{
 pub use gesture_api::pipette_looks;
 pub use grid_api::{GridLooks, fit_picture, grid_looks};
 pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
-pub use keyframe_api::{EasingSetting, EasingView, easing_kinds, easing_modes, easing_presets};
+pub use keyframe_api::{
+    EasingAction, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_modes, easing_presets,
+};
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{
     DeletePrompt, DragView, DropOutcome, DropTarget, ExportFile, ItemKind, LibraryItem, LibraryView, ProjectConfig,
@@ -762,6 +764,8 @@ pub(crate) struct State {
     /// The alert after keys were refused while recording (another shortcut has them), for the
     /// interface to take.
     pub(crate) keys_refused: Option<settings_api::SettingsOutcome>,
+    /// The easing popover's Copy: the curve kept to paste.
+    pub(crate) copied_easing: Option<tooncraft_engine::easing::Easing>,
     /// The export settings the app keeps, and the open export.
     pub(crate) export_prefs: export::ExportPrefs,
     pub(crate) export: export_api::ExportState,
@@ -1053,6 +1057,7 @@ impl Session {
             settings_tab: 0,
             recording: None,
             keys_refused: None,
+            copied_easing: None,
             export_prefs: export::ExportPrefs::default(),
             export: export_api::ExportState::default(),
             sound: sound::SoundSync::default(),

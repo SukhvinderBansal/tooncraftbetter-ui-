@@ -1308,6 +1308,21 @@ impl Editor {
         self.move_keys(&picked, shift)
     }
 
+    /// The curve new keys take (the easing popover's Set as Default; linear at first).
+    pub fn default_easing(&self) -> &Easing {
+        &self.default_easing
+    }
+
+    pub fn set_default_easing(&mut self, easing: Easing) {
+        self.default_easing = easing;
+    }
+
+    /// The easing popover's Paste: `easing` on the selected keys, an undo step of its own.
+    pub fn paste_easing(&mut self, easing: Easing) -> bool {
+        self.merging = None;
+        self.set_picked_easing(easing)
+    }
+
     /// The easing the popover shows: the first selected key's, row by row (a selected row without
     /// selected keys: its key at the current frame).
     pub fn picked_easing(&self) -> Option<Easing> {

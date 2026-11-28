@@ -38,7 +38,35 @@ pub struct EasingView {
     pub controls: Vec<f32>,
     /// The curve: its value at evenly spaced times from 0 to 1.
     pub curve: Vec<f32>,
+    /// The custom curve's Allow Overshoot (the app's, kept between runs): its control points may
+    /// reach below 0 and above 1.
+    pub overshoot: bool,
 }
+
+/// The easing popover's menu, opened by a tap on the kind already chosen in its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum EasingAction {
+    /// The curve becomes the one new keys take (offered while it isn't).
+    SetAsDefault,
+    /// The curve kept to paste onto other keys.
+    Copy,
+    /// The curve kept put on the selected keys (offered once one is kept).
+    Paste,
+}
+
+/// The menu's labels.
+#[uniffi::export]
+pub fn easing_action_label(action: EasingAction) -> String {
+    match action {
+        EasingAction::SetAsDefault => "Set as Default",
+        EasingAction::Copy => "Copy",
+        EasingAction::Paste => "Paste",
+    }
+    .to_owned()
+}
+
+/// How far a custom curve's control points may reach past 0 and 1 with Allow Overshoot on.
+pub const OVERSHOOT_REACH: f32 = 0.5;
 
 /// One of the easing popover's sliders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -68,7 +96,7 @@ pub fn easing_presets() -> Vec<String> {
     PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect()
 }
 
-fn view(e: &Easing) -> EasingView {
+fn view(e: &Easing, overshoot: bool) -> EasingView {
     let index = |i: Option<usize>| u32::try_from(i.unwrap_or(0)).unwrap_or(0);
     EasingView {
         kind: index(EaseKind::ALL.iter().position(|k| *k == e.kind)),
@@ -89,6 +117,7 @@ fn view(e: &Easing) -> EasingView {
         most_step: MOST_STEP,
         controls: e.controls.iter().flatten().copied().collect(),
         curve: (0..CURVE_POINTS).map(|i| e.ease(i as f32 / (CURVE_POINTS - 1) as f32)).collect(),
+        overshoot,
     }
 }
 
@@ -248,7 +277,57 @@ impl Session {
 
     /// The selected keys' easing (the first's), for the popover.
     pub fn easing(&self) -> Option<EasingView> {
-        self.edit(|e| e.picked_easing()).map(|e| view(&e))
+        self.with(|st| {
+            let overshoot = st.prefs.on(crate::settings::Pref::EasingOvershoot);
+            st.editor.picked_easing().map(|e| view(&e, overshoot))
+        })
+    }
+
+    /// The custom curve's Allow Overshoot switched (kept between runs).
+    pub fn set_easing_overshoot(&self, on: bool) {
+        self.with(|st| st.set_pref(crate::settings::Pref::EasingOvershoot, f64::from(u8::from(on))));
+    }
+
+    /// The menu a tap on the kind already chosen opens: Set as Default (while the curve isn't the
+    /// one new keys take), Copy, and Paste once a curve is kept.
+    pub fn easing_menu(&self) -> Vec<EasingAction> {
+        self.with(|st| {
+            let Some(e) = st.editor.picked_easing() else { return Vec::new() };
+            let mut out = Vec::new();
+            if e != *st.editor.default_easing() {
+                out.push(EasingAction::SetAsDefault);
+            }
+            out.push(EasingAction::Copy);
+            if st.copied_easing.is_some() {
+                out.push(EasingAction::Paste);
+            }
+            out
+        })
+    }
+
+    /// Runs one of the menu's actions: the default kept between runs; Paste one undo step.
+    pub fn easing_action(&self, action: EasingAction) -> bool {
+        self.with(|st| {
+            let Some(e) = st.editor.picked_easing() else { return false };
+            match action {
+                EasingAction::SetAsDefault => {
+                    st.editor.set_default_easing(e);
+                    crate::settings_api::keep_settings(st);
+                    true
+                }
+                EasingAction::Copy => {
+                    st.copied_easing = Some(e);
+                    true
+                }
+                EasingAction::Paste => match st.copied_easing.clone() {
+                    Some(c) if c != e => {
+                        st.editor.paste_easing(c);
+                        true
+                    }
+                    _ => false,
+                },
+            }
+        })
     }
 
     /// The picked key takes easing kind `index` with its defaults (the mode kept where the new
@@ -301,11 +380,11 @@ impl Session {
     }
 
     /// The custom curve's control points (x kept within 0..1; y within 0..1 unless `overshoot`,
-    /// then -0.5..1.5).
+    /// then [`OVERSHOOT_REACH`] past them).
     pub fn set_easing_controls(&self, x1: f32, y1: f32, x2: f32, y2: f32, overshoot: bool) {
         self.edit(|e| {
             let Some(mut next) = e.picked_easing() else { return };
-            let (lo, hi) = if overshoot { (-0.5, 1.5) } else { (0.0, 1.0) };
+            let (lo, hi) = if overshoot { (-OVERSHOOT_REACH, 1.0 + OVERSHOOT_REACH) } else { (0.0, 1.0) };
             let x = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
             let y = |v: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
             next.controls = [[x(x1), y(y1)], [x(x2), y(y2)]];
@@ -335,11 +414,71 @@ mod tests {
         assert_eq!(easing_kinds()[13], "Custom");
         assert_eq!(easing_modes(), ["Ease In", "Ease In Out", "Ease Out"]);
         assert_eq!(easing_presets().len(), 4);
-        let v = view(&Easing::new(EaseKind::Back));
+        let v = view(&Easing::new(EaseKind::Back), false);
         assert_eq!((v.kind, v.mode, v.most_intensity), (10, 1, MOST_BACK_INTENSITY));
         assert_eq!(v.curve.len(), CURVE_POINTS);
         assert!(v.curve.iter().any(|y| *y < 0.0));
-        let l = view(&Easing::new(EaseKind::Loop));
+        let l = view(&Easing::new(EaseKind::Loop), false);
         assert!(l.is_loop && !l.has_graph && !l.has_mode);
+    }
+
+    fn kind_index(k: EaseKind) -> u32 {
+        EaseKind::ALL.iter().position(|x| *x == k).unwrap_or(0) as u32
+    }
+
+    #[test]
+    fn the_easing_menu_sets_the_default_copies_and_pastes_and_overshoot_is_kept() {
+        use EasingAction::{Copy, Paste, SetAsDefault};
+        let s = Session::new();
+        s.with(|st| {
+            let e = &mut st.editor;
+            assert!(e.add_drawing());
+            for _ in 0..5 {
+                e.extend_drawing();
+            }
+            e.pick_key_row(Some(3));
+            e.go_to_frame(5);
+            assert!(e.add_keyframe());
+        });
+        // a linear key: the default already
+        assert_eq!(s.easing().map(|v| v.kind), Some(kind_index(EaseKind::Linear)));
+        assert_eq!(s.easing_menu(), vec![Copy]);
+        s.set_easing_kind(kind_index(EaseKind::Quadratic));
+        assert_eq!(s.easing_menu(), vec![SetAsDefault, Copy]);
+        assert!(s.easing_action(Copy));
+        assert_eq!(s.easing_menu(), vec![SetAsDefault, Copy, Paste]);
+        assert!(s.easing_action(SetAsDefault));
+        assert_eq!(s.easing_menu(), vec![Copy, Paste]);
+        // new keys take the default
+        s.with(|st| {
+            st.editor.go_to_frame(3);
+            assert!(st.editor.add_keyframe());
+        });
+        assert_eq!(s.easing().map(|v| v.kind), Some(kind_index(EaseKind::Quadratic)));
+        // Paste puts the kept curve on the key (one undo step)
+        s.set_easing_kind(kind_index(EaseKind::Bounce));
+        assert!(s.easing_action(Paste));
+        assert_eq!(s.easing().map(|v| v.kind), Some(kind_index(EaseKind::Quadratic)));
+        s.undo();
+        assert_eq!(s.easing().map(|v| v.kind), Some(kind_index(EaseKind::Bounce)));
+        assert!(!s.easing_action(Paste) || s.easing().map(|v| v.kind) == Some(kind_index(EaseKind::Quadratic)));
+        // the default is kept between runs
+        let kept = crate::settings::AppSettings {
+            default_easing: Some(Easing::new(EaseKind::Quadratic)),
+            ..Default::default()
+        };
+        let back = crate::settings::AppSettings::from_json(&kept.to_json());
+        assert_eq!(back.default_easing.map(|e| e.kind), Some(EaseKind::Quadratic));
+        assert_eq!(crate::settings::AppSettings::from_json(&Default::default()).default_easing, None);
+        // Allow Overshoot: off at first; on, a custom curve's points reach past 0 and 1
+        s.set_easing_kind(kind_index(EaseKind::Custom));
+        assert_eq!(s.easing().map(|v| v.overshoot), Some(false));
+        s.set_easing_controls(0.2, -0.4, 0.8, 1.4, false);
+        assert_eq!(s.easing().map(|v| v.controls), Some(vec![0.2, 0.0, 0.8, 1.0]));
+        s.set_easing_overshoot(true);
+        assert_eq!(s.easing().map(|v| v.overshoot), Some(true));
+        s.set_easing_controls(0.2, -0.4, 0.8, 1.9, true);
+        assert_eq!(s.easing().map(|v| v.controls), Some(vec![0.2, -0.4, 0.8, 1.0 + OVERSHOOT_REACH]));
+        assert_eq!(easing_action_label(SetAsDefault), "Set as Default");
     }
 }

@@ -522,6 +522,8 @@ impl State {
             bones: self.editor.bone_prefs(),
             liquify: self.editor.liquify_prefs(),
             guides: self.guides.shown,
+            default_easing: Some(self.editor.default_easing().clone())
+                .filter(|e| *e != tooncraft_engine::easing::Easing::default()),
         }
     }
 
@@ -586,7 +588,7 @@ impl State {
     }
 
     /// Sets preference `p` to `v`; the flips go to the canvas at once.
-    fn set_pref(&mut self, p: Pref, v: f64) {
+    pub(crate) fn set_pref(&mut self, p: Pref, v: f64) {
         match p {
             Pref::FlipCanvasX | Pref::FlipCanvasY => {
                 let (mut x, mut y) = self.editor.flipped();
@@ -934,6 +936,7 @@ impl Session {
             st.editor.set_bone_prefs(&kept.bones);
             st.editor.set_liquify_prefs(&kept.liquify);
             st.guides.shown = kept.guides;
+            st.editor.set_default_easing(kept.default_easing.clone().unwrap_or_default());
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);

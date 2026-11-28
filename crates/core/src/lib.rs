@@ -759,6 +759,9 @@ pub(crate) struct State {
     pub(crate) keymap: keys::Keymap,
     pub(crate) settings_tab: u32,
     pub(crate) recording: Option<Shortcut>,
+    /// The alert after keys were refused while recording (another shortcut has them), for the
+    /// interface to take.
+    pub(crate) keys_refused: Option<settings_api::SettingsOutcome>,
     /// The export settings the app keeps, and the open export.
     pub(crate) export_prefs: export::ExportPrefs,
     pub(crate) export: export_api::ExportState,
@@ -1049,6 +1052,7 @@ impl Session {
             keymap: keys::Keymap::default(),
             settings_tab: 0,
             recording: None,
+            keys_refused: None,
             export_prefs: export::ExportPrefs::default(),
             export: export_api::ExportState::default(),
             sound: sound::SoundSync::default(),
@@ -1254,15 +1258,18 @@ impl Session {
 
     /// A key press (see `keys`): runs its shortcut and returns it, or none for a key that has none.
     /// While a shortcut waits for its keys (Settings › Keyboard), the press becomes its keys
-    /// instead (Escape stops waiting) and returns none.
+    /// instead (Escape stops waiting) and returns none; keys another shortcut has are refused with
+    /// an alert ([`Session::settings_keys_refused`]).
     pub fn key(&self, key: String, command: bool, shift: bool, alt: bool) -> Option<Shortcut> {
         let combo = KeyCombo { key: keys::key_name(&key), command, shift, alt };
         let now = self.shared.now();
         self.with(|st| {
             if let Some(waiting) = st.recording.take() {
                 if combo.key != "escape" {
-                    st.keymap.set(waiting, Some(combo));
-                    settings_api::keep_settings(st);
+                    match st.keymap.record(waiting, combo.clone()) {
+                        Ok(_) => settings_api::keep_settings(st),
+                        Err(other) => st.keys_refused = Some(settings_api::keys_refused(&combo, other)),
+                    }
                 }
                 return None;
             }

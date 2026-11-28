@@ -400,6 +400,20 @@ pub struct PressureCurveView {
 
 /// What a shortcut row shows while it waits for keys.
 pub const WAITING_FOR_KEYS: &str = "Press Shortcut Keys\u{2026}";
+/// The alert's title when the keys pressed for a shortcut belong to another.
+pub const DUPLICATE_KEYS: &str = "Duplicate Shortcut";
+
+/// The alert after keys `combo` were refused because `other` has them.
+pub(crate) fn keys_refused(combo: &KeyCombo, other: Shortcut) -> SettingsOutcome {
+    SettingsOutcome::Alert {
+        title: DUPLICATE_KEYS.into(),
+        message: format!(
+            "{} already runs \u{201C}{}\u{201D}. Press other keys, or give that shortcut other keys first.",
+            combo.text(),
+            keys::label(other)
+        ),
+    }
+}
 
 /// Points along the curve's line.
 const CURVE_SAMPLES: usize = 101;
@@ -515,6 +529,7 @@ impl State {
     fn apply_prefs(&mut self) {
         let p = &self.prefs;
         self.editor.set_split_drawings(p.on(Pref::SplitDrawings));
+        self.editor.set_quick_delete_rows(p.index(Pref::QuickDelete) == 1);
         self.editor.set_double_tap_select(p.on(Pref::DoubleTapSelect));
         self.editor.set_drawing_length(p.number(Pref::DrawingLength) as u32);
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
@@ -1173,6 +1188,12 @@ impl Session {
         self.with(|st| st.recording = None);
     }
 
+    /// After a key press while a shortcut waited for its keys: the alert to show when they were
+    /// refused (another shortcut has them), once; else nothing.
+    pub fn settings_keys_refused(&self) -> SettingsOutcome {
+        self.with(|st| st.keys_refused.take().unwrap_or(SettingsOutcome::Nothing))
+    }
+
     /// A shortcut row's clear button: it has no keys any more.
     pub fn settings_clear_keys(&self, shortcut: Shortcut) {
         self.with(|st| {
@@ -1506,6 +1527,18 @@ mod tests {
         assert_eq!(r.kind, SettingsKind::Keys { text: Some("\u{2325}N".into()), recording: false });
         s.settings_clear_keys(Shortcut::Undo);
         assert_eq!(s.key("z".into(), true, false, false), None);
+        // keys another shortcut has are refused, with an alert naming it, once
+        s.settings_record_keys(Shortcut::AddDrawingLayer);
+        assert_eq!(s.key("n".into(), false, false, true), None);
+        match s.settings_keys_refused() {
+            SettingsOutcome::Alert { title, message } => {
+                assert_eq!(title, DUPLICATE_KEYS);
+                assert!(message.contains("Add Animation Layer"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(s.settings_keys_refused(), SettingsOutcome::Nothing));
+        assert_eq!(s.key("n".into(), false, false, true), Some(Shortcut::AddAnimationLayer));
         // Escape stops waiting
         s.settings_record_keys(Shortcut::Redo);
         assert_eq!(s.key("escape".into(), false, false, false), None);

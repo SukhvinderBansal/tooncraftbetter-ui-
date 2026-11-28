@@ -520,6 +520,9 @@ pub struct Editor {
     magnetic: bool,
     /// Settings › General › Split Existing Drawings When Adding New Drawings.
     split_drawings: bool,
+    /// Settings › General › Quick Layer Delete Button: the trash (and the delete key) deletes the
+    /// selected rows rather than the selected layers.
+    quick_delete_rows: bool,
     /// Settings: a new drawing's length (frames), the least smoothing a stroke gets, and whether
     /// pausing goes back to the frame playback started on (kept in `play_from`).
     drawing_length: u32,
@@ -761,6 +764,7 @@ impl Editor {
             looping: Loop::default(),
             magnetic: true,
             split_drawings: true,
+            quick_delete_rows: false,
             drawing_length: DEFAULT_DRAWING_LENGTH,
             min_smoothing: 0.0,
             smoothing_overrides: None,
@@ -1260,6 +1264,15 @@ impl Editor {
         } else if let Some(t) = self.tool_brush_mut() {
             t.size = v.clamp(0.0, 1.0);
         }
+    }
+
+    /// The size slider set to give `px` pixels, kept within the brush's range (Liquify's 1 … 512).
+    pub fn set_brush_size_px(&mut self, px: f32) {
+        if !px.is_finite() {
+            return;
+        }
+        let v = if self.liquify_active() { self.liquify_slider_for_px(px) } else { self.brush().slider_for_px(px) };
+        self.set_brush_size(v);
     }
 
     /// The strength slider, 0..1.
@@ -3155,6 +3168,12 @@ impl Editor {
 
     pub fn split_drawings(&self) -> bool {
         self.split_drawings
+    }
+
+    /// Settings › General › Quick Layer Delete Button: Delete Animation Layer (`rows`) or Delete
+    /// Drawing Layer.
+    pub fn set_quick_delete_rows(&mut self, rows: bool) {
+        self.quick_delete_rows = rows;
     }
 
     /// Lengthens the drawing on the current frame of each selected row by a frame. One undo step.

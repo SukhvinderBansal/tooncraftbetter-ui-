@@ -360,9 +360,65 @@ fn default_combo(s: Shortcut) -> Option<KeyCombo> {
         S::Ruler => k("r", false, false, true),
         S::EditDrawingGuides => k("g", false, true, true),
         S::Fullscreen => k("f", false, false, false),
+        S::FirstFrame => k(",", true, false, true),
+        S::LastFrame => k(".", true, false, true),
+        S::ColourPicker => k("c", false, false, true),
+        S::Timeline => k("t", false, false, true),
+        S::DrawingLayerList => k("d", false, false, true),
+        S::Properties => k("p", false, false, true),
+        S::CloseMenu => k("escape", false, false, false),
+        S::ZoomIn => k("=", true, false, false),
+        S::ZoomOut => k("-", true, false, false),
+        S::ZoomToFit => k("0", true, false, false),
+        S::RotateClockwise => k("=", false, false, true),
+        S::RotateAnticlockwise => k("-", false, false, true),
+        S::FlipCanvasX => k("h", false, false, true),
+        S::FlipCanvasY => k("v", false, false, true),
+        S::MoveLeft => k("left", false, false, false),
+        S::MoveRight => k("right", false, false, false),
+        S::MoveUp => k("up", false, false, false),
+        S::MoveDown => k("down", false, false, false),
+        S::MoveLeftFar => k("left", false, true, false),
+        S::MoveRightFar => k("right", false, true, false),
+        S::MoveUpFar => k("up", false, true, false),
+        S::MoveDownFar => k("down", false, true, false),
         _ => return None,
     })
 }
+
+/// The shortcuts that had no keys at first before the keymap's second version: an older file's
+/// empty entry for one of them means nothing was chosen, so it takes its keys now.
+fn keyless_in_first_version(s: Shortcut) -> bool {
+    use Shortcut as S;
+    matches!(
+        s,
+        S::FirstFrame
+            | S::LastFrame
+            | S::ColourPicker
+            | S::Timeline
+            | S::DrawingLayerList
+            | S::Properties
+            | S::CloseMenu
+            | S::ZoomIn
+            | S::ZoomOut
+            | S::ZoomToFit
+            | S::RotateClockwise
+            | S::RotateAnticlockwise
+            | S::FlipCanvasX
+            | S::FlipCanvasY
+            | S::MoveLeft
+            | S::MoveRight
+            | S::MoveUp
+            | S::MoveDown
+            | S::MoveLeftFar
+            | S::MoveRightFar
+            | S::MoveUpFar
+            | S::MoveDownFar
+    )
+}
+
+/// The keymap's version in the settings file.
+const KEYMAP_VERSION: i64 = 2;
 
 /// Which keys each shortcut has.
 #[derive(Clone, Debug, PartialEq)]
@@ -385,6 +441,15 @@ impl Keymap {
     /// The shortcut `combo` runs.
     pub fn shortcut(&self, combo: &KeyCombo) -> Option<Shortcut> {
         self.keys.iter().find(|(_, c)| c.as_ref() == Some(combo)).map(|(s, _)| *s)
+    }
+
+    /// Gives `s` the keys `combo` as Settings › Keyboard records them: refused (naming the
+    /// shortcut that holds them) when another shortcut has them already.
+    pub fn record(&mut self, s: Shortcut, combo: KeyCombo) -> Result<bool, Shortcut> {
+        match self.shortcut(&combo) {
+            Some(other) if other != s => Err(other),
+            _ => Ok(self.set(s, Some(combo))),
+        }
     }
 
     /// Gives `s` the keys `combo` (none clears them); another shortcut holding the same keys
@@ -411,8 +476,12 @@ impl Keymap {
     pub(crate) fn from_json(v: &Value) -> Keymap {
         let mut map = Keymap::default();
         let Some(obj) = v.as_object() else { return map };
+        let first = obj.get("v").and_then(Value::as_i64).is_none_or(|v| v < KEYMAP_VERSION);
+        let mut given = Vec::new();
         for (s, held) in &mut map.keys {
             match obj.get(&file_key(*s)) {
+                // an older file wrote every shortcut, those without keys as empty entries
+                Some(Value::Null) | None if first && keyless_in_first_version(*s) => given.push(*s),
                 Some(Value::Null) => *held = None,
                 Some(c) => {
                     let key = c.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
@@ -422,6 +491,15 @@ impl Keymap {
                     }
                 }
                 None => {}
+            }
+        }
+        // keys given at first since an older file was written that another shortcut holds there
+        // stay with it
+        for s in given {
+            let Some(c) = map.combo(s).cloned() else { continue };
+            let clash = map.keys.iter().any(|(x, h)| *x != s && h.as_ref() == Some(&c));
+            if clash && let Some((_, held)) = map.keys.iter_mut().find(|(x, _)| *x == s) {
+                *held = None;
             }
         }
         map
@@ -435,6 +513,7 @@ impl Keymap {
                 .map_or(Value::Null, |c| json!({"key": c.key, "command": c.command, "shift": c.shift, "alt": c.alt}));
             obj.insert(file_key(*s), v);
         }
+        obj.insert("v".into(), json!(KEYMAP_VERSION));
         Value::Object(obj)
     }
 }
@@ -445,14 +524,43 @@ pub fn shortcut_for(key: String, command: bool, shift: bool, alt: bool) -> Optio
     Keymap::default().shortcut(&KeyCombo { key: key_name(&key), command, shift, alt })
 }
 
-/// How far one press of the size and strength keys moves their sliders.
-pub const SLIDER_STEP: f32 = 0.01;
-/// How much one press of the zoom keys zooms, and of the rotate keys turns (radians).
-pub const ZOOM_STEP: f32 = 1.25;
+/// How far one press of the strength keys moves its slider.
+pub const STRENGTH_STEP: f32 = 0.05;
+/// The size keys' steps in pixels: below each size (the bigger key) or up to it (the smaller),
+/// the step; past the last, [`LAST_SIZE_STEP`].
+pub const SIZE_STEPS: [(f32, f32); 5] = [(10.0, 1.0), (50.0, 5.0), (100.0, 10.0), (200.0, 25.0), (300.0, 50.0)];
+pub const LAST_SIZE_STEP: f32 = 100.0;
+/// How much one press of the zoom keys zooms in and out, and of the rotate keys turns (radians).
+pub const ZOOM_IN: f32 = 1.2;
+pub const ZOOM_OUT: f32 = 0.8;
 pub const ROTATE_STEP: f32 = std::f32::consts::PI / 12.0;
+/// How far the arrow keys move what the transform tool holds (pixels), and with shift.
+pub const MOVE_STEP: f32 = 1.0;
+pub const MOVE_STEP_FAR: f32 = 10.0;
+
+/// A brush `px` pixels across after one press of the bigger (`up`) or smaller size key.
+pub fn size_step(px: f32, up: bool) -> f32 {
+    let step = SIZE_STEPS
+        .iter()
+        .find(|(edge, _)| if up { px < *edge } else { px <= *edge })
+        .map_or(LAST_SIZE_STEP, |(_, s)| *s);
+    if up { px + step } else { px - step }
+}
+
+/// Which way an arrow key's shortcut moves: across and down, one each.
+fn arrow(s: Shortcut) -> (f32, f32) {
+    use Shortcut as S;
+    match s {
+        S::MoveLeft | S::MoveLeftFar => (-1.0, 0.0),
+        S::MoveRight | S::MoveRightFar => (1.0, 0.0),
+        S::MoveUp | S::MoveUpFar => (0.0, -1.0),
+        S::MoveDown | S::MoveDownFar => (0.0, 1.0),
+        _ => (0.0, 0.0),
+    }
+}
 
 /// Runs `shortcut` at time `now`; false for what the interface does itself (menus, panels,
-/// fullscreen) or what can't be done yet.
+/// fullscreen, closing the top menu) or what can't be done yet.
 pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
     use tooncraft_engine::geom::Vec2;
     let vp = e.viewport();
@@ -495,13 +603,25 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
             true
         }
         Shortcut::SmallerBrush | Shortcut::LargerBrush => {
-            let step = if shortcut == Shortcut::LargerBrush { SLIDER_STEP } else { -SLIDER_STEP };
-            e.set_brush_size(e.brush_size() + step);
+            let px = size_step(e.brush_size_px().round(), shortcut == Shortcut::LargerBrush);
+            e.set_brush_size_px(px);
             true
         }
         Shortcut::WeakerBrush | Shortcut::StrongerBrush => {
-            let step = if shortcut == Shortcut::StrongerBrush { SLIDER_STEP } else { -SLIDER_STEP };
+            let step = if shortcut == Shortcut::StrongerBrush { STRENGTH_STEP } else { -STRENGTH_STEP };
             e.set_brush_strength(e.brush_strength() + step);
+            true
+        }
+        Shortcut::MoveLeft | Shortcut::MoveRight | Shortcut::MoveUp | Shortcut::MoveDown => {
+            let (dx, dy) = arrow(shortcut);
+            e.nudge(dx * MOVE_STEP, dy * MOVE_STEP)
+        }
+        Shortcut::MoveLeftFar | Shortcut::MoveRightFar | Shortcut::MoveUpFar | Shortcut::MoveDownFar => {
+            let (dx, dy) = arrow(shortcut);
+            e.nudge(dx * MOVE_STEP_FAR, dy * MOVE_STEP_FAR)
+        }
+        Shortcut::Timeline => {
+            e.set_timeline_expanded(!e.timeline_expanded());
             true
         }
         Shortcut::PlayPause => {
@@ -509,7 +629,7 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
             true
         }
         Shortcut::ZoomIn | Shortcut::ZoomOut => {
-            let scale = if shortcut == Shortcut::ZoomIn { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
+            let scale = if shortcut == Shortcut::ZoomIn { ZOOM_IN } else { ZOOM_OUT };
             e.gesture(centre, Vec2::ZERO, scale, 0.0);
             true
         }
@@ -534,6 +654,7 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
             true
         }
         Shortcut::SelectAllLayers => e.select_all_layers(),
+        Shortcut::Delete => e.quick_delete(),
         _ => false,
     }
 }
@@ -579,6 +700,106 @@ mod tests {
     }
 
     #[test]
+    fn the_first_keys_are_the_reference_tables() {
+        let k = |key: &str, command, shift, alt| shortcut_for(key.to_owned(), command, shift, alt);
+        assert_eq!(k("left", false, false, false), Some(Shortcut::MoveLeft));
+        assert_eq!(k("ArrowDown", false, true, false), Some(Shortcut::MoveDownFar));
+        assert_eq!(k("Escape", false, false, false), Some(Shortcut::CloseMenu));
+        assert_eq!(k("equals", true, false, false), Some(Shortcut::ZoomIn));
+        assert_eq!(k("minus", true, false, false), Some(Shortcut::ZoomOut));
+        assert_eq!(k("0", true, false, false), Some(Shortcut::ZoomToFit));
+        assert_eq!(k("=", false, false, true), Some(Shortcut::RotateClockwise));
+        assert_eq!(k("-", false, false, true), Some(Shortcut::RotateAnticlockwise));
+        assert_eq!(k("h", false, false, true), Some(Shortcut::FlipCanvasX));
+        assert_eq!(k("v", false, false, true), Some(Shortcut::FlipCanvasY));
+        assert_eq!(k(",", true, false, true), Some(Shortcut::FirstFrame));
+        assert_eq!(k(".", true, false, true), Some(Shortcut::LastFrame));
+        assert_eq!(k("c", false, false, true), Some(Shortcut::ColourPicker));
+        assert_eq!(k("t", false, false, true), Some(Shortcut::Timeline));
+        assert_eq!(k("d", false, false, true), Some(Shortcut::DrawingLayerList));
+        assert_eq!(k("p", false, false, true), Some(Shortcut::Properties));
+        // no two shortcuts start with the same keys
+        let map = Keymap::default();
+        let combos: Vec<KeyCombo> = all().into_iter().filter_map(|s| map.combo(s).cloned()).collect();
+        let unique: std::collections::HashSet<_> = combos.iter().cloned().collect();
+        assert_eq!(unique.len(), combos.len());
+        // the steps
+        let ups: Vec<f32> = [1.0, 9.0, 10.0, 49.0, 50.0, 99.0, 100.0, 199.0, 200.0, 299.0, 300.0, 400.0]
+            .into_iter()
+            .map(|px| size_step(px, true))
+            .collect();
+        assert_eq!(ups, vec![2.0, 10.0, 15.0, 54.0, 60.0, 109.0, 125.0, 224.0, 250.0, 349.0, 400.0, 500.0]);
+        let downs: Vec<f32> = [2.0, 10.0, 11.0, 50.0, 51.0, 100.0, 101.0, 200.0, 201.0, 300.0, 301.0, 400.0]
+            .into_iter()
+            .map(|px| size_step(px, false))
+            .collect();
+        assert_eq!(downs, vec![1.0, 9.0, 6.0, 45.0, 41.0, 90.0, 76.0, 175.0, 151.0, 250.0, 201.0, 300.0]);
+    }
+
+    #[test]
+    fn an_older_settings_files_empty_entries_take_the_keys_given_since() {
+        // an older file wrote every shortcut, those without keys empty
+        let old = json!({"ZoomIn": null, "Undo": null, "AddAnimationLayer": {"key": "c", "alt": true}});
+        let m = Keymap::from_json(&old);
+        assert_eq!(m.combo(Shortcut::ZoomIn), Keymap::default().combo(Shortcut::ZoomIn));
+        assert_eq!(m.combo(Shortcut::Undo), None);
+        // keys given since that the file gave another shortcut stay with it
+        assert_eq!(m.combo(Shortcut::ColourPicker), None);
+        assert_eq!(m.shortcut(&KeyCombo::new("c", false, false, true)), Some(Shortcut::AddAnimationLayer));
+        // a file of this version keeps an empty entry empty
+        let mut cleared = Keymap::default();
+        cleared.set(Shortcut::ZoomIn, None);
+        let back = Keymap::from_json(&cleared.to_json());
+        assert_eq!(back.combo(Shortcut::ZoomIn), None);
+        assert_eq!(back, cleared);
+    }
+
+    #[test]
+    fn recorded_keys_another_shortcut_has_are_refused() {
+        let mut map = Keymap::default();
+        let z = KeyCombo::new("z", true, false, false);
+        assert_eq!(map.record(Shortcut::AddAnimationLayer, z.clone()), Err(Shortcut::Undo));
+        assert_eq!(map.shortcut(&z), Some(Shortcut::Undo));
+        assert_eq!(map.record(Shortcut::Undo, z.clone()), Ok(false));
+        assert_eq!(map.record(Shortcut::AddAnimationLayer, KeyCombo::new("n", false, false, true)), Ok(true));
+    }
+
+    #[test]
+    fn the_arrows_move_what_the_transform_tool_holds_and_the_timeline_key_folds_it() {
+        let mut e = Editor::new(Project::new("t", 100, 100, 24));
+        e.set_viewport(Viewport { width: 200.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        assert!(run(&mut e, Shortcut::AddDrawing, 0.0));
+        let at = |e: &Editor| e.transform_values().map(|v| (v.x, v.y));
+        let start = at(&e).unwrap_or_default();
+        // not with another tool in hand
+        assert!(!run(&mut e, Shortcut::MoveRight, 0.0));
+        run(&mut e, Shortcut::Tool { tool: Tool::Pointer }, 0.0);
+        assert!(run(&mut e, Shortcut::MoveRight, 0.0));
+        assert!(run(&mut e, Shortcut::MoveDownFar, 0.0));
+        assert_eq!(at(&e), Some((start.0 + 1.0, start.1 + 10.0)));
+        // each press one undo step
+        e.undo();
+        assert_eq!(at(&e), Some((start.0 + 1.0, start.1)));
+        // a canvas flipped across: right on the screen is left on the page
+        e.flip_canvas(true);
+        assert!(run(&mut e, Shortcut::MoveRightFar, 0.0));
+        assert_eq!(at(&e), Some((start.0 - 9.0, start.1)));
+        // the timeline key folds and unfolds the timeline
+        let open = e.timeline_expanded();
+        assert!(run(&mut e, Shortcut::Timeline, 0.0));
+        assert_eq!(e.timeline_expanded(), !open);
+        // the strength keys step by a twentieth
+        let s = e.brush_strength();
+        run(&mut e, Shortcut::Tool { tool: Tool::Brush }, 0.0);
+        let s2 = e.brush_strength();
+        run(&mut e, Shortcut::WeakerBrush, 0.0);
+        assert!((e.brush_strength() - (s2 - STRENGTH_STEP).max(0.0)).abs() < 1e-6, "{s} {s2}");
+        // the panels' keys and Close Menu are the interface's
+        assert!(!run(&mut e, Shortcut::CloseMenu, 0.0));
+        assert!(!run(&mut e, Shortcut::Properties, 0.0));
+    }
+
+    #[test]
     fn keys_can_be_changed_cleared_and_kept() {
         let mut map = Keymap::default();
         let b = KeyCombo::new("b", false, false, false);
@@ -612,14 +833,14 @@ mod tests {
         assert_eq!(e.frame(), 3);
         run(&mut e, Shortcut::Undo, 0.0);
         assert_eq!(e.timeline().rows[0].cells.len(), 2);
-        let before = e.brush_size();
+        let before = e.brush_size_px();
         run(&mut e, Shortcut::LargerBrush, 0.0);
-        assert!((e.brush_size() - before - SLIDER_STEP).abs() < 1e-6);
+        assert_eq!(e.brush_size_px(), size_step(before, true));
         run(&mut e, Shortcut::Tool { tool: Tool::Eraser }, 0.0);
         assert_eq!(e.tool(), Tool::Eraser);
         let zoom = e.view().zoom();
         run(&mut e, Shortcut::ZoomIn, 0.0);
-        assert!((e.view().zoom() / zoom - ZOOM_STEP).abs() < 1e-4);
+        assert!((e.view().zoom() / zoom - ZOOM_IN).abs() < 1e-4);
         run(&mut e, Shortcut::ZoomToFit, 0.0);
         assert!((e.view().zoom() - zoom).abs() < 1e-4);
         run(&mut e, Shortcut::FlipCanvasX, 0.0);

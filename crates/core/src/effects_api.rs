@@ -169,7 +169,7 @@ impl Session {
     }
 
     /// The right bar's trash: deletes the effect selected in the open Properties panel, else the
-    /// drawing.
+    /// selected pixels or layers (or, as Settings say, the selected rows).
     pub fn trash(&self, properties: Option<bool>) -> bool {
         self.edit(|e| e.trash(properties))
     }

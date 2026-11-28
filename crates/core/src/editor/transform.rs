@@ -1997,6 +1997,29 @@ impl Editor {
         })
     }
 
+    /// The arrow keys with the transform tool in hand: what it holds (the selected layer, or group or
+    /// row) moves `dx` across and `dy` down in pixels of its parent, the way the arrow points on a
+    /// flipped canvas. One undo step (keyed as the Transform card keys).
+    pub fn nudge(&mut self, dx: f32, dy: f32) -> bool {
+        if self.tool != super::Tool::Pointer || !dx.is_finite() || !dy.is_finite() {
+            return false;
+        }
+        let (across, upright) = self.flip;
+        let d = Vec2::new(if across { -dx } else { dx }, if upright { -dy } else { dy });
+        let Some(target) = self.card_target() else { return false };
+        let Some((_, was)) = self.target_now(target) else { return false };
+        let new = Transform { position: was.position + d, ..was };
+        if new == was {
+            return false;
+        }
+        self.step(|e| {
+            let before = e.project.clone();
+            e.set_target_transform(target, &was, &new);
+            e.recentre_after(Some(target));
+            e.project != before
+        })
+    }
+
     /// Flips the target across (or up and down) on the screen, about its pivot: mirrored across the
     /// screen's upright (or level) line through the pivot, which stays put: one of its scales turned
     /// round and its turn mirrored with it. One undo step.

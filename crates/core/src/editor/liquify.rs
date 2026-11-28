@@ -283,6 +283,11 @@ impl Editor {
         (MIN_SIZE + (MAX_SIZE - MIN_SIZE) * self.lq.size.clamp(0.0, 1.0)).round()
     }
 
+    /// The size slider's place that gives `px` pixels.
+    pub(crate) fn liquify_slider_for_px(&self, px: f32) -> f32 {
+        ((px - MIN_SIZE) / (MAX_SIZE - MIN_SIZE)).clamp(0.0, 1.0)
+    }
+
     /// The popover's mode rows.
     pub fn liquify_modes(&self) -> Vec<LiquifyModeRow> {
         LiquifyMode::ALL

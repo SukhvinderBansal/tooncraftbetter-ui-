@@ -1047,19 +1047,48 @@ impl Editor {
         self.effect_list(row)?.iter().any(|e| e.id == id).then_some((row, id))
     }
 
-    /// Whether the trash shows: an effect to delete, or a drawing.
+    /// Whether the trash shows: an effect to delete, or a drawing (with Settings' Quick Layer Delete
+    /// Button on Delete Animation Layer, a row to delete).
     pub fn trash_shown(&self, properties: Option<bool>) -> bool {
+        if self.quick_delete_rows {
+            return self.clip().is_some_and(|c| self.layer < c.layers.len() && c.layers.len() > 1);
+        }
         self.trash_effect(properties).is_some() || self.current_drawing().is_some()
     }
 
-    /// The trash tapped: deletes the selected effect, else (with a selection) the selected
-    /// pixels, else the drawing.
+    /// The trash tapped, as Settings' Quick Layer Delete Button says. Delete Animation Layer: the
+    /// selected row and the rows selected beside it. Delete Drawing Layer: the selected effect,
+    /// else (with a selection) the selected layer's pixels inside it, else the selected layer and
+    /// the layers selected beside it, never a piece of sound; a drawing's last layer takes the
+    /// drawing with it.
     pub fn trash(&mut self, properties: Option<bool>) -> bool {
+        if self.quick_delete_rows {
+            let row = self.layer;
+            return self.delete_chosen(super::LayerList::Rows, row);
+        }
         match self.trash_effect(properties) {
             Some((row, id)) => self.delete_effect(row, id),
             None if self.has_selection() => self.clear_selected_pixels(),
-            None => self.delete_drawing(),
+            None => self.delete_chosen_layers(),
         }
+    }
+
+    /// The delete key: the trash's, with the selected effect found in whichever list holds it (the
+    /// Properties panel open or not).
+    pub fn quick_delete(&mut self) -> bool {
+        let row = self.trash_effect(Some(true)).is_some();
+        self.trash(Some(row))
+    }
+
+    /// The selected layer of the current drawing and those selected beside it; when they are all
+    /// its layers, the drawing.
+    fn delete_chosen_layers(&mut self) -> bool {
+        let i = self.selected_drawing_layer();
+        let Some(layer) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
+        if layer.is_audio() {
+            return false;
+        }
+        self.delete_chosen(super::LayerList::DrawingLayers, i) || self.delete_drawing()
     }
 }
 
@@ -1251,6 +1280,76 @@ mod tests {
         assert!(e.trash(Some(true)));
         assert!(e.current_drawing().is_none());
         assert!(!e.trash_shown(None));
+    }
+
+    #[test]
+    fn the_trash_deletes_the_selected_layers_or_rows_as_settings_say() {
+        use crate::editor::LayerList;
+        let mut e = editor();
+        // a drawing of three layers, the top one selected: the trash takes it alone
+        assert!(e.add_drawing_layer() && e.add_drawing_layer());
+        let names =
+            |e: &Editor| e.current_drawing().map(|d| d.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>());
+        let before = names(&e).unwrap_or_default();
+        assert_eq!(before.len(), 3);
+        let top = e.selected_drawing_layer();
+        assert!(e.trash_shown(None));
+        assert!(e.trash(None));
+        let after = names(&e).unwrap_or_default();
+        assert_eq!(after.len(), 2);
+        assert!(!after.contains(&before[top]));
+        e.undo();
+        assert_eq!(names(&e).unwrap_or_default(), before);
+        // with another layer selected beside it, both go in one step; the last layer takes the drawing
+        let chosen = e.selected_drawing_layer();
+        let other = e
+            .current_drawing()
+            .and_then(|d| d.layers.iter().enumerate().find(|(i, _)| *i != chosen))
+            .map(|(_, l)| l.id)
+            .unwrap_or_default();
+        e.swipe_entry(LayerList::DrawingLayers, other);
+        assert!(e.trash(None));
+        assert_eq!(names(&e).unwrap_or_default().len(), 1);
+        assert!(e.trash(None));
+        assert!(e.current_drawing().is_none());
+        e.undo();
+        assert_eq!(names(&e).unwrap_or_default().len(), 1);
+        // Delete Animation Layer: the selected row and those beside it, never the last one
+        e.set_quick_delete_rows(true);
+        assert!(!e.trash_shown(None));
+        assert!(!e.trash(None));
+        assert!(e.add_layer() && e.add_layer());
+        let rows = |e: &Editor| e.clip().map_or(0, |c| c.layers.len());
+        assert_eq!(rows(&e), 3);
+        assert!(e.trash_shown(None));
+        let beside = e
+            .clip()
+            .and_then(|c| c.layers.iter().enumerate().find(|(i, _)| *i != e.layer))
+            .map(|(_, r)| r.id)
+            .unwrap_or_default();
+        e.swipe_entry(LayerList::Rows, beside);
+        assert!(e.trash(None));
+        assert_eq!(rows(&e), 1);
+        // the delete key does what the trash does
+        assert!(e.add_layer());
+        assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
+        assert_eq!(rows(&e), 1);
+    }
+
+    #[test]
+    fn the_delete_key_finds_the_selected_effect_with_the_panel_shut() {
+        let mut e = editor();
+        e.add_effect(true, effects::GAUSSIAN_BLUR);
+        assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
+        assert!(e.effects(true).is_empty());
+        assert!(e.current_drawing().is_some());
+        e.add_effect(false, effects::STROKE);
+        assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
+        assert!(e.effects(false).is_empty());
+        assert!(e.current_drawing().is_some());
+        // nothing selected left: the drawing (its only layer) goes
+        assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
+        assert!(e.current_drawing().is_none());
     }
 
     #[test]

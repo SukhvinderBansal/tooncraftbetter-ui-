@@ -546,6 +546,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
             Box(Modifier.weight(1f)) { RowLabel(row.label, on) }
             T(kind.text, 14f, k.value)
         }
+        is ExportRowKind.Field -> FieldRow(s, vm, row, kind.text, on, rowModifier)
         is ExportRowKind.Button -> Box(rowModifier.padding(start = inset.dp, end = inset.dp, top = 3.dp, bottom = 3.dp)) {
             Box(
                 Modifier.fillMaxSize().background(k.button, RoundedCornerShape(8.dp)).clickable {
@@ -584,6 +585,42 @@ private fun NameRow(s: Session, vm: CanvasViewModel, control: ExportControl, tex
                 keyboardActions = KeyboardActions(onDone = { commit() }),
             )
             LaunchedEffect(Unit) { focus.requestFocus() }
+        }
+    }
+}
+
+/** The label, and on the right a value typed into (a tap starts typing, Done or leaving it keeps it). */
+@Composable
+private fun FieldRow(s: Session, vm: CanvasViewModel, row: ExportItem, text: String, on: Boolean, modifier: Modifier) {
+    var editing by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    fun commit() {
+        val typed = editing ?: return
+        editing = null
+        s.exportText(row.control, typed)
+        vm.changed()
+    }
+    Row(
+        modifier.padding(horizontal = ExportLook.INSET.dp).tap { if (on && editing == null) editing = text },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(0.4f)) { RowLabel(row.label, on) }
+        Box(Modifier.weight(0.6f), contentAlignment = Alignment.CenterEnd) {
+            val typed = editing
+            if (typed == null) {
+                T(text, 14f, ExportLook.text)
+            } else {
+                BasicTextField(
+                    typed,
+                    onValueChange = { editing = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
+                    singleLine = true,
+                    textStyle = TextStyle(color = ExportLook.text, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { commit() }),
+                )
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            }
         }
     }
 }

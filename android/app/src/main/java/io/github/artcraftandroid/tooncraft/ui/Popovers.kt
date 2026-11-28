@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -384,12 +385,12 @@ private fun SceneRow(name: String, open: Boolean, renaming: Boolean, text: Strin
     }
 }
 
-/** The loop popover, 300 by 160, above the loop button. */
+/** The loop popover, 300 by 160, above the loop button: its Start and End fields typed into (a tap
+ *  starts typing, Done or leaving the field keeps it), Normal or Boomerang. */
 @Composable
 fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
     val t = Look.theme
     val l = remember(vm.version) { s.loopSettings() }
-    val length = remember(vm.version) { s.timeline().length }
     fun set(next: LoopSettings) {
         s.setLoopSettings(next)
         vm.changed()
@@ -398,22 +399,51 @@ fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float,
         val mid = 150f
         At(left + 16f, top + 16f, 250f, 22f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Loop", 20f, rgb(t.foreground), semibold = true) } }
         for (k in 0..1) {
-            val x = if (k == 0) left + 12f else left + mid + 6f
-            val value = if (k == 0) l.start else l.end
-            val shown = (value ?: if (k == 0) 1u else length).toString()
+            val start = k == 0
+            val x = if (start) left + 12f else left + mid + 6f
+            // unset, the start shows 0 and the end the clip's length
+            val shown = remember(vm.version) { s.loopField(start) }
+            var typed by remember { mutableStateOf<String?>(null) }
+            fun commit() {
+                val text = typed ?: return
+                typed = null
+                s.typeLoopField(start, text)
+                vm.changed()
+            }
             At(x, top + 60f, mid - 18f, 32f) {
                 Row(
                     Modifier.fillMaxSize().background(rgb(t.row), RoundedCornerShape(7.dp))
-                        .clickable {
-                            // a tap steps the value on (a stand-in for typing it)
-                            val next = (value ?: if (k == 0) 1u else 0u) + 1u
-                            set(if (k == 0) l.copy(start = next) else l.copy(end = next))
-                        }
+                        .clickable { if (typed == null) typed = shown }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.weight(1f)) { Label(if (k == 0) "Start" else "End", 14f, rgb(t.foreground).copy(alpha = 0.7f)) }
-                    Label(shown, 16f, rgb(t.foreground))
+                    Box(Modifier.weight(1f)) { Label(if (start) "Start" else "End", 14f, rgb(t.foreground).copy(alpha = 0.7f)) }
+                    val text = typed
+                    if (text == null) {
+                        Label(shown, 16f, rgb(t.foreground))
+                    } else {
+                        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                        LaunchedEffect(Unit) { focus.requestFocus() }
+                        androidx.compose.foundation.text.BasicTextField(
+                            text,
+                            onValueChange = { typed = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = rgb(t.foreground),
+                                fontSize = units(16f),
+                                fontFamily = Look.family,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                            ),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { commit() }),
+                            modifier = Modifier.weight(1f).focusRequester(focus)
+                                .onFocusChanged { if (!it.isFocused && typed != null) commit() },
+                        )
+                    }
                 }
             }
         }

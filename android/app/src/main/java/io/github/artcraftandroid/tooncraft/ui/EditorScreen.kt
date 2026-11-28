@@ -176,13 +176,14 @@ fun EditorScreen(vm: CanvasViewModel) {
         s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
     }
 
-    // a Liquify stroke goes on while the pen rests: the frames step it
-    val liquifying = remember(version) { s.liquifyWantsFrames() }
+    // a Liquify stroke goes on while the pen rests, and the canvas glides after a two-finger
+    // gesture: the frames step them
+    val liquifying = remember(version) { s.wantsFrames() }
     LaunchedEffect(liquifying) {
         while (liquifying) {
             withFrameNanos { }
             if (s.tick()) vm.changed()
-            if (!s.liquifyWantsFrames()) {
+            if (!s.wantsFrames()) {
                 vm.changed()
                 break
             }

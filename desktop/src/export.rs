@@ -640,6 +640,27 @@ fn draw_row(
             text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
             text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), c(theme().value));
         }
+        ExportRowKind::Field { text: value } => {
+            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
+            // the value typed into on the right, past the label
+            let rect = Rect::from_min_max(pos2(x0 + (x1 - x0) * 0.4, mid - 13.0), pos2(x1, mid + 13.0));
+            let editing = st.editing.as_ref().is_some_and(|(c, _)| *c == row.control);
+            if editing {
+                let mut done = None;
+                if let Some((_, typed)) = st.editing.as_mut() {
+                    done = field(ui, id.with("field"), rect, typed, regular(14.0), Align2::RIGHT_CENTER);
+                }
+                if let Some(typed) = done {
+                    session.export_text(row.control, typed);
+                    st.editing = None;
+                }
+            } else {
+                text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), c(theme().text));
+                if on && area(ui, r, Sense::click(), 0).clicked() {
+                    st.editing = Some((row.control, value.clone()));
+                }
+            }
+        }
         ExportRowKind::Button => {
             let b = Rect::from_min_max(pos2(x0, r.top() + 3.0), pos2(x1, r.top() + 47.0));
             let response = area(ui, b, Sense::click(), 0);

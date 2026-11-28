@@ -410,9 +410,9 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                // playback steps on every frame it shows, and so does a Liquify stroke (which goes on
-                // while the pen rests)
-                let liquifying = session.liquify_wants_frames();
+                // playback steps on every frame it shows, and so do a Liquify stroke (which goes on
+                // while the pen rests) and the canvas gliding after a two-finger gesture
+                let liquifying = session.wants_frames();
                 if session.is_playing() || liquifying {
                     session.tick();
                 }

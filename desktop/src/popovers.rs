@@ -434,17 +434,18 @@ pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, an
     (done, card)
 }
 
-/// The loop popover, 300 by 160, above the loop button.
-pub fn looping(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
+/// The loop popover, 300 by 160, above the loop button: its Start and End fields typed into (a
+/// click starts typing, leaving the field keeps it), Normal or Boomerang.
+pub fn looping(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, anchor: Pos2) -> Rect {
     let mut l = session.loop_settings();
     let before = l.clone();
-    let length = session.timeline().length;
     let card = card_above(ui, "loop popover", anchor, vec2(300.0, 160.0), |ui, r| {
         let at = |x: f32, y: f32| r.min + vec2(x, y);
         let p = ui.painter().clone();
         let mid = r.width() / 2.0;
         p.text(at(16.0, 16.0), Align2::LEFT_TOP, "Loop", crate::ui::semibold(20.0), c(theme().foreground));
-        for (k, (name, value)) in [("Start", l.start), ("End", l.end)].into_iter().enumerate() {
+        for (k, name) in ["Start", "End"].into_iter().enumerate() {
+            let start = k == 0;
             let field = if k == 0 {
                 Rect::from_min_max(at(12.0, 60.0), at(mid - 6.0, 92.0))
             } else {
@@ -452,31 +453,39 @@ pub fn looping(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             };
             p.rect_filled(field, 7, c(theme().row));
             p.rect_stroke(field, 7, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
-            // unset, the loop runs from the first frame or to the clip's last
-            let shown = value.unwrap_or(if k == 0 { 1 } else { length }).to_string();
             let grey = c(theme().foreground).gamma_multiply(0.7);
             p.text(field.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), grey);
-            p.text(
-                field.right_center() - vec2(10.0, 0.0),
-                Align2::RIGHT_CENTER,
-                shown,
-                FontId::proportional(16.0),
-                c(theme().foreground),
-            );
-            // a tap steps the value on (a stand-in for typing it)
-            let response = ui.interact(field, ui.scope_id().with(("loop field", k)), Sense::click());
-            if response.clicked() {
-                let next = value.unwrap_or(if k == 0 { 1 } else { 0 }) + 1;
-                if k == 0 {
-                    l.start = Some(next);
-                } else {
-                    l.end = Some(next);
+            let typing = state.loop_field.as_ref().is_some_and(|(i, _)| *i == k);
+            if typing {
+                let text_rect = Rect::from_min_max(field.min + vec2(50.0, 4.0), field.max - vec2(10.0, 4.0));
+                let mut finished = false;
+                if let Some((_, text)) = state.loop_field.as_mut() {
+                    let edit = ui.put(
+                        text_rect,
+                        egui::TextEdit::singleline(text)
+                            .font(FontId::proportional(16.0))
+                            .align(Align2::RIGHT_CENTER)
+                            .frame(egui::Frame::NONE),
+                    );
+                    edit.request_focus();
+                    finished = edit.lost_focus();
                 }
-            } else if response.secondary_clicked() {
-                if k == 0 {
-                    l.start = None;
-                } else {
-                    l.end = None;
+                if finished && let Some((_, text)) = state.loop_field.take() {
+                    session.type_loop_field(start, text);
+                    l = session.loop_settings();
+                }
+            } else {
+                // unset, the start shows 0 and the end the clip's length
+                p.text(
+                    field.right_center() - vec2(10.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    session.loop_field(start),
+                    FontId::proportional(16.0),
+                    c(theme().foreground),
+                );
+                let response = ui.interact(field, ui.scope_id().with(("loop field", k)), Sense::click());
+                if response.clicked() {
+                    state.loop_field = Some((k, session.loop_field(start)));
                 }
             }
         }

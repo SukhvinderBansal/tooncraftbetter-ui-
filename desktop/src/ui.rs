@@ -84,6 +84,8 @@ pub struct UiState {
     pub renaming_row: Option<(usize, String)>,
     /// The scene being renamed in the scenes popover (its Rename), with its name so far.
     pub renaming_scene: Option<(usize, String)>,
+    /// The loop popover's field being typed into (0 Start, 1 End) and its text.
+    pub loop_field: Option<(usize, String)>,
     /// Where a retiming grip's drag began (x).
     pub retime_from: Option<f32>,
     /// The menu row just picked.
@@ -1348,7 +1350,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 return;
             }
         },
-        Popover::Loop => crate::popovers::looping(ui, session, state.popover_anchor),
+        Popover::Loop => {
+            let anchor = state.popover_anchor;
+            crate::popovers::looping(ui, session, state, anchor)
+        }
         Popover::Hierarchy => {
             let anchor = state.hierarchy.button;
             crate::hierarchy::popover(ui, session, &mut state.hierarchy, anchor)

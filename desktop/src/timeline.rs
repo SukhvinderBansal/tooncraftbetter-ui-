@@ -1126,6 +1126,7 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     let response = crate::ui::loop_button(ui, lp, tl.looping, "loop");
     if !dragged && (response.secondary_clicked() || response.long_touched()) {
         state.popover = Some(Popover::Loop);
+        state.loop_field = None;
         state.popover_anchor = pos2(lp.center().x, lp.top());
     } else if response.clicked() && !dragged {
         session.set_looping(!tl.looping);

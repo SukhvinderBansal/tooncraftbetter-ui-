@@ -92,10 +92,12 @@ const SWITCHES: [(&str, Switch); 17] = [
     ("loadAfterStroke", Switch::LoadAfterStroke),
 ];
 
-const SMOOTHING: [(&str, Switch); 3] = [
-    ("showGap", Switch::ShowGap),
-    ("catchUpWhenStrokeEnds", Switch::CatchUp),
-    ("adjustWithSpeed", Switch::AdjustWithSpeed),
+/// The smoothing switches under `smoothingOptions`: their keys, the longer names our earlier files
+/// gave them, and their defaults (each written only while it isn't its default).
+const SMOOTHING: [(&str, &str, Switch, bool); 3] = [
+    ("g", "showGap", Switch::ShowGap, false),
+    ("c", "catchUpWhenStrokeEnds", Switch::CatchUp, true),
+    ("s", "adjustWithSpeed", Switch::AdjustWithSpeed, true),
 ];
 
 /// Every key we read into a setting (the rest are kept as they were).
@@ -157,8 +159,8 @@ pub fn read(v: &Value) -> Option<BrushSettings> {
         }
     }
     if let Some(opts) = get(v, "smoothingOptions") {
-        for (key, s) in SMOOTHING {
-            if let Some(on) = bool_at(opts, key) {
+        for (key, older, s, _) in SMOOTHING {
+            if let Some(on) = bool_at(opts, key).or_else(|| bool_at(opts, older)) {
                 s.set(&mut b, on);
             }
         }
@@ -236,7 +238,11 @@ fn write_with(b: &BrushSettings, blend_mode: BlendMode, relative: Option<f32>) -
     for (key, s) in SWITCHES {
         m.insert(key.into(), json!(s.get(b)));
     }
-    let opts: Map<String, Value> = SMOOTHING.iter().map(|(k, s)| ((*k).to_owned(), json!(s.get(b)))).collect();
+    let opts: Map<String, Value> = SMOOTHING
+        .iter()
+        .filter(|(_, _, s, default)| s.get(b) != *default)
+        .map(|(k, _, s, _)| ((*k).to_owned(), json!(s.get(b))))
+        .collect();
     m.insert("smoothingOptions".into(), Value::Object(opts));
     if let Some(d) = &b.dual {
         m.insert("dualBrushSettings".into(), write_with(d, b.dual_blend_mode, Some(b.relative_dual_size)));
@@ -293,7 +299,7 @@ mod tests {
         assert_eq!(v["spacing"], json!(0.25));
         assert_eq!(v["stampCount"], json!(4));
         assert_eq!(v["dualBrushSettings"]["blendMode"], json!(21));
-        assert_eq!(v["smoothingOptions"]["showGap"], json!(true));
+        assert_eq!(v["smoothingOptions"], json!({"g": true}));
         assert_eq!(read(&v), Some(b));
     }
 
@@ -312,6 +318,22 @@ mod tests {
         assert!(!b.catch_up);
         assert_eq!(write(&b)["somethingNew"], json!([1, 2]));
         assert!(read(&json!([1])).is_none());
+    }
+
+    #[test]
+    fn the_smoothing_switches_go_by_their_short_keys_each_only_off_its_default() {
+        // as the app keeps a brush with the switches as they start: nothing in the options
+        let b = BrushSettings::new_brush();
+        assert_eq!(write(&b)["smoothingOptions"], json!({}));
+        // Show Gap on, Catch Up and Adjust With Speed off: each written
+        let v = json!({"v": 3, "id": "x", "name": "Pen", "smoothingOptions": {"g": true, "c": false, "s": false}});
+        let b = read(&v).unwrap();
+        assert!(b.show_gap && !b.catch_up && !b.adjust_with_speed);
+        assert_eq!(write(&b)["smoothingOptions"], json!({"g": true, "c": false, "s": false}));
+        // one kept on: left out
+        let b = read(&json!({"v": 3, "id": "x", "name": "Pen", "smoothingOptions": {"c": false}})).unwrap();
+        assert!(!b.show_gap && !b.catch_up && b.adjust_with_speed);
+        assert_eq!(write(&b)["smoothingOptions"], json!({"c": false}));
     }
 
     #[test]

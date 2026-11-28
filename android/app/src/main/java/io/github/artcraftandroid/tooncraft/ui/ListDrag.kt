@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.ListDragView
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.SwipeButton
+import io.github.artcraftandroid.tooncraft.core.SwipeView
 import io.github.artcraftandroid.tooncraft.core.listLooks
 
 /** The clock the core is given for presses and frames: the system's monotonic time, in seconds (the display's frames run on it too). */
@@ -41,16 +43,27 @@ class ListDragState(private val s: Session, val list: LayerList) {
 
     /** Row [index]'s top from the list's top: where the drag puts it, else [natural]. */
     fun top(view: ListDragView?, index: Int, natural: Float): Float = view?.tops?.getOrNull(index) ?: natural
+
+    /** The row of this list with its actions out (swiped left), or going back. */
+    fun swipe(): SwipeView? = s.swipeView(clock)?.takeIf { it.list == list }
+
+    /** How far row [index] shows to the right (left below 0) and the actions it uncovers: swiped while pressed, or with its actions out. */
+    fun shift(view: ListDragView?, swipe: SwipeView?, index: Int): Pair<Float, List<SwipeButton>> {
+        val held = view?.takeIf { it.index.toInt() == index && it.swipe != 0f }
+        if (held != null) return held.swipe to held.actions
+        val out = swipe?.takeIf { it.index.toInt() == index } ?: return 0f to emptyList()
+        return out.offset to out.buttons
+    }
 }
 
 @Composable
 fun rememberListDrag(s: Session, list: LayerList): ListDragState {
     val state = remember(s, list) { ListDragState(s, list) }
-    val showing = state.view() != null
+    val showing = state.view() != null || state.swipe()?.animating == true
     LaunchedEffect(showing) {
         while (showing) {
             withFrameNanos { state.clock = it / 1e9 }
-            if (s.listDrag(state.clock) == null) break
+            if (s.listDrag(state.clock) == null && s.swipeView(state.clock)?.animating != true) break
         }
     }
     return state
@@ -80,7 +93,12 @@ suspend fun PointerInputScope.listGestures(
         val x = down.position.x / u
         val y = down.position.y / u + scrolled()
         val index = pick(x, y) ?: return@awaitEachGesture
-        if (!s.listPress(drag.list, index.toUInt(), x, y, width, visible(), nowSeconds())) return@awaitEachGesture
+        if (!s.listPress(drag.list, index.toUInt(), x, y, width, visible(), nowSeconds())) {
+            // a row's actions were out: the press ran the one it landed on, or sent the row back
+            drag.clock = nowSeconds()
+            onChange()
+            return@awaitEachGesture
+        }
         down.consume()
         drag.clock = nowSeconds()
         var ended = false
@@ -120,6 +138,23 @@ private val looks = listLooks()
 @Composable
 fun SwipeStrip(x: Float, y: Float, w: Float, h: Float) {
     Box(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).background(rgb(Look.theme.background3)))
+}
+
+/**
+ * The actions a row at [x], [y] ([w] × [h]) swiped [offset] to the left (below 0) uncovers: laid left
+ * to right across the strip from its right edge back, each as wide as the strip shared out, white
+ * titles on their colours.
+ */
+@Composable
+fun ActionStrip(x: Float, y: Float, w: Float, h: Float, offset: Float, buttons: List<SwipeButton>) {
+    if (offset >= 0f || buttons.isEmpty()) return
+    val each = -offset / buttons.size
+    buttons.forEachIndexed { k, b ->
+        Box(
+            Modifier.offset((x + w + offset + k * each).dp, y.dp).size(each.dp, h.dp).background(rgb(b.colour).copy(alpha = b.alpha)),
+            contentAlignment = Alignment.Center,
+        ) { if (each > 8f) Label(b.title, looks.swipeTitle, Color.White, semibold = true) }
+    }
 }
 
 /** The count of rows dragged together on their picture's top right corner ([x], [y]); none for one. */

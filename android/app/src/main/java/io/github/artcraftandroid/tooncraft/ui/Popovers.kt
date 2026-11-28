@@ -21,8 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -37,7 +40,10 @@ import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.EasingSetting
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.LoopSettings
+import io.github.artcraftandroid.tooncraft.core.SwipeOutcome
+import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.OnionSettings
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.easingKinds
@@ -280,7 +286,25 @@ fun <T> MenuAbove(screenW: Float, anchorX: Float, anchorY: Float, width: Float, 
 fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
     val t = Look.theme
     val scenes = remember(vm.version) { s.scenes() }
-    val height = 62f + 50f * scenes.names.size + 8f
+    val rowH = listLooks().sceneRow
+    val height = 62f + rowH * scenes.names.size + 8f
+    // the scenes: held and dragged to a new place, swiped left for Rename, Duplicate, Delete
+    val drag = rememberListDrag(s, LayerList.SCENES)
+    val view = drag.view()
+    val out = drag.swipe()
+    var renaming by remember { mutableStateOf<Int?>(null) }
+    var text by remember { mutableStateOf("") }
+    LaunchedEffect(vm.version) {
+        val o = s.takeSwipeOutcome()
+        if (o is SwipeOutcome.RenameScene) {
+            renaming = o.index.toInt()
+            text = scenes.names.getOrNull(o.index.toInt()) ?: ""
+        }
+    }
+    val latestNames by rememberUpdatedState(scenes.names)
+    val latestRenaming by rememberUpdatedState(renaming)
+    // a scene's actions left out go back with the popover
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { s.closeSwipe(nowSeconds()) } }
     CardAbove(screenW, anchorX, anchorY, 320f, height, onClose) { left, top ->
         At(left + 20f, top + 20f, 200f, 22f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Scenes", 20f, rgb(t.foreground), semibold = true) } }
         At(left + 320f - 56f, top + 6f, 50f, 50f) {
@@ -290,18 +314,71 @@ fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Floa
                 onClose()
             }
         }
-        scenes.names.forEachIndexed { i, name ->
-            val open = i.toUInt() == scenes.open
-            At(left, top + 62f + i * 50f, 320f, 50f) {
-                Box(
-                    Modifier.fillMaxSize().background(if (open) rgb(t.accent2) else Color.Transparent).clickable {
-                        s.selectScene(i.toUInt())
+        val listTop = top + 62f
+        val listH = rowH * scenes.names.size
+        Box(
+            Modifier.offset(left.dp, listTop.dp).size(320.dp, listH.dp).pointerInput(Unit) {
+                listGestures(
+                    s,
+                    drag,
+                    320f,
+                    visible = { rowH * latestNames.size },
+                    pick = { _, y -> (y / rowH).toInt().takeIf { y >= 0f && it < latestNames.size && it != latestRenaming } },
+                    onChange = { vm.changed() },
+                ) { i ->
+                    s.selectScene(i.toUInt())
+                    vm.changed()
+                    onClose()
+                }
+            },
+        )
+        Window(left, listTop, 320f, listH) {
+            scenes.names.forEachIndexed { i, name ->
+                val held = view?.takeIf { it.index.toInt() == i }
+                // its place stays empty while its picture is dragged
+                if (held != null && !held.inPlace) return@forEachIndexed
+                val open = i.toUInt() == scenes.open
+                val y = listTop + drag.top(view, i, i * rowH)
+                val (shift, actions) = drag.shift(view, out, i)
+                ActionStrip(left, y, 320f, rowH, shift, actions)
+                MovedRow(left + shift.coerceAtMost(0f), y, 320f, rowH, held?.scale ?: 1f, 1f) {
+                    SceneRow(name, open, renaming == i, text, onText = { text = it }) {
+                        renaming = null
+                        s.renameScene(i.toUInt(), text)
                         vm.changed()
-                        onClose()
-                    }.padding(start = 20.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) { Label(name, 15f, rgb(if (open) t.selectedForeground else t.icon)) }
+                    }
+                }
             }
+        }
+        view?.preview?.let { p ->
+            val name = scenes.names.getOrNull(view.index.toInt()) ?: return@let
+            MovedRow(left + p.x - 160f, listTop + p.y - p.height / 2f, 320f, p.height, 1f, p.alpha) {
+                SceneRow(name, open = false, renaming = false, text = "", onText = {}) {}
+            }
+        }
+    }
+}
+
+/** A scene's row: its name (white on the accent while open), or the field renaming it. */
+@Composable
+private fun SceneRow(name: String, open: Boolean, renaming: Boolean, text: String, onText: (String) -> Unit, onDone: () -> Unit) {
+    val t = Look.theme
+    Box(Modifier.fillMaxSize().background(rgb(if (open) t.accent2 else t.background2)).padding(start = 20.dp), contentAlignment = Alignment.CenterStart) {
+        if (!renaming) {
+            Label(name, 15f, rgb(if (open) t.selectedForeground else t.icon))
+        } else {
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            androidx.compose.foundation.text.BasicTextField(
+                text,
+                onValueChange = onText,
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }),
+                modifier = Modifier.focusRequester(focus),
+            )
         }
     }
 }

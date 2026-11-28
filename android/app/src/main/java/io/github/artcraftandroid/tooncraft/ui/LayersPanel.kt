@@ -105,6 +105,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val listTop = top + z.panelHeader
     val drag = rememberListDrag(s, LayerList.DRAWING_LAYERS)
     val view = drag.view()
+    val out = drag.swipe()
     val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
     val latestTops by rememberUpdatedState(List(layers.size) { rowTop(it) })
     val latestLayers by rememberUpdatedState(layers)
@@ -164,9 +165,10 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             val held = view?.takeIf { it.index.toInt() == i }
             // its place stays empty while its picture is dragged
             if (held != null && !held.inPlace) return@forEachIndexed
-            // swiped: the row moved right over the strip behind it
-            val swipe = held?.swipe ?: 0f
+            // swiped: the row moved right over the strip behind it, or left off its actions
+            val (swipe, actions) = drag.shift(view, out, i)
             if (swipe > 0f) SwipeStrip(left + indentOf(layer), y, swipe, z.panelRow)
+            ActionStrip(left, y, z.panelWidth, z.panelRow, swipe, actions)
             key(layer.id) {
                 MovedRow(left + swipe, y, z.panelWidth, z.panelRow, held?.scale ?: 1f, 1f) {
                     LayerRow(s, vm, layer, indentOf(layer), thumbs, live = held == null || (held.scale == 1f && swipe == 0f), renaming = renaming, onRenamed = { renaming = null })

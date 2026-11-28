@@ -214,6 +214,7 @@ fun Timeline(
     // over the column's)
     val drag = rememberListDrag(s, LayerList.ROWS)
     val view = drag.view()
+    val out = drag.swipe()
     val headerTop = { i: Int -> drag.top(view, i, rowTop(i)) }
     val cellBelow = { i: Int -> if (i == selRow) below else 0f }
     val latestHeaders by rememberUpdatedState(List(tl.rows.size) { headerTop(it) })
@@ -255,9 +256,10 @@ fun Timeline(
             val held = view?.takeIf { it.index.toInt() == i }
             // its place stays empty while its picture is dragged
             if (held != null && !held.inPlace) continue
-            // swiped: the row moved right over the strip behind it
-            val swipe = held?.swipe ?: 0f
+            // swiped: the row moved right over the strip behind it, or left off its actions
+            val (swipe, actions) = drag.shift(view, out, i)
             if (swipe > 0f) SwipeStrip(indent(i), y, swipe, z.timelineRow)
+            ActionStrip(0f, y, z.layerColumn, z.timelineRow, swipe, actions)
             MovedRow(swipe, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
                 RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed, onKeyMenu = { ky -> onKeyRowMenu(z.keyInset + 110f, y + ky) }, onPaperMenu = { onRowMenu(tl.paperIndex.toInt(), 110f, y) })
             }

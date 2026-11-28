@@ -4226,6 +4226,28 @@ impl Editor {
         self.changed();
     }
 
+    /// The loop popover's Start (`start`) or End field as it shows: the frame set; unset, 0 for the
+    /// start and the clip's length for the end.
+    pub fn loop_field(&self, start: bool) -> u32 {
+        let lp = self.looping;
+        if start { lp.start.unwrap_or(0) } else { lp.end.unwrap_or_else(|| self.length()) }
+    }
+
+    /// A whole number typed into the loop popover's Start (`start`) or End field sets it (a frame
+    /// from 1); anything else leaves it as it was. Whether it was taken.
+    pub fn type_loop_field(&mut self, start: bool, text: &str) -> bool {
+        let Ok(n) = text.trim().parse::<i64>() else { return false };
+        let n = n.clamp(1, i64::from(u32::MAX)) as u32;
+        let mut lp = self.looping;
+        if start {
+            lp.start = Some(n);
+        } else {
+            lp.end = Some(n);
+        }
+        self.set_loop(lp);
+        true
+    }
+
     pub fn set_loop(&mut self, lp: Loop) {
         self.looping = lp;
         self.changed();

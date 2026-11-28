@@ -1876,6 +1876,18 @@ impl Session {
         self.edit(|e| e.set_looping(on));
     }
 
+    /// The loop popover's Start (`start`) or End field as it shows (unset: 0 for the start, the
+    /// clip's length for the end).
+    pub fn loop_field(&self, start: bool) -> String {
+        self.edit(|e| e.loop_field(start).to_string())
+    }
+
+    /// Text typed into the loop popover's Start (`start`) or End field: a whole number sets it
+    /// (a frame from 1), anything else leaves it. Whether it was taken.
+    pub fn type_loop_field(&self, start: bool, text: String) -> bool {
+        self.edit(|e| e.type_loop_field(start, &text))
+    }
+
     pub fn set_magnetic(&self, on: bool) {
         self.edit(|e| e.set_magnetic(on));
     }
@@ -2151,6 +2163,24 @@ mod tests {
         s.set_loop_settings(l);
         assert_eq!(s.loop_settings(), LoopSettings { enabled: true, start: Some(1), end: Some(4), boomerang: true });
         assert!(s.timeline().looping);
+    }
+
+    #[test]
+    fn the_loop_popovers_fields_show_their_frames_and_take_typed_numbers() {
+        let s = Session::with_canvas(200, 100, 24);
+        let length = s.timeline().length;
+        // unset: the start shows 0, the end the clip's length
+        assert_eq!((s.loop_field(true), s.loop_field(false)), ("0".to_owned(), length.to_string()));
+        assert!(s.type_loop_field(true, " 3 ".into()));
+        assert!(s.type_loop_field(false, "12".into()));
+        assert_eq!((s.loop_field(true), s.loop_field(false)), ("3".to_owned(), "12".to_owned()));
+        let l = s.loop_settings();
+        assert_eq!((l.start, l.end), (Some(3), Some(12)));
+        // anything else leaves it; a frame is 1 at least
+        assert!(!s.type_loop_field(true, "".into()) && !s.type_loop_field(false, "ten".into()));
+        assert_eq!((s.loop_field(true), s.loop_field(false)), ("3".to_owned(), "12".to_owned()));
+        assert!(s.type_loop_field(true, "-4".into()));
+        assert_eq!(s.loop_settings().start, Some(1));
     }
 
     /// Draws a stroke across the canvas of a session whose view is the canvas itself.

@@ -923,12 +923,13 @@ fn a_tap_on_the_papers_row_selects_it_and_its_cards_change_the_paper() {
     feed(&ctx, click_at(paper), |ui| ui::editor(ui, &session, &mut state));
     assert!(session.paper_selected() && session.timeline().paper_selected);
     frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-    // the Properties panel: no tabs, the Color card, then the switches' card (each untitled: 8
-    // above its rows, 4 under)
+    // the Properties panel: no tabs, the Effects card, the Color card, then the switches' card
+    // (each untitled: 8 above its rows, 4 under)
     let panel =
         crate::layers::panel_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen.0, screen.1)), h, 0.0);
     let (left, w) = (panel.left() + 7.0, chrome::PANEL_WIDTH - 14.0);
-    let first = k::first_card_top_untabbed(panel.top() + 50.0);
+    let effects = k::first_card_top_untabbed(panel.top() + 50.0);
+    let first = k::next_card_top(effects + k::effects_card_height(0));
     let second = k::next_card_top(first + 8.0 + k::CARD_ROW + 4.0);
     let switch = egui::pos2(left + w - k::ROW_PAD - k::SWITCH_WIDTH / 2.0, second + 8.0 + k::ROW_MIDDLE);
     feed(&ctx, click_at(switch), |ui| ui::editor(ui, &session, &mut state));
@@ -945,9 +946,19 @@ fn a_tap_on_the_papers_row_selects_it_and_its_cards_change_the_paper() {
     let well = egui::pos2(left + w - k::ROW_PAD - 15.0, first + 8.0 + k::ROW_MIDDLE);
     feed(&ctx, click_at(well), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.popover, Some(Popover::Colour));
-    // the picker closed, a row's header selects that row again
+    // the picker closed, the Effects card's "+" opens the Add Effect page
     state.popover = None;
     session.colour_picker_closed();
+    let plus = egui::pos2(left + w - k::CARD_ADD_RIGHT, effects + k::CARD_HEADER / 2.0);
+    feed(&ctx, click_at(plus), |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.effects_page);
+    state.effects_page = false;
+    // a second tap on the paper's header: its row menu
+    feed(&ctx, click_at(paper), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::RowMenu));
+    assert_eq!(state.menu_row, session.timeline().paper_index as usize);
+    state.popover = None;
+    // a row's header selects that row again
     let row = egui::pos2(60.0, rows_top + 25.0);
     feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
     assert!(!session.paper_selected());

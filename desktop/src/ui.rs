@@ -1205,7 +1205,9 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             if let Some(action) = picked {
                 state.popover = None;
                 if action == tooncraft_core::RowAction::Rename {
-                    state.renaming_row = row.map(|r| (state.menu_row, r.name.clone()));
+                    // a row's name, or the paper's at its place after the last row
+                    let paper = (state.menu_row == tl.paper_index as usize).then(|| tl.paper_name.clone());
+                    state.renaming_row = row.map(|r| r.name.clone()).or(paper).map(|name| (state.menu_row, name));
                 } else {
                     session.row_action(state.menu_row as u32, action);
                 }

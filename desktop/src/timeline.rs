@@ -56,7 +56,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let tl = pinched.as_ref().unwrap_or(tl);
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
-    let sel_row = tl.rows.iter().position(|r| r.selected);
+    // (the paper's row, after the last, too)
+    let sel_row = tl.rows.iter().position(|r| r.selected).or(tl.paper_selected.then_some(tl.rows.len()));
     let lines = keys.last().map_or(0, |k| k.line + 1);
     let below = lines as f32 * chrome::KEY_ROW;
     // the rows (the paper's too) scroll up and down once they don't fit
@@ -158,14 +159,21 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             session.select_layer(row.index);
         }
     }
-    // the paper's header: a tap selects the paper's row (it can't be lifted; its eye is a button
-    // of its own)
+    // the paper's header: a tap selects the paper's row, a second opens its menu (it can't be
+    // lifted; its eye is a button of its own; a name being typed takes its own presses)
     let paper_header = header_at(n);
     let paper_press = paper_header.intersect(rows);
-    if paper_press.height() > 0.0 && !tl.paper_selected {
+    let renaming_paper = state.renaming_row.as_ref().is_some_and(|(k, _)| *k == tl.paper_index as usize);
+    if paper_press.height() > 0.0 && !renaming_paper {
         let r = ui.interact(paper_press, ui.scope_id().with("paper header"), Sense::click());
         if r.clicked() && r.interact_pointer_pos().is_none_or(|p| !eye_rect(paper_header).contains(p)) {
-            session.select_paper();
+            if tl.paper_selected {
+                state.popover = Some(Popover::RowMenu);
+                state.menu_row = tl.paper_index as usize;
+                state.popover_anchor = pos2(paper_header.left() + 110.0, paper_header.top());
+            } else {
+                session.select_paper();
+            }
         }
     }
     let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
@@ -445,9 +453,10 @@ fn row_cell(
     p.rect_filled(boxed, 0, c(theme().background3));
     p.rect_filled(boxed, chrome::ROW_RADIUS, c(under));
     let row_rect = full.translate(vec2(indent, 0.0));
-    let name = row.map_or("Background", |r| r.name.as_str());
-    let renaming =
-        live && row.is_some_and(|r| state.renaming_row.as_ref().is_some_and(|(k, _)| *k == r.index as usize));
+    let name = row.map_or(tl.paper_name.as_str(), |r| r.name.as_str());
+    // (the paper's row renamed at its place after the last)
+    let index = row.map_or(tl.paper_index, |r| r.index) as usize;
+    let renaming = live && state.renaming_row.as_ref().is_some_and(|(k, _)| *k == index);
     // a row masked by the one under it: the mask's arrow first; a group: its triangle and folder;
     // its name moved along
     let mut shift = 0.0;
@@ -490,10 +499,8 @@ fn row_cell(
     // the markers and the eye stay at the row's right
     let row_rect = full;
     let visible = row.map_or(tl.background_visible, |r| r.visible);
-    if let Some(r) = row {
-        let flags = (r.locked, r.alpha_lock, r.fill_reference);
-        crate::layers::markers(p, row_rect, flags, chrome::ROW_EYE_X, r.visible, selected);
-    }
+    let flags = row.map_or((tl.paper_locked, false, false), |r| (r.locked, r.alpha_lock, r.fill_reference));
+    crate::layers::markers(p, row_rect, flags, chrome::ROW_EYE_X, visible, selected);
     let eye = eye_rect(row_rect);
     // a sound row's speaker stands where the eye is
     let sound = row.filter(|r| r.sound);

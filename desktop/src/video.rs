@@ -1,7 +1,9 @@
 //! A movie's frames through the system's own H.264 encoder (and its sound through the system's AAC
 //! encoder), into an MP4 the core then takes the encoded pictures and sound from (and puts in its
 //! own MP4 or QuickTime movie): Media Foundation's writer on Windows, the system's ffmpeg
-//! elsewhere. Frames come as NV12 in BT.709's video range; sound as 44.1 kHz stereo 16-bit.
+//! elsewhere. Frames come as NV12 in BT.709's video range; sound as 44.1 kHz stereo 16-bit. A
+//! movie whose pictures the core makes itself (ProRes) takes only its sound from here, an MP4 of
+//! the sound alone.
 
 use std::path::Path;
 
@@ -75,6 +77,55 @@ mod system {
         written: usize,
     }
 
+    /// A sound stream in `writer`: AAC at 128 kb/s from 16-bit samples.
+    fn sound_stream(writer: &IMFSinkWriter, samples: Vec<i16>) -> windows::core::Result<Sound> {
+        let aac = audio_type(&MFAudioFormat_AAC, 16_000)?;
+        let stream = unsafe { writer.AddStream(&aac)? };
+        let pcm = audio_type(&MFAudioFormat_PCM, super::SOUND_RATE * 4)?;
+        unsafe {
+            pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+            writer.SetInputMediaType(stream, &pcm, None)?;
+        }
+        Ok(Sound { stream, samples, written: 0 })
+    }
+
+    /// The sound up to stereo frame `until`, in pieces of a tenth of a second.
+    fn sound_to(writer: &IMFSinkWriter, sound: &mut Sound, until: usize) -> windows::core::Result<()> {
+        let until = until.min(sound.samples.len() / 2);
+        let at = |f: usize| i64::try_from(f as u64 * 10_000_000 / u64::from(super::SOUND_RATE)).unwrap_or(0);
+        while sound.written < until {
+            let n = (until - sound.written).min(super::SOUND_RATE as usize / 10);
+            let Some(part) = sound.samples.get(sound.written * 2..(sound.written + n) * 2) else { break };
+            let len = (part.len() * 2) as u32;
+            let buffer = unsafe { MFCreateMemoryBuffer(len)? };
+            unsafe {
+                let mut data = std::ptr::null_mut();
+                buffer.Lock(&mut data, None, None)?;
+                std::ptr::copy_nonoverlapping(part.as_ptr().cast::<u8>(), data, len as usize);
+                buffer.Unlock()?;
+                buffer.SetCurrentLength(len)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buffer)?;
+                sample.SetSampleTime(at(sound.written))?;
+                sample.SetSampleDuration(at(sound.written + n) - at(sound.written))?;
+                writer.WriteSample(sound.stream, &sample)?;
+            }
+            sound.written += n;
+        }
+        Ok(())
+    }
+
+    /// The sound alone (stereo samples) into an MP4 at `out`.
+    pub fn sound_alone(out: &Path, samples: Vec<i16>) -> windows::core::Result<()> {
+        let _started = Started::new()?;
+        let url = HSTRING::from(out.as_os_str());
+        let writer = unsafe { MFCreateSinkWriterFromURL(&url, None, None)? };
+        let mut sound = sound_stream(&writer, samples)?;
+        unsafe { writer.BeginWriting()? };
+        sound_to(&writer, &mut sound, usize::MAX)?;
+        unsafe { writer.Finalize() }
+    }
+
     pub struct Writer {
         writer: IMFSinkWriter,
         stream: u32,
@@ -118,18 +169,8 @@ mod system {
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
                 writer.SetInputMediaType(stream, &input, None)?;
             }
-            // the sound: AAC at 128 kb/s from 16-bit samples
             let sound = match sound {
-                Some(samples) => {
-                    let aac = audio_type(&MFAudioFormat_AAC, 16_000)?;
-                    let sound_stream = unsafe { writer.AddStream(&aac)? };
-                    let pcm = audio_type(&MFAudioFormat_PCM, super::SOUND_RATE * 4)?;
-                    unsafe {
-                        pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-                        writer.SetInputMediaType(sound_stream, &pcm, None)?;
-                    }
-                    Some(Sound { stream: sound_stream, samples, written: 0 })
-                }
+                Some(samples) => Some(sound_stream(&writer, samples)?),
                 None => None,
             };
             unsafe { writer.BeginWriting()? };
@@ -137,31 +178,12 @@ mod system {
             Ok(Writer { writer, stream, fps: fps.max(1), size, written: 0, sound, _started: started })
         }
 
-        /// The sound up to stereo frame `until`, in pieces of a tenth of a second.
+        /// The sound up to stereo frame `until`.
         fn sound_to(&mut self, until: usize) -> windows::core::Result<()> {
-            let Some(sound) = self.sound.as_mut() else { return Ok(()) };
-            let until = until.min(sound.samples.len() / 2);
-            let at = |f: usize| i64::try_from(f as u64 * 10_000_000 / u64::from(super::SOUND_RATE)).unwrap_or(0);
-            while sound.written < until {
-                let n = (until - sound.written).min(super::SOUND_RATE as usize / 10);
-                let Some(part) = sound.samples.get(sound.written * 2..(sound.written + n) * 2) else { break };
-                let len = (part.len() * 2) as u32;
-                let buffer = unsafe { MFCreateMemoryBuffer(len)? };
-                unsafe {
-                    let mut data = std::ptr::null_mut();
-                    buffer.Lock(&mut data, None, None)?;
-                    std::ptr::copy_nonoverlapping(part.as_ptr().cast::<u8>(), data, len as usize);
-                    buffer.Unlock()?;
-                    buffer.SetCurrentLength(len)?;
-                    let sample = MFCreateSample()?;
-                    sample.AddBuffer(&buffer)?;
-                    sample.SetSampleTime(at(sound.written))?;
-                    sample.SetSampleDuration(at(sound.written + n) - at(sound.written))?;
-                    self.writer.WriteSample(sound.stream, &sample)?;
-                }
-                sound.written += n;
+            match self.sound.as_mut() {
+                Some(sound) => sound_to(&self.writer, sound, until),
+                None => Ok(()),
             }
-            Ok(())
         }
 
         /// The next frame: NV12, the writer's size.
@@ -207,6 +229,27 @@ mod system {
         sound: Option<std::path::PathBuf>,
     }
 
+    fn not_found(e: std::io::Error) -> String {
+        if e.kind() == std::io::ErrorKind::NotFound { super::NO_FFMPEG.to_owned() } else { e.to_string() }
+    }
+
+    /// The sound alone (stereo samples) into an MP4 at `out`, AAC at 128 kb/s.
+    pub fn sound_alone(out: &Path, samples: Vec<i16>) -> Result<(), String> {
+        let raw = out.with_extension("pcm");
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        std::fs::write(&raw, bytes).map_err(|e| e.to_string())?;
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i"])
+            .arg(&raw)
+            .args(["-c:a", "aac", "-b:a", "128k"])
+            .arg(out)
+            .status()
+            .map_err(not_found);
+        let _ = std::fs::remove_file(&raw);
+        let status = status?;
+        if status.success() { Ok(()) } else { Err(format!("ffmpeg stopped with {status}")) }
+    }
+
     impl Writer {
         pub fn new(
             out: &Path,
@@ -243,9 +286,7 @@ mod system {
                 .arg(out)
                 .stdin(Stdio::piped())
                 .spawn()
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound { super::NO_FFMPEG.to_owned() } else { e.to_string() }
-                })?;
+                .map_err(not_found)?;
             Ok(Writer { child, sound: raw })
         }
 
@@ -270,6 +311,12 @@ const SOUND_RATE: u32 = 44_100;
 
 /// Writes frames (and the sound, 44.1 kHz stereo) through the system's encoders into an MP4.
 pub struct Writer(system::Writer);
+
+/// Writes the sound alone (44.1 kHz stereo) through the system's AAC encoder into an MP4 at `out`.
+pub fn sound_alone(out: &Path, sound: Vec<i16>) -> Result<(), String> {
+    let _ = std::fs::remove_file(out);
+    system::sound_alone(out, sound).map_err(|e| e.to_string())
+}
 
 impl Writer {
     pub fn new(
@@ -363,6 +410,64 @@ mod tests {
         let count = u32::from_be_bytes(bytes[at + 12..at + 16].try_into().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
         Some((info.width, info.height, count))
+    }
+
+    /// Half a second of a quiet tone at 44.1 kHz, mono, as a WAV file.
+    fn tone() -> Vec<u8> {
+        let samples: Vec<i16> = (0..22_050).map(|n| ((n as f32 * 0.05).sin() * 8000.0) as i16).collect();
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32, 0x0001_0001, 44_100, 88_200, 0x0010_0002] {
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        wav
+    }
+
+    #[test]
+    fn a_movie_keeping_transparency_takes_its_sound_from_the_system_encoder() {
+        use tooncraft_core::ExportControl;
+        let s = Session::with_canvas(96, 64, 12);
+        assert!(s.import_sound("Tone.wav".into(), tone(), None));
+        s.export_open();
+        s.set_export_tab(ExportTab::Video);
+        s.export_choose(ExportControl::FileType, 1);
+        s.export_toggle(ExportControl::IncludeTransparency, true);
+        let dir = std::env::temp_dir().join(format!("tooncraft-prores-sound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!((info.kind, info.audio), (ExportJobKind::Files, true));
+        for _ in 0..info.steps {
+            s.export_step().unwrap();
+        }
+        let sound = s.export_audio().unwrap();
+        let samples: Vec<i16> = sound.samples.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        let temp = dir.join("encoded.mp4");
+        match super::sound_alone(&temp, samples) {
+            Ok(()) => {}
+            // no encoder on this system (ffmpeg missing): nothing to check
+            Err(e) if e == super::NO_FFMPEG => return,
+            Err(e) => panic!("{e}"),
+        }
+        s.export_audio_rewrap(temp.to_string_lossy().into_owned()).unwrap();
+        let made = s.export_finish().unwrap();
+        let bytes = std::fs::read(&made.path).unwrap();
+        // EXPORT_KEEP=<file> keeps the movie, to check with other programs
+        if let Some(keep) = std::env::var_os("EXPORT_KEEP") {
+            std::fs::copy(&made.path, keep).unwrap();
+        }
+        assert_eq!(&bytes[4..12], b"ftypqt  ");
+        for tag in [&b"ap4h"[..], b"mp4a", b"esds", b"moov"] {
+            assert!(bytes.windows(4).any(|x| x == tag), "{tag:?}");
+        }
+        // two tracks: the pictures and about half a second of sound (22 units of 1024 frames)
+        let traks = bytes.windows(4).filter(|x| *x == b"trak").count();
+        assert_eq!(traks, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

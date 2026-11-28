@@ -245,6 +245,22 @@ fn run(ui: &Ui, session: &Session, st: &mut ExportUi) {
                     }
                 }
             }
+            // a movie made here (ProRes) with sound: the sound through the system's encoder
+            if finished && r.info.audio {
+                let sound = session
+                    .export_audio()
+                    .map(|a| a.samples.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect());
+                if let Some(sound) = sound {
+                    let path = r.temp.to_string_lossy().into_owned();
+                    let made = crate::video::sound_alone(&r.temp, sound)
+                        .and_then(|()| session.export_audio_rewrap(path).map_err(|e| e.to_string()));
+                    let _ = std::fs::remove_file(&r.temp);
+                    if let Err(e) = made {
+                        failed = Some(e);
+                        finished = false;
+                    }
+                }
+            }
         }
         ExportJobKind::Video => {
             if r.video.is_none() {

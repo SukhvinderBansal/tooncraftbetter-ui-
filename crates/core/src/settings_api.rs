@@ -555,6 +555,7 @@ impl State {
         self.editor.set_follow_camera(p.on(Pref::FollowCamera));
         self.editor.set_pivot_editing(p.on(Pref::PivotEditing));
         self.editor.set_motion_path(p.on(Pref::MotionPath));
+        self.editor.set_select_on_canvas(p.on(Pref::SelectOnCanvas));
         self.editor.set_quick_selection(p.on(Pref::QuickSelection));
         self.editor.set_manual_close(p.on(Pref::ManualClose));
         self.editor.set_temporary_pivot(p.on(Pref::TemporaryPivots));

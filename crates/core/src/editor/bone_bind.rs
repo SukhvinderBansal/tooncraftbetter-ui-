@@ -362,7 +362,7 @@ impl Editor {
 
     /// The shown layer under screen point `at` (the top one with something drawn there), with its
     /// place.
-    fn layer_under(&self, clip: &Clip, at: Vec2) -> Option<(Id, usize, usize)> {
+    pub(super) fn layer_under(&self, clip: &Clip, at: Vec2) -> Option<(Id, usize, usize)> {
         let to_canvas = self.view.to_screen().inverse()?;
         let p = to_canvas.apply(at);
         let times = clip.row_times(self.frame);

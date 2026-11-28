@@ -423,6 +423,11 @@ pub(super) struct TransformState {
     points_tap: Option<f64>,
     /// The paths cut along the selection, as the gesture left them.
     pub(super) cut: Option<cut::CutBox>,
+    /// A press with nothing in the box, kept to tell a tap (it picks the layer under it): where
+    /// and when it began, and whether it has moved.
+    pick: Option<(Vec2, Option<f64>, bool)>,
+    /// Settings' Select Layers on the Canvas.
+    pub(super) select_on_canvas: bool,
 }
 
 impl Default for TransformState {
@@ -444,6 +449,8 @@ impl Default for TransformState {
             points: None,
             points_tap: None,
             cut: None,
+            pick: None,
+            select_on_canvas: true,
         }
     }
 }
@@ -1339,6 +1346,11 @@ impl Editor {
             if self.has_selection() {
                 self.clear_selection();
             }
+            // a tap may still pick the layer under it
+            if self.xf.select_on_canvas {
+                self.xf.pick = Some((at, self.pen_time, false));
+                return true;
+            }
             return false;
         };
         let (b, pivot, parent, full) = (f.bounds, f.pivot, f.parent, f.full);
@@ -1465,6 +1477,10 @@ impl Editor {
             return;
         }
         let density = self.viewport.density.max(1e-3);
+        if let Some((from, _, moved)) = self.xf.pick.as_mut() {
+            *moved |= at.distance(*from) >= TAP_SLOP * density;
+            return;
+        }
         let Some(drag) = self.xf.drag.as_mut() else { return };
         if !drag.moved && at.distance(drag.from) < TAP_SLOP * density {
             return;
@@ -1577,13 +1593,21 @@ impl Editor {
             return;
         }
         self.xf.knob_alone = false;
-        let Some(drag) = self.xf.drag.take() else { return };
-        self.xf.guides.clear();
-        self.xf.angle = None;
-        let quick = match (drag.time, self.pen_time) {
+        let quick_since = |t: Option<f64>, now: Option<f64>| match (t, now) {
             (Some(a), Some(b)) => b - a < TAP_TIME,
             _ => true,
         };
+        if let Some((from, time, moved)) = self.xf.pick.take() {
+            if !moved && quick_since(time, self.pen_time) {
+                self.pick_layer_at(from);
+            }
+            self.changed();
+            return;
+        }
+        let Some(drag) = self.xf.drag.take() else { return };
+        self.xf.guides.clear();
+        self.xf.angle = None;
+        let quick = quick_since(drag.time, self.pen_time);
         if !drag.moved {
             let on_gizmo = !matches!(drag.grab, Grab::Move { on_box: false });
             if let Grab::PathKey(_) | Grab::PathKnob { .. } = drag.grab {
@@ -1604,9 +1628,15 @@ impl Editor {
                 }
             } else if quick && on_gizmo {
                 self.xf.menu = true;
-            } else if quick && self.has_selection() {
+            } else if quick {
                 // a tap round the box drops what the selection lifted, and lets the selection go
-                self.clear_selection();
+                if self.has_selection() {
+                    self.clear_selection();
+                }
+                // and picks the layer under it
+                if self.xf.select_on_canvas {
+                    self.pick_layer_at(drag.from);
+                }
             }
             self.changed();
             return;
@@ -1691,7 +1721,28 @@ impl Editor {
     }
 
     pub(super) fn transform_pressing(&self) -> bool {
-        self.xf.drag.is_some() || self.warp_effect_pressing() || self.perspective_effect_pressing()
+        self.xf.drag.is_some()
+            || self.xf.pick.is_some()
+            || self.warp_effect_pressing()
+            || self.perspective_effect_pressing()
+    }
+
+    /// Settings' Select Layers on the Canvas: a tap of the transform tool off its box picks the
+    /// layer drawn under it.
+    pub fn set_select_on_canvas(&mut self, on: bool) {
+        self.xf.select_on_canvas = on;
+    }
+
+    /// A tap of the transform tool at screen point `at`, off its box: the top shown layer with
+    /// something drawn there is selected, with its row (nothing changes where nothing is drawn).
+    fn pick_layer_at(&mut self, at: Vec2) {
+        let Some(clip) = self.clip() else { return };
+        let Some((_, row, index)) = self.layer_under(clip, at) else { return };
+        if row == self.layer && index == self.selected_drawing_layer() {
+            return;
+        }
+        self.select_layer(row);
+        self.select_drawing_layer(index);
     }
 
     /// The transform the press makes of the layer at screen point `at`.
@@ -2564,6 +2615,49 @@ mod tests {
         assert!(e.reset_transform());
         assert!(layer(&e).transform.is_identity());
         assert_eq!(layer(&e).transform.pivot, Some(Vec2::new(50.0, 50.0)));
+    }
+
+    #[test]
+    fn a_tap_off_the_box_picks_the_layer_drawn_under_it() {
+        let tap = |e: &mut Editor, at: Vec2| {
+            assert!(e.stroke_begin(at, 1.0));
+            e.stroke_end();
+        };
+        let mut e = editor();
+        // a layer above with a red square at 120..140, selected
+        assert!(e.add_drawing_layer());
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+            l.pixels.paste(120, 40, 20, 20, &[255, 0, 0, 255].repeat(400));
+            l.settle_pivot();
+        }
+        e.tap_tool(Tool::Pointer);
+        assert_eq!(e.selected_drawing_layer(), 0);
+        // a tap on the black square, off the red one's box: the layer under it
+        tap(&mut e, Vec2::new(50.0, 50.0));
+        assert_eq!(e.selected_drawing_layer(), 1);
+        assert!(e.transform_menu().is_none());
+        // a tap where nothing is drawn changes nothing
+        tap(&mut e, Vec2::new(10.0, 95.0));
+        assert_eq!(e.selected_drawing_layer(), 1);
+        // back to the red one; a tap on its box then opens the menu
+        tap(&mut e, Vec2::new(130.0, 50.0));
+        assert_eq!(e.selected_drawing_layer(), 0);
+        tap(&mut e, Vec2::new(130.0, 50.0));
+        assert!(e.transform_menu().is_some());
+        e.close_transform_menu();
+        // with an empty layer selected (no box), a tap still picks
+        assert!(e.add_drawing_layer());
+        e.tap_tool(Tool::Pointer);
+        assert_eq!(e.selected_drawing_layer(), 0);
+        tap(&mut e, Vec2::new(50.0, 50.0));
+        assert_eq!(e.selected_drawing_layer(), 2);
+        // a press that moves is no tap
+        drag(&mut e, Vec2::new(130.0, 50.0), Vec2::new(170.0, 50.0));
+        assert_eq!(e.selected_drawing_layer(), 2);
+        // Settings' switch off: nothing is picked
+        e.set_select_on_canvas(false);
+        tap(&mut e, Vec2::new(130.0, 50.0));
+        assert_eq!(e.selected_drawing_layer(), 2);
     }
 
     #[test]

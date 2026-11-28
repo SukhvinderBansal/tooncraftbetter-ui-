@@ -426,10 +426,12 @@ impl Touches {
                         // called off: the canvas goes back where it was
                         e.gesture_cancelled(g.before);
                     } else {
-                        // a turn near square goes square; a quick pinch in fits the canvas, upright
-                        e.gesture_end();
-                        if self.settings.pinch_to_refocus && ev.time - g.started < QUICK_PINCH_TIME && g.shrank {
-                            e.fit();
+                        // a quick pinch in fits the canvas, upright; else a turn near square goes
+                        // square; the canvas glides there
+                        let refit =
+                            self.settings.pinch_to_refocus && ev.time - g.started < QUICK_PINCH_TIME && g.shrank;
+                        e.gesture_end(refit);
+                        if refit {
                             outcome = Some(TouchOutcome::Refit);
                         }
                     }
@@ -859,7 +861,53 @@ mod tests {
         touch(&mut t, &mut e, 2, Phase::Move, 100.0, 100.0, 0.1);
         touch(&mut t, &mut e, 1, Phase::Up, 50.0, 100.0, 0.15);
         assert_eq!(touch(&mut t, &mut e, 2, Phase::Up, 100.0, 100.0, 0.2), None);
+        // the canvas glides there as the clock steps it
+        assert!(e.view_gliding() && e.view() != fitted);
+        e.tick(5.0);
+        e.tick(5.0 + crate::editor::VIEW_GLIDE);
         assert_eq!(e.view(), fitted);
+        assert!(!e.view_gliding());
+    }
+
+    #[test]
+    fn the_canvas_glides_to_a_refit_eased_in_and_out_and_a_new_gesture_calls_it_off() {
+        let glide = crate::editor::VIEW_GLIDE;
+        // a quick pinch in from a view turned 0.4 and zoomed in
+        let start = |e: &mut Editor, t: &mut Touches| {
+            e.gesture(Vec2::new(150.0, 100.0), Vec2::ZERO, 2.0, 0.4);
+            touch(t, e, 1, Phase::Down, 50.0, 100.0, 0.0);
+            touch(t, e, 2, Phase::Down, 250.0, 100.0, 0.0);
+            touch(t, e, 2, Phase::Move, 100.0, 100.0, 0.1);
+            let out = touch(t, e, 1, Phase::Up, 50.0, 100.0, 0.15);
+            touch(t, e, 2, Phase::Up, 100.0, 100.0, 0.2);
+            out
+        };
+        let (mut e, mut t) = (editor(), Touches::default());
+        assert_eq!(start(&mut e, &mut t), Some(TouchOutcome::Refit));
+        let from = e.view();
+        let turn = from.rotation();
+        assert!((turn - 0.4).abs() < 1e-4, "{turn}");
+        // the first step starts the clock where the canvas is
+        assert!(e.tick(10.0) && e.view() == from);
+        // a quarter of the way in time: 4 · 0.25³ of the way (cubic in and out); half: half
+        e.tick(10.0 + glide / 4.0);
+        assert!((e.view().rotation() - turn * (1.0 - 0.0625)).abs() < 1e-4, "{}", e.view().rotation());
+        e.tick(10.0 + glide / 2.0);
+        assert!((e.view().rotation() - turn * 0.5).abs() < 1e-4, "{}", e.view().rotation());
+        e.tick(10.0 + glide);
+        assert!(e.view().rotation().abs() < 1e-6 && !e.view_gliding() && !e.tick(11.0));
+        // a gesture begun while it glides calls the glide off; the gesture moves the canvas on from there
+        let (mut e, mut t) = (editor(), Touches::default());
+        start(&mut e, &mut t);
+        e.tick(20.0);
+        e.tick(20.0 + glide / 2.0);
+        let midway = e.view();
+        touch(&mut t, &mut e, 1, Phase::Down, 50.0, 100.0, 21.0);
+        touch(&mut t, &mut e, 2, Phase::Down, 250.0, 100.0, 21.0);
+        touch(&mut t, &mut e, 2, Phase::Move, 260.0, 100.0, 21.1);
+        assert!(!e.view_gliding() && e.view() != midway);
+        let moved = e.view();
+        assert!(!e.tick(21.2) && e.view() == moved);
     }
 
     #[test]
@@ -897,6 +945,9 @@ mod tests {
             touch(&mut t, &mut e, 2, Phase::Move, 150.0 + r * c, 100.0 + r * s, 0.5);
             touch(&mut t, &mut e, 1, Phase::Up, 150.0 - r * c, 100.0 - r * s, 0.6);
             touch(&mut t, &mut e, 2, Phase::Up, 150.0 + r * c, 100.0 + r * s, 0.6);
+            // squared, it glides there
+            e.tick(1.0);
+            e.tick(2.0);
             e.view()
         };
         let square = turned(0.05);

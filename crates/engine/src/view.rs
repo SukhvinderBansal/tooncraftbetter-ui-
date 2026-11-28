@@ -71,12 +71,21 @@ impl View {
         Some(View { to_screen })
     }
 
-    /// The view `t` (0..1) of the way from `a` to `b`: the zoom (in proportion), the turn (the short
-    /// way round) and where the canvas point `centre` shows on the screen, each in step.
+    /// The view `t` (0..1) of the way from `a` to `b`: the zoom, the turn (the short way round) and
+    /// where the canvas point `centre` shows on the screen, each in step (straight between their
+    /// ends); a canvas shown mirrored in both stays mirrored. Views mirrored one way and not the
+    /// other don't blend: the first half shows `a`, the rest `b`.
     pub fn between(a: &View, b: &View, centre: Vec2, t: f32) -> View {
         let t = if t.is_finite() { t } else { 1.0 };
-        let (za, zb) = (a.zoom().max(MIN_ZOOM), b.zoom().max(MIN_ZOOM));
-        let zoom = za * (zb / za).powf(t);
+        let mirrored = a.to_screen.determinant() < 0.0;
+        if mirrored != (b.to_screen.determinant() < 0.0) {
+            return if t < 0.5 { *a } else { *b };
+        }
+        if !centre.is_finite() {
+            return if t < 1.0 { *a } else { *b };
+        }
+        let (za, zb) = (a.zoom(), b.zoom());
+        let zoom = za + (zb - za) * t;
         let mut turn = b.rotation() - a.rotation();
         while turn > std::f32::consts::PI {
             turn -= std::f32::consts::TAU;
@@ -87,7 +96,10 @@ impl View {
         let rotation = a.rotation() + turn * t;
         let (pa, pb) = (a.to_screen.apply(centre), b.to_screen.apply(centre));
         let at = pa + (pb - pa) * t;
+        // a mirrored map is the canvas turned upside down first: its top edge runs as the turn says
+        let flip = if mirrored { Affine { d: -1.0, ..Affine::IDENTITY } } else { Affine::IDENTITY };
         let to_screen = Affine::translate(Vec2::new(-centre.x, -centre.y))
+            .then(flip)
             .then(Affine::rotate(rotation))
             .then(Affine::scale(zoom.clamp(MIN_ZOOM, MAX_ZOOM)))
             .then(Affine::translate(at));
@@ -220,5 +232,33 @@ mod tests {
         assert!((m.x - 200.0).abs() < 1e-3 && (m.y - 300.0).abs() < 1e-3);
         assert!((c.zoom() - 2.0).abs() < 1e-4 && (c.to_screen().rotation() - 0.5).abs() < 1e-4);
         assert!(View::centred(Vec2::new(f32::NAN, 0.0), 1.0, 0.0, (10, 10)).is_none());
+    }
+
+    #[test]
+    fn a_view_between_two_moves_turns_and_zooms_in_step_and_keeps_a_mirror() {
+        let centre = Vec2::new(50.0, 25.0);
+        let a = View::centred(centre, 1.0, 0.3, (400, 300)).unwrap();
+        let b = View::fit((100, 50), (400, 300));
+        let close = |x: &View, y: &View| {
+            let (p, q) = (x.to_screen(), y.to_screen());
+            [p.a - q.a, p.b - q.b, p.c - q.c, p.d - q.d, p.e - q.e, p.f - q.f].iter().all(|d| d.abs() < 1e-3)
+        };
+        assert!(close(&View::between(&a, &b, centre, 0.0), &a) && close(&View::between(&a, &b, centre, 1.0), &b));
+        // half way: half the turn, the zoom half way, the middle half way along a straight line
+        let mid = View::between(&a, &b, centre, 0.5);
+        assert!((mid.rotation() - 0.15).abs() < 1e-4 && (mid.zoom() - 2.5).abs() < 1e-4, "{mid:?}");
+        let (pa, pb, pm) = (a.to_screen().apply(centre), b.to_screen().apply(centre), mid.to_screen().apply(centre));
+        assert!((pm - (pa + pb) * 0.5).length() < 1e-3);
+        // the short way round: from just under a half turn to just past it
+        let c = View::centred(centre, 1.0, 3.0, (400, 300)).unwrap();
+        let d = View::centred(centre, 1.0, -3.0, (400, 300)).unwrap();
+        let r = View::between(&c, &d, centre, 0.5).rotation();
+        assert!((r.abs() - std::f32::consts::PI).abs() < 1e-3, "{r}");
+        // both mirrored: the blend is too
+        let flip = Affine { a: -1.0, ..Affine::IDENTITY };
+        let (fa, fb) = (View::from_affine(flip.then(a.to_screen())), View::from_affine(flip.then(b.to_screen())));
+        let fm = View::between(&fa, &fb, centre, 0.5);
+        assert!(fm.to_screen().determinant() < 0.0);
+        assert!(close(&View::between(&fa, &fb, centre, 1.0), &fb) && close(&View::between(&fa, &fb, centre, 0.0), &fa));
     }
 }

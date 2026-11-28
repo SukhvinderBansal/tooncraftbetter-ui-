@@ -1916,6 +1916,12 @@ impl Session {
         self.edit(|e| e.playing())
     }
 
+    /// Whether [`Session::tick`] is wanted on every display frame besides playback: a Liquify
+    /// stroke resting, or the canvas gliding after a two-finger gesture.
+    pub fn wants_frames(&self) -> bool {
+        self.edit(|e| e.liquify_wants_frames() || e.view_gliding())
+    }
+
     pub fn fast_reverse(&self) {
         self.edit(Editor::fast_reverse);
     }

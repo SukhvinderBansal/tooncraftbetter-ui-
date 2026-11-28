@@ -222,6 +222,20 @@ pub const FIT_MARGIN: f32 = 50.0;
 /// screen leaves it square.
 pub const SQUARE_UP_WITHIN: f32 = 0.06;
 
+/// How long (seconds) the canvas takes to glide to where a two-finger gesture's end puts it (a
+/// quick pinch's refit, a turn squared): its zoom, turn and place each eased cubic in and out.
+pub const VIEW_GLIDE: f64 = 0.12;
+
+/// The view on its way from `from` to `to`, from when the clock first stepped it (`start`); the
+/// view it last showed (any other change to the view calls the glide off).
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    from: View,
+    to: View,
+    start: Option<f64>,
+    shown: View,
+}
+
 /// A layer the colour button is bound to instead of the brush's colours (the front swatch the
 /// colour the picker edits, the back one the other).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -605,6 +619,8 @@ pub struct Editor {
     viewport: Viewport,
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
+    /// The view gliding to where a two-finger gesture's end put it (see [`VIEW_GLIDE`]).
+    glide: Option<Glide>,
     /// The screen changed while a press was on the canvas: the fit waits for the press to end, so a
     /// stroke stays where it is drawn (the timeline growing under a first stroke moved the canvas).
     refit_after_press: bool,
@@ -841,6 +857,7 @@ impl Editor {
             view: View::fit((1, 1), (1, 1)),
             viewport: Viewport::default(),
             fitted: true,
+            glide: None,
             refit_after_press: false,
             stroke: None,
             pp: pipette::Pipette::default(),
@@ -1943,6 +1960,7 @@ impl Editor {
         let m = FIT_MARGIN * vp.density;
         let [l, t, r, b] = vp.insets;
         let screen = (vp.width.round().max(1.0) as u32, vp.height.round().max(1.0) as u32);
+        self.glide = None;
         self.view = View::fit_inside(self.canvas_size(), screen, [l + m, t + m, r + m, b + m]);
         let (fx, fy) = self.flip;
         self.mirror(fx, fy);
@@ -2145,23 +2163,76 @@ impl Editor {
     pub fn gesture(&mut self, pivot: Vec2, pan: Vec2, scale: f32, rotation: f32) {
         // the canvas doesn't turn while cropping
         let rotation = if self.crop.is_some() { 0.0 } else { rotation };
+        self.glide = None;
         self.view.gesture(pivot, pan, scale, rotation);
         self.fitted = false;
         self.changed();
     }
 
-    /// A two-finger gesture ended: a turn within [`SQUARE_UP_WITHIN`] of square with the screen
-    /// goes square, about the middle of the screen.
-    pub fn gesture_end(&mut self) {
-        let vp = self.viewport;
-        let middle = Vec2::new(vp.width / 2.0, vp.height / 2.0);
-        if self.view.square_up(middle, SQUARE_UP_WITHIN) {
-            self.changed();
+    /// A two-finger gesture ended: with `refit` the canvas fits the screen again, upright; else a
+    /// turn within [`SQUARE_UP_WITHIN`] of square with the screen goes square, about the middle
+    /// of the screen. Either way it glides there over [`VIEW_GLIDE`] as the clock steps it.
+    pub fn gesture_end(&mut self, refit: bool) {
+        let from = self.view;
+        if refit {
+            self.fit();
+        } else {
+            let vp = self.viewport;
+            let middle = Vec2::new(vp.width / 2.0, vp.height / 2.0);
+            if !self.view.square_up(middle, SQUARE_UP_WITHIN) {
+                return;
+            }
         }
+        let to = self.view;
+        if to != from {
+            self.view = from;
+            self.glide = Some(Glide { from, to, start: None, shown: from });
+        }
+        self.changed();
+    }
+
+    /// Whether the view is gliding (and wants the clock to step it).
+    pub fn view_gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    /// Steps the view's glide to time `now`; true when the view changed. A change made to the view
+    /// meanwhile calls the glide off.
+    fn glide_tick(&mut self, now: f64) -> bool {
+        let Some(mut g) = self.glide else { return false };
+        if self.view != g.shown {
+            self.glide = None;
+            return false;
+        }
+        let start = *g.start.get_or_insert(now);
+        let t = ((now - start) / VIEW_GLIDE).clamp(0.0, 1.0) as f32;
+        let (w, h) = self.canvas_size();
+        let middle = Vec2::new(w as f32 / 2.0, h as f32 / 2.0);
+        let eased = tooncraft_engine::easing::Easing {
+            kind: tooncraft_engine::easing::EaseKind::Cubic,
+            mode: tooncraft_engine::easing::EaseMode::InOut,
+            intensity: 1.0,
+            ..Default::default()
+        }
+        .ease(t);
+        let done = t >= 1.0 - 1e-6;
+        let view = if done {
+            g.to
+        } else if t <= 0.0 {
+            g.from
+        } else {
+            View::between(&g.from, &g.to, middle, eased)
+        };
+        g.shown = view;
+        self.glide = if done { None } else { Some(g) };
+        self.view = view;
+        self.changed();
+        true
     }
 
     /// A two-finger gesture called off: the view as it was before it (`before`).
     pub fn gesture_cancelled(&mut self, before: View) {
+        self.glide = None;
         self.view = before;
         self.changed();
     }
@@ -4210,10 +4281,10 @@ impl Editor {
         self.changed();
     }
 
-    /// Steps playback to time `now` (and a Liquify stroke under way); true when the frame
-    /// changed.
+    /// Steps playback to time `now` (and a Liquify stroke under way, and the view's glide); true
+    /// when the frame or the view changed.
     pub fn tick(&mut self, now: f64) -> bool {
-        let liquified = self.liquify_tick(now);
+        let liquified = self.liquify_tick(now) | self.glide_tick(now);
         if !self.player.is_playing() {
             return liquified;
         }

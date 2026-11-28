@@ -195,7 +195,8 @@ fun Timeline(
     val rowCount = tl.rows.size + 1
     // keyframe mode: the selected row's property rows under it, pushing the rows below down
     val keys = remember(vm.version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows() else emptyList() }
-    val selRow = tl.rows.indexOfFirst { it.selected }
+    // (the paper's row, after the last, too)
+    val selRow = tl.rows.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: if (tl.paperSelected) tl.rows.size else -1
     val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow
     val rowTop = { i: Int -> i * z.timelineRow + if (selRow in 0 until i) below else 0f }
     val keyLines = keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0
@@ -258,7 +259,7 @@ fun Timeline(
             val swipe = held?.swipe ?: 0f
             if (swipe > 0f) SwipeStrip(indent(i), y, swipe, z.timelineRow)
             MovedRow(swipe, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
-                RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed, onKeyMenu = { ky -> onKeyRowMenu(z.keyInset + 110f, y + ky) })
+                RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed, onKeyMenu = { ky -> onKeyRowMenu(z.keyInset + 110f, y + ky) }, onPaperMenu = { onRowMenu(tl.paperIndex.toInt(), 110f, y) })
             }
         }
     }
@@ -495,11 +496,13 @@ private fun RowCell(
     renamingRow: Pair<Int, String>?,
     onRenamed: () -> Unit,
     onKeyMenu: (Float) -> Unit = {},
+    onPaperMenu: () -> Unit = {},
 ) {
     val t = Look.theme
     val z = Look.sizes
     val row = tl.rows.getOrNull(i)
-    val index = row?.index ?: 0u
+    // (the paper's row at its place after the last)
+    val index = row?.index ?: tl.paperIndex
     // the paper's row is selected as the rows are
     val selected = row?.selected ?: tl.paperSelected
     val ground = if (selected) t.rowSelected else if (row?.secondary == true) t.rowSecondary else t.row
@@ -508,12 +511,18 @@ private fun RowCell(
     // the row's rounded box, on the third background, starts past its groups' indent; a masked
     // row's arrow, a group's triangle and folder go before its name
     var shift = indent
-    // the paper's header: a tap selects its row (it can't be lifted; its eye takes its own taps)
-    val paperTap = if (row == null && live && !selected) {
-        Modifier.pointerInput(Unit) {
+    // the paper's header: a tap selects its row, a second opens its menu (it can't be lifted; its
+    // eye takes its own taps)
+    val paperMenu by rememberUpdatedState(onPaperMenu)
+    val paperTap = if (row == null && live) {
+        Modifier.pointerInput(selected) {
             detectTapGestures {
-                s.selectPaper()
-                vm.changed()
+                if (selected) {
+                    paperMenu()
+                } else {
+                    s.selectPaper()
+                    vm.changed()
+                }
             }
         }
     } else {
@@ -543,7 +552,7 @@ private fun RowCell(
         Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = (14f + shift).dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (live && renamingRow != null && row != null && renamingRow.first == row.index.toInt()) {
+        if (live && renamingRow != null && renamingRow.first == index.toInt()) {
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             var text by remember { mutableStateOf(renamingRow.second) }
             androidx.compose.foundation.text.BasicTextField(
@@ -562,12 +571,14 @@ private fun RowCell(
             )
             androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
         } else {
-            Label(row?.name ?: "Background", 15f, ink)
+            Label(row?.name ?: tl.paperName, 15f, ink)
         }
     }
     val visible = row?.visible ?: tl.backgroundVisible
     if (row != null) {
         RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, z.rowEyeX, row.visible, ground)
+    } else {
+        RowMarkers(0f, 0f, z.timelineRow, tl.paperLocked, false, false, z.rowEyeX, visible, ground)
     }
     // a sound row's speaker stands where the eye is
     val sound = row?.sound == true
@@ -669,7 +680,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     val rulerH = ruler * u
     val numbers = numbersTop * u
     val rowH = z.timelineRow * u
-    val selRow = tl.rows.indexOfFirst { it.selected }
+    // (the paper's row, after the last, too)
+    val selRow = tl.rows.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: if (tl.paperSelected) tl.rows.size else -1
     val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow * u
     fun rowY(i: Int) = rulerH + i * rowH + if (selRow in 0 until i) below else 0f
     drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
@@ -759,7 +771,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the property rows: each selected one's band over the drawing, and the keys' diamonds (the
         // selected ones tinted)
         if (selRow >= 0) {
-            val drawing = tl.rows[selRow].cells.firstOrNull { it.selected }
+            val drawing = tl.rows.getOrNull(selRow)?.cells?.firstOrNull { it.selected }
             val pressed = grid?.keyPress
             keys.forEachIndexed { k, row ->
                 val y = rowY(selRow) + rowH + row.line.toInt() * z.keyRow * u

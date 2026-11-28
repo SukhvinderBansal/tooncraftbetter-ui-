@@ -217,10 +217,15 @@ fun PropertiesPanel(
         SideEffect { propContent = far - top0 + 7f }
         val k = cardMetrics
         val transformH = cardHeight(k.transformRow)
-        // the paper: its two untitled cards (Color; Infinite Background and Include in Symbols)
-        val paperCards = remember(version) { s.paperCards() }
-        if (paperCards.isNotEmpty()) {
-            var cy = top0
+        // the paper: its Effects card, then its two untitled cards (Color; Infinite Background and
+        // Include in Symbols)
+        if (remember(version) { s.paperSelected() }) {
+            val effectsEnd = EffectsCards(s, vm, left + 7f, top0, cw, true, onAdd = { adding = true }, onColourWell = onColourWell, onMenu = onEffectMenu, onChoice = onChoice)
+            far = maxOf(far, effectsEnd)
+            // a picked effect: its own cards close the panel
+            if (remember(version) { s.effectPicked(true) }) return@Window
+            val paperCards = remember(version) { s.paperCards() }
+            var cy = nextCardTop(effectsEnd)
             paperCards.forEach { card ->
                 if (cy + settingsCardHeight(card) <= limit) SettingsCard(s, vm, left + 7f, cy, cw, true, card, onColourWell, onChoice = onChoice)
                 far = maxOf(far, cy + settingsCardHeight(card))

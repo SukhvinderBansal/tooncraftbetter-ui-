@@ -463,7 +463,9 @@ fun EditorScreen(vm: CanvasViewModel) {
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
                     if (action == RowAction.RENAME) {
-                        if (row != null) renamingRow = menuRow to row.name
+                        // a row's name, or the paper's at its place after the last row
+                        val name = row?.name ?: tl.paperName.takeIf { menuRow == tl.paperIndex.toInt() }
+                        if (name != null) renamingRow = menuRow to name
                     } else {
                         s.rowAction(menuRow.toUInt(), action)
                         vm.changed()

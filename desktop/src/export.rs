@@ -58,6 +58,11 @@ impl ExportUi {
     /// Opens the page on the project as it is.
     pub fn open(&mut self, session: &Session) {
         session.export_open();
+        self.opened();
+    }
+
+    /// Shows the page on the sheet the session has just opened.
+    pub fn opened(&mut self) {
         *self = ExportUi { open: true, ..ExportUi::default() };
     }
 

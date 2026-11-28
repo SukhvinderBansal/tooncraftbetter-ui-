@@ -1140,6 +1140,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         Popover::Library => {
             if !crate::clip_library::sheet(ui, session, &mut state.clip_library, screen) {
                 state.popover = None;
+                // the Library's Export: the page on what it asked for
+                if session.open_library_export() {
+                    state.export.opened();
+                }
                 return;
             }
             screen

@@ -1122,3 +1122,50 @@ fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
     feed(&ctx, click_at(egui::pos2(875.0, 700.0)), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(session.scenes().names, vec!["Scene 2".to_owned()]);
 }
+
+#[test]
+fn the_librarys_export_button_opens_the_export_page_on_the_clip_checked() {
+    use tooncraft_core::projects as pj;
+    let ctx = context();
+    let session = Session::with_canvas(200, 100, 24);
+    // a clip of 80 × 60 made (and opened, as the form does), then the scene again
+    let config =
+        tooncraft_core::ProjectConfig { name: "Rock".into(), width: 80, height: 60, fps: 12, keyframing: false };
+    assert!(session.create_animation_clip(config));
+    assert!(session.leave_symbol());
+    let mut state = UiState::default();
+    state.clip_library.open(&session);
+    state.popover = Some(Popover::Library);
+    let id = session.clip_library().items[0].id;
+    session.library_long_press(id);
+    // where the select bar's Export sits, laid out as the bar lays it
+    let mut widths = Vec::new();
+    let view = session.clip_library();
+    let shown: Vec<_> = view.actions.iter().filter(|a| a.shown).collect();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| {
+        widths = shown
+            .iter()
+            .map(|a| {
+                let label = tooncraft_core::clip_action_label(a.action);
+                let font = egui::FontId::proportional(pj::SELECT_TEXT_SIZE);
+                ui.painter().layout_no_wrap(label, font, egui::Color32::WHITE).size().x
+            })
+            .collect();
+        ui::editor(ui, &session, &mut state);
+    });
+    let i = shown.iter().position(|a| a.action == tooncraft_core::ClipAction::Export).unwrap();
+    assert!(shown[i].enabled);
+    let x = pj::select_bar_layout(1440.0, widths.clone())[i] + widths[i] / 2.0;
+    feed(&ctx, click_at(egui::pos2(x, 900.0 - pj::SELECT_BAR / 2.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    // the Library gone, the Export page on the clip: its name and size
+    assert!(state.popover.is_none() && state.export.open);
+    let page = session.export_page(false);
+    let rows: Vec<_> = page.cards.iter().flat_map(|c| &c.rows).collect();
+    let name = rows.iter().find_map(|r| match &r.kind {
+        tooncraft_core::ExportRowKind::Name { text } => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(name.as_deref(), Some("Rock"));
+    assert_eq!(session.export_aspect(), 80.0 / 60.0);
+}

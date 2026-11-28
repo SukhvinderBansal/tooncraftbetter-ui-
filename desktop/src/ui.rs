@@ -90,6 +90,8 @@ pub struct UiState {
     pub menu_anchor: Pos2,
     /// Where the open popover points (the top middle of the button that opened it).
     pub popover_anchor: Pos2,
+    /// The colour button's middle, where the colour picker points when its key opens it.
+    pub colour_anchor: Pos2,
     pub timeline_scroll: f32,
     /// The timeline's rows scrolled up and down (once they don't fit).
     pub timeline_vscroll: f32,
@@ -1020,6 +1022,7 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
         crate::gradient::well(ui.painter(), colour.center(), 15.0, &stops, false);
         ui.painter().circle_stroke(colour.center(), 15.0, Stroke::new(1.0, Color32::from_rgb(0x70, 0x70, 0x70)));
     }
+    state.colour_anchor = colour.center();
     if response.clicked() {
         state.popover = if state.popover == Some(Popover::Colour) { None } else { Some(Popover::Colour) };
         state.popover_anchor = colour.center();
@@ -1495,7 +1498,14 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
             egui::Key::Space => "space".to_owned(),
             other => other.name().to_lowercase(),
         };
-        match session.key(name, m.command, m.shift, m.alt) {
+        let recording = session.settings_recording().is_some();
+        let shortcut = session.key(name, m.command, m.shift, m.alt);
+        // keys another shortcut has are refused with an alert
+        if recording && state.popover == Some(Popover::Settings) {
+            let refused = session.settings_keys_refused();
+            state.settings.outcome(ui, refused);
+        }
+        match shortcut {
             Some(tooncraft_core::Shortcut::Fullscreen) => state.fullscreen = !state.fullscreen,
             Some(tooncraft_core::Shortcut::Settings) => {
                 state.settings.open(session.settings_tab(), false);
@@ -1507,9 +1517,28 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
                 state.popover = Some(Popover::Library);
             }
             Some(tooncraft_core::Shortcut::EditDrawingGuides) => state.properties_open = true,
+            Some(tooncraft_core::Shortcut::ColourPicker) => {
+                state.popover = Some(Popover::Colour);
+                state.popover_anchor = state.colour_anchor;
+            }
+            Some(tooncraft_core::Shortcut::DrawingLayerList) => state.layers_open = !state.layers_open,
+            Some(tooncraft_core::Shortcut::Properties) => state.properties_open = !state.properties_open,
+            Some(tooncraft_core::Shortcut::CloseMenu) => close_top_menu(state),
             _ => {}
         }
     }
+}
+
+/// The close-menu key (Escape): the menu open on top goes, else the popover.
+fn close_top_menu(state: &mut UiState) {
+    if state.layer_menu.take().is_some()
+        || state.add_menu.take().is_some()
+        || state.paste_menu.take().is_some()
+        || state.effect_menu.take().is_some()
+    {
+        return;
+    }
+    state.popover = None;
 }
 
 /// How long a hovering pen may go unheard of before its hover ends (seconds; our choice: the

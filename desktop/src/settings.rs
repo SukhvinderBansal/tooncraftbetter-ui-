@@ -88,8 +88,8 @@ impl SettingsUi {
         self.picker = Some(control);
     }
 
-    /// Shows what a button did, as a tap on it would (for tests).
-    #[cfg(test)]
+    /// Shows what the session said outside the sheet's own taps (keys refused while recording),
+    /// as a tap on a button shows what it did.
     pub(crate) fn outcome(&mut self, ui: &Ui, outcome: SettingsOutcome) {
         show(ui, self, outcome);
     }
@@ -98,6 +98,12 @@ impl SettingsUi {
     #[cfg(test)]
     pub(crate) fn showing(&self) -> (bool, bool, Option<String>) {
         (self.confirm.is_some(), self.working.is_some(), self.notice.as_ref().map(|n| n.0.clone()))
+    }
+
+    /// The title of the alert shown, if any.
+    #[cfg(test)]
+    pub(crate) fn alert_title(&self) -> Option<&str> {
+        self.alert.as_ref().map(|a| a.0.as_str())
     }
 }
 

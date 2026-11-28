@@ -1034,3 +1034,46 @@ fn remove_partial_vector_overlaps_asks_then_works_under_its_sheet_and_tells_when
     frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.settings.showing().2.as_deref(), Some("Removed Partial Vector Overlaps"));
 }
+
+/// A key pressed with `modifiers` and let go (a key never let go would make its next press a
+/// repeat).
+fn key_tap(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    let e = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    vec![e(true), e(false)]
+}
+
+#[test]
+fn the_panel_keys_escape_and_delete_act_and_recorded_keys_another_shortcut_has_are_refused() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    let alt = egui::Modifiers::ALT;
+    let none = egui::Modifiers::NONE;
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    // the Layers panel, Properties and the colour picker by their keys; Escape closes the popover
+    feed(&ctx, [key_tap(egui::Key::D, alt), key_tap(egui::Key::P, alt)].concat(), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert!(state.layers_open && state.properties_open);
+    feed(&ctx, key_tap(egui::Key::C, alt), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Colour));
+    feed(&ctx, key_tap(egui::Key::Escape, none), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    feed(&ctx, key_tap(egui::Key::D, alt), |ui| ui::editor(ui, &session, &mut state));
+    assert!(!state.layers_open);
+    // the timeline's key folds or unfolds it
+    let open = session.timeline().expanded;
+    feed(&ctx, key_tap(egui::Key::T, alt), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.timeline().expanded, !open);
+    // the delete key takes the drawing's only layer, and with it the drawing
+    assert!(session.trash_shown(None));
+    feed(&ctx, key_tap(egui::Key::Backspace, none), |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.trash_shown(None));
+    // over Settings, keys another shortcut has are refused with an alert
+    state.settings.open(tooncraft_core::SettingsTab::Keyboard, false);
+    state.popover = Some(Popover::Settings);
+    session.settings_record_keys(tooncraft_core::Shortcut::AddAnimationLayer);
+    feed(&ctx, key_tap(egui::Key::Z, egui::Modifiers::COMMAND), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.settings.alert_title(), Some("Duplicate Shortcut"));
+    assert_eq!(session.settings_recording(), None);
+}

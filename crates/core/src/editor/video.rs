@@ -210,7 +210,7 @@ impl Editor {
         let name = stem(name);
         let canvas = self.canvas_size();
         let Some(pixels) = placed_picture(picture, canvas) else { return false };
-        let (frame, first) = (self.frame.max(1), self.clip_library.first_frame);
+        let (frame, first) = (self.frame.max(1), self.first_frame_start);
         let length = self.drawing_length.max(1);
         let mut d = self.project.new_drawing(if first { 1 } else { frame }, length);
         if let Some(l) = d.layers.first_mut() {

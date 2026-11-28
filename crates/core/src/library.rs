@@ -1522,7 +1522,9 @@ impl ProjectLibrary {
         let config = checked_project_config(config);
         let mut st = self.inner.lock();
         let project = Project::create(&config.name, config.width, config.height, config.fps);
-        let state = EditState { keyframe_mode: config.keyframing, ..EditState::default() };
+        // the scene's own as the workflow makes it (the timeline frame by frame either way)
+        let own = projfile::SceneView::for_workflow(config.fps, config.keyframing);
+        let state = EditState { scene_views: vec![own], ..EditState::default() };
         let now = st.stamp();
         let bytes = projfile::write(&project, &state, now.div_euclid(1000))?;
         let dir = st.dir();
@@ -1941,10 +1943,14 @@ mod tests {
         // a tap opens it, and it is the one to reopen
         assert_eq!(l.tap(item.id), TapOutcome::OpenProject { path: path.clone() });
         assert_eq!(dir.library().reopen(), Some(path));
-        // the keyframing workflow opens the editor keyframing
+        // the keyframing workflow gives the scene its own: drawings five seconds long (300 frames at
+        // 60 fps) from the first frame, the frames 960 / 510 wide; the timeline frame by frame
         let kf = l.create(ProjectConfig { keyframing: true, ..config("Keys", 1280, 720, 60) }).unwrap();
         let opened = projfile::read(&std::fs::read(kf).unwrap()).unwrap();
-        assert!(opened.state.keyframe_mode);
+        let own = opened.state.scene_view(0);
+        assert!(!opened.state.keyframe_mode && own.keyframing && own.first_frame_start);
+        assert_eq!(own.drawing_length, 300);
+        assert!((own.frame_width - 960.0 / 510.0).abs() < 1e-3);
     }
 
     #[test]

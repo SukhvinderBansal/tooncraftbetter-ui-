@@ -185,9 +185,7 @@ pub(crate) struct LibraryState {
     pub search: String,
     pub sort: SortOrder,
     pub view: ViewMode,
-    /// Settings: new drawings start on the first frame (else the current one); a one-frame clip
-    /// goes into the current drawing (else a new row).
-    pub first_frame: bool,
+    /// Settings: a one-frame clip goes into the current drawing (else a new row).
     pub into_drawing: bool,
     /// The folders opened, outermost first (the last is the open one while it is there).
     pub open: Vec<Id>,
@@ -204,7 +202,6 @@ impl Default for LibraryState {
             search: String::new(),
             sort: SortOrder::LastModified,
             view: ViewMode::Grid,
-            first_frame: false,
             into_drawing: false,
             open: Vec::new(),
             drag: None,
@@ -491,10 +488,8 @@ impl Editor {
         self.changed();
     }
 
-    /// Settings › Drawings' Start Frame of New Drawings (the first frame, else the current one) and
     /// Settings › Import's Insert Images Into Existing Drawing.
-    pub fn set_library_insert(&mut self, first_frame: bool, into_drawing: bool) {
-        self.clip_library.first_frame = first_frame;
+    pub fn set_library_insert(&mut self, into_drawing: bool) {
         self.clip_library.into_drawing = into_drawing;
     }
 
@@ -754,7 +749,7 @@ impl Editor {
             let at = InsertAt {
                 selected: (e.layer < clip.layers.len()).then_some(e.layer),
                 frame,
-                first_frame: e.clip_library.first_frame,
+                first_frame: e.first_frame_start,
                 drawing_length: e.drawing_length,
             };
             let Some(place) = e.project.insert_symbol_row(&mut clip, canvas, id, at) else { return false };
@@ -842,7 +837,7 @@ impl Editor {
     pub fn animation_clip_config(&self) -> ProjectConfig {
         let (width, height) = self.canvas_size();
         let fps = self.clip().map_or(tooncraft_engine::project::DEFAULT_FPS, |c| c.fps);
-        ProjectConfig { name: UNNAMED.to_owned(), width, height, fps, keyframing: self.keyframe_mode }
+        ProjectConfig { name: UNNAMED.to_owned(), width, height, fps, keyframing: self.keyframing }
     }
 
     /// The New Animation Clip sheet's Create: a new empty clip (a white paper, one row "Layer 1")
@@ -854,6 +849,9 @@ impl Editor {
         let done = self.step(|e| {
             let id = e.project.new_clip(&config.name, (config.width, config.height), config.fps);
             e.project.move_to_folder(&[FolderItem::Clip(id)], open, now);
+            // its own as the form's workflow makes a clip's
+            let own = tooncraft_engine::projfile::SceneView::for_workflow(config.fps, config.keyframing);
+            e.symbol_views.push((id, own));
             made = Some(id);
             true
         });
@@ -1052,7 +1050,7 @@ mod tests {
         assert!(e.create_animation_clip(&e.animation_clip_config()));
         let fresh = e.open_symbol().unwrap();
         assert!(e.leave_symbol());
-        e.set_library_insert(false, true);
+        e.set_library_insert(true);
         e.select_layer(1);
         assert!(e.insert_clip(fresh));
         assert_eq!(names(&e), ["Layer 2", "Layer 1"]);

@@ -2299,6 +2299,9 @@ impl Reader {
             keyframe_mode: i64_at(per, "tM") == Some(1),
             frame_width: f64_at(per, "sFW").filter(|w| w.is_finite() && *w > 0.0).map_or(FRAME_WIDTH, |w| w as f32),
             timeline_height: f64_at(per, "cTH").map(|h| h as f32).filter(|h| h.is_finite()),
+            keyframing: i64_at(per, "dWf") == Some(1),
+            drawing_length: i64_at(per, "dDD").map_or(1, |d| d.clamp(1, i64::from(super::MOST_DRAWING_LENGTH)) as u32),
+            first_frame_start: i64_at(per, "nDS") == Some(0),
         };
         st.scene_views = scenes
             .iter()

@@ -523,9 +523,14 @@ pub struct Editor {
     /// Settings › General › Quick Layer Delete Button: the trash (and the delete key) deletes the
     /// selected rows rather than the selected layers.
     quick_delete_rows: bool,
-    /// Settings: a new drawing's length (frames), the least smoothing a stroke gets, and whether
-    /// pausing goes back to the frame playback started on (kept in `play_from`).
+    /// The open clip's own (Settings' Drawings rows edit them; each clip keeps its own, made by the
+    /// workflow it was made for): the workflow (keyframing or traditional), a new drawing's length
+    /// (frames) and whether new drawings start on the first frame rather than the current one.
+    keyframing: bool,
     drawing_length: u32,
+    first_frame_start: bool,
+    /// Settings: the least smoothing a stroke gets, and whether pausing goes back to the frame
+    /// playback started on (kept in `play_from`).
     min_smoothing: f32,
     /// Settings' Override Smoothing Settings: Show Gap, Catch Up When Stroke Ends and Adjust With
     /// Speed for every brush in place of its own (none: each brush's own).
@@ -772,7 +777,9 @@ impl Editor {
             magnetic: true,
             split_drawings: true,
             quick_delete_rows: false,
+            keyframing: false,
             drawing_length: DEFAULT_DRAWING_LENGTH,
+            first_frame_start: false,
             min_smoothing: 0.0,
             smoothing_overrides: None,
             reset_on_pause: false,
@@ -1924,7 +1931,34 @@ impl Editor {
 
     /// Settings › General › Default Drawing Length (frames).
     pub fn set_drawing_length(&mut self, frames: u32) {
-        self.drawing_length = frames.max(1);
+        let frames = frames.clamp(1, tooncraft_engine::projfile::MOST_DRAWING_LENGTH);
+        if self.drawing_length != frames {
+            self.drawing_length = frames;
+            self.changed();
+        }
+    }
+
+    /// The open clip's own Default Drawing Length.
+    pub fn drawing_length(&self) -> u32 {
+        self.drawing_length
+    }
+
+    /// The open clip's own Start Frame of New Drawings: the first frame, else the current one.
+    pub fn set_first_frame_start(&mut self, first: bool) {
+        if self.first_frame_start != first {
+            self.first_frame_start = first;
+            self.changed();
+        }
+    }
+
+    pub fn first_frame_start(&self) -> bool {
+        self.first_frame_start
+    }
+
+    /// The workflow the open clip was made for (the New Project form's): keyframing, else
+    /// traditional.
+    pub fn keyframing(&self) -> bool {
+        self.keyframing
     }
 
     /// Settings › Tools › Minimum Smoothing (0..1).
@@ -3636,8 +3670,11 @@ impl Editor {
             let name = Project::free_name("Scene", e.project.scenes.iter().map(|c| c.name.as_str()));
             let fps = e.fps();
             let scene = e.project.new_empty_scene(&name, fps);
+            // its own as a new clip of the open one's workflow
+            let own = (scene.id, SceneView::for_workflow(fps, e.keyframing));
             e.project.scenes.push(scene);
             e.stash_view();
+            e.scene_views.push(own);
             e.scene = e.project.scenes.len() - 1;
             e.entered.clear();
             e.take_view();
@@ -3779,6 +3816,9 @@ impl Editor {
             keyframe_mode: self.keyframe_mode,
             frame_width: self.frame_width,
             timeline_height: self.timeline_height,
+            keyframing: self.keyframing,
+            drawing_length: self.drawing_length,
+            first_frame_start: self.first_frame_start,
         }
     }
 
@@ -3830,6 +3870,9 @@ impl Editor {
         self.frame_width = clamp_frame_width(view.frame_width);
         self.timeline_height = view.timeline_height.filter(|h| h.is_finite());
         self.header_press = None;
+        self.keyframing = view.keyframing;
+        self.drawing_length = view.drawing_length.max(1);
+        self.first_frame_start = view.first_frame_start;
     }
 
     /// When the open clip changed (a symbol entered or left): the last one's own kept and the
@@ -3902,6 +3945,10 @@ impl Editor {
         self.viewing = self.scene_view_of(self.scene);
         self.frame_width = clamp_frame_width(state.scene_view(self.scene).frame_width);
         self.timeline_height = state.scene_view(self.scene).timeline_height;
+        let own = state.scene_view(self.scene);
+        self.keyframing = own.keyframing;
+        self.drawing_length = own.drawing_length.max(1);
+        self.first_frame_start = own.first_frame_start;
         self.header_press = None;
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
@@ -4883,6 +4930,37 @@ mod tests {
         e.set_timeline_expanded(true);
         e.select_scene(0);
         assert_eq!((e.timeline().expanded, e.timeline().scene_openings), (true, before + 2));
+    }
+
+    #[test]
+    fn each_clip_keeps_the_drawing_length_and_start_its_workflow_gave_it() {
+        use tooncraft_engine::projfile::{EditState, SceneView};
+        // a keyframing project at 24 fps: its scene's drawings five seconds long from the first
+        // frame, the timeline frame by frame
+        let mut e = editor();
+        let own = SceneView::for_workflow(24, true);
+        e.open(e.project.clone(), &EditState { scene_views: vec![own], ..EditState::default() });
+        assert_eq!((e.keyframing(), e.drawing_length(), e.first_frame_start()), (true, 120, true));
+        assert!(!e.timeline().keyframe_mode);
+        assert!((e.frame_width() - 960.0 / 204.0).abs() < 1e-4);
+        // a new scene of a keyframing scene is one too; set apart, each keeps its own
+        assert!(e.add_scene());
+        assert_eq!((e.keyframing(), e.drawing_length()), (true, 120));
+        e.set_drawing_length(8);
+        e.set_first_frame_start(false);
+        e.select_scene(0);
+        assert_eq!((e.drawing_length(), e.first_frame_start()), (120, true));
+        e.select_scene(1);
+        assert_eq!((e.drawing_length(), e.first_frame_start()), (8, false));
+        // a new drawing takes its clip's length
+        assert!(e.add_drawing());
+        assert_eq!(e.timeline().rows[0].cells.first().map(|c| c.length), Some(8));
+        // and the file keeps them
+        let st = e.edit_state();
+        assert_eq!((st.scene_views[0].drawing_length, st.scene_views[1].drawing_length), (120, 8));
+        // a traditional project's: one frame from the current one
+        let t = editor();
+        assert_eq!((t.keyframing(), t.drawing_length(), t.first_frame_start()), (false, 1, false));
     }
 
     #[test]

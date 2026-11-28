@@ -114,7 +114,9 @@ pub struct KeptTrack {
 
 /// What each scene keeps of its own in the editor: whether the onion skin shows, its loop,
 /// whether the timeline shows keyframes, the timeline's frame width and the height it was dragged
-/// to.
+/// to; and what its new drawings take: the workflow it was made for (`dWf`, keyframing or
+/// traditional), how many frames a new drawing lasts (`dDD`) and whether it starts on the first
+/// frame rather than the current one (`nDS`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneView {
     pub onion_enabled: bool,
@@ -124,6 +126,32 @@ pub struct SceneView {
     pub frame_width: f32,
     /// The timeline's height as dragged (interface units, `cTH`), none for its own.
     pub timeline_height: Option<f32>,
+    pub keyframing: bool,
+    pub drawing_length: u32,
+    pub first_frame_start: bool,
+}
+
+/// The most frames a new drawing may last (Settings' Default Drawing Length).
+pub const MOST_DRAWING_LENGTH: u32 = 999;
+
+impl SceneView {
+    /// A new clip's own for a project of `fps` made with the New Project form's workflow
+    /// (`keyframing`): traditional drawings a frame long from the current frame, the frames 80
+    /// wide; keyframing drawings five seconds long from the first frame, the frames 960 / (8.5
+    /// fps) wide; the timeline frame by frame either way.
+    pub fn for_workflow(fps: u32, keyframing: bool) -> SceneView {
+        if !keyframing {
+            return SceneView::default();
+        }
+        let fps = fps.max(1) as f32;
+        SceneView {
+            keyframing: true,
+            drawing_length: ((fps * 5.0) as u32).clamp(1, MOST_DRAWING_LENGTH),
+            first_frame_start: true,
+            frame_width: 960.0 / (fps * 8.5),
+            ..SceneView::default()
+        }
+    }
 }
 
 /// The timeline's frame width a new scene has (and one the file doesn't say).
@@ -137,6 +165,9 @@ impl Default for SceneView {
             keyframe_mode: false,
             frame_width: FRAME_WIDTH,
             timeline_height: None,
+            keyframing: false,
+            drawing_length: 1,
+            first_frame_start: false,
         }
     }
 }
@@ -147,13 +178,11 @@ impl EditState {
     pub fn scene_view(&self, index: usize) -> SceneView {
         let own = self.scene_views.get(index).copied();
         if index == self.scene || own.is_none() {
-            let width = own.map_or(FRAME_WIDTH, |v| v.frame_width);
             return SceneView {
                 onion_enabled: self.onion_enabled,
                 looping: self.looping,
                 keyframe_mode: self.keyframe_mode,
-                frame_width: width,
-                timeline_height: own.and_then(|v| v.timeline_height),
+                ..own.unwrap_or_default()
             };
         }
         own.unwrap_or_default()

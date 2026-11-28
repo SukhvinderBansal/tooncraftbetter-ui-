@@ -507,6 +507,9 @@ impl State {
         prefs.set(Pref::FlipCanvasY, f64::from(u8::from(y)));
         prefs.set(Pref::SplitDrawings, f64::from(u8::from(self.editor.split_drawings())));
         prefs.set(Pref::PivotEditing, f64::from(u8::from(self.editor.pivot_editing())));
+        // the Drawings rows show the open clip's own
+        prefs.set(Pref::DrawingLength, f64::from(self.editor.drawing_length()));
+        prefs.set(Pref::NewDrawingStart, f64::from(u8::from(!self.editor.first_frame_start())));
         AppSettings {
             fill: self.editor.fill_settings(),
             prefs,
@@ -533,7 +536,6 @@ impl State {
         self.editor.set_split_drawings(p.on(Pref::SplitDrawings));
         self.editor.set_quick_delete_rows(p.index(Pref::QuickDelete) == 1);
         self.editor.set_double_tap_select(p.on(Pref::DoubleTapSelect));
-        self.editor.set_drawing_length(p.number(Pref::DrawingLength) as u32);
         self.editor.set_min_smoothing(p.number(Pref::MinSmoothing));
         self.editor.set_smoothing_overrides(
             p.on(Pref::OverrideSmoothing)
@@ -546,7 +548,7 @@ impl State {
         self.editor.set_add_subpaths(p.on(Pref::FreehandSubpaths));
         self.editor.set_merge_after_paste(p.on(Pref::MergeAfterPaste));
         self.editor.set_merge_behaviour(p.index(Pref::MergeBehaviour) as usize);
-        self.editor.set_library_insert(p.index(Pref::NewDrawingStart) == 0, p.on(Pref::ImagesIntoDrawing));
+        self.editor.set_library_insert(p.on(Pref::ImagesIntoDrawing));
         self.editor.set_keyframe_settings(p.on(Pref::AutoKeyframes), p.on(Pref::FirstFrameKeyframe));
         self.editor.set_only_selected_effect(p.on(Pref::OnlySelectedEffect));
         self.editor.set_reset_on_pause(p.on(Pref::ResetFrameOnPause));
@@ -599,6 +601,12 @@ impl State {
                 }
                 self.editor.set_flip(x, y);
             }
+            // the open clip's own, kept in its project
+            Pref::DrawingLength => {
+                let most = f64::from(tooncraft_engine::projfile::MOST_DRAWING_LENGTH);
+                self.editor.set_drawing_length(if v.is_finite() { v.round().clamp(1.0, most) as u32 } else { 1 });
+            }
+            Pref::NewDrawingStart => self.editor.set_first_frame_start(v == 0.0),
             _ => {
                 let overriding = self.prefs.on(Pref::OverrideSmoothing);
                 if self.prefs.set(p, v) {
@@ -881,6 +889,8 @@ impl State {
                 SettingsControl::Pref { pref: Pref::FlipCanvasX | Pref::FlipCanvasY } => {
                     self.editor.set_flip(false, false)
                 }
+                SettingsControl::Pref { pref: Pref::DrawingLength } => self.editor.set_drawing_length(1),
+                SettingsControl::Pref { pref: Pref::NewDrawingStart } => self.editor.set_first_frame_start(false),
                 SettingsControl::Pref { pref } => {
                     self.prefs.reset(pref);
                 }

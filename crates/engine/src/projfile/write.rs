@@ -2527,7 +2527,10 @@ impl<'a> Writer<'a> {
         for (uuid, v) in &view.scene_views {
             per.push(json!(uuid));
             per.push(json!({
-                "v": 2, "dWf": 0, "dDD": 1, "nDS": 1,
+                "v": 2,
+                "dWf": u8::from(v.keyframing),
+                "dDD": v.drawing_length.max(1),
+                "nDS": u8::from(!v.first_frame_start),
                 "oSE": v.onion_enabled,
                 "lo": looping(&v.looping),
                 "tM": u8::from(v.keyframe_mode),
@@ -2652,6 +2655,15 @@ impl<'a> Writer<'a> {
                 }
                 if was.map(|w| w.timeline_height) != Some(now.timeline_height) {
                     own.insert("cTH".into(), now.timeline_height.map_or(Value::Null, num));
+                }
+                if was.map(|w| w.keyframing) != Some(now.keyframing) {
+                    own.insert("dWf".into(), json!(u8::from(now.keyframing)));
+                }
+                if was.map(|w| w.drawing_length) != Some(now.drawing_length) {
+                    own.insert("dDD".into(), json!(now.drawing_length.max(1)));
+                }
+                if was.map(|w| w.first_frame_start) != Some(now.first_frame_start) {
+                    own.insert("nDS".into(), json!(u8::from(!now.first_frame_start)));
                 }
             });
         }

@@ -166,6 +166,7 @@ pub(crate) fn sample() -> (Project, EditState) {
         keyframe_mode: true,
         frame_width: 80.0,
         timeline_height: None,
+        ..SceneView::default()
     };
     // the second's timeline dragged to 320 high
     let second = SceneView {
@@ -174,6 +175,7 @@ pub(crate) fn sample() -> (Project, EditState) {
         keyframe_mode: false,
         frame_width: 42.5,
         timeline_height: Some(320.0),
+        ..SceneView::default()
     };
     state.scene_views = vec![open, second];
     (p, state)
@@ -355,6 +357,39 @@ fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
 }
 
 #[test]
+fn each_clip_keeps_its_workflow_drawing_length_and_new_drawings_start() {
+    // a keyframing scene at 24 fps as the New Project form makes it: drawings five seconds long
+    // from the first frame, the frames 960 / (8.5 fps) wide, the timeline frame by frame
+    let keyframing = SceneView::for_workflow(24, true);
+    assert_eq!(
+        (keyframing.keyframing, keyframing.drawing_length, keyframing.first_frame_start, keyframing.keyframe_mode),
+        (true, 120, true, false)
+    );
+    assert!((keyframing.frame_width - 960.0 / 204.0).abs() < 1e-4);
+    assert_eq!(SceneView::for_workflow(24, false), SceneView::default());
+    assert_eq!(SceneView::for_workflow(0, true).drawing_length, 5);
+    let (p, mut state) = sample();
+    state.scene_views[1] = SceneView { drawing_length: 4, ..keyframing };
+    let bytes = write(&p, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!((&es["pCS"][1]["dWf"], &es["pCS"][1]["dDD"], &es["pCS"][1]["nDS"]), (&json!(0), &json!(1), &json!(1)));
+    assert_eq!((&es["pCS"][3]["dWf"], &es["pCS"][3]["dDD"], &es["pCS"][3]["nDS"]), (&json!(1), &json!(4), &json!(0)));
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.state.scene_view(1), state.scene_views[1]);
+    // changed over a read record: only what changed written into the scene's own
+    let mut state2 = back.state.clone();
+    state2.scene_views[1].drawing_length = 7;
+    state2.scene_views[1].first_frame_start = false;
+    let again = write(&back.project, &state2, NOW + 60).unwrap();
+    let es2 = meta(&tables(&unpack(&again).1["data"]), "eS");
+    assert_eq!(
+        (&es2["pCS"][3]["dDD"], &es2["pCS"][3]["nDS"], &es2["pCS"][3]["dWf"]),
+        (&json!(7), &json!(1), &json!(1))
+    );
+    assert_eq!(read(&again).unwrap().state.scene_view(1).drawing_length, 7);
+}
+
+#[test]
 fn symbol_clips_keep_their_own_loop_onion_skin_timeline_mode_and_frame_width() {
     use crate::playback::Loop;
     // a symbol clip opened and given its own: written beside the scenes' parts by its clip's UUID
@@ -368,6 +403,7 @@ fn symbol_clips_keep_their_own_loop_onion_skin_timeline_mode_and_frame_width() {
         keyframe_mode: true,
         frame_width: 120.0,
         timeline_height: None,
+        ..super::SceneView::default()
     };
     state.symbol_views = vec![(clip, own)];
     let uuid = p.file.uuid(Kind::Object, clip);

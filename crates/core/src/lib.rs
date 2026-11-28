@@ -1198,7 +1198,11 @@ impl Session {
     /// ([`Session::tool_banner`]).
     pub fn tap_tool(&self, tool: Tool) -> bool {
         let now = self.shared.now();
-        self.edit(|e| e.tap_tool_from_bar(tool, now))
+        self.with(|st| {
+            let again = st.editor.tap_tool_from_bar(tool, now);
+            settings_api::keep_settings(st);
+            again
+        })
     }
 
     /// The name of the tool just picked from the bar, over the canvas, while it shows (ask again
@@ -1241,6 +1245,7 @@ impl Session {
         self.with(|st| {
             st.editor.colour_picker_closed();
             colour_api::keep_recent(st);
+            settings_api::keep_settings(st);
         });
     }
 
@@ -1250,7 +1255,10 @@ impl Session {
     }
 
     pub fn swap_colours(&self) {
-        self.edit(Editor::swap_colours);
+        self.with(|st| {
+            st.editor.swap_colours();
+            settings_api::keep_settings(st);
+        });
     }
 
     /// Flips the canvas's view across (`across`) or up and down.
@@ -1958,8 +1966,10 @@ impl Session {
 
     /// Saves the open project back to the file it was opened from, if anything in it changed
     /// since it was read or last saved; true when it wrote the file. Nothing to do for a project
-    /// that came from no file.
+    /// that came from no file. The settings (the editor's state among them: the sliders as left)
+    /// are kept first.
     pub fn save(&self) -> Result<bool, FileError> {
+        self.with(settings_api::keep_settings);
         Ok(self.save_timed()?.is_some())
     }
 

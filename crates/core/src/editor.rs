@@ -155,6 +155,44 @@ pub struct ToolBrush {
     /// The size slider (0..1 of the brush's least to greatest size) and the strength slider.
     pub size: f32,
     pub strength: f32,
+    /// The other brushes' own size and strength as the tool last left them, by id (never the
+    /// brush held's: its own are the two above).
+    pub others: std::collections::BTreeMap<String, (f32, f32)>,
+}
+
+impl ToolBrush {
+    fn new(id: &str) -> ToolBrush {
+        ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0, others: Default::default() }
+    }
+
+    /// The tool takes brush `id` (its default size `default_size`): the brush it held leaves its
+    /// size and strength behind, and the new one takes up its own, or its default size at full
+    /// strength the first time.
+    fn take(&mut self, id: &str, default_size: f32) {
+        self.hold(id, default_size, true);
+    }
+
+    /// As [`ToolBrush::take`]; `leave` false forgets the size and strength of the brush held (one
+    /// gone from the library, or none chosen yet).
+    fn hold(&mut self, id: &str, default_size: f32, leave: bool) {
+        if self.brush == id {
+            return;
+        }
+        let was = std::mem::replace(&mut self.brush, id.to_owned());
+        if leave {
+            self.others.insert(was, (self.size, self.strength));
+        }
+        let (size, strength) = self.others.remove(id).unwrap_or((default_size, 1.0));
+        self.size = size.clamp(0.0, 1.0);
+        self.strength = strength.clamp(0.0, 1.0);
+    }
+
+    /// Every brush's own size and strength, the held one's too.
+    fn infos(&self) -> std::collections::BTreeMap<String, (f32, f32)> {
+        let mut all = self.others.clone();
+        all.insert(self.brush.clone(), (self.size, self.strength));
+        all
+    }
 }
 
 /// The tools that hold a brush, in the order the editor keeps them.
@@ -757,7 +795,7 @@ impl Editor {
             secondary_drawings: Vec::new(),
             tool: Tool::Brush,
             library: BrushLibrary::defaults(),
-            tool_brushes: DEFAULT_HELD.map(|id| ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0 }),
+            tool_brushes: DEFAULT_HELD.map(ToolBrush::new),
             shown_collection: 0,
             editing: None,
             library_changed: false,
@@ -1315,17 +1353,56 @@ impl Editor {
     pub fn set_library(&mut self, library: BrushLibrary, held: &[String]) {
         self.library = library;
         let first = self.library.collections.first().and_then(|c| c.brushes.first()).map(|b| b.id.clone());
+        let lib = &self.library;
+        let default_size =
+            |id: &str| lib.find(id).and_then(|(c, b)| lib.get(c, b)).map_or(0.1, |b: &BrushSettings| b.default_size);
         for (k, t) in self.tool_brushes.iter_mut().enumerate() {
-            if let Some(id) = held.get(k).filter(|id| self.library.find(id).is_some()) {
-                id.clone_into(&mut t.brush);
-            } else if self.library.find(&t.brush).is_none() {
+            if let Some(id) = held.get(k).filter(|id| lib.find(id).is_some()) {
+                t.hold(id, default_size(id), false);
+            } else if lib.find(&t.brush).is_none() {
                 let default = DEFAULT_HELD.get(k).copied().unwrap_or(brushes::DEFAULT_BRUSH);
-                t.brush = if self.library.find(default).is_some() {
-                    default.to_owned()
-                } else {
-                    first.clone().unwrap_or_default()
-                };
+                let id =
+                    if lib.find(default).is_some() { default.to_owned() } else { first.clone().unwrap_or_default() };
+                t.hold(&id, default_size(&id), false);
             }
+        }
+        self.changed();
+    }
+
+    /// The editor's state as kept between runs (see [`crate::settings::EditorPrefs`]).
+    pub fn editor_prefs(&self) -> crate::settings::EditorPrefs {
+        crate::settings::EditorPrefs {
+            tool: if Tool::ALL.contains(&self.tool) { self.tool } else { Tool::Pointer },
+            colour: self.colour,
+            secondary: self.secondary,
+            snapping: self.transform_snapping(),
+            nearest: self.resizing_filter().nearest(),
+            mesh_mode: self.mt.mode.raw(),
+            brushes: self.tool_brushes.each_ref().map(ToolBrush::infos),
+        }
+    }
+
+    /// Takes up the editor's state kept from the last run.
+    pub fn set_editor_prefs(&mut self, p: &crate::settings::EditorPrefs) {
+        self.colour = p.colour.clamped();
+        self.secondary = p.secondary.clamped();
+        let (h, s, _) = self.colour.to_hsv();
+        if s > 0.0 {
+            self.hue = h;
+        }
+        self.set_transform_snapping(p.snapping);
+        let filter = if p.nearest { tooncraft_engine::lift::ResizingFilter::Nearest } else { Default::default() };
+        self.set_resizing_filter(filter);
+        self.mt.mode = mesh_tool::MeshMode::from_raw(p.mesh_mode);
+        for (t, infos) in self.tool_brushes.iter_mut().zip(&p.brushes) {
+            t.others = infos.clone();
+            if let Some((size, strength)) = t.others.remove(&t.brush) {
+                t.size = size.clamp(0.0, 1.0);
+                t.strength = strength.clamp(0.0, 1.0);
+            }
+        }
+        if Tool::ALL.contains(&p.tool) {
+            self.pick_tool(p.tool);
         }
         self.changed();
     }
@@ -1375,8 +1452,8 @@ impl Editor {
         if let Some(t) = self.tool_brush_mut()
             && t.brush != id
         {
-            t.size = size.clamp(0.0, 1.0);
-            was = Some(std::mem::replace(&mut t.brush, id.clone()));
+            was = Some(t.brush.clone());
+            t.take(&id, size);
         }
         // a brush picked in place of another starts with its paint load whole
         if let Some(was) = was {

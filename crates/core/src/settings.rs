@@ -2,9 +2,11 @@
 //! between runs in a settings file: the preferences of every tab, the fill tool's settings, the
 //! keyboard shortcuts and the pen's pressure curve.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
+use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{FillBlend, FillSettings, VectorFillMode};
 
 use crate::keys::Keymap;
@@ -520,6 +522,111 @@ pub struct AppSettings {
     pub guides: u64,
     /// The curve new keys take (the easing popover's Set as Default); none for linear.
     pub default_easing: Option<tooncraft_engine::easing::Easing>,
+    /// The editor's state: the tool, the colours, the tools' own.
+    pub editor: EditorPrefs,
+}
+
+/// The editor's state kept between runs: the tool in hand, both colours, the transform tool's
+/// snapping and Resizing Filter (Nearest Neighbor, else Bilinear), the mesh tool's mode (0 add, 1
+/// cut, 2 transform), and each brush tool's (brush, eraser, smudge) brushes' own size and
+/// strength sliders, by brush id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorPrefs {
+    pub tool: crate::editor::Tool,
+    pub colour: Rgba,
+    pub secondary: Rgba,
+    pub snapping: bool,
+    pub nearest: bool,
+    pub mesh_mode: u32,
+    pub brushes: [BTreeMap<String, (f32, f32)>; 3],
+}
+
+impl Default for EditorPrefs {
+    fn default() -> EditorPrefs {
+        EditorPrefs {
+            tool: crate::editor::Tool::Brush,
+            colour: Rgba::BLACK,
+            secondary: Rgba::BLACK,
+            snapping: true,
+            nearest: false,
+            mesh_mode: 0,
+            brushes: Default::default(),
+        }
+    }
+}
+
+/// The tools as the settings file names them.
+const TOOL_NAMES: [(crate::editor::Tool, &str); 9] = {
+    use crate::editor::Tool as T;
+    [
+        (T::Pointer, "transform"),
+        (T::Selection, "selection"),
+        (T::Brush, "brush"),
+        (T::Eraser, "eraser"),
+        (T::Smudge, "smudge"),
+        (T::Fill, "fill"),
+        (T::Pipette, "pipette"),
+        (T::Text, "text"),
+        (T::Path, "path"),
+    ]
+};
+
+fn colour_json(c: Rgba) -> Value {
+    json!([c.r, c.g, c.b, c.a])
+}
+
+fn colour_from(v: Option<&Value>) -> Option<Rgba> {
+    let parts: Vec<f32> = v?.as_array()?.iter().filter_map(Value::as_f64).map(|x| x as f32).collect();
+    match parts.as_slice() {
+        [r, g, b, a] if parts.iter().all(|x| x.is_finite()) => {
+            Some(Rgba { r: r.clamp(0.0, 1.0), g: g.clamp(0.0, 1.0), b: b.clamp(0.0, 1.0), a: a.clamp(0.0, 1.0) })
+        }
+        _ => None,
+    }
+}
+
+impl EditorPrefs {
+    fn from_json(v: &Value) -> EditorPrefs {
+        let mut e = EditorPrefs::default();
+        if let Some(t) = v.get("tool").and_then(Value::as_str)
+            && let Some((tool, _)) = TOOL_NAMES.iter().find(|(_, n)| *n == t)
+        {
+            e.tool = *tool;
+        }
+        e.colour = colour_from(v.get("primaryColor")).unwrap_or(e.colour);
+        e.secondary = colour_from(v.get("secondaryColor")).unwrap_or(e.secondary);
+        e.snapping = v.get("snapping").and_then(Value::as_bool).unwrap_or(e.snapping);
+        e.nearest = v.get("resizingFilter").and_then(Value::as_i64).is_some_and(|f| f == 0);
+        e.mesh_mode = v.get("meshMode").and_then(Value::as_u64).filter(|m| *m <= 2).map_or(0, |m| m as u32);
+        let keys = ["brush", "eraser", "smudge"];
+        for (slot, key) in e.brushes.iter_mut().zip(keys) {
+            let Some(list) = v.get("brushInfo").and_then(|b| b.get(key)).and_then(Value::as_object) else { continue };
+            for (id, info) in list {
+                let part = |k: &str| info.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
+                if let (Some(size), Some(strength)) = (part("size"), part("strength")) {
+                    slot.insert(id.clone(), (size.clamp(0.0, 1.0) as f32, strength.clamp(0.0, 1.0) as f32));
+                }
+            }
+        }
+        e
+    }
+
+    fn to_json(&self) -> Value {
+        let tool = TOOL_NAMES.iter().find(|(t, _)| *t == self.tool).map_or("brush", |(_, n)| n);
+        let infos = |m: &BTreeMap<String, (f32, f32)>| -> Value {
+            m.iter().map(|(id, (size, strength))| (id.clone(), json!({"size": size, "strength": strength}))).collect()
+        };
+        let [brush, eraser, smudge] = &self.brushes;
+        json!({
+            "tool": tool,
+            "primaryColor": colour_json(self.colour),
+            "secondaryColor": colour_json(self.secondary),
+            "snapping": self.snapping,
+            "resizingFilter": if self.nearest { 0 } else { 1 },
+            "meshMode": self.mesh_mode,
+            "brushInfo": {"brush": infos(brush), "eraser": infos(eraser), "smudge": infos(smudge)},
+        })
+    }
 }
 
 /// The smudge tool's Liquify kept between runs: whether it is on, its mode (0 Push … 5
@@ -683,6 +790,9 @@ impl AppSettings {
             .filter(|e| e.is_object())
             .map(tooncraft_engine::easing::Easing::from_json)
             .filter(|e| *e != tooncraft_engine::easing::Easing::default());
+        if let Some(e) = v.get("editor") {
+            s.editor = EditorPrefs::from_json(e);
+        }
         s
     }
 
@@ -736,6 +846,7 @@ impl AppSettings {
             },
             "shownGuides": self.guides,
             "defaultEasing": self.default_easing.as_ref().map_or(Value::Null, tooncraft_engine::easing::Easing::to_json),
+            "editor": self.editor.to_json(),
         })
     }
 
@@ -783,6 +894,12 @@ mod tests {
         changed.prefs.set(Pref::SelectedBoneColour, f64::from(0x123456u32));
         changed.curve = Curve::from_points(vec![(0.0, 0.1), (0.5, 0.8), (1.0, 1.0)]);
         changed.tab = 4;
+        changed.editor.tool = crate::editor::Tool::Fill;
+        changed.editor.colour = Rgba::new(0.25, 0.5, 1.0, 1.0);
+        changed.editor.snapping = false;
+        changed.editor.nearest = true;
+        changed.editor.mesh_mode = 2;
+        changed.editor.brushes[1].insert("eraser-id".into(), (0.25, 0.75));
         let back = AppSettings::from_json(&changed.to_json());
         assert_eq!(back, changed);
         assert_eq!(back.prefs.number(Pref::MinSmoothing), 0.37);

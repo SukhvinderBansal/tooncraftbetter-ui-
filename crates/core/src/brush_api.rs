@@ -630,6 +630,7 @@ impl Session {
             let again = st.editor.brush_place() == Some((st.editor.shown_collection(), index as usize));
             st.editor.pick_brush(index as usize);
             keep_library(st);
+            crate::settings_api::keep_settings(st);
             again
         })
     }

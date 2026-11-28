@@ -527,6 +527,7 @@ impl State {
             guides: self.guides.shown,
             default_easing: Some(self.editor.default_easing().clone())
                 .filter(|e| *e != tooncraft_engine::easing::Easing::default()),
+            editor: self.editor.editor_prefs(),
         }
     }
 
@@ -948,6 +949,7 @@ impl Session {
             st.editor.set_liquify_prefs(&kept.liquify);
             st.guides.shown = kept.guides;
             st.editor.set_default_easing(kept.default_easing.clone().unwrap_or_default());
+            st.editor.set_editor_prefs(&kept.editor);
             st.apply_prefs();
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);
@@ -1583,6 +1585,55 @@ mod tests {
         again.pressure_curve_press(0.5, 0.9, 0.04);
         again.pressure_curve_reset();
         assert_eq!(again.pressure_curve().xs.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tool_the_colours_and_each_brushs_own_size_are_kept_between_runs() {
+        use crate::editor::Tool;
+        let dir = std::env::temp_dir().join(format!("tooncraft-editor-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        // each brush keeps its own size and strength
+        s.open_brush_library();
+        let first = s.brush_library().selected.unwrap();
+        let other = if first == 0 { 1 } else { 0 };
+        let default =
+            s.with(|st| st.editor.library().get(st.editor.shown_collection(), other as usize).unwrap().default_size);
+        s.set_brush_size(0.3);
+        s.set_brush_strength(0.4);
+        s.pick_brush(other);
+        let t = s.tool_state();
+        assert_eq!((t.size, t.strength), (default, 1.0));
+        s.set_brush_size(0.7);
+        s.pick_brush(first);
+        let t = s.tool_state();
+        assert_eq!((t.size, t.strength), (0.3, 0.4));
+        // the colours, the snapping, the Resizing Filter, the eraser's size and the eraser in hand
+        s.set_colour(0x336699);
+        s.swap_colours();
+        s.set_colour(0xff0000);
+        s.with(|st| {
+            st.editor.set_transform_snapping(false);
+            st.editor.set_resizing_filter(tooncraft_engine::lift::ResizingFilter::Nearest);
+        });
+        s.tap_tool(Tool::Eraser);
+        s.set_brush_size(0.2);
+        // the sliders are kept as the app leaves the front (its save)
+        let _ = s.save();
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        let t = again.tool_state();
+        assert_eq!((t.tool, t.size, t.colour), (Tool::Eraser, 0.2, 0xff0000));
+        assert_eq!(again.colour_state().secondary, 0x336699);
+        assert!(again.with(|st| !st.editor.transform_snapping() && st.editor.resizing_filter().nearest()));
+        again.tap_tool(Tool::Brush);
+        let t = again.tool_state();
+        assert_eq!((t.size, t.strength), (0.3, 0.4));
+        again.open_brush_library();
+        again.pick_brush(other);
+        assert_eq!(again.tool_state().size, 0.7);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -580,6 +580,29 @@ impl AnimationLayer {
     }
 }
 
+/// The channel the paper's colour is keyed on (its frames from the clip's first at 0).
+pub const PAPER_COLOUR: &str = "co";
+
+/// The paper's row beside its colour and switches: its name, whether it is locked, its effects
+/// (kept, listed and edited as any layer's; they draw nothing, the paper having no extent of its
+/// own for them to work on) and its colour's keys ([`PAPER_COLOUR`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paper {
+    pub name: String,
+    pub locked: bool,
+    pub effects: Vec<Effect>,
+    pub keyframes: Keyframes,
+}
+
+impl Default for Paper {
+    fn default() -> Paper {
+        Paper { name: PAPER_NAME.to_owned(), locked: false, effects: Vec::new(), keyframes: Keyframes::default() }
+    }
+}
+
+/// The paper's row's name as the app makes it.
+pub const PAPER_NAME: &str = "Background";
+
 /// A scene: its own timeline of animation layers over a paper colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
@@ -595,6 +618,8 @@ pub struct Clip {
     pub background_infinite: bool,
     /// The paper shows where the clip is drawn for a symbol layer (else never there).
     pub background_in_symbols: bool,
+    /// The paper's row's own: its name, lock, effects and colour keys.
+    pub paper: Paper,
     /// The frame (from 1) the project's thumbnail shows of it.
     pub thumbnail_frame: u32,
     /// Its transform hierarchy: rows parented to rows (see [`crate::hierarchy`]).
@@ -604,6 +629,13 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// The paper's colour on frame `frame` (from 1): its keys' there (their frames from the clip's
+    /// first at 0), else its plain colour; opaque.
+    pub fn paper_colour_at(&self, frame: u32) -> Rgba {
+        let keyed = self.paper.keyframes.channel(PAPER_COLOUR).and_then(|c| c.colour_at(i64::from(frame) - 1));
+        keyed.unwrap_or(self.background).with_alpha(1.0)
+    }
+
     /// The number of frames: up to the latest frame a top-level row reaches (its last drawing's
     /// end; a group of rows' own last frame when it has one, as a looping group repeats what is in
     /// it up to there, else what is in it), at least one.
@@ -804,6 +836,7 @@ impl Project {
             background_visible: true,
             background_infinite: false,
             background_in_symbols: false,
+            paper: Default::default(),
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),

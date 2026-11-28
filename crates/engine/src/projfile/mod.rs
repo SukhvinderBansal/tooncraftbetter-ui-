@@ -440,4 +440,7 @@ mod sound_tests;
 mod video_tests;
 
 #[cfg(test)]
+mod paper_tests;
+
+#[cfg(test)]
 mod app_tests;

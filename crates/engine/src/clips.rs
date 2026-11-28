@@ -151,6 +151,7 @@ impl Project {
             background_visible: true,
             background_infinite: false,
             background_in_symbols: false,
+            paper: Default::default(),
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
@@ -168,6 +169,7 @@ impl Project {
         let mut copy = self.symbols.get(at)?.clone();
         copy.clip.id = self.new_id();
         copy.clip.name = format!("{} Copy", copy.clip.name);
+        self.renew_effects(&mut copy.clip.paper.effects);
         let mut renewed: Vec<(Id, Id)> = Vec::new();
         for row in &mut copy.clip.layers {
             let was = row.id;

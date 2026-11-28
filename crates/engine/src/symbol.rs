@@ -265,6 +265,7 @@ impl Project {
             background_visible: true,
             background_infinite: true,
             background_in_symbols: false,
+            paper: Default::default(),
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
@@ -535,7 +536,7 @@ pub(crate) fn show_drawing(
             _ => Raster::new(canvas.0, canvas.1),
         };
         let framed = found.and_then(|s| framing(&s.clip, at));
-        let fills = found.filter(|s| paper_in_symbol(&s.clip, at).1).map(|s| fill_picture(s.clip.background));
+        let fills = found.filter(|s| paper_in_symbol(&s.clip, at).1).map(|s| fill_picture(s.clip.paper_colour_at(at)));
         if let Some(u) = l.symbol.as_mut() {
             u.framed = framed;
             u.fills = fills;
@@ -735,6 +736,7 @@ fn empty_clip(id: Id) -> Clip {
         background_visible: false,
         background_infinite: false,
         background_in_symbols: false,
+        paper: Default::default(),
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),

@@ -765,6 +765,7 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         background_visible: false,
         background_infinite: false,
         background_in_symbols: false,
+        paper: Default::default(),
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),

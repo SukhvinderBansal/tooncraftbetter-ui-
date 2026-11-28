@@ -241,6 +241,7 @@ impl Project {
             background_visible: false,
             background_infinite: false,
             background_in_symbols: false,
+            paper: Default::default(),
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),

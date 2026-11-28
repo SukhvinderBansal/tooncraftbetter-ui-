@@ -289,7 +289,7 @@ pub fn video_psd(
         w.video_rows(0..clip.layers.len(), *offset, &mut all);
     }
     // the paper, all along
-    let mut paper = paper(scenes.first().map(|(c, _)| c));
+    let mut paper = paper(scenes.first().map(|(c, _)| c), 1);
     paper.timing = Some(Timing::Span { start: 0, length: total, fps });
     all.push(paper);
     job.write(&all, canvas, Some(composite), PsdTimeline::Video { total, fps })
@@ -301,13 +301,15 @@ fn pictured(row: &AnimationLayer) -> bool {
     !(row.is_camera() || row.sound || row.video.is_some())
 }
 
-/// The paper's record: an opaque layer of its colour, shown as it is.
-fn paper(clip: Option<&Clip>) -> Entry {
+/// The paper's record: an opaque layer of its colour at frame `frame`, named after its row, shown
+/// as it is.
+fn paper(clip: Option<&Clip>, frame: u32) -> Entry {
     let (colour, shown) = clip.map_or(([255; 3], true), |c| {
-        let p = c.background.with_alpha(1.0).premultiplied_bytes();
+        let p = c.paper_colour_at(frame).premultiplied_bytes();
         ([p[0], p[1], p[2]], c.background_visible)
     });
-    Entry { visible: shown, ..Entry::plain("Background".to_owned(), Part::Solid(colour)) }
+    let name = clip.map_or(crate::project::PAPER_NAME, |c| c.paper.name.as_str());
+    Entry { visible: shown, ..Entry::plain(name.to_owned(), Part::Solid(colour)) }
 }
 
 impl Job<'_> {
@@ -321,7 +323,7 @@ impl Job<'_> {
         let mut out = Vec::new();
         let w = Walk { job: self, clip, times: &times, fx: &fx, canvas, view: view_at(clip, frame) };
         w.rows(0..clip.layers.len(), &mut out);
-        out.push(paper(Some(clip)));
+        out.push(paper(Some(clip), frame));
         out
     }
 }

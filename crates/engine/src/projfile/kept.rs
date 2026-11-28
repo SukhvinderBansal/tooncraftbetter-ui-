@@ -124,6 +124,12 @@ pub enum Snap {
         visible: bool,
         infinite: bool,
         in_symbols: bool,
+        name: String,
+        locked: bool,
+        /// Its effects from the file, in order.
+        effects: Vec<Id>,
+        /// Its colour's keys as read.
+        keyframes: crate::keyframes::Keyframes,
     },
     Row {
         scene: Id,
@@ -253,13 +259,9 @@ pub enum Snap {
         audio: crate::audio::AudioUse,
     },
     /// A sound file's facts (`Audio/<id>`).
-    Sound {
-        name: String,
-    },
+    Sound { name: String },
     /// A video's facts (`Videos/<id>`).
-    Video {
-        name: String,
-    },
+    Video { name: String },
     /// A video row.
     VideoRow {
         name: String,
@@ -294,10 +296,7 @@ pub enum Snap {
         camera: crate::camera::Camera,
     },
     /// An effect, and the layer (row or drawing layer) carrying it.
-    Effect {
-        host: Id,
-        effect: crate::effects::Effect,
-    },
+    Effect { host: Id, effect: crate::effects::Effect },
 }
 
 /// A record of ours as read.
@@ -538,16 +537,19 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
     let drawing = row.and_then(|r| r.drawings.iter().find(|d| d.covers(state.frame)));
     let layer = drawing.and_then(|d| d.layers.get(state.drawing_layer.min(d.layers.len().saturating_sub(1))));
     let uuid = |id: Option<Id>| id.map(|id| ids.uuid(Kind::Object, id));
+    // a clip's id there stands for its paper's row
+    let clips: std::collections::HashSet<Id> =
+        p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)).map(|c| c.id).collect();
+    let row_uuid = |id: Id| ids.uuid(if clips.contains(&id) { Kind::Background } else { Kind::Object }, id);
     let tracks = |list: &[(Id, Vec<super::KeptTrack>)]| -> Vec<(String, Vec<(String, String)>)> {
         let mut out: Vec<(String, Vec<(String, String)>)> = list
             .iter()
             .filter(|(_, t)| !t.is_empty())
             .map(|(row, t)| {
-                let mut t: Vec<(String, String)> =
-                    t.iter().map(|k| (ids.uuid(Kind::Object, k.owner), k.channel.clone())).collect();
+                let mut t: Vec<(String, String)> = t.iter().map(|k| (row_uuid(k.owner), k.channel.clone())).collect();
                 t.sort();
                 t.dedup();
-                (ids.uuid(Kind::Object, *row), t)
+                (row_uuid(*row), t)
             })
             .collect();
         out.sort();

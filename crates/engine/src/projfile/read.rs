@@ -27,7 +27,10 @@ use crate::keyframes::{Keyframes, OPACITY};
 use crate::mask::Masking;
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
-use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
+use crate::project::{
+    AnimationLayer, Clip, Drawing, DrawingLayer, Id, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, PAPER_COLOUR, PAPER_NAME,
+    Paper, Project,
+};
 use crate::raster::Raster;
 use crate::symbol::{Symbol, SymbolUse, TIME};
 use crate::text::{TEXT_VERSION, TextArt};
@@ -403,6 +406,22 @@ fn head_from_json(bytes: &[u8]) -> Result<Head, Error> {
     Ok(head)
 }
 
+/// A clip's paper record as read: its colour, whether it shows, fills everything and shows in
+/// symbols, and its row's own (none read: a white page that doesn't show).
+struct PaperRead {
+    colour: Rgba,
+    visible: bool,
+    infinite: bool,
+    in_symbols: bool,
+    paper: Paper,
+}
+
+impl Default for PaperRead {
+    fn default() -> PaperRead {
+        PaperRead { colour: Rgba::WHITE, visible: false, infinite: false, in_symbols: false, paper: Paper::default() }
+    }
+}
+
 /// A scene's records: the clip itself, its layers (kind and JSON) and drawings, by UUID, in the
 /// order read.
 #[derive(Default)]
@@ -659,8 +678,8 @@ impl Reader {
             self.made_row(&row, id);
             rows.push(row);
         }
-        let (background, background_visible, background_infinite, background_in_symbols) =
-            background.unwrap_or((Rgba::WHITE, false, false, false));
+        let PaperRead { colour: background, visible: background_visible, infinite, in_symbols, paper } =
+            background.unwrap_or_default();
         let name = str_at(&raw.clip, "na").map_or_else(|| format!("Scene {number}"), str::to_owned);
         let fps = f64_at(&raw.clip, "fr").map_or(fps, fps_of);
         // the thumbnail's frame is kept from the third version of the record on (from 1)
@@ -710,8 +729,9 @@ impl Reader {
             layers: rows,
             background,
             background_visible,
-            background_infinite,
-            background_in_symbols,
+            background_infinite: infinite,
+            background_in_symbols: in_symbols,
+            paper,
             thumbnail_frame,
             hierarchy,
             markers,
@@ -777,7 +797,7 @@ impl Reader {
         inherit: Inherit,
         path: &[String],
         rows: &mut Vec<AnimationLayer>,
-        background: &mut Option<(Rgba, bool, bool, bool)>,
+        background: &mut Option<PaperRead>,
     ) {
         let raw = cx.raw;
         if path.len() > MOST_NESTING || !cx.layers.insert(uuid.to_owned()) {
@@ -801,13 +821,38 @@ impl Reader {
                 // whether it fills everything, and shows inside symbols: off unless said
                 let infinite = bool_at(layer, "if").unwrap_or(false);
                 let in_symbols = bool_at(layer, "iS").unwrap_or(false);
-                *background = Some((colour, visible, infinite, in_symbols));
+                let mut keyframes = Keyframes::read(get(layer, "K"));
+                // the first record kept its colour inline: more than one key go into the keys
+                if i64_at(layer, "v") == Some(1)
+                    && let Some(c) = Keyframes::from_inline_colour(PAPER_COLOUR, get(layer, "co"))
+                {
+                    keyframes.channels.retain(|k| k.id != PAPER_COLOUR);
+                    keyframes.channels.push(c);
+                }
+                let mut paper = Paper {
+                    name: str_at(layer, "Na").map_or_else(|| PAPER_NAME.to_owned(), str::to_owned),
+                    locked: bool_at(layer, "Lo").unwrap_or(false),
+                    effects: Vec::new(),
+                    keyframes,
+                };
                 if self.name(Kind::Background, cx.clip, Some(uuid)) {
-                    let snap = Snap::Background { colour, visible, infinite, in_symbols };
+                    let host = cx.clip;
+                    paper.effects = self.effects(cx, layer, owner, host);
+                    let snap = Snap::Background {
+                        colour,
+                        visible,
+                        infinite,
+                        in_symbols,
+                        name: paper.name.clone(),
+                        locked: paper.locked,
+                        effects: paper.effects.iter().map(|e| e.id).collect(),
+                        keyframes: paper.keyframes.clone(),
+                    };
                     self.record((Kind::Background, cx.clip), layer, kind, path, inherit, snap);
                 } else {
                     self.keep_layer(cx, uuid, owner, path, 0);
                 }
+                *background = Some(PaperRead { colour, visible, infinite, in_symbols, paper });
             }
             11 => {
                 self.skip("second background");
@@ -2275,18 +2320,25 @@ impl Reader {
             .collect();
         // keyframe mode's hidden rows and open groups: pairs of a row's UUID and its tracks (`l`, `c`),
         // those naming what isn't here left out
+        // a paper's row and its own rows go by the paper's id, its clip's here
+        let with_papers: HashMap<&str, Id> = self
+            .uuids
+            .iter()
+            .filter(|((kind, _), _)| matches!(*kind, Kind::Object | Kind::Background))
+            .map(|((_, id), u)| (u.as_str(), *id))
+            .collect();
         let tracks = |key: &str| -> Vec<(Id, Vec<super::KeptTrack>)> {
             array_at(e, key)
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .filter_map(|[row, list]| {
-                    let row = *by_uuid.get(row.as_str()?)?;
+                    let row = *with_papers.get(row.as_str()?)?;
                     let kept: Vec<super::KeptTrack> = list
                         .as_array()?
                         .iter()
                         .filter_map(|t| {
-                            let owner = *by_uuid.get(str_at(t, "l")?)?;
+                            let owner = *with_papers.get(str_at(t, "l")?)?;
                             Some(super::KeptTrack { owner, channel: str_at(t, "c")?.to_owned() })
                         })
                         .collect();

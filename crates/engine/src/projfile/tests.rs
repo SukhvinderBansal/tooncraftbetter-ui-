@@ -235,7 +235,7 @@ fn uuids(p: &Project) -> Vec<String> {
     out
 }
 
-const NOW: i64 = 1_763_028_000;
+pub(super) const NOW: i64 = 1_763_028_000;
 
 /// A scene database's records: the clip's, each layer's (kind and JSON) and each drawing's, by
 /// UUID (rows that aren't JSON left out).
@@ -2654,7 +2654,7 @@ pub(super) fn all_layer_records(bytes: &[u8]) -> HashMap<String, (i64, Value)> {
 
 /// A written project with each scene's layer records changed by `f` (given each record's UUID
 /// and kind), and `more` layer records added to the scene holding the row named "Body".
-fn with_layer_records(bytes: &[u8], f: impl Fn(&str, i64, &mut Value), more: Vec<Vec<Cell>>) -> Vec<u8> {
+pub(super) fn with_layer_records(bytes: &[u8], f: impl Fn(&str, i64, &mut Value), more: Vec<Vec<Cell>>) -> Vec<u8> {
     let (folder, mut files) = unpack(bytes);
     let mut more = Some(more);
     let mut names: Vec<String> = files.keys().filter(|k| k.ends_with(".tsanim")).cloned().collect();

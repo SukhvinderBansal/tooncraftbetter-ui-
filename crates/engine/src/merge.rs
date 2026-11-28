@@ -71,6 +71,7 @@ impl Project {
         let mut layer_uuids: HashMap<String, Id> = HashMap::new();
         let mut renew = |p: &mut Project, ids: &mut Ids, mut clip: Clip| -> Clip {
             clip.id = ids.get(clip.id);
+            p.renew_effects(&mut clip.paper.effects);
             let mut rows: HashMap<Id, Id> = HashMap::new();
             for row in &mut clip.layers {
                 let was = row.id;

@@ -76,6 +76,7 @@ fn bare_clip(fps: u32, layers: Vec<AnimationLayer>) -> Clip {
         background_visible: false,
         background_infinite: false,
         background_in_symbols: false,
+        paper: Default::default(),
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),

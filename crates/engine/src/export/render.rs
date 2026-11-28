@@ -126,7 +126,7 @@ pub fn frame(
             Some((size, view)) => (size, view, true),
             None => (canvas, Affine::IDENTITY, false),
         };
-    let paper = clip.background.with_alpha(1.0).premultiplied_bytes();
+    let paper = clip.paper_colour_at(frame).premultiplied_bytes();
     let paper_page = clip.background_visible && camera && !clip.background_infinite;
     if clip.background_visible && !paper_page {
         for px in out.as_chunks_mut::<4>().0 {
@@ -375,6 +375,49 @@ mod tests {
         clip.background_infinite = true;
         let f = frame(clip, &FileIds::default(), 1, (100, 80), 50, 80, Resampling::Standard, 2048);
         assert_eq!(at(&f, 50, 25, 40), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn the_papers_effects_draw_nothing_and_its_keyed_colour_shows_on_each_frame() {
+        use crate::easing::{EaseKind, Easing};
+        use crate::effects::{self, Effect, EffectKind};
+        use crate::keyframes::{KeyValue, RGB};
+        let mut p = Project::new("t", 100, 80, 24);
+        let blur_id = p.new_id();
+        let key_id = p.new_id();
+        let stroke_id = p.new_id();
+        let shadow_id = p.new_id();
+        let clip = &mut p.scenes[0];
+        clip.background = Rgba::from_rgb_hex(0x0000FF);
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 40, 30, 60, 50, [255, 0, 0, 255]);
+        clip.layers[0].drawings[0].length = 10;
+        let ids = FileIds::default();
+        let plain = frame(clip, &ids, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        // a blur, a chroma key keyed to the paper's blue, a stroke and a shadow on the paper
+        let mut blur = Effect::new(blur_id, effects::GAUSSIAN_BLUR);
+        blur.kind = EffectKind::GaussianBlur { radius: 30.0, clip_to_bounds: false };
+        let mut key = Effect::new(key_id, effects::CHROMA_KEY);
+        key.kind = EffectKind::ChromaKey { colour: Rgba::from_rgb_hex(0x0000FF), threshold: 0.5, feathering: 0.0 };
+        let mut stroke = Effect::new(stroke_id, effects::STROKE);
+        if let EffectKind::Stroke { width, .. } = &mut stroke.kind {
+            *width = 20.0;
+        }
+        clip.paper.effects = vec![blur, key, stroke, Effect::new(shadow_id, effects::DROP_SHADOW)];
+        let with = frame(clip, &ids, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert!(with == plain, "the paper's effects changed the picture");
+        // its colour keyed from blue on frame 1 to green on frame 5: green from frame 5 on, the
+        // drawing over it as before
+        let linear = Easing::new(EaseKind::Linear);
+        let c = clip.paper.keyframes.channel_mut(crate::project::PAPER_COLOUR, RGB).unwrap();
+        c.set(0, KeyValue::Other(serde_json::json!({"r": 0.0, "g": 0.0, "b": 1.0})), &linear);
+        c.set(4, KeyValue::Other(serde_json::json!({"r": 0.0, "g": 1.0, "b": 0.0})), &linear);
+        let first = frame(clip, &ids, 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert!(first == plain);
+        let fifth = frame(clip, &ids, 5, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert_eq!((at(&fifth, 100, 5, 5), at(&fifth, 100, 50, 40)), ([0, 255, 0, 255], [255, 0, 0, 255]));
+        let third = frame(clip, &ids, 3, (100, 80), 100, 80, Resampling::Standard, 2048);
+        let mid = at(&third, 100, 5, 5);
+        assert!(mid[1] > 20 && mid[2] > 20 && mid[3] == 255, "{mid:?}");
     }
 
     #[test]

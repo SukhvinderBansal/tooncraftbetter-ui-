@@ -156,11 +156,14 @@ fn rgb(c: Rgba) -> Value {
 }
 
 /// A new paper record's own keys: its colour, and whether it fills everything and shows inside
-/// symbols (each written only when on).
+/// symbols (each written only when on), and its colour's keys when it has any.
 fn paper_record(clip: &Clip) -> Value {
     let mut m = Map::new();
     m.insert("v".into(), json!(2));
     m.insert("co".into(), rgb(clip.background));
+    if !clip.paper.keyframes.channels.is_empty() {
+        m.insert("K".into(), clip.paper.keyframes.json());
+    }
     if clip.background_infinite {
         m.insert("if".into(), json!(true));
     }
@@ -773,6 +776,7 @@ impl<'a> Writer<'a> {
         w.alive.videos.extend(p.videos.iter().map(|v| v.id));
         for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
             w.alive.scenes.insert(clip.id);
+            w.alive.layers.extend(clip.paper.effects.iter().map(|e| e.id));
             for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
                 w.alive.rows.insert(row.id);
                 w.alive.layers.extend(row.effects.iter().map(|e| e.id));
@@ -2202,15 +2206,33 @@ impl<'a> Writer<'a> {
 
     fn background(&self, r: &Record, clip: &Clip) -> (Value, bool) {
         let mut patch = Patch::of(&r.json);
-        if let Snap::Background { colour, visible, infinite, in_symbols } = &r.snap {
-            if *colour != clip.background {
-                // from version 2 the colour is a plain one
-                let v2 = i64_at(&r.json, "v").unwrap_or(0) >= 2;
+        if let Snap::Background { colour, visible, infinite, in_symbols, name, locked, effects, keyframes } = &r.snap {
+            let paper = &clip.paper;
+            // from version 2 the colour is a plain one; the first record keeps it inline, where
+            // more than one key take over `K`'s when read: once its keys change, the inline colour
+            // holds the plain one alone
+            let v2 = i64_at(&r.json, "v").unwrap_or(0) >= 2;
+            if !v2 && *keyframes != paper.keyframes {
+                patch.set("co", constant(rgb(clip.background)));
+            } else if *colour != clip.background {
                 patch.keyed("co", rgb(clip.background), !v2);
             }
             if *visible != clip.background_visible {
                 patch.set("Vi", json!(clip.background_visible));
             }
+            if *name != paper.name {
+                patch.set("Na", json!(paper.name));
+            }
+            // kept only while on
+            if *locked != paper.locked {
+                if paper.locked {
+                    patch.set("Lo", json!(true));
+                } else {
+                    patch.remove("Lo");
+                }
+            }
+            set_keyframes(&mut patch, keyframes, &paper.keyframes);
+            self.patch_effects(&mut patch, &r.json, effects, &paper.effects);
             // kept only while on
             for (key, then, now) in
                 [("if", *infinite, clip.background_infinite), ("iS", *in_symbols, clip.background_in_symbols)]
@@ -2250,25 +2272,31 @@ impl<'a> Writer<'a> {
                 let same = matches!(record.map(|r| &r.snap), Some(Snap::Clip { background, background_visible, .. })
                     if *background == clip.background && *background_visible == clip.background_visible)
                     && !clip.background_infinite
-                    && !clip.background_in_symbols;
+                    && !clip.background_in_symbols
+                    && clip.paper == crate::project::Paper::default();
                 if !same {
                     new_paper = true;
                     changed = true;
-                    let json = with(
+                    let mut json = with(
                         base(
                             &paper,
                             None,
-                            "Background",
-                            (clip.background_visible, false, false),
+                            &clip.paper.name,
+                            (clip.background_visible, clip.paper.locked, false),
                             Masking::default(),
                             &self.now,
                         ),
                         paper_record(clip),
                     );
+                    self.list_effects(&mut json, &clip.paper.effects);
                     layer_rows.push(layer_row(&paper, 11, &json));
                 }
             }
         }
+        // the paper's effects, each a record of its own
+        let (fx, fx_changed) = self.effect_rows(clip.id, &paper, &clip.paper.effects);
+        changed |= fx_changed;
+        layer_rows.extend(fx);
         let camera = clip.camera_row().and_then(|i| clip.layers.get(i)).map(|r| r.id);
         // the rows and groups, bottom first (ours are top first), each with the groups it is in
         // now and was in
@@ -3095,7 +3123,7 @@ pub(super) fn render_frame_on(
     let mut fx = crate::effects::EffectCache::default();
     fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY), ids);
     let stack = crate::layered::frame_stack(clip, frame, Some(&fx), true);
-    let paper = clip.background_visible.then(|| clip.background.clamped());
+    let paper = clip.background_visible.then(|| clip.paper_colour_at(frame).clamped());
     let mut out = vec![0u8; out_w as usize * out_h as usize * 4];
     for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((i as u32 % out_w.max(1)) as f32, (i as u32 / out_w.max(1)) as f32);

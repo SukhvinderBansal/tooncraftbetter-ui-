@@ -366,6 +366,25 @@ impl Keyframes {
         }
         Some(c)
     }
+
+    /// As [`Keyframes::from_inline`] for an RGB colour kept inline (each key's `vl` a
+    /// `{"r","g","b"}`), as an [`RGB`] channel.
+    pub fn from_inline_colour(id: &str, v: Option<&Value>) -> Option<Channel> {
+        let keys = get(v?, "k")?.as_array()?;
+        if keys.len() < 2 {
+            return None;
+        }
+        let mut c = Channel::new(id, RGB);
+        for k in keys.iter().take(MOST_KEYS) {
+            let (Some(frame), Some(colour)) = (get(k, "f").and_then(int), get(k, "vl").filter(|c| c.is_object()))
+            else {
+                continue;
+            };
+            let easing = get(k, "e").map(Easing::from_json).unwrap_or_default();
+            c.set(frame, KeyValue::Other(colour.clone()), &easing);
+        }
+        Some(c)
+    }
 }
 
 #[cfg(test)]

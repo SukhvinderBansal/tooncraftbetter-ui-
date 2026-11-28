@@ -77,13 +77,23 @@ class MainActivity : ComponentActivity() {
         if (event.repeatCount > 0) return true
         // over Settings, keys only go to a shortcut waiting for them
         if (vm.settingsTab != null && vm.session.settingsRecording() == null) return super.onKeyDown(keyCode, event)
+        val recording = vm.session.settingsRecording() != null
         val shortcut = vm.session.key(name, event.isCtrlPressed || event.isMetaPressed, event.isShiftPressed, event.isAltPressed)
-            ?: return super.onKeyDown(keyCode, event)
+        if (shortcut == null) {
+            // the keys recorded (or refused: the sheet shows why)
+            if (recording) {
+                vm.changed()
+                return true
+            }
+            return super.onKeyDown(keyCode, event)
+        }
         when (shortcut) {
             Shortcut.Fullscreen -> vm.fullscreen = !vm.fullscreen
             Shortcut.Settings -> vm.openSettings(toFill = false)
             Shortcut.Export -> vm.openExport()
             Shortcut.Library -> vm.openLibrary()
+            // the editor's own: its panels, the colour picker, the menu on top
+            Shortcut.ColourPicker, Shortcut.DrawingLayerList, Shortcut.Properties, Shortcut.CloseMenu -> vm.panelKey(shortcut)
             else -> {}
         }
         vm.changed()

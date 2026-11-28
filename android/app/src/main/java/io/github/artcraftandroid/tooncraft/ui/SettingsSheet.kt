@@ -171,6 +171,8 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
             else -> {}
         }
     }
+    // keys pressed for a shortcut that another one has: refused, with an alert
+    LaunchedEffect(vm.version) { onOutcome(s.settingsKeysRefused()) }
     // the work runs off the main thread while its sheet shows; then what it tells, the page anew
     LaunchedEffect(working) {
         if (working != null) {

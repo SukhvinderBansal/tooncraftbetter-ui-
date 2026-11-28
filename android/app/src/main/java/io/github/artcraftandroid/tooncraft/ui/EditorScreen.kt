@@ -72,6 +72,7 @@ import io.github.artcraftandroid.tooncraft.core.SymbolPath
 import io.github.artcraftandroid.tooncraft.core.crumbLayout
 import io.github.artcraftandroid.tooncraft.core.editorSides
 import io.github.artcraftandroid.tooncraft.core.hierarchySizes
+import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
@@ -294,6 +295,19 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, onSliderLift = { strength, lift -> sliderPreview = sliderPreviewLifted(sliderPreview, strength, lift) })
         // left-handed, the tool bar goes right and the other bar and the panel left
         val sides = remember(version, w) { editorSides(w, s.appearance().leftHanded) }
+        // the keys for the panels, the colour picker and the menu on top
+        LaunchedEffect(vm.panelKeys) {
+            when (vm.panelShortcut) {
+                Shortcut.ColourPicker -> {
+                    popover = Popover.COLOUR
+                    anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f - otherScroll)
+                }
+                Shortcut.DrawingLayerList -> layersOpen = !layersOpen
+                Shortcut.Properties -> propertiesOpen = !propertiesOpen
+                Shortcut.CloseMenu -> popover = null
+                else -> {}
+            }
+        }
         // the tool bar: the bone tools while a rig is selected
         Box(Modifier.offset(sides.toolsX.dp, 0.dp)) {
         val boneBar = remember(version) { s.boneBar() }

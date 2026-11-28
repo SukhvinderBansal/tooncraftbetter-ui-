@@ -177,6 +177,18 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     var version by mutableIntStateOf(0)
         private set
 
+    /** The last key for the editor's own panels and menus (the colour picker, the Layers panel,
+     * Properties, Close Menu), and a count moving on with each, for the editor to act on. */
+    var panelShortcut: io.github.artcraftandroid.tooncraft.core.Shortcut? = null
+        private set
+    var panelKeys by mutableIntStateOf(0)
+        private set
+
+    fun panelKey(shortcut: io.github.artcraftandroid.tooncraft.core.Shortcut) {
+        panelShortcut = shortcut
+        panelKeys++
+    }
+
     fun changed() {
         version++
     }

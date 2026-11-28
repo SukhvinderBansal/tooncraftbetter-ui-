@@ -155,6 +155,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeLibrary() {
         clipLibrary = false
+        // the Library's Export: the page on what it asked for
+        if (session.openLibraryExport()) exporting = true
         changed()
     }
 

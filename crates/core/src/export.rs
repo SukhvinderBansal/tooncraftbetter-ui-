@@ -3,8 +3,9 @@
 //! frames, or of each row's drawings), or the project file.
 //!
 //! A job works on its own copy of the project, a frame at a time, so the interface can show its
-//! progress and call it off. A movie's frames go out to the system's encoder (the interface's
-//! part), and its encoded pictures come back here to be put in the file.
+//! progress and call it off. An H.264 movie's frames go out to the system's encoder (the
+//! interface's part), and its encoded pictures come back here to be put in the file; a movie that
+//! keeps its transparency is ProRes 4444, encoded here.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -15,10 +16,10 @@ use tooncraft_engine::audio::{self, Pcm};
 use tooncraft_engine::export::frames::{self, At, Range};
 use tooncraft_engine::export::gif::{GifOptions, GifWriter};
 use tooncraft_engine::export::image::{self, ImageFormat};
-use tooncraft_engine::export::movie::{Container, MovieWriter};
+use tooncraft_engine::export::movie::{Container, MovieWriter, VideoCodec};
 use tooncraft_engine::export::psd_frame::{self, PsdSettings, PsdSource};
 use tooncraft_engine::export::render::{self, Resampling};
-use tooncraft_engine::export::yuv;
+use tooncraft_engine::export::{prores, yuv};
 use tooncraft_engine::project::{Drawing, Project};
 use tooncraft_engine::projfile::ProjectExport;
 
@@ -78,8 +79,8 @@ impl ExportTab {
     }
 }
 
-/// A movie's codec as chosen; only with transparency on in a QuickTime movie does it matter, and
-/// none of ours carries transparency, so movies are H.264.
+/// A movie's codec as chosen (kept in the project); only with transparency on in a QuickTime movie
+/// does it matter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Codec {
     #[default]
@@ -105,6 +106,61 @@ impl Codec {
 
     pub fn raw(self) -> u8 {
         Codec::ALL.iter().position(|c| *c == self).unwrap_or(0) as u8
+    }
+}
+
+/// The codecs keeping transparency that movies can be made with here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlphaCodecs {
+    pub hevc: bool,
+    pub prores: bool,
+}
+
+impl AlphaCodecs {
+    /// Ours on every platform: ProRes 4444 by our own encoder; HEVC with alpha by none (no system
+    /// encoder of Android's or Windows' has it).
+    pub const OURS: AlphaCodecs = AlphaCodecs { hevc: false, prores: true };
+
+    /// Whether the Codec card shows (its Include Transparency switch).
+    pub fn card(self) -> bool {
+        self.hevc || self.prores
+    }
+
+    /// Whether the card has its Codec row: only with both to choose between.
+    pub fn choice(self) -> bool {
+        self.hevc && self.prores
+    }
+}
+
+impl Default for AlphaCodecs {
+    fn default() -> AlphaCodecs {
+        AlphaCodecs::OURS
+    }
+}
+
+/// The codec a movie is made with: H.264 unless a QuickTime movie keeps its transparency; then the
+/// kept codec, or the other one keeping transparency where it isn't to be had (H.264 at the last).
+pub fn movie_codec(container: Container, transparency: bool, kept: Codec, can: AlphaCodecs) -> Codec {
+    if container != Container::QuickTime || !transparency {
+        return Codec::H264;
+    }
+    match kept {
+        Codec::H264 => Codec::H264,
+        Codec::Hevc if can.hevc => Codec::Hevc,
+        Codec::ProRes4444 if can.prores => Codec::ProRes4444,
+        Codec::Hevc if can.prores => Codec::ProRes4444,
+        Codec::ProRes4444 if can.hevc => Codec::Hevc,
+        _ => Codec::H264,
+    }
+}
+
+/// The kept codec once Include Transparency is switched on: H.264 becomes HEVC, and so does ProRes
+/// 4444 where it isn't to be had.
+pub fn codec_with_transparency(kept: Codec, can: AlphaCodecs) -> Codec {
+    match kept {
+        Codec::H264 => Codec::Hevc,
+        Codec::ProRes4444 if !can.prores => Codec::Hevc,
+        c => c,
     }
 }
 
@@ -619,6 +675,8 @@ pub struct ExportJob {
     result: ExportResult,
     /// A movie's sound, 44.1 kHz stereo, as long as the movie.
     audio: Option<Pcm>,
+    /// A ProRes movie: its frames encoded here, a step each.
+    prores: bool,
 }
 
 impl std::fmt::Debug for ExportJob {
@@ -636,6 +694,8 @@ pub struct JobSettings<'a> {
     pub export: &'a ProjectExport,
     /// The project file, for a Project export.
     pub project_file: Vec<u8>,
+    /// The codecs keeping transparency to be had.
+    pub codecs: AlphaCodecs,
 }
 
 /// A movie's least side: below it the system encoders refuse the size (Windows' software H.264
@@ -772,6 +832,8 @@ impl ExportJob {
         let mut steps = Vec::new();
         let mut fps = sheet.fps.clamp(1, 60);
         let tab = p.tab;
+        let codec = movie_codec(p.video_file, s.export.transparency, Codec::from_raw(s.export.codec), s.codecs);
+        let prores = tab == ExportTab::Video && codec == Codec::ProRes4444;
         let (output, result) = match tab {
             ExportTab::Video => {
                 (width, height) = movie_size(width, height);
@@ -782,7 +844,8 @@ impl ExportJob {
                     .collect();
                 let path = folder.join(format!("{stem}.{}", p.video_file.extension()));
                 let file = BufWriter::new(File::create(&path)?);
-                let movie = MovieWriter::new(file, p.video_file, width, height, fps)?;
+                let video = if prores { VideoCodec::ProRes4444 } else { VideoCodec::H264 };
+                let movie = MovieWriter::with_codec(file, p.video_file, video, width, height, fps)?;
                 (
                     Output::Movie(Some(movie)),
                     ExportResult {
@@ -949,7 +1012,7 @@ impl ExportJob {
             m.audio(audio::RATE, 2, &[]);
         }
         let info = ExportJobInfo {
-            kind: if tab == ExportTab::Video { ExportJobKind::Video } else { ExportJobKind::Files },
+            kind: if tab == ExportTab::Video && !prores { ExportJobKind::Video } else { ExportJobKind::Files },
             steps: u32::try_from(steps.len()).unwrap_or(u32::MAX),
             audio: audio.is_some(),
             width,
@@ -977,6 +1040,7 @@ impl ExportJob {
             },
             result,
             audio,
+            prores,
         };
         Ok((job, info))
     }
@@ -1005,6 +1069,9 @@ impl ExportJob {
                 let seconds = 1.0 / f64::from(self.fps.max(1));
                 if let Output::Gif(Some(gif)) = &mut self.output {
                     gif.frame(&rgba, seconds)?;
+                } else if let (Output::Movie(Some(movie)), true) = (&mut self.output, self.prores) {
+                    let pts_us = self.done as i64 * 1_000_000 / i64::from(self.fps.max(1));
+                    movie.frame(&prores::encode(&rgba, w, h), pts_us)?;
                 } else if matches!(self.output, Output::Picture) {
                     self.picture(&rgba, Path::new(&self.result.path))?;
                 }
@@ -1094,6 +1161,23 @@ impl ExportJob {
                 }
             }
             self.done = self.steps.len();
+        }
+        Ok(())
+    }
+
+    /// Takes the sound of the movie at `path` (a system's writer's, sound alone) into the job's.
+    pub fn rewrap_sound(&mut self, path: &Path) -> Result<(), ExportError> {
+        if self.audio.is_none() {
+            return Ok(());
+        }
+        let bytes = std::fs::read(path)?;
+        let sound = tooncraft_engine::export::movie::read_audio_track(&bytes)
+            .ok_or_else(|| ExportError::Video { reason: "the encoder's sound couldn't be read".into() })?;
+        if let Output::Movie(Some(m)) = &mut self.output {
+            m.audio_config(&sound.config);
+            for unit in &sound.samples {
+                m.audio_sample(unit)?;
+            }
         }
         Ok(())
     }
@@ -1383,6 +1467,40 @@ mod tests {
         ] {
             assert_eq!(size(&bytes), (64, 48));
         }
+    }
+
+    #[test]
+    fn a_movie_keeps_transparency_in_quicktime_with_the_kept_codec_or_the_other() {
+        use Codec::{H264, Hevc, ProRes4444 as ProRes};
+        let (mov, mp4) = (Container::QuickTime, Container::Mp4);
+        let none = AlphaCodecs { hevc: false, prores: false };
+        let both = AlphaCodecs { hevc: true, prores: true };
+        let hevc = AlphaCodecs { hevc: true, prores: false };
+        let ours = AlphaCodecs::OURS;
+        // H.264 unless a QuickTime movie keeps its transparency
+        for kept in Codec::ALL {
+            assert_eq!(movie_codec(mp4, true, kept, both), H264);
+            assert_eq!(movie_codec(mov, false, kept, both), H264);
+        }
+        let cases = [
+            (H264, both, H264),
+            (Hevc, both, Hevc),
+            (ProRes, both, ProRes),
+            (Hevc, ours, ProRes),
+            (ProRes, ours, ProRes),
+            (ProRes, hevc, Hevc),
+            (Hevc, none, H264),
+            (ProRes, none, H264),
+        ];
+        for (kept, can, made) in cases {
+            assert_eq!(movie_codec(mov, true, kept, can), made, "{kept:?} with {can:?}");
+        }
+        // switching transparency on: H.264 becomes HEVC, ProRes too where it isn't to be had
+        assert_eq!(codec_with_transparency(H264, ours), Hevc);
+        assert_eq!(codec_with_transparency(Hevc, ours), Hevc);
+        assert_eq!(codec_with_transparency(ProRes, ours), ProRes);
+        assert_eq!(codec_with_transparency(ProRes, hevc), Hevc);
+        assert!(ours.card() && !ours.choice() && both.choice() && !none.card());
     }
 
     #[test]

@@ -339,6 +339,56 @@ mod tests {
     }
 
     #[test]
+    fn a_prores_movie_takes_its_sound_unit_by_unit_or_from_a_movie_of_sound_alone() {
+        use tooncraft_engine::export::movie::{self, Container, MovieWriter};
+        let s = Session::with_canvas(200, 100, 24);
+        assert!(s.import_sound("Tone.wav".into(), tone(), None));
+        s.export_open();
+        s.set_export_tab(ExportTab::Video);
+        s.export_choose(ExportControl::FileType, 1);
+        s.export_toggle(ExportControl::IncludeTransparency, true);
+        // the Audio card comes before the Codec card
+        let titles: Vec<String> = s.export_page(true).cards.iter().filter_map(|c| c.title.clone()).collect();
+        let at = |t: &str| titles.iter().position(|x| x == t).unwrap();
+        assert!(at("Audio") < at("Codec"), "{titles:?}");
+        let dir = std::env::temp_dir().join(format!("tooncraft-prores-sound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let start = |s: &Session| {
+            let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+            assert_eq!((info.kind, info.steps, info.audio), (ExportJobKind::Files, 24, true));
+            for _ in 0..info.steps {
+                s.export_step().unwrap();
+            }
+        };
+        let check = |path: &str| {
+            let bytes = std::fs::read(path).unwrap();
+            let v = movie::read_video(&bytes).unwrap();
+            assert_eq!((&v.kind, v.samples.len()), (b"ap4h", 24));
+            let a = movie::read_audio_track(&bytes).unwrap();
+            assert_eq!((a.rate, a.channels, a.samples.len(), a.config.as_slice()), (44_100, 2, 44, &[0x12, 0x10][..]));
+        };
+        // the encoder's units one by one (Android)
+        start(&s);
+        s.export_audio_config(vec![0x12, 0x10]);
+        for k in 0..44u8 {
+            s.export_audio_unit(vec![0x21, k, 0x40]).unwrap();
+        }
+        check(&s.export_finish().unwrap().path);
+        // a movie of the sound alone, as the system's writer makes it (the desktop)
+        start(&s);
+        let sound_only = dir.join("sound.mp4");
+        let mut w = MovieWriter::new(std::fs::File::create(&sound_only).unwrap(), Container::Mp4, 16, 16, 24).unwrap();
+        w.audio(44_100, 2, &[0x12, 0x10]);
+        for k in 0..44u8 {
+            w.audio_sample(&[0x21, k, 0x40]).unwrap();
+        }
+        w.finish().unwrap();
+        s.export_audio_rewrap(sound_only.to_string_lossy().into_owned()).unwrap();
+        check(&s.export_finish().unwrap().path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn samples_cross_as_little_endian_bytes() {
         let s = SoundSamples { rate: 8000, channels: 2, samples: bytes_of(&[1, -2, 300, i16::MIN, 7]) };
         assert_eq!(s.samples.len(), 10);

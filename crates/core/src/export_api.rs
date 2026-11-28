@@ -9,8 +9,8 @@ use tooncraft_engine::export::image::ImageFormat;
 use tooncraft_engine::export::movie::Container;
 
 use crate::export::{
-    self, AaMode, AaQuality, Codec, ExportError, ExportJob, ExportJobInfo, ExportPrefs, ExportProgress, ExportResult,
-    ExportSheet, ExportTab, JobSettings, PsdMode, RANGES, RESAMPLINGS,
+    self, AaMode, AaQuality, AlphaCodecs, Codec, ExportError, ExportJob, ExportJobInfo, ExportPrefs, ExportProgress,
+    ExportResult, ExportSheet, ExportTab, JobSettings, PsdMode, RANGES, RESAMPLINGS,
 };
 use crate::icons::Icon;
 use crate::{Session, State, Thumbnail};
@@ -336,6 +336,8 @@ pub(crate) struct ExportState {
     pub(crate) job: Option<ExportJob>,
     /// Set when a job is called off while a step runs.
     pub(crate) cancelled: bool,
+    /// The codecs keeping transparency to be had.
+    pub(crate) codecs: AlphaCodecs,
 }
 
 impl State {
@@ -452,16 +454,20 @@ impl State {
                 cards.push(card(Some("Range"), range_rows(false)));
                 cards.push(resolution());
                 cards.push(card(None, vec![fps_row()]));
-                cards.push(card(
-                    Some("Codec"),
-                    vec![
-                        toggle(C::IncludeTransparency, "Include Transparency", e.transparency && mov, mov),
-                        choice(C::Codec, "Codec", Codec::from_raw(e.codec).label(), mov),
-                    ],
-                ));
                 // only while some scene has sound
                 if self.editor.project.scenes.iter().any(|c| crate::sound::has_sound(&self.editor.project, c)) {
                     cards.push(card(Some("Audio"), vec![toggle(C::IncludeAudio, "Include Audio", e.audio, true)]));
+                }
+                // only with a codec keeping transparency to be had; the choice only with both
+                let can = self.export.codecs;
+                if can.card() {
+                    let alpha = e.transparency && mov;
+                    let mut rows = vec![toggle(C::IncludeTransparency, "Include Transparency", alpha, mov)];
+                    if can.choice() {
+                        let shown = if alpha { Codec::from_raw(e.codec) } else { Codec::H264 };
+                        rows.push(choice(C::Codec, "Codec", shown.label(), alpha));
+                    }
+                    cards.push(card(Some("Codec"), rows));
                 }
                 cards.push(card(Some("Quality"), aa()));
                 cards.push(reset);
@@ -699,6 +705,10 @@ impl State {
             }
             ExportControl::IncludeTransparency => {
                 self.editor.export.transparency = on;
+                if on {
+                    let kept = Codec::from_raw(self.editor.export.codec);
+                    self.editor.export.codec = export::codec_with_transparency(kept, self.export.codecs).raw();
+                }
                 self.editor.changed();
             }
             ExportControl::IncludeAudio => {
@@ -969,15 +979,23 @@ impl Session {
     /// Starts exporting into `folder` (an empty folder of the app's own; the result is made
     /// there), with the sheet's settings.
     pub fn export_start(&self, folder: String) -> Result<ExportJobInfo, ExportError> {
-        let (sheet, prefs, export, project, scene) = self.with(|st| {
+        let (sheet, prefs, export, project, scene, codecs) = self.with(|st| {
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }
             st.export.cancelled = false;
             let frames = st.export_total();
+            let codecs = st.export.codecs;
             let sheet = st.sheet_or_open();
             sheet.clamp(frames);
-            (sheet.clone(), st.export_prefs, st.editor.export, st.editor.project.clone(), st.editor.scene_index())
+            (
+                sheet.clone(),
+                st.export_prefs,
+                st.editor.export,
+                st.editor.project.clone(),
+                st.editor.scene_index(),
+                codecs,
+            )
         });
         let project_file = if prefs.tab == ExportTab::Project {
             let state = self.with(|st| st.editor.edit_state());
@@ -986,8 +1004,15 @@ impl Session {
         } else {
             Vec::new()
         };
-        let settings =
-            JobSettings { project: &project, scene, sheet: &sheet, prefs: &prefs, export: &export, project_file };
+        let settings = JobSettings {
+            project: &project,
+            scene,
+            sheet: &sheet,
+            prefs: &prefs,
+            export: &export,
+            project_file,
+            codecs,
+        };
         let (job, info) = ExportJob::start(settings, Path::new(&folder))?;
         self.with(|st| st.export.job = Some(job));
         Ok(info)
@@ -1044,6 +1069,15 @@ impl Session {
     pub fn export_video_rewrap(&self, path: String) -> Result<(), ExportError> {
         let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
         let done = job.rewrap(&PathBuf::from(path));
+        self.with(|st| st.export.job = Some(job));
+        done
+    }
+
+    /// Takes the sound of the movie at `path` (the system's writer's, sound alone) into the export:
+    /// for a movie whose pictures are made here.
+    pub fn export_audio_rewrap(&self, path: String) -> Result<(), ExportError> {
+        let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
+        let done = job.rewrap_sound(&PathBuf::from(path));
         self.with(|st| st.export.job = Some(job));
         done
     }
@@ -1193,15 +1227,16 @@ mod tests {
         let s = session();
         let page = s.export_page(true);
         let heights: Vec<f32> = page.cards.iter().map(|c| c.height).collect();
-        // Type and File Type, Name, Range, Resolution, FPS, Codec, Quality, Reset
-        assert_eq!(heights, vec![102.0, 85.0, 132.0, 179.0, 71.0, 132.0, 132.0, 58.0]);
+        // Type and File Type, Name, Range, Resolution, FPS, Codec (the switch alone: ProRes 4444
+        // is to be had, HEVC with alpha isn't), Quality, Reset
+        assert_eq!(heights, vec![102.0, 85.0, 132.0, 179.0, 71.0, 85.0, 132.0, 58.0]);
         assert_eq!(page.cards[1].title.as_deref(), Some("Name"));
         // MP4: no transparency, no codec choice
         assert!(!row(&page, ExportControl::IncludeTransparency).unwrap().enabled);
-        assert!(!row(&page, ExportControl::Codec).unwrap().enabled);
+        assert!(row(&page, ExportControl::Codec).is_none());
         s.export_choose(ExportControl::FileType, 1);
         let page = s.export_page(true);
-        assert!(row(&page, ExportControl::Codec).unwrap().enabled);
+        assert!(row(&page, ExportControl::IncludeTransparency).unwrap().enabled);
         // the wide layout leaves the type out of the first card
         assert_eq!(s.export_page(false).cards[0].rows.len(), 1);
         s.set_export_tab(ExportTab::Gif);
@@ -1388,6 +1423,115 @@ mod tests {
         assert_eq!(psd_sequence_name("Walk", 1, 24), "Walk_001.psd");
         assert_eq!(psd_sequence_name("Walk", 24, 24), "Walk_024.psd");
         assert_eq!(psd_sequence_name("Walk", 3, 9), "Walk_03.psd");
+    }
+
+    /// The Codec card's rows and its height, if it shows.
+    fn codec_card(s: &Session) -> Option<(Vec<ExportControl>, f32)> {
+        let page = s.export_page(true);
+        let card = page.cards.iter().find(|c| c.title.as_deref() == Some("Codec"))?;
+        Some((card.rows.iter().map(|r| r.control).collect(), card.height))
+    }
+
+    #[test]
+    fn the_codec_card_follows_the_codecs_to_be_had() {
+        use ExportControl::{Codec as Choice, IncludeTransparency as Switch};
+        let s = session();
+        // ours: ProRes 4444 alone, so the switch alone
+        assert_eq!(s.with(|st| st.export.codecs), AlphaCodecs { hevc: false, prores: true });
+        assert_eq!(codec_card(&s), Some((vec![Switch], 85.0)));
+        for (hevc, prores, card) in [
+            (false, false, None),
+            (true, false, Some((vec![Switch], 85.0))),
+            (true, true, Some((vec![Switch, Choice], 132.0))),
+        ] {
+            s.with(|st| st.export.codecs = AlphaCodecs { hevc, prores });
+            assert_eq!(codec_card(&s), card, "HEVC {hevc}, ProRes {prores}");
+        }
+    }
+
+    #[test]
+    fn include_transparency_works_in_a_quicktime_movie_and_turns_to_a_codec_keeping_it() {
+        let s = session();
+        s.with(|st| st.export.codecs = AlphaCodecs { hevc: true, prores: true });
+        let rows = |s: &Session| {
+            let page = s.export_page(true);
+            let get = |c| row(&page, c).map(|r| (r.kind.clone(), r.enabled)).unwrap();
+            (get(ExportControl::IncludeTransparency), get(ExportControl::Codec))
+        };
+        let toggle = |on| ExportRowKind::Toggle { on };
+        let choice = |v: &str| ExportRowKind::Choice { value: v.into() };
+        let kept = |s: &Session| s.with(|st| (st.editor.export.transparency, st.editor.export.codec));
+        // MP4: the switch off and disabled, the codec H.264 and disabled
+        assert_eq!(rows(&s), ((toggle(false), false), (choice("H.264"), false)));
+        // MOV: the switch can be used, the codec only once it is on
+        s.export_choose(ExportControl::FileType, 1);
+        assert_eq!(rows(&s), ((toggle(false), true), (choice("H.264"), false)));
+        // on: the kept H.264 becomes HEVC
+        s.export_toggle(ExportControl::IncludeTransparency, true);
+        assert_eq!(rows(&s), ((toggle(true), true), (choice("HEVC/H.265"), true)));
+        assert_eq!(kept(&s), (true, 1));
+        s.export_choose(ExportControl::Codec, 2);
+        assert_eq!(rows(&s).1, (choice("ProRes 4444"), true));
+        // off: H.264 shown, ProRes kept; on again it stays
+        s.export_toggle(ExportControl::IncludeTransparency, false);
+        assert_eq!(rows(&s), ((toggle(false), true), (choice("H.264"), false)));
+        assert_eq!(kept(&s), (false, 2));
+        s.export_toggle(ExportControl::IncludeTransparency, true);
+        assert_eq!(kept(&s), (true, 2));
+        // where ProRes isn't to be had, switching on makes it HEVC
+        s.export_toggle(ExportControl::IncludeTransparency, false);
+        s.with(|st| st.export.codecs = AlphaCodecs { hevc: true, prores: false });
+        s.export_toggle(ExportControl::IncludeTransparency, true);
+        assert_eq!(kept(&s), (true, 1));
+        // back in an MP4 the switch shows off and can't be used, the project keeping it on (the
+        // Codec row gone: only HEVC to be had)
+        s.export_choose(ExportControl::FileType, 0);
+        let page = s.export_page(true);
+        let switch = row(&page, ExportControl::IncludeTransparency).unwrap();
+        assert_eq!((&switch.kind, switch.enabled), (&toggle(false), false));
+        assert!(row(&page, ExportControl::Codec).is_none());
+        assert_eq!(kept(&s), (true, 1));
+    }
+
+    #[test]
+    fn a_quicktime_movie_keeping_transparency_is_prores_made_here_with_its_alpha() {
+        let s = session();
+        s.with(|st| {
+            let clip = &mut st.editor.project.scenes[0];
+            clip.background_visible = false;
+            clip.layers[0].drawings[0].layers[0].pixels.paste(20, 10, 40, 30, &[255, 0, 0, 255].repeat(1200));
+        });
+        s.export_choose(ExportControl::FileType, 1);
+        s.export_toggle(ExportControl::IncludeTransparency, true);
+        // ours keep HEVC as the reference does, and make ProRes 4444 for it
+        assert_eq!(s.with(|st| st.editor.export.codec), 1);
+        let dir = folder("prores");
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(
+            (info.kind, info.steps, info.width, info.height, info.audio),
+            (ExportJobKind::Files, 1, 200, 100, false)
+        );
+        let p = s.export_step().unwrap();
+        assert_eq!((p.done, p.steps), (1, 1));
+        let r = s.export_finish().unwrap();
+        assert_eq!((r.file_name.as_str(), r.mime.as_str()), ("Unnamed.mov", "video/quicktime"));
+        let video = tooncraft_engine::export::movie::read_video(&std::fs::read(&r.path).unwrap()).unwrap();
+        assert_eq!((&video.kind, video.width, video.height, video.depth), (b"ap4h", 200, 100, 32));
+        assert_eq!(video.samples.len(), 1);
+        // the first frame decoded back: clear round the drawing, the drawing red and opaque
+        let first = tooncraft_engine::export::prores::decode(&video.samples[0].0).unwrap();
+        let px = |x: usize, y: usize| &first.rgba[(y * 200 + x) * 4..(y * 200 + x) * 4 + 4];
+        assert_eq!(px(5, 5)[3], 0);
+        assert_eq!(px(150, 80)[3], 0);
+        let red = px(40, 25);
+        assert_eq!(red[3], 255);
+        assert!(red[0] >= 253 && red[1] <= 2 && red[2] <= 2, "{red:?}");
+        // the transparency switched off: H.264 through the system's encoder again
+        s.export_toggle(ExportControl::IncludeTransparency, false);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(info.kind, ExportJobKind::Video);
+        s.export_cancel();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

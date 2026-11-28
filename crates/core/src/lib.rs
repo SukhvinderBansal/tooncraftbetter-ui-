@@ -1439,10 +1439,14 @@ impl Session {
         })
     }
 
-    /// The menu of row `index` (tap the selected row), in its groups.
+    /// The menu of row `index` (tap the selected row; the paper's at its place after the last
+    /// row), in its groups.
     pub fn row_menu(&self, index: u32) -> Vec<Vec<RowAction>> {
         self.edit(|e| {
             let i = index as usize;
+            if e.is_paper_row(i) {
+                return e.paper_menu();
+            }
             let row = e.timeline().rows.into_iter().find(|r| r.index == index);
             let (locked, onion, alpha, fill, group, placed) = row
                 .map_or((false, false, false, false, false, false), |r| {
@@ -1482,6 +1486,16 @@ impl Session {
     pub fn row_action(&self, index: u32, action: RowAction) -> bool {
         let i = index as usize;
         let list = LayerList::Rows;
+        // the paper's row: its own menu's few
+        if self.edit(|e| e.is_paper_row(i)) {
+            return self.edit(|e| match action {
+                RowAction::Lock => e.set_paper_locked(true),
+                RowAction::Unlock => e.set_paper_locked(false),
+                RowAction::PasteAbove => e.paste_rows(false),
+                RowAction::ShowAllProperties => e.show_all_key_rows_of(i),
+                _ => false,
+            });
+        }
         self.edit(|e| match action {
             RowAction::Lock => e.lock_chosen(list, i, true),
             RowAction::Unlock => e.lock_chosen(list, i, false),

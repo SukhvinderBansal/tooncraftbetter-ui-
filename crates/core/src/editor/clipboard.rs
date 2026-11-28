@@ -219,10 +219,10 @@ impl Editor {
         self.copied_layers().is_some() && self.row_takes_paste()
     }
 
-    /// Paste would add the copied rows: any row selected, whatever it is.
+    /// Paste would add the copied rows: any row selected, whatever it is (the paper's too).
     pub fn can_paste_rows(&self) -> bool {
         matches!(&self.clipboard, Some(Copied::Rows(rows)) if !rows.is_empty())
-            && self.clip().is_some_and(|c| c.layers.get(self.layer).is_some())
+            && self.clip().is_some_and(|c| self.layer <= c.layers.len())
     }
 
     /// Paste would do something with what was copied.
@@ -334,7 +334,10 @@ impl Editor {
         self.step(|e| {
             let (at, frame) = (e.layer, e.frame);
             let Some(clip) = e.clip() else { return false };
-            let Some(depth) = clip.layers.get(at).map(|r| r.depth) else { return false };
+            // above the selected row, or the paper's (at the top level)
+            let Some(depth) = clip.layers.get(at).map(|r| r.depth).or((at == clip.layers.len()).then_some(0)) else {
+                return false;
+            };
             let scene_end = clip.length();
             let mut copies = copy_rows(&mut e.project, &rows);
             // each copied row's record (a copied top with what is in it), and its copy

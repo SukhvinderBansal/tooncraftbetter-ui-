@@ -330,8 +330,8 @@ impl Editor {
     }
 
     /// The grid's rows laid out: each shown row's place and top (keyframe mode's property rows under
-    /// the selected one), where the paper's row starts, and how many lines the property rows take
-    /// (their headers counted).
+    /// the selected one, or under the paper's row while it is selected), where the paper's row
+    /// starts, and how many lines the property rows take (their headers counted).
     pub(crate) fn grid_rows(&self) -> (Vec<GridRow>, f32, usize) {
         let keys = if self.keyframe_mode { self.key_lines() as usize } else { 0 };
         let shown = self.clip().map(|c| tooncraft_engine::groups::shown(&c.layers)).unwrap_or_default();
@@ -350,19 +350,33 @@ impl Editor {
     /// What is under `at` in the grid, frames `fw` wide.
     pub(crate) fn grid_spot(&self, at: Vec2, fw: f32) -> Spot {
         let frame = chrome::frame_at(at.x, fw, 0.0);
-        let (rows, _, keys) = self.grid_rows();
+        let (rows, paper_top, keys) = self.grid_rows();
+        // the property row on a line of the band from `band` down (a header's line: the row under
+        // it), if `at` is in the band
+        let key_at = |band: f32| {
+            if keys == 0 || at.y < band || at.y >= band + keys as f32 * chrome::KEY_ROW {
+                return None;
+            }
+            let line = ((at.y - band) / chrome::KEY_ROW) as u32;
+            let rows = self.key_rows();
+            let key = rows.iter().position(|k| k.line >= line).unwrap_or(rows.len().saturating_sub(1));
+            Some(Spot::Key { key, frame })
+        };
         for r in &rows {
             if at.y >= r.top && at.y < r.top + chrome::TIMELINE_ROW {
                 return Spot::Cell { row: r.index, frame };
             }
-            let band = r.top + chrome::TIMELINE_ROW;
-            if r.index == self.layer && keys > 0 && at.y >= band && at.y < band + keys as f32 * chrome::KEY_ROW {
-                // the property row on that line (a header's line: the row under it)
-                let line = ((at.y - band) / chrome::KEY_ROW) as u32;
-                let rows = self.key_rows();
-                let key = rows.iter().position(|k| k.line >= line).unwrap_or(rows.len().saturating_sub(1));
-                return Spot::Key { key, frame };
+            if r.index == self.layer
+                && let Some(spot) = key_at(r.top + chrome::TIMELINE_ROW)
+            {
+                return spot;
             }
+        }
+        // the paper's property rows under its row
+        if self.paper_selected()
+            && let Some(spot) = key_at(paper_top + chrome::TIMELINE_ROW)
+        {
+            return spot;
         }
         Spot::Paper
     }

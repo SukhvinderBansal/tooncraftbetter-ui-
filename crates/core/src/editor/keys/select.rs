@@ -215,7 +215,7 @@ impl Editor {
         let drawing = self.current_drawing().map_or(scene, |d| i64::from(d.length.max(1)) - 1);
         match rig {
             Some(h) if h.row => (0, scene),
-            None if self.keyed_camera().is_some() => (0, scene),
+            None if self.keyed_camera().is_some() || self.paper_selected() => (0, scene),
             _ => (0, drawing),
         }
     }
@@ -347,6 +347,10 @@ impl Editor {
                     EffectKind::Bones(bones) => bone_value(bones, &e.keyframes, channel, 0),
                     other => other.keyed(&e.keyframes, 0).channel_value(channel),
                 }
+            }
+            None if self.paper_selected() => {
+                let clip = self.clip()?;
+                super::super::paper::paper_value(&clip.paper.keyframes, channel, 0, clip.background)
             }
             None => match self.keyed_camera() {
                 Some(i) => {
@@ -556,12 +560,16 @@ impl Editor {
         self.set_picked_keys(keys);
     }
 
-    /// Where keyframe mode's property rows start in the grid (under the selected row), if they show.
+    /// Where keyframe mode's property rows start in the grid (under the selected row, or the
+    /// paper's), if they show.
     pub(crate) fn key_band_top(&self) -> Option<f32> {
         if !self.keyframe_mode {
             return None;
         }
-        let (rows, _, _) = self.grid_rows();
+        let (rows, paper_top, _) = self.grid_rows();
+        if self.paper_selected() {
+            return Some(paper_top + crate::chrome::TIMELINE_ROW);
+        }
         rows.iter().find(|r| r.index == self.layer).map(|r| r.top + crate::chrome::TIMELINE_ROW)
     }
 

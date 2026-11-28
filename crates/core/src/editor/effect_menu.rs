@@ -173,7 +173,10 @@ impl Editor {
     /// Whether the clipboard holds effects the shown layer takes, and it can be changed.
     fn can_paste_effects(&self, row: bool) -> bool {
         let Some(Copied::Effects(list)) = &self.clipboard else { return false };
-        let locked = self.clip().and_then(|c| c.layers.get(self.layer)).is_none_or(|r| r.locked);
+        let locked = match self.clip() {
+            Some(c) if self.paper_selected() => c.paper.locked,
+            c => c.and_then(|c| c.layers.get(self.layer)).is_none_or(|r| r.locked),
+        };
         !locked && self.effect_list(row).is_some() && list.iter().all(|fx| self.takes_effect(row, fx.kind.file_kind()))
     }
 

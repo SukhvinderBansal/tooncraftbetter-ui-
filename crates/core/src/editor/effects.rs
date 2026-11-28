@@ -1,8 +1,8 @@
 //! The editor's effects: the Effects card's rows for the layer the Properties panel shows (the
-//! selected drawing layer, or its row), adding, hiding, reordering and deleting effects (each one
-//! undo step), the Add Effect page's groups, and the selected effect's settings card with what
-//! each control changes. A setting with keys is keyed at the current frame, as other properties
-//! are.
+//! selected drawing layer, or its row, or the paper's row), adding, hiding, reordering and deleting
+//! effects (each one undo step), the Add Effect page's groups, and the selected effect's settings
+//! card with what each control changes. A setting with keys is keyed at the current frame, as
+//! other properties are.
 
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::effects::{self, Effect, EffectKind, Operation, StrokeAlign};
@@ -525,16 +525,19 @@ enum Host {
     Plain,
     Camera,
     TransformLayer,
+    /// The paper's row.
+    Paper,
 }
 
 /// Whether a layer of the kind shown (`row`: a row, else a drawing layer; `host`: what the row
 /// is) takes effects of `kind` at all: the camera only the modifiers that move it, a transform
-/// layer those and Parallax, other rows everything else.
+/// layer those and Parallax, the paper every kind, other rows everything else.
 fn accepts(kind: i64, row: bool, host: Host) -> bool {
     let modifier_of_points = [effects::NOISE, effects::ORIENT, effects::SPIN].contains(&kind);
     match host {
         Host::Camera if row => modifier_of_points,
         Host::TransformLayer if row => modifier_of_points || kind == effects::PARALLAX,
+        Host::Paper if row => true,
         _ => !(row && modifier_of_points),
     }
 }
@@ -566,13 +569,20 @@ impl Editor {
         match self.clip().and_then(|c| c.layers.get(self.layer)) {
             Some(r) if r.is_camera() => Host::Camera,
             Some(r) if r.is_transform_layer() => Host::TransformLayer,
+            None if self.paper_selected() => Host::Paper,
             _ => Host::Plain,
         }
     }
 
+    /// The effects of the layer shown: the selected row's (`row`; the paper's while its row is
+    /// selected), else its drawing layer's.
     pub(super) fn effect_list(&self, row: bool) -> Option<&Vec<Effect>> {
         if row {
-            self.clip()?.layers.get(self.layer).map(|r| &r.effects)
+            let clip = self.clip()?;
+            match clip.layers.get(self.layer) {
+                Some(r) => Some(&r.effects),
+                None => self.paper_selected().then_some(&clip.paper.effects),
+            }
         } else {
             let i = self.selected_drawing_layer();
             self.current_drawing()?.layers.get(i).map(|l| &l.effects)
@@ -582,7 +592,11 @@ impl Editor {
     pub(super) fn effect_list_mut(&mut self, row: bool) -> Option<&mut Vec<Effect>> {
         if row {
             let layer = self.layer;
-            self.clip_mut()?.layers.get_mut(layer).map(|r| &mut r.effects)
+            let clip = self.clip_mut()?;
+            if layer == clip.layers.len() {
+                return Some(&mut clip.paper.effects);
+            }
+            clip.layers.get_mut(layer).map(|r| &mut r.effects)
         } else {
             let i = self.selected_drawing_layer();
             self.current_drawing_mut()?.layers.get_mut(i).map(|l| &mut l.effects)
@@ -745,7 +759,14 @@ impl Editor {
         {
             return None;
         }
-        Some(EffectCard { id, title: e.name.clone(), rows: rows(&e.at(self.effect_frame(row))) })
+        let mut rows = rows(&e.at(self.effect_frame(row)));
+        // a noise on the paper: no property of the paper's it can change (its colour isn't a number)
+        if row && self.paper_selected() {
+            for r in rows.iter_mut().filter(|r| r.control == EffectControl::Target) {
+                r.kind = EffectRowKind::Choice { options: Vec::new(), chosen: 0 };
+            }
+        }
+        Some(EffectCard { id, title: e.name.clone(), rows })
     }
 
     /// The selected effect's settings cards, if it is on the layer shown: its card, or a rig's
@@ -856,6 +877,10 @@ impl Editor {
         }
         if super::text::is_text_control(control) {
             return self.choose_text_option(control, index);
+        }
+        // a noise on the paper has no targets to pick
+        if control == C::Target && row && self.paper_selected() {
+            return false;
         }
         // each pick its own undo step (a list's picks don't merge as a slider's moves do)
         self.merging = None;

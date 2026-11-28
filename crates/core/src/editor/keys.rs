@@ -6,6 +6,8 @@
 //! shadow's Offset, Control Points and each point) opened into their rows and closed again from the
 //! row's menu, selecting rows and keys (see [`select`]), Add Keyframe, Delete Keyframe and Delete
 //! Keyframes, the easing of the keys selected, and the opacity slider keying where keys are kept.
+//! The camera's and the paper's rows show their own (Position, Rotation, Scale; Color) under their
+//! effects', their keys counting the scene's frames from 0.
 //!
 //! Rows and keys are selected apart: a tap on a row's label selects it alone (on a selected row it
 //! opens the row's menu instead), as a tap on one of its keys does; the keys keep their selection
@@ -30,7 +32,7 @@ use tooncraft_engine::easing::Easing;
 use tooncraft_engine::effects::{EffectKind, TimelineEntry, default_name};
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
-use tooncraft_engine::project::{DrawingLayer, Id};
+use tooncraft_engine::project::{DrawingLayer, Id, PAPER_COLOUR};
 use tooncraft_engine::projfile::KeptTrack;
 use tooncraft_engine::text;
 use tooncraft_engine::transform::Transform;
@@ -442,6 +444,9 @@ impl Editor {
         if let Some(i) = self.keyed_camera() {
             return Some((&self.clip()?.layers.get(i)?.keyframes, 1));
         }
+        if self.paper_selected() {
+            return Some((&self.clip()?.paper.keyframes, 1));
+        }
         let (l, start) = self.keyed_layer()?;
         Some((&l.keyframes, start))
     }
@@ -469,12 +474,15 @@ impl Editor {
             section.is_some() && hidden.contains(&KeyTrack::header(owner))
         };
         let camera = self.keyed_camera().is_some();
-        let row_id = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id);
+        let paper = self.paper_selected();
+        let row_id = self.timeline_row_id();
         let bones = self.bone_key_specs();
+        // the layer shown: the drawing layer, or the camera or the paper itself
+        let shown_list = camera || paper;
         let alone = self
             .effect_pick
             .filter(|_| self.only_selected_effect)
-            .filter(|id| self.effect_list(false).is_some_and(|l| l.iter().any(|e| e.id == *id)));
+            .filter(|id| self.effect_list(shown_list).is_some_and(|l| l.iter().any(|e| e.id == *id)));
         let mut effects = false;
         for row in [true, false] {
             for e in self.effect_list(row).into_iter().flatten() {
@@ -503,6 +511,9 @@ impl Editor {
         if alone.is_none() {
             let (own, kind, owner) = if camera {
                 (camera_key_rows(self.keyed().map(|(k, _)| k)), "Camera Layer", row_id)
+            } else if paper {
+                let colour = vec![PAPER_COLOUR.to_owned()];
+                (vec![("Color".to_owned(), colour)], "Background Layer", row_id)
             } else {
                 let l = self.keyed_layer().map(|(l, _)| l);
                 (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
@@ -616,6 +627,13 @@ impl Editor {
             let t = r.transform;
             return f(&mut r.keyframes, &|k: &Keyframes, c: &str, local: i64| value_of(&t, 1.0, k, c, local));
         }
+        if self.paper_selected() {
+            let Some(clip) = self.clip_mut() else { return false };
+            let plain = clip.background;
+            return f(&mut clip.paper.keyframes, &|k: &Keyframes, c: &str, local: i64| {
+                super::paper::paper_value(k, c, local, plain)
+            });
+        }
         let index = self.selected_drawing_layer();
         let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
         let probe = std::cell::RefCell::new(l.clone());
@@ -648,7 +666,7 @@ impl Editor {
 
     /// The current frame as the keys keyframe mode shows count it.
     fn keyed_local(&self) -> Option<i64> {
-        if self.keyed_camera().is_some() {
+        if self.keyed_camera().is_some() || self.paper_selected() {
             return Some(i64::from(self.frame) - 1);
         }
         self.local_frame()
@@ -718,9 +736,9 @@ impl Editor {
         out
     }
 
-    /// The selected timeline row's id.
+    /// The selected timeline row's id (the paper's: its clip's).
     fn timeline_row_id(&self) -> Option<Id> {
-        self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id)
+        self.row_id_at(self.layer)
     }
 
     /// The selected keys, as long as they were selected on the selected row and the current drawing.
@@ -993,7 +1011,7 @@ impl Editor {
     /// The row menu's Show All Properties: every property row hidden under timeline row `index`
     /// shown again (the selection following).
     pub(crate) fn show_all_key_rows_of(&mut self, index: usize) -> bool {
-        let Some(row) = self.clip().and_then(|c| c.layers.get(index)).map(|r| r.id) else { return false };
+        let Some(row) = self.row_id_at(index) else { return false };
         let before = self.key_tracks();
         if self.key_hidden.remove(&row).is_none_or(|h| h.is_empty()) {
             return false;
@@ -1006,7 +1024,7 @@ impl Editor {
     /// Whether property rows are hidden under timeline row `index` (its menu offers Show All
     /// Properties).
     pub(crate) fn key_rows_hidden_under(&self, index: usize) -> bool {
-        let row = self.clip().and_then(|c| c.layers.get(index)).map(|r| r.id);
+        let row = self.row_id_at(index);
         row.and_then(|id| self.key_hidden.get(&id)).is_some_and(|h| !h.is_empty())
     }
 

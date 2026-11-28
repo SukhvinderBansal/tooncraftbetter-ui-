@@ -464,6 +464,11 @@ pub struct TimelineInfo {
     pub background_visible: bool,
     /// The paper's row is the selected one (the rows then have none selected).
     pub paper_selected: bool,
+    /// The paper's row: its place (after the last row: its menu's and renaming's index), its name
+    /// and whether it is locked.
+    pub paper_index: u32,
+    pub paper_name: String,
+    pub paper_locked: bool,
     /// The selected row's drawing on the current frame exists (the delete button shows).
     pub has_drawing: bool,
 }
@@ -1987,7 +1992,8 @@ impl Editor {
             let s = Rgba::from_rgb_hex(self.surround());
             [s.r, s.g, s.b, 1.0]
         } else if clip.background_visible {
-            [clip.background.r, clip.background.g, clip.background.b, 1.0]
+            let c = clip.paper_colour_at(self.frame);
+            [c.r, c.g, c.b, 1.0]
         } else {
             [0.0; 4]
         };
@@ -2653,7 +2659,7 @@ impl Editor {
                 }
             }
             let paper =
-                if clip.background_visible { clip.background.with_alpha(1.0).premultiplied_bytes() } else { [0; 4] };
+                if clip.background_visible { clip.paper_colour_at(frame).premultiplied_bytes() } else { [0; 4] };
             return (out, paper, false);
         }
         let own = current.and_then(|d| d.layers.iter().find(|l| l.id == target));
@@ -3495,7 +3501,11 @@ impl Editor {
         self.step(|e| e.clip_mut().and_then(|c| c.layers.get_mut(index)).is_some_and(f))
     }
 
+    /// Renames row `index` (the paper's row at the place after the last).
     pub fn rename_layer(&mut self, index: usize, name: &str) -> bool {
+        if self.is_paper_row(index) {
+            return self.rename_paper(name);
+        }
         let name = name.trim().to_owned();
         self.edit_row(index, |r| !name.is_empty() && std::mem::replace(&mut r.name, name.clone()) != name)
     }
@@ -4036,9 +4046,11 @@ impl Editor {
             frame_width: self.frame_width,
             dragged_height: self.timeline_height,
             has_effects: clip.is_some_and(|c| {
-                c.layers.iter().any(|r| {
-                    !r.effects.is_empty() || r.drawings.iter().flat_map(|d| &d.layers).any(|l| !l.effects.is_empty())
-                })
+                !c.paper.effects.is_empty()
+                    || c.layers.iter().any(|r| {
+                        !r.effects.is_empty()
+                            || r.drawings.iter().flat_map(|d| &d.layers).any(|l| !l.effects.is_empty())
+                    })
             }),
             effects_enabled: self.effects_enabled,
             expanded: self.timeline_expanded,
@@ -4047,6 +4059,9 @@ impl Editor {
             markers: self.markers(),
             background_visible: clip.is_some_and(|c| c.background_visible),
             paper_selected: self.paper_selected(),
+            paper_index: clip.map_or(0, |c| c.layers.len() as u32),
+            paper_name: clip.map_or_else(String::new, |c| c.paper.name.clone()),
+            paper_locked: clip.is_some_and(|c| c.paper.locked),
             has_drawing: selected_drawing.is_some(),
         }
     }
@@ -4204,7 +4219,7 @@ impl Editor {
             |g, op| effected(g.id, op, g.blend.mode()),
         );
         layers.extend(rows);
-        let paper = clip.background_visible.then_some([clip.background.r, clip.background.g, clip.background.b]);
+        let paper = clip.background_visible.then(|| clip.paper_colour_at(self.frame)).map(|c| [c.r, c.g, c.b]);
         let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {
             id: selection::MASK_ID,
             pixels: mask,

@@ -424,7 +424,9 @@ impl Editor {
             out.push(Item { id: e.id, height, group: e.group.is_some() });
         }
         if list == LayerList::Rows && self.clip().is_some() {
-            out.push(Item { id: PAPER, height: chrome::TIMELINE_ROW, group: false });
+            // keyframe mode's property rows under it while it is selected
+            let keys = if self.keyframe_mode && self.paper_selected() { self.key_lines() as usize } else { 0 };
+            out.push(Item { id: PAPER, height: chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW, group: false });
         }
         out
     }

@@ -82,6 +82,8 @@ pub struct UiState {
     /// The timeline row a row menu is for, and the row being renamed with its name so far.
     pub menu_row: usize,
     pub renaming_row: Option<(usize, String)>,
+    /// The scene being renamed in the scenes popover (its Rename), with its name so far.
+    pub renaming_scene: Option<(usize, String)>,
     /// Where a retiming grip's drag began (x).
     pub retime_from: Option<f32>,
     /// The menu row just picked.
@@ -1324,9 +1326,11 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 return;
             }
         },
-        Popover::Scenes => match crate::popovers::scenes(ui, session, state.popover_anchor) {
+        Popover::Scenes => match crate::popovers::scenes(ui, session, state, state.popover_anchor) {
             (true, _) => {
                 state.popover = None;
+                state.renaming_scene = None;
+                session.close_swipe(ui.input(|i| i.time));
                 return;
             }
             (false, r) => r,

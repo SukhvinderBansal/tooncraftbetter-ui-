@@ -1077,3 +1077,48 @@ fn the_panel_keys_escape_and_delete_act_and_recorded_keys_another_shortcut_has_a
     assert_eq!(state.settings.alert_title(), Some("Duplicate Shortcut"));
     assert_eq!(session.settings_recording(), None);
 }
+
+#[test]
+fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
+    let ctx = context();
+    let session = Session::new();
+    session.add_scene();
+    let mut state = UiState::default();
+    state.popover = Some(Popover::Scenes);
+    // the card above the anchor: 320 wide, its list of two 50 tall rows from y 678
+    state.popover_anchor = egui::pos2(720.0, 800.0);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let swipe_first = || {
+        let (from, to) = (egui::pos2(840.0, 700.0), egui::pos2(660.0, 700.0));
+        vec![
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(egui::pos2(800.0, 700.0)),
+            egui::Event::PointerMoved(egui::pos2(740.0, 700.0)),
+            egui::Event::PointerMoved(to),
+            button(to, false),
+        ]
+    };
+    feed(&ctx, swipe_first(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let out = session.swipe_view(ctx.input(|i| i.time));
+    let titles = out.map(|v| v.buttons.into_iter().map(|b| b.title).collect::<Vec<_>>());
+    assert_eq!(titles, Some(vec!["Rename".to_owned(), "Duplicate".to_owned(), "Delete".to_owned()]));
+    // Rename: the scene's name edited in place
+    feed(&ctx, click_at(egui::pos2(705.0, 700.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.renaming_scene, Some((0, "Scene 1".to_owned())));
+    state.renaming_scene = None;
+    // Delete: the scene goes
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, swipe_first(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(875.0, 700.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.scenes().names, vec!["Scene 2".to_owned()]);
+}

@@ -90,6 +90,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         }
     }
     let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
+    let swipe = crate::reorder::swipe_view(ui, session);
     for (i, layer) in layers.iter().enumerate() {
         let Some(row) = rows.get(i).copied().flatten() else { continue };
         if riding(i) {
@@ -108,7 +109,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 crate::reorder::swipe_strip(&clipped, row.with_min_x(row.left() + indent), v.swipe);
                 layer_row(ui, &clipped, session, state, layer, row.translate(vec2(v.swipe, 0.0)), indent, false)
             }
-            _ => layer_row(ui, &p, session, state, layer, row, indent, true),
+            _ => {
+                // swiped left (or with its actions out): moved left off the actions it uncovers
+                let list = tooncraft_core::LayerList::DrawingLayers;
+                let (shift, actions) = crate::reorder::shift_of(view.as_ref(), swipe.as_ref(), list, i);
+                if shift < 0.0 {
+                    let clipped = p.with_clip_rect(panel);
+                    crate::reorder::action_strip(&clipped, row, shift, &actions);
+                    layer_row(ui, &clipped, session, state, layer, row.translate(vec2(shift, 0.0)), indent, false)
+                } else {
+                    layer_row(ui, &p, session, state, layer, row, indent, true)
+                }
+            }
         }
     }
     if let Some(v) = &view

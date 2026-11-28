@@ -4,6 +4,7 @@
 
 use egui::emath::TSTransform;
 use egui::{Align2, LayerId, Order, Painter, Pos2, Rect, Ui, pos2, vec2};
+use tooncraft_core::editor::{SwipeButton, SwipeView};
 use tooncraft_core::{LayerList, ListDragView, Session, list_looks};
 
 use crate::ui::UiState;
@@ -12,6 +13,59 @@ use crate::ui::UiState;
 pub fn swipe_strip(p: &Painter, row: Rect, swipe: f32) {
     let strip = Rect::from_min_size(row.min, vec2(swipe, row.height()));
     p.rect_filled(strip, 0, crate::ui::c(crate::ui::theme().background3));
+}
+
+/// The actions a row swiped `offset` to the left (below 0) uncovers: laid left to right across the
+/// strip from its right edge back, each as wide as the strip shared out, white titles on their
+/// colours.
+pub fn action_strip(p: &Painter, row: Rect, offset: f32, buttons: &[SwipeButton]) {
+    if offset >= 0.0 || buttons.is_empty() {
+        return;
+    }
+    let width = -offset / buttons.len() as f32;
+    let l = list_looks();
+    for (k, b) in buttons.iter().enumerate() {
+        let cell =
+            Rect::from_min_size(pos2(row.right() + offset + k as f32 * width, row.top()), vec2(width, row.height()));
+        p.rect_filled(cell, 0, crate::ui::c(b.colour).gamma_multiply(b.alpha));
+        if width > 8.0 {
+            let clipped = p.with_clip_rect(cell.intersect(p.clip_rect()));
+            clipped.text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                &b.title,
+                crate::ui::semibold(l.swipe_title),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+}
+
+/// How far row `index` of `list` shows to the right (left below 0), and the actions uncovered:
+/// swiped while pressed, or with its actions out.
+pub fn shift_of(
+    view: Option<&ListDragView>,
+    swipe: Option<&SwipeView>,
+    list: LayerList,
+    index: usize,
+) -> (f32, Vec<SwipeButton>) {
+    if let Some(v) = view.filter(|v| v.list == list && v.index as usize == index && v.swipe != 0.0) {
+        return (v.swipe, v.actions.clone());
+    }
+    match swipe.filter(|s| s.list == list && s.index as usize == index) {
+        Some(s) => (s.offset, s.buttons.clone()),
+        None => (0.0, Vec::new()),
+    }
+}
+
+/// The row with its actions out (or going back), drawn again while it moves.
+pub fn swipe_view(ui: &Ui, session: &Session) -> Option<SwipeView> {
+    let now = ui.input(|i| i.time);
+    let v = session.swipe_view(now)?;
+    if v.animating {
+        ui.ctx().request_repaint();
+    }
+    Some(v)
 }
 
 /// The count of rows dragged together, on the top right corner of their picture `rect` (none for

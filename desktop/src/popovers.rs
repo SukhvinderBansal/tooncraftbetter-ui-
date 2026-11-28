@@ -336,9 +336,11 @@ pub fn menu_above<T: Copy>(
 /// The scenes popover, 320 wide, above the scene button: a header with the title and the add
 /// button, then a row per scene, the open one highlighted. Returns whether a scene was picked or
 /// added (which closes it), and the card.
-pub fn scenes(ui: &mut Ui, session: &Session, anchor: Pos2) -> (bool, Rect) {
+pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, anchor: Pos2) -> (bool, Rect) {
+    use tooncraft_core::LayerList;
     let scenes = session.scenes();
-    let height = 62.0 + 50.0 * scenes.names.len() as f32 + 8.0;
+    let row_h = tooncraft_core::list_looks().scene_row;
+    let height = 62.0 + row_h * scenes.names.len() as f32 + 8.0;
     let mut done = false;
     let card = card_above(ui, "scenes popover", anchor, vec2(320.0, height), |ui, r| {
         let p = ui.painter().clone();
@@ -349,23 +351,84 @@ pub fn scenes(ui: &mut Ui, session: &Session, anchor: Pos2) -> (bool, Rect) {
             session.add_scene();
             done = true;
         }
+        // the scenes: held and dragged to a new place, swiped left for Rename, Duplicate, Delete
+        let list =
+            Rect::from_min_size(pos2(r.left(), r.top() + 62.0), vec2(r.width(), row_h * scenes.names.len() as f32));
+        let area = crate::reorder::ListArea {
+            list: LayerList::Scenes,
+            origin: list.min,
+            width: list.width(),
+            visible: list.height(),
+        };
+        let view = area.view(ui, session);
+        let swipe = crate::reorder::swipe_view(ui, session);
+        let row_at = |i: usize| {
+            let top = area.top(view.as_ref(), i, i as f32 * row_h);
+            Rect::from_min_size(pos2(list.left(), top), vec2(list.width(), row_h))
+        };
+        let rows: Vec<Option<Rect>> = (0..scenes.names.len()).map(|i| Some(row_at(i))).collect();
+        let blocked: Vec<Rect> =
+            state.renaming_scene.as_ref().and_then(|(k, _)| rows.get(*k).copied().flatten()).into_iter().collect();
+        if let Some(i) = area.input(ui, session, state, &rows, &blocked) {
+            session.select_scene(i as u32);
+            done = true;
+        }
+        if let Some(tooncraft_core::editor::SwipeOutcome::RenameScene { index }) = session.take_swipe_outcome() {
+            let name = scenes.names.get(index as usize).cloned().unwrap_or_default();
+            state.renaming_scene = Some((index as usize, name));
+        }
+        let clipped = p.with_clip_rect(list);
         for (i, name) in scenes.names.iter().enumerate() {
-            let row = Rect::from_min_size(pos2(r.left(), r.top() + 62.0 + i as f32 * 50.0), vec2(r.width(), 50.0));
+            let row = row_at(i);
             let open = i as u32 == scenes.open;
-            if open {
-                p.rect_filled(row, 0, c(theme().accent2));
+            let draw = |p: &egui::Painter, row: Rect| {
+                p.rect_filled(row, 0, c(if open { theme().accent2 } else { theme().background2 }));
+                p.text(
+                    pos2(row.left() + 20.0, row.center().y),
+                    Align2::LEFT_CENTER,
+                    name,
+                    FontId::proportional(15.0),
+                    c(if open { theme().selected_foreground } else { theme().icon }),
+                );
+            };
+            match view.as_ref().filter(|v| v.index as usize == i) {
+                // its place stays empty while its picture is dragged
+                Some(v) if !v.in_place => {}
+                Some(v) if v.scale != 1.0 => draw(&area.lifted(ui, row, v.scale), row),
+                _ => {
+                    let (shift, actions) =
+                        crate::reorder::shift_of(view.as_ref(), swipe.as_ref(), LayerList::Scenes, i);
+                    crate::reorder::action_strip(&clipped, row, shift, &actions);
+                    draw(&clipped, row.translate(vec2(shift.min(0.0), 0.0)));
+                }
             }
-            p.text(
-                pos2(row.left() + 20.0, row.center().y),
+            // Rename: the name edited in place
+            if state.renaming_scene.as_ref().is_some_and(|(k, _)| *k == i) {
+                let field =
+                    Rect::from_min_size(pos2(row.left() + 14.0, row.center().y - 12.0), vec2(row.width() - 28.0, 24.0));
+                let mut finished = false;
+                if let Some((_, text)) = state.renaming_scene.as_mut() {
+                    let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
+                    edit.request_focus();
+                    finished = edit.lost_focus();
+                }
+                if finished && let Some((index, text)) = state.renaming_scene.take() {
+                    session.rename_scene(index as u32, text);
+                }
+            }
+        }
+        if let Some(v) = &view
+            && let Some((rect, painter)) = area.preview(ui, v)
+            && let Some(name) = scenes.names.get(v.index as usize)
+        {
+            painter.rect_filled(rect, 0, c(theme().background3));
+            painter.text(
+                pos2(rect.left() + 20.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 name,
                 FontId::proportional(15.0),
-                c(if open { theme().selected_foreground } else { theme().icon }),
+                c(theme().icon),
             );
-            if ui.interact(row, ui.scope_id().with(("scene", i)), Sense::click()).clicked() {
-                session.select_scene(i as u32);
-                done = true;
-            }
         }
     });
     (done, card)

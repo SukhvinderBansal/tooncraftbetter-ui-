@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use tooncraft_engine::export::frames::{self, Range};
 use tooncraft_engine::export::image::ImageFormat;
 use tooncraft_engine::export::movie::Container;
+use tooncraft_engine::folders::FolderItem;
 use tooncraft_engine::project::{Id, Project};
-use tooncraft_engine::projfile::ProjectExport;
+use tooncraft_engine::projfile::{EditState, ProjectExport};
+use tooncraft_engine::subset::Subset;
 
 use crate::export::{
     self, AaMode, AaQuality, AlphaCodecs, Codec, ExportError, ExportJob, ExportJobInfo, ExportPrefs, ExportProgress,
@@ -142,6 +144,10 @@ pub enum ExportRowKind {
     },
     /// A value shown.
     Value {
+        text: String,
+    },
+    /// The label, and on the right a value typed into.
+    Field {
         text: String,
     },
     /// A full-width button with the row's label.
@@ -338,6 +344,9 @@ pub(crate) struct ExportState {
     pub(crate) sheet: Option<ExportSheet>,
     /// The clip the sheet's Current Clip is: the one it opened on (none: the open clip).
     pub(crate) clip: Option<Id>,
+    /// What the Library's Export picked and what that needs, which the Project tab writes as a
+    /// project of its own (none: the whole project).
+    pub(crate) subset: Option<Subset>,
     pub(crate) job: Option<ExportJob>,
     /// Set when a job is called off while a step runs.
     pub(crate) cancelled: bool,
@@ -439,10 +448,14 @@ impl State {
         self.export.sheet.insert(sheet)
     }
 
-    /// Opens the sheet on clip `clip` (none: the open clip); a size set in another clip gives way
-    /// to this one's own.
-    pub(crate) fn export_open_on(&mut self, clip: Option<Id>) {
+    /// Opens the sheet on clip `clip` (none: the open clip), with the Library's selection
+    /// `picked` for the Project tab (none picked, or nothing but empty folders: the whole
+    /// project); a size set in another clip gives way to this one's own.
+    pub(crate) fn export_open_on(&mut self, clip: Option<Id>, picked: &[FolderItem]) {
         self.export.clip = clip;
+        let subset = self.editor.project.subset(picked);
+        let any = !(subset.clips.is_empty() && subset.videos.is_empty() && subset.sounds.is_empty());
+        self.export.subset = any.then_some(subset);
         let clip = self.export_clip();
         if self.editor.export.clip != clip {
             self.editor.export.size = None;
@@ -489,16 +502,19 @@ impl State {
             chosen: RANGES.iter().position(|(r, _)| *r == sheet.range).unwrap_or(0) as u32,
             labelled: false,
         };
-        let range_rows = |single: bool| {
+        // the range's segments, and its frame (`single`) or first and last frames under them unless
+        // the export takes the range whole (`frames` off)
+        let range_rows = |single: bool, frames: bool| {
             let boxes = if single {
                 vec![boxed(C::Frame, "Frame", sheet.frame)]
             } else {
                 vec![boxed(C::FirstFrame, "First Frame", sheet.first), boxed(C::LastFrame, "Last Frame", sheet.last)]
             };
-            vec![
-                item(C::Range, "", segments.clone(), true),
-                item(C::FirstFrame, "", ExportRowKind::Boxes { boxes }, true),
-            ]
+            let mut rows = vec![item(C::Range, "", segments.clone(), true)];
+            if frames {
+                rows.push(item(C::FirstFrame, "", ExportRowKind::Boxes { boxes }, true));
+            }
+            rows
         };
         let resolution = || {
             card(
@@ -547,7 +563,7 @@ impl State {
             ExportTab::Video => {
                 let mov = p.video_file == Container::QuickTime;
                 cards.push(name);
-                cards.push(card(Some("Range"), range_rows(false)));
+                cards.push(card(Some("Range"), range_rows(false, true)));
                 cards.push(resolution());
                 cards.push(card(None, vec![fps_row()]));
                 // only while some clip of the range has sound
@@ -571,7 +587,7 @@ impl State {
             }
             ExportTab::Gif => {
                 cards.push(name);
-                cards.push(card(Some("Range"), range_rows(false)));
+                cards.push(card(Some("Range"), range_rows(false, true)));
                 cards.push(resolution());
                 cards.push(card(
                     None,
@@ -615,7 +631,7 @@ impl State {
             ExportTab::Image | ExportTab::ImageSequence => {
                 let single = tab == ExportTab::Image;
                 cards.push(name);
-                cards.push(card(Some("Range"), range_rows(single)));
+                cards.push(card(Some("Range"), range_rows(single, true)));
                 cards.push(resolution());
                 let mut quality = vec![jpeg];
                 quality.extend(aa());
@@ -632,7 +648,9 @@ impl State {
                 let o = &p.psd;
                 cards.push(name);
                 cards.push(card(None, vec![choice(C::PsdMode, "Mode", o.mode.label(), true)]));
-                cards.push(card(Some("Range"), range_rows(o.mode == PsdMode::SingleFrame)));
+                // a video timeline takes every frame of the range: no frame boxes
+                let frames = o.mode != PsdMode::VideoTimeline;
+                cards.push(card(Some("Range"), range_rows(o.mode == PsdMode::SingleFrame, frames)));
                 cards.push(card(
                     None,
                     vec![
@@ -658,22 +676,37 @@ impl State {
                 let value =
                     |control, label: &str, text: String| item(control, label, ExportRowKind::Value { text }, true);
                 let fps = project.scenes.get(self.editor.scene_index()).map_or(24, |c| c.fps);
-                cards.push(card(
-                    Some("Project Info"),
-                    vec![
-                        value(C::InfoName, "Name", project.name.clone()),
-                        value(C::InfoResolution, "Resolution", format!("{} x {}px", project.width, project.height)),
-                        value(C::InfoFps, "Frames Per Second", fps.to_string()),
-                        value(C::InfoSize, "Size", crate::settings_api::byte_text(self.project_size())),
-                    ],
-                ));
+                let part = self.export.subset.as_ref();
+                // a part of the project: its name typed (the export's), no size; else the project's
+                let mut info = vec![match part {
+                    Some(_) => item(C::InfoName, "Name", ExportRowKind::Field { text: sheet.name.clone() }, true),
+                    None => value(C::InfoName, "Name", project.name.clone()),
+                }];
+                info.push(value(C::InfoResolution, "Resolution", format!("{} x {}px", project.width, project.height)));
+                info.push(value(C::InfoFps, "Frames Per Second", fps.to_string()));
+                if part.is_none() {
+                    info.push(value(C::InfoSize, "Size", project_size_text(self.project_size())));
+                }
+                cards.push(card(Some("Project Info"), info));
+                // the counts: a part's (it has no scene), else the project's (its own clips, a video's
+                // among them; its sounds but the videos' own)
+                let sounds = |ids: &[Id]| {
+                    ids.iter().filter(|id| project.sounds.iter().any(|s| s.id == **id && s.video.is_none())).count()
+                };
+                let (scenes, clips, videos, audio) = match part {
+                    Some(part) => (0, part.clips.len(), part.videos.len(), sounds(&part.sounds)),
+                    None => {
+                        let all: Vec<Id> = project.sounds.iter().map(|s| s.id).collect();
+                        (project.scenes.len(), project.symbols.len(), project.videos.len(), sounds(&all))
+                    }
+                };
                 cards.push(card(
                     None,
                     vec![
-                        value(C::InfoScenes, "Number of Scenes", project.scenes.len().to_string()),
-                        value(C::InfoClips, "Number of Animation Clips", "0".into()),
-                        value(C::InfoVideoClips, "Number of Video Clips", "0".into()),
-                        value(C::InfoAudioClips, "Number of Audio Clips", project.sounds.len().to_string()),
+                        value(C::InfoScenes, "Number of Scenes", scenes.to_string()),
+                        value(C::InfoClips, "Number of Animation Clips", clips.to_string()),
+                        value(C::InfoVideoClips, "Number of Video Clips", videos.to_string()),
+                        value(C::InfoAudioClips, "Number of Audio Clips", audio.to_string()),
                     ],
                 ));
             }
@@ -891,7 +924,7 @@ impl State {
         let number = text.trim().parse::<i64>().ok().map(|n| n.clamp(0, i64::from(u32::MAX)) as u32);
         let total = self.export_total();
         match control {
-            ExportControl::Name => {
+            ExportControl::Name | ExportControl::InfoName => {
                 let name = text.trim();
                 self.sheet_or_open().name = if name.is_empty() { self.export_default_name() } else { name.to_owned() };
             }
@@ -967,7 +1000,7 @@ impl Session {
         self.with(|st| {
             // a Liquify session's work goes into what is exported
             st.editor.liquify_finish();
-            st.export_open_on(None);
+            st.export_open_on(None, &[]);
         });
     }
 
@@ -975,9 +1008,9 @@ impl Session {
     /// for the interface to show the Export page (false when none was asked for).
     pub fn open_library_export(&self) -> bool {
         self.with(|st| {
-            let Some(clip) = st.editor.take_library_export() else { return false };
+            let Some(asked) = st.editor.take_library_export() else { return false };
             st.editor.liquify_finish();
-            st.export_open_on(clip);
+            st.export_open_on(asked.clip, &asked.picked);
             true
         })
     }
@@ -987,6 +1020,7 @@ impl Session {
         self.with(|st| {
             st.export.sheet = None;
             st.export.clip = None;
+            st.export.subset = None;
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }
@@ -1070,10 +1104,11 @@ impl Session {
         });
     }
 
-    /// The preview's frame drawn `width` × `height` pixels, premultiplied RGBA.
+    /// The preview's frame drawn `width` × `height` pixels, premultiplied RGBA; for a GIF, as the
+    /// GIF shows it (its colours cut by the tab's settings).
     pub fn export_preview(&self, width: u32, height: u32) -> Thumbnail {
         let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        let (project, at, resampling) = self.with(|st| {
+        let (project, at, resampling, gif) = self.with(|st| {
             let frames = st.export_total();
             let single = st.export_prefs.tab.single_frame(st.export_prefs.psd.mode);
             let sheet = st.sheet_or_open();
@@ -1083,12 +1118,17 @@ impl Session {
             let (project, scene) = st.export_source(range);
             let spans = export::spans(&project, range, scene);
             let at = frames::locate(&spans, n);
-            (project.into_owned(), at, st.export_prefs.resampling)
+            let p = &st.export_prefs;
+            let gif = (p.tab == ExportTab::Gif).then(|| p.gif_options());
+            (project.into_owned(), at, p.resampling, gif)
         });
-        let pixels = match at {
+        let mut pixels = match at {
             Some(at) => export::draw(&project, at, w, h, resampling),
             None => vec![0; w as usize * h as usize * 4],
         };
+        if let Some(opts) = gif {
+            pixels = tooncraft_engine::export::gif::as_shown(&pixels, w, opts);
+        }
         Thumbnail { width: w, height: h, pixels }
     }
 
@@ -1105,10 +1145,17 @@ impl Session {
             let sheet = st.sheet_or_open();
             sheet.clamp(frames);
             let sheet = sheet.clone();
-            // the size as shown; a Project export takes the whole project
+            // the size as shown; a Project export takes the whole project, or the Library's part
             let export = ProjectExport { size: Some(st.export_size()), ..st.editor.export };
             let (project, scene) = if st.export_prefs.tab == ExportTab::Project {
-                (st.editor.project.clone(), st.editor.scene_index())
+                match &st.export.subset {
+                    Some(part) => {
+                        let mut cut = st.editor.project.subset_project(part);
+                        cut.name = sheet.name.clone();
+                        (cut, 0)
+                    }
+                    None => (st.editor.project.clone(), st.editor.scene_index()),
+                }
             } else {
                 let (project, scene) = st.export_source(sheet.range);
                 (project.into_owned(), scene)
@@ -1116,9 +1163,17 @@ impl Session {
             (sheet, st.export_prefs, export, project, scene, codecs)
         });
         let project_file = if prefs.tab == ExportTab::Project {
-            let state = self.with(|st| st.editor.edit_state());
-            tooncraft_engine::projfile::write(&project, &state, crate::unix_now())
-                .map_err(|e| ExportError::Write { reason: e.to_string() })?
+            let part = self.with(|st| st.export.subset.is_some());
+            let written = if part {
+                // a part of the project: no scene, the editor's state fresh, the files of what was
+                // left out left out too
+                tooncraft_engine::projfile::write_cleaned(&project, &EditState::default(), crate::unix_now())
+                    .map(|(bytes, _)| bytes)
+            } else {
+                let state = self.with(|st| st.editor.edit_state());
+                tooncraft_engine::projfile::write(&project, &state, crate::unix_now())
+            };
+            written.map_err(|e| ExportError::Write { reason: e.to_string() })?
         } else {
             Vec::new()
         };
@@ -1249,6 +1304,14 @@ impl Session {
     }
 }
 
+/// The Project tab's Size: whole megabytes, or below one whole kilobytes.
+fn project_size_text(bytes: u64) -> String {
+    match bytes >> 20 {
+        0 => format!("{} KB", bytes >> 10),
+        mb => format!("{mb} MB"),
+    }
+}
+
 /// What went wrong, in words to show.
 #[uniffi::export]
 pub fn export_error_text(error: ExportError) -> String {
@@ -1373,11 +1436,20 @@ mod tests {
             row(&page, ExportControl::InfoResolution).unwrap().kind,
             ExportRowKind::Value { text: "200 x 100px".into() }
         );
-        // PSD: every mode exports
+        // PSD: every mode exports; the Range card has frame boxes but in Video Timeline, which
+        // takes the range whole
         s.set_export_tab(ExportTab::Psd);
         for mode in 0..4 {
             s.export_choose(ExportControl::PsdMode, mode);
-            assert!(s.export_page(true).can_export);
+            let page = s.export_page(true);
+            assert!(page.can_export);
+            let range = page.cards.iter().find(|c| c.title.as_deref() == Some("Range")).unwrap();
+            let video = PsdMode::ALL.get(mode as usize) == Some(&PsdMode::VideoTimeline);
+            assert_eq!(range.rows.len(), if video { 1 } else { 2 }, "mode {mode}");
+            assert_eq!(
+                row(&page, ExportControl::FirstFrame).is_none() && row(&page, ExportControl::Frame).is_none(),
+                video
+            );
         }
     }
 
@@ -1505,6 +1577,123 @@ mod tests {
         s.export_close();
         s.export_open();
         assert_eq!(range_chosen(&s.export_page(true)), 1);
+    }
+
+    #[test]
+    fn the_gif_tabs_preview_shows_the_frame_with_the_gifs_colours() {
+        let s = session();
+        s.with(|st| st.editor.project.scenes[0].background = tooncraft_engine::colour::Rgba::new(0.2, 0.5, 0.8, 1.0));
+        s.set_export_tab(ExportTab::Video);
+        let plain = s.export_preview(40, 20);
+        s.set_export_tab(ExportTab::Gif);
+        // at 16 bits the paper's colour is cut to 5, 6 and 5 bits; at 4 bits to 1, 2 and 1
+        for (pos, depth) in [(1.0, 16), (3.0 / 15.0, 4)] {
+            s.export_slider(ExportControl::BitDepth, pos);
+            assert_eq!(s.with(|st| st.export_prefs.gif_bit_depth), depth);
+            let gif = s.export_preview(40, 20);
+            let opts = s.with(|st| st.export_prefs.gif_options());
+            assert_eq!(gif.pixels, tooncraft_engine::export::gif::as_shown(&plain.pixels, 40, opts));
+            assert!(gif.pixels.chunks(4).all(|p| p[3] == 255));
+            if depth == 4 {
+                assert_ne!(gif.pixels, plain.pixels);
+            }
+        }
+    }
+
+    #[test]
+    fn the_librarys_project_export_writes_what_was_checked_and_what_it_needs() {
+        use crate::editor::ClipAction;
+        use tooncraft_engine::geom::Vec2;
+        let s = Session::with_canvas(200, 100, 12);
+        // Rock shows Pebble; Tree stands alone; a sound loose in the Library
+        let (rock, tree) = s.with(|st| {
+            let p = &mut st.editor.project;
+            let (rock, pebble, tree) = (
+                p.new_clip("Rock", (80, 40), 12),
+                p.new_clip("Pebble", (10, 10), 12),
+                p.new_clip("Tree", (50, 50), 12),
+            );
+            let mut d = p.new_drawing(1, 2);
+            d.layers.push(p.new_symbol_layer("Pebble", pebble, Vec2::ZERO));
+            p.symbols[0].clip.layers[0].drawings.push(d);
+            let hum = p.new_id();
+            p.sounds.push(tooncraft_engine::audio::Sound::new(
+                hum,
+                "Hum",
+                tooncraft_engine::audio::SoundType::Wav,
+                vec![0; 8],
+            ));
+            (rock, tree)
+        });
+        let counts = |page: &ExportPage| -> Vec<String> {
+            [
+                ExportControl::InfoScenes,
+                ExportControl::InfoClips,
+                ExportControl::InfoVideoClips,
+                ExportControl::InfoAudioClips,
+            ]
+            .iter()
+            .map(|c| match &row(page, *c).unwrap().kind {
+                ExportRowKind::Value { text } => text.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+        };
+        // the whole project: its name shown, its size, its scenes, clips and sounds counted
+        s.export_open();
+        s.set_export_tab(ExportTab::Project);
+        let page = s.export_page(true);
+        assert!(matches!(&row(&page, ExportControl::InfoName).unwrap().kind, ExportRowKind::Value { .. }));
+        let size = row(&page, ExportControl::InfoSize).unwrap();
+        assert!(matches!(&size.kind, ExportRowKind::Value { text } if text.ends_with(" KB")), "{size:?}");
+        assert_eq!(counts(&page), ["1", "3", "0", "1"]);
+        s.export_close();
+        // Rock checked: the part is Rock with Pebble, its name typed, no size, no scene
+        s.open_clip_library();
+        s.library_long_press(rock);
+        assert!(s.library_action(ClipAction::Export));
+        assert!(s.open_library_export());
+        let page = s.export_page(true);
+        assert_eq!(row(&page, ExportControl::InfoName).unwrap().kind, ExportRowKind::Field { text: "Rock".into() });
+        assert!(row(&page, ExportControl::InfoSize).is_none());
+        assert_eq!(counts(&page), ["0", "2", "0", "0"]);
+        s.export_text(ExportControl::InfoName, "Stones".into());
+        assert_eq!(
+            row(&s.export_page(true), ExportControl::InfoName).unwrap().kind,
+            ExportRowKind::Field { text: "Stones".into() }
+        );
+        let dir = folder("part");
+        s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        s.export_step().unwrap();
+        let r = s.export_finish().unwrap();
+        assert_eq!(r.file_name, "Stones.tsproj");
+        let opened = tooncraft_engine::projfile::read(&std::fs::read(&r.path).unwrap()).unwrap();
+        let mut names: Vec<String> = opened.project.symbols.iter().map(|s| s.clip.name.clone()).collect();
+        names.sort();
+        assert_eq!((opened.project.name.as_str(), opened.project.scenes.len()), ("Stones", 0));
+        assert_eq!(names, ["Pebble", "Rock"]);
+        assert!(opened.project.sounds.is_empty());
+        // opened, it gets an empty scene of its own
+        let other = Session::with_canvas(64, 64, 24);
+        assert!(other.open_project_file(std::fs::read(&r.path).unwrap()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        other.with(|st| {
+            assert_eq!(st.editor.project.scenes.len(), 1);
+            assert_eq!(st.editor.project.scenes[0].name, "Scene 1");
+            assert_eq!(st.editor.project.scenes[0].fps, 12);
+        });
+        s.export_close();
+        // the menu's Export: the whole project again; Tree checked with Rock: three clips
+        s.export_open();
+        s.set_export_tab(ExportTab::Project);
+        assert!(row(&s.export_page(true), ExportControl::InfoSize).is_some());
+        s.export_close();
+        s.open_clip_library();
+        s.library_long_press(rock);
+        s.library_long_press(tree);
+        assert!(s.library_action(ClipAction::Export));
+        assert!(s.open_library_export());
+        assert_eq!(counts(&s.export_page(true)), ["0", "3", "0", "0"]);
     }
 
     #[test]

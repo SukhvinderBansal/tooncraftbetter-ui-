@@ -2718,7 +2718,7 @@ impl<'a> Writer<'a> {
             patch.set("re", resolution(p.width, p.height));
         }
         if !patch.has("fr") {
-            patch.settle("fr", json!(p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps)));
+            patch.settle("fr", json!(project_fps(p)));
         }
         if !patch.has("cD") {
             patch.settle("cD", json!(self.created));
@@ -2772,7 +2772,7 @@ impl<'a> Writer<'a> {
         minutes: u32,
     ) -> Vec<u8> {
         let p = self.p;
-        let fps = p.scenes.first().map_or(crate::project::DEFAULT_FPS, |c| c.fps);
+        let fps = project_fps(p);
         let mut record = json!({
             "v": 1,
             "id": self.ids.project,
@@ -3093,6 +3093,12 @@ impl<'a> Writer<'a> {
         }
         Ok((zip.finish(), self.dropped))
     }
+}
+
+/// The project's frame rate: its first scene's, else (a part of a project, with no scene) its
+/// first clip's.
+fn project_fps(p: &Project) -> u32 {
+    p.scenes.first().or_else(|| p.symbols.first().map(|s| &s.clip)).map_or(crate::project::DEFAULT_FPS, |c| c.fps)
 }
 
 /// A scene's thumbnail size: its canvas fitted into [`THUMBNAIL`] square.

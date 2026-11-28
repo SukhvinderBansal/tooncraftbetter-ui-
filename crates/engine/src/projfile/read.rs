@@ -2697,7 +2697,9 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             Err(ClipError::Damaged) => r.skip("damaged scene"),
         }
     }
-    if r.project.scenes.is_empty() {
+    // a file listing no scene (a part of a project the Library exported) has none; one whose scenes
+    // couldn't be read is damaged
+    if r.project.scenes.is_empty() && !head.scenes.is_empty() {
         return Err(if newer {
             Error::Unsupported("its scenes are from a newer version".into())
         } else {

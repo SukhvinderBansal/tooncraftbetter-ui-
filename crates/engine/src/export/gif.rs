@@ -79,6 +79,43 @@ fn cook(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> Cooked {
     Cooked { values, bits: (rb, gb, bb), transparent }
 }
 
+/// `rgba` (`width` across) cut from `depth` bits down a bit at a time until the colours it uses
+/// fit in a table beside its transparent entry; how many colours it uses.
+fn cut(rgba: &[u8], width: usize, mut depth: usize, opts: &GifOptions) -> (Cooked, usize) {
+    loop {
+        let cooked = cook(rgba, width, depth, opts);
+        let mut used = std::collections::HashSet::new();
+        for &v in &cooked.values {
+            used.insert(v);
+        }
+        let colours = used.iter().filter(|&&v| v != cooked.transparent).count();
+        if colours < 256 || depth <= 1 {
+            return (cooked, colours);
+        }
+        depth -= 1;
+    }
+}
+
+/// `rgba` (premultiplied, `width` across) as a GIF of `opts` shows it as its first frame: its
+/// colours cut as the export cuts them, the pixels under the threshold clear, the rest opaque.
+pub fn as_shown(rgba: &[u8], width: u32, opts: GifOptions) -> Vec<u8> {
+    let opts = GifOptions { bit_depth: opts.bit_depth.clamp(1, 16), ..opts };
+    let (cooked, _) = cut(rgba, width.max(1) as usize, opts.bit_depth as usize, &opts);
+    let (rb, gb, bb) = cooked.bits;
+    cooked
+        .values
+        .iter()
+        .flat_map(|&v| {
+            if v == cooked.transparent {
+                [0, 0, 0, 0]
+            } else {
+                let (r, g, b) = (v & ((1 << rb) - 1), (v >> rb) & ((1 << gb) - 1), v >> (rb + gb));
+                [widen(r, rb), widen(g, gb), widen(b, bb), 255]
+            }
+        })
+        .collect()
+}
+
 /// A channel's `bits`-bit level stretched back to 8 bits by repeating its bits (four times over,
 /// so a one-bit level of 1 is 240).
 fn widen(level: u32, bits: u32) -> u8 {
@@ -158,20 +195,7 @@ impl<W: Write> GifWriter<W> {
         if let Some((prev, count)) = &self.previous {
             depth = depth.min(prev.total() as usize + 160 / (*count).max(1));
         }
-        let mut cooked;
-        let mut colours;
-        loop {
-            cooked = cook(&px, w, depth, &self.opts);
-            let mut used = std::collections::HashSet::new();
-            for &v in &cooked.values {
-                used.insert(v);
-            }
-            colours = used.iter().filter(|&&v| v != cooked.transparent).count();
-            if colours < 256 || depth <= 1 {
-                break;
-            }
-            depth -= 1;
-        }
+        let (cooked, colours) = cut(&px, w, depth, &self.opts);
         // the table: transparent first, then each colour used, in the order of its value
         let mut used: Vec<u32> = cooked.values.iter().copied().filter(|&v| v != cooked.transparent).collect();
         used.sort_unstable();
@@ -428,6 +452,42 @@ mod tests {
                 b => panic!("unexpected block {b:#x}"),
             }
         }
+    }
+
+    #[test]
+    fn a_frame_as_shown_is_the_first_frame_the_gif_shows() {
+        // a gradient over 64 × 4 with a clear corner, cut to 4 bits, dithered or not
+        let (w, h) = (64u32, 4u32);
+        let mut px = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let a = if x < 2 && y < 2 { 0 } else { 255 };
+                px.extend_from_slice(&[(x * 4) as u8, (255 - x * 3) as u8, (y * 60) as u8, a]);
+            }
+        }
+        for dithering in [false, true] {
+            let opts = GifOptions { bit_depth: 4, dithering, alpha_threshold: 128 };
+            let shown = as_shown(&px, w, opts);
+            let mut gif = GifWriter::new(Vec::new(), w, h, opts).unwrap();
+            gif.frame(&px, 0.1).unwrap();
+            let frames = read(&gif.finish().unwrap());
+            let want: Vec<u8> =
+                frames[0].2.iter().flat_map(|c| c.map_or([0, 0, 0, 0], |[r, g, b]| [r, g, b, 255])).collect();
+            assert_eq!(shown, want, "dithering {dithering}");
+            let mut colours: Vec<&[u8]> = shown.chunks(4).filter(|p| p[3] == 255).collect();
+            colours.sort_unstable();
+            colours.dedup();
+            assert!(colours.len() <= 16, "{}", colours.len());
+            assert_eq!(&shown[..4], &[0, 0, 0, 0]);
+        }
+        // many colours at 16 bits come down until they fit the table
+        let noise: Vec<u8> =
+            (0..64u32 * 64).flat_map(|i| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, 255]).collect();
+        let shown = as_shown(&noise, 64, GifOptions { bit_depth: 16, dithering: false, alpha_threshold: 1 });
+        let mut colours: Vec<&[u8]> = shown.chunks(4).collect();
+        colours.sort_unstable();
+        colours.dedup();
+        assert!(colours.len() < 256, "{}", colours.len());
     }
 
     #[test]

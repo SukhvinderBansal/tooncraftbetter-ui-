@@ -336,6 +336,15 @@ fn pick<T: Copy + Default>(all: &[T], i: Option<i64>) -> Option<T> {
 }
 
 impl ExportPrefs {
+    /// The GIF tab's settings as the GIF's own.
+    pub fn gif_options(&self) -> GifOptions {
+        GifOptions {
+            bit_depth: self.gif_bit_depth,
+            dithering: self.dithering,
+            alpha_threshold: (self.gif_threshold * 255.0) as u8,
+        }
+    }
+
     /// From the settings file's `export` object, leniently.
     pub fn from_json(v: &Value) -> ExportPrefs {
         let d = ExportPrefs::default();
@@ -824,11 +833,12 @@ impl ExportJob {
         let stem = file_name(&sheet.name);
         let spans = spans(s.project, sheet.range, s.scene);
         let total = frames::total(&spans);
-        if total == 0 {
+        // a project file needs no frames (a part of a project has no scene)
+        if total == 0 && p.tab != ExportTab::Project {
             return Err(ExportError::Nothing);
         }
         let (mut width, mut height) = export_size(s.project, s.export);
-        let (first, last) = (sheet.first.clamp(1, total), sheet.last.clamp(1, total));
+        let (first, last) = (sheet.first.clamp(1, total.max(1)), sheet.last.clamp(1, total.max(1)));
         let rate = frames::rate(s.project, &spans);
         let at = |n: u32| frames::locate(&spans, n);
         let mut steps = Vec::new();
@@ -865,11 +875,7 @@ impl ExportJob {
                     .map(Step::Frame)
                     .collect();
                 let path = folder.join(format!("{stem}.gif"));
-                let opts = GifOptions {
-                    bit_depth: p.gif_bit_depth,
-                    dithering: p.dithering,
-                    alpha_threshold: (p.gif_threshold * 255.0) as u8,
-                };
+                let opts = p.gif_options();
                 let gif = GifWriter::new(BufWriter::new(File::create(&path)?), width, height, opts)?;
                 (
                     Output::Gif(Some(gif)),

@@ -43,6 +43,7 @@ pub mod raster;
 pub mod selection;
 pub mod separate;
 pub mod smudge;
+pub mod subset;
 pub mod svg;
 pub mod symbol;
 pub mod text;

@@ -191,8 +191,17 @@ pub(crate) struct LibraryState {
     pub open: Vec<Id>,
     pub drag: Option<Drag>,
     pub notice: Option<String>,
-    /// Export was asked for: the clip the Export page is to open on (none: the open clip).
-    pub export: Option<Option<Id>>,
+    /// Export was asked for.
+    pub export: Option<LibraryExport>,
+}
+
+/// What the Library's Export hands the Export page: the clip it opens on (none: the open clip) and
+/// what was checked (clips, videos and sounds, folders), which the Project tab writes as a project
+/// of its own with what it needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryExport {
+    pub clip: Option<Id>,
+    pub picked: Vec<FolderItem>,
 }
 
 impl Default for LibraryState {
@@ -733,15 +742,17 @@ impl Editor {
                 false
             }
             ClipAction::Export => {
-                self.clip_library.export = Some(one.filter(|id| self.project.symbol(*id).is_some()));
+                let picked = checked.iter().filter_map(|id| self.library_item(*id)).collect();
+                let clip = one.filter(|id| self.project.symbol(*id).is_some());
+                self.clip_library.export = Some(LibraryExport { clip, picked });
                 true
             }
             ClipAction::Rename => false,
         }
     }
 
-    /// The Export the Library asked for, taken: the clip it is to open on (none: the open clip).
-    pub fn take_library_export(&mut self) -> Option<Option<Id>> {
+    /// The Export the Library asked for, taken.
+    pub fn take_library_export(&mut self) -> Option<LibraryExport> {
         self.clip_library.export.take()
     }
 
@@ -1088,7 +1099,8 @@ mod tests {
         assert!(enabled(&e, ClipAction::Insert) && enabled(&e, ClipAction::Edit) && enabled(&e, ClipAction::Export));
         // Export closes the Library for the Export page, on the clip checked
         assert!(e.library_action(ClipAction::Export));
-        assert_eq!(e.take_library_export(), Some(Some(id)));
+        let asked = e.take_library_export().unwrap();
+        assert_eq!((asked.clip, asked.picked), (Some(id), vec![FolderItem::Clip(id)]));
         assert_eq!(e.take_library_export(), None);
         assert!(!e.clip_library().selecting);
         e.library_long_press(id);

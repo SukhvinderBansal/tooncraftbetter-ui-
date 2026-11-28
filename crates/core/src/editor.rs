@@ -4011,6 +4011,12 @@ impl Editor {
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         self.project = project;
+        // a project with no scene (a part of one the Library exported) opens on a new empty one
+        if self.project.scenes.is_empty() {
+            let fps = self.project.symbols.first().map_or(tooncraft_engine::project::DEFAULT_FPS, |s| s.clip.fps);
+            let scene = self.project.new_empty_scene("Scene 1", fps);
+            self.project.scenes.push(scene);
+        }
         self.migrate_asking = false;
         self.origins.clear();
         self.entered.clear();

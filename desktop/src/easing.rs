@@ -1,5 +1,6 @@
-//! The easing popover in egui: the picked key's curve kind, its graph with the custom curve's
-//! points, the mode segments and the settings card. What each control does is the core's.
+//! The easing popover in egui: the picked key's curve kind (a tap on the chosen one opens its menu:
+//! Set as Default, Copy, Paste), its graph with the custom curve's points, the mode segments and
+//! the settings card (the custom curve's Allow Overshoot). What each control does is the core's.
 
 use crate::ui::theme;
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -12,6 +13,11 @@ const LIST_W: f32 = 148.0;
 const GRAPH_W: f32 = 335.0;
 const CARD_W: f32 = 235.0;
 const HEIGHT: f32 = 321.0;
+/// The kinds' menu: its width (the reference's actions popover's), and each row's height (ours).
+const MENU_W: f32 = 200.0;
+const MENU_ROW: f32 = 44.0;
+/// The custom curve's Allow Overshoot row.
+const SWITCH_ROW: f32 = 40.0;
 
 /// Shows the popover above `anchor` (the curves button's top middle); returns its card, or none
 /// when no key is picked any more.
@@ -38,6 +44,9 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
     }
     offset = offset.clamp(0.0, (kinds.len() as f32 * 30.0 - list.height()).max(0.0));
     ui.data_mut(|d| d.insert_temp(id, offset));
+    // the menu a tap on the chosen kind opens, where it opened (none: shut)
+    let menu_id = ui.scope_id().with("easing menu");
+    let mut menu: Option<Pos2> = ui.data(|d| d.get_temp(menu_id)).flatten();
     for (i, name) in kinds.iter().enumerate() {
         let row =
             Rect::from_min_size(pos2(list.left(), list.top() + i as f32 * 30.0 - offset), vec2(list.width(), 30.0));
@@ -57,7 +66,12 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         );
         let hit = row.intersect(list);
         if hit.height() > 0.0 && ui.interact(hit, ui.scope_id().with(("easing kind", i)), Sense::click()).clicked() {
-            session.set_easing_kind(i as u32);
+            if chosen {
+                menu = if menu.is_some() { None } else { Some(pos2(row.right() + 6.0, row.top())) };
+            } else {
+                session.set_easing_kind(i as u32);
+                menu = None;
+            }
         }
     }
     let mut x = r.left() + LIST_W;
@@ -73,8 +87,48 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         }
         x += GRAPH_W;
     }
-    card(ui, session, &p, Rect::from_min_size(pos2(x + 5.0, r.top() + 22.0), vec2(CARD_W - 19.0, 206.0)), &view);
+    let card_h = if view.is_custom { 206.0 + SWITCH_ROW } else { 206.0 };
+    card(ui, session, &p, Rect::from_min_size(pos2(x + 5.0, r.top() + 22.0), vec2(CARD_W - 19.0, card_h)), &view);
+    if let Some(at) = menu {
+        menu = kinds_menu(ui, session, at);
+    }
+    ui.data_mut(|d| d.insert_temp(menu_id, menu));
     Some(r)
+}
+
+/// The chosen kind's menu at `at` (its top left): Set as Default, Copy, Paste as the core offers
+/// them. Stays open (its place) until a row is picked or a press lands outside it.
+fn kinds_menu(ui: &mut Ui, session: &Session, at: Pos2) -> Option<Pos2> {
+    let items = session.easing_menu();
+    let r = Rect::from_min_size(at, vec2(MENU_W, MENU_ROW * items.len() as f32));
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("easing menu card"));
+    let p = ui.ctx().layer_painter(layer);
+    popover_card(&p, r);
+    for (k, a) in items.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(r.left(), r.top() + k as f32 * MENU_ROW), vec2(r.width(), MENU_ROW));
+        if k > 0 {
+            p.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0, c(theme().separator)));
+        }
+        p.text(
+            pos2(row.left() + 16.0, row.center().y),
+            Align2::LEFT_CENTER,
+            tooncraft_core::easing_action_label(*a),
+            FontId::proportional(16.0),
+            c(theme().foreground),
+        );
+        let hit = egui::Area::new(ui.scope_id().with(("easing menu row", k)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(row.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()))
+            .inner;
+        if hit.clicked() {
+            session.easing_action(*a);
+            return None;
+        }
+    }
+    let pressed_outside =
+        ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q)));
+    if pressed_outside { None } else { Some(at) }
 }
 
 /// The curve's square: its grid and edge, the curve, its end points, and the custom curve's two
@@ -122,7 +176,7 @@ fn graph(ui: &mut Ui, session: &Session, p: &egui::Painter, sq: Rect, view: &Eas
             && let Some(m) = response.interact_pointer_pos()
         {
             let (tx, ty) = ((m.x - sq.left()) / sq.width(), (sq.bottom() - m.y) / sq.height());
-            let overshoot = false;
+            let overshoot = view.overshoot;
             if i == 0 {
                 session.set_easing_controls(tx, ty, x2, y2, overshoot);
             } else {
@@ -136,6 +190,26 @@ fn graph(ui: &mut Ui, session: &Session, p: &egui::Painter, sq: Rect, view: &Eas
 fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &EasingView) {
     p.rect_filled(r, 10.0, c(theme().row));
     let mut y = r.top() + 14.0;
+    // the custom curve's Allow Overshoot first
+    if view.is_custom {
+        let line = Rect::from_min_size(pos2(r.left(), y - 6.0), vec2(r.width(), SWITCH_ROW));
+        p.text(
+            pos2(line.left() + 14.0, line.center().y),
+            Align2::LEFT_CENTER,
+            "Allow Overshoot",
+            FontId::proportional(16.0),
+            c(theme().foreground),
+        );
+        let sw = Rect::from_min_size(pos2(line.right() - 14.0 - 51.0, line.center().y - 15.5), vec2(51.0, 31.0));
+        let round = sw.height() / 2.0;
+        p.rect_filled(sw, round, c(if view.overshoot { theme().accent1 } else { theme().toggle_off }));
+        let kx = if view.overshoot { sw.right() - round } else { sw.left() + round };
+        p.circle_filled(pos2(kx, sw.center().y), round - 2.0, egui::Color32::WHITE);
+        if ui.interact(sw, ui.scope_id().with("easing overshoot"), Sense::click()).clicked() {
+            session.set_easing_overshoot(!view.overshoot);
+        }
+        y += SWITCH_ROW;
+    }
     let mut row = |label: &str, shown: String, t: f32, setting: EasingSetting, most: f32, whole: bool| {
         p.text(
             pos2(r.left() + 14.0, y + 8.0),

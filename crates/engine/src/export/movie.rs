@@ -1,12 +1,13 @@
-//! MP4 and QuickTime movies around H.264 video, with an AAC sound track when there is sound:
-//! written from the access units the encoders hand out (the pictures in decoding order, each with
-//! its presentation time; the sound's in order, 1024 frames each), and read back for their samples
-//! (to rewrap a movie a system's writer made).
+//! MP4 and QuickTime movies around H.264 video (or, in a QuickTime movie, ProRes 4444 with its
+//! alpha), with an AAC sound track when there is sound: written from the access units the encoders
+//! hand out (the pictures in decoding order, each with its presentation time; the sound's in order,
+//! 1024 frames each), and read back for their samples (to rewrap a movie a system's writer made).
 //!
 //! The video is tagged with BT.709 primaries and matrix and the sRGB transfer, in the video range.
-//! Units come in the byte-stream form (start codes) or already length-prefixed; parameter sets
-//! go in the sample description, delimiters are left out. The sound's description carries the
-//! encoder's own setup (its AudioSpecificConfig).
+//! H.264 units come in the byte-stream form (start codes) or already length-prefixed; parameter
+//! sets go in the sample description, delimiters are left out. A ProRes picture is a sample as it
+//! is, every one a key frame. The sound's description carries the encoder's own setup (its
+//! AudioSpecificConfig).
 
 use std::io::{self, Seek, SeekFrom, Write};
 
@@ -32,6 +33,15 @@ impl Container {
             Container::QuickTime => "video/quicktime",
         }
     }
+}
+
+/// A movie's video codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    /// ProRes 4444 with alpha (`ap4h`), QuickTime movies only.
+    ProRes4444,
 }
 
 /// The colour tags: BT.709 primaries, the sRGB transfer, the BT.709 matrix.
@@ -108,10 +118,11 @@ pub struct AudioTrack {
     pub samples: Vec<Vec<u8>>,
 }
 
-/// Writes a movie of one H.264 track, and an AAC one beside it when given.
+/// Writes a movie of one video track, and an AAC one beside it when given.
 pub struct MovieWriter<W: Write + Seek> {
     out: W,
     container: Container,
+    codec: VideoCodec,
     width: u32,
     height: u32,
     /// Ticks a second, and a frame's ticks.
@@ -254,8 +265,20 @@ fn matrix() -> Vec<u8> {
 }
 
 impl<W: Write + Seek> MovieWriter<W> {
-    /// Starts a movie of `width` × `height` frames, `fps` a second.
-    pub fn new(mut out: W, container: Container, width: u32, height: u32, fps: u32) -> io::Result<MovieWriter<W>> {
+    /// Starts an H.264 movie of `width` × `height` frames, `fps` a second.
+    pub fn new(out: W, container: Container, width: u32, height: u32, fps: u32) -> io::Result<MovieWriter<W>> {
+        MovieWriter::with_codec(out, container, VideoCodec::H264, width, height, fps)
+    }
+
+    /// Starts a movie of `codec`, `width` × `height` frames, `fps` a second.
+    pub fn with_codec(
+        mut out: W,
+        container: Container,
+        codec: VideoCodec,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> io::Result<MovieWriter<W>> {
         let fps = fps.clamp(1, 1000);
         let ftyp = match container {
             Container::Mp4 => {
@@ -282,6 +305,7 @@ impl<W: Write + Seek> MovieWriter<W> {
         Ok(MovieWriter {
             out,
             container,
+            codec,
             width,
             height,
             timescale: fps * 1000,
@@ -346,6 +370,18 @@ impl<W: Write + Seek> MovieWriter<W> {
     /// Adds an access unit of length-prefixed units, as [`MovieWriter::sample`].
     pub fn sample_prefixed(&mut self, data: &[u8], pts_us: i64, key: bool) -> io::Result<()> {
         self.sample_units(&prefixed_units(data), pts_us, key)
+    }
+
+    /// Adds a whole picture (a ProRes frame) shown at `pts_us` microseconds, a key frame.
+    pub fn frame(&mut self, data: &[u8], pts_us: i64) -> io::Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.out.write_all(data)?;
+        let pts = (pts_us as f64 * f64::from(self.timescale) / 1e6).round() as i64;
+        self.samples.push(Sample { offset: self.pos, size: data.len() as u32, pts, key: true });
+        self.pos += data.len() as u64;
+        Ok(())
     }
 
     fn sample_units(&mut self, units: &[&[u8]], pts_us: i64, key: bool) -> io::Result<()> {
@@ -677,9 +713,54 @@ impl<W: Write + Seek> MovieWriter<W> {
         full(b"stsd", 0, 0, &stsd)
     }
 
-    /// The sample description: an `avc1` entry with its parameter sets and colour tags.
-    fn stsd(&self) -> Vec<u8> {
+    /// The colour tags' box.
+    fn colr(&self) -> Vec<u8> {
         let qt = self.container == Container::QuickTime;
+        let mut colr = if qt { b"nclc".to_vec() } else { b"nclx".to_vec() };
+        colr.extend_from_slice(&be16(PRIMARIES));
+        colr.extend_from_slice(&be16(TRANSFER));
+        colr.extend_from_slice(&be16(MATRIX));
+        if !qt {
+            colr.push(0); // the video range
+        }
+        boxed(b"colr", &colr)
+    }
+
+    /// A visual sample entry's fields up to its extensions: the size, 72 dpi, one frame a sample,
+    /// the compressor's `name`, the `depth`.
+    fn visual_entry(&self, name: &[u8], depth: u16) -> Vec<u8> {
+        let mut e = vec![0; 6];
+        e.extend_from_slice(&be16(1));
+        e.extend_from_slice(&[0; 16]);
+        e.extend_from_slice(&be16(self.width.min(0xFFFF) as u16));
+        e.extend_from_slice(&be16(self.height.min(0xFFFF) as u16));
+        e.extend_from_slice(&be32(0x0048_0000));
+        e.extend_from_slice(&be32(0x0048_0000));
+        e.extend_from_slice(&be32(0));
+        e.extend_from_slice(&be16(1));
+        let name = name.get(..name.len().min(31)).unwrap_or(&[]);
+        let mut field = [0u8; 32];
+        if let Some(slot) = field.get_mut(..1 + name.len()) {
+            slot.copy_from_slice(&[&[name.len() as u8][..], name].concat());
+        }
+        e.extend_from_slice(&field);
+        e.extend_from_slice(&be16(depth));
+        e.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        e
+    }
+
+    /// The sample description: an `avc1` entry with its parameter sets and colour tags, or an
+    /// `ap4h` entry of 32 bits (with alpha), its colour tags and progressive fields.
+    fn stsd(&self) -> Vec<u8> {
+        if self.codec == VideoCodec::ProRes4444 {
+            let mut e = self.visual_entry(b"", 0x20);
+            e.extend_from_slice(&self.colr());
+            e.extend_from_slice(&boxed(b"fiel", &[1, 0]));
+            e.extend_from_slice(&boxed(b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1]));
+            let mut stsd = be32(1).to_vec();
+            stsd.extend_from_slice(&boxed(b"ap4h", &e));
+            return full(b"stsd", 0, 0, &stsd);
+        }
         let sps = self.sps.clone().unwrap_or_default();
         let pps = self.pps.clone().unwrap_or_default();
         let mut avcc = vec![1, sps.get(1).copied().unwrap_or(66), sps.get(2).copied().unwrap_or(0)];
@@ -691,32 +772,9 @@ impl<W: Write + Seek> MovieWriter<W> {
         avcc.push(1);
         avcc.extend_from_slice(&be16(pps.len() as u16));
         avcc.extend_from_slice(&pps);
-        let mut colr = if qt { b"nclc".to_vec() } else { b"nclx".to_vec() };
-        colr.extend_from_slice(&be16(PRIMARIES));
-        colr.extend_from_slice(&be16(TRANSFER));
-        colr.extend_from_slice(&be16(MATRIX));
-        if !qt {
-            colr.push(0); // the video range
-        }
-        let mut e = vec![0; 6];
-        e.extend_from_slice(&be16(1));
-        e.extend_from_slice(&[0; 16]);
-        e.extend_from_slice(&be16(self.width.min(0xFFFF) as u16));
-        e.extend_from_slice(&be16(self.height.min(0xFFFF) as u16));
-        e.extend_from_slice(&be32(0x0048_0000));
-        e.extend_from_slice(&be32(0x0048_0000));
-        e.extend_from_slice(&be32(0));
-        e.extend_from_slice(&be16(1));
-        let mut name = [0u8; 32];
-        let label = b"H.264";
-        if let Some(slot) = name.get_mut(..1 + label.len()) {
-            slot.copy_from_slice(&[&[label.len() as u8][..], label].concat());
-        }
-        e.extend_from_slice(&name);
-        e.extend_from_slice(&be16(0x18));
-        e.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        let mut e = self.visual_entry(b"H.264", 0x18);
         e.extend_from_slice(&boxed(b"avcC", &avcc));
-        e.extend_from_slice(&boxed(b"colr", &colr));
+        e.extend_from_slice(&self.colr());
         e.extend_from_slice(&boxed(b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1]));
         let mut stsd = be32(1).to_vec();
         stsd.extend_from_slice(&boxed(b"avc1", &e));
@@ -835,20 +893,128 @@ pub fn read_audio_track(file: &[u8]) -> Option<AudioTrack> {
     None
 }
 
-/// Reads the first H.264 track of the movie in `file`.
-pub fn read_track(file: &[u8]) -> Option<Track> {
-    let moov = child(file, b"moov")?;
+/// A movie's first video track as read: its sample entry's kind, size and depth, and its samples
+/// in decoding order (each with its presentation time in microseconds and whether it is a key frame).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoTrack {
+    pub kind: [u8; 4],
+    pub width: u32,
+    pub height: u32,
+    pub depth: u16,
+    pub samples: Vec<(Vec<u8>, i64, bool)>,
+}
+
+/// The samples of track `trak` (its sample table `stbl`, its media's `timescale`) in `file`: each
+/// with its presentation time in microseconds and whether it is a key frame.
+fn samples_of(file: &[u8], trak: &[u8], stbl: &[u8], timescale: u32) -> Option<Vec<(Vec<u8>, i64, bool)>> {
+    let stsz = child(stbl, b"stsz")?;
+    let fixed = u32_at(stsz, 4)?;
+    let count = u32_at(stsz, 8)? as usize;
+    let sizes: Vec<u32> =
+        if fixed != 0 { vec![fixed; count] } else { (0..count).filter_map(|i| u32_at(stsz, 12 + i * 4)).collect() };
+    let offsets: Vec<u64> = if let Some(co) = child(stbl, b"stco") {
+        table(co, 0, 4).iter().filter_map(|b| u32_at(b, 0)).map(u64::from).collect()
+    } else {
+        table(child(stbl, b"co64")?, 0, 8)
+            .iter()
+            .filter_map(|b| <[u8; 8]>::try_from(*b).ok().map(u64::from_be_bytes))
+            .collect()
+    };
+    let stsc: Vec<(u32, u32)> =
+        table(child(stbl, b"stsc")?, 0, 12).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)?))).collect();
+    let steps: Vec<(u32, u32)> =
+        table(child(stbl, b"stts")?, 0, 8).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)?))).collect();
+    let shifts: Vec<(u32, i32)> = child(stbl, b"ctts")
+        .map(|c| table(c, 0, 8).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)? as i32))).collect())
+        .unwrap_or_default();
+    let keys: Option<Vec<u32>> =
+        child(stbl, b"stss").map(|s| table(s, 0, 4).iter().filter_map(|b| u32_at(b, 0)).collect());
+    // each sample's place: through the chunks, as many as each run of chunks holds
+    let mut places = Vec::with_capacity(count);
+    for (c, &offset) in offsets.iter().enumerate() {
+        let chunk = c as u32 + 1;
+        let per = stsc.iter().rev().find(|(first, _)| *first <= chunk).map_or(1, |(_, n)| *n);
+        let mut at = offset;
+        for _ in 0..per {
+            let Some(&size) = sizes.get(places.len()) else { break };
+            places.push((at, size));
+            at += u64::from(size);
+        }
+    }
+    let mut dts = Vec::with_capacity(count);
+    let mut t = 0i64;
+    for (n, step) in &steps {
+        for _ in 0..*n {
+            dts.push(t);
+            t += i64::from(*step);
+        }
+    }
+    let mut shift = Vec::with_capacity(count);
+    for (n, s) in &shifts {
+        shift.extend(std::iter::repeat_n(i64::from(*s), *n as usize));
+    }
+    // an edit starting later in the media shows from there
+    let start = child(trak, b"edts")
+        .and_then(|e| child(e, b"elst"))
+        .and_then(|l| table(l, 0, 12).first().and_then(|b| u32_at(b, 4)))
+        .map_or(0, |t| i64::from(t as i32).max(0));
+    let mut samples = Vec::with_capacity(count);
+    for (i, (at, size)) in places.iter().enumerate() {
+        let data = file.get(*at as usize..*at as usize + *size as usize)?.to_vec();
+        let pts = dts.get(i).copied().unwrap_or(0) + shift.get(i).copied().unwrap_or(0) - start;
+        let us = (pts as f64 * 1e6 / f64::from(timescale)).round() as i64;
+        let key = keys.as_ref().is_none_or(|k| k.contains(&(i as u32 + 1)));
+        samples.push((data, us, key));
+    }
+    Some(samples)
+}
+
+/// A video track as found: the track, its sample table, its media's timescale, and its sample
+/// entry's kind and body.
+struct Found<'a> {
+    trak: &'a [u8],
+    stbl: &'a [u8],
+    timescale: u32,
+    kind: [u8; 4],
+    entry: &'a [u8],
+}
+
+/// The video tracks of the movie in `file`, in order.
+fn video_tracks(file: &[u8]) -> Vec<Found<'_>> {
+    let Some(moov) = child(file, b"moov") else { return Vec::new() };
+    let mut out = Vec::new();
     for (kind, trak) in children(moov) {
         if &kind != b"trak" {
             continue;
         }
-        let mdia = child(trak, b"mdia")?;
-        let timescale = u32_at(child(mdia, b"mdhd")?, 12)?.max(1);
-        let stbl = child(child(mdia, b"minf")?, b"stbl")?;
-        let stsd = child(stbl, b"stsd")?;
-        let entry = stsd.get(8..)?;
-        let (k, avc1) = children(entry).into_iter().next()?;
-        if &k != b"avc1" {
+        let Some(mdia) = child(trak, b"mdia") else { continue };
+        let Some(timescale) = child(mdia, b"mdhd").and_then(|m| u32_at(m, 12)) else { continue };
+        if child(mdia, b"hdlr").and_then(|h| h.get(8..12)) != Some(b"vide") {
+            continue;
+        }
+        let Some(stbl) = child(mdia, b"minf").and_then(|m| child(m, b"stbl")) else { continue };
+        let entry = child(stbl, b"stsd").and_then(|s| s.get(8..)).and_then(|e| children(e).into_iter().next());
+        if let Some((kind, entry)) = entry {
+            out.push(Found { trak, stbl, timescale: timescale.max(1), kind, entry });
+        }
+    }
+    out
+}
+
+/// Reads the first video track of the movie in `file`, whatever its codec.
+pub fn read_video(file: &[u8]) -> Option<VideoTrack> {
+    let Found { trak, stbl, timescale, kind, entry } = video_tracks(file).into_iter().next()?;
+    let width = u32::from(u16::from_be_bytes([*entry.get(24)?, *entry.get(25)?]));
+    let height = u32::from(u16::from_be_bytes([*entry.get(26)?, *entry.get(27)?]));
+    let depth = u16::from_be_bytes([*entry.get(74)?, *entry.get(75)?]);
+    let samples = samples_of(file, trak, stbl, timescale)?;
+    Some(VideoTrack { kind, width, height, depth, samples })
+}
+
+/// Reads the first H.264 track of the movie in `file`.
+pub fn read_track(file: &[u8]) -> Option<Track> {
+    for Found { trak, stbl, timescale, kind, entry: avc1 } in video_tracks(file) {
+        if &kind != b"avc1" {
             continue;
         }
         let width = u32::from(u16::from_be_bytes([*avc1.get(24)?, *avc1.get(25)?]));
@@ -859,65 +1025,7 @@ pub fn read_track(file: &[u8]) -> Option<Track> {
         let pps_at = 8 + sps_len + 1;
         let pps_len = usize::from(u16::from_be_bytes([*avcc.get(pps_at)?, *avcc.get(pps_at + 1)?]));
         let pps = avcc.get(pps_at + 2..pps_at + 2 + pps_len)?.to_vec();
-        let stsz = child(stbl, b"stsz")?;
-        let fixed = u32_at(stsz, 4)?;
-        let count = u32_at(stsz, 8)? as usize;
-        let sizes: Vec<u32> =
-            if fixed != 0 { vec![fixed; count] } else { (0..count).filter_map(|i| u32_at(stsz, 12 + i * 4)).collect() };
-        let offsets: Vec<u64> = if let Some(co) = child(stbl, b"stco") {
-            table(co, 0, 4).iter().filter_map(|b| u32_at(b, 0)).map(u64::from).collect()
-        } else {
-            table(child(stbl, b"co64")?, 0, 8)
-                .iter()
-                .filter_map(|b| <[u8; 8]>::try_from(*b).ok().map(u64::from_be_bytes))
-                .collect()
-        };
-        let stsc: Vec<(u32, u32)> =
-            table(child(stbl, b"stsc")?, 0, 12).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)?))).collect();
-        let steps: Vec<(u32, u32)> =
-            table(child(stbl, b"stts")?, 0, 8).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)?))).collect();
-        let shifts: Vec<(u32, i32)> = child(stbl, b"ctts")
-            .map(|c| table(c, 0, 8).iter().filter_map(|b| Some((u32_at(b, 0)?, u32_at(b, 4)? as i32))).collect())
-            .unwrap_or_default();
-        let keys: Option<Vec<u32>> =
-            child(stbl, b"stss").map(|s| table(s, 0, 4).iter().filter_map(|b| u32_at(b, 0)).collect());
-        // each sample's place: through the chunks, as many as each run of chunks holds
-        let mut places = Vec::with_capacity(count);
-        for (c, &offset) in offsets.iter().enumerate() {
-            let chunk = c as u32 + 1;
-            let per = stsc.iter().rev().find(|(first, _)| *first <= chunk).map_or(1, |(_, n)| *n);
-            let mut at = offset;
-            for _ in 0..per {
-                let Some(&size) = sizes.get(places.len()) else { break };
-                places.push((at, size));
-                at += u64::from(size);
-            }
-        }
-        let mut dts = Vec::with_capacity(count);
-        let mut t = 0i64;
-        for (n, step) in &steps {
-            for _ in 0..*n {
-                dts.push(t);
-                t += i64::from(*step);
-            }
-        }
-        let mut shift = Vec::with_capacity(count);
-        for (n, s) in &shifts {
-            shift.extend(std::iter::repeat_n(i64::from(*s), *n as usize));
-        }
-        // an edit starting later in the media shows from there
-        let start = child(trak, b"edts")
-            .and_then(|e| child(e, b"elst"))
-            .and_then(|l| table(l, 0, 12).first().and_then(|b| u32_at(b, 4)))
-            .map_or(0, |t| i64::from(t as i32).max(0));
-        let mut samples = Vec::with_capacity(count);
-        for (i, (at, size)) in places.iter().enumerate() {
-            let data = file.get(*at as usize..*at as usize + *size as usize)?.to_vec();
-            let pts = dts.get(i).copied().unwrap_or(0) + shift.get(i).copied().unwrap_or(0) - start;
-            let us = (pts as f64 * 1e6 / f64::from(timescale)).round() as i64;
-            let key = keys.as_ref().is_none_or(|k| k.contains(&(i as u32 + 1)));
-            samples.push((data, us, key));
-        }
+        let samples = samples_of(file, trak, stbl, timescale)?;
         return Some(Track { width, height, sps, pps, samples });
     }
     None
@@ -1071,6 +1179,89 @@ mod tests {
         let mut w = MovieWriter::new(Cursor::new(Vec::new()), Container::Mp4, 320, 240, 24).unwrap();
         w.audio_sample(&[1, 2, 3]).unwrap();
         assert!(w.audio_samples.is_empty());
+    }
+
+    /// A premultiplied picture with a soft clear edge on the left and a clear square.
+    fn see_through(w: u32, h: u32, k: u32) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let a = if x < 16 {
+                    (x * 17) as u8
+                } else if (20..30).contains(&x) && (4..14).contains(&y) {
+                    0
+                } else {
+                    255
+                };
+                let c = |v: u32| (v * u32::from(a) / 255) as u8;
+                [c(x * 255 / w), c(y * 255 / h), c((k * 80) % 256), a]
+            })
+            .collect()
+    }
+
+    fn prores_movie(frames: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let mut w =
+            MovieWriter::with_codec(Cursor::new(Vec::new()), Container::QuickTime, VideoCodec::ProRes4444, 64, 32, 24)
+                .unwrap();
+        let pictures: Vec<Vec<u8>> = (0..frames).map(|k| see_through(64, 32, k)).collect();
+        for (i, px) in pictures.iter().enumerate() {
+            w.frame(&super::super::prores::encode(px, 64, 32), i as i64 * 1_000_000 / 24).unwrap();
+        }
+        (pictures, w.finish().unwrap().into_inner())
+    }
+
+    #[test]
+    fn a_prores_movie_holds_whole_key_frames_its_description_saying_alpha() {
+        let (pictures, file) = prores_movie(3);
+        let v = read_video(&file).unwrap();
+        assert_eq!(&v.kind, b"ap4h");
+        assert_eq!((v.width, v.height, v.depth), (64, 32, 32));
+        let times: Vec<i64> = v.samples.iter().map(|s| s.1).collect();
+        assert_eq!(times, vec![0, 41_667, 83_333]);
+        assert!(v.samples.iter().all(|s| s.2 && &s.0[4..8] == b"icpf"));
+        assert!(!file.windows(4).any(|w| w == b"stss"));
+        assert!(read_track(&file).is_none(), "no H.264 track");
+        let at = file.windows(4).position(|w| w == b"colr").unwrap();
+        assert_eq!(&file[at + 4..at + 14], &[b'n', b'c', b'l', b'c', 0, 1, 0, 13, 0, 1]);
+        let at = file.windows(4).position(|w| w == b"fiel").unwrap();
+        assert_eq!(&file[at + 4..at + 6], &[1, 0]);
+        assert_eq!(&file[8..12], b"qt  ");
+        // the first frame decodes with its alpha as it was
+        let first = super::super::prores::decode(&v.samples[0].0).unwrap();
+        let alphas = |px: &[u8]| px.as_chunks::<4>().0.iter().map(|p| p[3]).collect::<Vec<_>>();
+        assert_eq!(alphas(&first.rgba), alphas(&pictures[0]));
+    }
+
+    /// The first frame of `movie` as ffmpeg decodes it (straight RGBA), when ffmpeg is installed.
+    fn ffmpeg_first_frame(movie: &[u8]) -> Option<Vec<u8>> {
+        let dir = std::env::temp_dir().join(format!("tooncraft-prores-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("movie.mov");
+        std::fs::write(&path, movie).unwrap();
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out.ok()?;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        Some(out.stdout)
+    }
+
+    #[test]
+    fn ffmpeg_reads_our_prores_movies_as_we_do() {
+        let (pictures, file) = prores_movie(2);
+        // nothing to check where ffmpeg isn't installed
+        let Some(theirs) = ffmpeg_first_frame(&file) else { return };
+        let ours = super::super::prores::decode(&read_video(&file).unwrap().samples[0].0).unwrap().rgba;
+        assert_eq!(theirs.len(), ours.len());
+        for (i, (a, b)) in theirs.as_chunks::<4>().0.iter().zip(ours.as_chunks::<4>().0).enumerate() {
+            // ffmpeg decodes to 12 bits and converts on its own: a level apart at most
+            assert!(a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 1), "pixel {i}: ffmpeg {a:?}, ours {b:?}");
+            let p = &pictures[0][i * 4..i * 4 + 4];
+            assert!(a[3].abs_diff(p[3]) <= 1, "pixel {i}: alpha {} for {}", a[3], p[3]);
+        }
     }
 
     #[test]

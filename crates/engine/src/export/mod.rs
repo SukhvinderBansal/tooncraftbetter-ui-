@@ -8,6 +8,7 @@ pub mod gif;
 pub mod image;
 pub mod jpeg;
 pub mod movie;
+pub mod prores;
 pub mod psd;
 pub mod psd_frame;
 pub mod render;

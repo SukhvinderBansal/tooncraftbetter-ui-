@@ -191,6 +191,8 @@ pub(crate) struct LibraryState {
     pub open: Vec<Id>,
     pub drag: Option<Drag>,
     pub notice: Option<String>,
+    /// Export was asked for: the clip the Export page is to open on (none: the open clip).
+    pub export: Option<Option<Id>>,
 }
 
 impl Default for LibraryState {
@@ -206,6 +208,7 @@ impl Default for LibraryState {
             open: Vec::new(),
             drag: None,
             notice: None,
+            export: None,
         }
     }
 }
@@ -427,7 +430,7 @@ impl Editor {
     }
 
     /// Select mode's bar: Insert, Edit (on the Animation Clips tab) and Rename want one clip
-    /// checked, Duplicate and Delete one or more clips or folders; Export isn't made yet.
+    /// checked, Export, Duplicate and Delete one or more clips or folders.
     fn clip_actions(&self) -> Vec<ClipActionState> {
         let st = &self.clip_library;
         let checked: Vec<FolderItem> = st.checked.iter().filter_map(|id| self.library_item(*id)).collect();
@@ -445,7 +448,7 @@ impl Editor {
                     ClipAction::Insert | ClipAction::Rename => one,
                     ClipAction::Duplicate => copied,
                     ClipAction::Delete => !checked.is_empty(),
-                    ClipAction::Export => false,
+                    ClipAction::Export => !checked.is_empty(),
                 },
             })
             .collect()
@@ -706,8 +709,9 @@ impl Editor {
     }
 
     /// One of select mode's bar buttons, on the clips checked; true when the Library is to close
-    /// (Insert, Edit). Each leaves select mode; after Rename the interface edits the clip's name in
-    /// place.
+    /// (Insert, Edit, Export: the Export page then opens on the one animation clip checked, else
+    /// on the open clip). Each leaves select mode; after Rename the interface edits the clip's name
+    /// in place.
     pub fn library_action(&mut self, action: ClipAction) -> bool {
         let enabled = self.clip_actions().iter().any(|a| a.action == action && a.shown && a.enabled);
         if !enabled {
@@ -728,8 +732,17 @@ impl Editor {
                 self.delete_items(&checked);
                 false
             }
-            ClipAction::Rename | ClipAction::Export => false,
+            ClipAction::Export => {
+                self.clip_library.export = Some(one.filter(|id| self.project.symbol(*id).is_some()));
+                true
+            }
+            ClipAction::Rename => false,
         }
+    }
+
+    /// The Export the Library asked for, taken: the clip it is to open on (none: the open clip).
+    pub fn take_library_export(&mut self) -> Option<Option<Id>> {
+        self.clip_library.export.take()
     }
 
     /// Clip `id` put into the open clip as a symbol: a new row named after it right above the
@@ -1072,7 +1085,13 @@ mod tests {
         assert!(!enabled(&e, ClipAction::Insert) && !enabled(&e, ClipAction::Delete));
         assert!(!e.library_tap(id));
         assert!(e.clip_library().items[0].selected);
-        assert!(enabled(&e, ClipAction::Insert) && enabled(&e, ClipAction::Edit) && !enabled(&e, ClipAction::Export));
+        assert!(enabled(&e, ClipAction::Insert) && enabled(&e, ClipAction::Edit) && enabled(&e, ClipAction::Export));
+        // Export closes the Library for the Export page, on the clip checked
+        assert!(e.library_action(ClipAction::Export));
+        assert_eq!(e.take_library_export(), Some(Some(id)));
+        assert_eq!(e.take_library_export(), None);
+        assert!(!e.clip_library().selecting);
+        e.library_long_press(id);
         assert!(!e.library_action(ClipAction::Duplicate));
         let listed: Vec<String> = e.project.symbols.iter().map(|s| s.clip.name.clone()).collect();
         assert_eq!(listed, ["Symbol 1", "Symbol 1 Copy"]);

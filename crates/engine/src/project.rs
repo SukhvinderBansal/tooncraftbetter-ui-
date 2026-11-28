@@ -817,6 +817,31 @@ impl Project {
         }
     }
 
+    /// Symbol clip `id` as a project of its own, for exporting it: its clip the one scene, its
+    /// canvas the project's, everything else (the other symbols, the sounds, videos and file ids)
+    /// as they are.
+    pub fn symbol_as_project(&self, id: Id) -> Option<Project> {
+        let s = self.symbols.iter().find(|s| s.clip.id == id)?;
+        Some(Project {
+            name: self.name.clone(),
+            width: s.width,
+            height: s.height,
+            scenes: vec![s.clip.clone()],
+            symbols: self.symbols.clone(),
+            sounds: self.sounds.clone(),
+            videos: self.videos.clone(),
+            folders: self.folders.clone(),
+            guides: self.guides.clone(),
+            file: self.file.clone(),
+            next_id: self.next_id,
+        })
+    }
+
+    /// The clip `id`, a scene or a symbol clip.
+    pub fn any_clip(&self, id: Id) -> Option<&Clip> {
+        self.scenes.iter().chain(self.symbols.iter().map(|s| &s.clip)).find(|c| c.id == id)
+    }
+
     /// A new id, unique in this project.
     pub fn new_id(&mut self) -> Id {
         let id = self.next_id;

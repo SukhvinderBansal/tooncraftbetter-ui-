@@ -2368,9 +2368,13 @@ impl Reader {
         if let Some(x) = get(e, "exS") {
             let side =
                 |k: &str| get(x, "re").and_then(|r| i64_at(r, k)).filter(|v| *v > 0).map(|v| v.min(1 << 16) as u32);
-            let canvas = (self.project.width, self.project.height);
+            // the clip the size was set in: a scene or a symbol clip here
+            let clip =
+                str_at(x, "cI").and_then(|u| by_uuid.get(u)).copied().filter(|c| self.project.any_clip(*c).is_some());
+            let own = super::ProjectExport::default_size(&self.project, clip);
             st.export = super::ProjectExport {
-                size: side("w").zip(side("h")).filter(|s| *s != canvas),
+                size: side("w").zip(side("h")).filter(|s| *s != own),
+                clip,
                 audio: bool_at(x, "iA").unwrap_or(true),
                 transparency: bool_at(x, "iT").unwrap_or(false),
                 codec: i64_at(x, "vC").unwrap_or(0).clamp(0, 2) as u8,

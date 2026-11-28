@@ -177,14 +177,22 @@ fn resolution(w: u32, h: u32) -> Value {
     json!({"w": w, "h": h})
 }
 
-/// The project's export settings over the file's (`was`), its other keys kept; the size is the
-/// canvas's unless one was set.
-fn export_settings(was: Option<&Value>, e: &super::ProjectExport, canvas: (u32, u32), scene: &Value) -> Value {
+/// The project's export settings in `p` over the file's (`was`), its other keys kept; the size is
+/// its clip's own unless one was set, the clip the one it was set in (else the file's, else the
+/// open scene).
+fn export_settings(was: Option<&Value>, e: &super::ProjectExport, p: &Project, scene: &Value) -> Value {
     let mut m = was.and_then(Value::as_object).cloned().unwrap_or_default();
-    let (w, h) = e.size.unwrap_or(canvas);
+    let (w, h) = e.size.unwrap_or_else(|| super::ProjectExport::default_size(p, e.clip));
     m.entry("v").or_insert(json!(1));
     m.insert("re".into(), resolution(w, h));
-    m.entry("cI").or_insert(scene.clone());
+    match e.clip.filter(|c| p.any_clip(*c).is_some()) {
+        Some(c) => {
+            m.insert("cI".into(), json!(p.file.uuid(Kind::Object, c)));
+        }
+        None => {
+            m.entry("cI").or_insert(scene.clone());
+        }
+    }
     m.insert("iA".into(), json!(e.audio));
     m.insert("iT".into(), json!(e.transparency));
     m.insert("vC".into(), json!(e.codec));
@@ -2547,7 +2555,7 @@ impl<'a> Writer<'a> {
             "sD": self.selection(&view.drawing),
             "oS": onion(&view.onion),
             "pCS": per,
-            "exS": export_settings(None, &view.export, (p.width, p.height), &scene),
+            "exS": export_settings(None, &view.export, p, &scene),
             "ssAL": self.selections(&view.secondary_rows),
             "ssCL": self.selections(&view.secondary_layers),
             "ssAD": self.selections(&view.secondary_drawings),
@@ -2612,7 +2620,7 @@ impl<'a> Writer<'a> {
         }
         if view.export != then.export {
             let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
-            let over = export_settings(m.get("exS"), &view.export, (self.p.width, self.p.height), &scene);
+            let over = export_settings(m.get("exS"), &view.export, self.p, &scene);
             m.insert("exS".into(), over);
         }
         if view.onion != then.onion {

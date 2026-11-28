@@ -427,16 +427,17 @@ pub fn numbered(project: &Project, range: Range, scene: usize, frame: u32) -> u3
 }
 
 impl ExportSheet {
-    /// The sheet as it opens on `project`, at `frame` of `scene`.
-    pub fn open(project: &Project, scene: usize, frame: u32) -> ExportSheet {
-        let total = frames::total(&spans(project, Range::CurrentClip, scene)).max(1);
+    /// The sheet as it opens on `range` of `project`, at `frame` of `scene` (the clip exported:
+    /// its rate the sheet's).
+    pub fn open(project: &Project, range: Range, scene: usize, frame: u32) -> ExportSheet {
+        let total = frames::total(&spans(project, range, scene)).max(1);
         let fps = project.scenes.get(scene).map_or(24, |c| c.fps);
         ExportSheet {
             name: project.name.clone(),
-            range: Range::CurrentClip,
+            range,
             first: 1,
             last: total,
-            frame: frame.clamp(1, total),
+            frame: numbered(project, range, scene, frame).clamp(1, total),
             keep_aspect: true,
             fps,
             preview: 1,

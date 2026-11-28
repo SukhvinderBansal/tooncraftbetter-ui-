@@ -287,13 +287,18 @@ fn a_project_round_trips_with_its_pictures_and_editor_state() {
     let back = read(&bytes).unwrap();
     assert_eq!(shape(&back.project), shape(&p));
     assert_eq!(pictures(&back.project), pictures(&p));
-    assert_eq!(back.state, state);
+    // the export's size read as going with the open scene (the clip a new file names)
+    let read_as = |p: &Project| EditState {
+        export: super::ProjectExport { clip: Some(p.scenes[0].id), ..state.export },
+        ..state.clone()
+    };
+    assert_eq!(back.state, read_as(&back.project));
     assert!(back.skipped.is_empty(), "{:?}", back.skipped);
     // and once more, from what was read
     let again = read(&write(&back.project, &back.state, NOW + 60).unwrap()).unwrap();
     assert_eq!(shape(&again.project), shape(&p));
     assert_eq!(pictures(&again.project), pictures(&p));
-    assert_eq!(again.state, state);
+    assert_eq!(again.state, read_as(&again.project));
 }
 
 #[test]
@@ -439,17 +444,49 @@ fn the_export_settings_are_kept_with_the_project() {
     let (p, mut state) = sample();
     // a new file keeps the canvas's size (read back as none set) and the defaults
     let first = read(&write(&p, &state, NOW).unwrap()).unwrap();
-    assert_eq!(first.state.export, super::ProjectExport::default());
+    let open = Some(first.project.scenes[0].id);
+    assert_eq!(first.state.export, super::ProjectExport { clip: open, ..Default::default() });
     // changed ones are written over the file's, its other keys kept
-    state.export = super::ProjectExport { size: Some((640, 360)), audio: false, transparency: true, codec: 2 };
+    state.export =
+        super::ProjectExport { size: Some((640, 360)), clip: None, audio: false, transparency: true, codec: 2 };
     let back = read(&write(&first.project, &state, NOW).unwrap()).unwrap();
-    assert_eq!(back.state.export, state.export);
+    // read back with the clip it was set in: the open scene
+    let scene = back.project.scenes[0].id;
+    assert_eq!(back.state.export, super::ProjectExport { clip: Some(scene), ..state.export });
     let bytes = write(&back.project, &state, NOW).unwrap();
     let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
     assert_eq!(
         es["exS"],
         json!({"v": 1, "re": {"w": 640, "h": 360}, "cI": es["sC"], "iA": false, "iT": true, "vC": 2})
     );
+}
+
+#[test]
+fn the_export_size_goes_with_the_clip_it_was_set_in() {
+    let (mut p, mut state) = sample();
+    let clip = p.new_clip("Walk", (100, 50), 12);
+    let uuid = p.file.uuid(Kind::Object, clip);
+    // a size set inside a symbol clip: its UUID written as the clip
+    state.export = super::ProjectExport { size: Some((200, 100)), clip: Some(clip), ..Default::default() };
+    let bytes = write(&p, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!((&es["exS"]["re"], &es["exS"]["cI"]), (&json!({"w": 200, "h": 100}), &json!(uuid)));
+    let back = read(&bytes).unwrap();
+    let read_clip = back.project.symbols[0].clip.id;
+    assert_eq!((back.state.export.size, back.state.export.clip), (Some((200, 100)), Some(read_clip)));
+    // none set: the clip's own canvas written, read back as none
+    state.export.size = None;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["exS"]["re"], json!({"w": 100, "h": 50}));
+    assert_eq!(read(&bytes).unwrap().state.export.size, None);
+    // the clip's own: its camera's picture once it has a camera, else its canvas
+    assert_eq!(super::ProjectExport::default_size(&p, Some(clip)), (100, 50));
+    assert_eq!(super::ProjectExport::default_size(&p, None), (160, 90));
+    let mut cam = p.new_camera_row((160, 90));
+    cam.camera = Some(crate::camera::Camera::new(64, 48));
+    p.scenes[0].layers.insert(0, cam);
+    assert_eq!(super::ProjectExport::default_size(&p, Some(p.scenes[0].id)), (64, 48));
 }
 
 #[test]

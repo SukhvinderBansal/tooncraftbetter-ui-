@@ -2,11 +2,14 @@
 //! heights and controls as measured, each with its value as shown and whether it can be used),
 //! the pushed lists, the preview, the page's places; what each control changes; and the jobs.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use tooncraft_engine::export::frames::{self, Range};
 use tooncraft_engine::export::image::ImageFormat;
 use tooncraft_engine::export::movie::Container;
+use tooncraft_engine::project::{Id, Project};
+use tooncraft_engine::projfile::ProjectExport;
 
 use crate::export::{
     self, AaMode, AaQuality, AlphaCodecs, Codec, ExportError, ExportJob, ExportJobInfo, ExportPrefs, ExportProgress,
@@ -333,6 +336,8 @@ fn rate_text(v: f64) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct ExportState {
     pub(crate) sheet: Option<ExportSheet>,
+    /// The clip the sheet's Current Clip is: the one it opened on (none: the open clip).
+    pub(crate) clip: Option<Id>,
     pub(crate) job: Option<ExportJob>,
     /// Set when a job is called off while a step runs.
     pub(crate) cancelled: bool,
@@ -341,19 +346,110 @@ pub(crate) struct ExportState {
 }
 
 impl State {
+    /// The export's clip: the one it opened on, else the open one.
+    fn export_clip(&self) -> Option<Id> {
+        let project = &self.editor.project;
+        self.export.clip.filter(|c| project.any_clip(*c).is_some()).or_else(|| self.editor.clip().map(|c| c.id))
+    }
+
+    /// Whether the export's clip is a scene (else a symbol clip).
+    fn export_clip_is_scene(&self) -> bool {
+        self.export_clip().is_none_or(|c| self.editor.project.scenes.iter().any(|s| s.id == c))
+    }
+
+    fn export_range(&self) -> Range {
+        match &self.export.sheet {
+            Some(s) => s.range,
+            None if self.export_clip_is_scene() => Range::AllScenes,
+            None => Range::CurrentClip,
+        }
+    }
+
+    /// What `range` takes its frames from: the project and the scene the export's clip is (the
+    /// open one for a symbol clip's All Scenes), or a symbol clip's Current Clip as a project of
+    /// its own.
+    fn export_source(&self, range: Range) -> (Cow<'_, Project>, usize) {
+        let project = &self.editor.project;
+        let clip = self.export_clip();
+        if let Some(i) = clip.and_then(|c| project.scenes.iter().position(|s| s.id == c)) {
+            return (Cow::Borrowed(project), i);
+        }
+        if range == Range::CurrentClip
+            && let Some(own) = clip.and_then(|c| project.symbol_as_project(c))
+        {
+            return (Cow::Owned(own), 0);
+        }
+        (Cow::Borrowed(project), self.editor.scene_index())
+    }
+
     fn export_total(&self) -> u32 {
-        let range = self.export.sheet.as_ref().map_or(Range::CurrentClip, |s| s.range);
-        frames::total(&export::spans(&self.editor.project, range, self.editor.scene_index())).max(1)
+        let range = self.export_range();
+        let project = &self.editor.project;
+        if range == Range::CurrentClip
+            && let Some(s) = self.export_clip().and_then(|c| project.symbol(c))
+        {
+            return s.clip.length().max(1);
+        }
+        let (project, scene) = self.export_source(range);
+        frames::total(&export::spans(&project, range, scene)).max(1)
+    }
+
+    /// The size the export takes while none is set: the project's canvas for a symbol clip's All
+    /// Scenes, else the clip's own (its camera's picture, else its canvas).
+    fn export_own_size(&self) -> (u32, u32) {
+        let project = &self.editor.project;
+        if self.export_range() == Range::AllScenes && !self.export_clip_is_scene() {
+            return (project.width, project.height);
+        }
+        ProjectExport::default_size(project, self.export_clip())
     }
 
     fn export_size(&self) -> (u32, u32) {
-        export::export_size(&self.editor.project, &self.editor.export)
+        let (w, h) = self.editor.export.size.unwrap_or_else(|| self.export_own_size());
+        (w.clamp(1, export::MOST_SIDE), h.clamp(1, export::MOST_SIDE))
+    }
+
+    /// The name the export takes unless another is typed: the project's from a scene, a symbol
+    /// clip's own from inside it.
+    fn export_default_name(&self) -> String {
+        let project = &self.editor.project;
+        match self.export_clip().and_then(|c| project.symbol(c)) {
+            Some(s) => s.clip.name.clone(),
+            None => project.name.clone(),
+        }
+    }
+
+    /// The sheet as it opens: on All Scenes from a scene, on the clip alone from a symbol clip, at
+    /// the open clip's frame where the range shows it.
+    fn fresh_sheet(&self) -> ExportSheet {
+        let range = if self.export_clip_is_scene() { Range::AllScenes } else { Range::CurrentClip };
+        let (project, scene) = self.export_source(range);
+        let open = self.editor.clip().map(|c| c.id);
+        let frame = if project.scenes.get(scene).map(|c| c.id) == open { self.editor.frame() } else { 1 };
+        let mut sheet = ExportSheet::open(&project, range, scene, frame);
+        sheet.name = self.export_default_name();
+        sheet
     }
 
     fn sheet_or_open(&mut self) -> &mut ExportSheet {
-        let (frame, scene) = (self.editor.frame(), self.editor.scene_index());
-        let project = &self.editor.project;
-        self.export.sheet.get_or_insert_with(|| ExportSheet::open(project, scene, frame))
+        let sheet = match self.export.sheet.take() {
+            Some(s) => s,
+            None => self.fresh_sheet(),
+        };
+        self.export.sheet.insert(sheet)
+    }
+
+    /// Opens the sheet on clip `clip` (none: the open clip); a size set in another clip gives way
+    /// to this one's own.
+    pub(crate) fn export_open_on(&mut self, clip: Option<Id>) {
+        self.export.clip = clip;
+        let clip = self.export_clip();
+        if self.editor.export.clip != clip {
+            self.editor.export.size = None;
+            self.editor.export.clip = clip;
+            self.editor.changed();
+        }
+        self.export.sheet = Some(self.fresh_sheet());
     }
 
     pub(crate) fn export_page(&self, compact: bool) -> ExportPage {
@@ -365,7 +461,7 @@ impl State {
         let sheet = match &self.export.sheet {
             Some(s) => s,
             None => {
-                fallback = ExportSheet::open(project, self.editor.scene_index(), self.editor.frame());
+                fallback = self.fresh_sheet();
                 &fallback
             }
         };
@@ -454,8 +550,9 @@ impl State {
                 cards.push(card(Some("Range"), range_rows(false)));
                 cards.push(resolution());
                 cards.push(card(None, vec![fps_row()]));
-                // only while some scene has sound
-                if self.editor.project.scenes.iter().any(|c| crate::sound::has_sound(&self.editor.project, c)) {
+                // only while some clip of the range has sound
+                let (shown, _) = self.export_source(sheet.range);
+                if shown.scenes.iter().any(|c| crate::sound::has_sound(&shown, c)) {
                     cards.push(card(Some("Audio"), vec![toggle(C::IncludeAudio, "Include Audio", e.audio, true)]));
                 }
                 // only with a codec keeping transparency to be had; the choice only with both
@@ -744,9 +841,17 @@ impl State {
                     let sheet = self.sheet_or_open();
                     if sheet.range != *range {
                         sheet.range = *range;
+                        // from a symbol clip each range starts from its own size: the one set goes
+                        if !self.export_clip_is_scene() {
+                            self.editor.export.size = None;
+                            self.editor.changed();
+                        }
                         let total = self.export_total();
-                        let (frame, scene) = (self.editor.frame(), self.editor.scene_index());
-                        let numbered = export::numbered(&self.editor.project, *range, scene, frame);
+                        let (project, scene) = self.export_source(*range);
+                        let open = self.editor.clip().map(|c| c.id);
+                        let shown = project.scenes.get(scene).map(|c| c.id) == open;
+                        let frame = if shown { self.editor.frame() } else { 1 };
+                        let numbered = export::numbered(&project, *range, scene, frame);
                         let sheet = self.sheet_or_open();
                         sheet.first = 1;
                         sheet.last = total;
@@ -766,7 +871,8 @@ impl State {
     /// Sets the export's width (or height), the other side following with Keep Aspect Ratio on.
     fn set_export_side(&mut self, width: bool, v: u32) {
         let v = v.clamp(1, export::MOST_SIDE);
-        let (cw, ch) = (self.editor.project.width.max(1) as f32, self.editor.project.height.max(1) as f32);
+        let own = self.export_own_size();
+        let (cw, ch) = (own.0.max(1) as f32, own.1.max(1) as f32);
         let (w, h) = self.export_size();
         let keep = self.export.sheet.as_ref().is_none_or(|s| s.keep_aspect);
         let other = |x: u32, ratio: f32| ((x as f32 * ratio).round() as u32).clamp(1, export::MOST_SIDE);
@@ -776,8 +882,8 @@ impl State {
             (true, false) => (v, h),
             (false, false) => (w, v),
         };
-        let canvas = (self.editor.project.width, self.editor.project.height);
-        self.editor.export.size = (size != canvas).then_some(size);
+        self.editor.export.size = (size != own).then_some(size);
+        self.editor.export.clip = self.export_clip();
         self.editor.changed();
     }
 
@@ -787,8 +893,7 @@ impl State {
         match control {
             ExportControl::Name => {
                 let name = text.trim();
-                self.sheet_or_open().name =
-                    if name.is_empty() { self.editor.project.name.clone() } else { name.to_owned() };
+                self.sheet_or_open().name = if name.is_empty() { self.export_default_name() } else { name.to_owned() };
             }
             ExportControl::Width | ExportControl::Height => {
                 if let Some(n) = number {
@@ -844,9 +949,8 @@ impl State {
             self.editor.export.codec = 0;
         }
         self.editor.export.size = None;
-        let (project, scene, frame) = (&self.editor.project, self.editor.scene_index(), self.editor.frame());
         let name = self.export.sheet.as_ref().map(|s| s.name.clone());
-        let mut fresh = ExportSheet::open(project, scene, frame);
+        let mut fresh = self.fresh_sheet();
         if let Some(name) = name {
             fresh.name = name;
         }
@@ -863,15 +967,26 @@ impl Session {
         self.with(|st| {
             // a Liquify session's work goes into what is exported
             st.editor.liquify_finish();
-            let (frame, scene) = (st.editor.frame(), st.editor.scene_index());
-            st.export.sheet = Some(ExportSheet::open(&st.editor.project, scene, frame));
+            st.export_open_on(None);
         });
+    }
+
+    /// After the Library's Export closed it: opens the sheet on the clip it asked for, and true
+    /// for the interface to show the Export page (false when none was asked for).
+    pub fn open_library_export(&self) -> bool {
+        self.with(|st| {
+            let Some(clip) = st.editor.take_library_export() else { return false };
+            st.editor.liquify_finish();
+            st.export_open_on(clip);
+            true
+        })
     }
 
     /// Closes the sheet, calling off a job under way.
     pub fn export_close(&self) {
         self.with(|st| {
             st.export.sheet = None;
+            st.export.clip = None;
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }
@@ -961,13 +1076,14 @@ impl Session {
         let (project, at, resampling) = self.with(|st| {
             let frames = st.export_total();
             let single = st.export_prefs.tab.single_frame(st.export_prefs.psd.mode);
-            let scene = st.editor.scene_index();
             let sheet = st.sheet_or_open();
             sheet.clamp(frames);
             let n = if single { sheet.frame } else { sheet.preview };
             let range = sheet.range;
-            let spans = export::spans(&st.editor.project, range, scene);
-            (st.editor.project.clone(), frames::locate(&spans, n), st.export_prefs.resampling)
+            let (project, scene) = st.export_source(range);
+            let spans = export::spans(&project, range, scene);
+            let at = frames::locate(&spans, n);
+            (project.into_owned(), at, st.export_prefs.resampling)
         });
         let pixels = match at {
             Some(at) => export::draw(&project, at, w, h, resampling),
@@ -988,14 +1104,16 @@ impl Session {
             let codecs = st.export.codecs;
             let sheet = st.sheet_or_open();
             sheet.clamp(frames);
-            (
-                sheet.clone(),
-                st.export_prefs,
-                st.editor.export,
-                st.editor.project.clone(),
-                st.editor.scene_index(),
-                codecs,
-            )
+            let sheet = sheet.clone();
+            // the size as shown; a Project export takes the whole project
+            let export = ProjectExport { size: Some(st.export_size()), ..st.editor.export };
+            let (project, scene) = if st.export_prefs.tab == ExportTab::Project {
+                (st.editor.project.clone(), st.editor.scene_index())
+            } else {
+                let (project, scene) = st.export_source(sheet.range);
+                (project.into_owned(), scene)
+            };
+            (sheet, st.export_prefs, export, project, scene, codecs)
         });
         let project_file = if prefs.tab == ExportTab::Project {
             let state = self.with(|st| st.editor.edit_state());
@@ -1261,6 +1379,132 @@ mod tests {
             s.export_choose(ExportControl::PsdMode, mode);
             assert!(s.export_page(true).can_export);
         }
+    }
+
+    fn boxes(page: &ExportPage, control: ExportControl) -> Vec<String> {
+        match &row(page, control).unwrap().kind {
+            ExportRowKind::Boxes { boxes } => boxes.iter().map(|b| b.text.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn range_chosen(page: &ExportPage) -> u32 {
+        match &row(page, ExportControl::Range).unwrap().kind {
+            ExportRowKind::Segments { chosen, .. } => *chosen,
+            _ => u32::MAX,
+        }
+    }
+
+    #[test]
+    fn inside_a_symbol_clip_the_export_takes_the_clip_its_size_rate_and_name() {
+        let s = Session::with_canvas(200, 100, 24);
+        // a second scene, and a symbol clip of 80 × 40 at 12 fps, 6 frames long
+        let clip = s.with(|st| {
+            let p = &mut st.editor.project;
+            let mut scene = p.new_scene("Scene 2", 24);
+            scene.layers[0].drawings[0].length = 3;
+            p.scenes.push(scene);
+            let id = p.new_clip("Rock", (80, 40), 12);
+            let mut d = p.new_drawing(1, 6);
+            d.layers[0].pixels.paste(0, 0, 80, 40, &[255, 0, 0, 255].repeat(80 * 40));
+            p.symbol_mut(id).unwrap().clip.layers[0].drawings.push(d);
+            id
+        });
+        // from a scene: every scene, the project's name and canvas
+        s.export_open();
+        let page = s.export_page(true);
+        assert_eq!(range_chosen(&page), 1);
+        assert_eq!(boxes(&page, ExportControl::Width), ["200", "100"]);
+        assert_eq!(boxes(&page, ExportControl::FirstFrame), ["1", "4"]);
+        // a size set in the scene
+        s.export_text(ExportControl::Width, "100".into());
+        s.export_close();
+        // inside the symbol clip: the clip alone, its own size, rate and name
+        assert!(s.with(|st| st.editor.edit_library_clip(clip)));
+        s.export_open();
+        let page = s.export_page(true);
+        assert_eq!(range_chosen(&page), 0);
+        assert_eq!(boxes(&page, ExportControl::Width), ["80", "40"]);
+        assert_eq!(boxes(&page, ExportControl::FirstFrame), ["1", "6"]);
+        assert!(
+            matches!(&row(&page, ExportControl::Name).unwrap().kind, ExportRowKind::Name { text } if text == "Rock")
+        );
+        assert!(
+            matches!(&row(&page, ExportControl::Fps).unwrap().kind, ExportRowKind::Slider { text, .. } if text == "12")
+        );
+        // the preview draws the clip: red all over
+        let t = s.export_preview(8, 4);
+        assert_eq!(&t.pixels[..4], &[255, 0, 0, 255]);
+        // a size set here goes with the clip: kept while it is exported again
+        s.export_text(ExportControl::Width, "40".into());
+        assert_eq!(boxes(&s.export_page(true), ExportControl::Width), ["40", "20"]);
+        assert_eq!(s.with(|st| st.editor.export.clip), Some(clip));
+        s.export_close();
+        s.export_open();
+        assert_eq!(boxes(&s.export_page(true), ExportControl::Width), ["40", "20"]);
+        // All Scenes from the clip: the size set goes, the project's canvas and every scene's frames
+        s.export_segment(ExportControl::Range, 1);
+        let page = s.export_page(true);
+        assert_eq!(boxes(&page, ExportControl::Width), ["200", "100"]);
+        assert_eq!(boxes(&page, ExportControl::FirstFrame), ["1", "4"]);
+        s.export_segment(ExportControl::Range, 0);
+        assert_eq!(boxes(&s.export_page(true), ExportControl::Width), ["80", "40"]);
+        // an export of the clip: its frames at its size
+        let dir = folder("symbol");
+        s.set_export_tab(ExportTab::ImageSequence);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!((info.steps, info.width, info.height), (6, 80, 40));
+        for _ in 0..info.steps {
+            s.export_step().unwrap();
+        }
+        let r = s.export_finish().unwrap();
+        assert_eq!(std::fs::read_dir(&r.path).unwrap().count(), 6);
+        assert!(Path::new(&r.path).join("Rock_6.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        // back in the scene: the size set in the clip gives way to the scene's own
+        s.export_close();
+        assert!(s.with(|st| st.editor.leave_symbol()));
+        s.export_open();
+        assert_eq!(boxes(&s.export_page(true), ExportControl::Width), ["200", "100"]);
+        assert_eq!(s.with(|st| st.editor.export.clip), s.with(|st| Some(st.editor.project.scenes[0].id)));
+    }
+
+    #[test]
+    fn the_librarys_export_opens_on_the_clip_checked_or_else_the_open_one() {
+        use crate::editor::ClipAction;
+        let s = Session::with_canvas(200, 100, 24);
+        let (a, b) = s.with(|st| {
+            let p = &mut st.editor.project;
+            (p.new_clip("Rock", (80, 40), 12), p.new_clip("Tree", (50, 50), 24))
+        });
+        // nothing asked: nothing opens
+        assert!(!s.open_library_export());
+        // one clip checked: the page on it alone
+        s.open_clip_library();
+        s.library_long_press(a);
+        assert!(s.library_action(ClipAction::Export));
+        assert!(s.open_library_export());
+        let page = s.export_page(true);
+        assert_eq!(range_chosen(&page), 0);
+        assert_eq!(boxes(&page, ExportControl::Width), ["80", "40"]);
+        assert!(
+            matches!(&row(&page, ExportControl::Name).unwrap().kind, ExportRowKind::Name { text } if text == "Rock")
+        );
+        assert!(!s.open_library_export());
+        s.export_close();
+        // two checked: the open scene's, every scene
+        s.open_clip_library();
+        s.library_long_press(a);
+        s.library_long_press(b);
+        assert!(s.library_action(ClipAction::Export));
+        assert!(s.open_library_export());
+        let page = s.export_page(true);
+        assert_eq!(range_chosen(&page), 1);
+        assert_eq!(boxes(&page, ExportControl::Width), ["200", "100"]);
+        // the menu's Export afterwards opens on the open clip again
+        s.export_close();
+        s.export_open();
+        assert_eq!(range_chosen(&s.export_page(true)), 1);
     }
 
     #[test]

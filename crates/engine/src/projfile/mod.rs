@@ -189,11 +189,15 @@ impl EditState {
     }
 }
 
-/// The export settings a project keeps: the size (none: the canvas's), whether a video takes the
-/// sound and transparency, and its codec (0 H.264, 1 HEVC, 2 ProRes 4444).
+/// The export settings a project keeps: the size (none: the clip's own, [`ProjectExport::default_size`])
+/// and the clip it was set for, whether a video takes the sound and transparency, and its codec
+/// (0 H.264, 1 HEVC, 2 ProRes 4444).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectExport {
     pub size: Option<(u32, u32)>,
+    /// The clip the size goes with (a scene or a symbol clip): an export of another starts from
+    /// that one's own.
+    pub clip: Option<crate::project::Id>,
     pub audio: bool,
     pub transparency: bool,
     pub codec: u8,
@@ -201,7 +205,21 @@ pub struct ProjectExport {
 
 impl Default for ProjectExport {
     fn default() -> ProjectExport {
-        ProjectExport { size: None, audio: true, transparency: false, codec: 0 }
+        ProjectExport { size: None, clip: None, audio: true, transparency: false, codec: 0 }
+    }
+}
+
+impl ProjectExport {
+    /// The size an export of clip `clip` of `p` starts from: its camera's picture's when it has a
+    /// camera, else its canvas (a symbol clip's own, a scene's the project's); the project's canvas
+    /// for no clip.
+    pub fn default_size(p: &Project, clip: Option<crate::project::Id>) -> (u32, u32) {
+        let canvas = (p.width, p.height);
+        let Some(c) = clip.and_then(|id| p.any_clip(id)) else { return canvas };
+        if let Some((camera, _)) = c.camera_with(1, false) {
+            return (camera.width.max(1), camera.height.max(1));
+        }
+        p.symbol(c.id).map_or(canvas, |s| (s.width, s.height))
     }
 }
 

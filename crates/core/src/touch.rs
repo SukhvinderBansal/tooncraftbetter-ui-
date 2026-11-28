@@ -96,14 +96,17 @@ pub fn tap_radius_limit(s: f32) -> Option<f32> {
     let s = s.clamp(0.0, 1.0);
     Some((s * 90.0 + (1.0 - s) * 40.0).max(40.0))
 }
-/// A second finger this soon after the first (seconds) makes the first one's stroke a gesture.
-pub const STROKE_GRACE: f64 = 0.25;
+/// A second finger this soon after the first (seconds) makes the first one's stroke a gesture
+/// (later, the stroke is kept).
+pub const STROKE_GRACE: f64 = 0.3;
 /// A tap lasts at most this long (seconds) and moves at most this far (interface units).
 pub const TAP_TIME: f64 = 0.35;
 pub const TAP_SLOP: f32 = 10.0;
-/// A pinch this quick (seconds) that shrinks the canvas below this fits it again.
-pub const QUICK_PINCH_TIME: f64 = 0.3;
-pub const QUICK_PINCH_SCALE: f32 = 0.75;
+/// A pinch ending this soon (seconds) after it began that in one step (a sixtieth of a second: a
+/// frame at 60 Hz) shrank the canvas below this part of what it was fits it again.
+pub const QUICK_PINCH_TIME: f64 = 0.4;
+pub const QUICK_PINCH_SCALE: f32 = 0.85;
+pub const QUICK_PINCH_STEP: f64 = 1.0 / 60.0;
 
 /// What a touch did beyond the editor's own changes, for the interface to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -127,6 +130,12 @@ struct Gesture {
     angle: f32,
     started: f64,
     scale: f32,
+    /// The view as the gesture began (a gesture called off puts it back).
+    before: tooncraft_engine::view::View,
+    /// The step under way (when it began, and the scale then), and whether a step shrank the
+    /// canvas below [`QUICK_PINCH_SCALE`].
+    step: (f64, f32),
+    shrank: bool,
 }
 
 /// A pointer that went down and may yet be held long enough for the pipette.
@@ -349,7 +358,7 @@ impl Touches {
                         }
                         self.drawing = None;
                     }
-                    self.start_gesture(ev.time);
+                    self.start_gesture(e, ev.time);
                 } else if n == 3 {
                     self.start_flip(e);
                 }
@@ -370,7 +379,7 @@ impl Touches {
                 } else if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     e.stroke_to(at, 1.0);
                 } else if self.gesture.is_some() {
-                    self.move_gesture(e);
+                    self.move_gesture(e, ev.time);
                 } else if self.flip.as_ref().is_some_and(|f| f.ids.contains(&ev.id)) {
                     self.move_flip(e);
                 }
@@ -413,12 +422,16 @@ impl Touches {
                 {
                     self.gesture = None;
                     self.held = true;
-                    if self.settings.pinch_to_refocus
-                        && ev.time - g.started < QUICK_PINCH_TIME
-                        && g.scale < QUICK_PINCH_SCALE
-                    {
-                        e.fit();
-                        outcome = Some(TouchOutcome::Refit);
+                    if ev.phase == Phase::Cancel {
+                        // called off: the canvas goes back where it was
+                        e.gesture_cancelled(g.before);
+                    } else {
+                        // a turn near square goes square; a quick pinch in fits the canvas, upright
+                        e.gesture_end();
+                        if self.settings.pinch_to_refocus && ev.time - g.started < QUICK_PINCH_TIME && g.shrank {
+                            e.fit();
+                            outcome = Some(TouchOutcome::Refit);
+                        }
                     }
                 }
                 if self.fingers.is_empty() {
@@ -511,13 +524,22 @@ impl Touches {
         Some((a.lerp(b, 0.5), d.length(), d.y.atan2(d.x)))
     }
 
-    fn start_gesture(&mut self, time: f64) {
+    fn start_gesture(&mut self, e: &Editor, time: f64) {
         if let Some((centre, spread, angle)) = self.pair() {
-            self.gesture = Some(Gesture { centre, spread, angle, started: time, scale: 1.0 });
+            self.gesture = Some(Gesture {
+                centre,
+                spread,
+                angle,
+                started: time,
+                scale: 1.0,
+                before: e.view(),
+                step: (time, 1.0),
+                shrank: false,
+            });
         }
     }
 
-    fn move_gesture(&mut self, e: &mut Editor) {
+    fn move_gesture(&mut self, e: &mut Editor, time: f64) {
         let Some((centre, spread, angle)) = self.pair() else { return };
         let Some(g) = self.gesture.as_mut() else { return };
         let scale = if g.spread > 1e-3 && spread > 1e-3 { spread / g.spread } else { 1.0 };
@@ -530,6 +552,14 @@ impl Touches {
         let turn = if self.settings.rotate_with_two_fingers { turn } else { 0.0 };
         e.gesture(g.centre, centre - g.centre, scale, turn);
         g.scale *= scale;
+        // a step of the pinch: how much it shrank the canvas
+        let (since, then) = g.step;
+        if time - since >= QUICK_PINCH_STEP - 1e-9 {
+            if then > 0.0 && g.scale / then < QUICK_PINCH_SCALE {
+                g.shrank = true;
+            }
+            g.step = (time, g.scale);
+        }
         *g = Gesture { centre, spread, angle, ..*g };
     }
 }
@@ -830,6 +860,73 @@ mod tests {
         touch(&mut t, &mut e, 1, Phase::Up, 50.0, 100.0, 0.15);
         assert_eq!(touch(&mut t, &mut e, 2, Phase::Up, 100.0, 100.0, 0.2), None);
         assert_eq!(e.view(), fitted);
+    }
+
+    #[test]
+    fn only_a_quick_sharp_pinch_in_fits_and_a_near_square_turn_goes_square() {
+        // two fingers 200 apart drawn in to `to` apart in `steps` moves `gap` seconds apart, lifted
+        // at `end`
+        let pinch = |to: f32, steps: u32, gap: f64, end: f64| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            e.gesture(Vec2::ZERO, Vec2::new(40.0, 0.0), 1.5, 0.0);
+            touch(&mut t, &mut e, 1, Phase::Down, 50.0, 100.0, 0.0);
+            touch(&mut t, &mut e, 2, Phase::Down, 250.0, 100.0, 0.0);
+            for k in 1..=steps {
+                let x = 250.0 - (200.0 - to) * k as f32 / steps as f32;
+                touch(&mut t, &mut e, 2, Phase::Move, x, 100.0, gap * f64::from(k));
+            }
+            let out = touch(&mut t, &mut e, 1, Phase::Up, 50.0, 100.0, end);
+            touch(&mut t, &mut e, 2, Phase::Up, 50.0 + to, 100.0, end);
+            out
+        };
+        // in by half within a step: a refit; the same spread over 40 steps of a sixtieth (each
+        // above 0.85 of the last), or a sharp one ending after 0.4 s: none
+        assert_eq!(pinch(100.0, 1, 0.1, 0.2), Some(TouchOutcome::Refit));
+        assert_eq!(pinch(100.0, 40, 1.0 / 60.0, 0.68), None);
+        assert_eq!(pinch(100.0, 1, 0.1, 0.45), None);
+        // many quick events within a step count as one step
+        assert_eq!(pinch(100.0, 10, 0.002, 0.1), Some(TouchOutcome::Refit));
+        // a turn left 0.05 off square goes square about the screen's middle, one 0.1 off stays
+        let turned = |by: f32| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            let r = 100.0;
+            touch(&mut t, &mut e, 1, Phase::Down, 150.0 - r, 100.0, 0.0);
+            touch(&mut t, &mut e, 2, Phase::Down, 150.0 + r, 100.0, 0.0);
+            let (s, c) = by.sin_cos();
+            touch(&mut t, &mut e, 1, Phase::Move, 150.0 - r * c, 100.0 - r * s, 0.5);
+            touch(&mut t, &mut e, 2, Phase::Move, 150.0 + r * c, 100.0 + r * s, 0.5);
+            touch(&mut t, &mut e, 1, Phase::Up, 150.0 - r * c, 100.0 - r * s, 0.6);
+            touch(&mut t, &mut e, 2, Phase::Up, 150.0 + r * c, 100.0 + r * s, 0.6);
+            e.view()
+        };
+        let square = turned(0.05);
+        assert!(square.rotation().abs() < 1e-5, "{}", square.rotation());
+        let middle = square.to_screen().apply(editor().view().screen_to_canvas(Vec2::new(150.0, 100.0)).unwrap());
+        assert!(middle.distance(Vec2::new(150.0, 100.0)) < 1e-2);
+        assert!((turned(0.1).rotation() - 0.1).abs() < 1e-4);
+        // called off: the canvas goes back where it was
+        let (mut e, mut t) = (editor(), Touches::default());
+        let before = e.view();
+        touch(&mut t, &mut e, 1, Phase::Down, 50.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 2, Phase::Down, 250.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 2, Phase::Move, 280.0, 130.0, 0.2);
+        assert_ne!(e.view(), before);
+        touch(&mut t, &mut e, 1, Phase::Cancel, 50.0, 100.0, 0.3);
+        touch(&mut t, &mut e, 2, Phase::Cancel, 280.0, 130.0, 0.3);
+        assert_eq!(e.view(), before);
+    }
+
+    #[test]
+    fn a_second_finger_within_three_tenths_calls_the_stroke_off() {
+        let stroke = |second: f64| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
+            touch(&mut t, &mut e, 1, Phase::Move, 120.0, 100.0, 0.05);
+            touch(&mut t, &mut e, 2, Phase::Down, 200.0, 150.0, second);
+            painted(&e)
+        };
+        assert!(!stroke(0.28));
+        assert!(stroke(0.32));
     }
 
     /// Three fingers at x 100, 150 and 200 put down at height `y`, or moved there one by one.

@@ -115,6 +115,25 @@ impl View {
         self.to_screen.rotation()
     }
 
+    /// Turns the view about screen point `about` so the canvas's sides lie square with the
+    /// screen, when they are within `within` radians of it; whether it turned.
+    pub fn square_up(&mut self, about: Vec2, within: f32) -> bool {
+        // the way the canvas's top edge runs on the screen (mirrored or not)
+        let t = self.to_screen;
+        let angle = t.b.atan2(t.a);
+        if !angle.is_finite() || !about.is_finite() {
+            return false;
+        }
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let off = angle - (angle / quarter).round() * quarter;
+        if off == 0.0 || off.abs() >= within {
+            return false;
+        }
+        let turn = Affine::translate(Vec2::ZERO - about).then(Affine::rotate(-off)).then(Affine::translate(about));
+        self.to_screen = t.then(turn);
+        true
+    }
+
     /// One step of a two-finger gesture: the canvas scales by `scale` and turns by `rotation`
     /// around `pivot` (screen pixels), then follows the fingers by `pan`. Zoom stays within limits;
     /// non-finite input is ignored.

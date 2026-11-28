@@ -218,6 +218,10 @@ const FILL_BIT: u64 = 1 << 62;
 /// The gap kept around the canvas when it is fitted to the screen, interface units.
 pub const FIT_MARGIN: f32 = 50.0;
 
+/// A two-finger gesture ending with the canvas turned this close (radians) to square with the
+/// screen leaves it square.
+pub const SQUARE_UP_WITHIN: f32 = 0.06;
+
 /// A layer the colour button is bound to instead of the brush's colours (the front swatch the
 /// colour the picker edits, the back one the other).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2143,6 +2147,22 @@ impl Editor {
         let rotation = if self.crop.is_some() { 0.0 } else { rotation };
         self.view.gesture(pivot, pan, scale, rotation);
         self.fitted = false;
+        self.changed();
+    }
+
+    /// A two-finger gesture ended: a turn within [`SQUARE_UP_WITHIN`] of square with the screen
+    /// goes square, about the middle of the screen.
+    pub fn gesture_end(&mut self) {
+        let vp = self.viewport;
+        let middle = Vec2::new(vp.width / 2.0, vp.height / 2.0);
+        if self.view.square_up(middle, SQUARE_UP_WITHIN) {
+            self.changed();
+        }
+    }
+
+    /// A two-finger gesture called off: the view as it was before it (`before`).
+    pub fn gesture_cancelled(&mut self, before: View) {
+        self.view = before;
         self.changed();
     }
 

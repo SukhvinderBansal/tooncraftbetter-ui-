@@ -46,6 +46,7 @@ import io.github.artcraftandroid.tooncraft.core.SwipeOutcome
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.OnionSettings
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.easingActionLabel
 import io.github.artcraftandroid.tooncraft.core.easingKinds
 import io.github.artcraftandroid.tooncraft.core.easingModes
 import io.github.artcraftandroid.tooncraft.core.easingPresets
@@ -442,9 +443,12 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
     val top = ay - height - 14f
     Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).popoverCard().blockTouches())
     At(left + 26f, top + 14f, 160f, 25f) { Label("Easing Curve", 20f, rgb(t.foreground), semibold = true) }
-    // the kinds
+    // the kinds (a tap on the chosen one opens its menu: Set as Default, Copy, Paste)
     val kinds = remember { easingKinds() }
-    Box(Modifier.offset((left + 14f).dp, (top + 52f).dp).size(120.dp, 256.dp).verticalScroll(rememberScrollState())) {
+    var menuAt by remember { mutableStateOf<Float?>(null) }
+    val listScroll = rememberScrollState()
+    val dens = androidx.compose.ui.platform.LocalDensity.current.density
+    Box(Modifier.offset((left + 14f).dp, (top + 52f).dp).size(120.dp, 256.dp).verticalScroll(listScroll)) {
         Column {
             kinds.forEachIndexed { i, name ->
                 val chosen = i.toUInt() == view.kind
@@ -452,7 +456,12 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                     Modifier.size(120.dp, 30.dp).padding(horizontal = 1.dp, vertical = 2.dp)
                         .background(if (chosen) rgb(t.accent2) else Color.Transparent, RoundedCornerShape(5.6.dp))
                         .clickable {
-                            s.setEasingKind(i.toUInt())
+                            if (chosen) {
+                                menuAt = if (menuAt == null) top + 52f + i * 30f - listScroll.value / dens else null
+                            } else {
+                                s.setEasingKind(i.toUInt())
+                                menuAt = null
+                            }
                             vm.changed()
                         },
                     contentAlignment = Alignment.CenterStart,
@@ -477,7 +486,7 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                             val q = unit(it.position)
                             val now = s.easing()?.controls
                             if (now != null && now.size == 4) {
-                                if (first) s.setEasingControls(q.x, q.y, now[2], now[3], false) else s.setEasingControls(now[0], now[1], q.x, q.y, false)
+                                if (first) s.setEasingControls(q.x, q.y, now[2], now[3], view.overshoot) else s.setEasingControls(now[0], now[1], q.x, q.y, view.overshoot)
                                 vm.changed()
                             }
                             it.consume()
@@ -533,7 +542,9 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
     val cardLeft = x + 5f
     val cardTop = top + 22f
     val cw = cardW - 19f
-    Box(Modifier.offset(cardLeft.dp, cardTop.dp).size(cw.dp, 206.dp).background(rgb(t.row), RoundedCornerShape(10.dp)))
+    val switchRow = 40f
+    val cardH = if (view.isCustom) 206f + switchRow else 206f
+    Box(Modifier.offset(cardLeft.dp, cardTop.dp).size(cw.dp, cardH.dp).background(rgb(t.row), RoundedCornerShape(10.dp)))
     val rows = mutableListOf<Triple<String, String, Pair<Float, (Float) -> Unit>>>()
     fun percent(v: Float) = "${(v * 100f).roundToInt()}%"
     fun countAt(v: UInt, most: UInt) = (v.toFloat() - 1f) / (maxOf(most, 2u).toFloat() - 1f)
@@ -552,6 +563,24 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
         rows += Triple("Step", view.step.toString(), countAt(view.step, view.mostStep) to { v: Float -> s.setEasingSetting(EasingSetting.STEP, 1f + v * (most - 1f)) })
     }
     var y = cardTop + 14f
+    // the custom curve's Allow Overshoot first
+    if (view.isCustom) {
+        At(cardLeft, y - 6f, cw, switchRow) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+                Box(Modifier.align(Alignment.CenterStart)) { Label("Allow Overshoot", 16f, rgb(t.foreground)) }
+                Box(
+                    Modifier.align(Alignment.CenterEnd).size(51.dp, 31.dp)
+                        .background(rgb(if (view.overshoot) t.accent1 else t.toggleOff), RoundedCornerShape(15.5.dp))
+                        .clickable {
+                            s.setEasingOvershoot(!view.overshoot)
+                            vm.changed()
+                        },
+                    contentAlignment = if (view.overshoot) Alignment.CenterEnd else Alignment.CenterStart,
+                ) { Box(Modifier.padding(2.dp).size(27.dp).background(Color.White, RoundedCornerShape(13.5.dp))) }
+            }
+        }
+        y += switchRow
+    }
     for ((label, shown, slider) in rows) {
         val (at, onValue) = slider
         At(cardLeft + 14f, y, cw - 28f, 16f) {
@@ -590,6 +619,25 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                 ) { Box(Modifier.padding(start = 14.dp)) { Label(name, 16f, rgb(t.foreground)) } }
             }
             y += 30f
+        }
+    }
+    // the chosen kind's menu, right of its row
+    val menuTop = menuAt
+    if (menuTop != null) {
+        val items = remember(vm.version) { s.easingMenu() }
+        val rowH = 44f
+        Box(Modifier.offset((left + 140f).dp, menuTop.dp).size(200.dp, (rowH * items.size).dp).popoverCard().blockTouches())
+        items.forEachIndexed { k, a ->
+            At(left + 140f, menuTop + k * rowH, 200f, rowH) {
+                Box(
+                    Modifier.fillMaxSize().clickable {
+                        s.easingAction(a)
+                        menuAt = null
+                        vm.changed()
+                    }.padding(start = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) { Label(easingActionLabel(a), 16f, rgb(t.foreground)) }
+            }
         }
     }
 }

@@ -97,7 +97,7 @@ pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
 pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
 pub use path_tool::{PathMode, PathStyle, PointGizmo};
-pub use reorder::{DragPreview, LayerList, ListDragView};
+pub use reorder::{DragPreview, LayerList, ListDragView, SwipeButton, SwipeOutcome, SwipeView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use shapes::{ICON_BOX, ShapePreset, preset_picture};
 pub use symbols::{LOOP_MODES, SymbolCard, SymbolPath};
@@ -541,9 +541,9 @@ pub struct Editor {
     timeline_height: Option<f32>,
     /// A press on the timeline's header under way (it may drag the height).
     header_press: Option<timeline_drag::HeaderPress>,
-    /// What each scene keeps of its own (by the scenes' order) while another clip is open: its
-    /// onion skin switch, loop, timeline mode, frame width and dragged height.
-    scene_views: Vec<SceneView>,
+    /// What each scene keeps of its own (by its clip's id) while another clip is open: its onion
+    /// skin switch, loop, timeline mode, frame width and dragged height.
+    scene_views: Vec<(Id, SceneView)>,
     /// The same for each symbol clip opened, by its clip's id.
     symbol_views: Vec<(Id, SceneView)>,
     /// Whose own the fields above hold: the clip open when they were last taken up.
@@ -663,6 +663,10 @@ pub struct Editor {
     clipboard_links: Vec<(Id, Id)>,
     /// A press on a row of the Layers panel or the timeline, and the drag it may become.
     drag: Option<reorder::ListDrag>,
+    /// A row swiped to the left whose actions show (or are going back), and what the last one
+    /// tapped left to the interface.
+    reveal: Option<reorder::Reveal>,
+    swipe_outcome: Option<reorder::SwipeOutcome>,
     /// A locked group a move would have left or joined: the alert asking to unlock it.
     locked_prompt: Option<groups::LockedGroup>,
     /// The frames grid's press, its last tap and Select Multiple.
@@ -699,7 +703,8 @@ fn clamp_frame_width(w: f32) -> f32 {
 /// its place) or a symbol clip (by its id).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewOf {
-    Scene(usize),
+    /// A scene, by its clip's id (its place in the list can change).
+    Scene(Id),
     Symbol(Id),
 }
 
@@ -733,6 +738,8 @@ pub(crate) fn link_duplicates(clip: &mut Clip, pairs: &[(Id, Id)]) {
 
 impl Editor {
     pub fn new(project: Project) -> Editor {
+        // the clip whose own the editor shows at first: the first scene
+        let first = project.scenes.first().map_or(0, |c| c.id);
         let mut e = Editor {
             project,
             history: History::new(UNDO_STEPS),
@@ -777,7 +784,7 @@ impl Editor {
             header_press: None,
             scene_views: Vec::new(),
             symbol_views: Vec::new(),
-            viewing: ViewOf::Scene(0),
+            viewing: ViewOf::Scene(first),
             export: tooncraft_engine::projfile::ProjectExport::default(),
             timeline_expanded: false,
             scene_openings: 0,
@@ -840,6 +847,8 @@ impl Editor {
             clipboard_from: String::new(),
             clipboard_links: Vec::new(),
             drag: None,
+            reveal: None,
+            swipe_outcome: None,
             locked_prompt: None,
             grid: grid::GridState::default(),
             entered: Vec::new(),
@@ -942,10 +951,11 @@ impl Editor {
         self.project.guides = guides;
         sound::carry_decoded(&decoded, &mut self.project.sounds);
         self.refold(&foldings);
-        // a step taken in another scene takes that scene's own back with it
-        if s.scene != self.scene {
+        // a step taken in another scene takes that scene's own back with it (each scene's own
+        // goes by the scene, wherever it is in the list)
+        self.scene = s.scene;
+        if self.open_symbol().is_none() && self.view_of_open() != self.viewing {
             self.stash_view();
-            self.scene = s.scene;
             self.take_view();
         }
         // a step taken in another clip opens that clip alone
@@ -3676,6 +3686,90 @@ impl Editor {
         }
     }
 
+    /// The scenes popover's Rename (the scene's name edited in place): scene `index` named `name`
+    /// (trimmed; a blank name leaves it). One undo step.
+    pub fn rename_scene(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return false;
+        }
+        self.step(|e| {
+            e.project.scenes.get_mut(index).is_some_and(|c| std::mem::replace(&mut c.name, name.clone()) != name)
+        })
+    }
+
+    /// The scenes popover's Duplicate: a copy of scene `index` ("<its name> Copy", everything in it
+    /// new) right after it, the open scene staying open. One undo step.
+    pub fn duplicate_scene(&mut self, index: usize) -> bool {
+        let open = self.scene;
+        self.step(|e| {
+            let Some(at) = e.project.duplicate_scene(index) else { return false };
+            if open >= at {
+                e.scene = open + 1;
+            }
+            true
+        })
+    }
+
+    /// The scenes popover's Delete: scene `index` goes. A project keeps a scene: the last one
+    /// deleted, a new empty one takes its place. The open scene deleted, the one now in its place
+    /// opens (the one before when it was the last) as a scene picked does. One undo step.
+    pub fn delete_scene(&mut self, index: usize) -> bool {
+        if index >= self.project.scenes.len() {
+            return false;
+        }
+        let open = self.scene;
+        let fps = self.project.scenes.get(index).map_or(tooncraft_engine::project::DEFAULT_FPS, |c| c.fps);
+        if open == index {
+            self.end_stroke();
+            self.player.pause();
+        }
+        let done = self.step(|e| {
+            e.project.scenes.remove(index);
+            if e.project.scenes.is_empty() {
+                let name = Project::free_name("Scene", std::iter::empty());
+                let scene = e.project.new_empty_scene(&name, fps);
+                e.project.scenes.push(scene);
+            }
+            if open > index {
+                e.scene = open - 1;
+            } else if open == index {
+                e.entered.clear();
+                e.scene = index.min(e.project.scenes.len() - 1);
+                e.frame = 1;
+                e.layer = 0;
+                e.drawing_layer = 0;
+            }
+            true
+        });
+        if done && open == index {
+            self.forget_symbol_pictures();
+            // the deleted scene's own stays kept (undo brings it back): the next one's taken up
+            self.take_view();
+            self.scene_opened();
+            self.liquify_settle();
+        }
+        done
+    }
+
+    /// The scenes popover's drag: scene `from` moved to place `to` of the list, the open scene
+    /// staying open wherever it goes. One undo step.
+    pub fn move_scene(&mut self, from: usize, to: usize) -> bool {
+        let n = self.project.scenes.len();
+        if from >= n || to >= n || from == to {
+            return false;
+        }
+        let open = self.project.scenes.get(self.scene).map(|c| c.id);
+        self.step(|e| {
+            let moved = e.project.scenes.remove(from);
+            e.project.scenes.insert(to, moved);
+            if let Some(i) = open.and_then(|id| e.project.scenes.iter().position(|c| c.id == id)) {
+                e.scene = i;
+            }
+            true
+        })
+    }
+
     /// The onion skin switch, loop, timeline mode, frame width and dragged timeline height the
     /// editor shows now.
     fn live_view(&self) -> SceneView {
@@ -3692,14 +3786,19 @@ impl Editor {
     fn view_of_open(&self) -> ViewOf {
         match self.open_symbol() {
             Some(id) => ViewOf::Symbol(id),
-            None => ViewOf::Scene(self.scene),
+            None => self.scene_view_of(self.scene),
         }
+    }
+
+    /// Scene `index`, as the clip whose own the editor shows.
+    fn scene_view_of(&self, index: usize) -> ViewOf {
+        ViewOf::Scene(self.project.scenes.get(index).map_or(0, |c| c.id))
     }
 
     /// What clip `of` keeps of its own (one with none kept: a new scene's).
     fn kept_view(&self, of: ViewOf) -> SceneView {
         match of {
-            ViewOf::Scene(i) => self.scene_views.get(i).copied().unwrap_or_default(),
+            ViewOf::Scene(id) => self.scene_views.iter().find(|(s, _)| *s == id).map(|(_, v)| *v).unwrap_or_default(),
             ViewOf::Symbol(id) => self.symbol_views.iter().find(|(s, _)| *s == id).map(|(_, v)| *v).unwrap_or_default(),
         }
     }
@@ -3708,13 +3807,10 @@ impl Editor {
     fn stash_view(&mut self) {
         let view = self.live_view();
         match self.viewing {
-            ViewOf::Scene(i) => {
-                let n = self.project.scenes.len().max(i + 1);
-                self.scene_views.resize(n, SceneView::default());
-                if let Some(v) = self.scene_views.get_mut(i) {
-                    *v = view;
-                }
-            }
+            ViewOf::Scene(id) => match self.scene_views.iter_mut().find(|(s, _)| *s == id) {
+                Some((_, v)) => *v = view,
+                None => self.scene_views.push((id, view)),
+            },
             ViewOf::Symbol(id) => match self.symbol_views.iter_mut().find(|(s, _)| *s == id) {
                 Some((_, v)) => *v = view,
                 None => self.symbol_views.push((id, view)),
@@ -3800,10 +3896,10 @@ impl Editor {
         self.magnetic = state.magnetic;
         self.keyframe_mode = state.keyframe_mode;
         // each scene's own as the file kept them (the open one's as above), and each symbol clip's
-        self.scene_views = (0..self.project.scenes.len()).map(|i| state.scene_view(i)).collect();
+        self.scene_views = self.project.scenes.iter().enumerate().map(|(i, c)| (c.id, state.scene_view(i))).collect();
         self.symbol_views =
             state.symbol_views.iter().filter(|(id, _)| self.project.symbol(*id).is_some()).copied().collect();
-        self.viewing = ViewOf::Scene(self.scene);
+        self.viewing = self.scene_view_of(self.scene);
         self.frame_width = clamp_frame_width(state.scene_view(self.scene).frame_width);
         self.timeline_height = state.scene_view(self.scene).timeline_height;
         self.header_press = None;
@@ -3825,7 +3921,7 @@ impl Editor {
         let (frame, layer, drawing_layer) = self.scene_place();
         // each clip's own: what the editor shows for the clip open, what was kept for the others
         let own = |of: ViewOf| if of == self.viewing { self.live_view() } else { self.kept_view(of) };
-        let scene = own(ViewOf::Scene(self.scene));
+        let scene = own(self.scene_view_of(self.scene));
         let mut symbol_views = self.symbol_views.clone();
         if let ViewOf::Symbol(id) = self.viewing {
             match symbol_views.iter_mut().find(|(s, _)| *s == id) {
@@ -3851,7 +3947,7 @@ impl Editor {
             secondary_drawings: self.secondary_drawings.clone(),
             // the session's own (the backup reminder's), set as it saves
             minutes_open: 0,
-            scene_views: (0..self.project.scenes.len()).map(|i| own(ViewOf::Scene(i))).collect(),
+            scene_views: (0..self.project.scenes.len()).map(|i| own(self.scene_view_of(i))).collect(),
             symbol_views,
             hidden_tracks,
             open_tracks,

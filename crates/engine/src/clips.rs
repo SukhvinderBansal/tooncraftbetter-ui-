@@ -167,11 +167,29 @@ impl Project {
     pub fn duplicate_symbol(&mut self, id: Id) -> Option<Id> {
         let at = self.symbols.iter().position(|s| s.clip.id == id)?;
         let mut copy = self.symbols.get(at)?.clone();
-        copy.clip.id = self.new_id();
-        copy.clip.name = format!("{} Copy", copy.clip.name);
-        self.renew_effects(&mut copy.clip.paper.effects);
+        self.renew_clip(&mut copy.clip);
+        let new = copy.clip.id;
+        self.symbols.insert(at + 1, copy);
+        Some(new)
+    }
+
+    /// A copy of scene `index` named "<its name> Copy", everything in it with new ids, listed right
+    /// after it. The copy's place.
+    pub fn duplicate_scene(&mut self, index: usize) -> Option<usize> {
+        let mut copy = self.scenes.get(index)?.clone();
+        self.renew_clip(&mut copy);
+        self.scenes.insert(index + 1, copy);
+        Some(index + 1)
+    }
+
+    /// `clip` made a copy: named "<its name> Copy", it and everything in it given new ids, the
+    /// transform hierarchy following them.
+    fn renew_clip(&mut self, clip: &mut Clip) {
+        clip.id = self.new_id();
+        clip.name = format!("{} Copy", clip.name);
+        self.renew_effects(&mut clip.paper.effects);
         let mut renewed: Vec<(Id, Id)> = Vec::new();
-        for row in &mut copy.clip.layers {
+        for row in &mut clip.layers {
             let was = row.id;
             row.id = self.new_id();
             renewed.push((was, row.id));
@@ -185,14 +203,9 @@ impl Project {
             }
         }
         // the transform hierarchy over the copies (ids it doesn't know kept)
-        copy.clip.hierarchy = copy
-            .clip
-            .hierarchy
-            .remapped(|id| Some(renewed.iter().find(|(was, _)| *was == id).map_or(id, |(_, now)| *now)));
-        copy.clip.settle_groups();
-        let new = copy.clip.id;
-        self.symbols.insert(at + 1, copy);
-        Some(new)
+        clip.hierarchy =
+            clip.hierarchy.remapped(|id| Some(renewed.iter().find(|(was, _)| *was == id).map_or(id, |(_, now)| *now)));
+        clip.settle_groups();
     }
 
     /// Takes symbol clip `id` out of the project. Symbol layers showing it are left as they are and

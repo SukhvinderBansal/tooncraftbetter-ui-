@@ -1,0 +1,355 @@
+//! The actions a row swiped to the left uncovers on its right: Lock (or Unlock), Duplicate and
+//! Delete for a row of the timeline or a layer of the Layers panel, Rename, Duplicate and Delete
+//! for a scene of the scenes popover. Each acts on the swiped row alone. Let go past
+//! [`super::SWIPE_STRIP`], the actions come out to their full width and stay; a tap on one runs it
+//! and the row slides back, a press anywhere else in a list only sends the row back.
+
+use tooncraft_engine::project::Id;
+
+use super::{Editor, LayerList, PAPER, SWIPE_BACK_SECONDS, SWIPE_BUTTON, SWIPE_REVEAL_SECONDS, ease_out, progress};
+use crate::chrome;
+
+/// The red of an action that deletes.
+pub const DESTRUCTIVE: u32 = 0xFF6161;
+/// How strongly the foreground shows behind Lock and Rename.
+pub const QUIET_ALPHA: f32 = 0.3;
+/// The actions' titles' size (semibold).
+pub const TITLE_SIZE: f32 = 12.0;
+
+/// One of the actions uncovered: its title and the colour behind it (at `alpha`), the title white.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SwipeButton {
+    pub title: String,
+    pub colour: u32,
+    pub alpha: f32,
+}
+
+/// A row whose actions show: where it is in its list as it shows, how far left it shows (below
+/// 0), and its actions laid left to right across the strip it uncovers (each [`SWIPE_BUTTON`] wide
+/// at full width, narrower in proportion while coming out or going back).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SwipeView {
+    pub list: LayerList,
+    pub index: u32,
+    pub offset: f32,
+    pub buttons: Vec<SwipeButton>,
+    /// Still coming out or going back: draw again next frame.
+    pub animating: bool,
+}
+
+/// What an action leaves to the interface.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum SwipeOutcome {
+    /// A scene's Rename: its name edited in place, then [`Editor::rename_scene`].
+    RenameScene { index: u32 },
+}
+
+/// The row whose actions show (or are going back): its offset going from `from` to `to` since
+/// `since`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reveal {
+    list: LayerList,
+    id: Id,
+    from: f32,
+    to: f32,
+    since: f64,
+}
+
+impl Reveal {
+    fn offset(&self, now: f64) -> f32 {
+        let t = progress(now, self.since, self.seconds());
+        self.from + (self.to - self.from) * ease_out(t)
+    }
+
+    fn seconds(&self) -> f64 {
+        if self.to == 0.0 { SWIPE_BACK_SECONDS } else { SWIPE_REVEAL_SECONDS }
+    }
+
+    fn open(&self) -> bool {
+        self.to < 0.0
+    }
+}
+
+/// What an action does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Act {
+    Lock(bool),
+    Rename,
+    Duplicate,
+    Delete,
+}
+
+impl Editor {
+    /// The actions entry `id` of `list` uncovers when swiped to the left, in order.
+    fn swipe_acts(&self, list: LayerList, id: Id) -> Vec<Act> {
+        let locked = match list {
+            LayerList::Rows if id != PAPER => {
+                self.clip().and_then(|c| c.layers.iter().find(|r| r.id == id)).map(|r| r.locked)
+            }
+            LayerList::DrawingLayers => {
+                self.current_drawing().and_then(|d| d.layers.iter().find(|l| l.id == id)).map(|l| l.locked)
+            }
+            LayerList::Scenes => {
+                return if self.project.scenes.iter().any(|c| c.id == id) {
+                    vec![Act::Rename, Act::Duplicate, Act::Delete]
+                } else {
+                    Vec::new()
+                };
+            }
+            _ => None,
+        };
+        locked.map_or_else(Vec::new, |locked| vec![Act::Lock(!locked), Act::Duplicate, Act::Delete])
+    }
+
+    /// The actions entry `id` of `list` uncovers, as they show.
+    pub(crate) fn swipe_buttons(&self, list: LayerList, id: Id) -> Vec<SwipeButton> {
+        let theme = chrome::theme_of(self.light_theme());
+        self.swipe_acts(list, id)
+            .into_iter()
+            .map(|a| {
+                let (title, colour, alpha) = match a {
+                    Act::Lock(true) => ("Lock", theme.foreground, QUIET_ALPHA),
+                    Act::Lock(false) => ("Unlock", theme.foreground, QUIET_ALPHA),
+                    Act::Rename => ("Rename", theme.foreground, QUIET_ALPHA),
+                    Act::Duplicate => ("Duplicate", theme.accent2, 1.0),
+                    Act::Delete => ("Delete", DESTRUCTIVE, 1.0),
+                };
+                SwipeButton { title: title.to_owned(), colour, alpha }
+            })
+            .collect()
+    }
+
+    /// A swipe to the left let go at `offset`: the actions (reaching `reach`) come out in full.
+    pub(super) fn reveal_actions(&mut self, list: LayerList, id: Id, offset: f32, reach: f32, now: f64) {
+        self.reveal = Some(Reveal { list, id, from: offset, to: -reach, since: now });
+        self.changed();
+    }
+
+    /// The row whose actions show sent back (from where it shows at `now`).
+    pub fn close_swipe(&mut self, now: f64) {
+        if let Some(r) = self.reveal.filter(Reveal::open) {
+            self.reveal = Some(Reveal { from: r.offset(now), to: 0.0, since: now, ..r });
+            self.changed();
+        }
+    }
+
+    /// A press on row `index` (as it shows) of `list` at `at` across, the list `width` wide, while
+    /// a row's actions show: on one of them it runs (the swiped row alone), else nothing; either
+    /// way the row slides back. True when the press was taken so.
+    pub(super) fn swipe_press(&mut self, list: LayerList, index: usize, at_x: f32, width: f32, now: f64) -> bool {
+        let Some(r) = self.reveal.filter(Reveal::open) else { return false };
+        self.close_swipe(now);
+        let on_row = list == r.list && self.list_items(list).get(index).is_some_and(|i| i.id == r.id);
+        let acts = self.swipe_acts(r.list, r.id);
+        let reach = acts.len() as f32 * SWIPE_BUTTON;
+        let left = width - reach;
+        if on_row && at_x >= left && at_x <= width {
+            let k = ((at_x - left) / SWIPE_BUTTON) as usize;
+            if let Some(a) = acts.get(k.min(acts.len().saturating_sub(1))) {
+                self.run_swipe(r.list, r.id, *a);
+            }
+        }
+        true
+    }
+
+    /// Runs action `a` on entry `id` of `list`.
+    fn run_swipe(&mut self, list: LayerList, id: Id, a: Act) {
+        let Some(i) = self.nest_of(list).iter().position(|e| e.id == id) else { return };
+        match (list, a) {
+            (LayerList::Rows, Act::Lock(on)) => {
+                self.set_layer_locked(i, on);
+            }
+            (LayerList::Rows, Act::Duplicate) => {
+                self.duplicate_layer(i);
+            }
+            (LayerList::Rows, Act::Delete) => {
+                self.delete_layer(i);
+            }
+            (LayerList::DrawingLayers, Act::Lock(on)) => {
+                self.set_drawing_layer_locked(i, on);
+            }
+            (LayerList::DrawingLayers, Act::Duplicate) => {
+                self.duplicate_drawing_layer(i);
+            }
+            (LayerList::DrawingLayers, Act::Delete) => {
+                self.delete_drawing_layer(i);
+            }
+            (LayerList::Scenes, Act::Rename) => {
+                self.swipe_outcome = Some(SwipeOutcome::RenameScene { index: i as u32 })
+            }
+            (LayerList::Scenes, Act::Duplicate) => {
+                self.duplicate_scene(i);
+            }
+            (LayerList::Scenes, Act::Delete) => {
+                self.delete_scene(i);
+            }
+            _ => {}
+        }
+        self.changed();
+    }
+
+    /// What the last action left to the interface, once.
+    pub fn take_swipe_outcome(&mut self) -> Option<SwipeOutcome> {
+        self.swipe_outcome.take()
+    }
+
+    /// The row whose actions show (or are going back) at `now`; none once it is back, or gone.
+    pub fn swipe_view(&mut self, now: f64) -> Option<SwipeView> {
+        let r = self.reveal?;
+        let index = self.list_items(r.list).iter().position(|i| i.id == r.id);
+        let t = progress(now, r.since, r.seconds());
+        let (Some(index), false) = (index, !r.open() && t >= 1.0) else {
+            self.reveal = None;
+            return None;
+        };
+        Some(SwipeView {
+            list: r.list,
+            index: index as u32,
+            offset: r.offset(now),
+            buttons: self.swipe_buttons(r.list, r.id),
+            animating: t < 1.0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::project::Project;
+
+    fn editor() -> Editor {
+        let mut p = Project::new("x", 16, 16, 24);
+        let row = p.new_animation_layer("Layer 2");
+        p.scenes[0].layers.insert(0, row);
+        Editor::new(p)
+    }
+
+    fn rows(e: &Editor) -> Vec<String> {
+        e.clip().map(|c| c.layers.iter().map(|r| r.name.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Swipes row `index` of `list` (300 wide) left by `dx` and lets go at `t`.
+    fn swipe_left(e: &mut Editor, list: LayerList, index: usize, dx: f32, t: f64) {
+        assert!(e.list_press(list, index, Vec2::new(250.0, 10.0), 300.0, 400.0, t));
+        for k in 1..=4 {
+            e.list_move(Vec2::new(250.0 - dx * k as f32 / 4.0, 10.0), t + 0.01 * k as f64);
+        }
+        e.list_release(t + 0.05);
+    }
+
+    #[test]
+    fn a_row_swiped_left_uncovers_lock_duplicate_and_delete_and_runs_the_one_tapped() {
+        let mut e = editor();
+        // the row follows the pointer left as far as its actions reach, dragging behind past them
+        assert!(e.list_press(LayerList::Rows, 1, Vec2::new(250.0, 10.0), 300.0, 400.0, 0.0));
+        e.list_move(Vec2::new(200.0, 10.0), 0.01);
+        assert_eq!(e.list_drag(0.01).map(|v| v.swipe), Some(-50.0));
+        e.list_move(Vec2::new(0.0, 10.0), 0.02);
+        let far = e.list_drag(0.02).map_or(0.0, |v| v.swipe);
+        assert!(far < -3.0 * SWIPE_BUTTON && far > -250.0, "{far}");
+        e.list_release(0.03);
+        // let go, the three actions stay out in full
+        let v = e.swipe_view(1.0);
+        let titles = v.as_ref().map(|v| v.buttons.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
+        assert_eq!(titles, Some(vec!["Lock".to_owned(), "Duplicate".to_owned(), "Delete".to_owned()]));
+        assert_eq!(v.as_ref().map(|v| (v.index, v.offset, v.animating)), Some((1, -3.0 * SWIPE_BUTTON, false)));
+        assert_eq!(v.map(|v| v.buttons[2].colour), Some(DESTRUCTIVE));
+        // a press on Duplicate runs it on the swiped row alone, and the row goes back
+        let before = rows(&e);
+        assert!(!e.list_press(LayerList::Rows, 1, Vec2::new(300.0 - 1.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 2.0));
+        assert_eq!(rows(&e).len(), before.len() + 1);
+        assert!(e.swipe_view(2.05).is_some_and(|v| v.animating && v.offset < 0.0));
+        assert!(e.swipe_view(2.5).is_none());
+        // Lock and then Unlock
+        swipe_left(&mut e, LayerList::Rows, 0, 150.0, 3.0);
+        assert!(!e.list_press(LayerList::Rows, 0, Vec2::new(300.0 - 2.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 4.0));
+        assert!(e.clip().is_some_and(|c| c.layers[0].locked));
+        swipe_left(&mut e, LayerList::Rows, 0, 150.0, 5.0);
+        assert_eq!(e.swipe_view(6.0).map(|v| v.buttons[0].title.clone()).as_deref(), Some("Unlock"));
+        // a press elsewhere only sends the row back
+        let n = rows(&e).len();
+        assert!(!e.list_press(LayerList::Rows, 1, Vec2::new(20.0, 10.0), 300.0, 400.0, 7.0));
+        assert_eq!(rows(&e).len(), n);
+        assert!(e.swipe_view(7.5).is_none());
+        // Delete on the swiped row
+        swipe_left(&mut e, LayerList::Rows, 2, 150.0, 8.0);
+        assert!(!e.list_press(LayerList::Rows, 2, Vec2::new(299.0, 10.0), 300.0, 400.0, 9.0));
+        assert_eq!(rows(&e).len(), n - 1);
+        // a short swipe left goes back by itself
+        swipe_left(&mut e, LayerList::Rows, 0, 40.0, 10.0);
+        assert!(e.swipe_view(10.1).is_none());
+    }
+
+    #[test]
+    fn a_layer_swiped_left_uncovers_its_actions_and_a_bone_none() {
+        let mut e = editor();
+        assert!(e.add_drawing_layer());
+        swipe_left(&mut e, LayerList::DrawingLayers, 0, 150.0, 0.0);
+        let n = e.drawing_layers().len();
+        assert!(!e.list_press(LayerList::DrawingLayers, 0, Vec2::new(299.0, 10.0), 300.0, 400.0, 1.0));
+        assert_eq!(e.drawing_layers().len(), n - 1);
+        // the paper's row never swipes
+        let paper = e.list_items(LayerList::Rows).len() - 1;
+        assert!(!e.list_press(LayerList::Rows, paper, Vec2::new(250.0, 10.0), 300.0, 400.0, 2.0));
+    }
+
+    #[test]
+    fn a_scene_swiped_left_renames_duplicates_or_deletes_and_a_dragged_one_moves() {
+        let mut e = editor();
+        assert!(e.add_scene());
+        assert!(e.rename_scene(1, " Intro "));
+        let names = |e: &Editor| e.scenes().0;
+        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Intro".to_owned()]);
+        assert!(!e.rename_scene(1, "  "));
+        // Rename is the interface's: the name edited in place
+        swipe_left(&mut e, LayerList::Scenes, 0, 150.0, 0.0);
+        let titles = e.swipe_view(1.0).map(|v| v.buttons.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
+        assert_eq!(titles, Some(vec!["Rename".to_owned(), "Duplicate".to_owned(), "Delete".to_owned()]));
+        assert!(!e.list_press(LayerList::Scenes, 0, Vec2::new(300.0 - 2.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 1.0));
+        assert_eq!(e.take_swipe_outcome(), Some(SwipeOutcome::RenameScene { index: 0 }));
+        assert_eq!(e.take_swipe_outcome(), None);
+        // Duplicate: the copy right after it, the open scene (Intro) staying open
+        swipe_left(&mut e, LayerList::Scenes, 0, 150.0, 2.0);
+        assert!(!e.list_press(LayerList::Scenes, 0, Vec2::new(300.0 - 1.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 3.0));
+        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Scene 1 Copy".to_owned(), "Intro".to_owned()]);
+        assert_eq!(e.scenes().1, 2);
+        // a scene held and dragged to the top moves there; the open one stays open
+        assert!(e.list_press(LayerList::Scenes, 2, Vec2::new(150.0, 125.0), 300.0, 400.0, 4.0));
+        e.list_move(Vec2::new(150.0, 126.0), 4.6);
+        e.list_move(Vec2::new(150.0, 60.0), 4.7);
+        e.list_move(Vec2::new(150.0, 5.0), 4.8);
+        e.list_release(4.9);
+        assert_eq!(names(&e), vec!["Intro".to_owned(), "Scene 1".to_owned(), "Scene 1 Copy".to_owned()]);
+        assert_eq!(e.scenes().1, 0);
+        // Delete the open one: the one in its place opens; one undo step brings it back, open
+        swipe_left(&mut e, LayerList::Scenes, 0, 150.0, 6.0);
+        assert!(!e.list_press(LayerList::Scenes, 0, Vec2::new(299.0, 10.0), 300.0, 400.0, 7.0));
+        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Scene 1 Copy".to_owned()]);
+        assert_eq!(e.scenes().1, 0);
+        e.undo();
+        assert_eq!(names(&e)[0], "Intro");
+        assert_eq!(e.scenes().1, 0);
+        // the last scene deleted: a new empty one takes its place
+        let mut one = editor();
+        assert!(one.delete_scene(0));
+        assert_eq!(one.scenes(), (vec!["Scene 1".to_owned()], 0));
+        assert!(one.clip().is_some_and(|c| c.layers.len() == 1));
+    }
+
+    #[test]
+    fn each_scene_keeps_its_own_onion_skin_through_moves_and_undo() {
+        let mut e = editor();
+        e.set_onion_skin(true);
+        assert!(e.add_scene());
+        assert!(!e.onion_enabled);
+        assert!(e.move_scene(1, 0));
+        // the open scene (now first) keeps its own, the other its own
+        assert!(!e.onion_enabled);
+        e.select_scene(1);
+        assert!(e.onion_enabled);
+        e.undo();
+        e.select_scene(0);
+        assert!(e.onion_enabled);
+    }
+}

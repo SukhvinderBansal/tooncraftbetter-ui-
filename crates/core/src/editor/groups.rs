@@ -114,6 +114,12 @@ impl Editor {
                     .collect()
             }),
             LayerList::Bones => self.bone_entries(),
+            LayerList::Scenes => self
+                .project
+                .scenes
+                .iter()
+                .map(|c| Entry { id: c.id, depth: 0, group: None, locked: false, name: c.name.clone() })
+                .collect(),
         }
     }
 
@@ -185,7 +191,7 @@ impl Editor {
                 self.current_drawing_mut().and_then(|d| d.layers.get_mut(index)).and_then(|l| l.group.as_mut())
             }
             LayerList::Rows => self.clip_mut().and_then(|c| c.layers.get_mut(index)).and_then(|r| r.group.as_mut()),
-            LayerList::Bones => None,
+            LayerList::Bones | LayerList::Scenes => None,
         };
         let Some(g) = group.filter(|g| g.collapsed != collapsed) else { return false };
         g.collapsed = collapsed;
@@ -243,6 +249,7 @@ impl Editor {
             }
             LayerList::Rows => "Animation Layer",
             LayerList::Bones => "Bone",
+            LayerList::Scenes => "Scene",
         };
         Some((name, kind, locked.why))
     }
@@ -261,7 +268,7 @@ impl Editor {
             (LayerList::DrawingLayers, Refused::Hidden) => self.set_drawing_layer_visible(index, true),
             (LayerList::DrawingLayers, _) => self.set_drawing_layer_locked(index, false),
             (LayerList::Rows, _) => self.set_layer_locked(index, false),
-            (LayerList::Bones, _) => false,
+            (LayerList::Bones | LayerList::Scenes, _) => false,
         }
     }
 }

@@ -21,7 +21,13 @@
 //!
 //! A press moved sideways before the lift, nearly level, swipes the row instead: it follows the
 //! pointer to the right (dragging behind it past [`SWIPE_STRIP`]), and let go it selects the row
-//! beside the selected ones, or takes it out of them, and slides back.
+//! beside the selected ones, or takes it out of them, and slides back. To the left it uncovers the
+//! row's actions (Lock, Duplicate, Delete; a scene's Rename, Duplicate, Delete): let go past
+//! [`SWIPE_STRIP`] they stay uncovered until one is tapped or a press lands anywhere else in a list
+//! (see `swipe`).
+//!
+//! The scenes popover's list goes the same way: a scene held and dragged moves in the list, one
+//! swiped left uncovers its actions.
 //!
 //! Places are in interface units from the list's top left (the first row's top).
 
@@ -35,6 +41,10 @@ use tooncraft_engine::project::Id;
 use super::Editor;
 use super::multi::DropOn;
 use crate::chrome;
+
+pub(crate) mod actions;
+pub(crate) use actions::Reveal;
+pub use actions::{SwipeButton, SwipeOutcome, SwipeView};
 
 /// How long a press must stay still to lift a row (seconds), and how far it may move before then.
 pub const HOLD_SECONDS: f64 = 0.5;
@@ -75,6 +85,32 @@ pub const COUNT_TEXT: f32 = 17.0;
 /// The id the timeline's paper row goes by.
 const PAPER: Id = Id::MAX;
 
+/// The scenes popover's rows.
+pub const SCENE_ROW: f32 = 50.0;
+/// Each action a row swiped to the left uncovers is this wide (our choice: the reference sizes them
+/// at run time).
+pub const SWIPE_BUTTON: f32 = 70.0;
+/// The actions coming out to their full width once let go, and going back.
+pub const SWIPE_REVEAL_SECONDS: f64 = 0.1;
+
+/// How far a row swiped `dx` across shows: to the right when it swipes that way (as
+/// [`swipe_offset`]), to the left as far as its actions reach (`left`) and dragging behind past
+/// them.
+pub(super) fn swipe_both(dx: f32, right: bool, left: f32) -> f32 {
+    if dx >= 0.0 {
+        return if right { swipe_offset(dx) } else { 0.0 };
+    }
+    let back = -dx;
+    if left <= 0.0 {
+        0.0
+    } else if back <= left {
+        dx
+    } else {
+        let d = back - left;
+        -(left + d / (SWIPE_ELASTIC * d + 1.0))
+    }
+}
+
 /// How far right a row swiped `dx` across shows (none to the left).
 pub(super) fn swipe_offset(dx: f32) -> f32 {
     if dx <= SWIPE_STRIP {
@@ -100,6 +136,8 @@ pub enum LayerList {
     /// The rig's bones on the Bone Hierarchy page (each able to take others under it; never
     /// swiped).
     Bones,
+    /// The scenes popover's scenes (swiped to the left only).
+    Scenes,
 }
 
 /// The picture of a dragged row: its middle, its size and how much it shows.
@@ -126,8 +164,10 @@ pub struct ListDragView {
     pub riding: Vec<u32>,
     /// How many rows are dragged together (the count shows when more than one).
     pub count: u32,
-    /// How far right the held row shows, swiped.
+    /// How far right the held row shows, swiped (left when below 0), and the actions it uncovers to
+    /// the left (laid left to right across the strip, each as wide as the strip shared out).
     pub swipe: f32,
+    pub actions: Vec<SwipeButton>,
     /// The held row shows in its place, `scale` times its size about its middle; else the preview
     /// stands for it and its place is empty.
     pub in_place: bool,
@@ -194,8 +234,8 @@ enum Phase {
     Dropping { since: f64, from: Vec2, into: Option<Id> },
     /// Called off: the picture fading from `from`, drifting by `drift`.
     Cancelling { since: f64, from: Vec2, drift: Vec2 },
-    /// Swiped: the row `offset` to the right, its first moves still `checks` checked for going up
-    /// or down.
+    /// Swiped: the row `offset` to the right (left below 0), its first moves still `checks` checked
+    /// for going up or down.
     Swiping { offset: f32, checks: u8 },
     /// Let go (or called off) after a swipe: the row going back from `from`.
     SwipeBack { since: f64, from: f32 },
@@ -215,6 +255,10 @@ pub(crate) struct ListDrag {
     /// The list's width and the height of its part on the screen.
     width: f32,
     visible: f32,
+    /// How far the row's actions reach when it is swiped to the left (none: no left swipe), and
+    /// whether it swipes to the right.
+    left: f32,
+    right: bool,
     pressed: f64,
     start: Vec2,
     at: Vec2,
@@ -416,6 +460,7 @@ impl Editor {
             let Some(e) = nest.get(i) else { continue };
             let height = match list {
                 LayerList::DrawingLayers | LayerList::Bones => chrome::PANEL_ROW,
+                LayerList::Scenes => SCENE_ROW,
                 LayerList::Rows => {
                     let keys = if self.keyframe_mode && i == self.layer { self.key_lines() as usize } else { 0 };
                     chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW
@@ -452,8 +497,12 @@ impl Editor {
 
     /// A press on row `index` of `list` (as it shows) at `at` (the list `width` wide, `visible`
     /// tall on the screen), at time `now` (seconds). False when there is no such row (or it is the
-    /// paper's).
+    /// paper's), or when a row's actions showed: the press ran the one it landed on, or only sent
+    /// the row back.
     pub fn list_press(&mut self, list: LayerList, index: usize, at: Vec2, width: f32, visible: f32, now: f64) -> bool {
+        if self.swipe_press(list, index, at.x, width, now) {
+            return false;
+        }
         let items = self.list_items(list);
         let Some(id) = items.get(index).map(|i| i.id).filter(|id| *id != PAPER) else { return false };
         // a selected row takes the others selected along; what is inside them rides along too
@@ -471,6 +520,8 @@ impl Editor {
             .filter(|r| *r != id)
             .collect();
         let slides = lay(&items, None).into_iter().map(|(id, top)| (id, Slide::still(top))).collect();
+        let left = self.swipe_buttons(list, id).len() as f32 * SWIPE_BUTTON;
+        let right = matches!(list, LayerList::DrawingLayers | LayerList::Rows);
         self.drag = Some(ListDrag {
             list,
             id,
@@ -478,6 +529,8 @@ impl Editor {
             moving,
             width,
             visible,
+            left,
+            right,
             pressed: now,
             start: at,
             at,
@@ -504,15 +557,16 @@ impl Editor {
         match drag.phase {
             // moved off before the lift: a swipe when level enough, else nothing
             Phase::Holding if d.length() > HOLD_SLOP => {
-                let swipes = drag.list != LayerList::Bones && level(d);
-                drag.phase =
-                    if swipes { Phase::Swiping { offset: swipe_offset(d.x), checks: 0 } } else { Phase::Failed };
+                let swipes = (drag.right || drag.left > 0.0) && level(d);
+                let offset = swipe_both(d.x, drag.right, drag.left);
+                drag.phase = if swipes { Phase::Swiping { offset, checks: 0 } } else { Phase::Failed };
             }
             Phase::Swiping { offset, checks } => {
                 drag.phase = if checks < SWIPE_CHECKS && !level(d) {
                     Phase::SwipeBack { since: now, from: offset }
                 } else {
-                    Phase::Swiping { offset: swipe_offset(d.x), checks: checks.saturating_add(1) }
+                    let offset = swipe_both(d.x, drag.right, drag.left);
+                    Phase::Swiping { offset, checks: checks.saturating_add(1) }
                 };
             }
             Phase::Lifted { from } if (at - from).length() > START_DISTANCE => {
@@ -555,8 +609,15 @@ impl Editor {
                 self.changed();
                 false
             }
-            // a swipe to the right selects the row beside the selected ones (or takes it out)
+            // a swipe to the right selects the row beside the selected ones (or takes it out); one
+            // to the left far enough leaves its actions uncovered
             Phase::Swiping { offset, .. } => {
+                if offset < -SWIPE_STRIP {
+                    let reach = drag.left;
+                    self.drag = None;
+                    self.reveal_actions(list, id, offset, reach, now);
+                    return false;
+                }
                 drag.phase = Phase::SwipeBack { since: now, from: offset };
                 if offset > 0.0 {
                     self.swipe_entry(list, id);
@@ -673,6 +734,7 @@ impl Editor {
     /// What the list being dragged in shows at time `now`; none once the drag is over.
     pub fn list_drag(&mut self, now: f64) -> Option<ListDragView> {
         let (items, index) = self.live_drag()?;
+        let actions = self.drag.as_ref().map_or_else(Vec::new, |d| self.swipe_buttons(d.list, d.id));
         let drag = self.drag.as_mut()?;
         drag.advance(now);
         let natural = lay(&items, None);
@@ -760,6 +822,7 @@ impl Editor {
             tops,
             riding,
             count,
+            actions: if swipe < 0.0 { actions } else { Vec::new() },
             swipe,
             in_place,
             scale,

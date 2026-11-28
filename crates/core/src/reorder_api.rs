@@ -1,11 +1,12 @@
-//! What the interfaces hand the core while a row of the Layers panel or the timeline is pressed,
-//! held and dragged to a new place, and what they draw while it is (see `editor::reorder`).
+//! What the interfaces hand the core while a row of the Layers panel, the timeline or the scenes
+//! popover is pressed, held and dragged to a new place or swiped, and what they draw while it is
+//! (see `editor::reorder`).
 
 use tooncraft_engine::geom::Vec2;
 
 use crate::Session;
-use crate::editor::reorder::{COUNT_BADGE, COUNT_FILL, COUNT_TEXT};
-use crate::editor::{LayerList, ListDragView};
+use crate::editor::reorder::{COUNT_BADGE, COUNT_FILL, COUNT_TEXT, SCENE_ROW, SWIPE_BUTTON};
+use crate::editor::{LayerList, ListDragView, SwipeOutcome, SwipeView};
 
 /// How the count on several dragged rows' picture looks (the strip behind a swiped row is the
 /// theme's `background3`).
@@ -15,11 +16,24 @@ pub struct ListLooks {
     pub count_badge: f32,
     pub count_fill: u32,
     pub count_text: f32,
+    /// Each action a row swiped to the left uncovers: its width at full size, and its title's size
+    /// (semibold, white).
+    pub swipe_button: f32,
+    pub swipe_title: f32,
+    /// The scenes popover's rows.
+    pub scene_row: f32,
 }
 
 #[uniffi::export]
 pub fn list_looks() -> ListLooks {
-    ListLooks { count_badge: COUNT_BADGE, count_fill: COUNT_FILL, count_text: COUNT_TEXT }
+    ListLooks {
+        count_badge: COUNT_BADGE,
+        count_fill: COUNT_FILL,
+        count_text: COUNT_TEXT,
+        swipe_button: SWIPE_BUTTON,
+        swipe_title: crate::editor::reorder::actions::TITLE_SIZE,
+        scene_row: SCENE_ROW,
+    }
 }
 
 #[uniffi::export]
@@ -57,5 +71,40 @@ impl Session {
     /// size in its place, the picture following the pointer; none when nothing is.
     pub fn list_drag(&self, now: f64) -> Option<ListDragView> {
         self.edit(|e| e.list_drag(now))
+    }
+
+    /// The row swiped to the left whose actions show (or are going back) at `now`: how far left it
+    /// shows and its actions, laid left to right across the strip it uncovers.
+    pub fn swipe_view(&self, now: f64) -> Option<SwipeView> {
+        self.edit(|e| e.swipe_view(now))
+    }
+
+    /// The row whose actions show sent back (a press outside the lists, a popover closing).
+    pub fn close_swipe(&self, now: f64) {
+        self.edit(|e| e.close_swipe(now));
+    }
+
+    /// What the last action tapped left to the interface (a scene's name to edit), once.
+    pub fn take_swipe_outcome(&self) -> Option<SwipeOutcome> {
+        self.edit(|e| e.take_swipe_outcome())
+    }
+
+    /// The scenes popover's Rename: scene `index` named `name` (a blank name leaves it).
+    pub fn rename_scene(&self, index: u32, name: String) -> bool {
+        self.edit(|e| e.rename_scene(index as usize, &name))
+    }
+
+    /// The scenes popover's Duplicate, Delete and a drag (see [`crate::editor::Editor`]); each one
+    /// undo step.
+    pub fn duplicate_scene(&self, index: u32) -> bool {
+        self.edit(|e| e.duplicate_scene(index as usize))
+    }
+
+    pub fn delete_scene(&self, index: u32) -> bool {
+        self.edit(|e| e.delete_scene(index as usize))
+    }
+
+    pub fn move_scene(&self, from: u32, to: u32) -> bool {
+        self.edit(|e| e.move_scene(from as usize, to as usize))
     }
 }

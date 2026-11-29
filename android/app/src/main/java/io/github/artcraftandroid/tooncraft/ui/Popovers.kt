@@ -217,14 +217,28 @@ fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
                 if (o.linked) drawLine(colour, Offset(center.x - 6f * u, center.y), Offset(center.x + 6f * u, center.y), 2.5f * u)
             }
         }
-        // the out-of-peg buttons (not on yet)
+        // the out-of-peg buttons: a neighbour given a transform (to move it off its pegs) or put
+        // back; the middle one turns out of pegs on
         for (k in 0 until 11) {
             val x = when {
                 k < 5 -> k * 42f + 20f
                 k == 5 -> mid
                 else -> 247f + (k - 6) * 42f + 20f
             }
-            At(l + x - 7.5f, top + 444f - 7.5f, 15f, 15f) { Canvas(Modifier.fillMaxSize()) { drawCircle(rgb(t.disabled)) } }
+            val distance = k - 5
+            val lit = when {
+                distance == 0 -> o.pegsOn
+                distance < 0 -> o.beforePegs.getOrElse(-distance - 1) { false }
+                else -> o.afterPegs.getOrElse(distance - 1) { false }
+            }
+            At(l + x - 20f, top + 424f, 40f, 40f) {
+                Canvas(Modifier.fillMaxSize().clickable {
+                    s.toggleOnionPeg(distance)
+                    vm.changed()
+                }) {
+                    drawIcon(if (lit) Icon.PEGS_ON else Icon.PEGS_OFF, rgb(if (lit) t.foreground else t.disabled), rgb(t.background3))
+                }
+            }
         }
     }
 }

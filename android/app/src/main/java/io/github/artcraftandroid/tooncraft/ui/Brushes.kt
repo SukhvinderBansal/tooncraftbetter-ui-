@@ -10,6 +10,7 @@ import io.github.artcraftandroid.tooncraft.core.sliderKnobSize
 import io.github.artcraftandroid.tooncraft.core.sliderLift
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -17,6 +18,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import io.github.artcraftandroid.tooncraft.core.BrushAction
+import io.github.artcraftandroid.tooncraft.core.ClipAddItem
+import io.github.artcraftandroid.tooncraft.core.clipAddLabel
+import io.github.artcraftandroid.tooncraft.core.librarySizes
+import io.github.artcraftandroid.tooncraft.core.textureAddMenu
 import io.github.artcraftandroid.tooncraft.core.CollectionAction
 import io.github.artcraftandroid.tooncraft.core.LibraryAdd
 import io.github.artcraftandroid.tooncraft.core.SharedFile
@@ -889,6 +894,21 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
     val selecting = remember(vm.version) { s.texturesSelecting() }
     val selected = remember(vm.version) { s.selectedTextures() }
     var asking by remember { mutableStateOf<List<String>?>(null) }
+    // "+": pictures from the photo picker or the files, taken in as the tab's kind
+    var addMenu by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val take = { uris: List<android.net.Uri> ->
+        if (uris.isNotEmpty()) {
+            val (files, unread) = readPicked(context, uris)
+            val report = s.importTextures(kind, files)
+            val lines = unread + report.failed
+            if (lines.isNotEmpty()) problem = lines.joinToString("\n")
+            vm.changed()
+        }
+    }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { take(it) }
+    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { take(it) }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = t.dim.toFloat() / 255f)).tap {
         s.openTextures(null)
         vm.changed()
@@ -904,7 +924,9 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
         },
         contentAlignment = Alignment.CenterEnd,
     ) { T(if (selecting) "Done" else "Select", 16f, rgb(t.sheetLabel)) }
-    At(w - 50f, top, 50f, 50f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.ADD, rgb(t.sheetLabel), rgb(t.background3)) } }
+    At(w - 50f, top, 50f, 50f) {
+        Canvas(Modifier.fillMaxSize().tap { addMenu = !addMenu }) { drawIcon(Icon.ADD, rgb(t.sheetLabel), rgb(t.background3)) }
+    }
     LeftAt(30f, top + 48.5f, 200f, 40f) { T("Textures", Z.sheetTitleSize, rgb(t.foreground), FontWeight.Bold) }
     Row(
         Modifier.offset(Z.sheetSegmentsX.dp, (top + 57.5f).dp).size(Z.sheetSegmentsWidth.dp, 32.dp)
@@ -925,6 +947,20 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
     }
     Box(Modifier.offset(30.dp, (top + Z.sheetSearchY).dp).size((w - 60f).dp, 36.dp).background(BrushColours.search, RoundedCornerShape(10.dp))) {
         Canvas(Modifier.padding(start = 0.dp).size(36.dp)) { drawIcon(Icon.SEARCH, rgb(t.secondaryLabel), BrushColours.search) }
+        // the search: the pictures whose names hold what is typed
+        val typed = remember(vm.version) { s.textureSearch() }
+        BasicTextField(
+            typed,
+            {
+                s.setTextureSearch(it)
+                vm.changed()
+            },
+            Modifier.padding(start = 36.dp, end = 8.dp).fillMaxWidth().align(Alignment.CenterStart),
+            singleLine = true,
+            textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(16.5f), fontFamily = Look.family),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.foreground)),
+        )
     }
     val list = remember(kind, vm.version) { s.textures(kind) }
     val density = LocalDensity.current.density
@@ -969,6 +1005,22 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
             contentAlignment = Alignment.Center,
         ) { T("Delete", Projects.sizes.selectTextSize, rgb(if (enabled) k.barText else k.barTextDisabled)) }
     }
+    if (addMenu) {
+        TextureAddMenu(w, w - 25f, top + 44f, onClose = { addMenu = false }) { item ->
+            addMenu = false
+            if (item == ClipAddItem.IMPORT_PHOTOS) {
+                photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } else {
+                documents.launch(arrayOf("image/*"))
+            }
+        }
+    }
+    problem?.let { lines ->
+        Alert(w, h, "Textures", lines, listOf("OK" to false)) {
+            problem = null
+            vm.changed()
+        }
+    }
     asking?.let { ids ->
         val ask = s.deleteTexturesConfirm()
         Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, ask.confirm to true)) { choice ->
@@ -976,5 +1028,31 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
             if (choice == 1) s.deleteTextures(ids)
             vm.changed()
         }
+    }
+}
+
+/** The textures sheet's "+" menu under its button ([anchorX], [anchorY] its bottom middle): Import from Photos, Import from Files. */
+@Composable
+private fun TextureAddMenu(w: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit, onPick: (ClipAddItem) -> Unit) {
+    val k = Look.projects
+    val z = Projects.sizes
+    val lz = remember { librarySizes() }
+    Box(Modifier.fillMaxSize().tap(onClose))
+    val rows = textureAddMenu()
+    val height = 2 * lz.menuPad + rows.size * lz.menuRow
+    val right = maxOf(w - 9.5f, anchorX + 20f)
+    val left = right - lz.menuWidth
+    val top = anchorY + z.arrow
+    CardWithArrow(left, top, lz.menuWidth, height, anchorX, anchorY)
+    var y = top + lz.menuPad
+    for (item in rows) {
+        val rowY = y
+        At(left, rowY, lz.menuWidth, lz.menuRow) { Box(Modifier.fillMaxSize().tap { onPick(item) }) }
+        val icon = if (item == ClipAddItem.IMPORT_PHOTOS) Icon.EXPORT_IMAGE else Icon.EXPORT_PROJECT
+        At(left + lz.menuIconX - 25f, rowY + lz.menuRow / 2f - 25f, 50f, 50f) {
+            Canvas(Modifier.fillMaxSize()) { drawIcon(icon, rgb(k.title), rgb(k.background)) }
+        }
+        TextAt(left + lz.menuLabelX, rowY + lz.menuRow / 2f, clipAddLabel(item), lz.menuTextSize, rgb(k.title), width = lz.menuWidth - lz.menuLabelX)
+        y += lz.menuRow
     }
 }

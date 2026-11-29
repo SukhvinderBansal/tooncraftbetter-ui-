@@ -725,7 +725,7 @@ private fun ClipSelectBar(
 
 /** A popover card at ([left], [top]) with its arrow pointing up at ([tipX], [tipY]). */
 @Composable
-private fun CardWithArrow(left: Float, top: Float, width: Float, height: Float, tipX: Float, tipY: Float) {
+internal fun CardWithArrow(left: Float, top: Float, width: Float, height: Float, tipX: Float, tipY: Float) {
     val k = Look.projects
     val z = Projects.sizes
     Box(

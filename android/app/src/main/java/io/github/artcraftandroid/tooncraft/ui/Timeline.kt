@@ -1082,8 +1082,13 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height
                 else -> null
             }
             At(xs[i], 0f, b, z.timelineHeader) {
-                // the loop button lit in the loop's own highlight
-                val lit = if (i == 3) t.loopHighlight else t.highlight
+                // the loop button lit in the loop's own highlight; the onion skin's in the
+                // destructive red with a neighbour out of its pegs
+                val lit = when {
+                    i == 3 -> t.loopHighlight
+                    i == 2 && tl.onionPegs -> Look.projects.alertDestructive
+                    else -> t.highlight
+                }
                 IconButton(icon, on = on, modifier = Modifier.fillMaxSize(), lit = lit, onLongClick = settings) {
                     action()
                     vm.changed()

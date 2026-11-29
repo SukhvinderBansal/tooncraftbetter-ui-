@@ -1,50 +1,134 @@
 //! The render thread (Android): owns the window's surface and draws a frame whenever what the
 //! canvas shows changes, the window's size changes, or it is told to stop; and every 16 ms while
 //! a selection's hatching moves.
+//!
+//! A GPU device its driver loses (a driver reset, the GPU out of memory) draws nothing more: the
+//! thread then lets go of it and of the surface and makes both again on the same window, at once
+//! and then less and less often while that fails ([`tooncraft_gpu::remake_after`]). Nothing of
+//! the project is lost with it: the pictures live on the CPU and the new renderer sends them all
+//! again.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ndk::native_window::NativeWindow;
 use tooncraft_gpu::{Gpu, Renderer, wgpu};
 
 use crate::Shared;
 
+/// A device and the surface on the window it draws into.
+struct Device {
+    gpu: Gpu,
+    surface: wgpu::Surface<'static>,
+}
+
+impl Device {
+    /// A new instance, surface and device on `window`.
+    fn make(window: &NativeWindow) -> Result<Device, String> {
+        let instance = wgpu::Instance::default();
+        let surface =
+            crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
+        let gpu = Gpu::for_surface(instance, &surface)?;
+        Ok(Device { gpu, surface })
+    }
+}
+
+/// Why drawing on a device ended.
+enum Ended {
+    /// The thread was told to stop.
+    Stopped,
+    /// The device was lost: make another.
+    Lost,
+}
+
 pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
-    let instance = wgpu::Instance::default();
-    let surface = match crate::window::create_surface(&instance, &window) {
-        Ok(s) => s,
-        Err(e) => {
-            log::error!("the window's surface: {e}");
-            return;
+    let mut failed = 0u32;
+    let mut losses = 0u32;
+    loop {
+        let device = match Device::make(&window) {
+            Ok(d) => d,
+            Err(e) => {
+                failed += 1;
+                let wait = tooncraft_gpu::remake_after(failed);
+                // (the first tries, then about once a minute)
+                if failed <= 3 || failed.is_multiple_of(12) {
+                    log::error!("{e} (try {failed}; again in {} ms)", wait.as_millis());
+                }
+                if stopped_within(&shared, wait) {
+                    break;
+                }
+                continue;
+            }
+        };
+        if losses > 0 {
+            log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
-    };
-    let gpu = match Gpu::for_surface(instance, &surface) {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("{e}");
-            return;
+        failed = 0;
+        match draw_until_lost(&shared, &device) {
+            Ended::Stopped => break,
+            Ended::Lost => {
+                losses += 1;
+                // the new device's first frame draws whatever shows
+                shared.state.lock().drawn = 0;
+                // the surface goes before the device it was configured on
+                let Device { gpu, surface } = device;
+                drop(surface);
+                drop(gpu);
+            }
         }
-    };
+    }
+    drop(window);
+}
+
+/// Waits `wait` unless told to stop meanwhile; whether it was.
+fn stopped_within(shared: &Shared, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    let mut st = shared.state.lock();
+    while !st.stop {
+        let now = Instant::now();
+        if now >= until {
+            return false;
+        }
+        shared.wake.wait_for(&mut st, until - now);
+    }
+    true
+}
+
+fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
+    let Device { gpu, surface } = device;
     let mut renderer: Option<Renderer> = None;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
+    let mut reconfigure = true;
     loop {
-        let (size, reconfigure) = {
+        if gpu.watch.is_lost() {
+            return Ended::Lost;
+        }
+        let size = {
             let mut st = shared.state.lock();
-            while !st.stop && !st.reconfigure && st.drawn == st.editor.revision() {
+            while !st.stop && !st.reconfigure && !reconfigure && st.drawn == st.editor.revision() {
                 if st.editor.has_selection() {
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;
                 }
-                shared.wake.wait(&mut st);
+                // (woken now and then to look at the device)
+                shared.wake.wait_for(&mut st, Duration::from_millis(500));
+                if gpu.watch.is_lost() {
+                    break;
+                }
             }
             if st.stop {
-                break;
+                return Ended::Stopped;
             }
-            (st.window_size, std::mem::replace(&mut st.reconfigure, false))
+            reconfigure |= std::mem::replace(&mut st.reconfigure, false);
+            st.window_size
         };
+        if gpu.watch.is_lost() {
+            return Ended::Lost;
+        }
         if reconfigure || config.is_none() {
-            config = configure(&gpu, &surface, size);
+            // refused (the GPU busy), the next frame tries again
+            config = configure(gpu, surface, size);
+            reconfigure = config.is_none();
             if let Some(c) = config.as_ref()
                 && renderer.as_ref().is_none_or(|r| r.format() != c.format)
             {
@@ -58,17 +142,18 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) => f,
             wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
-                shared.state.lock().reconfigure = true;
+                reconfigure = true;
                 f
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                shared.state.lock().reconfigure = true;
+            // (an unconfigured surface says Validation: configured again, never waited on for good)
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Lost
+            | wgpu::CurrentSurfaceTexture::Validation => {
+                reconfigure = true;
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => {
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
@@ -87,8 +172,6 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);
     }
-    drop(surface);
-    drop(window);
 }
 
 /// Sets the surface up for `size` pixels in a format that isn't sRGB (the canvas's colours are
@@ -103,6 +186,5 @@ fn configure(gpu: &Gpu, surface: &wgpu::Surface<'_>, size: (u32, u32)) -> Option
     if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
     }
-    surface.configure(&gpu.device, &config);
-    Some(config)
+    tooncraft_gpu::configure_surface(&gpu.device, surface, &config).then_some(config)
 }

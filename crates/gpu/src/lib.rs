@@ -19,7 +19,8 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 
 use tooncraft_engine::brush::BlendMode;
 use tooncraft_engine::layered::Layered;
@@ -33,13 +34,14 @@ pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The most bytes of layer textures kept on the GPU at once (the least recently drawn go first).
 pub const LAYER_BUDGET: u64 = 256 << 20;
 
-/// A device to draw with.
+/// A device to draw with, and what it has been through.
 #[derive(Clone, Debug)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    pub watch: DeviceWatch,
 }
 
 impl Gpu {
@@ -61,8 +63,6 @@ impl Gpu {
             apply_limit_buckets: false,
         }))
         .map_err(|e| format!("no GPU: {e}"))?;
-        let info = adapter.get_info();
-        log::info!("GPU: {} ({:?})", info.name, info.backend);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tooncraft"),
             required_limits: adapter.limits(),
@@ -70,10 +70,148 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("the GPU's device: {e}"))?;
-        // a validation error must never take the app down: log it instead
-        device.on_uncaptured_error(std::sync::Arc::new(|e| log::error!("GPU error: {e}")));
-        Ok(Gpu { instance, adapter, device, queue })
+        log::info!("{}", device_summary(&adapter.get_info(), &device.limits()));
+        let watch = DeviceWatch::on(&device);
+        Ok(Gpu { instance, adapter, device, queue, watch })
     }
+}
+
+/// What a device has been through since it was made: its errors (validation and out of memory)
+/// counted, and whether its driver lost it. Clones share what they hold.
+#[derive(Clone, Debug, Default)]
+pub struct DeviceWatch {
+    errors: Arc<AtomicU64>,
+    lost: Arc<AtomicBool>,
+}
+
+/// How many of a device's errors are written to the log one by one; after them only the
+/// 32nd, 64th, 128th and so on, with the count (a device lost fails every frame after).
+pub const ERRORS_TOLD: u64 = 16;
+
+impl DeviceWatch {
+    /// Watches `device` from now on: an error is written to the log, never panics (wgpu's own
+    /// handler panics, and a frame drawn wrong must never take the app down); a loss is written
+    /// to the log and kept, for whoever draws to make a new device.
+    pub fn on(device: &wgpu::Device) -> DeviceWatch {
+        let watch = DeviceWatch::default();
+        let errors = Arc::clone(&watch.errors);
+        device.on_uncaptured_error(Arc::new(move |e| {
+            let n = errors.fetch_add(1, Ordering::Relaxed) + 1;
+            if error_told(n) {
+                log::error!("GPU error ({n} so far): {e}");
+            }
+        }));
+        let lost = Arc::clone(&watch.lost);
+        device.set_device_lost_callback(move |reason, message| {
+            lost.store(true, Ordering::Release);
+            log::error!("the GPU device was lost ({reason:?}): {message}");
+        });
+        watch
+    }
+
+    /// The errors the device has had.
+    pub fn errors(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed)
+    }
+
+    /// Whether the device has been lost: nothing drawn with it shows any more.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+}
+
+/// Whether a device's `n`-th error (from 1) is written to the log (see [`ERRORS_TOLD`]).
+pub fn error_told(n: u64) -> bool {
+    n <= ERRORS_TOLD || n.is_power_of_two()
+}
+
+/// The most times a surface's configure is tried at once while the GPU refuses it for not coming
+/// idle (see [`configure_tries`]).
+pub const CONFIGURE_TRIES: u32 = 4;
+
+/// How long after a refused configure the next try comes.
+const CONFIGURE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// What wgpu's error says where a configure was refused because the GPU didn't come idle in time
+/// (other work sent meanwhile, as while a project opens).
+const NOT_IDLE: &str = "come idle";
+
+/// Tries `configure` (one configure of a window's surface, giving its error if any) until it
+/// works: again at once, [`CONFIGURE_AGAIN_AFTER`] apart and [`CONFIGURE_TRIES`] times at most,
+/// while the GPU refuses it for not coming idle; any other error is given at once. How many tries
+/// it took, or how many were made and the last error.
+pub fn configure_tries(mut configure: impl FnMut() -> Option<String>) -> Result<u32, (u32, String)> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let Some(e) = configure() else { return Ok(tries) };
+        if tries >= CONFIGURE_TRIES || !e.contains(NOT_IDLE) {
+            return Err((tries, e));
+        }
+        std::thread::sleep(CONFIGURE_AGAIN_AFTER);
+    }
+}
+
+/// Configures `surface` with `config` on `device` (tried again at once while the GPU is busy, see
+/// [`configure_tries`]); whether it took. One refused leaves the surface unconfigured: the caller
+/// tries again with the next frame, never draws on it as if it were.
+pub fn configure_surface(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    config: &wgpu::SurfaceConfiguration,
+) -> bool {
+    let tried = configure_tries(|| {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        surface.configure(device, config);
+        pollster::block_on(scope.pop()).map(|e| e.to_string())
+    });
+    match tried {
+        Err((tries, e)) => {
+            log::warn!("the window's surface couldn't be configured yet (tried {tries} times): {e}");
+            false
+        }
+        Ok(tries) => {
+            if tries > 1 {
+                log::info!("the window's surface configured in {tries} tries (the GPU was busy)");
+            }
+            log::info!(
+                "surface {}×{} {:?} {:?} {:?}",
+                config.width,
+                config.height,
+                config.format,
+                config.present_mode,
+                config.alpha_mode
+            );
+            true
+        }
+    }
+}
+
+/// How long to wait before making a device again after `failed` tries in a row failed (none yet:
+/// at once): half a second, doubling, five seconds at most. A lost device is made again for as
+/// long as the window lives (a driver reset can take a while to end).
+pub fn remake_after(failed: u32) -> std::time::Duration {
+    if failed == 0 {
+        return std::time::Duration::ZERO;
+    }
+    let ms = (500u64 << failed.saturating_sub(1).min(4)).min(5_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// The device in one line for the top of the log: the GPU, its driver and backend, and the limits
+/// the canvas is drawn within.
+pub fn device_summary(info: &wgpu::AdapterInfo, limits: &wgpu::Limits) -> String {
+    format!(
+        "GPU: {} ({:?}, {:?}), driver {} {}; textures to {} px, buffers to {} MB, uniform bindings to {} KB",
+        info.name,
+        info.backend,
+        info.device_type,
+        info.driver,
+        info.driver_info,
+        limits.max_texture_dimension_2d,
+        limits.max_buffer_size >> 20,
+        limits.max_uniform_buffer_binding_size >> 10
+    )
 }
 
 /// One layer of a frame: a picture, its opacity, its tint (its colour replaced) if any, and where
@@ -1496,6 +1634,49 @@ mod tests {
         let f = frame((1000, 600), &[(&ink, [3.0, 0.0, 0.0, 3.0, -1000.0, -600.0])]);
         assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: -1000, y: -600, width: 3000, height: 1800 });
         assert_eq!(composite_area(&f, FAR, (1000, 1000), 2000), Area { x: -500, y: -600, width: 2000, height: 1800 });
+    }
+
+    /// As a tablet's log had it: a configure refused for the GPU not coming idle is tried again at
+    /// once and takes as soon as one works; refused every time it gives up after a few tries, a few
+    /// milliseconds in all (the next frame tries again); any other error isn't tried again.
+    #[test]
+    fn a_configure_refused_while_the_gpu_is_busy_is_tried_again_at_once() {
+        let busy = "Validation Error\n\nCaused by:\n  In Surface::configure\n    Failed to wait for GPU to come \
+                    idle before reconfiguring the Surface";
+        let mut refused = 2;
+        let started = std::time::Instant::now();
+        let tried = configure_tries(|| {
+            (refused > 0).then(|| {
+                refused -= 1;
+                busy.to_owned()
+            })
+        });
+        assert_eq!(tried, Ok(3));
+        let mut calls = 0;
+        let given_up = configure_tries(|| {
+            calls += 1;
+            Some(busy.to_owned())
+        });
+        let took = started.elapsed();
+        assert_eq!(given_up, Err((CONFIGURE_TRIES, busy.to_owned())));
+        assert_eq!(calls, CONFIGURE_TRIES);
+        println!("refused twice then configured, and refused {calls} times, in {} ms", took.as_millis());
+        assert!(took < std::time::Duration::from_millis(200), "{took:?}");
+        let mut calls = 0;
+        let other = configure_tries(|| {
+            calls += 1;
+            Some("Requested format Rgba16Float is not in list of supported formats".to_owned())
+        });
+        assert!(matches!(other, Err((1, _))));
+        assert_eq!(calls, 1);
+        assert_eq!(configure_tries(|| None), Ok(1));
+    }
+
+    #[test]
+    fn a_lost_device_is_made_again_at_once_then_less_and_less_often() {
+        let ms: Vec<u128> = (0..8).map(|n| remake_after(n).as_millis()).collect();
+        assert_eq!(ms, [0, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
+        assert_eq!(remake_after(u32::MAX).as_millis(), 5000);
     }
 
     #[test]

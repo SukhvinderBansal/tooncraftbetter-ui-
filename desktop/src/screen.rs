@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tooncraft_core::Session;
-use tooncraft_core::gpu::Renderer;
+use tooncraft_core::gpu::{Gpu, Renderer};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
@@ -14,9 +14,10 @@ pub struct Screen {
     surface: wgpu::Surface<'static>,
     /// None while the window has no size (minimised) or the GPU refused it.
     config: Option<wgpu::SurfaceConfiguration>,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    /// The device, and what it has been through: one its driver lost is made again.
+    gpu: Gpu,
+    /// Devices lost so far.
+    losses: u32,
     pub egui: egui_winit::State,
     /// Made for the surface's format.
     renderer: egui_wgpu::Renderer,
@@ -34,24 +35,13 @@ impl Screen {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone())));
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("no GPU: {e}"))?;
-        let info = adapter.get_info();
-        log::info!("GPU: {} ({:?})", info.name, info.backend);
-        let (device, queue) = pollster::block_on(
-            adapter.request_device(&wgpu::DeviceDescriptor { label: Some("tooncraft"), ..Default::default() }),
-        )
-        .map_err(|e| format!("the GPU's device: {e}"))?;
+        // (its errors logged, never a panic: wgpu's own handler panics at the first)
+        let gpu = Gpu::for_surface(instance, &surface)?;
         let size = window.inner_size();
-        let config = configure(&adapter, &device, &surface, size.width, size.height);
+        let config = configure(&gpu, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
-        let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
-        let canvas = Renderer::new(&device, format);
+        let renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let canvas = Renderer::new(&gpu.device, format);
         let ctx = egui::Context::default();
         crate::ui::install_fonts(&ctx);
         let egui = egui_winit::State::new(
@@ -60,15 +50,14 @@ impl Screen {
             &window,
             Some(window.scale_factor() as f32),
             window.theme(),
-            usize::try_from(device.limits().max_texture_dimension_2d).ok(),
+            usize::try_from(gpu.device.limits().max_texture_dimension_2d).ok(),
         );
         Ok(Screen {
             window,
             surface,
             config,
-            adapter,
-            device,
-            queue,
+            gpu,
+            losses: 0,
             egui,
             renderer,
             canvas,
@@ -79,12 +68,38 @@ impl Screen {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.config = configure(&self.adapter, &self.device, &self.surface, width, height);
+        self.config = configure(&self.gpu, &self.surface, width, height);
         if let Some(format) = self.config.as_ref().map(|c| c.format).filter(|f| *f != self.format) {
             self.format = format;
-            self.renderer = egui_wgpu::Renderer::new(&self.device, format, egui_wgpu::RendererOptions::default());
-            self.canvas = Renderer::new(&self.device, format);
+            self.renderer = egui_wgpu::Renderer::new(&self.gpu.device, format, egui_wgpu::RendererOptions::default());
+            self.canvas = Renderer::new(&self.gpu.device, format);
         }
+    }
+
+    /// A device its driver lost draws nothing more: a new one on the same window, with new
+    /// renderers (the canvas's pictures live on the CPU and are sent again; the interface's font
+    /// atlas is sent again here, its pictures as they are made again). False while none can be
+    /// made (the next frame tries again).
+    fn remake(&mut self) -> bool {
+        let gpu = match Gpu::for_surface(self.gpu.instance.clone(), &self.surface) {
+            Ok(g) => g,
+            Err(e) => {
+                log::error!("a new GPU device after the last was lost: {e}");
+                return false;
+            }
+        };
+        self.losses += 1;
+        log::warn!("drawing again on a new GPU device ({} lost so far)", self.losses);
+        self.gpu = gpu;
+        let size = self.window.inner_size();
+        self.config = configure(&self.gpu, &self.surface, size.width, size.height);
+        self.format = self.config.as_ref().map_or(self.format, |c| c.format);
+        self.renderer = egui_wgpu::Renderer::new(&self.gpu.device, self.format, egui_wgpu::RendererOptions::default());
+        self.canvas = Renderer::new(&self.gpu.device, self.format);
+        let atlas = self.egui.egui_ctx().fonts(|f| f.image());
+        let delta = egui::epaint::ImageDelta::full(atlas, egui::epaint::TextureAtlas::texture_options());
+        self.renderer.update_texture(&self.gpu.device, &self.gpu.queue, egui::TextureId::default(), &delta);
+        true
     }
 
     /// Runs the interface (`run`) and shows it: over the canvas of `session` when `canvas`, else
@@ -115,7 +130,11 @@ impl Screen {
         let delay = viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
         self.repaint_after = delay.filter(|d| !d.is_zero() && *d < Duration::from_secs(3600));
         self.egui.handle_platform_output(&self.window, platform_output);
-        let (device, queue) = (&self.device, &self.queue);
+        if self.gpu.watch.is_lost() && !self.remake() {
+            self.window.request_redraw();
+            return;
+        }
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         for (id, deltas) in std::mem::take(&mut textures_delta.set) {
             for delta in &deltas {
                 self.renderer.update_texture(device, queue, id, delta);
@@ -128,23 +147,24 @@ impl Screen {
         let size = (config.width, config.height);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            // (an unconfigured surface says Validation: configured again, never left blank)
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Lost
+            | wgpu::CurrentSurfaceTexture::Validation => {
                 self.resize(size.0, size.1);
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let canvas = canvas.then(|| session.render(&mut self.canvas, &self.device, &self.queue, &view, size));
+        let canvas = canvas.then(|| session.render(&mut self.canvas, &self.gpu.device, &self.gpu.queue, &view, size));
         let clear = {
             let k = crate::ui::looks().background;
             let v = |s: u32| f64::from((k >> s) & 0xFF) / 255.0;
             wgpu::Color { r: v(16), g: v(8), b: v(0), a: 1.0 }
         };
-        let (device, queue) = (&self.device, &self.queue);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         let jobs = self.egui.egui_ctx().tessellate(shapes, pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("interface") });
@@ -180,24 +200,18 @@ impl Screen {
     }
 }
 
-/// Sets the surface up for a window of `width` by `height` pixels: none while it has no size.
-fn configure(
-    adapter: &wgpu::Adapter,
-    device: &wgpu::Device,
-    surface: &wgpu::Surface<'_>,
-    width: u32,
-    height: u32,
-) -> Option<wgpu::SurfaceConfiguration> {
+/// Sets the surface up for a window of `width` by `height` pixels: none while it has no size or
+/// the GPU refuses it (the next resize or frame tries again).
+fn configure(gpu: &Gpu, surface: &wgpu::Surface<'_>, width: u32, height: u32) -> Option<wgpu::SurfaceConfiguration> {
     if width == 0 || height == 0 {
         return None;
     }
-    let caps = surface.get_capabilities(adapter);
+    let caps = surface.get_capabilities(&gpu.adapter);
     // egui draws in gamma space: a format that isn't sRGB shows its colours as given
     let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied())?;
-    let mut config = surface.get_default_config(adapter, width, height)?;
+    let mut config = surface.get_default_config(&gpu.adapter, width, height)?;
     config.format = format;
     config.view_formats = Vec::new();
     config.present_mode = wgpu::PresentMode::Fifo;
-    surface.configure(device, &config);
-    Some(config)
+    tooncraft_core::gpu::configure_surface(&gpu.device, surface, &config).then_some(config)
 }

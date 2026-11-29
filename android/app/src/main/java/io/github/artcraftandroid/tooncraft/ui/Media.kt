@@ -22,6 +22,7 @@ import io.github.artcraftandroid.tooncraft.core.ProgressSheet
 import io.github.artcraftandroid.tooncraft.core.RowAddItem
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.imageAddText
+import io.github.artcraftandroid.tooncraft.core.libraryImportEndings
 import io.github.artcraftandroid.tooncraft.core.videoImportTypes
 import java.io.File
 
@@ -107,6 +108,26 @@ fun copyPicked(context: android.content.Context, uris: List<android.net.Uri>): L
             null
         }
     }
+}
+
+/**
+ * Files dragged in from another app and dropped on the editor (the Library open or not): those the
+ * Library takes in, by their endings, copied and taken in as its Import from Files takes the files
+ * picked, under the progress sheet ([ImportLayer] tells what couldn't be). [done] once they are
+ * copied (the drop's permissions let go).
+ */
+fun importDropped(context: android.content.Context, s: Session, vm: CanvasViewModel, uris: List<android.net.Uri>, done: () -> Unit) {
+    val endings = libraryImportEndings(false)
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
+    Thread {
+        val kept = uris.filter { endings.contains(displayName(context, it).substringAfterLast('.', "").lowercase()) }
+        val files = copyPicked(context, kept)
+        done()
+        main.post {
+            if (files.isNotEmpty() && !s.importing()) s.startImport(ImportFor.LIBRARY, files)
+            vm.changed()
+        }
+    }.start()
 }
 
 /**

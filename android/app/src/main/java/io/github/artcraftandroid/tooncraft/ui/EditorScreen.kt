@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -8,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -36,6 +38,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -43,6 +48,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -202,7 +208,27 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(rgb(t.background0))) {
+    // files dragged in from another app: taken in as the Library's Import from Files takes the
+    // files picked
+    val context = LocalContext.current
+    val drops = remember(vm) {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val drag = event.toAndroidDragEvent()
+                val clip = drag.clipData ?: return false
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                if (uris.isEmpty() || s.importing()) return false
+                val permissions = (context as? Activity)?.requestDragAndDropPermissions(drag)
+                importDropped(context, s, vm, uris) { permissions?.release() }
+                return true
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(rgb(t.background0))
+            .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drops)
+    ) {
         val w = maxWidth.value
         val h = maxHeight.value
         val density = LocalDensity.current.density

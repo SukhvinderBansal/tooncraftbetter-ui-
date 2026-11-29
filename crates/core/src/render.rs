@@ -132,7 +132,10 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
             if let Some(c) = config.as_ref()
                 && renderer.as_ref().is_none_or(|r| r.format() != c.format)
             {
-                renderer = Some(Renderer::new(&gpu.device, c.format));
+                let mut r = Renderer::new(&gpu.device, c.format);
+                // the GPU shares the device's memory: its layer textures within a share of it
+                r.set_layer_budget(tooncraft_gpu::layer_budget_for(crate::editor::memory_total()));
+                renderer = Some(r);
             }
         }
         let (Some(c), Some(r)) = (config.as_ref(), renderer.as_mut()) else {

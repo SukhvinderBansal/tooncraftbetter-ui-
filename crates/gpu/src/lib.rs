@@ -16,8 +16,20 @@
 //! and the layers clipped to it, its base alone in a second texture, laid on through its alpha) and
 //! an isolated one (a row below full opacity or with a mode of its own, the onion skin's
 //! neighbours). A layer or group with a blend mode is laid onto a copy of what is under it.
+//!
+//! GPU memory is bounded. A picture's texture covers only its painted tiles (and a margin). The
+//! textures of pictures the frame doesn't show are kept while all the layer textures take less than
+//! [`UNSHOWN_BUDGET`] (the least recently drawn go first); and when the frame shows more than the
+//! layer budget ([`LAYER_BUDGET`], [`layer_budget_for`]), the frame is laid in turns,
+//! each turn's pictures sent, drawn and let go of before the next is sent, but for the item
+//! changing and those over it while they fit; what lies under the item changing is kept as one
+//! picture, so that while it changes (a stroke, a drag) only it and what is over it are drawn
+//! again. The composite's own textures (its smaller copies, the groups' scratch textures, the
+//! copy under a blend mode, that picture) keep within [`COMPOSITE_BUDGET`]: the composite reaches
+//! no further past the page than they fit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -31,8 +43,34 @@ pub use wgpu;
 /// The format of the layers' and the canvas's textures: premultiplied bytes, blended as they are.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The most bytes of layer textures kept on the GPU at once (the least recently drawn go first).
-pub const LAYER_BUDGET: u64 = 256 << 20;
+/// The most bytes of layer textures kept on the GPU at once (see the module) where the device's
+/// memory isn't known: a frame showing more is laid in turns.
+pub const LAYER_BUDGET: u64 = 1 << 30;
+
+/// The textures of pictures a frame doesn't show are kept (to show them again quicker) while the
+/// layer textures take less than this (or the layer budget, if it is less): past it the least
+/// recently drawn go first.
+pub const UNSHOWN_BUDGET: u64 = 256 << 20;
+
+/// The least and the most of [`layer_budget_for`].
+pub const LAYER_BUDGET_LEAST: u64 = 512 << 20;
+pub const LAYER_BUDGET_MOST: u64 = 2 << 30;
+
+/// The most bytes of layer textures kept on a device of `total` bytes of memory (its GPU shares
+/// it): a sixth of it, between [`LAYER_BUDGET_LEAST`] and [`LAYER_BUDGET_MOST`]; [`LAYER_BUDGET`]
+/// where it isn't known.
+pub fn layer_budget_for(total: Option<u64>) -> u64 {
+    total.map_or(LAYER_BUDGET, |t| (t / 6).clamp(LAYER_BUDGET_LEAST, LAYER_BUDGET_MOST))
+}
+
+/// The most bytes the composite (with its smaller copies), the groups' scratch textures, the copy
+/// under a blend mode and the picture kept under the item changing take together: the composite
+/// reaches no further past the page than they fit (the page always whole, as the device allows).
+pub const COMPOSITE_BUDGET: u64 = 768 << 20;
+
+/// A layer's texture covers its painted tiles and this many more each way (within its picture),
+/// so that a picture growing a little keeps its texture.
+pub const TEXTURE_MARGIN: u32 = 4;
 
 /// A readback asks for at most this many bytes of buffer at once (and never more than the device
 /// takes): a bigger rectangle is read in bands of rows.
@@ -468,11 +506,91 @@ const PARAMS_STRIDE: u64 = 256;
 struct LayerTex {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    size: (u32, u32),
-    /// Each tile's version as sent (0: clear).
+    /// The picture's size (a picture of another size gets a new texture).
+    full: (u32, u32),
+    /// The tiles it covers.
+    placement: Placement,
+    /// Each covered tile's version as sent (0: clear), row by row.
     versions: Vec<u64>,
     /// The render that last drew it.
     used: u64,
+}
+
+/// Where a picture's texture lies: the tiles it covers, from tile `origin`, `tiles` across and
+/// down, and its size in pixels (cut to the picture's edges).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placement {
+    origin: (u32, u32),
+    tiles: (u32, u32),
+    size: (u32, u32),
+}
+
+impl Placement {
+    fn bytes(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1) * 4
+    }
+
+    /// Its top left corner in the picture's pixels.
+    fn origin_px(&self) -> [f32; 2] {
+        [(self.origin.0 * TILE) as f32, (self.origin.1 * TILE) as f32]
+    }
+
+    /// Whether it covers tiles `[x0, y0, x1, y1)`.
+    fn covers(&self, [x0, y0, x1, y1]: [u32; 4]) -> bool {
+        x0 >= self.origin.0
+            && y0 >= self.origin.1
+            && x1 <= self.origin.0 + self.tiles.0
+            && y1 <= self.origin.1 + self.tiles.1
+    }
+}
+
+/// The tiles of `pixels` painted, `[x0, y0, x1, y1)`; none when none is.
+fn painted_tiles(pixels: &Raster) -> Option<[u32; 4]> {
+    let b = pixels.tile_bounds();
+    if b.is_empty() {
+        return None;
+    }
+    let t = |v: i32| v.max(0).unsigned_abs();
+    Some([t(b.x0) / TILE, t(b.y0) / TILE, t(b.x1).div_ceil(TILE), t(b.y1).div_ceil(TILE)])
+}
+
+/// The texture for a picture `full` pixels across a grid of `grid` tiles, painted over `painted`:
+/// those tiles and more each way within the grid ([`TEXTURE_MARGIN`] and a quarter of what is
+/// painted, so that a picture painted further and further gets a new texture less and less often);
+/// one tile for a picture with none painted.
+fn cover(painted: Option<[u32; 4]>, grid: (u32, u32), full: (u32, u32)) -> Placement {
+    let margin = painted.map_or(0, |[x0, y0, x1, y1]| TEXTURE_MARGIN + (x1 - x0).max(y1 - y0) / 4);
+    let [x0, y0, x1, y1] = painted.unwrap_or([0, 0, 1, 1]);
+    let (x0, y0) = (x0.saturating_sub(margin), y0.saturating_sub(margin));
+    let x1 = x1.saturating_add(margin).min(grid.0.max(1)).max(x0 + 1);
+    let y1 = y1.saturating_add(margin).min(grid.1.max(1)).max(y0 + 1);
+    let tiles = (x1 - x0, y1 - y0);
+    let size = (
+        (tiles.0 * TILE).min(full.0.saturating_sub(x0 * TILE)).max(1),
+        (tiles.1 * TILE).min(full.1.saturating_sub(y0 * TILE)).max(1),
+    );
+    Placement { origin: (x0, y0), tiles, size }
+}
+
+/// The composite of a frame's first items over the paper, kept while the items over them change
+/// (see [`Renderer::render`]): its texture, the items' numbers (see [`signatures`]), the paper's,
+/// and the composite's area and page it was made in.
+struct Below {
+    scratch: Scratch,
+    sigs: Vec<u64>,
+    paper: u64,
+    at: (Area, (u32, u32)),
+    size: (u32, u32),
+}
+
+/// The bytes of GPU memory a renderer's textures take (see [`Renderer::texture_bytes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextureBytes {
+    /// The pictures' textures.
+    pub layers: u64,
+    /// The composite with its smaller copies, the groups' scratch textures, the copy under a blend
+    /// mode and the picture kept under the item changing.
+    pub composite: u64,
 }
 
 /// A texture the size of the canvas's, to lay a group or its mask in, or a copy of a target under a
@@ -512,21 +630,29 @@ fn opacity_param(o: f32) -> f32 {
     if o.is_finite() { o.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// Gives `items` (in groups `depth` deep) their parameters, in order after those in `params`.
-fn plan(items: &[FrameItem<'_>], depth: usize, area: [f32; 4], params: &mut Vec<LayerParams>) -> Vec<Planned> {
+/// Gives `items` (in groups `depth` deep) their parameters, in order after those in `params`; each
+/// picture's texture starts at its corner in `corners` (its pixels).
+fn plan(
+    items: &[FrameItem<'_>],
+    depth: usize,
+    area: [f32; 4],
+    params: &mut Vec<LayerParams>,
+    corners: &HashMap<u64, [f32; 2]>,
+) -> Vec<Planned> {
     let (still, still_move) = back_params(UNMOVED, false);
     items
         .iter()
         .map(|item| match item {
             Layered::One(layer) => {
                 let (back, back_move) = back_params(layer.transform, layer.nearest);
+                let [cx, cy] = corners.get(&layer.id).copied().unwrap_or([0.0; 2]);
                 params.push(LayerParams {
                     tint: tint_param(layer.tint),
                     opacity: [opacity_param(layer.opacity), 0.0, 0.0, 0.0],
                     back,
                     back_move,
                     area,
-                    mode: mode_param(layer.blend),
+                    mode: [layer.blend.raw() as f32, cx, cy, 0.0],
                 });
                 Planned::Layer { slot: params.len() - 1, id: layer.id, blend: layer.blend }
             }
@@ -541,8 +667,8 @@ fn plan(items: &[FrameItem<'_>], depth: usize, area: [f32; 4], params: &mut Vec<
                     mode: mode_param(*blend),
                 });
                 let slot = params.len() - 1;
-                let base = plan(base, depth + 1, area, params);
-                let members = plan(members, depth + 1, area, params);
+                let base = plan(base, depth + 1, area, params, corners);
+                let members = plan(members, depth + 1, area, params, corners);
                 Planned::Group { slot, depth, base: Some(base), show_base: *show_base, members, blend: *blend }
             }
             Layered::Group { items, opacity, blend, tint } => {
@@ -555,7 +681,7 @@ fn plan(items: &[FrameItem<'_>], depth: usize, area: [f32; 4], params: &mut Vec<
                     mode: mode_param(*blend),
                 });
                 let slot = params.len() - 1;
-                let members = plan(items, depth + 1, area, params);
+                let members = plan(items, depth + 1, area, params, corners);
                 Planned::Group { slot, depth, base: None, show_base: false, members, blend: *blend }
             }
         })
@@ -572,6 +698,98 @@ fn depth_of(items: &[Planned]) -> usize {
         })
         .max()
         .unwrap_or(0)
+}
+
+/// How many groups deep a frame's `items` go.
+fn items_depth(items: &[FrameItem<'_>]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            Layered::One(_) => 0,
+            Layered::Masked { base, members, .. } => 1 + items_depth(base).max(items_depth(members)),
+            Layered::Group { items, .. } => 1 + items_depth(items),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether anything in a frame's `items` is laid with a mode other than Normal.
+fn items_blend(items: &[FrameItem<'_>]) -> bool {
+    items.iter().any(|item| match item {
+        Layered::One(l) => l.blend != BlendMode::Normal,
+        Layered::Masked { base, members, blend, .. } => {
+            *blend != BlendMode::Normal || items_blend(base) || items_blend(members)
+        }
+        Layered::Group { items, blend, .. } => *blend != BlendMode::Normal || items_blend(items),
+    })
+}
+
+/// The longest side the composite may take within [`COMPOSITE_BUDGET`]: it and its smaller copies
+/// (a third more), two scratch textures a level of groups, the copy under a blend mode and (laid in
+/// turns) the picture under the item changing are each its size. Never less than the page, never
+/// more than `device_max`.
+fn composite_side(frame: &Frame<'_>, device_max: u32, in_turns: bool) -> u32 {
+    let textures = 4.0 / 3.0
+        + 2.0 * items_depth(&frame.layers) as f64
+        + f64::from(u8::from(items_blend(&frame.layers)))
+        + f64::from(u8::from(in_turns));
+    let side = (COMPOSITE_BUDGET as f64 / 4.0 / textures).sqrt() as u32;
+    side.max(frame.canvas.0).max(frame.canvas.1).min(device_max).max(1)
+}
+
+/// One of a frame's items into `h`: its pictures' ids and tiles' versions, opacities, tints,
+/// places and modes, and how they are laid.
+fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
+    match item {
+        Layered::One(l) => {
+            1u8.hash(h);
+            l.id.hash(h);
+            let (cols, rows) = l.pixels.grid();
+            (l.pixels.width(), l.pixels.height()).hash(h);
+            for ty in 0..rows {
+                for tx in 0..cols {
+                    l.pixels.tile_version(tx, ty).hash(h);
+                }
+            }
+            l.opacity.to_bits().hash(h);
+            l.tint.map(|t| t.map(f32::to_bits)).hash(h);
+            l.transform.map(f32::to_bits).hash(h);
+            l.nearest.hash(h);
+            l.blend.raw().hash(h);
+        }
+        Layered::Masked { base, show_base, inverted, members, blend } => {
+            (2u8, *show_base, *inverted, blend.raw()).hash(h);
+            base.iter().for_each(|i| hash_item(i, h));
+            3u8.hash(h);
+            members.iter().for_each(|i| hash_item(i, h));
+            4u8.hash(h);
+        }
+        Layered::Group { items, opacity, blend, tint } => {
+            (5u8, opacity.to_bits(), blend.raw(), tint.map(|t| t.map(f32::to_bits))).hash(h);
+            items.iter().for_each(|i| hash_item(i, h));
+            6u8.hash(h);
+        }
+    }
+}
+
+/// Each of a frame's items as a number, the same for an item that looks the same.
+fn signatures(frame: &Frame<'_>) -> Vec<u64> {
+    frame
+        .layers
+        .iter()
+        .map(|item| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hash_item(item, &mut h);
+            h.finish()
+        })
+        .collect()
+}
+
+/// A frame's paper as a number.
+fn paper_signature(frame: &Frame<'_>) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (frame.paper.map(|p| p.map(f32::to_bits)), frame.paper_infinite).hash(&mut h);
+    h.finish()
 }
 
 /// Whether anything in `items` is laid with a mode other than Normal.
@@ -661,6 +879,16 @@ pub struct Renderer {
     strip: Vec<u8>,
     /// The texture writes the last render sent.
     writes: usize,
+    /// The most bytes of layer textures kept (see [`LAYER_BUDGET`]), and the most they reached
+    /// since last asked.
+    budget: u64,
+    peak: u64,
+    /// The picture of the items under the one changing (laid in turns), and the items' numbers
+    /// as last composited.
+    below: Option<Below>,
+    last_sigs: Vec<u64>,
+    /// The turns the last composite was laid in (one when not laid in turns).
+    turns: usize,
 }
 
 const PREMULTIPLIED_OVER: wgpu::BlendState = wgpu::BlendState {
@@ -938,6 +1166,11 @@ impl Renderer {
             renders: 0,
             strip: Vec::new(),
             writes: 0,
+            budget: LAYER_BUDGET,
+            peak: 0,
+            below: None,
+            last_sigs: Vec::new(),
+            turns: 0,
         }
     }
 
@@ -949,6 +1182,37 @@ impl Renderer {
     /// How many layer textures it keeps.
     pub fn kept_layers(&self) -> usize {
         self.layers.len()
+    }
+
+    /// The most bytes of layer textures it keeps from now on (see [`LAYER_BUDGET`]).
+    pub fn set_layer_budget(&mut self, bytes: u64) {
+        self.budget = bytes.max(1);
+    }
+
+    /// The bytes of GPU memory its textures take now.
+    pub fn texture_bytes(&self) -> TextureBytes {
+        let layers = self.layers.values().map(|t| t.placement.bytes()).sum();
+        let side = |w: u32, h: u32| u64::from(w) * u64::from(h) * 4;
+        let canvas = self.canvas.as_ref().map_or(0, |c| {
+            (0..c.levels.len() as u32).map(|l| side((c.size.0 >> l).max(1), (c.size.1 >> l).max(1))).sum()
+        });
+        let scratch = |s: &Scratch| side(s.texture.width(), s.texture.height());
+        let composite = canvas
+            + self.scratch.iter().map(scratch).sum::<u64>()
+            + self.backdrop.as_ref().map_or(0, scratch)
+            + self.below.as_ref().map_or(0, |b| scratch(&b.scratch));
+        TextureBytes { layers, composite }
+    }
+
+    /// The most bytes of layer textures kept at once since it was last asked.
+    pub fn take_peak_layer_bytes(&mut self) -> u64 {
+        std::mem::replace(&mut self.peak, self.layers.values().map(|t| t.placement.bytes()).sum())
+    }
+
+    /// The turns the last composite was laid in: one while the frame's pictures fit the budget,
+    /// none when nothing was composited.
+    pub fn turns(&self) -> usize {
+        self.turns
     }
 
     /// Forgets the composite, so the next render makes it again.
@@ -976,8 +1240,15 @@ impl Renderer {
     ) -> wgpu::CommandBuffer {
         self.renders += 1;
         self.writes = 0;
+        self.turns = 0;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
-        let max_side = device.limits().max_texture_dimension_2d;
+        // where each picture's texture lies (its painted tiles), and what they all take
+        let leaves = frame.leaves();
+        let placements: HashMap<u64, Placement> =
+            leaves.iter().map(|l| (l.id, self.placement(l.id, l.pixels))).collect();
+        let shown: u64 = placements.values().map(Placement::bytes).sum();
+        let in_turns = shown > self.budget;
+        let max_side = composite_side(frame, device.limits().max_texture_dimension_2d, in_turns);
         let area = composite_area(frame, view, target_size, max_side);
         // an infinite paper takes the place of the surround and the grid round the canvas
         let (surround, grid) = match frame.paper {
@@ -1002,17 +1273,40 @@ impl Renderer {
             (c.area, c.page) = (area, page);
             self.composed = None;
         }
-        let mut uploaded = false;
-        for layer in frame.leaves() {
-            uploaded |= self.sync_layer(device, queue, layer.id, layer.pixels);
-        }
-        if let Some(sel) = frame.selection {
-            self.sync_layer(device, queue, sel.id, sel.pixels);
-        }
-        self.evict();
-        if uploaded || self.composed != Some(frame.revision) {
-            self.compose(device, queue, &mut encoder, frame);
-            self.composed = Some(frame.revision);
+        let corners: HashMap<u64, [f32; 2]> = placements.iter().map(|(id, p)| (*id, p.origin_px())).collect();
+        if in_turns {
+            // more shown than the budget: what the frame doesn't show goes, and it is laid in turns
+            let selection = frame.selection.map(|s| s.id);
+            self.layers.retain(|id, _| placements.contains_key(id) || Some(*id) == selection);
+            if let Some(sel) = frame.selection {
+                let place = self.placement(sel.id, sel.pixels);
+                self.sync_layer(device, queue, sel.id, sel.pixels, place);
+            }
+            let sigs = signatures(frame);
+            if self.composed != Some(frame.revision) || sigs != self.last_sigs {
+                encoder = self.compose_in_turns(device, queue, encoder, frame, sigs, &placements);
+                self.composed = Some(frame.revision);
+            }
+        } else {
+            self.below = None;
+            self.last_sigs.clear();
+            let mut uploaded = false;
+            for layer in &leaves {
+                let place =
+                    placements.get(&layer.id).copied().unwrap_or_else(|| self.placement(layer.id, layer.pixels));
+                uploaded |= self.sync_layer(device, queue, layer.id, layer.pixels, place);
+            }
+            if let Some(sel) = frame.selection {
+                let place = self.placement(sel.id, sel.pixels);
+                self.sync_layer(device, queue, sel.id, sel.pixels, place);
+            }
+            self.note_peak();
+            self.evict();
+            if uploaded || self.composed != Some(frame.revision) {
+                self.compose(device, queue, &mut encoder, frame, &corners);
+                self.composed = Some(frame.revision);
+                self.turns = 1;
+            }
         }
         self.display(device, queue, &mut encoder, target, target_size, view, surround, grid);
         if let Some(sel) = frame.selection {
@@ -1021,13 +1315,46 @@ impl Renderer {
         encoder.finish()
     }
 
-    /// Brings the texture of picture `id` up to date with `pixels`; true when anything was sent.
-    fn sync_layer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, pixels: &Raster) -> bool {
-        let size = (pixels.width(), pixels.height());
-        let (cols, rows) = pixels.grid();
+    /// Where the texture of picture `id` (`pixels`) is to lie: where it lies, while that still
+    /// covers what is painted and isn't more than four times what that needs; else round what is
+    /// painted.
+    fn placement(&self, id: u64, pixels: &Raster) -> Placement {
+        let full = (pixels.width(), pixels.height());
+        let painted = painted_tiles(pixels);
+        let need = cover(painted, pixels.grid(), full);
+        match self.layers.get(&id) {
+            Some(t)
+                if t.full == full
+                    && painted.is_none_or(|b| t.placement.covers(b))
+                    && t.placement.bytes() <= 4 * need.bytes() =>
+            {
+                t.placement
+            }
+            _ => need,
+        }
+    }
+
+    /// Keeps the most bytes of layer textures kept at once.
+    fn note_peak(&mut self) {
+        let total = self.layers.values().map(|t| t.placement.bytes()).sum();
+        self.peak = self.peak.max(total);
+    }
+
+    /// Brings the texture of picture `id` up to date with `pixels`, lying at `place`; true when
+    /// anything was sent.
+    fn sync_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        pixels: &Raster,
+        place: Placement,
+    ) -> bool {
+        let full = (pixels.width(), pixels.height());
+        let size = place.size;
         let renders = self.renders;
         let tex = match self.layers.get_mut(&id) {
-            Some(t) if t.size == size => t,
+            Some(t) if t.full == full && t.placement == place => t,
             _ => {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("layer"),
@@ -1040,21 +1367,23 @@ impl Renderer {
                     view_formats: &[],
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let versions = vec![0; (cols * rows) as usize];
-                self.layers.entry(id).insert_entry(LayerTex { texture, view, size, versions, used: renders }).into_mut()
+                let versions = vec![0; (place.tiles.0 * place.tiles.1) as usize];
+                let made = LayerTex { texture, view, full, placement: place, versions, used: renders };
+                self.layers.entry(id).insert_entry(made).into_mut()
             }
         };
         tex.used = renders;
         let mut sent = false;
         let row_bytes = (TILE * 4) as usize;
-        for ty in 0..rows {
-            let y = ty * TILE;
-            let mut tx = 0;
-            while tx < cols {
+        let ((ox, oy), (cols, rows)) = (place.origin, place.tiles);
+        for ty in oy..oy + rows {
+            let y = (ty - oy) * TILE;
+            let mut tx = ox;
+            while tx < ox + cols {
                 // a run of changed tiles along the row: one write for all of it
                 let start = tx;
-                while tx < cols {
-                    let Some(kept) = tex.versions.get_mut((ty * cols + tx) as usize) else { break };
+                while tx < ox + cols {
+                    let Some(kept) = tex.versions.get_mut(((ty - oy) * cols + (tx - ox)) as usize) else { break };
                     let version = pixels.tile_version(tx, ty);
                     if *kept == version {
                         break;
@@ -1084,7 +1413,7 @@ impl Renderer {
                     }
                     &self.strip
                 };
-                let x = start * TILE;
+                let x = (start - ox) * TILE;
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &tex.texture,
@@ -1111,39 +1440,36 @@ impl Renderer {
         self.writes
     }
 
-    /// Lets go of the least recently drawn layer textures past the budget (never this render's).
+    /// Lets go of the least recently drawn layer textures past [`UNSHOWN_BUDGET`] (never this
+    /// render's).
     fn evict(&mut self) {
-        let bytes = |t: &LayerTex| u64::from(t.size.0) * u64::from(t.size.1) * 4;
-        let mut total: u64 = self.layers.values().map(bytes).sum();
-        while total > LAYER_BUDGET {
+        let mut total: u64 = self.layers.values().map(|t| t.placement.bytes()).sum();
+        while total > UNSHOWN_BUDGET.min(self.budget) {
             let oldest = self.layers.iter().filter(|(_, t)| t.used < self.renders).min_by_key(|(_, t)| t.used);
             let Some((&id, t)) = oldest else { break };
-            total -= bytes(t);
+            total -= t.placement.bytes();
             self.layers.remove(&id);
         }
     }
 
-    fn compose(
+    /// Writes the parameters of `frame`'s slots (the paper in slot 0, then each layer and group in
+    /// order, the pictures' textures starting at `corners`) and makes the scratch textures and the
+    /// copy under a blend mode it needs, each `size`; its items as planned.
+    fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
         frame: &Frame<'_>,
-    ) {
-        let Some((area, size)) = self
-            .canvas
-            .as_ref()
-            .map(|c| ([c.area.x as f32, c.area.y as f32, c.page.0 as f32, c.page.1 as f32], c.size))
-        else {
-            return;
-        };
-        // the paper in slot 0, then each layer and masked group in order
+        area: [f32; 4],
+        size: (u32, u32),
+        corners: &HashMap<u64, [f32; 2]>,
+    ) -> (Vec<Planned>, u64) {
         let (back, back_move) = back_params(UNMOVED, false);
         let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
         let everywhere = if frame.paper_infinite { 1.0 } else { 0.0 };
         let mut params =
             vec![LayerParams { tint, opacity: [1.0, 1.0, everywhere, 0.0], back, back_move, area, mode: [0.0; 4] }];
-        let planned = plan(&frame.layers, 0, area, &mut params);
+        let planned = plan(&frame.layers, 0, area, &mut params, corners);
         let count = params.len() as u64;
         if count > self.params_capacity {
             self.params_capacity = count.next_power_of_two();
@@ -1174,6 +1500,11 @@ impl Renderer {
         if blends(&planned) && self.backdrop.is_none() {
             self.backdrop = Some(scratch_texture(device, size, true));
         }
+        (planned, count)
+    }
+
+    /// The bindings of `items` (and of the paper, with `paper`), among `count` slots.
+    fn binds_for(&self, device: &wgpu::Device, items: &[Planned], count: u64, paper: bool) -> Binds {
         let backdrop = self.backdrop.as_ref().map_or(&self.blank, |b| &b.view);
         let bind = |view: &wgpu::TextureView, mask: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1195,16 +1526,16 @@ impl Renderer {
             })
         };
         let mut binds = Binds { slots: (0..count).map(|_| None).collect(), opaque: HashMap::new() };
-        if let Some(b) = binds.slots.first_mut() {
-            *b = frame.paper.map(|_| bind(&self.blank, &self.blank));
+        if paper && let Some(b) = binds.slots.first_mut() {
+            *b = Some(bind(&self.blank, &self.blank));
         }
-        self.bind_all(&planned, &mut binds, &bind);
+        self.bind_all(items, &mut binds, &bind);
+        binds
+    }
+
+    /// The smaller copies of the composite, each from the one before.
+    fn mips(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         let Some(canvas) = self.canvas.as_ref() else { return };
-        if let Some(level0) = canvas.levels.first() {
-            let target = Target { texture: &canvas.texture, view: level0 };
-            self.draw_list(encoder, &planned, &binds, target, true, Some(0));
-        }
-        // the smaller copies, each from the one before
         for pair in canvas.levels.windows(2) {
             let [from, to] = pair else { continue };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1217,6 +1548,170 @@ impl Renderer {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// Composites `frame` (more shown than the budget) in turns (see the module): from the picture
+    /// kept of the first items while they are as it holds them, each turn's pictures sent (as many
+    /// items as fit the budget), drawn and submitted, their textures then let go of but for the item
+    /// changing since the last composite and those over it while they fit; the picture of the items
+    /// under the one changing kept. The encoder to go on with.
+    fn compose_in_turns(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        frame: &Frame<'_>,
+        sigs: Vec<u64>,
+        placements: &HashMap<u64, Placement>,
+    ) -> wgpu::CommandEncoder {
+        let Some((area, size, at, texture, level0)) = self.canvas.as_ref().and_then(|c| {
+            let area = [c.area.x as f32, c.area.y as f32, c.page.0 as f32, c.page.1 as f32];
+            Some((area, c.size, (c.area, c.page), c.texture.clone(), c.levels.first()?.clone()))
+        }) else {
+            return encoder;
+        };
+        let corners: HashMap<u64, [f32; 2]> = placements.iter().map(|(id, p)| (*id, p.origin_px())).collect();
+        let (planned, count) = self.prepare(device, queue, frame, area, size, &corners);
+        let n = planned.len().min(frame.layers.len());
+        let paper = paper_signature(frame);
+        // the picture of the first items, while they are as it holds them
+        let kept = match self.below.as_ref() {
+            Some(b) if b.size == size && b.at == at && b.paper == paper && sigs.starts_with(&b.sigs) => b.sigs.len(),
+            _ => 0,
+        };
+        // the first item changed since the last composite: those under it make the picture kept
+        let changed =
+            sigs.iter().zip(&self.last_sigs).position(|(a, b)| a != b).unwrap_or(sigs.len().min(self.last_sigs.len()));
+        let live = changed.max(kept).min(n);
+        // the textures kept after: the item changing and those over it, while they fit half the
+        // budget (the other half for the turns)
+        let bytes_of = |item: &FrameItem<'_>| -> u64 {
+            item.leaves().iter().filter_map(|l| placements.get(&l.id)).map(Placement::bytes).sum()
+        };
+        let mut keep = HashSet::new();
+        let mut kept_bytes = 0;
+        for item in frame.layers.get(live..n).unwrap_or_default() {
+            let bytes = bytes_of(item);
+            if kept_bytes + bytes > self.budget / 2 {
+                break;
+            }
+            kept_bytes += bytes;
+            keep.extend(item.leaves().iter().map(|l| l.id));
+        }
+        // the others go now (each is sent in its turn), so that every turn has room
+        let selection = frame.selection.map(|s| s.id);
+        self.layers.retain(|id, _| keep.contains(id) || Some(*id) == selection);
+        let copy = |encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture| {
+            let at = |texture| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            };
+            encoder.copy_texture_to_texture(at(from), at(to), extent(size.0, size.1));
+        };
+        if kept > 0
+            && let Some(b) = self.below.as_ref()
+        {
+            copy(&mut encoder, &b.scratch.texture, &texture);
+        }
+        let target = Target { texture: &texture, view: &level0 };
+        let mut i = kept;
+        loop {
+            // this turn's items: as many as the room left takes (one at least), ending where the
+            // picture is kept
+            let stop = if i < live { live } else { n };
+            let resident: u64 = self.layers.values().map(|t| t.placement.bytes()).sum();
+            let room = self.budget.saturating_sub(resident);
+            let new_bytes = |item: &FrameItem<'_>| -> u64 {
+                item.leaves()
+                    .iter()
+                    .filter_map(|l| placements.get(&l.id).map(|p| (l.id, p)))
+                    .filter(|(id, p)| self.layers.get(id).is_none_or(|t| t.placement != **p))
+                    .map(|(_, p)| p.bytes())
+                    .sum()
+            };
+            let mut end = i;
+            let mut bytes = 0;
+            while end < stop {
+                let more = frame.layers.get(end).map_or(0, new_bytes);
+                if end > i && bytes + more > room {
+                    break;
+                }
+                bytes += more;
+                end += 1;
+            }
+            let items = frame.layers.get(i..end).unwrap_or_default();
+            for layer in items.iter().flat_map(Layered::leaves) {
+                let place =
+                    placements.get(&layer.id).copied().unwrap_or_else(|| self.placement(layer.id, layer.pixels));
+                self.sync_layer(device, queue, layer.id, layer.pixels, place);
+            }
+            self.note_peak();
+            let turn = planned.get(i..end).unwrap_or_default();
+            let binds = self.binds_for(device, turn, count, i == 0 && frame.paper.is_some());
+            self.draw_list(&mut encoder, turn, &binds, target, i == 0, (i == 0).then_some(0));
+            self.turns += 1;
+            // the items under the one changing, kept as one picture
+            if end == live && live > kept {
+                if self.below.as_ref().is_none_or(|b| b.size != size) {
+                    self.below =
+                        Some(Below { scratch: below_texture(device, size), sigs: Vec::new(), paper, at, size });
+                }
+                if let Some(b) = self.below.as_mut() {
+                    copy(&mut encoder, &texture, &b.scratch.texture);
+                    b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
+                    (b.paper, b.at) = (paper, at);
+                }
+            }
+            // their textures go, but those kept
+            for layer in items.iter().flat_map(Layered::leaves) {
+                if !keep.contains(&layer.id) {
+                    self.layers.remove(&layer.id);
+                }
+            }
+            i = end;
+            if i >= n {
+                break;
+            }
+            // drawn before the next turn is sent: its textures are let go of first
+            let done = queue.submit([std::mem::replace(
+                &mut encoder,
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") }),
+            )
+            .finish()]);
+            if let Err(e) = wait_for(device, done, WAIT_LONGEST, || false) {
+                log::warn!("a turn of the composite wasn't waited for: {e}");
+            }
+        }
+        self.mips(device, &mut encoder);
+        self.last_sigs = sigs;
+        encoder
+    }
+
+    fn compose(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame<'_>,
+        corners: &HashMap<u64, [f32; 2]>,
+    ) {
+        let Some((area, size)) = self
+            .canvas
+            .as_ref()
+            .map(|c| ([c.area.x as f32, c.area.y as f32, c.page.0 as f32, c.page.1 as f32], c.size))
+        else {
+            return;
+        };
+        let (planned, count) = self.prepare(device, queue, frame, area, size, corners);
+        let binds = self.binds_for(device, &planned, count, frame.paper.is_some());
+        let Some(canvas) = self.canvas.as_ref() else { return };
+        if let Some(level0) = canvas.levels.first() {
+            let target = Target { texture: &canvas.texture, view: level0 };
+            self.draw_list(encoder, &planned, &binds, target, true, Some(0));
+        }
+        self.mips(device, encoder);
     }
 
     /// Makes the bindings of each of `items`: a layer's picture, or a group's scratch textures (and,
@@ -1421,6 +1916,7 @@ impl Renderer {
         sel: FrameSelection<'_>,
     ) {
         let (Some(canvas), Some(mask)) = (self.canvas.as_ref(), self.layers.get(&sel.id)) else { return };
+        let [mx, my] = mask.placement.origin_px();
         let (Some(back), Some(into_mask)) = (inverse(view), inverse(sel.transform)) else { return };
         let a = canvas.area;
         let (w, h) = (a.width as f32, a.height as f32);
@@ -1432,7 +1928,7 @@ impl Renderer {
             screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, sel.time, strength],
             surround,
             mask: [into_mask[0], into_mask[1], into_mask[2], into_mask[3]],
-            mask_t: [into_mask[4], into_mask[5], 0.0, 0.0],
+            mask_t: [into_mask[4], into_mask[5], mx, my],
         };
         queue.write_buffer(&self.hatch_params, 0, bytemuck::bytes_of(&p));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1506,6 +2002,22 @@ fn scratch_texture(device: &wgpu::Device, size: (u32, u32), backdrop: bool) -> S
     Scratch { texture, view }
 }
 
+/// A texture the canvas's size to keep a copy of the composite in (see [`Below`]).
+fn below_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("below"),
+        size: extent(size.0, size.1),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CANVAS_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Scratch { texture, view }
+}
+
 fn canvas_texture(device: &wgpu::Device, size: (u32, u32), area: Area, page: (u32, u32)) -> CanvasTex {
     let mips = size.0.max(size.1).max(1).ilog2() + 1;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1517,7 +2029,8 @@ fn canvas_texture(device: &wgpu::Device, size: (u32, u32), area: Area, page: (u3
         format: CANVAS_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let levels = (0..mips)
@@ -1781,6 +2294,47 @@ mod tests {
         assert!(matches!(other, Err((1, _))));
         assert_eq!(calls, 1);
         assert_eq!(configure_tries(|| None), Ok(1));
+    }
+
+    #[test]
+    fn the_layer_budget_is_a_sixth_of_the_devices_memory_within_its_bounds() {
+        let gb = 1u64 << 30;
+        assert_eq!(layer_budget_for(None), LAYER_BUDGET);
+        assert_eq!(layer_budget_for(Some(12 * gb)), LAYER_BUDGET_MOST);
+        assert_eq!(layer_budget_for(Some(6 * gb)), gb);
+        assert_eq!(layer_budget_for(Some(2 * gb)), LAYER_BUDGET_LEAST);
+    }
+
+    #[test]
+    fn a_layer_texture_covers_the_painted_tiles_and_a_margin_within_the_picture() {
+        // 3 × 2 tiles from (6, 3) of a 32 × 32 grid: 4 more each way, cut at the top
+        let p = cover(Some([6, 3, 9, 5]), (32, 32), (2048, 2048));
+        assert_eq!((p.origin, p.tiles, p.size), ((2, 0), (11, 9), (704, 576)));
+        assert_eq!(p.origin_px(), [128.0, 0.0]);
+        // 20 tiles across: the margin grows by a quarter of them
+        let p = cover(Some([10, 10, 30, 12]), (64, 64), (4096, 4096));
+        assert_eq!((p.origin, p.tiles), ((1, 1), (38, 20)));
+        // at a picture's edge not a whole number of tiles in: cut to the picture
+        let p = cover(Some([0, 0, 2, 2]), (2, 2), (100, 70));
+        assert_eq!((p.origin, p.tiles, p.size), ((0, 0), (2, 2), (100, 70)));
+        // a whole picture: the picture; none painted: a tile
+        assert_eq!(cover(Some([0, 0, 64, 64]), (64, 64), (4096, 4096)).size, (4096, 4096));
+        assert_eq!(cover(None, (32, 32), (2048, 2048)).size, (64, 64));
+    }
+
+    #[test]
+    fn the_composite_keeps_within_its_budget_past_the_page_never_on_it() {
+        let ink = Raster::new(4096, 4096);
+        let f = frame((4096, 4096), &[(&ink, UNMOVED)]);
+        // the composite, its smaller copies and the kept picture: 768 MB / 4 / (4/3 + 1), squared
+        let side = composite_side(&f, 16384, true);
+        assert_eq!(side, ((COMPOSITE_BUDGET as f64 / 4.0 / (4.0 / 3.0 + 1.0)).sqrt()) as u32);
+        assert!(side > 4096 && side < 12288, "{side}");
+        // a small page reaches no further than the device allows; a page bigger than the budget is whole
+        let small = frame((512, 512), &[(&ink, UNMOVED)]);
+        assert_eq!(composite_side(&small, 4096, false), 4096);
+        let huge = Frame { canvas: (16384, 16384), ..frame((4096, 4096), &[(&ink, UNMOVED)]) };
+        assert_eq!(composite_side(&huge, 16384, true), 16384);
     }
 
     #[test]

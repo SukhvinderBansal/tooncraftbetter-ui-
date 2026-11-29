@@ -15,7 +15,8 @@ struct Hatch {
     screen: vec4<f32>,
     // the colour round the canvas (as the target encodes it)
     surround: vec4<f32>,
-    // the map from the canvas into the mask's pixels: a, b, c, d; its move e, f
+    // the map from the canvas into the mask's pixels: a, b, c, d; its move e, f, and its texture's
+    // corner in its pixels (it covers only its painted tiles)
     mask: vec4<f32>,
     mask_t: vec4<f32>,
 };
@@ -36,7 +37,7 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn covered(q: vec2<f32>) -> f32 {
     let m = vec2<f32>(h.mask.x * q.x + h.mask.z * q.y + h.mask_t.x, h.mask.y * q.x + h.mask.w * q.y + h.mask_t.y);
     let size = vec2<i32>(textureDimensions(mask_tex));
-    let i = vec2<i32>(floor(m));
+    let i = vec2<i32>(floor(m)) - vec2<i32>(i32(h.mask_t.z), i32(h.mask_t.w));
     if (i.x < 0 || i.y < 0 || i.x >= size.x || i.y >= size.y) {
         return 0.0;
     }

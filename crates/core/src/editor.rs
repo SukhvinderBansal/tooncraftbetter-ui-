@@ -228,7 +228,7 @@ pub fn undo_budget_for(total: Option<u64>) -> u64 {
 }
 
 /// The device's memory, bytes, where the system says (Android and Linux).
-fn memory_total() -> Option<u64> {
+pub(crate) fn memory_total() -> Option<u64> {
     if !cfg!(any(target_os = "android", target_os = "linux")) {
         return None;
     }

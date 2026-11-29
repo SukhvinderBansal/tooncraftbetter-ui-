@@ -16,7 +16,8 @@ struct LayerParams {
     back_move: vec4<f32>,
     // the composite's corner on the canvas, and the page's width and height
     area: vec4<f32>,
-    // x: the blend mode's number
+    // x: the blend mode's number; y, z: the layer's texture's corner in its pixels (it covers
+    // only its painted tiles)
     mode: vec4<f32>,
 };
 
@@ -31,13 +32,14 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
-// The layer's pixel at q, clear off the picture.
+// The layer's pixel at q (its pixels), clear off its texture.
 fn fetch(q: vec2<i32>) -> vec4<f32> {
+    let t = q - vec2<i32>(i32(params.mode.y), i32(params.mode.z));
     let size = vec2<i32>(textureDimensions(layer_tex));
-    if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
+    if (t.x < 0 || t.y < 0 || t.x >= size.x || t.y >= size.y) {
         return vec4<f32>(0.0);
     }
-    return textureLoad(layer_tex, q, 0);
+    return textureLoad(layer_tex, t, 0);
 }
 
 @fragment

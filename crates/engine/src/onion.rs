@@ -115,8 +115,15 @@ impl OnionSkin {
     /// The popover's out-of-peg button at `distance`: the first tap turns out of pegs on, every
     /// neighbour back on its pegs; then a neighbour on its pegs is given a transform that leaves
     /// it where it is, and one with a transform goes back on its pegs. Whether it was given one
-    /// (to be moved with the transform tool); the middle button (0) only turns out of pegs on.
+    /// (to be moved with the transform tool). The middle button (0) turns out of pegs off, every
+    /// neighbour back on its pegs (on, with none moved, when it was off).
     pub fn toggle_peg(&mut self, distance: i32) -> bool {
+        if distance == 0 {
+            self.pegs = !self.pegs;
+            self.before_pegs = [None; 5];
+            self.after_pegs = [None; 5];
+            return false;
+        }
         if !self.pegs {
             self.pegs = true;
             self.before_pegs = [None; 5];
@@ -259,9 +266,15 @@ mod tests {
         // tapped again: back on its pegs
         assert!(!o.toggle_peg(-2));
         assert!(o.peg(-2).is_none() && o.pegs_active());
-        // the middle one only turns out of pegs on; off, nothing shows moved
-        assert!(o.toggle_peg(0));
-        assert!(o.peg(0).is_none());
+        // the middle one: out of pegs off, every neighbour back on its pegs
+        assert!(!o.toggle_peg(0));
+        assert!(!o.pegs && o.peg(3).is_none() && !o.pegs_active());
+        assert_eq!(o.after_pegs[2], None);
+        // with it off: on, none moved
+        assert!(!o.toggle_peg(0));
+        assert!(o.pegs && o.peg(0).is_none() && !o.pegs_active());
+        // a transform kept while out of pegs is off isn't drawn
+        o.set_peg(3, Some(Affine::translate(crate::geom::Vec2::new(5.0, 0.0))));
         o.pegs = false;
         assert!(o.peg(3).is_none() && !o.pegs_active());
         // on again by its button: every neighbour back on its pegs first

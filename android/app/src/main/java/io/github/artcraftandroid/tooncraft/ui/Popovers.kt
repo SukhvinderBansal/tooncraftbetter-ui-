@@ -211,7 +211,7 @@ fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
             }
         }
         // the out-of-peg buttons: a neighbour given a transform (to move it off its pegs) or put
-        // back; the middle one turns out of pegs on
+        // back; the middle one turns out of pegs off, every neighbour back on its pegs
         for (k in 0 until 11) {
             val x = when {
                 k < 5 -> k * 42f + 20f

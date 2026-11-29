@@ -121,4 +121,25 @@ mod tests {
         assert!(!e.toggle_onion_peg(-1));
         assert!(e.onion.peg(-1).is_none() && !e.timeline().onion_pegs);
     }
+
+    #[test]
+    fn the_middle_button_puts_every_neighbour_back_and_turns_out_of_pegs_off() {
+        let mut p = Project::new("t", 40, 40, 24);
+        let drawings = vec![p.new_drawing(1, 1), p.new_drawing(2, 1), p.new_drawing(3, 1)];
+        if let Some(c) = p.scenes.first_mut() {
+            c.layers[0].drawings = drawings;
+        }
+        let mut e = Editor::new(p);
+        e.go_to_frame(2);
+        assert!(e.toggle_onion_peg(-1) && e.toggle_onion_peg(1));
+        e.onion.set_peg(-1, Some(Affine::translate(Vec2::new(8.0, 0.0))));
+        assert!(e.timeline().onion_pegs);
+        // the middle one: both back on their pegs, out of pegs off, the transform tool on the layer
+        assert!(!e.toggle_onion_peg(0));
+        assert!(!e.onion.pegs && e.onion.peg(-1).is_none() && e.onion.peg(1).is_none());
+        assert!(!e.timeline().onion_pegs);
+        assert_eq!(e.peg_edited(), None);
+        assert_eq!(e.tool, Tool::Pointer);
+        assert!(e.onion_enabled);
+    }
 }

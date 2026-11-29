@@ -231,7 +231,7 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             o.linked = !o.linked;
         }
         // the out-of-peg buttons: a neighbour given a transform (to move it off its pegs) or put
-        // back; the middle one turns out of pegs on
+        // back; the middle one turns out of pegs off, every neighbour back on its pegs
         for k in 0..11i32 {
             let x = if k < 5 {
                 k as f32 * 42.0 + 20.0

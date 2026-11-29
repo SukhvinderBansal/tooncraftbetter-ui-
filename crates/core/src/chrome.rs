@@ -550,6 +550,21 @@ pub const MENU_ROW: f32 = 38.0;
 pub const MENU_GAP: f32 = 4.0;
 pub const MENU_PAD: f32 = 8.0;
 pub const MENU_LABEL_X: f32 = 53.0;
+/// Menus of words alone (the easing kinds' menu, the timeline header's): the padding at their ends,
+/// their labels' left, and, for one opened beside a list's row, how far right of the row it sits
+/// (its middle on the row's middle).
+pub const ACTION_MENU_PAD: f32 = 7.5;
+pub const ACTION_LABEL_X: f32 = 17.5;
+pub const ACTION_MENU_GAP: f32 = 14.5;
+
+/// The card of a menu of words alone, `rows` rows of [`MENU_ROW`] `width` wide, opened beside a
+/// list's row whose right edge is at `right` and middle at `middle`: [`ACTION_MENU_GAP`] right of
+/// it, its middle on the row's.
+#[uniffi::export]
+pub fn side_menu_card(right: f32, middle: f32, width: f32, rows: u32) -> Bounds {
+    let height = 2.0 * ACTION_MENU_PAD + rows as f32 * MENU_ROW;
+    Bounds { x: right + ACTION_MENU_GAP, y: middle - height / 2.0, width, height }
+}
 
 /// The editor's menu (the top bar's burger; on a wide screen the bar's Actions): its card's width,
 /// its arrow's depth and half its base, each row's icon (a box this big, its middle this far in)
@@ -1172,6 +1187,9 @@ pub struct ChromeSizes {
     pub menu_gap: f32,
     pub menu_pad: f32,
     pub menu_label_x: f32,
+    /// Menus of words alone: their ends' padding and their labels' left.
+    pub action_menu_pad: f32,
+    pub action_label_x: f32,
 }
 
 /// The breadcrumb shown while a symbol is open: its top left in the editor, its height,
@@ -1304,6 +1322,8 @@ pub fn chrome_sizes() -> ChromeSizes {
         menu_gap: MENU_GAP,
         menu_pad: MENU_PAD,
         menu_label_x: MENU_LABEL_X,
+        action_menu_pad: ACTION_MENU_PAD,
+        action_label_x: ACTION_LABEL_X,
     }
 }
 
@@ -1706,6 +1726,17 @@ mod tests {
         assert_eq!((ROW_RADIUS, THUMB_RADIUS), (4.0, 4.0));
         let sizes = chrome_sizes();
         assert_eq!((sizes.row_radius, sizes.thumb_radius), (4.0, 4.0));
+    }
+
+    #[test]
+    fn a_menu_of_words_beside_a_row_sits_right_of_it_on_its_middle() {
+        // the easing kinds' menu: the chosen row's right edge at 148; three rows on a row whose
+        // middle is 830 (card 162.5–362.5 × 765.5–894.5), one on a row at 801 (774.5–827.5)
+        assert_eq!(side_menu_card(148.0, 830.0, 200.0, 3), Bounds { x: 162.5, y: 765.5, width: 200.0, height: 129.0 });
+        assert_eq!(side_menu_card(148.0, 801.0, 200.0, 1), Bounds { x: 162.5, y: 774.5, width: 200.0, height: 53.0 });
+        // the labels 17.5 in, no room for an icon
+        let s = chrome_sizes();
+        assert_eq!((s.action_menu_pad, s.action_label_x, s.menu_row), (7.5, 17.5, 38.0));
     }
 
     #[test]

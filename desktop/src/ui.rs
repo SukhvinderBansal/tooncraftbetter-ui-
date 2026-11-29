@@ -1405,7 +1405,8 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         }
         Popover::TimelineHeight => {
             let item = vec![vec![((), tooncraft_core::RESET_TIMELINE_HEIGHT.to_owned())]];
-            let (picked, r) = crate::popovers::menu_above(ui, "timeline height", state.popover_anchor, 300.0, &item);
+            let (picked, r) =
+                crate::popovers::words_menu_above(ui, "timeline height", state.popover_anchor, 300.0, &item);
             if picked.is_some() {
                 session.reset_timeline_height();
                 state.popover = None;

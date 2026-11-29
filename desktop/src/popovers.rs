@@ -314,12 +314,37 @@ pub fn menu_above<T: Copy>(
     width: f32,
     groups: &[Vec<(T, String)>],
 ) -> (Option<T>, Rect) {
+    menu_above_laid(ui, id, anchor, width, groups, 8.0, 53.0)
+}
+
+/// [`menu_above`] for a menu of words alone: the core's ends' padding and labels' left for those.
+pub fn words_menu_above<T: Copy>(
+    ui: &mut Ui,
+    id: &str,
+    anchor: Pos2,
+    width: f32,
+    groups: &[Vec<(T, String)>],
+) -> (Option<T>, Rect) {
+    let s = tooncraft_core::chrome::chrome_sizes();
+    menu_above_laid(ui, id, anchor, width, groups, s.action_menu_pad, s.action_label_x)
+}
+
+/// [`menu_above`] with `pad` at its ends and its labels `label_x` in.
+fn menu_above_laid<T: Copy>(
+    ui: &mut Ui,
+    id: &str,
+    anchor: Pos2,
+    width: f32,
+    groups: &[Vec<(T, String)>],
+    pad: f32,
+    label_x: f32,
+) -> (Option<T>, Rect) {
     let rows: usize = groups.iter().map(Vec::len).sum();
-    let height = 16.0 + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0;
+    let height = 2.0 * pad + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0;
     let mut picked = None;
     let card = card_above(ui, id, anchor, vec2(width, height), |ui, r| {
         let p = ui.painter().clone();
-        let mut y = r.top() + 8.0;
+        let mut y = r.top() + pad;
         for (g, group) in groups.iter().enumerate() {
             if g > 0 {
                 y += 4.0;
@@ -329,7 +354,7 @@ pub fn menu_above<T: Copy>(
             for (k, (item, text)) in group.iter().enumerate() {
                 let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
                 p.text(
-                    pos2(row.left() + 53.0, row.center().y),
+                    pos2(row.left() + label_x, row.center().y),
                     Align2::LEFT_CENTER,
                     text,
                     FontId::proportional(16.5),

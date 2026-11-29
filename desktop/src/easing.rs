@@ -13,9 +13,8 @@ const LIST_W: f32 = 148.0;
 const GRAPH_W: f32 = 335.0;
 const CARD_W: f32 = 235.0;
 const HEIGHT: f32 = 321.0;
-/// The kinds' menu: its width (the reference's actions popover's), and each row's height (ours).
+/// The kinds' menu: its width.
 const MENU_W: f32 = 200.0;
-const MENU_ROW: f32 = 44.0;
 /// The custom curve's Allow Overshoot row.
 const SWITCH_ROW: f32 = 40.0;
 
@@ -67,7 +66,7 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         let hit = row.intersect(list);
         if hit.height() > 0.0 && ui.interact(hit, ui.scope_id().with(("easing kind", i)), Sense::click()).clicked() {
             if chosen {
-                menu = if menu.is_some() { None } else { Some(pos2(row.right() + 6.0, row.top())) };
+                menu = if menu.is_some() { None } else { Some(pos2(row.right(), row.center().y)) };
             } else {
                 session.set_easing_kind(i as u32);
                 menu = None;
@@ -96,21 +95,22 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
     Some(r)
 }
 
-/// The chosen kind's menu at `at` (its top left): Set as Default, Copy, Paste as the core offers
-/// them. Stays open (its place) until a row is picked or a press lands outside it.
+/// The chosen kind's menu beside its row (`at`: the row's right edge and middle): Set as Default,
+/// Copy, Paste as the core offers them, placed and laid as the core says. Stays open (its place)
+/// until a row is picked or a press lands outside it.
 fn kinds_menu(ui: &mut Ui, session: &Session, at: Pos2) -> Option<Pos2> {
     let items = session.easing_menu();
-    let r = Rect::from_min_size(at, vec2(MENU_W, MENU_ROW * items.len() as f32));
+    let b = tooncraft_core::chrome::side_menu_card(at.x, at.y, MENU_W, items.len() as u32);
+    let r = Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
+    let s = tooncraft_core::chrome::chrome_sizes();
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("easing menu card"));
     let p = ui.ctx().layer_painter(layer);
     popover_card(&p, r);
     for (k, a) in items.iter().enumerate() {
-        let row = Rect::from_min_size(pos2(r.left(), r.top() + k as f32 * MENU_ROW), vec2(r.width(), MENU_ROW));
-        if k > 0 {
-            p.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0, c(theme().separator)));
-        }
+        let top = r.top() + s.action_menu_pad + k as f32 * s.menu_row;
+        let row = Rect::from_min_size(pos2(r.left(), top), vec2(r.width(), s.menu_row));
         p.text(
-            pos2(row.left() + 16.0, row.center().y),
+            pos2(row.left() + s.action_label_x, row.center().y),
             Align2::LEFT_CENTER,
             tooncraft_core::easing_action_label(*a),
             FontId::proportional(16.0),

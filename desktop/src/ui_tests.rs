@@ -846,8 +846,8 @@ fn the_timeline_header_held_and_dragged_sets_the_timelines_height_and_its_menu_s
     feed_quick(&ctx, click_at(free), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.popover, Some(Popover::TimelineHeight));
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
-    // the card above the tap (14 under it), its one 38-high row 8 into it
-    let row = egui::pos2(160.0, top + 25.0 - 14.0 - 54.0 + 8.0 + 19.0);
+    // the card above the tap (14 under it), its one 38-high row 7.5 into it
+    let row = egui::pos2(160.0, top + 25.0 - 14.0 - 53.0 + 7.5 + 19.0);
     feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!((session.timeline().dragged_height, state.popover), (None, None));
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));

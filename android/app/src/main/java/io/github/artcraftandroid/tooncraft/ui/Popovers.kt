@@ -51,6 +51,7 @@ import io.github.artcraftandroid.tooncraft.core.easingActionLabel
 import io.github.artcraftandroid.tooncraft.core.easingKinds
 import io.github.artcraftandroid.tooncraft.core.easingModes
 import io.github.artcraftandroid.tooncraft.core.easingPresets
+import io.github.artcraftandroid.tooncraft.core.sideMenuCard
 import kotlin.math.roundToInt
 
 /** The segmented control: a track with the chosen segment raised. */
@@ -265,14 +266,27 @@ private fun ColourStrip(before: UInt, after: UInt) {
     }
 }
 
-/** A menu card above ([anchorX], [anchorY]), arrow down: [groups] of items and labels. */
+/**
+ * A menu card above ([anchorX], [anchorY]), arrow down: [groups] of items and labels, [pad] at its
+ * ends and its labels [labelX] in (a menu of words alone takes the core's for those).
+ */
 @Composable
-fun <T> MenuAbove(screenW: Float, anchorX: Float, anchorY: Float, width: Float, groups: List<List<Pair<T, String>>>, onClose: () -> Unit, onPick: (T) -> Unit) {
+fun <T> MenuAbove(
+    screenW: Float,
+    anchorX: Float,
+    anchorY: Float,
+    width: Float,
+    groups: List<List<Pair<T, String>>>,
+    onClose: () -> Unit,
+    pad: Float = 8f,
+    labelX: Float = 53f,
+    onPick: (T) -> Unit,
+) {
     val t = Look.theme
     val rows = groups.sumOf { it.size }
-    val height = 16f + rows * 38f + (groups.size - 1).coerceAtLeast(0) * 9f
+    val height = 2f * pad + rows * 38f + (groups.size - 1).coerceAtLeast(0) * 9f
     CardAbove(screenW, anchorX, anchorY, width, height, onClose) { left, top ->
-        var y = top + 8f
+        var y = top + pad
         groups.forEachIndexed { g, items ->
             if (g > 0) {
                 Box(Modifier.offset(left.dp, (y + 4f).dp).size(width.dp, 1.dp).background(rgb(t.separator)))
@@ -280,7 +294,7 @@ fun <T> MenuAbove(screenW: Float, anchorX: Float, anchorY: Float, width: Float, 
             }
             for ((item, text) in items) {
                 At(left, y, width, 38f) {
-                    Box(Modifier.fillMaxSize().clickable { onPick(item) }.padding(start = 53.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.fillMaxSize().clickable { onPick(item) }.padding(start = labelX.dp), contentAlignment = Alignment.CenterStart) {
                         Label(text, 16.5f, rgb(t.menuLabel))
                     }
                 }
@@ -494,7 +508,7 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                         .background(if (chosen) rgb(t.accent2) else Color.Transparent, RoundedCornerShape(5.6.dp))
                         .clickable {
                             if (chosen) {
-                                menuAt = if (menuAt == null) top + 52f + i * 30f - listScroll.value / dens else null
+                                menuAt = if (menuAt == null) top + 52f + i * 30f + 15f - listScroll.value / dens else null
                             } else {
                                 s.setEasingKind(i.toUInt())
                                 menuAt = null
@@ -658,20 +672,21 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
             y += 30f
         }
     }
-    // the chosen kind's menu, right of its row
-    val menuTop = menuAt
-    if (menuTop != null) {
+    // the chosen kind's menu beside its row, its middle on the row's (menuAt), placed by the core
+    val rowMiddle = menuAt
+    if (rowMiddle != null) {
         val items = remember(vm.version) { s.easingMenu() }
-        val rowH = 44f
-        Box(Modifier.offset((left + 140f).dp, menuTop.dp).size(200.dp, (rowH * items.size).dp).popoverCard().blockTouches())
+        val z = Look.sizes
+        val b = sideMenuCard(left + 134f, rowMiddle, 200f, items.size.toUInt())
+        Box(Modifier.offset(b.x.dp, b.y.dp).size(b.width.dp, b.height.dp).popoverCard().blockTouches())
         items.forEachIndexed { k, a ->
-            At(left + 140f, menuTop + k * rowH, 200f, rowH) {
+            At(b.x, b.y + z.actionMenuPad + k * z.menuRow, b.width, z.menuRow) {
                 Box(
                     Modifier.fillMaxSize().clickable {
                         s.easingAction(a)
                         menuAt = null
                         vm.changed()
-                    }.padding(start = 16.dp),
+                    }.padding(start = z.actionLabelX.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) { Label(easingActionLabel(a), 16f, rgb(t.foreground)) }
             }

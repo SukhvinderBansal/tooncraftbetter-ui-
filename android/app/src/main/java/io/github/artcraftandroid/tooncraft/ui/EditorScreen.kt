@@ -572,7 +572,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                     }
                 }
             }
-            Popover.TIMELINE_HEIGHT -> MenuAbove(w, anchor.x, anchor.y, 300f, listOf(listOf(Unit to resetTimelineHeightLabel())), onClose = { popover = null }) {
+            Popover.TIMELINE_HEIGHT -> MenuAbove(
+                w, anchor.x, anchor.y, 300f, listOf(listOf(Unit to resetTimelineHeightLabel())), onClose = { popover = null },
+                pad = Look.sizes.actionMenuPad, labelX = Look.sizes.actionLabelX,
+            ) {
                 popover = null
                 s.resetTimelineHeight()
                 vm.changed()

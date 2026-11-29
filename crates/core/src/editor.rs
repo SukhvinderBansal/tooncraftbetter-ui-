@@ -239,6 +239,21 @@ pub fn kept_effects_budget_for(total: Option<u64>) -> u64 {
     total.map_or(KEPT_EFFECTS_MOST, |t| (t / 16).clamp(KEPT_EFFECTS_LEAST, KEPT_EFFECTS_MOST))
 }
 
+/// The most memory the budgets count on in a 32-bit build, however much the device has: such a
+/// build reaches 4 GB at most (3 GB on a 32-bit system), the app's code, the runtime and the
+/// project's own pictures among it.
+pub const ADDRESSABLE_32_BIT: u64 = 3 << 30;
+
+/// The memory the budgets share out ([`undo_budget_for`], [`kept_effects_budget_for`]) on a device
+/// of `total` bytes (none known), in a build whose pointers are `pointer_bits` wide: the device's,
+/// but in a 32-bit build no more than [`ADDRESSABLE_32_BIT`] (none known counting as that much).
+pub fn budget_memory(total: Option<u64>, pointer_bits: u32) -> Option<u64> {
+    if pointer_bits >= 64 {
+        return total;
+    }
+    Some(total.map_or(ADDRESSABLE_32_BIT, |t| t.min(ADDRESSABLE_32_BIT)))
+}
+
 /// The device's memory, bytes, where the system says (Android and Linux).
 pub(crate) fn memory_total() -> Option<u64> {
     if !cfg!(any(target_os = "android", target_os = "linux")) {
@@ -867,7 +882,7 @@ impl Editor {
     pub fn new(project: Project) -> Editor {
         // the clip whose own the editor shows at first: the first scene
         let first = project.scenes.first().map_or(0, |c| c.id);
-        let memory = memory_total();
+        let memory = budget_memory(memory_total(), usize::BITS);
         let mut e = Editor {
             project,
             history: History::new(UNDO_STEPS),
@@ -4988,6 +5003,32 @@ mod tests {
         let whole = 4096u64 * 4096 * 4;
         assert_eq!((100 * whole) >> 20, 6400);
         assert_eq!(undo_budget_for(Some(4 * gb)) / whole, 8);
+    }
+
+    #[test]
+    fn a_32_bit_build_counts_its_budgets_on_no_more_memory_than_it_can_reach() {
+        let gb = 1u64 << 30;
+        // a 64-bit build: the device's memory
+        assert_eq!(budget_memory(Some(16 * gb), 64), Some(16 * gb));
+        assert_eq!(budget_memory(None, 64), None);
+        // a 32-bit build on a tablet of 8 GB: 3 GB, the history 384 MB and the kept effects 192 MB
+        let m = budget_memory(Some(8 * gb), 32);
+        assert_eq!(m, Some(3 * gb));
+        assert_eq!(undo_budget_for(m), 384 << 20);
+        assert_eq!(kept_effects_budget_for(m), 192 << 20);
+        // one of 2 GB keeps its own; none known counts as 3 GB, not as the most
+        assert_eq!(budget_memory(Some(2 * gb), 32), Some(2 * gb));
+        assert_eq!(undo_budget_for(budget_memory(None, 32)), 384 << 20);
+        // with video decoding at its highest, the three stay under half the 4 GB such a build
+        // reaches; counted on the tablet's 8 GB they took 2.5 GB
+        let video = crate::video::decoding_memory(2).bytes as u64;
+        let together = |m| undo_budget_for(m) + kept_effects_budget_for(m) + video;
+        assert_eq!(together(m) >> 20, 1600);
+        assert!(together(m) < 2 * gb);
+        assert_eq!(together(Some(8 * gb)) >> 20, 2560);
+        // this build: as wide as its pointers
+        let wide = cfg!(target_pointer_width = "64");
+        assert_eq!(budget_memory(Some(16 * gb), usize::BITS) == Some(16 * gb), wide);
     }
 
     #[test]

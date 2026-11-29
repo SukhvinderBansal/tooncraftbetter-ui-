@@ -255,7 +255,7 @@ impl Editor {
         let Some(drag) = self.pf.drag.take() else { return };
         self.xf.guides.clear();
         if drag.moved && self.project != drag.before.project {
-            self.history.record(drag.before);
+            self.record_step(drag.before);
             self.merging = None;
         }
         self.changed();

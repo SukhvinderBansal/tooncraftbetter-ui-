@@ -272,7 +272,7 @@ impl Editor {
             s.map.clear();
             s.stale = true;
         }
-        self.history.record(before);
+        self.record_step(before);
         self.merging = None;
         self.changed();
         true
@@ -477,7 +477,7 @@ impl Editor {
         if s.target.scene == self.scene && s.target.symbol == self.open_symbol() {
             self.recentre_holders(s.target.layer);
         }
-        self.history.record(before);
+        self.record_step(before);
         self.forget_symbol_pictures();
         self.merging = None;
         self.changed();
@@ -663,7 +663,7 @@ impl Editor {
         }
         let mut before = press.before;
         before.liquify_step = true;
-        self.history.record(before);
+        self.record_step(before);
         self.merging = None;
         self.changed();
     }

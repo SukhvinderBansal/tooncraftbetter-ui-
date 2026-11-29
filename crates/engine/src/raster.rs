@@ -116,6 +116,41 @@ impl Raster {
         }
     }
 
+    /// Whether `other` shares every tile with it as it is (a copy neither has changed since).
+    pub fn shares_all(&self, other: &Raster) -> bool {
+        Arc::ptr_eq(&self.tiles, &other.tiles)
+    }
+
+    /// The bytes of the tiles it holds that `later` (a later state of the same picture) doesn't:
+    /// what keeping it beside `later` costs. Tiles are told apart by where they live, not by what
+    /// they hold: a tile copied to be changed counts, one shared doesn't.
+    pub fn bytes_beyond(&self, later: &Raster) -> u64 {
+        if self.shares_all(later) {
+            return 0;
+        }
+        let mut held = 0;
+        if (self.cols, self.rows) == (later.cols, later.rows) {
+            for (mine, theirs) in self.tiles.iter().zip(later.tiles.iter()) {
+                if let Some(t) = mine
+                    && !theirs.as_ref().is_some_and(|u| Arc::ptr_eq(t, u))
+                {
+                    held += TILE_BYTES as u64;
+                }
+            }
+        } else {
+            // a picture cropped or grown: its tiles may sit elsewhere in the later one
+            let kept: std::collections::HashSet<*const Tile> = later.tiles.iter().flatten().map(Arc::as_ptr).collect();
+            held = self.tiles.iter().flatten().filter(|t| !kept.contains(&Arc::as_ptr(t))).count() as u64
+                * TILE_BYTES as u64;
+        }
+        held
+    }
+
+    /// The bytes its painted tiles take.
+    pub fn painted_bytes(&self) -> u64 {
+        self.tiles.iter().flatten().count() as u64 * TILE_BYTES as u64
+    }
+
     /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let Some(tile) = self.tile(x / TILE, y / TILE) else { return [0; 4] };

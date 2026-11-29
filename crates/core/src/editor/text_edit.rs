@@ -426,7 +426,7 @@ impl Editor {
                 let i = self.selected_drawing_layer();
                 self.edit_text_layer(i, |l| l.settle_pivot());
                 self.settle_groups();
-                self.history.record(before);
+                self.record_step(before);
                 self.forget_symbol_pictures();
                 self.merging = None;
             }

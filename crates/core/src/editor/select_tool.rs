@@ -293,7 +293,7 @@ impl Editor {
         let mut area = self.sel.area.clone().unwrap_or_default();
         area.areas.push(Area { shape: open.shape, additive: open.additive });
         self.set_selection(Some(area));
-        self.history.record(before);
+        self.record_step(before);
         self.merging = None;
         true
     }

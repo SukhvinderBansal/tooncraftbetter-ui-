@@ -426,7 +426,7 @@ impl Editor {
             }
         }
         if changed {
-            self.history.record(press.before);
+            self.record_step(press.before);
             self.merging = None;
         }
         self.changed();

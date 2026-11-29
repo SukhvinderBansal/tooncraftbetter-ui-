@@ -1672,7 +1672,7 @@ impl Editor {
                     self.keep_multi(t);
                 }
             }
-            self.history.record(drag.before);
+            self.record_step(drag.before);
             self.merging = None;
         }
         self.changed();

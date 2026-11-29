@@ -773,6 +773,34 @@ pub struct Project {
 }
 
 impl Project {
+    /// Every drawing layer: the scenes' and the symbol clips'.
+    pub fn drawing_layers(&self) -> impl Iterator<Item = &DrawingLayer> {
+        self.scenes
+            .iter()
+            .chain(self.symbols.iter().map(|s| &s.clip))
+            .flat_map(|clip| clip.layers.iter())
+            .flat_map(|row| row.drawings.iter())
+            .flat_map(|d| d.layers.iter())
+    }
+
+    /// The bytes of picture tiles this project holds that `later` (the same project after a change)
+    /// doesn't: what keeping this one as an undo step costs beside `later`. A layer gone in `later`
+    /// counts whole; pictures shared count once.
+    pub fn pixel_bytes_beyond(&self, later: &Project) -> u64 {
+        let now: std::collections::HashMap<Id, &Raster> = later.drawing_layers().map(|l| (l.id, &l.pixels)).collect();
+        let mut counted: Vec<&Raster> = Vec::new();
+        let mut held = 0;
+        for l in self.drawing_layers() {
+            let pixels = &l.pixels;
+            if now.get(&l.id).is_some_and(|n| n.shares_all(pixels)) || counted.iter().any(|c| c.shares_all(pixels)) {
+                continue;
+            }
+            held += now.get(&l.id).map_or_else(|| pixels.painted_bytes(), |n| pixels.bytes_beyond(n));
+            counted.push(pixels);
+        }
+        held
+    }
+
     /// A project with "Scene 1" holding "Layer 1" with one empty drawing at frame 1, over a white
     /// paper: a start for samples and tests to draw on.
     pub fn new(name: &str, width: u32, height: u32, fps: u32) -> Project {
@@ -1041,6 +1069,43 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_state_costs_the_tiles_a_change_replaced_and_the_layers_it_took_away() {
+        use crate::raster::TILE_BYTES;
+        let tile = TILE_BYTES as u64;
+        let mut p = Project::new("p", 256, 256, 24);
+        // four tiles painted on the first layer, and a second layer sharing them all
+        for (tx, ty) in [(0, 0), (1, 0), (2, 1), (3, 3)] {
+            p.scenes[0].layers[0].drawings[0].layers[0].pixels.tile_mut(tx, ty).unwrap().px[0] = 9;
+        }
+        let mut copy = p.scenes[0].layers[0].drawings[0].layers[0].clone();
+        copy.id = p.new_id();
+        p.scenes[0].layers[0].drawings[0].layers.push(copy);
+        assert_eq!(p.pixel_bytes_beyond(&p.clone()), 0);
+        // a tile changed on the first: that tile alone (the second layer still shares it)
+        let mut later = p.clone();
+        later.scenes[0].layers[0].drawings[0].layers[0].pixels.tile_mut(1, 0).unwrap().px[0] = 1;
+        assert_eq!(p.pixel_bytes_beyond(&later), tile);
+        // a new tile painted where there was none: nothing kept beyond
+        let mut later = p.clone();
+        later.scenes[0].layers[0].drawings[0].layers[0].pixels.tile_mut(0, 3).unwrap().px[0] = 1;
+        assert_eq!(p.pixel_bytes_beyond(&later), 0);
+        // both layers taken away: their shared tiles once
+        let mut later = p.clone();
+        later.scenes[0].layers[0].drawings[0].layers.clear();
+        assert_eq!(p.pixel_bytes_beyond(&later), 4 * tile);
+        // the picture cropped to a new size, keeping two of its tiles
+        let mut later = p.clone();
+        let old = later.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
+        let mut cropped = Raster::new(128, 128);
+        for (tx, ty) in [(0, 0), (1, 0)] {
+            cropped.set_tile(tx, ty, old.tile(tx, ty).cloned());
+        }
+        later.scenes[0].layers[0].drawings[0].layers[0].pixels = cropped;
+        later.scenes[0].layers[0].drawings[0].layers.truncate(1);
+        assert_eq!(p.pixel_bytes_beyond(&later), 2 * tile);
+    }
 
     fn square_path() -> PathArt {
         let s = crate::vector::path::Subpath::polygon(&[

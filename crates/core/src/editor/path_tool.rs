@@ -949,7 +949,7 @@ impl Editor {
             self.edit_layer(i, |l| l.settle_pivot());
             self.settle_groups();
             self.tidy_secondary();
-            self.history.record(press.before);
+            self.record_step(press.before);
             self.forget_symbol_pictures();
             self.merging = None;
         }

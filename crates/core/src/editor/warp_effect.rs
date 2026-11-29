@@ -362,7 +362,7 @@ impl Editor {
             return;
         }
         if self.project != drag.before.project {
-            self.history.record(drag.before);
+            self.record_step(drag.before);
             self.merging = None;
         }
         self.changed();
@@ -473,7 +473,7 @@ impl Editor {
         }
         let changed = self.project != before.project;
         if changed {
-            self.history.record(before);
+            self.record_step(before);
             self.merging = None;
         }
         self.changed();

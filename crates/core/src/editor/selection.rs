@@ -330,7 +330,7 @@ impl Editor {
         if found {
             self.set_selection(None);
             self.recentre_holders(lift.layer);
-            self.history.record(before);
+            self.record_step(before);
             self.merging = None;
         }
         self.changed();

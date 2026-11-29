@@ -213,6 +213,30 @@ pub const RECENT_COLOURS: usize = 10;
 /// How many steps can be undone.
 pub const UNDO_STEPS: usize = 100;
 
+/// The most memory the undo history's pictures may hold beyond what the project shows, and the
+/// least it is given: a share of the device's memory between them (see [`undo_budget_for`]). Past
+/// it the oldest steps go, the newest always kept. By the count alone, 100 steps that each change a
+/// whole 4096² layer (a fill, a clear, a merge) held 6.4 GB.
+pub const UNDO_BYTES_MOST: u64 = 1 << 30;
+pub const UNDO_BYTES_LEAST: u64 = 256 << 20;
+
+/// The undo history's budget on a device of `total` bytes of memory (none known: the most): an
+/// eighth of it, within [`UNDO_BYTES_LEAST`]..[`UNDO_BYTES_MOST`].
+pub fn undo_budget_for(total: Option<u64>) -> u64 {
+    total.map_or(UNDO_BYTES_MOST, |t| (t / 8).clamp(UNDO_BYTES_LEAST, UNDO_BYTES_MOST))
+}
+
+/// The device's memory, bytes, where the system says (Android and Linux).
+fn memory_total() -> Option<u64> {
+    if !cfg!(any(target_os = "android", target_os = "linux")) {
+        return None;
+    }
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kb: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kb * 1024)
+}
+
 /// Marks the picture of a symbol's paper filling everything (see `SymbolUse::fills`) apart from
 /// the symbol layer's own: its id with this bit (layers' ids never reach it).
 const FILL_BIT: u64 = 1 << 62;
@@ -275,6 +299,9 @@ struct Snapshot {
     /// The transform tool's box round paths cut along the selection, and round selected points,
     /// as they were then.
     boxes: (Option<transform::CutBox>, Option<transform::points::PointsBox>),
+    /// The bytes of pictures it holds beyond the state on the step's other side (see
+    /// [`Project::pixel_bytes_beyond`]).
+    held: u64,
 }
 
 /// Keyframe mode's rows and keys selected at a moment, and the rows shown then (what each is).
@@ -537,6 +564,10 @@ pub struct TimelineInfo {
 pub struct Editor {
     pub project: Project,
     history: History<Snapshot>,
+    /// The most bytes of pictures the undo history may hold (see [`UNDO_BYTES_MOST`]).
+    undo_budget: u64,
+    /// The steps the budget has let go of (for the log).
+    undo_dropped: u64,
     scene: usize,
     frame: u32,
     layer: usize,
@@ -821,6 +852,8 @@ impl Editor {
         let mut e = Editor {
             project,
             history: History::new(UNDO_STEPS),
+            undo_budget: undo_budget_for(memory_total()),
+            undo_dropped: 0,
             scene: 0,
             frame: 1,
             layer: 0,
@@ -1013,7 +1046,53 @@ impl Editor {
             keys: self.keys_now(),
             keys_other: None,
             boxes: (self.xf.cut.clone(), self.xf.points.clone()),
+            held: 0,
         }
+    }
+
+    /// Keeps `before` (how things were before the change just made) as an undo step: what its
+    /// pictures cost beside the project now counted, and the oldest steps let go of while the
+    /// history holds more than its budget (the newest always kept).
+    fn record_step(&mut self, mut before: Snapshot) {
+        before.held = before.project.pixel_bytes_beyond(&self.project);
+        self.history.record(before);
+        self.bound_history();
+    }
+
+    /// Lets go of the oldest undo steps while their pictures hold more than the budget.
+    fn bound_history(&mut self) {
+        let steps = self.history.undo_steps();
+        let mut total = 0u64;
+        let mut keep = 0;
+        for s in steps.iter().rev() {
+            if keep > 0 && total.saturating_add(s.held) > self.undo_budget {
+                break;
+            }
+            total = total.saturating_add(s.held);
+            keep += 1;
+        }
+        let gone = steps.len() - keep;
+        if gone > 0 {
+            self.history.forget_oldest(gone);
+            if self.undo_dropped == 0 {
+                log::info!(
+                    "the undo history keeps {keep} steps within {} MB of pictures ({} MB a step at most)",
+                    self.undo_budget >> 20,
+                    self.history.undo_steps().iter().map(|s| s.held).max().unwrap_or(0) >> 20
+                );
+            }
+            self.undo_dropped += gone as u64;
+        }
+    }
+
+    /// The bytes of pictures the undo history holds beyond the project.
+    pub fn undo_bytes(&self) -> u64 {
+        self.history.undo_steps().iter().map(|s| s.held).sum()
+    }
+
+    /// How many steps can be undone.
+    pub fn undo_steps(&self) -> usize {
+        self.history.len()
     }
 
     /// Keyframe mode's rows and keys selected now, with the rows shown.
@@ -1124,7 +1203,7 @@ impl Editor {
             self.tidy_secondary();
             // redone, the step brings back the rows and keys selected after it
             before.keys_other = Some(self.keys_now());
-            self.history.record(before);
+            self.record_step(before);
             self.forget_symbol_pictures();
             self.merging = None;
             self.changed();
@@ -1156,6 +1235,11 @@ impl Editor {
         if changed {
             self.settle_groups();
             self.forget_symbol_pictures();
+            let project = &self.project;
+            if let Some(last) = self.history.last_undo_mut() {
+                last.held = last.project.pixel_bytes_beyond(project);
+            }
+            self.bound_history();
             self.changed();
         }
         changed
@@ -1186,6 +1270,9 @@ impl Editor {
             {
                 after.liquify_step = true;
             }
+            if let Some(after) = self.history.last_redo_mut() {
+                after.held = current.held;
+            }
             // redone, the step brings back the selection after it; undone again, the one before
             if let (Some(after), Some(keys)) = (self.history.last_redo_mut(), current.keys_other.take()) {
                 after.keys_other = Some(current.keys.clone());
@@ -1209,6 +1296,9 @@ impl Editor {
                 && let Some(before) = self.history.last_undo_mut()
             {
                 before.liquify_step = true;
+            }
+            if let Some(before) = self.history.last_undo_mut() {
+                before.held = current.held;
             }
             if let (Some(before), Some(keys)) = (self.history.last_undo_mut(), current.keys_other.take()) {
                 before.keys_other = Some(current.keys.clone());
@@ -2735,7 +2825,7 @@ impl Editor {
                 let id = l.id;
                 self.recentre_holders(id);
             }
-            self.history.record(before);
+            self.record_step(before);
             self.forget_symbol_pictures();
             self.changed();
         }
@@ -2801,7 +2891,7 @@ impl Editor {
         }
         // and so do the groups holding it
         self.recentre_holders(layer);
-        self.history.record(before);
+        self.record_step(before);
         self.forget_symbol_pictures();
         self.changed();
     }
@@ -3271,7 +3361,7 @@ impl Editor {
         if let Some(r) = self.retime.take()
             && r.frames != 0
         {
-            self.history.record(r.before);
+            self.record_step(r.before);
             self.forget_symbol_pictures();
             self.changed();
         }
@@ -4775,6 +4865,81 @@ mod tests {
         let clip = e.clip().unwrap();
         let row = &clip.layers[e.selected_layer()];
         row.drawing_at(e.frame()).is_some_and(|i| !row.drawings[i].is_clear())
+    }
+
+    /// The current drawing's layer painted all over in `shade`, as one undo step.
+    fn fill_all(e: &mut Editor, shade: u8) {
+        assert!(e.step(|e| {
+            let Some(d) = e.current_drawing_mut() else { return false };
+            let px = &mut d.layers[0].pixels;
+            let (cols, rows) = px.grid();
+            for ty in 0..rows {
+                for tx in 0..cols {
+                    px.tile_mut(tx, ty).unwrap().px.fill(shade);
+                }
+            }
+            true
+        }));
+    }
+
+    #[test]
+    fn the_undo_history_keeps_its_pictures_within_its_budget_letting_the_oldest_steps_go() {
+        let tile = tooncraft_engine::raster::TILE_BYTES as u64;
+        // a 1024² layer: 256 tiles, 4 MB a whole-layer step
+        let mut e = Editor::new(Project::new("u", 1024, 1024, 24));
+        let step = 256 * tile;
+        e.undo_budget = 10 * step;
+        let started = std::time::Instant::now();
+        for shade in 1..=30 {
+            fill_all(&mut e, shade);
+        }
+        let took = started.elapsed();
+        // by the count alone it held 30 steps, 120 MB; now ten, 40 MB
+        println!(
+            "30 whole-layer steps: {} kept, {} MB held (by count alone {} MB); 30 steps measured and kept in {} ms",
+            e.undo_steps(),
+            e.undo_bytes() >> 20,
+            (30 * step) >> 20,
+            took.as_millis()
+        );
+        assert_eq!(e.undo_steps(), 10);
+        assert_eq!(e.undo_bytes(), 10 * step);
+        // each undone brings its picture back, back to the oldest kept (shade 20), no further
+        for shade in (20..=29).rev() {
+            assert!(e.undo());
+            assert_eq!(e.current_drawing().unwrap().layers[0].pixels.pixel(5, 5), [shade; 4]);
+        }
+        assert!(!e.undo());
+        // redone and undone, each step keeps its cost
+        for _ in 0..10 {
+            assert!(e.redo());
+        }
+        assert_eq!(e.undo_bytes(), 10 * step);
+        // a step that changes nothing of the pictures costs nothing, and a budget smaller than one
+        // step still keeps the newest
+        assert!(e.step(|e| {
+            e.project.name = "renamed".into();
+            true
+        }));
+        assert_eq!((e.undo_steps(), e.undo_bytes()), (11, 10 * step));
+        e.undo_budget = step / 2;
+        fill_all(&mut e, 99);
+        assert_eq!((e.undo_steps(), e.undo_bytes()), (1, step));
+        assert!(e.undo());
+        assert_eq!(e.current_drawing().unwrap().layers[0].pixels.pixel(5, 5), [30; 4]);
+    }
+
+    #[test]
+    fn the_undo_budget_is_an_eighth_of_the_devices_memory_within_its_bounds() {
+        let gb = 1u64 << 30;
+        assert_eq!(undo_budget_for(None), UNDO_BYTES_MOST);
+        assert_eq!(undo_budget_for(Some(4 * gb)), 512 << 20);
+        assert_eq!(undo_budget_for(Some(gb)), UNDO_BYTES_LEAST);
+        assert_eq!(undo_budget_for(Some(16 * gb)), UNDO_BYTES_MOST);
+        // 100 whole-layer steps on a 4096² canvas held 6.4 GB by the count alone
+        let whole = 4096u64 * 4096 * 4;
+        assert_eq!((100 * whole) >> 20, 6400);
+        assert_eq!(undo_budget_for(Some(4 * gb)) / whole, 8);
     }
 
     #[test]

@@ -42,6 +42,16 @@ impl<T> History<T> {
         !self.undo.is_empty()
     }
 
+    /// The steps that can be undone, oldest first.
+    pub fn undo_steps(&self) -> &[T] {
+        &self.undo
+    }
+
+    /// Lets go of the `n` oldest steps that can be undone.
+    pub fn forget_oldest(&mut self, n: usize) {
+        self.undo.drain(..n.min(self.undo.len()));
+    }
+
     /// How many steps can be undone.
     pub fn len(&self) -> usize {
         self.undo.len()

@@ -230,8 +230,9 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
         if ui.interact(link, ui.scope_id().with("onion link"), Sense::click()).clicked() {
             o.linked = !o.linked;
         }
-        // the out-of-peg buttons (not on yet)
-        for k in 0..11 {
+        // the out-of-peg buttons: a neighbour given a transform (to move it off its pegs) or put
+        // back; the middle one turns out of pegs on
+        for k in 0..11i32 {
             let x = if k < 5 {
                 k as f32 * 42.0 + 20.0
             } else if k == 5 {
@@ -239,7 +240,24 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
             } else {
                 247.0 + (k - 6) as f32 * 42.0 + 20.0
             };
-            p.circle_filled(at(x, 444.0), 7.5, c(theme().disabled));
+            let distance = k - 5;
+            let lit = match distance {
+                0 => o.pegs_on,
+                d if d < 0 => o.before_pegs.get((-d - 1) as usize).copied().unwrap_or(false),
+                d => o.after_pegs.get((d - 1) as usize).copied().unwrap_or(false),
+            };
+            let button = Rect::from_center_size(at(x, 444.0), vec2(40.0, 40.0));
+            let colour = if lit { theme().foreground } else { theme().disabled };
+            icons::draw_on(
+                &p,
+                button,
+                if lit { Icon::PegsOn } else { Icon::PegsOff },
+                c(colour),
+                c(theme().background3),
+            );
+            if ui.interact(button, ui.scope_id().with(("onion peg", k)), Sense::click()).clicked() {
+                session.toggle_onion_peg(distance);
+            }
         }
     });
     // the opacity sliders set the core directly; the rest is set together

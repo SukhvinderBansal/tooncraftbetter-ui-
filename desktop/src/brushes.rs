@@ -48,6 +48,10 @@ pub struct BrushUi {
     message: Option<String>,
     /// The textures sheet's pictures waiting for the alert before they are deleted.
     texture_delete: Option<Vec<String>>,
+    /// The textures sheet's "+" menu open; its search as typed; the pictures it couldn't take in.
+    sheet_add_menu: bool,
+    sheet_search: String,
+    sheet_message: Option<String>,
 }
 
 /// A step the library's alert asks about first.
@@ -1130,13 +1134,11 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     if area(Rect::from_min_max(pos2(x + 604.0, top), pos2(x + 694.0, top + 50.0)), "sheet select").clicked() {
         session.set_textures_selecting(!selecting);
     }
-    icons::draw_on(
-        &p,
-        Rect::from_center_size(pos2(x + 719.25, top + 25.0), vec2(50.0, 50.0)),
-        Icon::Add,
-        c(theme().sheet_label),
-        c(theme().background3),
-    );
+    let add = Rect::from_center_size(pos2(x + 719.25, top + 25.0), vec2(50.0, 50.0));
+    icons::draw_on(&p, add, Icon::Add, c(theme().sheet_label), c(theme().background3));
+    if area(add, "sheet add").clicked() {
+        st.sheet_add_menu = !st.sheet_add_menu;
+    }
     text(&p, pos2(x + 30.0, top + 68.5), Align2::LEFT_CENTER, "Textures", bold(s.sheet_title_size), theme().foreground);
     let seg = Rect::from_min_size(pos2(x + s.sheet_segments_x, top + 57.5), vec2(s.sheet_segments_width, 32.0));
     let chosen = usize::from(kind == TextureKind::Grain);
@@ -1164,6 +1166,32 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         c(theme().secondary_label),
         c(theme().search),
     );
+    // the search field: the pictures whose names hold what is typed
+    let typed = session.texture_search();
+    if st.sheet_search != typed {
+        st.sheet_search = typed;
+    }
+    let field = Rect::from_min_max(pos2(search.left() + 36.0, search.top()), search.max);
+    let edit = egui::Area::new(ui.scope_id().with("sheet search"))
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fixed_pos(field.min)
+        .show(ui.ctx(), |ui| {
+            ui.put(
+                field,
+                egui::TextEdit::singleline(&mut st.sheet_search)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::symmetric(0, 8))
+                    .font(regular(16.5))
+                    .text_color(c(theme().foreground))
+                    .align(Align2::LEFT_CENTER),
+            )
+        })
+        .inner;
+    if edit.changed() {
+        st.sheet_scroll = 0.0;
+        session.set_texture_search(st.sheet_search.clone());
+    }
     let grid = Rect::from_min_max(pos2(x, top + s.sheet_grid_y - 10.0), screen.max);
     let list = session.textures(kind);
     let rows = list.len().div_ceil(3);
@@ -1237,6 +1265,14 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
             st.texture_delete = Some(session.take_texture_selection());
         }
     }
+    if st.sheet_add_menu {
+        sheet_add_menu(ui, session, st, kind, add, screen);
+    }
+    if let Some(message) = st.sheet_message.clone()
+        && crate::projects::top_alert(ui, screen, "Textures", &message, &[("OK", false)]).is_some()
+    {
+        st.sheet_message = None;
+    }
     if let Some(ids) = st.texture_delete.clone() {
         let ask = session.delete_textures_confirm();
         let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
@@ -1249,4 +1285,85 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
             None => {}
         }
     }
+}
+
+/// The textures sheet's "+" menu under its button: Import from Photos, Import from Files, each
+/// picking pictures that come in as the tab's kind.
+fn sheet_add_menu(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: TextureKind, button: Rect, screen: Rect) {
+    use tooncraft_core::projects as pj;
+    let z = tooncraft_core::library_sizes();
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("sheet add menu"));
+    let p = ui.ctx().layer_painter(layer);
+    let rows = tooncraft_core::texture_add_menu();
+    let height = 2.0 * z.menu_pad + rows.len() as f32 * z.menu_row;
+    let tip = pos2(button.center().x, button.bottom() - 6.0);
+    let right = (screen.right() - 9.5).max(tip.x + 20.0);
+    let card = Rect::from_min_size(pos2(right - z.menu_width, tip.y + pj::ARROW), vec2(z.menu_width, height));
+    let looks = crate::ui::looks();
+    crate::projects::popover_with_arrow(&p, card, tip, c(looks.background), c(looks.popover_border));
+    let area = |r: Rect, id: String| -> egui::Response {
+        egui::Area::new(ui.scope_id().with(id))
+            .constrain(false)
+            .order(egui::Order::Tooltip)
+            .fixed_pos(r.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(r, Sense::click()))
+            .inner
+    };
+    let _ = area(card, "sheet add card".into());
+    let mut y = card.top() + z.menu_pad;
+    for item in rows {
+        let r = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), z.menu_row));
+        let photos = item == tooncraft_core::ClipAddItem::ImportPhotos;
+        let icon = if photos { Icon::ExportImage } else { Icon::ExportProject };
+        let glyph = Rect::from_center_size(pos2(card.left() + z.menu_icon_x, r.center().y), vec2(44.0, 44.0));
+        icons::draw_on(&p, glyph, icon, c(looks.title), c(looks.background));
+        text(
+            &p,
+            pos2(card.left() + z.menu_label_x, r.center().y),
+            Align2::LEFT_CENTER,
+            &tooncraft_core::clip_add_label(item),
+            regular(z.menu_text_size),
+            looks.title,
+        );
+        if area(r, format!("sheet add {item:?}")).clicked() {
+            st.sheet_add_menu = false;
+            let files = pick_pictures(photos);
+            if !files.is_empty() {
+                let report = session.import_textures(kind, files);
+                if !report.failed.is_empty() {
+                    st.sheet_message = Some(report.failed.join("\n"));
+                }
+            }
+        }
+        y += z.menu_row;
+    }
+    let outside = ui.input(|i| {
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !card.contains(at) && !button.contains(at))
+    });
+    if outside {
+        st.sheet_add_menu = false;
+    }
+}
+
+/// The system's dialog picking pictures (from the Pictures folder for Photos).
+fn pick_pictures(photos: bool) -> Vec<tooncraft_core::ImportFile> {
+    let endings = tooncraft_core::texture_import_endings();
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(if photos { "Import from Photos" } else { "Import from Files" })
+        .add_filter("Pictures", &endings);
+    if photos && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let pictures = std::path::PathBuf::from(home).join("Pictures");
+        if pictures.is_dir() {
+            dialog = dialog.set_directory(pictures);
+        }
+    }
+    let Some(paths) = dialog.pick_files() else { return Vec::new() };
+    paths
+        .iter()
+        .filter_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            Some(tooncraft_core::ImportFile { name, bytes })
+        })
+        .collect()
 }

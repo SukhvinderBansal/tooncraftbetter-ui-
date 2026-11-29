@@ -1115,7 +1115,9 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     }
     // a tap toggles onion skin and the loop; a long press (or the right button) opens their settings
     let onion = at(2, chrome::HEADER_BUTTON);
-    let response = icon_button(ui, onion, Icon::Onion, tl.onion_skin, true, "onion");
+    // with a neighbour out of its pegs it is lit in the destructive red
+    let lit = if tl.onion_pegs { crate::ui::looks().alert_destructive } else { theme().highlight };
+    let response = crate::ui::icon_button_lit(ui, onion, Icon::Onion, tl.onion_skin, true, lit, "onion");
     if !dragged && (response.secondary_clicked() || response.long_touched()) {
         state.popover = Some(Popover::Onion);
         state.popover_anchor = pos2(onion.center().x, onion.top());

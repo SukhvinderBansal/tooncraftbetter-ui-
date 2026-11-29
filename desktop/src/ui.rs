@@ -358,7 +358,16 @@ pub fn loop_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Respons
     icon_button_lit(ui, rect, Icon::Loop, on, true, theme().loop_highlight, id)
 }
 
-fn icon_button_lit(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, enabled: bool, lit: u32, id: &str) -> egui::Response {
+/// An icon button lit in `lit` while `on`.
+pub fn icon_button_lit(
+    ui: &mut Ui,
+    rect: Rect,
+    icon: Icon,
+    on: bool,
+    enabled: bool,
+    lit: u32,
+    id: &str,
+) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     if on {

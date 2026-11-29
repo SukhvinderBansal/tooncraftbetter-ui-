@@ -49,6 +49,9 @@ pub const GUIDE_TURN_SNAP: f32 = PI / 100.0;
 pub const RULER_TURN_SNAP: f32 = PI / 50.0;
 /// The ruler's band is taken to move it this far in from its edges (interface units).
 pub const RULER_BODY_MARGIN: f32 = 20.0;
+/// Two fingers on the ruler's band turn it to every eighth of a turn within this angle (whatever
+/// Handle Snapping says).
+pub const RULER_PINCH_SNAP: f32 = PI / 100.0;
 /// The ruler's band shows edge lines up to this width on the screen, then ticks: from each width,
 /// one every so many of its units, so long (in band widths) from each edge.
 pub const RULER_EDGES_UP_TO: f32 = 25.0;
@@ -67,6 +70,16 @@ pub(crate) struct GuideEdit {
     before: Option<Option<Guides>>,
     press: Option<HandlePress>,
     pub(super) assist: Option<Assist>,
+    pinch: Option<RulerPinch>,
+}
+
+/// Two fingers moving and turning the ruler: the guides as they began, and the fingers' middle and
+/// the way from the first to the second then (on the canvas).
+#[derive(Clone, Debug)]
+struct RulerPinch {
+    from: Guides,
+    middle: Vec2,
+    angle: f32,
 }
 
 /// What a press on the guides moves.
@@ -927,6 +940,71 @@ impl Editor {
         if self.ge.press.take().is_some() {
             self.changed();
         }
+    }
+
+    /// The canvas points under screen points `a` and `b`: their middle, and the way from `a` to `b`.
+    fn finger_pair(&self, a: Vec2, b: Vec2) -> Option<(Vec2, f32)> {
+        let back = self.on_screen().view.inverse()?;
+        let (p, q) = (back.apply(a), back.apply(b));
+        let d = q - p;
+        let angle = d.y.atan2(d.x);
+        (p.is_finite() && q.is_finite() && angle.is_finite()).then(|| (p.lerp(q, 0.5), angle))
+    }
+
+    /// Whether fingers at screen points `a` and `b` are both on the ruler's band (to move and turn it).
+    pub(crate) fn ruler_pinch_takes(&self, a: Vec2, b: Vec2) -> bool {
+        self.on_ruler_body(a) && self.on_ruler_body(b)
+    }
+
+    /// Whether a press holds the ruler or one of its handles.
+    pub(crate) fn ruler_pressing(&self) -> bool {
+        self.ge.press.as_ref().is_some_and(|p| {
+            matches!(p.handle, Handle::RulerBody | Handle::RulerRight | Handle::RulerTop | Handle::RulerRotation)
+        })
+    }
+
+    /// Two fingers came down at screen points `a` and `b`: both on the ruler's band, they move and
+    /// turn it from now on (a press on it lets go where it got to). False when they aren't.
+    pub(crate) fn ruler_pinch_begin(&mut self, a: Vec2, b: Vec2) -> bool {
+        if !self.ruler_pinch_takes(a, b) {
+            return false;
+        }
+        let Some((middle, angle)) = self.finger_pair(a, b) else { return false };
+        self.ge.press = None;
+        self.ge.pinch = Some(RulerPinch { from: self.guides(), middle, angle });
+        self.changed();
+        true
+    }
+
+    /// Whether two fingers move and turn the ruler.
+    pub(crate) fn ruler_pinching(&self) -> bool {
+        self.ge.pinch.is_some()
+    }
+
+    /// The two fingers are at screen points `a` and `b`: the ruler moves with their middle and
+    /// turns as the way between them turns, about their middle (an eighth of a turn taken within
+    /// [`RULER_PINCH_SNAP`]); never larger or smaller.
+    pub(crate) fn ruler_pinch_to(&mut self, a: Vec2, b: Vec2) {
+        let Some(pinch) = self.ge.pinch.clone() else { return };
+        let Some((middle, angle)) = self.finger_pair(a, b) else { return };
+        let mut g = pinch.from.clone();
+        let free = pinch.from.ruler_rotation + (angle - pinch.angle);
+        g.ruler_rotation = snap_turn(free, RULER_PINCH_SNAP);
+        let turn = g.ruler_rotation - pinch.from.ruler_rotation;
+        g.ruler_origin = middle + turned(pinch.from.ruler_origin - pinch.middle, turn);
+        if self.project.guides.as_ref() != Some(&g) {
+            self.project.guides = Some(g);
+            self.changed();
+        }
+    }
+
+    /// A finger lifted: the ruler stays where the two put it (`keep`), or goes back where it was.
+    pub(crate) fn ruler_pinch_end(&mut self, keep: bool) {
+        let Some(pinch) = self.ge.pinch.take() else { return };
+        if !keep {
+            self.project.guides = Some(pinch.from);
+        }
+        self.changed();
     }
 
     /// A gesture calls the press off: the guides as they were.

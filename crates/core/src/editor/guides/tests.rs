@@ -362,3 +362,68 @@ fn strokes_paint_while_the_page_is_open() {
     assert!(alpha(&e, 500, 260) > 0);
     assert!(alpha(&e, 1920 - 500, 260) > 0);
 }
+
+#[test]
+fn two_fingers_on_the_rulers_band_move_and_turn_it_snapping_to_eighths_never_scaling() {
+    use crate::touch::{Phase, PointerEvent, PointerKind, Touches};
+    let mut e = editor();
+    e.toggle_ruler();
+    let before = e.guides();
+    assert_eq!(before.ruler_origin, Vec2::ZERO);
+    let mut touches = Touches::default();
+    let finger = |e: &Editor, id: u64, phase: Phase, p: Vec2, t: f64| {
+        let s = screen(e, p);
+        PointerEvent {
+            id,
+            phase,
+            kind: PointerKind::Touch,
+            x: s.x,
+            y: s.y,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: t,
+        }
+    };
+    let view = e.view();
+    // two fingers down on the band (it runs along the page's top, 100 wide)
+    let ev = finger(&e, 1, Phase::Down, Vec2::new(40.0, 0.0), 0.0);
+    touches.handle(&mut e, ev);
+    let ev = finger(&e, 2, Phase::Down, Vec2::new(80.0, 0.0), 0.05);
+    touches.handle(&mut e, ev);
+    assert!(e.ruler_pinching());
+    // the second goes 30 degrees round the first and further off: turned 30 degrees about their
+    // middle, moved with it, as wide as it was
+    let to = Vec2::new(40.0, 0.0) + Vec2::new(30f32.to_radians().cos(), 30f32.to_radians().sin()) * 80.0;
+    let ev = finger(&e, 2, Phase::Move, to, 0.1);
+    touches.handle(&mut e, ev);
+    let g = e.guides();
+    assert!((g.ruler_rotation - 30f32.to_radians()).abs() < 1e-4, "{}", g.ruler_rotation);
+    let middle = Vec2::new(40.0, 0.0).lerp(to, 0.5);
+    let want = middle + turned(Vec2::ZERO - Vec2::new(60.0, 0.0), 30f32.to_radians());
+    assert!(g.ruler_origin.distance(want) < 1e-2, "{:?} {want:?}", g.ruler_origin);
+    assert_eq!(g.ruler_line_width, before.ruler_line_width);
+    // 44 degrees is taken to 45 (within a hundredth of a half turn of an eighth)
+    let to = Vec2::new(40.0, 0.0) + Vec2::new(44f32.to_radians().cos(), 44f32.to_radians().sin()) * 40.0;
+    let ev = finger(&e, 2, Phase::Move, to, 0.15);
+    touches.handle(&mut e, ev);
+    assert!((e.guides().ruler_rotation - FRAC_PI_4).abs() < 1e-5);
+    // the canvas never moved; a finger up leaves the ruler where it is, and the other draws nothing
+    assert_eq!(e.view(), view);
+    let ev = finger(&e, 2, Phase::Up, to, 0.2);
+    touches.handle(&mut e, ev);
+    assert!(!e.ruler_pinching());
+    assert!((e.guides().ruler_rotation - FRAC_PI_4).abs() < 1e-5);
+    let ev = finger(&e, 1, Phase::Move, Vec2::new(150.0, 80.0), 0.25);
+    touches.handle(&mut e, ev);
+    let ev = finger(&e, 1, Phase::Up, Vec2::new(150.0, 80.0), 0.3);
+    touches.handle(&mut e, ev);
+    assert!(e.current_drawing().is_none_or(|d| d.layers[0].pixels.pixel(150, 80)[3] == 0));
+    // two fingers off the band move the canvas as ever
+    let ev = finger(&e, 3, Phase::Down, Vec2::new(150.0, 90.0), 1.0);
+    touches.handle(&mut e, ev);
+    let ev = finger(&e, 4, Phase::Down, Vec2::new(190.0, 90.0), 1.05);
+    touches.handle(&mut e, ev);
+    assert!(!e.ruler_pinching());
+}

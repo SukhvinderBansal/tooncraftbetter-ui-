@@ -352,6 +352,27 @@ impl Touches {
                     }
                 } else if n == 2 {
                     self.waiting = None;
+                    // two fingers on the ruler's band move and turn it, not the canvas
+                    let other = self.fingers.iter().find(|f| f.id != ev.id).map(|f| f.at);
+                    if self.drawing.is_none_or(|(id, _)| self.fingers.iter().any(|f| f.id == id))
+                        && let Some(first) = other
+                        && e.ruler_pinch_takes(first, at)
+                    {
+                        // the first finger's drag of the ruler stays where it got; a stroke it began is
+                        // called off as a second finger's gesture calls it off
+                        if let Some((_, began)) = self.drawing.take() {
+                            if !e.ruler_pressing() && ev.time - began < STROKE_GRACE {
+                                e.cancel_stroke();
+                            } else {
+                                e.stroke_end();
+                            }
+                        }
+                        e.ruler_pinch_begin(first, at);
+                        if let Some(t) = self.tap.as_mut() {
+                            t.moved = true;
+                        }
+                        return None;
+                    }
                     if let Some((id, began)) = self.drawing
                         && self.fingers.iter().any(|f| f.id == id)
                     {
@@ -380,6 +401,10 @@ impl Touches {
                 if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id) {
                     // the stroke begins where the finger first moved
                     self.drawing = e.stroke_begin(at, 1.0).then_some((id, down));
+                } else if e.ruler_pinching() {
+                    if let [a, b, ..] = self.fingers[..] {
+                        e.ruler_pinch_to(a.at, b.at);
+                    }
                 } else if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     e.stroke_to(at, 1.0);
                 } else if self.gesture.is_some() {
@@ -399,6 +424,12 @@ impl Touches {
                 self.fingers.retain(|f| f.id != ev.id);
                 if self.fingers.is_empty() {
                     e.set_shape_round(false);
+                }
+                // a finger of the two on the ruler lifted: the ruler stays (called off, it goes back);
+                // the other draws nothing until it is up too
+                if known && e.ruler_pinching() {
+                    e.ruler_pinch_end(ev.phase == Phase::Up);
+                    self.held = !self.fingers.is_empty();
                 }
                 // a finger lifted without moving: its dot, where it lifts
                 if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id)

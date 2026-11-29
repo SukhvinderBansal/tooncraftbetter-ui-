@@ -7,10 +7,18 @@
 //! can have keyframes like any layer property, under the channel ids below.
 
 pub mod bend;
+mod blur;
 mod cache;
+mod floats;
 pub mod mesh;
 pub mod modifiers;
+#[cfg(test)]
+mod perf;
 pub mod perspective;
+#[cfg(test)]
+mod plain;
+#[cfg(test)]
+mod quick_tests;
 pub mod render;
 mod stroke;
 pub mod timeline;

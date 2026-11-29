@@ -7,9 +7,13 @@
 
 use std::f32::consts::SQRT_2;
 
+pub use super::blur::gaussian_blur;
+use super::floats::{floor, rem_one, rem_six, round_byte};
 use super::{EffectKind, StrokeAlign};
+use std::sync::Arc;
+
 use crate::geom::{Affine, IRect, Vec2};
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE, Tile};
 use crate::vector::VectorArt;
 
 /// The longest side of the picture effects work on, by render quality (low, medium, high, ultra).
@@ -34,7 +38,7 @@ pub struct Img {
     pub px: Vec<[f32; 4]>,
 }
 
-const CLEAR: [f32; 4] = [0.0; 4];
+pub(super) const CLEAR: [f32; 4] = [0.0; 4];
 
 impl Img {
     pub fn new(w: usize, h: usize) -> Img {
@@ -63,7 +67,7 @@ impl Img {
     /// round it; clear (or, with `clamp`, the edge) outside.
     pub fn bilinear(&self, x: f32, y: f32, clamp: bool) -> [f32; 4] {
         let (fx, fy) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (fx.floor(), fy.floor());
+        let (x0, y0) = (floor(fx), floor(fy));
         let (tx, ty) = (fx - x0, fy - y0);
         let (x0, y0) = (x0 as isize, y0 as isize);
         let get = |x: isize, y: isize| if clamp { self.clamped(x, y) } else { self.at(x, y) };
@@ -79,15 +83,61 @@ impl Img {
     }
 
     /// This in a picture `pad` pixels larger on every side, the margin clear.
-    fn padded(&self, (left, top, right, bottom): (usize, usize, usize, usize)) -> Img {
+    pub(super) fn padded(&self, (left, top, right, bottom): (usize, usize, usize, usize)) -> Img {
         let mut out = Img::new(self.w + left + right, self.h + top + bottom);
-        for (y, row) in self.px.chunks(self.w.max(1)).enumerate() {
-            let at = (y + top) * out.w + left;
-            if let Some(dst) = out.px.get_mut(at..at + row.len()) {
-                dst.copy_from_slice(row);
+        let (w, sw) = (out.w, self.w);
+        in_bands(&mut out.px, w, &|y0, band| {
+            for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+                let Some(y) = (y0 + dy).checked_sub(top).filter(|y| *y < self.h) else { continue };
+                if let (Some(src), Some(dst)) = (self.px.get(y * sw..(y + 1) * sw), row.get_mut(left..left + sw)) {
+                    dst.copy_from_slice(src);
+                }
             }
-        }
+        });
         out
+    }
+
+    /// A picture of `w` × `h` from premultiplied RGBA bytes, row by row (each byte over 255).
+    pub(super) fn from_bytes(w: usize, h: usize, bytes: &[u8]) -> Img {
+        let mut img = Img::new(w, h);
+        in_bands(&mut img.px, w, &|y0, band| {
+            let from = bytes.get(y0 * w * 4..).unwrap_or_default();
+            for (p, b) in band.iter_mut().zip(from.as_chunks::<4>().0) {
+                *p = b.map(byte_value);
+            }
+        });
+        img
+    }
+
+    /// The part of `layer` inside `rect` (within the picture) as a working picture, as
+    /// [`Img::from_bytes`] makes of the bytes `read_rect` gives, read straight from its tiles.
+    pub(super) fn from_raster(layer: &Raster, rect: IRect) -> Img {
+        let r = rect.intersect(layer.bounds());
+        let (w, h) = (r.width() as usize, r.height() as usize);
+        let mut img = Img::new(w, h);
+        in_bands(&mut img.px, w, &|y0, band| {
+            for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+                let y = r.y0 as u32 + (y0 + dy) as u32;
+                let mut x = r.x0 as u32;
+                while x < r.x1 as u32 {
+                    let tx = x / TILE;
+                    let end = ((tx + 1) * TILE).min(r.x1 as u32);
+                    let len = (end - x) as usize;
+                    let from = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+                    let at = (x - r.x0 as u32) as usize;
+                    // no tile there: clear, as the row starts
+                    if let (Some(tile), Some(dst)) = (layer.tile(tx, y / TILE), row.get_mut(at..at + len)) {
+                        for (p, b) in
+                            dst.iter_mut().zip(tile.px.get(from..from + len * 4).unwrap_or_default().as_chunks::<4>().0)
+                        {
+                            *p = b.map(byte_value);
+                        }
+                    }
+                    x = end;
+                }
+            }
+        });
+        img
     }
 
     /// Resized to `w` × `h`: each new pixel the average of what it covers when shrinking, mixed
@@ -102,6 +152,71 @@ impl Img {
     }
 }
 
+/// How each of `n` pixels along an axis `len` long is made when resizing: shrinking, the input
+/// pixels it covers (the end ones in part) with their weights, the sum then divided by `k` (the
+/// input pixels a pixel); growing, the two input pixels it lies between and how far along.
+enum Axis {
+    Shrink { k: f32, spans: Vec<Vec<(usize, f32)>> },
+    Grow(Vec<(usize, usize, f32)>),
+}
+
+impl Axis {
+    fn new(len: usize, n: usize) -> Axis {
+        let k = len as f32 / n as f32;
+        let last = len.saturating_sub(1);
+        if k > 1.0 {
+            let spans = (0..n)
+                .map(|i| {
+                    let (a, b) = (i as f32 * k, (i + 1) as f32 * k);
+                    let mut span = Vec::new();
+                    let mut at = a.floor();
+                    while at < b {
+                        span.push(((at as usize).min(last), (b.min(at + 1.0) - a.max(at)).max(0.0)));
+                        at += 1.0;
+                    }
+                    span
+                })
+                .collect();
+            Axis::Shrink { k, spans }
+        } else {
+            Axis::Grow(
+                (0..n)
+                    .map(|i| {
+                        let c = (i as f32 + 0.5) * k - 0.5;
+                        let c0 = c.floor();
+                        ((c0.max(0.0) as usize).min(last), ((c0 + 1.0).max(0.0) as usize).min(last), c - c0)
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    /// Pixel `i` made by `get` (an input pixel by its number).
+    fn make(&self, i: usize, get: &impl Fn(usize) -> [f32; 4]) -> [f32; 4] {
+        let mut sum = CLEAR;
+        match self {
+            Axis::Shrink { k, spans } => {
+                for &(at, wgt) in spans.get(i).map_or(&[][..], Vec::as_slice) {
+                    for (s, v) in sum.iter_mut().zip(get(at)) {
+                        *s += v * wgt;
+                    }
+                }
+                for s in &mut sum {
+                    *s /= k;
+                }
+            }
+            Axis::Grow(pairs) => {
+                if let Some(&(p, q, t)) = pairs.get(i) {
+                    for ((s, a), b) in sum.iter_mut().zip(get(p)).zip(get(q)) {
+                        *s = a + (b - a) * t;
+                    }
+                }
+            }
+        }
+        sum
+    }
+}
+
 /// `img` resized along one axis to `n` pixels.
 fn resize_axis(img: &Img, n: usize, across: bool) -> Img {
     let (len, other) = if across { (img.w, img.h) } else { (img.h, img.w) };
@@ -110,41 +225,30 @@ fn resize_axis(img: &Img, n: usize, across: bool) -> Img {
     if len == 0 || other == 0 {
         return out;
     }
-    let k = len as f32 / n as f32;
-    let get = |i: usize, j: usize| {
-        if across { img.clamped(i as isize, j as isize) } else { img.clamped(j as isize, i as isize) }
-    };
-    fill_rows(&mut out.px, w, &|x, y| {
-        // `i` along the axis resized, `j` across it
-        let (i, j) = if across { (x, y) } else { (y, x) };
-        let mut sum = CLEAR;
-        if k > 1.0 {
-            // the input span this pixel covers, the end pixels in part
-            let (a, b) = (i as f32 * k, (i + 1) as f32 * k);
-            let mut at = a.floor();
-            while at < b {
-                let wgt = (b.min(at + 1.0) - a.max(at)).max(0.0);
-                let p = get(at as usize, j);
-                for (s, v) in sum.iter_mut().zip(p) {
-                    *s += v * wgt;
+    let axis = Axis::new(len, n);
+    let iw = img.w;
+    in_bands(&mut out.px, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+            let y = y0 + dy;
+            if across {
+                let src = img.px.get(y * iw..(y + 1) * iw).unwrap_or_default();
+                let get = |i: usize| src.get(i).copied().unwrap_or(CLEAR);
+                for (x, p) in row.iter_mut().enumerate() {
+                    *p = axis.make(x, &get);
                 }
-                at += 1.0;
-            }
-            for s in &mut sum {
-                *s /= k;
-            }
-        } else {
-            let c = (i as f32 + 0.5) * k - 0.5;
-            let c0 = c.floor();
-            let t = c - c0;
-            let (p, q) = (get(c0.max(0.0) as usize, j), get((c0 + 1.0).max(0.0) as usize, j));
-            for ((s, a), b) in sum.iter_mut().zip(p).zip(q) {
-                *s = a + (b - a) * t;
+            } else {
+                for (x, p) in row.iter_mut().enumerate() {
+                    *p = axis.make(y, &|i| img.px.get(i * iw + x).copied().unwrap_or(CLEAR));
+                }
             }
         }
-        sum
     });
     out
+}
+
+/// A byte's value in a working picture (over 255).
+fn byte_value(v: u8) -> f32 {
+    f32::from(v) / 255.0
 }
 
 /// How many threads a large picture is shared among.
@@ -155,27 +259,51 @@ fn threads() -> usize {
 /// Runs `f` on bands of `out`'s rows (rows of `w` pixels; `f` is given the band's first row and
 /// its pixels), the bands shared among threads when the picture is large. There are more bands
 /// than threads, taken in turn, so that threads whose bands hold little take more.
-pub(super) fn in_bands(out: &mut [[f32; 4]], w: usize, f: &(dyn Fn(usize, &mut [[f32; 4]]) + Sync)) {
+pub(super) fn in_bands<T: Send>(out: &mut [T], w: usize, f: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    let _ = bands_of(out, w, &|y0, band| f(y0, band));
+}
+
+/// Runs `f` on bands of `out`'s rows as [`in_bands`] does, giving back what it made of each band
+/// with the band's first row (in no particular order).
+pub(super) fn bands_of<T: Send, R: Send>(
+    out: &mut [T],
+    w: usize,
+    f: &(dyn Fn(usize, &mut [T]) -> R + Sync),
+) -> Vec<(usize, R)> {
+    bands_from(out, w, 1 << 15, f)
+}
+
+/// [`bands_of`], shared among threads from `least` items on.
+fn bands_from<T: Send, R: Send>(
+    out: &mut [T],
+    w: usize,
+    least: usize,
+    f: &(dyn Fn(usize, &mut [T]) -> R + Sync),
+) -> Vec<(usize, R)> {
     let w = w.max(1);
     let rows = out.len() / w;
     let threads = threads();
-    if out.len() < 1 << 15 || threads < 2 || rows < 2 {
-        f(0, out);
-        return;
+    if out.len() < least || threads < 2 || rows < 2 {
+        return vec![(0, f(0, out))];
     }
     let per = rows.div_ceil(threads * 4).max(1);
     let bands = std::sync::Mutex::new(out.chunks_mut(per * w).enumerate().collect::<Vec<_>>());
+    let made = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
                 loop {
                     let next = bands.lock().ok().and_then(|mut b| b.pop());
                     let Some((n, band)) = next else { break };
-                    f(n * per, band);
+                    let r = f(n * per, band);
+                    if let Ok(mut m) = made.lock() {
+                        m.push((n * per, r));
+                    }
                 }
             });
         }
     });
+    made.into_inner().unwrap_or_default()
 }
 
 /// Fills `out` (rows of `w` pixels) by `f(x, y)`, the rows shared among threads when large.
@@ -207,46 +335,13 @@ fn straight(p: [f32; 4]) -> ([f32; 3], f32) {
     ([r / d, g / d, b / d], a)
 }
 
-/// A Gaussian blur of spread `sigma` (pixels), in place, the edge pixels repeated outside.
-pub fn gaussian_blur(img: &mut Img, sigma: f32) {
-    if !super::positive(sigma) || img.w == 0 || img.h == 0 {
-        return;
-    }
-    let reach = (sigma * 4.0).ceil().clamp(1.0, 4096.0) as isize;
-    let mut weights: Vec<f32> = (-reach..=reach).map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp()).collect();
-    let total: f32 = weights.iter().sum();
-    for wgt in &mut weights {
-        *wgt /= total;
-    }
-    let pass = |src: &Img, across: bool| {
-        let mut out = Img::new(src.w, src.h);
-        fill_rows(&mut out.px, src.w, &|x, y| {
-            let mut sum = CLEAR;
-            for (k, wgt) in weights.iter().enumerate() {
-                let d = k as isize - reach;
-                let p = if across {
-                    src.clamped(x as isize + d, y as isize)
-                } else {
-                    src.clamped(x as isize, y as isize + d)
-                };
-                for (s, v) in sum.iter_mut().zip(p) {
-                    *s += v * wgt;
-                }
-            }
-            sum
-        });
-        out
-    };
-    let across = pass(img, true);
-    *img = pass(&across, false);
-}
-
 /// The blur of the Gaussian Blur and the drop shadow at radius `r`: the Gaussian of σ = 0.27 r
 /// run twice over the picture, each time with its edge pixels repeated, so it spreads as one
 /// Gaussian of σ = 0.27 √2 r ≈ 0.38 r.
 pub fn effect_blur(img: &mut Img, r: f32) {
-    gaussian_blur(img, SIGMA_PER_RADIUS * r);
-    gaussian_blur(img, SIGMA_PER_RADIUS * r);
+    let mut scratch = Vec::new();
+    super::blur::gaussian_blur_in(img, SIGMA_PER_RADIUS * r, &mut scratch);
+    super::blur::gaussian_blur_in(img, SIGMA_PER_RADIUS * r, &mut scratch);
 }
 
 /// The working picture and where it lies: `origin` is its top-left corner in the layer's
@@ -394,14 +489,7 @@ impl FullPicture {
 
     /// The working picture it starts.
     fn work(&self) -> Work {
-        let mut img = Img::new(self.w, self.h);
-        let (w, bytes) = (self.w, &self.bytes);
-        in_bands(&mut img.px, w, &|y0, band| {
-            let from = bytes.get(y0 * w * 4..).unwrap_or_default();
-            for (p, b) in band.iter_mut().zip(from.as_chunks::<4>().0) {
-                *p = b.map(|v| f32::from(v) / 255.0);
-            }
-        });
+        let img = Img::from_bytes(self.w, self.h, &self.bytes);
         Work { img, origin: self.origin, scale: self.scale }
     }
 
@@ -439,9 +527,7 @@ pub fn apply(layer: &Raster, effects: &[EffectKind], cap: u32, linear: [f32; 4])
     if rect.is_empty() {
         return None;
     }
-    let bytes = layer.read_rect(rect);
-    let px = bytes.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect();
-    let img = Img { w: rect.width() as usize, h: rect.height() as usize, px };
+    let img = Img::from_raster(layer, rect);
     let work = Work { img, origin: Vec2::new(rect.x0 as f32, rect.y0 as f32), scale: 1.0 };
     Some(run_all(work, effects, cap, linear, (layer.width(), layer.height())))
 }
@@ -473,33 +559,52 @@ fn run_all(mut work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], (
 /// `s` above 1) brought to the layer's pixels from (`x0`, `y0`), `w` × `h` of them: each the average
 /// of the part of `img` it covers (clear past its edges), across and then down.
 fn averaged(img: &Img, origin: Vec2, s: f32, (x0, y0): (i32, i32), (w, h): (usize, usize)) -> Img {
-    // the sum of `get` over the span `a..b` (the end pixels in part), shared by `s`
-    let gather = |a: f32, b: f32, len: usize, get: &dyn Fn(usize) -> [f32; 4]| {
+    // for each output pixel along an axis, the input pixels its span covers (the end ones in part)
+    // with their weights; the sum then shared by `s`
+    let spans = |n: usize, start: i32, o: f32, len: usize| -> Vec<Vec<(usize, f32)>> {
+        (0..n)
+            .map(|p| {
+                let p = p as f32 + start as f32 - o;
+                let (a, b) = (p * s, (p + 1.0) * s);
+                let end = b.min(len as f32);
+                let mut at = a.floor().max(0.0);
+                let mut span = Vec::new();
+                while at < end {
+                    span.push((at as usize, (b.min(at + 1.0) - a.max(at)).max(0.0)));
+                    at += 1.0;
+                }
+                span
+            })
+            .collect()
+    };
+    let gather = |span: &[(usize, f32)], get: &dyn Fn(usize) -> [f32; 4]| {
         let mut sum = CLEAR;
-        let end = b.min(len as f32);
-        let mut at = a.floor().max(0.0);
-        while at < end {
-            let wgt = (b.min(at + 1.0) - a.max(at)).max(0.0);
-            for (t, v) in sum.iter_mut().zip(get(at as usize)) {
+        for &(at, wgt) in span {
+            for (t, v) in sum.iter_mut().zip(get(at)) {
                 *t += v * wgt;
             }
-            at += 1.0;
         }
         sum.map(|v| v / s)
     };
-    let span = |p: usize, start: i32, o: f32| {
-        let p = p as f32 + start as f32 - o;
-        (p * s, (p + 1.0) * s)
-    };
+    let (cols, rows) = (spans(w, x0, origin.x, img.w), spans(h, y0, origin.y, img.h));
     let mut across = Img::new(w, img.h);
-    fill_rows(&mut across.px, w, &|x, y| {
-        let (a, b) = span(x, x0, origin.x);
-        gather(a, b, img.w, &|i| img.at(i as isize, y as isize))
+    let iw = img.w;
+    in_bands(&mut across.px, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+            let src = img.px.get((y0 + dy) * iw..(y0 + dy + 1) * iw).unwrap_or_default();
+            for (p, span) in row.iter_mut().zip(&cols) {
+                *p = gather(span, &|i| src.get(i).copied().unwrap_or(CLEAR));
+            }
+        }
     });
     let mut out = Img::new(w, h);
-    fill_rows(&mut out.px, w, &|x, y| {
-        let (a, b) = span(y, y0, origin.y);
-        gather(a, b, across.h, &|j| across.at(x as isize, j as isize))
+    in_bands(&mut out.px, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+            let span = rows.get(y0 + dy).map_or(&[][..], Vec::as_slice);
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = gather(span, &|j| across.px.get(j * w + x).copied().unwrap_or(CLEAR));
+            }
+        }
     });
     out
 }
@@ -507,7 +612,7 @@ fn averaged(img: &Img, origin: Vec2, s: f32, (x0, y0): (i32, i32), (w, h): (usiz
 /// The working picture put back on a picture of the layer's size: each of the layer's pixels the
 /// average of what it covers when it was worked on larger, else mixed from the pixels round it.
 fn place(work: Work, width: u32, height: u32) -> Raster {
-    let mut out = Raster::new(width, height);
+    let out = Raster::new(width, height);
     let s = work.scale;
     let (ox, oy) = (work.origin.x, work.origin.y);
     let x0 = ox.floor().max(0.0) as i32;
@@ -518,31 +623,116 @@ fn place(work: Work, width: u32, height: u32) -> Raster {
         return out;
     }
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
-    let placed = if s > 1.0 {
-        averaged(&work.img, work.origin, s, (x0, y0), (w, h))
-    } else {
-        let exact = s == 1.0 && ox.fract() == 0.0 && oy.fract() == 0.0;
-        let mut placed = Img::new(w, h);
-        fill_rows(&mut placed.px, w, &|x, y| {
-            let (x, y) = (x as i32 + x0, y as i32 + y0);
-            if exact {
-                work.img.at((x as f32 - ox) as isize, (y as f32 - oy) as isize)
-            } else {
-                work.img.bilinear((x as f32 + 0.5 - ox) * s, (y as f32 + 0.5 - oy) * s, false)
+    let mut bytes = vec![[0u8; 4]; w * h];
+    let img = &work.img;
+    let row_of = |y: isize| {
+        (y >= 0 && (y as usize) < img.h).then(|| img.px.get(y as usize * img.w..(y as usize + 1) * img.w)).flatten()
+    };
+    let px = |row: Option<&[[f32; 4]]>, x: isize| {
+        if x < 0 { CLEAR } else { row.and_then(|r| r.get(x as usize)).copied().unwrap_or(CLEAR) }
+    };
+    if s > 1.0 {
+        let placed = averaged(img, work.origin, s, (x0, y0), (w, h));
+        in_bands(&mut bytes, w, &|yb, band| {
+            for (b, v) in band.iter_mut().zip(placed.px.get(yb * w..).unwrap_or_default()) {
+                *b = to_bytes(*v);
             }
         });
-        placed
-    };
-    let mut bytes = vec![0u8; w * h * 4];
-    for (p, &v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&placed.px) {
-        let a = v[3].clamp(0.0, 1.0);
-        for (k, (o, c)) in p.iter_mut().zip(v).enumerate() {
-            // premultiplied: no colour above its alpha
-            let c = if k < 3 { c.clamp(0.0, a) } else { a };
-            *o = (c * 255.0).round() as u8;
+    } else if s == 1.0 && ox.fract() == 0.0 && oy.fract() == 0.0 {
+        // pixel for pixel
+        let cols: Vec<isize> = (0..w).map(|x| ((x as i32 + x0) as f32 - ox) as isize).collect();
+        in_bands(&mut bytes, w, &|yb, band| {
+            for (dy, out_row) in band.chunks_mut(w).enumerate() {
+                let row = row_of((((yb + dy) as i32 + y0) as f32 - oy) as isize);
+                for (b, &x) in out_row.iter_mut().zip(&cols) {
+                    *b = to_bytes(px(row, x));
+                }
+            }
+        });
+    } else {
+        // mixed from the four working pixels round each pixel's middle, clear past the picture
+        let axis = |n: usize, start: i32, o: f32| -> Vec<(isize, f32)> {
+            (0..n)
+                .map(|i| {
+                    let f = ((i as i32 + start) as f32 + 0.5 - o) * s - 0.5;
+                    let f0 = f.floor();
+                    (f0 as isize, f - f0)
+                })
+                .collect()
+        };
+        let (cols, rows) = (axis(w, x0, ox), axis(h, y0, oy));
+        in_bands(&mut bytes, w, &|yb, band| {
+            for (dy, out_row) in band.chunks_mut(w).enumerate() {
+                let Some(&(y, ty)) = rows.get(yb + dy) else { continue };
+                let (upper, lower) = (row_of(y), row_of(y + 1));
+                for (b, &(x, tx)) in out_row.iter_mut().zip(&cols) {
+                    let (a, bb, c, d) = (px(upper, x), px(upper, x + 1), px(lower, x), px(lower, x + 1));
+                    let mut v = CLEAR;
+                    for (i, o) in v.iter_mut().enumerate() {
+                        let p = |q: [f32; 4]| q.get(i).copied().unwrap_or(0.0);
+                        let top = p(a) + (p(bb) - p(a)) * tx;
+                        let bottom = p(c) + (p(d) - p(c)) * tx;
+                        *o = top + (bottom - top) * ty;
+                    }
+                    *b = to_bytes(v);
+                }
+            }
+        });
+    }
+    raster_with(out, (x0, y0), (w, h), &bytes)
+}
+
+/// `out` (clear) with `px` (`w` × `h`, row by row) pasted on at `x0`, `y0`, as
+/// [`Raster::paste`] does it (a tile only where they hold something), the tiles made in bands.
+fn raster_with(mut out: Raster, (x0, y0): (i32, i32), (w, h): (usize, usize), px: &[[u8; 4]]) -> Raster {
+    let (cols, rows) = out.grid();
+    let target = IRect::new(x0, y0, x0 + w as i32, y0 + h as i32).intersect(out.bounds());
+    let mut tiles: Vec<Option<Tile>> = vec![None; (cols * rows) as usize];
+    let cols = cols as usize;
+    bands_from(&mut tiles, cols, 16, &|r0, band| {
+        for (k, slot) in band.iter_mut().enumerate() {
+            let (tx, ty) = ((k % cols) as u32, (r0 + k / cols) as u32);
+            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+            let part = target.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+            if part.is_empty() {
+                continue;
+            }
+            let len = part.width() as usize;
+            let row = |py: i32| {
+                let at = ((py - y0) as usize) * w + (part.x0 - x0) as usize;
+                px.get(at..at + len)
+            };
+            // a part of only clear pixels makes no tile
+            if !(part.y0..part.y1).any(|py| row(py).is_some_and(|r| r.iter().any(|p| p[3] > 0))) {
+                continue;
+            }
+            let mut tile = Tile::transparent();
+            for py in part.y0..part.y1 {
+                let at = (((py - oy) as u32 * TILE + (part.x0 - ox) as u32) * 4) as usize;
+                if let (Some(src), Some(dst)) = (row(py), tile.px.get_mut(at..at + len * 4)) {
+                    dst.copy_from_slice(src.as_flattened());
+                }
+            }
+            *slot = Some(tile);
+        }
+    });
+    for (i, tile) in tiles.into_iter().enumerate() {
+        if let Some(t) = tile {
+            out.set_tile((i % cols) as u32, (i / cols) as u32, Some(Arc::new(t)));
         }
     }
-    out.paste(x0, y0, w as u32, h as u32, &bytes);
+    out
+}
+
+/// A working pixel as bytes: alpha within 0..1, no colour above it, each over 255 and rounded.
+fn to_bytes(v: [f32; 4]) -> [u8; 4] {
+    let a = v[3].clamp(0.0, 1.0);
+    let mut out = [0u8; 4];
+    for (k, (o, c)) in out.iter_mut().zip(v).enumerate() {
+        // premultiplied: no colour above its alpha
+        let c = if k < 3 { c.clamp(0.0, a) } else { a };
+        *o = round_byte(c * 255.0);
+    }
     out
 }
 
@@ -694,26 +884,63 @@ fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4], fit: f32) 
 
 /// The layer's silhouette in `rgb` at `opacity`, moved by `o` and blurred by `r`, with the layer
 /// over it; on a picture grown by `grow`.
-fn drop_shadow(img: &Img, grow: (usize, usize, usize, usize), r: f32, o: Vec2, rgb: [f32; 3], opacity: f32) -> Img {
+pub(super) fn drop_shadow(
+    img: &Img,
+    grow: (usize, usize, usize, usize),
+    r: f32,
+    o: Vec2,
+    rgb: [f32; 3],
+    opacity: f32,
+) -> Img {
     let (l, t, rr, b) = grow;
-    let mut out = Img::new(img.w + l + rr, img.h + t + b);
+    let w = img.w + l + rr;
+    let mut out = Img::new(w, img.h + t + b);
     let (lf, tf) = (l as f32, t as f32);
-    fill_rows(&mut out.px, img.w + l + rr, &|x, y| {
-        let a = img.bilinear(x as f32 + 0.5 - lf - o.x, y as f32 + 0.5 - tf - o.y, false)[3] * opacity;
-        [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]
+    // the silhouette: the layer's alpha mixed from the four pixels round each shadow pixel's
+    // middle moved back by the offset (clear past the layer), each column's and row's place once
+    let place = |n: usize, back: f32, off: f32| -> Vec<(isize, f32)> {
+        (0..n)
+            .map(|i| {
+                let f = i as f32 + 0.5 - back - off - 0.5;
+                let f0 = f.floor();
+                (f0 as isize, f - f0)
+            })
+            .collect()
+    };
+    let (cols, rows) = (place(w, lf, o.x), place(out.h, tf, o.y));
+    let alpha = |y: isize, x: isize| {
+        if x < 0 || y < 0 || x as usize >= img.w || y as usize >= img.h {
+            return 0.0;
+        }
+        img.px.get(y as usize * img.w + x as usize).map_or(0.0, |p| p[3])
+    };
+    in_bands(&mut out.px, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+            let Some(&(y, ty)) = rows.get(y0 + dy) else { continue };
+            for (p, &(x, tx)) in row.iter_mut().zip(&cols) {
+                let (a, b, c, d) = (alpha(y, x), alpha(y, x + 1), alpha(y + 1, x), alpha(y + 1, x + 1));
+                let top = a + (b - a) * tx;
+                let bottom = c + (d - c) * tx;
+                let a = (top + (bottom - top) * ty) * opacity;
+                *p = [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
+            }
+        }
     });
     effect_blur(&mut out, r);
     // the layer itself over its shadow
-    for (y, row) in img.px.chunks(img.w.max(1)).enumerate() {
-        for (x, p) in row.iter().enumerate() {
-            if let Some(d) = out.px.get_mut((y + t) * out.w + x + l) {
+    let iw = img.w;
+    in_bands(&mut out.px, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+            let Some(y) = (y0 + dy).checked_sub(t).filter(|y| *y < img.h) else { continue };
+            let (Some(src), Some(dst)) = (img.px.get(y * iw..(y + 1) * iw), row.get_mut(l..l + iw)) else { continue };
+            for (d, p) in dst.iter_mut().zip(src) {
                 let keep = 1.0 - p[3];
                 for (d, s) in d.iter_mut().zip(p) {
                     *d = s + *d * keep;
                 }
             }
         }
-    }
+    });
     out
 }
 
@@ -725,11 +952,26 @@ pub(super) fn pixelate(img: &mut Img, cell: f32, pivot: Vec2) {
     let (w, h) = (img.w as f32, img.h as f32);
     let gx = (cell - w % cell) * pivot.x;
     let gy = (cell - h % cell) * pivot.y;
-    let src = img.clone();
-    fill_rows(&mut img.px, src.w, &|x, y| {
-        let cx = ((x as f32 + 0.5 + gx) / cell).floor() * cell;
-        let cy = ((y as f32 + 0.5 + gy) / cell).floor() * cell;
-        src.clamped(cx.floor() as isize, cy.floor() as isize)
+    // the pixel each column and each row shows (the nearest edge one past the picture)
+    let shown = |n: usize, g: f32| -> Vec<usize> {
+        (0..n)
+            .map(|i| {
+                let c = ((i as f32 + 0.5 + g) / cell).floor() * cell;
+                (c.floor() as isize).clamp(0, n as isize - 1) as usize
+            })
+            .collect()
+    };
+    let (cols, rows) = (shown(img.w, gx), shown(img.h, gy));
+    let src = std::mem::replace(img, Img::new(img.w, img.h));
+    let iw = src.w;
+    in_bands(&mut img.px, iw, &|y0, band| {
+        for (dy, row) in band.chunks_mut(iw.max(1)).enumerate() {
+            let Some(&y) = rows.get(y0 + dy) else { continue };
+            let from = src.px.get(y * iw..(y + 1) * iw).unwrap_or_default();
+            for (p, &x) in row.iter_mut().zip(&cols) {
+                *p = from.get(x).copied().unwrap_or(CLEAR);
+            }
+        }
     });
 }
 
@@ -765,7 +1007,7 @@ pub(super) fn adjust(img: &mut Img, hue: f32, saturation: f32, brightness: f32, 
         let (mut c, a) = straight(p);
         if hue != 0.0 {
             let [h, s, v] = to_hsb(c);
-            let h = (h + hue).rem_euclid(1.0);
+            let h = rem_one(h + hue);
             c = from_hsb([h, s, v]);
         }
         let l = 0.2125 * c[0] + 0.7154 * c[1] + 0.0721 * c[2];
@@ -791,7 +1033,7 @@ pub(super) fn to_hsb([r, g, b]: [f32; 3]) -> [f32; 3] {
 
 pub(super) fn from_hsb([h, s, v]: [f32; 3]) -> [f32; 3] {
     let part = |k: f32| {
-        let x = ((6.0 * h + k).rem_euclid(6.0) - 3.0).abs() - 1.0;
+        let x = (rem_six(6.0 * h + k) - 3.0).abs() - 1.0;
         v * (1.0 + (x.clamp(0.0, 1.0) - 1.0) * s)
     };
     [part(0.0), part(4.0), part(2.0)]
@@ -799,24 +1041,34 @@ pub(super) fn from_hsb([h, s, v]: [f32; 3]) -> [f32; 3] {
 
 /// Each pixel pushed away from the average of its four neighbours, alpha too.
 pub(super) fn sharpen(img: &mut Img, amount: f32) {
-    let src = img.clone();
+    let src = std::mem::replace(img, Img::new(img.w, img.h));
     let k = 5.0 * amount;
-    fill_rows(&mut img.px, src.w, &|x, y| {
-        let (x, y) = (x as isize, y as isize);
-        let mut avg = CLEAR;
-        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            for (s, v) in avg.iter_mut().zip(src.clamped(x + dx, y + dy)) {
-                *s += v / 4.0;
+    let (w, h) = (src.w, src.h);
+    let row_of = |y: usize| src.px.get(y * w..(y + 1) * w).unwrap_or_default();
+    in_bands(&mut img.px, w, &|y0, band| {
+        for (dy, out) in band.chunks_mut(w.max(1)).enumerate() {
+            let y = y0 + dy;
+            // this row and the ones over and under it (the edge repeated)
+            let (up, here, down) = (row_of(y.saturating_sub(1)), row_of(y), row_of((y + 1).min(h - 1)));
+            let at = |row: &[[f32; 4]], x: usize| row.get(x).copied().unwrap_or(CLEAR);
+            for (x, o) in out.iter_mut().enumerate() {
+                let mut avg = CLEAR;
+                let (left, right) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                for v in [at(here, left), at(here, right), at(up, x), at(down, x)] {
+                    for (s, v) in avg.iter_mut().zip(v) {
+                        *s += v / 4.0;
+                    }
+                }
+                let (ac, aa) = straight(avg);
+                let (cc, ca) = straight(at(here, x));
+                let a = (ca + k * (ca - aa)).clamp(0.0, 1.0);
+                let c = |i: usize| {
+                    let (c, n) = (cc.get(i).copied().unwrap_or(0.0), ac.get(i).copied().unwrap_or(0.0));
+                    (c + k * (c - n)).clamp(0.0, 1.0) * a
+                };
+                *o = [c(0), c(1), c(2), a];
             }
         }
-        let (ac, aa) = straight(avg);
-        let (cc, ca) = straight(src.clamped(x, y));
-        let a = (ca + k * (ca - aa)).clamp(0.0, 1.0);
-        let c = |i: usize| {
-            let (c, n) = (cc.get(i).copied().unwrap_or(0.0), ac.get(i).copied().unwrap_or(0.0));
-            (c + k * (c - n)).clamp(0.0, 1.0) * a
-        };
-        [c(0), c(1), c(2), a]
     });
 }
 
@@ -835,7 +1087,7 @@ pub(super) fn halftone(img: &mut Img, cell: f32, rotation: f32, bleed: f32) {
     let dot = |corner: Vec2, q: Vec2| {
         let m = corner + Vec2::new(cell / 2.0, cell / 2.0);
         let at = back(m);
-        let (c, a) = straight(src.clamped(at.x.floor() as isize, at.y.floor() as isize));
+        let (c, a) = straight(src.clamped(floor(at.x) as isize, floor(at.y) as isize));
         let l = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
         let r = a * 0.5 * (1.0 - l) * cell * grow;
         let d = q.distance(m);
@@ -848,7 +1100,7 @@ pub(super) fn halftone(img: &mut Img, cell: f32, rotation: f32, bleed: f32) {
     };
     fill_rows(&mut img.px, src.w, &|x, y| {
         let q = turn(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
-        let corner = Vec2::new((q.x / cell).floor() * cell, (q.y / cell).floor() * cell);
+        let corner = Vec2::new(floor(q.x / cell) * cell, floor(q.y / cell) * cell);
         let d = q - (corner + Vec2::new(cell / 2.0, cell / 2.0));
         let next = if d.x.abs() > d.y.abs() {
             corner + Vec2::new(cell.copysign(d.x), 0.0)
@@ -871,10 +1123,17 @@ pub(super) fn img_of(w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 4]) -
     img
 }
 
+/// The working picture `img` (its corner at `origin` in the layer's pixels, `scale` of its pixels
+/// to one of the layer's) put back on a picture `width` × `height`, for the tests.
+#[cfg(test)]
+pub(super) fn place_img(img: Img, origin: Vec2, scale: f32, width: u32, height: u32) -> Raster {
+    place(Work { img, origin, scale }, width, height)
+}
+
 #[cfg(test)]
 pub(super) mod passes {
     //! The single passes, for the tests.
     pub(in crate::effects) use super::{
-        adjust, chroma_key, from_hsb, halftone, pixelate, shadow_reach, sharpen, to_hsb,
+        adjust, chroma_key, drop_shadow, from_hsb, halftone, pixelate, shadow_reach, sharpen, to_hsb,
     };
 }

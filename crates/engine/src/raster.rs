@@ -199,10 +199,20 @@ impl Raster {
     /// The pixels inside `rect` (clipped to the picture), row by row, premultiplied.
     pub fn read_rect(&self, rect: IRect) -> Vec<u8> {
         let r = rect.intersect(self.bounds());
-        let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize * 4);
-        for y in r.y0..r.y1 {
-            for x in r.x0..r.x1 {
-                out.extend_from_slice(&self.pixel(x as u32, y as u32));
+        let w = r.width() as usize;
+        let mut out = vec![0u8; w * r.height() as usize * 4];
+        // each tile's part copied a row at a time; where there is no tile it stays clear
+        for (tx, ty) in self.tiles_in(r) {
+            let Some(tile) = self.tile(tx, ty) else { continue };
+            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+            let part = r.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+            let len = part.width() as usize * 4;
+            for py in part.y0..part.y1 {
+                let from = (((py - oy) as u32 * TILE + (part.x0 - ox) as u32) * 4) as usize;
+                let to = (((py - r.y0) as usize) * w + (part.x0 - r.x0) as usize) * 4;
+                if let (Some(src), Some(dst)) = (tile.px.get(from..from + len), out.get_mut(to..to + len)) {
+                    dst.copy_from_slice(src);
+                }
             }
         }
         out
@@ -291,14 +301,23 @@ impl Raster {
         for ty in 0..self.rows {
             for tx in 0..self.cols {
                 let Some(tile) = self.tile(tx, ty) else { continue };
-                for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
-                    if p[3] > 0 {
-                        let (x, y) = (
-                            (tx * TILE) as i32 + (i as u32 % TILE) as i32,
-                            (ty * TILE) as i32 + (i as u32 / TILE) as i32,
-                        );
-                        out = out.union(IRect::new(x, y, x + 1, y + 1));
-                    }
+                // the box round the tile's pixels with any alpha, a row at a time
+                let mut b: Option<(usize, usize, usize, usize)> = None;
+                for (y, row) in tile.px.as_chunks::<{ (TILE * 4) as usize }>().0.iter().enumerate() {
+                    let row = row.as_chunks::<4>().0;
+                    let (Some(first), Some(last)) =
+                        (row.iter().position(|p| p[3] > 0), row.iter().rposition(|p| p[3] > 0))
+                    else {
+                        continue;
+                    };
+                    b = Some(match b {
+                        None => (first, y, last, y),
+                        Some((x0, y0, x1, _)) => (x0.min(first), y0, x1.max(last), y),
+                    });
+                }
+                if let Some((x0, y0, x1, y1)) = b {
+                    let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+                    out = out.union(IRect::new(ox + x0 as i32, oy + y0 as i32, ox + x1 as i32 + 1, oy + y1 as i32 + 1));
                 }
             }
         }
@@ -309,6 +328,46 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rect_read_and_the_painted_bounds_are_as_pixel_by_pixel() {
+        // a picture of part tiles, painted in places, one pixel past its edge in a tile of its own
+        let mut r = Raster::new(150, 100);
+        r.paste(3, 5, 2, 1, &[9, 8, 7, 6].repeat(2));
+        r.paste(140, 70, 10, 30, &(0..300u32).flat_map(|k| [k as u8, 0, 0, (k % 3) as u8]).collect::<Vec<_>>());
+        r.paste(64, 0, 64, 64, &[0; 64 * 64 * 4]);
+        if let Some(t) = r.tile_mut(2, 0) {
+            t.px[(10 * TILE as usize + 30) * 4 + 3] = 200;
+        }
+        let pixels = |rect: IRect| -> Vec<u8> {
+            let r = &r;
+            let rect = rect.intersect(r.bounds());
+            (rect.y0..rect.y1).flat_map(|y| (rect.x0..rect.x1).flat_map(move |x| r.pixel(x as u32, y as u32))).collect()
+        };
+        for rect in [
+            r.bounds(),
+            IRect::new(-5, -5, 70, 66),
+            IRect::new(63, 1, 65, 99),
+            IRect::new(130, 60, 400, 400),
+            IRect::EMPTY,
+        ] {
+            assert_eq!(r.read_rect(rect), pixels(rect), "{rect:?}");
+        }
+        // every pixel with any alpha, the one past the edge too (then cut to the picture)
+        let mut want = IRect::EMPTY;
+        for ty in 0..r.rows {
+            for tx in 0..r.cols {
+                for (i, p) in r.tile(tx, ty).map_or(&[][..], |t| t.px.as_chunks::<4>().0).iter().enumerate() {
+                    if p[3] > 0 {
+                        let (x, y) = ((tx * TILE + i as u32 % TILE) as i32, (ty * TILE + i as u32 / TILE) as i32);
+                        want = want.union(IRect::new(x, y, x + 1, y + 1));
+                    }
+                }
+            }
+        }
+        assert_eq!(r.painted_bounds(), want.intersect(r.bounds()));
+        assert_eq!(r.painted_bounds(), IRect::new(3, 5, 150, 100));
+    }
 
     #[test]
     fn tiles_are_shared_until_changed_and_stamped_on_change() {

@@ -449,6 +449,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (crumb != null && !fullscreen) Crumb(s, vm, crumb)
         // the backup reminder's card, above the breadcrumb, under the panels and popovers
         BackupReminder(s, vm, w, h, shown = !fullscreen)
+        // a save that failed, told once
+        vm.saveTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.saveTrouble = null } }
         // the quick guide, the first time the editor comes on (and its others when due)
         LaunchedEffect(Unit) {
             s.editorShown()

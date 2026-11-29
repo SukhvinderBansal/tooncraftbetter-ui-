@@ -795,6 +795,8 @@ pub(crate) struct State {
     pub(crate) guides: quick_guides::Guides,
     /// The chosen pixel layer's place as a transform press began (to tell its first move).
     pub(crate) transform_probe: Option<(usize, usize, tooncraft_engine::transform::Transform)>,
+    /// Saves failing, to tell the user once.
+    pub(crate) save_watch: SaveWatch,
 }
 
 impl State {
@@ -926,9 +928,67 @@ pub(crate) struct SaveTimes {
     pub(crate) bytes: usize,
 }
 
+/// What the user is told when the open project can't be saved: once, at the first failure since it
+/// last could be (each save after fails as quietly, the log aside, until one works again).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SaveTrouble {
+    pub title: String,
+    pub message: String,
+}
+
+/// Saves failing, and whether that has been told.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SaveWatch {
+    /// Why the last save failed, while saves fail.
+    failing: Option<String>,
+    told: bool,
+}
+
+impl SaveWatch {
+    /// A save failed for `why`.
+    pub(crate) fn failed(&mut self, why: &str) {
+        if self.failing.is_none() {
+            log::error!("the project couldn't be saved: {why} (told once; it is tried again with each save)");
+        }
+        self.failing = Some(why.to_owned());
+    }
+
+    /// A save worked: a failure after is told again.
+    pub(crate) fn saved(&mut self) {
+        if self.failing.take().is_some() {
+            log::info!("the project saves again");
+        }
+        self.told = false;
+    }
+
+    /// What to tell, once a run of failures.
+    pub(crate) fn take(&mut self) -> Option<SaveTrouble> {
+        let why = self.failing.as_ref().filter(|_| !self.told)?;
+        self.told = true;
+        Some(SaveTrouble {
+            title: "The Project Couldn't Be Saved".to_owned(),
+            message: format!(
+                "{why}\n\nYour changes stay open here and are saved again every 30 seconds. If the device is out \
+                 of space, make room for them."
+            ),
+        })
+    }
+}
+
 impl Session {
-    /// [`Session::save`], saying how long it took when it wrote the file.
+    /// [`Session::save`], saying how long it took when it wrote the file. A failure is kept for
+    /// [`Session::save_trouble`].
     pub(crate) fn save_timed(&self) -> Result<Option<SaveTimes>, FileError> {
+        let saved = self.save_timed_once();
+        match &saved {
+            Ok(Some(_)) => self.shared.state.lock().save_watch.saved(),
+            Ok(None) => {}
+            Err(e) => self.shared.state.lock().save_watch.failed(&e.to_string()),
+        }
+        saved
+    }
+
+    fn save_timed_once(&self) -> Result<Option<SaveTimes>, FileError> {
         // one save at a time: a second waits for the first to end, then finds nothing changed
         let _saving = self.shared.saving.lock();
         let started = Instant::now();
@@ -1230,6 +1290,7 @@ impl Session {
             cursor: appearance::CursorState::default(),
             guides: quick_guides::Guides::default(),
             transform_probe: None,
+            save_watch: SaveWatch::default(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared {
@@ -2190,6 +2251,12 @@ impl Session {
         Ok(())
     }
 
+    /// What to tell the user when the open project couldn't be saved: once at the first failure
+    /// since a save last worked (none after, until one works and another fails). Ask after a save.
+    pub fn save_trouble(&self) -> Option<SaveTrouble> {
+        self.shared.state.lock().save_watch.take()
+    }
+
     /// The file the open project saves to, if it came from one.
     pub fn project_path(&self) -> Option<String> {
         self.with(|st| st.file.as_ref().map(|p| p.to_string_lossy().into_owned()))
@@ -2268,6 +2335,45 @@ mod frame_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full disk or a folder gone: the user hears of it once, not at every 30-second save, and
+    /// again only after a save has worked in between.
+    #[test]
+    fn a_save_that_fails_is_told_once_until_one_works_again() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-save-trouble-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Saved.tsproj");
+        let bytes = projfile::write(&Project::new("Saved", 64, 64, 24), &EditState::default(), 0).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let s = Session::new();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        let change = |s: &Session| s.with(|st| st.editor.project.name.push('!'));
+        change(&s);
+        assert!(s.save().unwrap());
+        assert_eq!(s.save_trouble(), None);
+        // the folder gone: told once, with why
+        std::fs::remove_dir_all(&dir).unwrap();
+        change(&s);
+        assert!(s.save().is_err());
+        let told = s.save_trouble().unwrap();
+        assert_eq!(told.title, "The Project Couldn't Be Saved");
+        assert!(told.message.contains("Saved.tsproj"), "{}", told.message);
+        assert_eq!(s.save_trouble(), None);
+        for _ in 0..3 {
+            change(&s);
+            assert!(s.save().is_err());
+            assert_eq!(s.save_trouble(), None);
+        }
+        // the folder back: saved, nothing told; gone again: told again
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(s.save().unwrap());
+        assert_eq!(s.save_trouble(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        change(&s);
+        assert!(s.save().is_err());
+        assert!(s.save_trouble().is_some());
+    }
 
     #[test]
     fn the_system_log_gets_our_warnings_errors_and_notes() {

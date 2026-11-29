@@ -100,6 +100,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                         session.autosave()
                     } catch (e: FileException) {
                         Log.e(TAG, "saving the project", e)
+                        saveFailed()
                     } finally {
                         autosaveWaiting.set(false)
                     }
@@ -256,7 +257,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: FileException) {
                 // never left with changes that couldn't be saved: the editor stays
                 Log.e(TAG, "saving the project", e)
+                saveFailed()
             }
+        }
+    }
+
+    /** The open project couldn't be saved: what the core says to tell, once a run of failures. */
+    var saveTrouble by mutableStateOf<io.github.artcraftandroid.tooncraft.core.SaveTrouble?>(null)
+
+    /** A save of the open project failed (on the saver's thread): the alert, if the core says to tell it. */
+    private fun saveFailed() {
+        val told = session.saveTrouble() ?: return
+        main.post {
+            saveTrouble = told
+            changed()
         }
     }
 
@@ -267,6 +281,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 session.save()
             } catch (e: FileException) {
                 Log.e(TAG, "saving the project", e)
+                saveFailed()
             }
         }
     }

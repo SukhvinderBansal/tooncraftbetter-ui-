@@ -170,6 +170,8 @@ pub struct UiState {
     pub notice: Option<(String, f64)>,
     /// The title-only alert a backup ended in, when it came and how long it stays.
     pub backup_notice: Option<(String, f64, f32)>,
+    /// The open project couldn't be saved: the alert the core gave, once a run of failures.
+    pub save_trouble: Option<tooncraft_core::SaveTrouble>,
     /// The Add Effect page shows over the Properties panel, with its search so far; the page a
     /// settings card's list row pushed (the card's row flag and id, the row), and the number being
     /// typed.
@@ -583,6 +585,15 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
         && !crate::backup::notice(ui, screen, (&title, ""), since, seconds, now)
     {
         state.backup_notice = None;
+    }
+    // a save that failed (the autosave's thread, or one aside), told once
+    if state.save_trouble.is_none() {
+        state.save_trouble = session.save_trouble();
+    }
+    if let Some(t) = state.save_trouble.clone()
+        && crate::projects::top_alert(ui, screen, &t.title, &t.message, &[("OK", false)]).is_some()
+    {
+        state.save_trouble = None;
     }
     crate::guides_card::show(ui, session, screen);
     state.transform_menu = crate::transform::menu(ui, session);

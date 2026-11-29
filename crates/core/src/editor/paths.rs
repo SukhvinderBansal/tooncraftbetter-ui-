@@ -10,7 +10,7 @@ use tooncraft_engine::vector::path_layer::{self, PathArt};
 use tooncraft_engine::vector::{Paint, StrokeAlign};
 
 use tooncraft_engine::groups::{self, Group};
-use tooncraft_engine::project::{Drawing, Project};
+use tooncraft_engine::project::{Drawing, Id, Project};
 use tooncraft_engine::vector::{VectorArt, VectorShape};
 
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, colour, row, slider};
@@ -109,23 +109,62 @@ fn points_keyed(l: &DrawingLayer) -> bool {
     l.keyframes.channels.iter().any(|c| !c.keys.is_empty() && path_layer::shapes_path(&c.id))
 }
 
+/// What the eraser cuts in group `g` of `layers`: every visible, unlocked path layer and vector
+/// layer in it at any depth (what is inside a hidden group left out); with Only Erase Selected
+/// Path Layers (`only`: the layers selected, the selected one with those beside it), unless the
+/// group itself is selected, only the selected path layers (vector layers all the same).
+fn erased_in_group(layers: &[DrawingLayer], g: usize, only: Option<&[Id]>) -> Vec<usize> {
+    let chosen = |k: usize| layers.get(k).is_some_and(|l| only.is_some_and(|ids| ids.contains(&l.id)));
+    let whole = only.is_none() || chosen(g);
+    let mut out = Vec::new();
+    let mut k = g + 1;
+    let end = groups::block_end(layers, g);
+    while k < end {
+        let Some(l) = layers.get(k) else { break };
+        if l.is_group() {
+            // a hidden group's content isn't erased
+            k = if l.visible { k + 1 } else { groups::block_end(layers, k) };
+            continue;
+        }
+        let usable = l.visible && !l.locked;
+        if usable && (l.vector.is_some() || (l.is_path() && (whole || chosen(k)))) {
+            out.push(k);
+        }
+        k += 1;
+    }
+    out
+}
+
 /// The vector stroke `v` done on layer `i` of drawing `d`: into a vector layer's shapes; a line
-/// or shape made into a path layer's empty path; cut out of a path layer's path, or out of every
-/// visible, unlocked path layer right inside a vector group (a path left with nothing goes).
-/// Whether anything changed.
-pub(super) fn finish_vector_stroke(v: &VectorStroke, d: &mut Drawing, i: usize, merge: bool) -> bool {
+/// or shape made into a path layer's empty path; erasing, cut out of what the eraser reaches (a
+/// path left with nothing goes): a vector group's paths and vector layers (see
+/// [`erased_in_group`]), a path layer's group's in the same way (a path layer in no group alone),
+/// a vector layer's shapes. Whether anything changed.
+pub(super) fn finish_vector_stroke(
+    v: &VectorStroke,
+    d: &mut Drawing,
+    i: usize,
+    merge: bool,
+    only: Option<&[Id]>,
+) -> bool {
+    let erasing = v.kind == VectorKind::Erase;
     let Some(l) = d.layers.get_mut(i) else { return false };
     if let Some(art) = l.vector.as_mut() {
         let changed = v.finish(art, merge);
         l.redraw();
         return changed;
     }
-    let erasing = v.kind == VectorKind::Erase;
-    let targets: Vec<usize> = if l.is_path() {
+    let is_path = l.is_path();
+    let targets: Vec<usize> = if erasing && is_path {
+        // a selected path layer erases across the group it is in
+        match groups::parent(&d.layers, i).filter(|g| d.layers.get(*g).is_some_and(DrawingLayer::is_group)) {
+            Some(g) => erased_in_group(&d.layers, g, only),
+            None => vec![i],
+        }
+    } else if is_path {
         vec![i]
     } else if erasing && d.is_vector_group(i) {
-        let usable = |c: &usize| d.layers.get(*c).is_some_and(|l| l.is_path() && l.visible && !l.locked);
-        groups::children(&d.layers, i).into_iter().filter(usable).collect()
+        erased_in_group(&d.layers, i, only)
     } else {
         return false;
     };
@@ -133,6 +172,13 @@ pub(super) fn finish_vector_stroke(v: &VectorStroke, d: &mut Drawing, i: usize, 
     let mut emptied = Vec::new();
     for t in targets {
         let Some(l) = d.layers.get_mut(t) else { continue };
+        if let Some(art) = l.vector.as_mut() {
+            if v.finish(art, false) {
+                l.redraw();
+                changed = true;
+            }
+            continue;
+        }
         if erasing && points_keyed(l) {
             continue;
         }
@@ -1076,6 +1122,41 @@ mod tests {
         e.tap_tool(Tool::Smudge);
         e.select_drawing_layer(1);
         assert!(!drag(&mut e, &[(30.0, 30.0), (60.0, 30.0)]));
+    }
+
+    #[test]
+    fn a_selected_path_layer_erases_across_its_group_unless_only_selected_ones_may_be() {
+        let editor = || {
+            let mut e = path_brush_editor(false);
+            e.set_brush_size(0.01);
+            assert!(drag(&mut e, &[(20.0, 30.0), (180.0, 30.0)]));
+            assert!(drag(&mut e, &[(20.0, 70.0), (40.0, 70.0)]));
+            e.tap_tool(Tool::Eraser);
+            // the long line selected alone
+            e.select_drawing_layer(2);
+            e
+        };
+        let names = |e: &Editor| -> Vec<String> { tree(e).into_iter().map(|t| t.0).collect() };
+        let over: Vec<(f32, f32)> = (0..=10).map(|i| (14.0 + i as f32 * 3.2, 70.0)).collect();
+        // the eraser reaches the short line beside it in the group: it goes
+        let mut e = editor();
+        assert!(drag(&mut e, &over));
+        assert_eq!(names(&e), ["Layer 2", "Shape 1", "Layer 1"]);
+        // Only Erase Selected Path Layers: the short line isn't selected, so nothing is cut
+        let mut e = editor();
+        e.set_only_erase_paths(true);
+        assert!(drag(&mut e, &over));
+        assert_eq!(names(&e), ["Layer 2", "Shape 2", "Shape 1", "Layer 1"]);
+        // selected beside it, it is cut; a hidden one never is
+        let short = e.current_drawing().unwrap().layers[1].id;
+        e.secondary_layers = vec![short];
+        assert!(drag(&mut e, &over));
+        assert_eq!(names(&e), ["Layer 2", "Shape 1", "Layer 1"]);
+        let mut e = editor();
+        assert!(e.set_drawing_layer_visible(1, false));
+        e.select_drawing_layer(2);
+        assert!(drag(&mut e, &over));
+        assert_eq!(names(&e), ["Layer 2", "Shape 2", "Shape 1", "Layer 1"]);
     }
 
     #[test]

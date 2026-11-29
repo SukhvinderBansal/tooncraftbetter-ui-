@@ -543,6 +543,7 @@ impl State {
                 .then(|| (p.on(Pref::SmoothingShowGap), p.on(Pref::SmoothingCatchUp), p.on(Pref::SmoothingAdjust))),
         );
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
+        self.editor.set_only_erase_paths(p.on(Pref::OnlyErasePaths));
         self.editor.set_vector_groups(p.index(Pref::VectorWorkflow) == 1);
         self.editor.set_create_vector_groups(p.on(Pref::CreateVectorGroups));
         self.editor.set_text_drag_selects(p.index(Pref::TextDrag) == 1);

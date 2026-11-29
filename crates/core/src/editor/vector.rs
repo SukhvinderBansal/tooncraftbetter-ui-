@@ -160,6 +160,12 @@ impl Editor {
         self.merge_vector_strokes = on;
     }
 
+    /// Settings' Only Erase Selected Path Layers: a path layer's or a vector group's eraser cuts
+    /// only the path layers selected (unless the group itself is).
+    pub fn set_only_erase_paths(&mut self, on: bool) {
+        self.only_erase_paths = on;
+    }
+
     /// A notice to show for a moment (once), such as a fill that found no closed area.
     pub fn take_notice(&mut self) -> Option<std::borrow::Cow<'static, str>> {
         self.notice.take()

@@ -639,6 +639,8 @@ pub struct Editor {
     flip: (bool, bool),
     /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
     merge_vector_strokes: bool,
+    /// Settings' Only Erase Selected Path Layers.
+    only_erase_paths: bool,
     /// Settings' Vector Workflow Preference is Vector Group: a vector brush's strokes become path
     /// layers in groups.
     vector_groups: bool,
@@ -868,6 +870,7 @@ impl Editor {
             merging: None,
             flip: (false, false),
             merge_vector_strokes: true,
+            only_erase_paths: false,
             vector_groups: false,
             create_vector_groups: false,
             merge_after_paste: false,
@@ -2704,6 +2707,10 @@ impl Editor {
             && let Some(v) = &stroke.vector
         {
             let merge = self.merge_vector_strokes;
+            // the layers selected: the one stroked and those beside it
+            let mut chosen = self.secondary_layers.clone();
+            chosen.push(stroke.drawing_layer);
+            let only = self.only_erase_paths.then_some(chosen.as_slice());
             let drawing = open_clip(&mut self.project, stroke.scene, stroke.symbol)
                 .and_then(|c| c.layers.get_mut(stroke.layer))
                 .and_then(|r| r.drawings.iter_mut().find(|d| d.id == stroke.drawing));
@@ -2711,7 +2718,7 @@ impl Editor {
             if let Some(d) = drawing
                 && let Some(i) = d.layers.iter().position(|l| l.id == stroke.drawing_layer)
             {
-                changed = paths::finish_vector_stroke(v, d, i, merge);
+                changed = paths::finish_vector_stroke(v, d, i, merge, only);
             }
             if !changed {
                 // nothing made or cut: as if the stroke never was

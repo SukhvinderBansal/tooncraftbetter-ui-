@@ -193,13 +193,12 @@ fun Timeline(
     val latestFrameWidth by rememberUpdatedState(frameWidth)
     val latest by rememberUpdatedState(tl)
     val rowCount = tl.rows.size + 1
-    // keyframe mode: the selected row's property rows under it, pushing the rows below down
+    // keyframe mode: the property rows of each row whose properties show (the selected one's, or
+    // every row's), under it, pushing the rows below down
     val keys = remember(vm.version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows() else emptyList() }
-    // (the paper's row, after the last, too)
-    val selRow = tl.rows.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: if (tl.paperSelected) tl.rows.size else -1
-    val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow
-    val rowTop = { i: Int -> i * z.timelineRow + if (selRow in 0 until i) below else 0f }
-    val keyLines = keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0
+    val tops = remember(tl) { rowTops(tl, z.timelineRow, z.keyRow) }
+    val rowTop = { i: Int -> tops.getOrElse(i) { 0f } }
+    val keyLines = (0..tl.rows.size).sumOf { linesUnder(tl, it) }
     val rowsVisible = (bottomTop - rowsTop).coerceAtLeast(0f)
     val vs = rowsScroll(vscroll, rowCount.toUInt(), keyLines.toUInt(), rowsVisible)
     val latestVs by rememberUpdatedState(vs)
@@ -216,7 +215,7 @@ fun Timeline(
     val view = drag.view()
     val out = drag.swipe()
     val headerTop = { i: Int -> drag.top(view, i, rowTop(i)) }
-    val cellBelow = { i: Int -> if (i == selRow) below else 0f }
+    val cellBelow = { i: Int -> linesUnder(tl, i) * z.keyRow }
     val latestHeaders by rememberUpdatedState(List(tl.rows.size) { headerTop(it) })
     val latestRenamingRow by rememberUpdatedState(renamingRow?.first?.let { r -> tl.rows.indexOfFirst { it.index.toInt() == r } })
     val deepest = tl.rows.maxOfOrNull { it.depth } ?: 0u
@@ -481,10 +480,23 @@ fun Timeline(
     BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
 }
 
+/** The lines keyframe mode's property rows take under row [i] (the paper's after the last). */
+private fun linesUnder(tl: TimelineInfo, i: Int): Int = (tl.rows.getOrNull(i)?.keyLines ?: tl.paperKeyLines).toInt()
+
+/** Each row's top (the paper's after the last): the rows above it and their property rows. */
+private fun rowTops(tl: TimelineInfo, row: Float, keyRow: Float): List<Float> {
+    var y = 0f
+    return (0..tl.rows.size).map { i ->
+        val top = y
+        y += row + linesUnder(tl, i) * keyRow
+        top
+    }
+}
+
 /**
  * Row [i]'s header (the paper's after the last), inside a box its cell's size, and in keyframe mode
- * under the selected row its property rows' labels ([keys]); [live], its eye, name field and labels
- * work (else it is the lifted row or its picture).
+ * its property rows' labels under it (those of [keys] in its block); [live], its eye, name field and
+ * labels work (else it is the lifted row or its picture).
  */
 @Composable
 private fun RowCell(
@@ -606,7 +618,7 @@ private fun RowCell(
             Canvas(Modifier.fillMaxSize()) { drawIcon(eye, eyeColour, under) }
         }
     }
-    if (!selected) return
+    if (keys.none { it.block == index }) return
     // a swipe on a property label: the label shown moved right while it follows the finger, and
     // going back after (frames kept coming meanwhile)
     var labelClock by remember { mutableDoubleStateOf(nowSeconds()) }
@@ -623,6 +635,7 @@ private fun RowCell(
     // (a tap selects it with its rows, a second its menu; a swipe puts it alone among the selected
     // or takes it out)
     keys.forEachIndexed { k, key ->
+        if (key.block != index) return@forEachIndexed
         val y = z.timelineRow + key.line.toInt() * z.keyRow
         key.header?.let { header ->
             val top = y - z.keyRow
@@ -682,10 +695,9 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     val rulerH = ruler * u
     val numbers = numbersTop * u
     val rowH = z.timelineRow * u
-    // (the paper's row, after the last, too)
-    val selRow = tl.rows.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: if (tl.paperSelected) tl.rows.size else -1
-    val below = (keys.lastOrNull()?.let { it.line.toInt() + 1 } ?: 0) * z.keyRow * u
-    fun rowY(i: Int) = rulerH + i * rowH + if (selRow in 0 until i) below else 0f
+    // each row's top (the paper's after the last), its property rows pushing those below down
+    val tops = rowTops(tl, z.timelineRow, z.keyRow)
+    fun rowY(i: Int) = rulerH + tops.getOrElse(i) { 0f } * u
     drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
     fun x(frame: UInt) = frameX(frame, fw, scroll) * u
     val first = frameAt(0f, fw, scroll)
@@ -770,19 +782,21 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // a drag's cells: the dragged ones where they would land, those they push where they would go
         grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + it.top * u, fw) }
         // the paper's row, to the clip's end
-        // the property rows: each selected one's band over the drawing, and the keys' diamonds (the
-        // selected ones tinted)
-        if (selRow >= 0) {
-            val drawing = tl.rows.getOrNull(selRow)?.cells?.firstOrNull { it.selected }
+        // the property rows, each block's under its row: each selected one's band over the frames it
+        // says, and the keys' diamonds (the selected ones tinted)
+        run {
             val pressed = grid?.keyPress
             keys.forEachIndexed { k, row ->
-                val y = rowY(selRow) + rowH + row.line.toInt() * z.keyRow * u
+                val place = tl.rows.indexOfFirst { it.index == row.block }.takeIf { it >= 0 } ?: tl.rows.size
+                val y = rowY(place) + rowH + row.line.toInt() * z.keyRow * u
+                val bandX = x(row.spanStart)
+                val bandW = cellWidth(row.spanLength, fw) * u
                 // a selected header's band on its line, in the secondary accent
-                if (row.headerSelected && drawing != null) {
-                    drawRoundRect(rgb(t.rowSecondary), Offset(x(drawing.start), y - z.keyRow * u), Size(cellWidth(drawing.length, fw) * u, (z.keyRow - 1) * u), CornerRadius(4 * u))
+                if (row.headerSelected) {
+                    drawRoundRect(rgb(t.rowSecondary), Offset(bandX, y - z.keyRow * u), Size(bandW, (z.keyRow - 1) * u), CornerRadius(4 * u))
                 }
-                if (row.selected && drawing != null) {
-                    drawRoundRect(rgb(t.accent3), Offset(x(drawing.start), y), Size(cellWidth(drawing.length, fw) * u, (z.keyRow - 1) * u), CornerRadius(4 * u))
+                if (row.selected) {
+                    drawRoundRect(rgb(t.accent3), Offset(bandX, y), Size(bandW, (z.keyRow - 1) * u), CornerRadius(4 * u))
                 }
                 for (f in row.keys) {
                     val c = Offset(x(f) + (fw - 1) * u / 2, y + z.keyRow * u / 2)

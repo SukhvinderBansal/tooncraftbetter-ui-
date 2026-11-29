@@ -1,19 +1,24 @@
-//! The editor's keyframes: the property rows keyframe mode shows under the selected row (each effect
-//! of the row and then of the layer, in their order, under a header with the effect's kind: its
-//! keyable settings, a rig's selected bone's while the bone tool is in hand; then the layer's own,
-//! under a header with its kind while it or its row has effects; with Settings' Only Show
-//! Properties of the Selected Effect, the layer's selected effect's alone), groups (Scale, a
-//! shadow's Offset, Control Points and each point) opened into their rows and closed again from the
-//! row's menu, selecting rows and keys (see [`select`]), Add Keyframe, Delete Keyframe and Delete
-//! Keyframes, the easing of the keys selected, and the opacity slider keying where keys are kept.
-//! The camera's and the paper's rows show their own (Position, Rotation, Scale; Color) under their
-//! effects', their keys counting the scene's frames from 0.
+//! The editor's keyframes: the property rows keyframe mode shows (each effect of the row and then
+//! of the layer, in their order, under a header with the effect's kind: its keyable settings, a
+//! rig's selected bone's while the bone tool is in hand; then the layer's own, under a header with
+//! its kind while it or its row has effects; with Settings' Only Show Properties of the Selected
+//! Effect, the layer's selected effect's alone), groups (Scale, a shadow's Offset, Control Points
+//! and each point) opened into their rows and closed again from the row's menu, selecting rows and
+//! keys (see [`select`]), Add Keyframe, Delete Keyframe and Delete Keyframes, the easing of the keys
+//! selected, and the opacity slider keying where keys are kept. The camera's, a transform layer's,
+//! a group of rows' and the paper's rows show their own (Position, Rotation, Scale, a group's
+//! Opacity; Color) under their effects', their keys counting the scene's frames from 0.
 //!
-//! Rows and keys are selected apart: a tap on a row's label selects it alone (on a selected row it
-//! opens the row's menu instead), as a tap on one of its keys does; the keys keep their selection
-//! through a label's tap. A tap on a header selects it and every row under it (again: the header's
-//! menu); a header is selected as a row is, so a swipe puts it alone among the selected or takes it
-//! out.
+//! The rows show in blocks, each under its timeline row (see [`blocks`]): the selected row's (and
+//! those selected beside it), or with Settings' Show Keyframes for: All Layers every row's.
+//!
+//! Rows are selected by what they are, across blocks, and apart from keys: a tap on a row's label
+//! selects it alone (on a selected row it opens the row's menu instead), as a tap on one of its
+//! keys does; the keys keep their selection through a label's tap. A tap on a header selects it and
+//! every row under it (again: the header's menu); a header is selected as a row is, so a swipe puts
+//! it alone among the selected or takes it out. A tap or swipe in another row's block selects that
+//! row first; the rows selected stay selected while another row is. Keys are selected in the
+//! selected row's block only.
 //! Add Keyframe keys every selected row at the current frame; Delete Keyframe takes each selected
 //! row's selected keys (a row without any: its key at the current frame); the easing popover shows
 //! the first selected key's curve and sets every selected key's (a selected row without any: its key
@@ -39,23 +44,28 @@ use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path_layer;
 
 use super::Editor;
-use super::bone_tool::{RigHost, bone_value};
+use super::bone_tool::{PropertyRows, RigHost, bone_value};
 
+mod blocks;
 mod select;
 mod swipe;
 
 #[cfg(test)]
+mod all_tests;
+#[cfg(test)]
 mod rows_tests;
 
+pub(crate) use blocks::{HomeOf, KeyHome};
 pub(crate) use select::{CopiedKeys, KeyDrag};
 pub use select::{KeyMenuAction, key_menu_action_label};
 pub(crate) use swipe::LabelPress;
 pub use swipe::{KeyLabelRelease, KeyLabelSlide};
 
 /// A property row: its label, the channels it stands for, the effect whose keys they are (none: the
-/// layer's own, or the camera's), the header shown above it (on a section's first row), the group
-/// it stands for when it opens, the open group it came from, whose keys they are (the effect's, else
-/// the shown layer's or the camera's id) and the header its section shows (none: no header).
+/// home's own), the header shown above it (on a section's first row), the group it stands for when
+/// it opens, the open group it came from, whose keys they are (the effect's, else the shown layer's,
+/// the row's or the paper's clip's id), the header its section shows (none: no header), its block's
+/// home and the id of the timeline row it shows under.
 struct KeySpec {
     label: String,
     channels: Vec<String>,
@@ -65,18 +75,54 @@ struct KeySpec {
     parent: Option<KeyGroup>,
     owner: Option<Id>,
     section: Option<String>,
+    home: KeyHome,
+    row_id: Id,
+}
+
+/// Where a block's rows go: its home and the id of the timeline row it shows under.
+#[derive(Clone, Copy)]
+struct BlockAt {
+    home: KeyHome,
+    row_id: Id,
 }
 
 impl KeySpec {
-    /// A row of `owner`'s keys in a section headed `section`, standing for `channels`.
+    /// A row of `owner`'s keys in a section headed `section`, standing for `channels`, in block `at`.
     fn plain(
         label: String,
         channels: Vec<String>,
         rig: Option<RigHost>,
         owner: Option<Id>,
         section: &Option<String>,
+        at: BlockAt,
     ) -> Self {
-        KeySpec { label, channels, rig, header: None, group: None, parent: None, owner, section: section.clone() }
+        KeySpec {
+            label,
+            channels,
+            rig,
+            header: None,
+            group: None,
+            parent: None,
+            owner,
+            section: section.clone(),
+            home: at.home,
+            row_id: at.row_id,
+        }
+    }
+
+    /// The row as the selection keeps it.
+    fn pick(&self) -> RowPick {
+        (self.row_id, self.track())
+    }
+
+    /// Its section's header as the selection keeps it.
+    fn header_pick(&self) -> RowPick {
+        (self.row_id, KeyTrack::header(self.owner))
+    }
+
+    /// Whose keys it shows: its home and the effect.
+    fn keys_box(&self) -> KeysBox {
+        (self.home, self.rig)
     }
 
     /// What the row is, for hiding and for following it as rows come and go: whose keys and its
@@ -117,6 +163,13 @@ impl KeyTrack {
         KeyTrack { owner, id: HEADER_TRACK.to_owned() }
     }
 }
+
+/// A property row (or a section's header, by [`HEADER_TRACK`]) as the selection keeps it: the id
+/// of the timeline row it shows under and what it is there.
+pub(super) type RowPick = (Id, KeyTrack);
+
+/// Whose keys a row shows: its block's home and the effect (none: the home's own).
+pub(super) type KeysBox = (KeyHome, Option<RigHost>);
 
 /// A group of property rows that can be opened: the timeline row it shows under, the effect or
 /// layer it belongs to, and its id there (`s`, `os`, `c`, `c,1,2` …).
@@ -229,11 +282,6 @@ fn transform_rows(take: usize, split: bool) -> Vec<(String, Vec<String>)> {
     rows
 }
 
-/// The camera's property rows: Position (or Position X and Y), Rotation and Scale.
-fn camera_key_rows(keys: Option<&Keyframes>) -> Vec<(String, Vec<String>)> {
-    transform_rows(3, keys.is_some_and(position_split))
-}
-
 /// The property rows `layer` shows, top to bottom: their names and the channels each stands for.
 /// A path layer adds Control Points and Corner Radius (one row each for all its points; an older
 /// file's whole-path keys as Control Points alone), Fill Color, Stroke Color, Stroke Width, Start
@@ -297,28 +345,36 @@ pub struct KeyRowInfo {
     pub header: Option<String>,
     /// Its header is selected.
     pub header_selected: bool,
-    /// The line it is on under the selected row, headers counted (a row is a line tall).
+    /// The timeline row its block shows under: its place among the scene's rows (the paper's: one
+    /// past the last).
+    pub block: u32,
+    /// The line it is on in its block, under its timeline row, headers counted (a row is a line
+    /// tall).
     pub line: u32,
-    /// Its "×" shows (it hides the row): on every row while there are two lines or more.
+    /// Its "×" shows (it hides the row): on every row while its block has two lines or more.
     pub closable: bool,
+    /// The frames its band covers while it is selected (and its header's band): its drawing's, or
+    /// the scene's for a row that shows itself.
+    pub span_start: u32,
+    pub span_length: u32,
 }
 
-/// The property rows and keys selected in keyframe mode.
+/// The property rows and keys selected in keyframe mode, by what they are (so they stay selected
+/// wherever they show, and while they don't).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct KeyPick {
-    /// The row tapped last (its label's menu acts on it), one of `rows`.
-    pub row: Option<usize>,
-    /// `row`'s header was tapped last (its menu acts on the header and every row under it).
+    /// The row tapped last (its label's menu acts on it), one of `rows`; a header's (`header`) one
+    /// of `headers`.
+    pub row: Option<RowPick>,
+    /// `row` is a header, tapped last (its menu acts on the header and every row under it).
     pub header: bool,
-    /// Every selected row (by place among the rows shown), while the timeline row they were
-    /// selected under (`rows_on`, its id) is the selected one.
-    pub rows: BTreeSet<usize>,
-    /// The rows whose header is selected (the first row of each such section), on the same terms.
-    pub headers: BTreeSet<usize>,
-    pub rows_on: Option<Id>,
+    /// Every selected row.
+    pub rows: BTreeSet<RowPick>,
+    /// Every selected header.
+    pub headers: BTreeSet<RowPick>,
     /// The selected keys: each its row and its frame as that row's keys count (from the drawing's
     /// first, 0).
-    pub keys: BTreeSet<(usize, i64)>,
+    pub keys: BTreeSet<(RowPick, i64)>,
     /// The timeline row and the current drawing (their ids) the keys were selected on: on another,
     /// none are. Another timeline row selected lets them go.
     pub of: Option<(Option<Id>, Option<Id>)>,
@@ -424,33 +480,6 @@ impl Editor {
         self.first_frame_key = first_frame;
     }
 
-    /// The selected drawing layer and its drawing's first frame.
-    fn keyed_layer(&self) -> Option<(&DrawingLayer, u32)> {
-        if self.camera_selected() {
-            return None;
-        }
-        let d = self.current_drawing()?;
-        Some((d.layers.get(self.selected_drawing_layer())?, d.start))
-    }
-
-    /// The selected row when it is the camera: its index (its keys count frames from the scene's
-    /// first, at 0).
-    fn keyed_camera(&self) -> Option<usize> {
-        self.camera_selected().then_some(self.layer)
-    }
-
-    /// The keys keyframe mode shows and the scene frame their 0 is.
-    fn keyed(&self) -> Option<(&Keyframes, u32)> {
-        if let Some(i) = self.keyed_camera() {
-            return Some((&self.clip()?.layers.get(i)?.keyframes, 1));
-        }
-        if self.paper_selected() {
-            return Some((&self.clip()?.paper.keyframes, 1));
-        }
-        let (l, start) = self.keyed_layer()?;
-        Some((&l.keyframes, start))
-    }
-
     /// Settings › General › Only Show Properties of the Selected Effect.
     pub fn set_only_selected_effect(&mut self, on: bool) {
         if self.only_selected_effect != on {
@@ -459,33 +488,39 @@ impl Editor {
         }
     }
 
-    /// The property rows of the selected layer of the current drawing (the plain four on an empty
-    /// frame), or of the camera: each effect of the row and then of the layer, in their order,
-    /// under a header with the effect's kind (a rig's: its selected bone's while the bone tool is
-    /// in hand; one without rows shows nothing), then the layer's own, headed with its kind while
-    /// it or its row has effects. With Only Show Properties of the Selected Effect on and the
-    /// layer's own effect selected, that effect's rows alone, unheaded. Open groups show their rows
-    /// in their place. Rows hidden under the selected timeline row are left out (a hidden group with
-    /// its rows, a hidden header with its section), and a section left without rows loses its header.
+    /// The property rows of every block shown, top to bottom (see [`Editor::key_homes`]).
     fn key_specs(&self) -> Vec<KeySpec> {
+        let bones = self.bone_key_specs();
         let mut out = Vec::new();
-        let hidden = self.key_hidden_here();
+        for home in self.key_homes() {
+            out.extend(self.block_specs(home, bones.as_ref()));
+        }
+        out
+    }
+
+    /// The property rows of the block at `home`: each effect of the row and then of the layer, in
+    /// their order, under a header with the effect's kind (a rig's: its selected bone's while the
+    /// bone tool is in hand, `bones`; one without rows shows nothing), then the home's own, headed
+    /// with its kind while it or its row has effects. With Only Show Properties of the Selected
+    /// Effect on and the home's own list holding the selected effect, that effect's rows alone,
+    /// unheaded. Open groups show their rows in their place. Rows hidden under the timeline row are
+    /// left out (a hidden group with its rows, a hidden header with its section), and a section left
+    /// without rows loses its header.
+    fn block_specs(&self, home: KeyHome, bones: Option<&(RigHost, PropertyRows)>) -> Vec<KeySpec> {
+        let mut out = Vec::new();
+        let Some(row_id) = self.home_row_id(home) else { return out };
+        let at = BlockAt { home, row_id };
+        let hidden = self.key_hidden_under(row_id);
         let hides = |owner: Option<Id>, section: &Option<String>| {
             section.is_some() && hidden.contains(&KeyTrack::header(owner))
         };
-        let camera = self.keyed_camera().is_some();
-        let paper = self.paper_selected();
-        let row_id = self.timeline_row_id();
-        let bones = self.bone_key_specs();
-        // the layer shown: the drawing layer, or the camera or the paper itself
-        let shown_list = camera || paper;
         let alone = self
             .effect_pick
             .filter(|_| self.only_selected_effect)
-            .filter(|id| self.effect_list(shown_list).is_some_and(|l| l.iter().any(|e| e.id == *id)));
+            .filter(|id| self.home_shown_effects(home).is_some_and(|l| l.iter().any(|e| e.id == *id)));
         let mut effects = false;
         for row in [true, false] {
-            for e in self.effect_list(row).into_iter().flatten() {
+            for e in self.home_effects(home, row).into_iter().flatten() {
                 effects = true;
                 if alone.is_some_and(|id| id != e.id) {
                     continue;
@@ -495,37 +530,48 @@ impl Editor {
                 if hides(Some(e.id), &section) {
                     continue;
                 }
-                match bones.as_ref().filter(|(h, _)| *h == host) {
+                match bones.filter(|(h, _)| *h == host) {
                     Some((_, rows)) => {
                         for (label, channels) in rows.iter().cloned() {
-                            out.push(KeySpec::plain(label, channels, Some(host), Some(e.id), &section));
+                            out.push(KeySpec::plain(label, channels, Some(host), Some(e.id), &section, at));
                         }
                     }
                     None => {
                         let entries = e.kind.timeline();
-                        self.push_entries(&mut out, &entries, Some(host), (row_id, e.id), (None, &section), &hidden);
+                        self.push_entries(&mut out, &entries, Some(host), (e.id, at), (None, &section), &hidden);
                     }
                 }
             }
         }
         if alone.is_none() {
-            let (own, kind, owner) = if camera {
-                (camera_key_rows(self.keyed().map(|(k, _)| k)), "Camera Layer", row_id)
-            } else if paper {
-                let colour = vec![PAPER_COLOUR.to_owned()];
-                (vec![("Color".to_owned(), colour)], "Background Layer", row_id)
-            } else {
-                let l = self.keyed_layer().map(|(l, _)| l);
-                (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
+            let (own, kind, owner) = match home.of {
+                HomeOf::Row => {
+                    let r = self.home_row(home);
+                    let split = r.is_some_and(|r| position_split(&r.keyframes));
+                    match r {
+                        Some(r) if r.is_group() => (transform_rows(KEY_ROWS.len(), split), "Group Layer", Some(row_id)),
+                        Some(r) if r.is_transform_layer() => {
+                            (transform_rows(3, split), "Transform Layer", Some(row_id))
+                        }
+                        _ => (transform_rows(3, split), "Camera Layer", Some(row_id)),
+                    }
+                }
+                HomeOf::Paper => {
+                    (vec![("Color".to_owned(), vec![PAPER_COLOUR.to_owned()])], "Background Layer", Some(row_id))
+                }
+                HomeOf::Layer { .. } => {
+                    let l = self.home_layer(home).map(|(l, _)| l);
+                    (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
+                }
             };
             let section = effects.then(|| kind.to_owned());
             if !hides(owner, &section) {
                 for (label, channels) in own {
                     match owner.filter(|_| label == "Scale" && channels.len() == 2) {
                         Some(id) => {
-                            self.push_entries(&mut out, &[scale_group()], None, (row_id, id), (None, &section), &hidden)
+                            self.push_entries(&mut out, &[scale_group()], None, (id, at), (None, &section), &hidden)
                         }
-                        None => out.push(KeySpec::plain(label, channels, None, owner, &section)),
+                        None => out.push(KeySpec::plain(label, channels, None, owner, &section, at)),
                     }
                 }
             }
@@ -540,21 +586,21 @@ impl Editor {
         out
     }
 
-    /// The rows hidden under the selected timeline row.
-    fn key_hidden_here(&self) -> BTreeSet<KeyTrack> {
-        self.timeline_row_id().and_then(|id| self.key_hidden.get(&id)).cloned().unwrap_or_default()
+    /// The rows hidden under the timeline row with id `row`.
+    fn key_hidden_under(&self, row: Id) -> BTreeSet<KeyTrack> {
+        self.key_hidden.get(&row).cloned().unwrap_or_default()
     }
 
-    /// Adds the rows of `entries` (an effect's, `rig`, or the layer's own) to `out`: a group that
-    /// is open (under timeline row `row`, belonging to `owner`) as its own rows, else one row; each
-    /// row from an open group knowing it as its `parent`; in the section headed `section`. A group
-    /// `hidden` holds is left out with what it holds.
+    /// Adds the rows of `entries` (an effect's, `rig`, or the home's own) to `out`: a group that is
+    /// open (under the block's timeline row, belonging to `owner`) as its own rows, else one row;
+    /// each row from an open group knowing it as its `parent`; in the section headed `section`, in
+    /// block `at`. A group `hidden` holds is left out with what it holds.
     fn push_entries(
         &self,
         out: &mut Vec<KeySpec>,
         entries: &[TimelineEntry],
         rig: Option<RigHost>,
-        (row, owner): (Option<Id>, Id),
+        (owner, at): (Id, BlockAt),
         (parent, section): (Option<KeyGroup>, &Option<String>),
         hidden: &BTreeSet<KeyTrack>,
     ) {
@@ -562,9 +608,9 @@ impl Editor {
             if e.opens() && hidden.contains(&KeyTrack { owner: Some(owner), id: e.id.clone() }) {
                 continue;
             }
-            let group = row.filter(|_| e.opens()).map(|row| KeyGroup { row, owner, id: e.id.clone() });
+            let group = e.opens().then(|| KeyGroup { row: at.row_id, owner, id: e.id.clone() });
             if let Some(g) = group.as_ref().filter(|g| self.key_groups_open.contains(*g)) {
-                self.push_entries(out, &e.children, rig, (row, owner), (Some(g.clone()), section), hidden);
+                self.push_entries(out, &e.children, rig, (owner, at), (Some(g.clone()), section), hidden);
                 continue;
             }
             out.push(KeySpec {
@@ -576,100 +622,91 @@ impl Editor {
                 parent: parent.clone(),
                 owner: Some(owner),
                 section: section.clone(),
+                home: at.home,
+                row_id: at.row_id,
             });
         }
     }
 
-    /// The effect `host` names.
-    fn effect_of(&self, host: RigHost) -> Option<&tooncraft_engine::effects::Effect> {
-        self.effect_list(host.row)?.iter().find(|e| e.id == host.effect)
+    /// The effect `host` names on `home`.
+    fn effect_of(&self, home: KeyHome, host: RigHost) -> Option<&tooncraft_engine::effects::Effect> {
+        self.home_effects(home, host.row)?.iter().find(|e| e.id == host.effect)
     }
 
-    /// The keys of a row's channels (the effect's, else those keyframe mode shows) and the scene
-    /// frame their 0 is.
-    fn keys_of(&self, rig: Option<RigHost>) -> Option<(&Keyframes, u32)> {
-        let Some(host) = rig else { return self.keyed() };
-        let start = if host.row { 1 } else { self.current_drawing()?.start };
-        Some((&self.effect_of(host)?.keyframes, start))
+    /// The keys of a container (an effect's on the home, else the home's own) and the scene frame
+    /// their 0 is.
+    fn keys_of(&self, (home, rig): KeysBox) -> Option<(&Keyframes, u32)> {
+        let Some(host) = rig else { return self.home_keys(home) };
+        Some((&self.effect_of(home, host)?.keyframes, self.home_start(home, rig)?))
     }
 
-    /// The current frame as a row's keys count it.
-    fn local_of(&self, rig: Option<RigHost>) -> Option<i64> {
-        match rig {
-            Some(host) => Some(self.effect_frame(host.row)),
-            None => self.keyed_local(),
-        }
-    }
-
-    /// Runs `f` on a row's keys (with the value of a channel at a frame there): the effect's (a
-    /// bone's value where a channel has no keys its rest value, a point's its plain place), else
-    /// those keyframe mode shows (the camera's, or the selected layer's of the current drawing). No
-    /// undo step; whether it changed them.
+    /// Runs `f` on a container's keys (with the value of a channel at a frame there): an effect's
+    /// (a bone's value where a channel has no keys its rest value, a point's its plain place), else
+    /// the home's own (a row's or the paper's, or a drawing layer's). No undo step; whether it
+    /// changed them.
     fn change_keys_of(
         &mut self,
-        rig: Option<RigHost>,
+        (home, rig): KeysBox,
         f: &mut dyn FnMut(&mut Keyframes, &ValueAt<'_>) -> bool,
     ) -> bool {
         if let Some(host) = rig {
-            let Some(kind) = self.effect_of(host).map(|e| e.kind.clone()) else { return false };
+            let Some(kind) = self.effect_of(home, host).map(|e| e.kind.clone()) else { return false };
             let value = move |k: &Keyframes, c: &str, local: i64| match &kind {
                 EffectKind::Bones(bones) => bone_value(bones, k, c, local),
                 other => other.keyed(k, local).channel_value(c),
             };
-            let Some(x) = self.effect_list_mut(host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect))
+            let Some(x) =
+                self.home_effects_mut(home, host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect))
             else {
                 return false;
             };
             return f(&mut x.keyframes, &value);
         }
-        if let Some(i) = self.keyed_camera() {
-            let Some(r) = self.clip_mut().and_then(|c| c.layers.get_mut(i)) else { return false };
-            let t = r.transform;
-            return f(&mut r.keyframes, &|k: &Keyframes, c: &str, local: i64| value_of(&t, 1.0, k, c, local));
+        match home.of {
+            HomeOf::Row => {
+                let Some(r) = self.clip_mut().and_then(|c| c.layers.get_mut(home.row)) else { return false };
+                let t = r.transform;
+                // a group of rows keys its opacity too
+                let opacity = if r.is_group() { r.opacity } else { 1.0 };
+                f(&mut r.keyframes, &|k: &Keyframes, c: &str, local: i64| value_of(&t, opacity, k, c, local))
+            }
+            HomeOf::Paper => {
+                let Some(clip) = self.clip_mut() else { return false };
+                let plain = clip.background;
+                f(&mut clip.paper.keyframes, &|k: &Keyframes, c: &str, local: i64| {
+                    super::paper::paper_value(k, c, local, plain)
+                })
+            }
+            HomeOf::Layer { .. } => {
+                let Some(l) = self.home_layer_mut(home) else { return false };
+                let probe = std::cell::RefCell::new(l.clone());
+                let mut keys = std::mem::take(&mut l.keyframes);
+                let changed = f(&mut keys, &|k: &Keyframes, c: &str, local: i64| {
+                    let mut probe = probe.borrow_mut();
+                    probe.keyframes = k.clone();
+                    value_at(&probe, c, local)
+                });
+                l.keyframes = keys;
+                redraw_path(l, changed);
+                changed
+            }
         }
-        if self.paper_selected() {
-            let Some(clip) = self.clip_mut() else { return false };
-            let plain = clip.background;
-            return f(&mut clip.paper.keyframes, &|k: &Keyframes, c: &str, local: i64| {
-                super::paper::paper_value(k, c, local, plain)
-            });
-        }
-        let index = self.selected_drawing_layer();
-        let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
-        let probe = std::cell::RefCell::new(l.clone());
-        let mut keys = std::mem::take(&mut l.keyframes);
-        let changed = f(&mut keys, &|k: &Keyframes, c: &str, local: i64| {
-            let mut probe = probe.borrow_mut();
-            probe.keyframes = k.clone();
-            value_at(&probe, c, local)
-        });
-        l.keyframes = keys;
-        redraw_path(l, changed);
-        changed
     }
 
-    /// As [`Editor::change_keys_of`] on each of `rigs`' keys in turn (`f` told whose), all one undo
-    /// step.
+    /// As [`Editor::change_keys_of`] on each of `boxes`' keys in turn (`f` told whose), all one
+    /// undo step.
     fn edit_rows_keys(
         &mut self,
-        rigs: &[Option<RigHost>],
-        mut f: impl FnMut(Option<RigHost>, &mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
+        boxes: &[KeysBox],
+        mut f: impl FnMut(KeysBox, &mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
     ) -> bool {
         self.step(|e| {
             let mut changed = false;
-            for &rig in rigs {
-                changed |= e.change_keys_of(rig, &mut |k, v| f(rig, k, v));
+            for &b in boxes {
+                changed |= e.change_keys_of(b, &mut |k, v| f(b, k, v));
             }
             changed
         })
-    }
-
-    /// The current frame as the keys keyframe mode shows count it.
-    fn keyed_local(&self) -> Option<i64> {
-        if self.keyed_camera().is_some() || self.paper_selected() {
-            return Some(i64::from(self.frame) - 1);
-        }
-        self.local_frame()
     }
 
     /// The current frame counted from the current drawing's first.
@@ -677,61 +714,70 @@ impl Editor {
         self.current_drawing().map(|d| i64::from(self.frame) - i64::from(d.start))
     }
 
-    /// Keyframe mode's property rows for the selected layer of the current drawing (none on an
-    /// empty frame). While a drag moves keys they show where they would land.
+    /// Keyframe mode's property rows, every block's, top to bottom (a block's rows under its
+    /// timeline row). While a drag moves keys they show where they would land.
     pub fn key_rows(&self) -> Vec<KeyRowInfo> {
-        if self.keyed().is_none() {
-            return Vec::new();
-        }
-        let picked = self.picked_keys();
-        let rows = self.picked_rows();
-        let headers = self.picked_headers();
+        let specs = self.key_specs();
+        let picked = self.picked_keys_in(&specs);
+        let rows = self.picked_rows_in(&specs);
+        let headers = self.picked_headers_in(&specs);
         let drag = self.key_drag_now();
-        let mut line = 0;
-        let mut out: Vec<KeyRowInfo> = self
-            .key_specs()
-            .into_iter()
-            .enumerate()
-            .map(|(i, KeySpec { label, channels, rig, header, .. })| {
-                line += u32::from(header.is_some());
-                let at = line;
-                line += 1;
-                let shown = self.keys_of(rig);
-                let start = shown.map_or(1, |(_, s)| s);
-                let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
-                let mut locals: Vec<i64> = channels
-                    .iter()
-                    .filter_map(|c| shown.and_then(|(k, _)| k.channel(c)))
-                    .flat_map(|c| c.keys.iter().map(|k| k.frame))
-                    .collect();
-                // the keys a drag moves, where they would land (in place of keys there)
-                let (moved, shift) = drag.as_ref().map_or((Vec::new(), 0), |(keys, shift)| {
-                    (keys.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect::<Vec<i64>>(), *shift)
-                });
-                if shift != 0 && !moved.is_empty() {
-                    locals.retain(|l| !moved.contains(l) && !moved.iter().any(|m| m + shift == *l));
-                    locals.extend(moved.iter().map(|m| m + shift));
-                }
-                let mut keys: Vec<u32> = locals.into_iter().filter_map(clip_frame).collect();
-                keys.sort_unstable();
-                keys.dedup();
-                let mut picked: Vec<u32> = picked
-                    .iter()
-                    .filter(|(r, _)| *r == i)
-                    .map(|(_, l)| if moved.contains(l) { l + shift } else { *l })
-                    .filter_map(clip_frame)
-                    .collect();
-                picked.sort_unstable();
-                picked.dedup();
-                let header_selected = header.is_some() && headers.contains(&i);
-                let selected = rows.contains(&i);
-                KeyRowInfo { label, keys, selected, picked, header, header_selected, line: at, closable: false }
-            })
-            .collect();
-        // the "×" on every row while there are two lines or more
-        let closable = line >= 2;
+        let mut out: Vec<KeyRowInfo> = Vec::with_capacity(specs.len());
+        let (mut line, mut block) = (0, None);
+        for (i, spec) in specs.iter().enumerate() {
+            if block != Some(spec.home.row) {
+                (line, block) = (0, Some(spec.home.row));
+            }
+            line += u32::from(spec.header.is_some());
+            let at = line;
+            line += 1;
+            let shown = self.keys_of(spec.keys_box());
+            let start = shown.map_or(1, |(_, s)| s);
+            let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
+            let mut locals: Vec<i64> = spec
+                .channels
+                .iter()
+                .filter_map(|c| shown.and_then(|(k, _)| k.channel(c)))
+                .flat_map(|c| c.keys.iter().map(|k| k.frame))
+                .collect();
+            // the keys a drag moves, where they would land (in place of keys there)
+            let (moved, shift) = drag.as_ref().map_or((Vec::new(), 0), |(keys, shift)| {
+                (keys.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect::<Vec<i64>>(), *shift)
+            });
+            if shift != 0 && !moved.is_empty() {
+                locals.retain(|l| !moved.contains(l) && !moved.iter().any(|m| m + shift == *l));
+                locals.extend(moved.iter().map(|m| m + shift));
+            }
+            let mut keys: Vec<u32> = locals.into_iter().filter_map(clip_frame).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            let mut picked: Vec<u32> = picked
+                .iter()
+                .filter(|(r, _)| *r == i)
+                .map(|(_, l)| if moved.contains(l) { l + shift } else { *l })
+                .filter_map(clip_frame)
+                .collect();
+            picked.sort_unstable();
+            picked.dedup();
+            let (span_start, span_length) = self.home_span(spec.home);
+            out.push(KeyRowInfo {
+                label: spec.label.clone(),
+                keys,
+                selected: rows.contains(&i),
+                picked,
+                header: spec.header.clone(),
+                header_selected: spec.header.is_some() && headers.contains(&i),
+                block: spec.home.row as u32,
+                line: at,
+                closable: false,
+                span_start,
+                span_length,
+            });
+        }
+        // the "×" on every row of a block of two lines or more
+        let lines = self.key_block_lines();
         for r in &mut out {
-            r.closable = closable;
+            r.closable = lines.iter().any(|(b, n)| *b as u32 == r.block && *n >= 2);
         }
         out
     }
@@ -741,116 +787,183 @@ impl Editor {
         self.row_id_at(self.layer)
     }
 
-    /// The selected keys, as long as they were selected on the selected row and the current drawing.
+    /// The selected keys among `specs` (by place), as long as they were selected on the selected
+    /// row and the current drawing: in its block only.
+    fn picked_keys_in(&self, specs: &[KeySpec]) -> BTreeSet<(usize, i64)> {
+        if self.key_pick.of != Some((self.timeline_row_id(), self.current_drawing_id())) {
+            return BTreeSet::new();
+        }
+        let mut out = BTreeSet::new();
+        for (i, s) in specs.iter().enumerate().filter(|(_, s)| s.home.row == self.layer) {
+            let pick = s.pick();
+            out.extend(self.key_pick.keys.iter().filter(|(p, _)| *p == pick).map(|(_, l)| (i, *l)));
+        }
+        out
+    }
+
+    /// The selected rows among `specs`, by place.
+    fn picked_rows_in(&self, specs: &[KeySpec]) -> BTreeSet<usize> {
+        specs.iter().enumerate().filter(|(_, s)| self.key_pick.rows.contains(&s.pick())).map(|(i, _)| i).collect()
+    }
+
+    /// The rows among `specs` whose header is selected, by place.
+    fn picked_headers_in(&self, specs: &[KeySpec]) -> BTreeSet<usize> {
+        specs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.header.is_some() && self.key_pick.headers.contains(&s.header_pick()))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The row (or the row under the header) tapped last among `specs`, while it shows.
+    fn tapped_in(&self, specs: &[KeySpec]) -> Option<usize> {
+        let want = self.key_pick.row.as_ref()?;
+        specs.iter().position(|s| {
+            if self.key_pick.header { s.header.is_some() && s.header_pick() == *want } else { s.pick() == *want }
+        })
+    }
+
+    /// The selected keys shown (by row place and frame as the row counts it), as long as they
+    /// were selected on the selected row and the current drawing.
     pub(super) fn picked_keys(&self) -> BTreeSet<(usize, i64)> {
-        if self.key_pick.of == Some((self.timeline_row_id(), self.current_drawing_id())) {
-            self.key_pick.keys.clone()
-        } else {
-            BTreeSet::new()
-        }
+        self.picked_keys_in(&self.key_specs())
     }
 
-    /// The selected property rows, as long as they were selected under the selected timeline row.
+    /// The selected property rows that show, by place.
     pub(super) fn picked_rows(&self) -> BTreeSet<usize> {
-        if self.key_pick.rows_on.is_some() && self.key_pick.rows_on == self.timeline_row_id() {
-            self.key_pick.rows.clone()
-        } else {
-            BTreeSet::new()
-        }
+        self.picked_rows_in(&self.key_specs())
     }
 
-    /// The property rows whose header is selected, as long as they were selected under the selected
-    /// timeline row.
-    pub(super) fn picked_headers(&self) -> BTreeSet<usize> {
-        if self.key_pick.rows_on.is_some() && self.key_pick.rows_on == self.timeline_row_id() {
-            self.key_pick.headers.clone()
-        } else {
-            BTreeSet::new()
-        }
+    /// The property row (or the row under the header) tapped last, by place, while it shows.
+    pub(crate) fn tapped_key_row(&self) -> Option<usize> {
+        self.tapped_in(&self.key_specs())
     }
 
-    /// Selects property rows `rows` (under the selected timeline row) and no header, `row` the one
-    /// tapped last.
+    /// Selects property rows `rows` (by place) and no header, `row` the one tapped last.
     pub(super) fn set_picked_rows(&mut self, row: Option<usize>, rows: BTreeSet<usize>) {
-        self.key_pick.row = row;
+        let specs = self.key_specs();
+        self.key_pick.row = row.and_then(|r| specs.get(r)).map(KeySpec::pick);
         self.key_pick.header = false;
-        self.key_pick.rows = rows;
+        self.key_pick.rows = rows.iter().filter_map(|r| specs.get(*r)).map(KeySpec::pick).collect();
         self.key_pick.headers.clear();
-        self.key_pick.rows_on = self.timeline_row_id();
     }
 
-    /// Selects `keys` (on the selected row and the current drawing).
+    /// Selects `keys` (rows by place; on the selected row and the current drawing).
     pub(super) fn set_picked_keys(&mut self, keys: BTreeSet<(usize, i64)>) {
+        let specs = self.key_specs();
         self.key_pick.of = Some((self.timeline_row_id(), self.current_drawing_id()));
-        self.key_pick.keys = keys;
+        self.key_pick.keys = keys.iter().filter_map(|(r, l)| specs.get(*r).map(|s| (s.pick(), *l))).collect();
     }
 
-    /// The selected rows that are shown, with what they stand for.
+    /// The selected rows that show, with what they stand for.
     fn picked_specs(&self) -> Vec<(usize, KeySpec)> {
-        let rows = self.picked_rows();
-        self.key_specs().into_iter().enumerate().filter(|(i, _)| rows.contains(i)).collect()
+        let specs = self.key_specs();
+        let rows = self.picked_rows_in(&specs);
+        specs.into_iter().enumerate().filter(|(i, _)| rows.contains(i)).collect()
     }
 
     /// How many keys the rows shown keep, every effect's counted.
     pub(super) fn keys_total(&self) -> usize {
-        rigs_of(&self.key_specs())
+        boxes_of(&self.key_specs())
             .into_iter()
-            .filter_map(|rig| self.keys_of(rig))
+            .filter_map(|b| self.keys_of(b))
             .map(|(k, _)| k.channels.iter().map(|c| c.keys.len()).sum::<usize>())
             .sum()
     }
 
-    /// How many lines keyframe mode's rows take under the selected row, their headers counted.
+    /// How many lines each block takes under its timeline row (its place), headers counted, top
+    /// to bottom.
+    pub(crate) fn key_block_lines(&self) -> Vec<(usize, u32)> {
+        let mut out: Vec<(usize, u32)> = Vec::new();
+        for s in self.key_specs() {
+            let add = 1 + u32::from(s.header.is_some());
+            match out.last_mut() {
+                Some((row, n)) if *row == s.home.row => *n += add,
+                _ => out.push((s.home.row, add)),
+            }
+        }
+        out
+    }
+
+    /// How many lines keyframe mode's rows take under their timeline rows, every block's, their
+    /// headers counted.
     pub fn key_lines(&self) -> u32 {
-        self.key_rows().last().map_or(0, |r| r.line + 1)
+        self.key_block_lines().iter().map(|(_, n)| n).sum()
+    }
+
+    /// Keyframe mode's selected property rows and headers let go (a tap on the frames grid's cells
+    /// does), the keys staying.
+    pub(crate) fn let_key_rows_go(&mut self) {
+        let p = &mut self.key_pick;
+        if p.rows.is_empty() && p.headers.is_empty() && p.row.is_none() {
+            return;
+        }
+        p.rows.clear();
+        p.headers.clear();
+        (p.row, p.header, p.menu) = (None, false, None);
+        self.changed();
+    }
+
+    /// Selects `pick` as a tap on its row does: kept with the others when it is selected already,
+    /// else alone (the headers let go). Whether the selected rows changed.
+    fn take_row_tap(&mut self, pick: RowPick) -> bool {
+        let p = &mut self.key_pick;
+        p.header = false;
+        if p.rows.contains(&pick) {
+            p.row = Some(pick);
+            return false;
+        }
+        p.row = Some(pick.clone());
+        p.rows = BTreeSet::from([pick]);
+        p.headers.clear();
+        true
     }
 
     /// A tap on property row `row`'s label: a row not selected becomes the only one selected (the
-    /// keys kept); on a selected row its menu is due (true).
+    /// keys kept); on a selected row its menu is due (true). A row of another timeline row's block
+    /// selects that timeline row first.
     pub fn tap_key_row(&mut self, row: usize) -> bool {
-        if row >= self.key_specs().len() {
-            return false;
-        }
-        let due = self.picked_rows().contains(&row);
-        if due {
-            self.key_pick.row = Some(row);
-            self.key_pick.header = false;
-        } else {
-            self.key_row_step(row);
-        }
+        let Some((pick, home)) = self.key_specs().get(row).map(|s| (s.pick(), s.home)) else { return false };
+        let due = self.key_pick.rows.contains(&pick);
+        self.select_home_row(home);
+        self.take_row_tap(pick);
         self.changed();
-        due
+        due && self.tapped_key_row().is_some()
     }
 
     /// A tap on the header over property row `row`: it and every row under it become the selected
-    /// ones (the keys kept); on a selected header its menu is due (true), the selection kept.
+    /// ones (the keys kept); on a selected header its menu is due (true), the selection kept. In
+    /// another timeline row's block, that timeline row is selected first.
     pub fn tap_key_header(&mut self, row: usize) -> bool {
         let specs = self.key_specs();
-        let Some(owner) = specs.get(row).filter(|s| s.header.is_some()).map(|s| s.owner) else { return false };
-        let due = self.picked_headers().contains(&row);
+        let Some(spec) = specs.get(row).filter(|s| s.header.is_some()) else { return false };
+        let (pick, owner, home, row_id) = (spec.header_pick(), spec.owner, spec.home, spec.row_id);
+        let due = self.key_pick.headers.contains(&pick);
         if !due {
-            let under: BTreeSet<usize> =
-                specs.iter().enumerate().filter(|(_, s)| s.owner == owner).map(|(i, _)| i).collect();
-            self.set_picked_rows(Some(row), under);
-            self.key_pick.headers.insert(row);
+            self.key_pick.rows =
+                specs.iter().filter(|s| s.row_id == row_id && s.owner == owner).map(KeySpec::pick).collect();
+            self.key_pick.headers = BTreeSet::from([pick.clone()]);
         }
-        self.key_pick.row = Some(row);
+        self.select_home_row(home);
+        self.key_pick.row = Some(pick);
         self.key_pick.header = true;
         self.changed();
-        due
+        due && self.tapped_key_row().is_some()
     }
 
     /// What the row's menu offers (the row or header tapped last), in its groups: Hide, Show All
-    /// Properties while rows are hidden under the timeline row, then on a row Expand X and Y on a
+    /// Properties while rows are hidden under its timeline row, then on a row Expand X and Y on a
     /// Position, Collapse X and Y on Position X or Y while they can be one again, else Collapse
     /// Property Group on a row from an open group and Expand Property Group on a group's row; Copy,
     /// and Paste while copied keys fit a selected row; Delete Keyframes.
     pub fn key_row_menu(&self) -> Vec<Vec<KeyRowAction>> {
-        let Some(spec) = self.key_pick.row.and_then(|r| self.key_specs().into_iter().nth(r)) else {
+        let specs = self.key_specs();
+        let Some(spec) = self.tapped_in(&specs).and_then(|r| specs.get(r)) else {
             return Vec::new();
         };
         let mut first = vec![KeyRowAction::Hide];
-        if !self.key_hidden_here().is_empty() {
+        if !self.key_hidden_under(spec.row_id).is_empty() {
             first.push(KeyRowAction::ShowAllProperties);
         }
         if !self.key_pick.header {
@@ -858,7 +971,7 @@ impl Editor {
             match spec.channels.as_slice() {
                 [c] if own && c == keyframes::POSITION => first.push(KeyRowAction::ExpandXY),
                 [c] if own && (c == keyframes::POSITION_X || c == keyframes::POSITION_Y) => {
-                    if self.can_collapse_xy() {
+                    if self.can_collapse_xy(spec.home) {
                         first.push(KeyRowAction::CollapseXY);
                     }
                 }
@@ -873,7 +986,7 @@ impl Editor {
             }
             // a path layer's keys of whole paths (an older file's)
             let legacy = spec.channels.len() == 1 && spec.channels.iter().all(|c| c == path_layer::LEGACY_PATH);
-            if own && legacy && self.keyed_layer().is_some_and(|(l, _)| l.is_path()) {
+            if own && legacy && self.home_layer(spec.home).is_some_and(|(l, _)| l.is_path()) {
                 first.push(KeyRowAction::MigrateLegacyKeyframes);
             }
         }
@@ -890,16 +1003,17 @@ impl Editor {
     /// every key of every selected row; Paste and Delete Keyframes (every key of every selected row)
     /// are one undo step each.
     pub fn key_row_action(&mut self, action: KeyRowAction) -> bool {
-        let Some(row) = self.key_pick.row else { return false };
-        let Some(spec) = self.key_specs().into_iter().nth(row) else { return false };
+        let specs = self.key_specs();
+        let Some(row) = self.tapped_in(&specs) else { return false };
+        let Some(spec) = specs.into_iter().nth(row) else { return false };
         match action {
             KeyRowAction::Hide => {
                 let track = if self.key_pick.header { KeyTrack::header(spec.owner) } else { spec.track() };
-                self.hide_key_track(track)
+                self.hide_key_track(spec.row_id, track)
             }
-            KeyRowAction::ShowAllProperties => self.show_all_key_rows(),
-            KeyRowAction::ExpandXY => self.expand_xy(),
-            KeyRowAction::CollapseXY => self.collapse_xy(),
+            KeyRowAction::ShowAllProperties => self.show_all_key_rows_of(spec.home.row),
+            KeyRowAction::ExpandXY => self.expand_xy(spec.home),
+            KeyRowAction::CollapseXY => self.collapse_xy(spec.home),
             KeyRowAction::ExpandGroup => {
                 let Some(g) = spec.group else { return false };
                 self.key_groups_open.insert(g);
@@ -923,9 +1037,9 @@ impl Editor {
             KeyRowAction::Paste => self.paste_keys(None),
             KeyRowAction::DeleteKeyframes => {
                 let specs = self.picked_specs();
-                let done = self.edit_rows_keys(&rigs_of_picked(&specs), |rig, keys, _| {
+                let done = self.edit_rows_keys(&boxes_of_picked(&specs), |b, keys, _| {
                     let gone: Vec<&String> =
-                        specs.iter().filter(|(_, s)| s.rig == rig).flat_map(|(_, s)| &s.channels).collect();
+                        specs.iter().filter(|(_, s)| s.keys_box() == b).flat_map(|(_, s)| &s.channels).collect();
                     let mut changed = false;
                     for c in keys.channels.iter_mut().filter(|c| gone.contains(&&c.id)) {
                         changed |= !c.keys.is_empty();
@@ -941,7 +1055,7 @@ impl Editor {
                 done
             }
             KeyRowAction::MigrateLegacyKeyframes => {
-                self.migrate_asking = true;
+                self.migrate_asking = Some(spec.home);
                 self.changed();
                 true
             }
@@ -950,23 +1064,20 @@ impl Editor {
 
     /// Whether Migrate Legacy Keyframes is asking first.
     pub fn migrate_prompt(&self) -> bool {
-        self.migrate_asking
+        self.migrate_asking.is_some()
     }
 
-    /// Migrate Legacy Keyframes answered: going ahead, the selected path layer's keys of whole
-    /// paths become keys of each of its points (see [`path_layer::migrate_legacy`]), one undo step.
-    /// Whether they did.
+    /// Migrate Legacy Keyframes answered: going ahead, the path layer's keys of whole paths (the
+    /// one whose row's menu asked) become keys of each of its points (see
+    /// [`path_layer::migrate_legacy`]), one undo step. Whether they did.
     pub fn answer_migrate_prompt(&mut self, go: bool) -> bool {
-        if !std::mem::take(&mut self.migrate_asking) {
-            return false;
-        }
+        let Some(home) = self.migrate_asking.take() else { return false };
         self.changed();
         if !go {
             return false;
         }
-        let k = self.selected_drawing_layer();
         self.step(|e| {
-            let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(k)) else { return false };
+            let Some(l) = e.home_layer_mut(home) else { return false };
             let Some(art) = l.path.clone() else { return false };
             if !path_layer::migrate_legacy(&mut l.keyframes, &art) {
                 return false;
@@ -987,18 +1098,25 @@ impl Editor {
 
     /// The "×" of property row `row`: the row hidden. Whether it was shown.
     pub fn hide_key_row(&mut self, row: usize) -> bool {
-        let Some(track) = self.key_specs().get(row).map(KeySpec::track) else { return false };
-        self.hide_key_track(track)
+        let Some((row_id, track)) = self.key_specs().get(row).map(|s| (s.row_id, s.track())) else { return false };
+        self.hide_key_track(row_id, track)
     }
 
-    /// Hides `track` under the selected timeline row (it leaves the selection; the others stay).
-    fn hide_key_track(&mut self, track: KeyTrack) -> bool {
-        let Some(at) = self.timeline_row_id() else { return false };
-        let before = self.key_tracks();
-        if !self.key_hidden.entry(at).or_default().insert(track) {
+    /// Hides `track` under the timeline row with id `row` (it leaves the selection; the others
+    /// stay).
+    fn hide_key_track(&mut self, row: Id, track: KeyTrack) -> bool {
+        if !self.key_hidden.entry(row).or_default().insert(track.clone()) {
             return false;
         }
-        self.follow_key_rows(&before);
+        let pick = (row, track);
+        let p = &mut self.key_pick;
+        p.rows.remove(&pick);
+        p.headers.remove(&pick);
+        p.keys.retain(|(k, _)| *k != pick);
+        if p.row.as_ref() == Some(&pick) {
+            (p.row, p.header) = (None, false);
+        }
+        p.menu = None;
         self.changed();
         true
     }
@@ -1009,14 +1127,13 @@ impl Editor {
     }
 
     /// The row menu's Show All Properties: every property row hidden under timeline row `index`
-    /// shown again (the selection following).
+    /// shown again.
     pub(crate) fn show_all_key_rows_of(&mut self, index: usize) -> bool {
         let Some(row) = self.row_id_at(index) else { return false };
-        let before = self.key_tracks();
         if self.key_hidden.remove(&row).is_none_or(|h| h.is_empty()) {
             return false;
         }
-        self.follow_key_rows(&before);
+        self.key_pick.menu = None;
         self.changed();
         true
     }
@@ -1068,39 +1185,10 @@ impl Editor {
             .collect();
     }
 
-    /// What each property row shown is, in their order.
-    pub(super) fn key_tracks(&self) -> Vec<KeyTrack> {
-        self.key_specs().iter().map(KeySpec::track).collect()
-    }
-
-    /// The rows and keys selected when the rows shown were `before` follow their rows to where
-    /// they show now (those no longer shown let go).
-    pub(super) fn follow_key_rows(&mut self, before: &[KeyTrack]) {
-        let now = self.key_tracks();
-        if now == before {
-            return;
-        }
-        let to = |i: usize| before.get(i).and_then(|t| now.iter().position(|n| n == t));
-        // a header goes with its section, over that section's first row now
-        let specs = self.key_specs();
-        let header_to = |i: usize| {
-            let owner = before.get(i)?.owner;
-            specs.iter().position(|s| s.header.is_some() && s.owner == owner)
-        };
-        let p = &mut self.key_pick;
-        p.row = if p.header { p.row.and_then(header_to) } else { p.row.and_then(to) };
-        p.header &= p.row.is_some();
-        p.rows = p.rows.iter().filter_map(|r| to(*r)).collect();
-        p.headers = p.headers.iter().filter_map(|r| header_to(*r)).collect();
-        p.keys = p.keys.iter().filter_map(|(r, l)| to(*r).map(|r| (r, *l))).collect();
-        p.menu = None;
-    }
-
-    /// Whether the keys keyframe mode shows keep Position X and Position Y that can be one
-    /// Position again: both there, keeping numbers, their keys on the same frames with the same
-    /// easings.
-    fn can_collapse_xy(&self) -> bool {
-        let Some((keys, _)) = self.keyed() else { return false };
+    /// Whether `home`'s own keys keep Position X and Position Y that can be one Position again:
+    /// both there, keeping numbers, their keys on the same frames with the same easings.
+    fn can_collapse_xy(&self, home: KeyHome) -> bool {
+        let Some((keys, _)) = self.home_keys(home) else { return false };
         let find = |id: &str| keys.channels.iter().find(|c| c.id == id);
         let (Some(x), Some(y)) = (find(keyframes::POSITION_X), find(keyframes::POSITION_Y)) else { return false };
         x.kind == keyframes::FLOAT
@@ -1109,11 +1197,11 @@ impl Editor {
             && x.keys.iter().zip(&y.keys).all(|(a, b)| a.frame == b.frame && a.easing == b.easing)
     }
 
-    /// Expand X and Y: the Position's keys made Position X's and Position Y's (the same frames and
-    /// easings, the motion path's handles left out), both kept even without keys. One undo step;
-    /// Position X selected alone.
-    fn expand_xy(&mut self) -> bool {
-        let done = self.edit_rows_keys(&[None], |_, keys, _| {
+    /// Expand X and Y on `home`'s own keys: the Position's keys made Position X's and Position Y's
+    /// (the same frames and easings, the motion path's handles left out), both kept even without
+    /// keys. One undo step; Position X selected alone.
+    fn expand_xy(&mut self, home: KeyHome) -> bool {
+        let done = self.edit_rows_keys(&[(home, None)], |_, keys, _| {
             if position_split(keys) {
                 return false;
             }
@@ -1139,20 +1227,20 @@ impl Editor {
             true
         });
         if done {
-            let x = self.key_specs().iter().position(|s| s.rig.is_none() && s.channels == [keyframes::POSITION_X]);
+            let x = self.own_row_of(home, keyframes::POSITION_X);
             self.pick_key_row(x);
             self.keys_settled();
         }
         done
     }
 
-    /// Collapse X and Y: Position X's and Position Y's keys made the Position's again (each key a
-    /// point without handles). One undo step; Position selected alone.
-    fn collapse_xy(&mut self) -> bool {
-        if !self.can_collapse_xy() {
+    /// Collapse X and Y on `home`'s own keys: Position X's and Position Y's keys made the
+    /// Position's again (each key a point without handles). One undo step; Position selected alone.
+    fn collapse_xy(&mut self, home: KeyHome) -> bool {
+        if !self.can_collapse_xy(home) {
             return false;
         }
-        let done = self.edit_rows_keys(&[None], |_, keys, _| {
+        let done = self.edit_rows_keys(&[(home, None)], |_, keys, _| {
             let find = |id: &str| keys.channels.iter().find(|c| c.id == id).cloned();
             let (Some(x), Some(y)) = (find(keyframes::POSITION_X), find(keyframes::POSITION_Y)) else { return false };
             let at = keys
@@ -1173,45 +1261,57 @@ impl Editor {
             true
         });
         if done {
-            let p = self.key_specs().iter().position(|s| s.rig.is_none() && s.channels == [keyframes::POSITION]);
+            let p = self.own_row_of(home, keyframes::POSITION);
             self.pick_key_row(p);
             self.keys_settled();
         }
         done
     }
 
+    /// The place of `home`'s own row of channel `channel` alone, if it shows.
+    fn own_row_of(&self, home: KeyHome, channel: &str) -> Option<usize> {
+        self.key_specs().iter().position(|s| s.home == home && s.rig.is_none() && s.channels == [channel])
+    }
+
     /// Selects property row `row` alone (no key), or none.
     pub fn pick_key_row(&mut self, row: Option<usize>) {
-        let row = row.filter(|r| *r < self.key_specs().len());
-        let rows: BTreeSet<usize> = row.into_iter().collect();
-        let differs = self.key_pick.row != row
-            || self.key_pick.header
-            || self.picked_rows() != rows
-            || !self.picked_headers().is_empty();
-        if differs || !self.key_pick.keys.is_empty() {
-            self.set_picked_rows(row, rows);
-            self.key_pick.keys.clear();
+        let pick = row.and_then(|r| self.key_specs().into_iter().nth(r)).map(|s| s.pick());
+        let rows: BTreeSet<RowPick> = pick.iter().cloned().collect();
+        let p = &self.key_pick;
+        let differs = p.row != pick || p.header || p.rows != rows || !p.headers.is_empty();
+        if differs || !p.keys.is_empty() {
+            let p = &mut self.key_pick;
+            (p.row, p.header, p.rows) = (pick, false, rows);
+            p.headers.clear();
+            p.keys.clear();
             self.changed();
         }
     }
 
     /// Selects the key of row `row` on scene frame `frame` alone, with its row (and goes to that
-    /// frame).
+    /// frame; in another timeline row's block, that row selected first).
     pub fn pick_key(&mut self, row: usize, frame: u32) -> bool {
         let Some(local) = self.key_on(row, frame) else { return false };
+        let Some((pick, home)) = self.key_specs().get(row).map(|s| (s.pick(), s.home)) else { return false };
+        self.select_home_row(home);
         self.go_to_frame(frame);
+        self.keep_home_layer(home);
+        let Some(row) = self.key_specs().iter().position(|s| s.pick() == pick) else {
+            self.changed();
+            return false;
+        };
         self.set_picked_rows(Some(row), BTreeSet::from([row]));
         self.set_picked_keys(BTreeSet::from([(row, local)]));
         self.changed();
         true
     }
 
-    /// Whether a property row or a header is selected (the curves, Add Keyframe and Delete Keyframe
-    /// show). A header alone has no keys of its own: those act on nothing, the curves bring their
-    /// alert.
+    /// Whether a property row or a header is selected and shows (the curves, Add Keyframe and
+    /// Delete Keyframe show). A header alone has no keys of its own: those act on nothing, the
+    /// curves bring their alert.
     pub fn key_picked(&self) -> bool {
-        let n = self.key_specs().len();
-        self.picked_rows().iter().chain(&self.picked_headers()).any(|r| *r < n)
+        let specs = self.key_specs();
+        !self.picked_rows_in(&specs).is_empty() || !self.picked_headers_in(&specs).is_empty()
     }
 
     /// The curves button: true when the easing popover opens (a selected key's curve to show, or a
@@ -1241,17 +1341,19 @@ impl Editor {
         }
     }
 
-    /// Add Keyframe: a key on the current frame in every selected row's channels, holding the value
-    /// there. One undo step; the selected keys are let go (the layer has more).
+    /// Add Keyframe: a key on the current frame in every selected row's channels (in every block),
+    /// holding the value there; none in a row whose drawing the current frame is out of. One undo
+    /// step; the selected keys are let go (the layer has more).
     pub fn add_keyframe(&mut self) -> bool {
         let specs = self.picked_specs();
-        let rigs = rigs_of_picked(&specs);
-        let locals: Vec<(Option<RigHost>, Option<i64>)> = rigs.iter().map(|r| (*r, self.local_of(*r))).collect();
+        let boxes = boxes_of_picked(&specs);
+        let locals: Vec<(KeysBox, Option<i64>)> =
+            boxes.iter().map(|b| (*b, self.home_local_within(b.0, b.1))).collect();
         let (easing, first) = (self.default_easing.clone(), self.first_frame_key);
-        let done = self.edit_rows_keys(&rigs, |rig, keys, value_at| {
-            let Some(local) = locals.iter().find(|(r, _)| *r == rig).and_then(|(_, l)| *l) else { return false };
+        let done = self.edit_rows_keys(&boxes, |b, keys, value_at| {
+            let Some(local) = locals.iter().find(|(x, _)| *x == b).and_then(|(_, l)| *l) else { return false };
             let mut changed = false;
-            for c in specs.iter().filter(|(_, s)| s.rig == rig).flat_map(|(_, s)| &s.channels) {
+            for c in specs.iter().filter(|(_, s)| s.keys_box() == b).flat_map(|(_, s)| &s.channels) {
                 let Some(value) = value_at(keys, c, local) else { continue };
                 let had = keys.channel(c).and_then(|ch| ch.key_at(local)).is_some();
                 let base = first.then(|| value_at(keys, c, 0)).flatten();
@@ -1271,13 +1373,13 @@ impl Editor {
     /// current frame), from each of its channels. One undo step; the selected keys are let go.
     pub fn delete_keyframe(&mut self) -> bool {
         let specs = self.picked_specs();
-        let rigs = rigs_of_picked(&specs);
+        let boxes = boxes_of_picked(&specs);
         let picked = self.picked_keys();
-        let locals: Vec<(Option<RigHost>, Option<i64>)> = rigs.iter().map(|r| (*r, self.local_of(*r))).collect();
-        let done = self.edit_rows_keys(&rigs, |rig, keys, _| {
-            let local = locals.iter().find(|(r, _)| *r == rig).and_then(|(_, l)| *l);
+        let locals: Vec<(KeysBox, Option<i64>)> = boxes.iter().map(|b| (*b, self.home_local(b.0, b.1))).collect();
+        let done = self.edit_rows_keys(&boxes, |b, keys, _| {
+            let local = locals.iter().find(|(x, _)| *x == b).and_then(|(_, l)| *l);
             let mut changed = false;
-            for (i, spec) in specs.iter().filter(|(_, s)| s.rig == rig) {
+            for (i, spec) in specs.iter().filter(|(_, s)| s.keys_box() == b) {
                 let mine: Vec<i64> = picked.iter().filter(|(r, _)| r == i).map(|(_, l)| *l).collect();
                 let frames: Vec<i64> = if mine.is_empty() { local.into_iter().collect() } else { mine };
                 for ch in keys.channels.iter_mut().filter(|ch| spec.channels.contains(&ch.id)) {
@@ -1301,7 +1403,8 @@ impl Editor {
     pub fn move_picked_key(&mut self, to: u32) -> bool {
         let picked: Vec<(usize, i64)> = self.picked_keys().into_iter().collect();
         let Some(&(row, local)) = picked.first() else { return false };
-        let Some(start) = self.key_specs().get(row).and_then(|s| self.keys_of(s.rig)).map(|(_, s)| i64::from(s)) else {
+        let Some(start) = self.key_specs().get(row).and_then(|s| self.keys_of(s.keys_box())).map(|(_, s)| i64::from(s))
+        else {
             return false;
         };
         let shift = self.key_shift(&picked, i64::from(to) - start - local);
@@ -1328,9 +1431,10 @@ impl Editor {
     pub fn picked_easing(&self) -> Option<Easing> {
         let picked = self.picked_keys();
         for (i, spec) in self.picked_specs() {
-            let Some((keys, _)) = self.keys_of(spec.rig) else { continue };
+            let Some((keys, _)) = self.keys_of(spec.keys_box()) else { continue };
             let mine: Vec<i64> = picked.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect();
-            let frames: Vec<i64> = if mine.is_empty() { self.local_of(spec.rig).into_iter().collect() } else { mine };
+            let frames: Vec<i64> =
+                if mine.is_empty() { self.home_local(spec.home, spec.rig).into_iter().collect() } else { mine };
             let found = spec
                 .channels
                 .iter()
@@ -1348,23 +1452,23 @@ impl Editor {
     /// undo step (a slider dragged).
     pub fn set_picked_easing(&mut self, easing: Easing) -> bool {
         let picked = self.picked_keys();
-        type Plan = (Option<RigHost>, Vec<String>, Vec<i64>, Option<i64>);
+        type Plan = (KeysBox, Vec<String>, Vec<i64>, Option<i64>);
         let plan: Vec<Plan> = self
             .picked_specs()
             .into_iter()
             .map(|(i, s)| {
                 let mine = picked.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect();
-                (s.rig, s.channels, mine, self.local_of(s.rig))
+                (s.keys_box(), s.channels, mine, self.home_local(s.home, s.rig))
             })
             .collect();
-        let rigs = rigs_in(plan.iter().map(|p| p.0));
+        let boxes = boxes_in(plan.iter().map(|p| p.0));
         let Some(id) = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id) else { return false };
         self.step_merging(("easing", id), |e| {
             let mut changed = false;
-            for &rig in &rigs {
-                changed |= e.change_keys_of(rig, &mut |keys, _| {
+            for &b in &boxes {
+                changed |= e.change_keys_of(b, &mut |keys, _| {
                     let mut eased = false;
-                    for (_, channels, frames, local) in plan.iter().filter(|p| p.0 == rig) {
+                    for (_, channels, frames, local) in plan.iter().filter(|p| p.0 == b) {
                         for ch in keys.channels.iter_mut().filter(|ch| channels.contains(&ch.id)) {
                             let targets: Vec<i64> = if frames.is_empty() {
                                 local
@@ -1403,25 +1507,25 @@ impl Editor {
     }
 }
 
-/// The containers `rigs` names, each once, in the order first named.
-fn rigs_in(rigs: impl Iterator<Item = Option<RigHost>>) -> Vec<Option<RigHost>> {
+/// The containers `boxes` names, each once, in the order first named.
+fn boxes_in(boxes: impl Iterator<Item = KeysBox>) -> Vec<KeysBox> {
     let mut out = Vec::new();
-    for r in rigs {
-        if !out.contains(&r) {
-            out.push(r);
+    for b in boxes {
+        if !out.contains(&b) {
+            out.push(b);
         }
     }
     out
 }
 
 /// The keys' containers of `specs`, each once.
-fn rigs_of(specs: &[KeySpec]) -> Vec<Option<RigHost>> {
-    rigs_in(specs.iter().map(|s| s.rig))
+fn boxes_of(specs: &[KeySpec]) -> Vec<KeysBox> {
+    boxes_in(specs.iter().map(KeySpec::keys_box))
 }
 
 /// The keys' containers of selected rows, each once.
-fn rigs_of_picked(specs: &[(usize, KeySpec)]) -> Vec<Option<RigHost>> {
-    rigs_in(specs.iter().map(|(_, s)| s.rig))
+fn boxes_of_picked(specs: &[(usize, KeySpec)]) -> Vec<KeysBox> {
+    boxes_in(specs.iter().map(|(_, s)| s.keys_box()))
 }
 
 /// Drops the channels left without keys, but Position X's and Position Y's (they keep the position

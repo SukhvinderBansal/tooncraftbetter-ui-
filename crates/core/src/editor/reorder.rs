@@ -269,13 +269,13 @@ pub(crate) struct ListDrag {
 
 /// A row of a list as it shows: its id, its height and whether it is a group's.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Item {
+pub(super) struct Item {
     id: Id,
-    height: f32,
+    pub(super) height: f32,
     group: bool,
 }
 
-type Items = Vec<Item>;
+pub(super) type Items = Vec<Item>;
 
 /// The tops of `items` laid one under another, with a gap `gap` tall before the item at `gap_at`
 /// (or after the last).
@@ -452,26 +452,27 @@ impl Editor {
 
     /// The rows of `list` as they show (not those inside a collapsed group), in order; the
     /// timeline's paper row last.
-    fn list_items(&self, list: LayerList) -> Items {
+    pub(super) fn list_items(&self, list: LayerList) -> Items {
         let nest = self.nest_of(list);
         let shown = groups::shown(&nest);
         let mut out: Items = Vec::with_capacity(shown.len() + 1);
+        // keyframe mode's property rows under the rows whose blocks show
+        let lines = if self.keyframe_mode && list == LayerList::Rows { self.key_block_lines() } else { Vec::new() };
+        let under = |i: usize| lines.iter().find(|(r, _)| *r == i).map_or(0, |(_, n)| *n);
         for i in shown {
             let Some(e) = nest.get(i) else { continue };
             let height = match list {
                 LayerList::DrawingLayers | LayerList::Bones => chrome::PANEL_ROW,
                 LayerList::Scenes => SCENE_ROW,
-                LayerList::Rows => {
-                    let keys = if self.keyframe_mode && i == self.layer { self.key_lines() as usize } else { 0 };
-                    chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW
-                }
+                LayerList::Rows => chrome::TIMELINE_ROW + under(i) as f32 * chrome::KEY_ROW,
             };
             out.push(Item { id: e.id, height, group: e.group.is_some() });
         }
         if list == LayerList::Rows && self.clip().is_some() {
-            // keyframe mode's property rows under it while it is selected
-            let keys = if self.keyframe_mode && self.paper_selected() { self.key_lines() as usize } else { 0 };
-            out.push(Item { id: PAPER, height: chrome::TIMELINE_ROW + keys as f32 * chrome::KEY_ROW, group: false });
+            // keyframe mode's property rows under it while its block shows
+            let paper = self.clip().map_or(0, |c| c.layers.len());
+            let height = chrome::TIMELINE_ROW + under(paper) as f32 * chrome::KEY_ROW;
+            out.push(Item { id: PAPER, height, group: false });
         }
         out
     }

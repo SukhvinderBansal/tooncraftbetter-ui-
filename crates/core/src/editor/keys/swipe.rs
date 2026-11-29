@@ -4,14 +4,13 @@
 //! follows the pointer to the right (dragging behind it past the swipe strip) and, let go however
 //! far it went, the row (or the header alone, not the rows under it) joins the selected ones or,
 //! selected already, leaves them, even the last one; the keys, the row tapped last and the menus
-//! stay as they were. Then the label goes back to its place. A move mostly up or down within the
+//! stay as they were (one joining from another timeline row's block selects that row first). Then
+//! the label goes back to its place. A move mostly up or down within the
 //! first few moves calls the swipe off; a swipe to the left does nothing.
-
-use std::collections::BTreeSet;
 
 use tooncraft_engine::geom::Vec2;
 
-use super::Editor;
+use super::{Editor, KeySpec, RowPick};
 use crate::editor::reorder::{HOLD_SLOP, SWIPE_BACK_SECONDS, SWIPE_CHECKS, ease_in_out, level, progress, swipe_offset};
 
 /// What letting go of a label's press did.
@@ -168,17 +167,15 @@ impl Editor {
 
     /// Property row `row` swiped to the right: it joins the selected rows, or, selected, leaves
     /// them (even the last one). The selected keys, the row tapped last (while it stays selected)
-    /// and the menus stay. False when there is no such row.
+    /// and the menus stay; a row of another timeline row's block joining selects that row first.
+    /// False when there is no such row.
     pub fn swipe_key_row(&mut self, row: usize) -> bool {
-        if row >= self.key_specs().len() {
-            return false;
+        let Some((pick, home)) = self.key_specs().get(row).map(|s| (s.pick(), s.home)) else { return false };
+        if !self.key_pick.rows.remove(&pick) {
+            self.select_home_row(home);
+            self.key_pick.rows.insert(pick);
         }
-        let mut rows: BTreeSet<usize> = self.picked_rows();
-        if !rows.remove(&row) {
-            rows.insert(row);
-        }
-        let headers = self.picked_headers();
-        self.take_swiped(rows, headers);
+        self.swiped();
         true
     }
 
@@ -186,26 +183,28 @@ impl Editor {
     /// joins the selected ones, or, selected, leaves them. The rest as [`Editor::swipe_key_row`].
     /// False when the row has no header over it.
     pub fn swipe_key_header(&mut self, row: usize) -> bool {
-        if !self.key_specs().get(row).is_some_and(|s| s.header.is_some()) {
+        let Some((pick, home)) =
+            self.key_specs().get(row).filter(|s| s.header.is_some()).map(|s| (KeySpec::header_pick(s), s.home))
+        else {
             return false;
+        };
+        if !self.key_pick.headers.remove(&pick) {
+            self.select_home_row(home);
+            self.key_pick.headers.insert(pick);
         }
-        let mut headers = self.picked_headers();
-        if !headers.remove(&row) {
-            headers.insert(row);
-        }
-        let rows = self.picked_rows();
-        self.take_swiped(rows, headers);
+        self.swiped();
         true
     }
 
-    /// Selects `rows` and `headers` after a swipe: the row (or header) tapped last stays the one
-    /// the menu acts on while it stays selected.
-    fn take_swiped(&mut self, rows: BTreeSet<usize>, headers: BTreeSet<usize>) {
-        let (last, header) = (self.key_pick.row, self.key_pick.header);
-        let last = last.filter(|r| if header { headers.contains(r) } else { rows.contains(r) });
-        self.set_picked_rows(last, rows);
-        self.key_pick.headers = headers;
-        self.key_pick.header = header && last.is_some();
+    /// After a swipe: the row (or header) tapped last stays the one the menu acts on while it stays
+    /// selected.
+    fn swiped(&mut self) {
+        let p = &mut self.key_pick;
+        let kept = |set: &std::collections::BTreeSet<RowPick>, r: &RowPick| set.contains(r);
+        let stays = p.row.as_ref().is_some_and(|r| if p.header { kept(&p.headers, r) } else { kept(&p.rows, r) });
+        if !stays {
+            (p.row, p.header) = (None, false);
+        }
         self.changed();
     }
 }

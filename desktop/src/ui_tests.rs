@@ -1280,3 +1280,42 @@ fn on_a_short_window_the_quick_guides_card_stays_on_it_and_its_buttons_take_clic
     feed_at(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
     assert!(session.quick_guide(screen.0, screen.1).is_none());
 }
+
+#[test]
+fn with_all_layers_each_rows_labels_sit_under_it_and_a_tap_in_another_block_selects_that_row() {
+    use tooncraft_core::chrome::{self, KEY_ROW, TIMELINE_ROW};
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.labels = false;
+    session.set_timeline_expanded(true);
+    // a second row over the first, every row's properties shown in keyframe mode
+    session.add_layer();
+    let pref = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::KeyframesFor };
+    session.settings_segment(pref, 1);
+    session.set_keyframe_mode(true);
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let tl = session.timeline();
+    assert!(tl.rows[0].selected && !tl.rows[1].selected);
+    assert_eq!((tl.rows[0].key_lines, tl.rows[1].key_lines, tl.paper_key_lines), (4, 4, 1));
+    // the rows scrolled so the lower row is at the area's top: its block's first label under it
+    let lower_top = TIMELINE_ROW + tl.rows[0].key_lines as f32 * KEY_ROW;
+    state.timeline_vscroll = lower_top;
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let lines: u32 = tl.rows.iter().map(|r| r.key_lines).sum::<u32>() + tl.paper_key_lines;
+    let h = chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, lines, false, true, None, screen.1);
+    let rows_top = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(false);
+    let keys = session.key_rows();
+    let position = keys.iter().position(|r| r.block == tl.rows[1].index && r.label == "Position").unwrap();
+    assert_eq!(keys[position].line, 0);
+    let label = egui::pos2(100.0, rows_top + TIMELINE_ROW + KEY_ROW / 2.0);
+    feed_at(&ctx, screen, click_at(label), |ui| ui::editor(ui, &session, &mut state));
+    // that row selected, and its Position alone among the property rows
+    let tl = session.timeline();
+    assert!(tl.rows[1].selected && !tl.rows[0].selected);
+    let keys = session.key_rows();
+    let selected: Vec<usize> = keys.iter().enumerate().filter(|(_, r)| r.selected).map(|(i, _)| i).collect();
+    let position = keys.iter().position(|r| r.block == tl.rows[1].index && r.label == "Position").unwrap();
+    assert_eq!(selected, [position]);
+}

@@ -329,52 +329,58 @@ impl Editor {
         self.grid.pinch = None;
     }
 
+    /// How many lines keyframe mode's block under each timeline row (its place) takes, while
+    /// keyframe mode is on.
+    fn grid_key_lines(&self) -> Vec<(usize, u32)> {
+        if self.keyframe_mode { self.key_block_lines() } else { Vec::new() }
+    }
+
     /// The grid's rows laid out: each shown row's place and top (keyframe mode's property rows under
-    /// the selected one, or under the paper's row while it is selected), where the paper's row
-    /// starts, and how many lines the property rows take (their headers counted).
+    /// the rows whose blocks show, the paper's under its row), where the paper's row starts, and how
+    /// many lines the property rows take in all (their headers counted).
     pub(crate) fn grid_rows(&self) -> (Vec<GridRow>, f32, usize) {
-        let keys = if self.keyframe_mode { self.key_lines() as usize } else { 0 };
+        let lines = self.grid_key_lines();
+        let under = |i: usize| lines.iter().find(|(r, _)| *r == i).map_or(0, |(_, n)| *n);
         let shown = self.clip().map(|c| tooncraft_engine::groups::shown(&c.layers)).unwrap_or_default();
         let mut y = 0.0;
         let mut rows = Vec::with_capacity(shown.len());
         for index in shown {
             rows.push(GridRow { index, top: y });
-            y += chrome::TIMELINE_ROW;
-            if index == self.layer {
-                y += keys as f32 * chrome::KEY_ROW;
-            }
+            y += chrome::TIMELINE_ROW + under(index) as f32 * chrome::KEY_ROW;
         }
-        (rows, y, keys)
+        (rows, y, lines.iter().map(|(_, n)| *n as usize).sum())
     }
 
     /// What is under `at` in the grid, frames `fw` wide.
     pub(crate) fn grid_spot(&self, at: Vec2, fw: f32) -> Spot {
         let frame = chrome::frame_at(at.x, fw, 0.0);
         let (rows, paper_top, keys) = self.grid_rows();
-        // the property row on a line of the band from `band` down (a header's line: the row under
-        // it), if `at` is in the band
-        let key_at = |band: f32| {
-            if keys == 0 || at.y < band || at.y >= band + keys as f32 * chrome::KEY_ROW {
+        let lines = self.grid_key_lines();
+        // the property row on a line of the block of timeline row `index` from `band` down (a
+        // header's line: the row under it), if `at` is in the band
+        let key_at = |index: usize, band: f32| {
+            let n = lines.iter().find(|(r, _)| *r == index).map_or(0, |(_, n)| *n);
+            if keys == 0 || n == 0 || at.y < band || at.y >= band + n as f32 * chrome::KEY_ROW {
                 return None;
             }
             let line = ((at.y - band) / chrome::KEY_ROW) as u32;
             let rows = self.key_rows();
-            let key = rows.iter().position(|k| k.line >= line).unwrap_or(rows.len().saturating_sub(1));
-            Some(Spot::Key { key, frame })
+            let block: Vec<usize> =
+                (0..rows.len()).filter(|k| rows.get(*k).is_some_and(|r| r.block as usize == index)).collect();
+            let key = block.iter().copied().find(|k| rows.get(*k).is_some_and(|r| r.line >= line));
+            Some(Spot::Key { key: key.or(block.last().copied())?, frame })
         };
         for r in &rows {
             if at.y >= r.top && at.y < r.top + chrome::TIMELINE_ROW {
                 return Spot::Cell { row: r.index, frame };
             }
-            if r.index == self.layer
-                && let Some(spot) = key_at(r.top + chrome::TIMELINE_ROW)
-            {
+            if let Some(spot) = key_at(r.index, r.top + chrome::TIMELINE_ROW) {
                 return spot;
             }
         }
         // the paper's property rows under its row
-        if self.paper_selected()
-            && let Some(spot) = key_at(paper_top + chrome::TIMELINE_ROW)
+        if let Some(paper) = self.clip().map(|c| c.layers.len())
+            && let Some(spot) = key_at(paper, paper_top + chrome::TIMELINE_ROW)
         {
             return spot;
         }
@@ -433,7 +439,7 @@ impl Editor {
             Spot::Key { key, frame } => {
                 let due =
                     if self.key_on(key, frame).is_some() { self.tap_key(key, frame) } else { self.tap_key_space(key) };
-                due.then(|| DrawingMenuAt {
+                due.map(|key| DrawingMenuAt {
                     frame: self.frame,
                     y: self.key_row_top(key),
                     cell_menu: None,
@@ -479,6 +485,8 @@ impl Editor {
                 }
                 // a tap that changes nothing on an empty frame: its menu, at the cell's middle
                 let unchanged = row == self.layer && frame == self.frame;
+                // keyframe mode's selected property rows let go
+                self.let_key_rows_go();
                 self.select_layer(row);
                 self.go_to_frame(frame);
                 if unchanged && !self.cell_on(row, frame) {
@@ -702,7 +710,9 @@ impl Editor {
     fn key_hover(&mut self) {
         let Some(p) = self.grid.press.as_ref() else { return };
         if !p.checked {
-            let refusal = self.key_drag_refusal();
+            // the row of the block the held key is in
+            let row = p.key.as_ref().and_then(|k| self.key_rows().into_iter().nth(k.row)).map(|r| r.block as usize);
+            let refusal = row.and_then(|r| self.key_drag_refusal(r));
             if let Some(k) = self.grid.press.as_mut().and_then(|p| {
                 p.checked = true;
                 p.key.as_mut()
@@ -1136,9 +1146,12 @@ impl Editor {
         if self.keyframe_mode {
             self.select_keys_in(lo, hi, fw);
         }
-        // the selected row stays inside the rectangle's rows: the row under the pointer otherwise
+        // the selected row stays inside the rectangle's rows (a row with its block of property rows
+        // under it): the row under the pointer otherwise
         let (rows, _, _) = self.grid_rows();
-        let covers = |r: &GridRow| hi.y >= r.top && lo.y <= r.top + chrome::TIMELINE_ROW;
+        let lines = self.grid_key_lines();
+        let under = |i: usize| lines.iter().find(|(r, _)| *r == i).map_or(0, |(_, n)| *n) as f32 * chrome::KEY_ROW;
+        let covers = |r: &GridRow| hi.y >= r.top && lo.y <= r.top + chrome::TIMELINE_ROW + under(r.index);
         if rows.iter().find(|r| r.index == self.layer).is_some_and(|r| !covers(r))
             && let Some(under) = rows.iter().rfind(|r| r.top <= p.at.y.max(0.0))
         {

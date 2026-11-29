@@ -78,7 +78,7 @@ fn a_header_swiped_joins_the_selection_alone_and_leaves_it_again() {
     assert_eq!(header_press(&mut e, 4, &[(12.0, 1.0), (40.0, 2.0)], 2.0), R::Swiped);
     assert_eq!(headers_selected(&e), [4]);
     assert_eq!(selected(&e), [rot]);
-    assert_eq!((e.key_pick.row, e.key_pick.header), (Some(rot), false));
+    assert_eq!((e.tapped_key_row(), e.key_pick.header), (Some(rot), false));
     // the shadow's header too; then a row swiped in keeps both headers
     assert_eq!(header_press(&mut e, 0, &[(15.0, 0.0)], 3.0), R::Swiped);
     assert_eq!(headers_selected(&e), [0, 4]);
@@ -87,13 +87,13 @@ fn a_header_swiped_joins_the_selection_alone_and_leaves_it_again() {
     assert_eq!(selected(&e), [pos, rot]);
     // a tap on a selected header: its menu at once, the selection kept
     assert_eq!(header_press(&mut e, 4, &[], 5.0), R::Tap { menu: true });
-    assert_eq!((e.key_pick.row, e.key_pick.header), (Some(4), true));
+    assert_eq!((e.tapped_key_row(), e.key_pick.header), (Some(4), true));
     assert_eq!(headers_selected(&e), [0, 4]);
     assert_eq!(selected(&e), [pos, rot]);
     // swiped out again: the one the menu acted on goes with it
     assert_eq!(header_press(&mut e, 4, &[(15.0, 0.0)], 6.0), R::Swiped);
     assert_eq!(headers_selected(&e), [0]);
-    assert_eq!((e.key_pick.row, e.key_pick.header), (None, false));
+    assert_eq!((e.tapped_key_row(), e.key_pick.header), (None, false));
     // a tap on a header not selected: it and its rows alone
     assert_eq!(header_press(&mut e, 4, &[], 7.0), R::Tap { menu: false });
     assert_eq!(headers_selected(&e), [4]);
@@ -126,7 +126,7 @@ fn a_swipe_to_the_right_puts_a_property_row_in_the_selection_and_another_takes_i
     assert_eq!(press(&mut e, rot, &[(3.0, 2.0)], 1.0), R::Tap { menu: false });
     assert_eq!(selected(&e), [rot]);
     // (no key menu at a first tap)
-    assert!(!e.tap_key(rot, 7));
+    assert!(e.tap_key(rot, 7).is_none());
     let keys = e.picked_keys();
     assert_eq!(keys.len(), 1);
     // Opacity swiped right: it joins Rotation, the key and the row tapped last stay, no menu
@@ -135,13 +135,13 @@ fn a_swipe_to_the_right_puts_a_property_row_in_the_selection_and_another_takes_i
     both.sort_unstable();
     assert_eq!(selected(&e), both);
     assert_eq!(e.picked_keys(), keys);
-    assert_eq!(e.key_pick.row, Some(rot));
+    assert_eq!(e.tapped_key_row(), Some(rot));
     // swiped again it leaves; Rotation swiped, the last one, leaves too: none selected
     assert_eq!(press(&mut e, opa, &[(15.0, 0.0)], 3.0), R::Swiped);
     assert_eq!(selected(&e), [rot]);
     assert_eq!(press(&mut e, rot, &[(15.0, 0.0)], 4.0), R::Swiped);
     assert!(selected(&e).is_empty());
-    assert_eq!(e.key_pick.row, None);
+    assert_eq!(e.tapped_key_row(), None);
     // swiped into an empty selection: alone; a tap on it then opens its menu
     assert_eq!(press(&mut e, opa, &[(20.0, -2.0)], 5.0), R::Swiped);
     assert_eq!(selected(&e), [opa]);
@@ -197,7 +197,7 @@ fn the_rectangle_takes_the_headers_it_spans_and_a_header_alone_acts_on_nothing()
     assert!(e.add_effect(false, tooncraft_engine::effects::DROP_SHADOW));
     // the shadow's header on line 0 over its four rows (lines 1 to 4), the layer's on line 5 over
     // Position, Rotation, Scale and Opacity (rows 4 to 7, lines 6 to 9)
-    let band = e.key_band_top().unwrap();
+    let band = e.key_band_top_of(e.layer).unwrap();
     let line = |l: u32| band + l as f32 * crate::chrome::KEY_ROW + 15.0;
     let fw = 40.0;
     // over the layer's header and its first two rows: the header and those rows

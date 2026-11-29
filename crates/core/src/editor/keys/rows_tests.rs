@@ -80,7 +80,8 @@ fn rows_hide_by_their_cross_or_menu_and_come_back_with_show_all_properties() {
     assert_eq!(labels(&e), ["Blur Radius", "Color", "Opacity", "Offset", "Position", "Scale", "Opacity"]);
     assert_eq!(rows(&e), [5]);
     // hidden twice: nothing more
-    assert!(!e.hide_key_track(super::KeyTrack { owner: e.key_tracks()[5].owner, id: ROTATION.into() }));
+    let scale = e.key_specs().into_iter().nth(5).unwrap();
+    assert!(!e.hide_key_track(scale.row_id, super::KeyTrack { owner: scale.owner, id: ROTATION.into() }));
     // its menu: Hide, Show All Properties (something is hidden), Expand Property Group
     assert!(e.tap_key_row(5));
     assert_eq!(
@@ -217,7 +218,7 @@ fn position_expands_into_x_and_y_and_collapses_back() {
     assert_eq!(e.key_row_menu()[0], [R::Hide]);
     // Delete Keyframes on both: their rows stay, without keys
     e.pick_key_row(Some(1));
-    e.key_pick.rows.insert(0);
+    assert!(e.swipe_key_row(0));
     assert!(e.key_row_action(R::DeleteKeyframes));
     assert_eq!(labels(&e)[..2], ["Position X", "Position Y"]);
     assert!(e.key_rows()[0].keys.is_empty() && e.key_rows()[1].keys.is_empty());

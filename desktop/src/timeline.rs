@@ -54,12 +54,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     }
     // drawn at the width the pinch gave this frame
     let tl = pinched.as_ref().unwrap_or(tl);
-    // keyframe mode: the selected row's property rows under it, pushing the rows below down
+    // keyframe mode: the property rows of each row whose properties show (the selected one's, or
+    // every row's), under it, pushing the rows below down
     let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
-    // (the paper's row, after the last, too)
-    let sel_row = tl.rows.iter().position(|r| r.selected).or(tl.paper_selected.then_some(tl.rows.len()));
-    let lines = keys.last().map_or(0, |k| k.line + 1);
-    let below = lines as f32 * chrome::KEY_ROW;
+    // the lines under row `i` (the paper's after the last)
+    let lines_under = |i: usize| tl.rows.get(i).map_or(tl.paper_key_lines, |r| r.key_lines);
+    let lines: u32 = (0..=tl.rows.len()).map(lines_under).sum();
     // the rows (the paper's too) scroll up and down once they don't fit
     let row_count = tl.rows.len() as u32 + 1;
     let rows_most = chrome::rows_scroll(f32::MAX, row_count, lines, rows.height());
@@ -80,8 +80,15 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let fw = tl.frame_width;
     let scroll = state.timeline_scroll;
     let x_of = |frame: u32| cells.left() + chrome::frame_x(frame, fw, scroll);
-    let y_of =
-        |i: usize| top0 + i as f32 * chrome::TIMELINE_ROW + if sel_row.is_some_and(|s| i > s) { below } else { 0.0 };
+    // each row's top: the rows above it and their property rows
+    let tops: Vec<f32> = (0..=tl.rows.len())
+        .scan(0.0, |y, i| {
+            let top = *y;
+            *y += chrome::TIMELINE_ROW + lines_under(i) as f32 * chrome::KEY_ROW;
+            Some(top)
+        })
+        .collect();
+    let y_of = |i: usize| top0 + tops.get(i).copied().unwrap_or(0.0);
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
     // the ruler: the markers' strip over it, numbers centred in their cells, ticks at the
@@ -125,8 +132,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let top = area.top(view.as_ref(), i, y_of(i) - top0);
         Rect::from_min_size(pos2(rect.left(), top), vec2(chrome::LAYER_COLUMN, chrome::TIMELINE_ROW))
     };
-    // a row's cell: its header, and in keyframe mode the selected row's property labels under it
-    let below = |i: usize| if sel_row == Some(i) { lines as f32 * chrome::KEY_ROW } else { 0.0 };
+    // a row's cell: its header, and in keyframe mode its property labels under it
+    let below = |i: usize| lines_under(i) as f32 * chrome::KEY_ROW;
     let headers: Vec<Option<Rect>> =
         (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom() && r.bottom() > rows.top())).collect();
     let deepest = tl.rows.iter().map(|r| r.depth).max().unwrap_or(0);
@@ -323,10 +330,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let inner = column.shrink2(vec2(line, 0.0));
     // the paper's row selected: framed as a row is
     let selected = tl.rows.iter().position(|r| r.selected).or(tl.paper_selected.then_some(n));
-    if let Some(sel) = sel_row {
-        let pressed = view.as_ref().and_then(|v| v.key_press);
-        key_rows(&clip, y_of(sel) + chrome::TIMELINE_ROW, &keys, tl, &x_of, pressed);
-    }
+    // each block's keys under its row
+    let pressed = view.as_ref().and_then(|v| v.key_press);
+    let block_top = |block: u32| {
+        let i = tl.rows.iter().position(|r| r.index == block).unwrap_or(n);
+        y_of(i) + chrome::TIMELINE_ROW
+    };
+    key_rows(&clip, &block_top, &keys, tl, &x_of, pressed);
     let framed = selected.map(|sel| Rect::from_min_size(pos2(col.x, y_of(sel)), vec2(col.width, chrome::TIMELINE_ROW)));
     let tint = |r: Rect| {
         if r.height() > 0.0 {
@@ -438,8 +448,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
 }
 
 /// The header of row `i` (the paper's after the last) in `cell`, drawn with `p`, and in keyframe
-/// mode under the selected row its property rows' labels (`keys`); `live`, its eye, name field and
-/// labels work (else it is the lifted row or its picture).
+/// mode its property rows' labels under it (those of `keys` in its block); `live`, its eye, name
+/// field and labels work (else it is the lifted row or its picture).
 #[allow(clippy::too_many_arguments)]
 fn row_cell(
     ui: &mut Ui,
@@ -536,9 +546,6 @@ fn row_cell(
             _ => session.set_background_visible(!visible),
         }
     }
-    if !selected {
-        return;
-    }
     // keyframe mode's property labels (a tap picks the row, a second its menu; a swipe to the right
     // puts it among the selected rows or takes it out, the label following), each group's header on
     // the line above its first (a tap selects it with its rows, a second its menu; a swipe puts it
@@ -548,7 +555,7 @@ fn row_cell(
     if slide.is_some() {
         ui.ctx().request_repaint();
     }
-    for (k, key) in keys.iter().enumerate() {
+    for (k, key) in keys.iter().enumerate().filter(|(_, key)| key.block as usize == index) {
         let y = row_rect.bottom() + key.line as f32 * chrome::KEY_ROW;
         if let Some(header) = &key.header {
             let top = y - chrome::KEY_ROW;
@@ -688,40 +695,34 @@ fn eye_rect(row: Rect) -> Rect {
     Rect::from_center_size(pos2(row.left() + chrome::ROW_EYE_X + 19.0, row.center().y), vec2(38.0, 38.0))
 }
 
-/// Keyframe mode's property rows from `top` down in the cells: each selected row's band over the
-/// drawing (a selected header's on its line), and each key's diamond (the selected ones tinted;
-/// the one `pressed` holds down shrunk as it says).
+/// Keyframe mode's property rows in the cells, each block's from the top `block_top` gives its
+/// timeline row down: each selected row's band over the frames it says (a selected header's on its
+/// line), and each key's diamond (the selected ones tinted; the one `pressed` holds down shrunk as
+/// it says).
 fn key_rows(
     clip: &egui::Painter,
-    top: f32,
+    block_top: &dyn Fn(u32) -> f32,
     keys: &[tooncraft_core::KeyRowInfo],
     tl: &TimelineInfo,
     x_of: &dyn Fn(u32) -> f32,
     pressed: Option<tooncraft_core::KeyPress>,
 ) {
     let fw = tl.frame_width;
-    let drawing = tl.rows.iter().find(|r| r.selected).and_then(|r| r.cells.iter().find(|c| c.selected));
     for (k, row) in keys.iter().enumerate() {
-        let y = top + row.line as f32 * chrome::KEY_ROW;
+        let y = block_top(row.block) + row.line as f32 * chrome::KEY_ROW;
+        let band = |top: f32| {
+            Rect::from_min_size(
+                pos2(x_of(row.span_start), top),
+                vec2(chrome::cell_width(row.span_length, fw), chrome::KEY_ROW - 1.0),
+            )
+        };
         // a selected header's band on its line, in the secondary accent
-        if row.header_selected
-            && let Some(d) = drawing
-        {
-            let band = Rect::from_min_size(
-                pos2(x_of(d.start), y - chrome::KEY_ROW),
-                vec2(chrome::cell_width(d.length, fw), chrome::KEY_ROW - 1.0),
-            );
-            clip.rect_filled(band, 4, c(theme().row_secondary));
+        if row.header_selected {
+            clip.rect_filled(band(y - chrome::KEY_ROW), 4, c(theme().row_secondary));
         }
-        // a selected row's band over the drawing's frames
-        if row.selected
-            && let Some(d) = drawing
-        {
-            let band = Rect::from_min_size(
-                pos2(x_of(d.start), y),
-                vec2(chrome::cell_width(d.length, fw), chrome::KEY_ROW - 1.0),
-            );
-            clip.rect_filled(band, 4, c(theme().accent3));
+        // a selected row's band over its drawing's frames
+        if row.selected {
+            clip.rect_filled(band(y), 4, c(theme().accent3));
         }
         for &f in &row.keys {
             let centre = pos2(x_of(f) + (fw - 1.0) / 2.0, y + chrome::KEY_ROW / 2.0);

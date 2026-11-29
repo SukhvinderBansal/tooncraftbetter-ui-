@@ -320,8 +320,8 @@ struct Snapshot {
     liquify_step: bool,
     /// Where the canvases cropped had their top left then (see [`Editor::origins`]).
     origins: Vec<(Option<Id>, Vec2)>,
-    /// Keyframe mode's rows and keys selected then, and the rows shown then (what each is); and
-    /// those on the step's other side (after it for an undo step, before it for a redo step).
+    /// Keyframe mode's rows and keys selected then (by what each is); and those on the step's
+    /// other side (after it for an undo step, before it for a redo step).
     keys: KeysThen,
     keys_other: Option<KeysThen>,
     /// The transform tool's box round paths cut along the selection, and round selected points,
@@ -332,8 +332,8 @@ struct Snapshot {
     held: u64,
 }
 
-/// Keyframe mode's rows and keys selected at a moment, and the rows shown then (what each is).
-type KeysThen = (keys::KeyPick, Vec<keys::KeyTrack>);
+/// Keyframe mode's rows and keys selected at a moment (by what each is).
+type KeysThen = keys::KeyPick;
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
 enum Painter {
@@ -484,6 +484,9 @@ pub struct RowInfo {
     pub clipped: bool,
     pub selected: bool,
     pub cells: Vec<CellInfo>,
+    /// The lines keyframe mode's property rows take under it (their headers counted; none while
+    /// keyframe mode is off or its properties don't show).
+    pub key_lines: u32,
 }
 
 /// One layer of the current drawing, as the Layers panel shows it.
@@ -585,6 +588,9 @@ pub struct TimelineInfo {
     pub paper_index: u32,
     pub paper_name: String,
     pub paper_locked: bool,
+    /// The lines keyframe mode's property rows take under the paper's row (as a row's
+    /// `key_lines`).
+    pub paper_key_lines: u32,
     /// The selected row's drawing on the current frame exists (the delete button shows).
     pub has_drawing: bool,
 }
@@ -737,8 +743,11 @@ pub struct Editor {
     key_hidden: std::collections::HashMap<Id, std::collections::BTreeSet<keys::KeyTrack>>,
     /// The "no keyframes selected" alert is up (the curves button with no key to show).
     curves_alert: bool,
-    /// The property row menu's Migrate Legacy Keyframes is asking first.
-    migrate_asking: bool,
+    /// The property row menu's Migrate Legacy Keyframes is asking first (for the layer its block
+    /// shows).
+    migrate_asking: Option<keys::KeyHome>,
+    /// Settings' Show Keyframes for: All Layers (every row's property rows in keyframe mode).
+    keys_for_all: bool,
     /// Settings' Only Show Properties of the Selected Effect.
     only_selected_effect: bool,
     auto_keys: bool,
@@ -965,7 +974,8 @@ impl Editor {
             key_groups_open: std::collections::HashSet::new(),
             key_hidden: std::collections::HashMap::new(),
             curves_alert: false,
-            migrate_asking: false,
+            migrate_asking: None,
+            keys_for_all: false,
             only_selected_effect: false,
             auto_keys: true,
             first_frame_key: true,
@@ -1131,9 +1141,9 @@ impl Editor {
         self.history.len()
     }
 
-    /// Keyframe mode's rows and keys selected now, with the rows shown.
+    /// Keyframe mode's rows and keys selected now.
     fn keys_now(&self) -> KeysThen {
-        (keys::KeyPick { menu: None, ..self.key_pick.clone() }, self.key_tracks())
+        keys::KeyPick { menu: None, ..self.key_pick.clone() }
     }
 
     fn restore(&mut self, s: Snapshot) {
@@ -1179,10 +1189,8 @@ impl Editor {
         self.tidy_secondary();
         // a Liquify session's map comes back with its steps
         self.liquify_restore(s.liquify);
-        // keyframe mode's rows and keys selected then, on the rows they were (wherever they show now)
-        let (pick, shown) = s.keys;
-        self.key_pick = pick;
-        self.follow_key_rows(&shown);
+        // keyframe mode's rows and keys selected then (wherever they show now)
+        self.key_pick = s.keys;
         // the same canvas open (not fitted again): its content stays where it shows
         if self.open_symbol() == open {
             self.keep_content_in_view(self.origin(open) - origin);
@@ -4286,7 +4294,7 @@ impl Editor {
             let scene = self.project.new_empty_scene("Scene 1", fps);
             self.project.scenes.push(scene);
         }
-        self.migrate_asking = false;
+        self.migrate_asking = None;
         self.origins.clear();
         self.entered.clear();
         self.forget_symbol_pictures();
@@ -4545,6 +4553,9 @@ impl Editor {
         let clip = self.clip();
         let selected_drawing = self.current_drawing_index();
         let selected_group = self.selected_group_cell();
+        // keyframe mode's lines under each row whose properties show
+        let key_lines = if self.keyframe_mode { self.key_block_lines() } else { Vec::new() };
+        let lines_under = |i: usize| key_lines.iter().find(|(r, _)| *r == i).map_or(0, |(_, n)| *n);
         let rows = clip.map_or_else(Vec::new, |c| {
             tooncraft_engine::groups::shown(&c.layers)
                 .into_iter()
@@ -4588,6 +4599,7 @@ impl Editor {
                             secondary: self.secondary_drawings.contains(&d.id),
                         })
                         .collect(),
+                    key_lines: lines_under(i),
                 })
                 .collect()
         });
@@ -4622,6 +4634,7 @@ impl Editor {
             paper_index: clip.map_or(0, |c| c.layers.len() as u32),
             paper_name: clip.map_or_else(String::new, |c| c.paper.name.clone()),
             paper_locked: clip.is_some_and(|c| c.paper.locked),
+            paper_key_lines: clip.map_or(0, |c| lines_under(c.layers.len())),
             has_drawing: selected_drawing.is_some(),
         }
     }

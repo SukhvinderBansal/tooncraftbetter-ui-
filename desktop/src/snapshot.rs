@@ -489,6 +489,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     warp_mesh_scene(&session, scene, w, (pw as f32, ph as f32));
     effect_rows_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
+    keyframes_all_scene(&session, scene, h, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
     typeface_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     reorder_scene(&session, scene, (pw as f32, ph as f32));
@@ -2119,6 +2120,93 @@ fn effect_rows_scene(session: &Session, state: &mut UiState, scene: &str, h: f32
                 + line as f32 * tooncraft_core::chrome::KEY_ROW,
         );
     }
+}
+
+/// `keyframes-all`: Settings' Show Keyframes for set to All Layers over two rows: the lower with a
+/// stroke held six frames, a Gaussian Blur on it and Opacity keyed on 2 and 5; the upper (selected)
+/// with a stroke held four frames, Rotation keyed on 1 and 3. The lower row's Opacity selected by a
+/// tap on its key on 5, then the upper row's Rotation swiped in beside it (selecting the upper row):
+/// each row's block under it (the lower's with its effect's and its kind's headers), the paper's
+/// Color under its own row, the timeline dragged 400 taller to show them; `keyframes-selected` the
+/// same with The Selected Layer: the upper's alone. `h`: the screen's height in interface units.
+fn keyframes_all_scene(session: &Session, scene: &str, h: f32, (pw, ph): (f32, f32)) {
+    if scene != "keyframes-all" && scene != "keyframes-selected" {
+        return;
+    }
+    let stroke = |y: f32| {
+        for (i, phase) in [Phase::Down, Phase::Move, Phase::Up].into_iter().enumerate() {
+            session.pointer(PointerEvent {
+                id: 1,
+                phase,
+                kind: PointerKind::Pen,
+                x: pw * (0.35 + 0.15 * i as f32),
+                y: ph * y,
+                pressure: 0.8,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time: 0.0,
+            });
+        }
+    };
+    session.set_timeline_expanded(true);
+    stroke(0.36);
+    for _ in 0..5 {
+        session.extend_drawing();
+    }
+    session.add_effect(false, 100);
+    // its quick guide (shown the first time) out of the way
+    session.quick_guide_skip();
+    session.settings_segment(
+        tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::KeyframesFor },
+        u32::from(scene == "keyframes-all"),
+    );
+    session.set_keyframe_mode(true);
+    let row_of = |block: u32, label: &str| {
+        session.key_rows().iter().position(|r| r.block == block && r.label == label).map(|i| i as u32)
+    };
+    let Some(opacity) = row_of(0, "Opacity") else { return };
+    session.pick_key_row(Some(opacity));
+    for f in [2, 5] {
+        session.go_to_frame(f);
+        session.add_keyframe();
+    }
+    session.go_to_frame(1);
+    session.add_layer();
+    stroke(0.3);
+    for _ in 0..3 {
+        session.extend_drawing();
+    }
+    let Some(rotation) = row_of(0, "Rotation") else { return };
+    session.pick_key_row(Some(rotation));
+    for f in [1, 3] {
+        session.go_to_frame(f);
+        session.add_keyframe();
+    }
+    if scene == "keyframes-selected" {
+        session.pick_key(rotation, 3);
+        return;
+    }
+    // the lower row's key on 5 tapped (selecting that row), then the upper's Rotation swiped in
+    let Some(opacity) = row_of(1, "Opacity") else { return };
+    session.pick_key(opacity, 5);
+    let Some(rotation) = row_of(0, "Rotation") else { return };
+    session.key_label_press(rotation, 40.0, 10.0);
+    session.key_label_move(52.0, 10.0, 0.1);
+    session.key_label_move(90.0, 11.0, 0.2);
+    session.key_label_release(0.3);
+    // the label home again
+    session.key_label_slide(5.0);
+    // the timeline's header held and dragged 400 up
+    let tl = session.timeline();
+    let top =
+        h - tooncraft_core::chrome::timeline_height_with_keys(tl.rows.len() as u32 + 1, session.key_lines(), true);
+    // (on the header beside its buttons; a drag that far leaves any button under it alone)
+    let x = 300.0;
+    session.timeline_header_down(x, top + 25.0, top, h, 10.0);
+    session.timeline_header_move(x, top + 25.0, 10.5);
+    session.timeline_header_move(x, top - 375.0, 10.6);
+    session.timeline_header_up(x, top - 375.0, 10.7);
 }
 
 /// The Warp and Mesh effects over a block of thick blue strokes: `warp` (a Warp effect added: the

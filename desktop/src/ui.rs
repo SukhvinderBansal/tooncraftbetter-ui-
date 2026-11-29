@@ -2,6 +2,8 @@
 //! the timeline at the bottom, and the canvas between them, which hands its pointers to the core.
 //! Sizes and colours come from the core's `chrome` module; what each control does is the core's.
 
+use std::sync::Arc;
+
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, Theme};
 use tooncraft_core::projects::ProjectsColours;
@@ -400,7 +402,7 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 ];
 
 /// The whole editor, over the canvas the renderer has drawn.
-pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
+pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     follow_theme(session);
     // the brush editor takes the whole screen while it is open
     if let Some(view) = session.brush_editor() {

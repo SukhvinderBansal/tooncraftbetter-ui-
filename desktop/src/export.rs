@@ -2,8 +2,14 @@
 //! column of cards (or a choice row's pushed list), the preview card with its frame slider, Cancel
 //! and Export; then the progress overlay while the job runs, and the save dialog for what it made
 //! (with an alert when it goes nowhere). What each row shows and does is the core's.
+//!
+//! The job runs on a thread of its own, as on Android: the window keeps drawing and its progress
+//! moving, and Cancel closes the overlay at once (the thread stops at its next look, and the next
+//! export waits for it).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
 
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -11,6 +17,9 @@ use tooncraft_core::{
     ExportBox, ExportCard, ExportControl, ExportItem, ExportJobInfo, ExportJobKind, ExportPage, ExportResult,
     ExportRowKind, Session, export_layout, export_overlay, export_sizes, export_tabs,
 };
+
+/// What a job's thread says when it was called off.
+const CALLED_OFF: &str = "called off";
 
 use crate::icons::{self, Icon};
 use crate::ui::{bold, c, semibold};
@@ -27,14 +36,30 @@ const THUMB: f32 = 6.0;
 /// An alert: its title, message and buttons (each with whether it is destructive).
 type Alert = (String, String, Vec<(String, bool)>);
 
-/// A job under way.
+/// A job under way on its thread: how far it has got, and what it comes to.
 struct Running {
-    info: ExportJobInfo,
-    done: u32,
-    /// A movie's encoder and the frames given to it so far, and its own file.
-    video: Option<crate::video::Writer>,
-    given: u32,
-    temp: PathBuf,
+    job: Arc<Job>,
+    outcome: mpsc::Receiver<Result<ExportResult, String>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// What a job's thread and the page share: its steps done and in all, and whether it was called off.
+#[derive(Debug, Default)]
+struct Job {
+    done: AtomicU32,
+    steps: AtomicU32,
+    cancelled: AtomicBool,
+}
+
+impl Job {
+    /// How far it has got, 0..1.
+    fn fraction(&self) -> f32 {
+        self.done.load(Ordering::Acquire) as f32 / self.steps.load(Ordering::Acquire).max(1) as f32
+    }
+
+    fn called_off(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
 }
 
 /// The page's own state between frames.
@@ -47,6 +72,8 @@ pub struct ExportUi {
     dragging: Option<ExportControl>,
     preview: Option<(String, egui::TextureHandle)>,
     running: Option<Running>,
+    /// A job called off whose thread hasn't ended yet: the next export waits for it.
+    stopping: Option<std::thread::JoinHandle<()>>,
     /// What was made, waiting to be saved; and an alert (title, message, buttons).
     made: Option<ExportResult>,
     alert: Option<Alert>,
@@ -63,7 +90,18 @@ impl ExportUi {
 
     /// Shows the page on the sheet the session has just opened.
     pub fn opened(&mut self) {
-        *self = ExportUi { open: true, ..ExportUi::default() };
+        let stopping = self.stopping.take();
+        *self = ExportUi { open: true, stopping, ..ExportUi::default() };
+    }
+
+    /// Calls the job under way off: the overlay goes at once, its thread stops at its next look
+    /// (and takes away what it wrote).
+    fn cancel(&mut self, session: &Session) {
+        if let Some(r) = self.running.take() {
+            r.job.cancelled.store(true, Ordering::Release);
+            session.export_cancel();
+            self.stopping = r.thread;
+        }
     }
 
     /// For snapshots: a choice row's list pushed.
@@ -72,12 +110,10 @@ impl ExportUi {
     }
 
     fn close(&mut self, session: &Session) {
-        if let Some(r) = self.running.take() {
-            session.export_cancel();
-            let _ = std::fs::remove_file(&r.temp);
-        }
+        self.cancel(session);
         session.export_close();
-        *self = ExportUi::default();
+        let stopping = self.stopping.take();
+        *self = ExportUi { stopping, ..ExportUi::default() };
     }
 }
 
@@ -130,7 +166,7 @@ fn save(made: &ExportResult) -> Result<bool, String> {
 }
 
 /// Draws the page over `screen`; false once it is closed.
-pub fn page(ui: &mut Ui, session: &Session, st: &mut ExportUi) -> bool {
+pub fn page(ui: &mut Ui, session: &Arc<Session>, st: &mut ExportUi) -> bool {
     let screen = ui.max_rect();
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(theme().background3));
@@ -185,7 +221,7 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut ExportUi) -> bool {
             return false;
         }
     }
-    run(ui, session, st);
+    run(ui, st);
     if st.running.is_some() || st.shown_progress.is_some() {
         progress(ui, session, st, screen);
     }
@@ -204,114 +240,117 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut ExportUi) -> bool {
     true
 }
 
-/// Starts the job with the sheet's settings.
-fn start(session: &Session, st: &mut ExportUi) {
-    let folder = work_folder();
-    match session.export_start(folder.to_string_lossy().into_owned()) {
-        Ok(info) => {
-            let temp = folder.join("encoded.mp4");
-            st.running = Some(Running { info, done: 0, video: None, given: 0, temp });
+/// Starts the job with the sheet's settings, on a thread of its own (after the one called off
+/// before, if it is still stopping).
+fn start(session: &Arc<Session>, st: &mut ExportUi) {
+    let job = Arc::new(Job::default());
+    let (tell, outcome) = mpsc::channel();
+    let before = st.stopping.take();
+    let (s, j) = (Arc::clone(session), Arc::clone(&job));
+    let spawned = std::thread::Builder::new().name("export".into()).spawn(move || {
+        if let Some(t) = before {
+            let _ = t.join();
         }
+        let made = export(&s, &j);
+        // called off: nothing told (the overlay went already)
+        if j.called_off() {
+            s.export_cancel();
+            return;
+        }
+        if made.is_err() {
+            s.export_cancel();
+        }
+        let _ = tell.send(made);
+    });
+    match spawned {
+        Ok(thread) => st.running = Some(Running { job, outcome, thread: Some(thread) }),
         Err(e) => st.alert = Some(("Export".into(), e.to_string(), vec![("OK".into(), false)])),
     }
 }
 
-/// Works on the job for a moment each frame; when it is done, offers to save what it made.
-fn run(ui: &Ui, session: &Session, st: &mut ExportUi) {
-    let Some(r) = st.running.as_mut() else { return };
-    ui.ctx().request_repaint();
-    let started = std::time::Instant::now();
-    let budget = std::time::Duration::from_millis(30);
-    let mut failed: Option<String> = None;
-    let mut finished = false;
-    match r.info.kind {
+/// The job, on its thread: started in a fresh folder, its steps done (a movie's frames through the
+/// system's encoder), and finished; what it made.
+fn export(session: &Session, job: &Job) -> Result<ExportResult, String> {
+    let folder = work_folder();
+    let info = session.export_start(folder.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
+    if job.called_off() {
+        return Err(CALLED_OFF.into());
+    }
+    job.steps.store(info.steps.max(1), Ordering::Release);
+    let temp = folder.join("encoded.mp4");
+    let made = steps(session, job, &info, &temp);
+    let _ = std::fs::remove_file(&temp);
+    made?;
+    session.export_finish().map_err(|e| e.to_string())
+}
+
+/// The movie's sound, when it has some, as 16-bit samples.
+fn sound_of(session: &Session) -> Option<Vec<i16>> {
+    session.export_audio().map(|a| a.samples.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect())
+}
+
+/// Does the job's steps, looking before each whether it was called off.
+fn steps(session: &Session, job: &Job, info: &ExportJobInfo, temp: &Path) -> Result<(), String> {
+    match info.kind {
         ExportJobKind::Files => {
-            while started.elapsed() < budget {
-                match session.export_step() {
-                    Ok(p) => {
-                        r.done = p.done;
-                        if p.done >= p.steps {
-                            finished = true;
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        failed = Some(e.to_string());
-                        break;
-                    }
+            loop {
+                if job.called_off() {
+                    return Err(CALLED_OFF.into());
+                }
+                let p = session.export_step().map_err(|e| e.to_string())?;
+                job.done.store(p.done, Ordering::Release);
+                if p.done >= p.steps {
+                    break;
                 }
             }
             // a movie made here (ProRes) with sound: the sound through the system's encoder
-            if finished && r.info.audio {
-                let sound = session
-                    .export_audio()
-                    .map(|a| a.samples.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect());
-                if let Some(sound) = sound {
-                    let path = r.temp.to_string_lossy().into_owned();
-                    let made = crate::video::sound_alone(&r.temp, sound)
-                        .and_then(|()| session.export_audio_rewrap(path).map_err(|e| e.to_string()));
-                    let _ = std::fs::remove_file(&r.temp);
-                    if let Err(e) = made {
-                        failed = Some(e);
-                        finished = false;
-                    }
-                }
+            if info.audio
+                && let Some(sound) = sound_of(session)
+            {
+                crate::video::sound_alone(temp, sound)?;
+                session.export_audio_rewrap(temp.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
             }
         }
         ExportJobKind::Video => {
-            if r.video.is_none() {
-                // the movie's sound, when it has some, through the system's encoder beside the pictures
-                let sound = session
-                    .export_audio()
-                    .map(|a| a.samples.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect());
-                let (w, h, fps, rate) = (r.info.width, r.info.height, r.info.fps, r.info.bit_rate);
-                match crate::video::Writer::new(&r.temp, w, h, fps, rate, sound) {
-                    Ok(w) => r.video = Some(w),
-                    Err(e) => failed = Some(e),
+            // the movie's sound, when it has some, through the system's encoder beside the pictures
+            let mut w =
+                crate::video::Writer::new(temp, info.width, info.height, info.fps, info.bit_rate, sound_of(session))?;
+            for i in 0..info.steps {
+                if job.called_off() {
+                    return Err(CALLED_OFF.into());
                 }
+                let frame = session.export_video_frame(i, true).ok_or("a frame couldn't be drawn")?;
+                w.frame(&frame)?;
+                job.done.store(i + 1, Ordering::Release);
             }
-            while failed.is_none() && started.elapsed() < budget && r.given < r.info.steps {
-                let (Some(frame), Some(w)) = (session.export_video_frame(r.given, true), r.video.as_mut()) else {
-                    failed = Some("a frame couldn't be drawn".into());
-                    break;
-                };
-                if let Err(e) = w.frame(&frame) {
-                    failed = Some(e);
-                    break;
-                }
-                r.given += 1;
-                r.done = r.given;
-            }
-            if failed.is_none() && r.given >= r.info.steps {
-                let rewrapped =
-                    r.video.take().ok_or_else(|| "no encoder".to_owned()).and_then(|w| w.finish()).and_then(|_| {
-                        session.export_video_rewrap(r.temp.to_string_lossy().into_owned()).map_err(|e| e.to_string())
-                    });
-                let _ = std::fs::remove_file(&r.temp);
-                match rewrapped {
-                    Ok(()) => finished = true,
-                    Err(e) => failed = Some(e),
-                }
-            }
+            w.finish()?;
+            session.export_video_rewrap(temp.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
         }
     }
-    if let Some(e) = failed {
-        let temp = r.temp.clone();
-        st.running = None;
-        session.export_cancel();
-        let _ = std::fs::remove_file(temp);
-        st.alert = Some(("Export".into(), e, vec![("OK".into(), false)]));
-        return;
+    Ok(())
+}
+
+/// Looks each frame whether the job has ended; when it has, offers to save what it made (or tells
+/// what went wrong).
+fn run(ui: &Ui, st: &mut ExportUi) {
+    let Some(r) = st.running.as_mut() else { return };
+    // the bar moves while the thread works
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    let outcome = match r.outcome.try_recv() {
+        Ok(o) => o,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => Err("the export stopped".into()),
+    };
+    if let Some(t) = r.thread.take() {
+        let _ = t.join();
     }
-    if finished {
-        st.running = None;
-        match session.export_finish() {
-            Ok(made) => {
-                st.made = Some(made);
-                offer(st);
-            }
-            Err(e) => st.alert = Some(("Export".into(), e.to_string(), vec![("OK".into(), false)])),
+    st.running = None;
+    match outcome {
+        Ok(made) => {
+            st.made = Some(made);
+            offer(st);
         }
+        Err(e) => st.alert = Some(("Export".into(), e, vec![("OK".into(), false)])),
     }
 }
 
@@ -329,17 +368,12 @@ fn offer(st: &mut ExportUi) {
     }
 }
 
-/// The overlay while a job runs: the title, the bar, Cancel.
+/// The overlay while a job runs: the title, the bar, Cancel (which closes it at once).
 fn progress(ui: &mut Ui, session: &Session, st: &mut ExportUi, screen: Rect) {
-    let fraction = st
-        .shown_progress
-        .unwrap_or_else(|| st.running.as_ref().map_or(0.0, |r| r.done as f32 / r.info.steps.max(1) as f32));
+    let fraction = st.shown_progress.unwrap_or_else(|| st.running.as_ref().map_or(0.0, |r| r.job.fraction()));
     let title = export_overlay().title;
     if progress_sheet(ui, screen, &title, Some(fraction), true) {
-        if let Some(r) = st.running.take() {
-            session.export_cancel();
-            let _ = std::fs::remove_file(r.temp);
-        }
+        st.cancel(session);
         st.shown_progress = None;
     }
 }
@@ -831,5 +865,93 @@ fn preview(
         let t = ((at.x - x0 - THUMB) / (x1 - x0 - 2.0 * THUMB).max(1.0)).clamp(0.0, 1.0);
         let n = 1 + (t * (frame.frames.max(1) - 1) as f32).round() as u32;
         session.set_export_preview_frame(n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+    use std::time::{Duration, Instant};
+
+    use tooncraft_core::{ExportTab, Session};
+
+    use super::{ExportUi, run, start};
+
+    /// One frame of the window: the page's look at the job.
+    fn frame(ctx: &egui::Context, st: &mut ExportUi) -> Duration {
+        let started = Instant::now();
+        ctx.run_ui(egui::RawInput::default(), |ui| run(ui, st)).textures_delta.clear();
+        started.elapsed()
+    }
+
+    /// A sequence of 4096² pictures takes a while a picture. Done on the window's thread a whole
+    /// step at a time, as it was, the window waited for each; now the job has a thread of its own:
+    /// the window's frames only look at it, Cancel closes the overlay at once, and the thread
+    /// stops at its next look (the next export waiting for it).
+    #[test]
+    fn an_export_runs_off_the_windows_thread_and_cancel_closes_it_at_once() {
+        let s = Session::with_canvas(4096, 4096, 24);
+        for f in 2..=40 {
+            s.go_to_frame(f);
+            s.add_drawing();
+        }
+        s.export_open();
+        s.set_export_tab(ExportTab::ImageSequence);
+        // before: a step on this thread, as the window's frames did them
+        let dir = std::env::temp_dir().join(format!("tooncraft-desk-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        let started = Instant::now();
+        s.export_step().unwrap();
+        let step = started.elapsed();
+        s.export_cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+        // now: on its own thread
+        let ctx = egui::Context::default();
+        let mut st = ExportUi { open: true, ..ExportUi::default() };
+        let started = Instant::now();
+        start(&s, &mut st);
+        let started_in = started.elapsed();
+        let mut longest = Duration::ZERO;
+        let mut frames = 0;
+        let until = Instant::now() + Duration::from_secs(60);
+        while st.running.as_ref().is_some_and(|r| r.job.done.load(super::Ordering::Acquire) == 0) {
+            assert!(Instant::now() < until, "no step done in a minute");
+            longest = longest.max(frame(&ctx, &mut st));
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fraction = st.running.as_ref().map(|r| r.job.fraction()).unwrap();
+        let cancelled = Instant::now();
+        st.cancel(&s);
+        let closed_in = cancelled.elapsed();
+        assert!(st.running.is_none());
+        // a new export waits for the one called off, then is called off too
+        start(&s, &mut st);
+        st.cancel(&s);
+        let stopping = st.stopping.take().unwrap();
+        stopping.join().unwrap();
+        let stopped_in = cancelled.elapsed();
+        println!(
+            "{} pictures of 4096²: a step took {} ms on the window's thread; on the job's own: started in {} µs, {frames} \
+             frames of the window up to {} µs each while it worked ({:.0}% done), Cancel closed it in {} µs, both \
+             threads ended {} ms after",
+            info.steps,
+            step.as_millis(),
+            started_in.as_micros(),
+            longest.as_micros(),
+            fraction * 100.0,
+            closed_in.as_micros(),
+            stopped_in.as_millis()
+        );
+        assert!(step >= Duration::from_millis(20), "{step:?}");
+        assert!(started_in < Duration::from_millis(50), "{started_in:?}");
+        assert!(longest < Duration::from_millis(20) && longest * 4 < step, "{longest:?} against {step:?}");
+        assert!(frames > 1);
+        assert!(closed_in < Duration::from_millis(20), "{closed_in:?}");
+        // each thread stops at its next look: within a step or two of its own
+        assert!(stopped_in < step * 4 + Duration::from_secs(2), "{stopped_in:?}");
+        assert!(st.alert.is_none() && st.made.is_none());
     }
 }

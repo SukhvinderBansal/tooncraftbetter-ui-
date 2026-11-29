@@ -642,7 +642,7 @@ fn hexagon_for_selection(
 }
 
 /// The transform tool's box round what the selection holds of the hexagon, across (screen).
-fn selected_span(ctx: &egui::Context, session: &Session, state: &mut UiState) -> (f32, f32) {
+fn selected_span(ctx: &egui::Context, session: &std::sync::Arc<Session>, state: &mut UiState) -> (f32, f32) {
     session.tap_tool(tooncraft_core::Tool::Pointer);
     frames(ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, session, state));
     let g = session.transform_gizmo().unwrap();

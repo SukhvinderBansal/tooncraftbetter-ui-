@@ -1,6 +1,6 @@
-//! The actions a row swiped to the left uncovers on its right: Lock (or Unlock), Duplicate and
-//! Delete for a row of the timeline or a layer of the Layers panel, Rename, Duplicate and Delete
-//! for a scene of the scenes popover. Each acts on the swiped row alone. Let go past
+//! The actions a row swiped to the left uncovers on its right: Duplicate and Delete for a row of
+//! the timeline, Lock (or Unlock), Duplicate and Delete for a layer of the Layers panel, Rename,
+//! Duplicate and Delete for a scene of the scenes popover. Each acts on the swiped row alone. Let go past
 //! [`super::SWIPE_STRIP`], the actions come out to their full width and stay; a tap on one runs it
 //! and the row slides back, a press anywhere else in a list only sends the row back.
 
@@ -83,8 +83,13 @@ impl Editor {
     /// The actions entry `id` of `list` uncovers when swiped to the left, in order.
     fn swipe_acts(&self, list: LayerList, id: Id) -> Vec<Act> {
         let locked = match list {
+            // a timeline row has no Lock among them (its menu locks it)
             LayerList::Rows if id != PAPER => {
-                self.clip().and_then(|c| c.layers.iter().find(|r| r.id == id)).map(|r| r.locked)
+                return if self.clip().is_some_and(|c| c.layers.iter().any(|r| r.id == id)) {
+                    vec![Act::Duplicate, Act::Delete]
+                } else {
+                    Vec::new()
+                };
             }
             LayerList::DrawingLayers => {
                 self.current_drawing().and_then(|d| d.layers.iter().find(|l| l.id == id)).map(|l| l.locked)
@@ -156,9 +161,6 @@ impl Editor {
     fn run_swipe(&mut self, list: LayerList, id: Id, a: Act) {
         let Some(i) = self.nest_of(list).iter().position(|e| e.id == id) else { return };
         match (list, a) {
-            (LayerList::Rows, Act::Lock(on)) => {
-                self.set_layer_locked(i, on);
-            }
             (LayerList::Rows, Act::Duplicate) => {
                 self.duplicate_layer(i);
             }
@@ -239,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_swiped_left_uncovers_lock_duplicate_and_delete_and_runs_the_one_tapped() {
+    fn a_row_swiped_left_uncovers_duplicate_and_delete_and_runs_the_one_tapped() {
         let mut e = editor();
         // the row follows the pointer left as far as its actions reach, dragging behind past them
         assert!(e.list_press(LayerList::Rows, 1, Vec2::new(250.0, 10.0), 300.0, 400.0, 0.0));
@@ -247,26 +249,25 @@ mod tests {
         assert_eq!(e.list_drag(0.01).map(|v| v.swipe), Some(-50.0));
         e.list_move(Vec2::new(0.0, 10.0), 0.02);
         let far = e.list_drag(0.02).map_or(0.0, |v| v.swipe);
-        assert!(far < -3.0 * SWIPE_BUTTON && far > -250.0, "{far}");
+        assert!(far < -2.0 * SWIPE_BUTTON && far > -250.0, "{far}");
         e.list_release(0.03);
-        // let go, the three actions stay out in full
+        // let go, the two actions stay out in full (a timeline row has no Lock among them)
         let v = e.swipe_view(1.0);
         let titles = v.as_ref().map(|v| v.buttons.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
-        assert_eq!(titles, Some(vec!["Lock".to_owned(), "Duplicate".to_owned(), "Delete".to_owned()]));
-        assert_eq!(v.as_ref().map(|v| (v.index, v.offset, v.animating)), Some((1, -3.0 * SWIPE_BUTTON, false)));
-        assert_eq!(v.map(|v| v.buttons[2].colour), Some(DESTRUCTIVE));
+        assert_eq!(titles, Some(vec!["Duplicate".to_owned(), "Delete".to_owned()]));
+        assert_eq!(v.as_ref().map(|v| (v.index, v.offset, v.animating)), Some((1, -2.0 * SWIPE_BUTTON, false)));
+        assert_eq!(v.map(|v| v.buttons[1].colour), Some(DESTRUCTIVE));
         // a press on Duplicate runs it on the swiped row alone, and the row goes back
         let before = rows(&e);
         assert!(!e.list_press(LayerList::Rows, 1, Vec2::new(300.0 - 1.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 2.0));
         assert_eq!(rows(&e).len(), before.len() + 1);
         assert!(e.swipe_view(2.05).is_some_and(|v| v.animating && v.offset < 0.0));
         assert!(e.swipe_view(2.5).is_none());
-        // Lock and then Unlock
-        swipe_left(&mut e, LayerList::Rows, 0, 150.0, 3.0);
-        assert!(!e.list_press(LayerList::Rows, 0, Vec2::new(300.0 - 2.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 4.0));
-        assert!(e.clip().is_some_and(|c| c.layers[0].locked));
+        // a locked row uncovers the same two
+        e.set_layer_locked(0, true);
         swipe_left(&mut e, LayerList::Rows, 0, 150.0, 5.0);
-        assert_eq!(e.swipe_view(6.0).map(|v| v.buttons[0].title.clone()).as_deref(), Some("Unlock"));
+        let titles = e.swipe_view(6.0).map(|v| v.buttons.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
+        assert_eq!(titles, Some(vec!["Duplicate".to_owned(), "Delete".to_owned()]));
         // a press elsewhere only sends the row back
         let n = rows(&e).len();
         assert!(!e.list_press(LayerList::Rows, 1, Vec2::new(20.0, 10.0), 300.0, 400.0, 7.0));

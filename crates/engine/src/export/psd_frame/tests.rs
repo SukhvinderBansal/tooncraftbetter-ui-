@@ -37,7 +37,7 @@ fn scene() -> Clip {
 }
 
 fn export(clip: &Clip, settings: PsdSettings) -> File {
-    let bytes = frame_psd(clip, src(), 1, (20, 10), settings, &[0; 20 * 10 * 4], "Test", 2048);
+    let bytes = frame_psd(clip, src(), 1, (20, 10), settings, &[0; 20 * 10 * 4], "Test", 2048).unwrap();
     // EXPORT_KEEP=<file> keeps the scene's PSD, to check with other programs
     if let Some(keep) = std::env::var_os("EXPORT_KEEP").filter(|_| settings == PsdSettings::default()) {
         std::fs::write(keep, &bytes).unwrap();
@@ -160,7 +160,7 @@ fn a_frame_animation_has_a_closed_folder_a_frame_the_last_on_top_and_shown() {
     second.layers[0].pixels.paste(12, 2, 2, 2, &RED.repeat(4));
     clip.layers[0].drawings.push(second);
     let frames: Vec<(Clip, u32)> = (1..=3).map(|f| (clip.clone(), f)).collect();
-    let bytes = frames_psd(&frames, src(), 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes = frames_psd(&frames, src(), 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap();
     let f = read(&bytes);
     // the frame animation's resource: three frames of 4 hundredths, the last active
     let anim = &f.resources.iter().find(|(id, _)| *id == 4000).unwrap().1;
@@ -208,7 +208,8 @@ fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
     second.layers.insert(0, top);
     second.layers[1].pixels.paste(6, 6, 1, 1, &RED);
     clip.layers[0].drawings.push(second);
-    let bytes = video_psd(&[(clip, 0)], src(), 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes =
+        video_psd(&[(clip, 0)], src(), 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap();
     let f = read(&bytes);
     let ids: Vec<u16> = f.resources.iter().map(|(id, _)| *id).collect();
     assert_eq!(ids, [1057, 1005, 1075, 1078, 1044]);
@@ -467,18 +468,11 @@ fn a_video_clips_video_and_sound_rows_and_a_camera_leave_nothing() {
     let names: Vec<&str> = clip.layers.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["A", "Camera", "Video", "Audio"]);
     for f in [
-        read(&frame_psd(&clip, src(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048)),
-        read(&video_psd(
-            &[(clip.clone(), 0)],
-            src(),
-            24,
-            24,
-            (20, 10),
-            PsdSettings::default(),
-            &[0; 800],
-            "Test",
-            2048,
-        )),
+        read(&frame_psd(&clip, src(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap()),
+        read(
+            &video_psd(&[(clip.clone(), 0)], src(), 24, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048)
+                .unwrap(),
+        ),
     ] {
         // the paper (hidden in a video's clip) and A alone
         let n: Vec<&str> =
@@ -503,7 +497,7 @@ fn a_scene_with_a_camera_is_written_through_it_on_the_cameras_canvas() {
     camera.transform = c.placed_on((30, 10));
     clip.layers.insert(0, camera.clone());
     assert_eq!(psd_canvas(&clip, (20, 10)), (10, 10));
-    let f = read(&frame_psd(&clip, src(), 1, (10, 10), PsdSettings::default(), &[0; 400], "Test", 2048));
+    let f = read(&frame_psd(&clip, src(), 1, (10, 10), PsdSettings::default(), &[0; 400], "Test", 2048).unwrap());
     assert_eq!((f.width, f.height), (10, 10));
     let layer = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
     // what the camera frames: green, over the camera's whole picture
@@ -514,7 +508,7 @@ fn a_scene_with_a_camera_is_written_through_it_on_the_cameras_canvas() {
     camera.transform = Transform { rotation: std::f32::consts::PI, ..c.placed_on((20, 10)) };
     clip.layers[0] = camera;
     assert_eq!(psd_canvas(&clip, (20, 10)), (20, 10));
-    let f = read(&frame_psd(&clip, src(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let f = read(&frame_psd(&clip, src(), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap());
     let layer = f.records.iter().find(|r| r.name == "Layer 1").unwrap();
     assert_eq!((layer.pixel(2, 5), layer.pixel(17, 5)), (green, RED));
     // no camera: the canvas
@@ -549,7 +543,7 @@ fn a_text_layer_is_kept_live_beside_its_pixels_unless_text_is_rasterized() {
     clip.layers[0].drawings[0].layers = vec![l];
     let export = |rasterize_text| {
         let settings = PsdSettings { rasterize_text, ..PsdSettings::default() };
-        let bytes = frame_psd(&clip, src_of(&p), 1, (200, 100), settings, &[0; 200 * 100 * 4], "Test", 2048);
+        let bytes = frame_psd(&clip, src_of(&p), 1, (200, 100), settings, &[0; 200 * 100 * 4], "Test", 2048).unwrap();
         keep(if rasterize_text { "text-flat.psd" } else { "text-live.psd" }, &bytes);
         read(&bytes)
     };
@@ -622,7 +616,7 @@ fn symbols() -> (Project, Clip) {
 fn a_symbol_layer_is_a_smart_object_showing_its_frame_as_a_psd_kept_once() {
     let (p, clip) = symbols();
     let shown = p.with_symbols_at(&clip, 1, (20, 10));
-    let bytes = frame_psd(&shown, src_of(&p), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048);
+    let bytes = frame_psd(&shown, src_of(&p), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap();
     keep("symbols.psd", &bytes);
     let f = read(&bytes);
     let rec = |name: &str| f.records.iter().find(|r| r.name == name).unwrap();
@@ -706,7 +700,7 @@ fn a_symbol_inside_a_symbol_nests_and_a_symbol_inside_itself_is_pixels() {
     p.symbol_from_rows(&mut clip, (20, 10), &[0], Some("Inner".into()), 1).unwrap();
     p.symbol_from_rows(&mut clip, (20, 10), &[0], Some("Outer".into()), 1).unwrap();
     let shown = p.with_symbols_at(&clip, 1, (20, 10));
-    let f = read(&frame_psd(&shown, src_of(&p), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let f = read(&frame_psd(&shown, src_of(&p), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap());
     let outer = linked(&f);
     assert_eq!(outer.len(), 1);
     assert_eq!(outer[0].1, "Outer.psd");
@@ -723,8 +717,26 @@ fn a_symbol_inside_a_symbol_nests_and_a_symbol_inside_itself_is_pixels() {
     let looped = q.new_symbol_layer("Loop", outer_id, crate::geom::Vec2::ZERO);
     q.symbol_mut(outer_id).unwrap().clip.layers[0].drawings[0].layers.push(looped);
     let shown = q.with_symbols_at(&clip, 1, (20, 10));
-    let f = read(&frame_psd(&shown, src_of(&q), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048));
+    let f = read(&frame_psd(&shown, src_of(&q), 1, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap());
     let nested = read(&linked(&f)[0].2);
     let looped = nested.records.iter().find(|r| r.name == "Loop").unwrap();
     assert!(looped.block(b"PlLd").is_none() && looped.block(b"SoLd").is_none());
+}
+
+#[test]
+fn a_psd_needing_more_records_than_a_file_holds_is_refused() {
+    // 32 767 records fit (the count is a signed 16-bit number); one more doesn't
+    let ends = |n: usize| (0..n).map(|_| Entry::end()).collect::<Vec<_>>();
+    assert_eq!(fits(&ends(MAX_RECORDS)), Ok(()));
+    assert_eq!(fits(&ends(MAX_RECORDS + 1)), Err(TooManyLayers { needed: 32_768 }));
+    // a scene of 16 400 rows of one layer each, each its own folder: 49 201 records with the paper
+    let mut p = Project::new("t", 4, 4, 24);
+    let mut clip = p.scenes[0].clone();
+    clip.layers = (0..16_400).map(|i| p.new_animation_layer(&format!("R{i}"))).collect();
+    let folders = PsdSettings { rows_as_folders: true, ..PsdSettings::default() };
+    let made = frame_psd(&clip, src(), 1, (4, 4), folders, &[0; 64], "Test", 2048);
+    assert_eq!(made, Err(TooManyLayers { needed: 49_201 }));
+    // as plain layers they fit: 16 401 records
+    let made = frame_psd(&clip, src(), 1, (4, 4), PsdSettings::default(), &[0; 64], "Test", 2048).unwrap();
+    assert_eq!(read(&made).records.len(), 16_401);
 }

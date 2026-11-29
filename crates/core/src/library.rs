@@ -2466,7 +2466,7 @@ mod tests {
         let shown = p.with_symbols_at(&clip, 1, (20, 10));
         let composite = render::frame(&shown, &p.file, 1, (20, 10), 20, 10, Resampling::Standard, 2048);
         let src = PsdSource { ids: &p.file, symbols: &p.symbols, pictures: &p.waiting_pictures() };
-        let bytes = frame_psd(&clip, src, 1, (20, 10), PsdSettings::default(), &composite, "Test", 2048);
+        let bytes = frame_psd(&clip, src, 1, (20, 10), PsdSettings::default(), &composite, "Test", 2048).unwrap();
         let dir = Scratch::new("psd-cleanup");
         let l = dir.library();
         let session = crate::Session::new();

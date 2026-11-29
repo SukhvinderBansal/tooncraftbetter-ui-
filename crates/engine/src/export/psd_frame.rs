@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::psd::{
-    PsdFile, PsdGradient, PsdKind, PsdLayer, PsdLinked, PsdPaint, PsdPlaced, PsdShape, PsdStroke, PsdText,
+    MAX_RECORDS, PsdFile, PsdGradient, PsdKind, PsdLayer, PsdLinked, PsdPaint, PsdPlaced, PsdShape, PsdStroke, PsdText,
     PsdTextStyle, PsdTimeline, Timing, psd_file,
 };
 use crate::brush::BlendMode;
@@ -132,6 +132,18 @@ impl<'a> Job<'a> {
     }
 }
 
+/// A PSD that would need more records than a file holds ([`MAX_RECORDS`], a folder's start and
+/// end each one): how many it would need. Such an export is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooManyLayers {
+    pub needed: usize,
+}
+
+/// `entries` fit in one file.
+fn fits(entries: &[Entry]) -> Result<(), TooManyLayers> {
+    if entries.len() > MAX_RECORDS { Err(TooManyLayers { needed: entries.len() }) } else { Ok(()) }
+}
+
 /// The word a frame animation's folders are named with, before their number.
 pub const FRAME_FOLDER: &str = "Frame";
 
@@ -215,7 +227,7 @@ fn write(
 
 /// Frame `frame` of `clip` (its symbols shown) on a canvas `canvas` as a PSD's bytes, its flattened
 /// picture `composite` (premultiplied RGBA, the canvas's size), `app` naming the program; effects
-/// worked on within `cap` pixels a side.
+/// worked on within `cap` pixels a side. Refused when it needs more records than a file holds.
 #[allow(clippy::too_many_arguments)]
 pub fn frame_psd(
     clip: &Clip,
@@ -226,10 +238,11 @@ pub fn frame_psd(
     composite: &[u8],
     app: &str,
     cap: u32,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, TooManyLayers> {
     let job = Job::new(src, settings, app, cap, vec![clip.id]);
     let entries = job.frame_entries(clip, frame, canvas);
-    job.write(&entries, canvas, Some(composite), PsdTimeline::Still)
+    fits(&entries)?;
+    Ok(job.write(&entries, canvas, Some(composite), PsdTimeline::Still))
 }
 
 /// A frame animation of `frames` (each frame's scene, its symbols shown, and the frame), at `fps`,
@@ -244,7 +257,7 @@ pub fn frames_psd(
     composite: &[u8],
     app: &str,
     cap: u32,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, TooManyLayers> {
     let count = u32::try_from(frames.len()).unwrap_or(u32::MAX);
     let job = Job::new(src, settings, app, cap, frames.iter().map(|(c, _)| c.id).collect());
     let mut all = Vec::new();
@@ -261,7 +274,8 @@ pub fn frames_psd(
         }
         all.extend(entries);
     }
-    job.write(&all, canvas, Some(composite), PsdTimeline::Frames { count, fps })
+    fits(&all)?;
+    Ok(job.write(&all, canvas, Some(composite), PsdTimeline::Frames { count, fps }))
 }
 
 /// A video timeline of `scenes` (each scene, its symbols shown, and its first frame on the
@@ -278,7 +292,7 @@ pub fn video_psd(
     composite: &[u8],
     app: &str,
     cap: u32,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, TooManyLayers> {
     let job = Job::new(src, settings, app, cap, scenes.iter().map(|(c, _)| c.id).collect());
     let mut all = Vec::new();
     // the later scenes on top
@@ -292,7 +306,8 @@ pub fn video_psd(
     let mut paper = paper(scenes.first().map(|(c, _)| c), 1);
     paper.timing = Some(Timing::Span { start: 0, length: total, fps });
     all.push(paper);
-    job.write(&all, canvas, Some(composite), PsdTimeline::Video { total, fps })
+    fits(&all)?;
+    Ok(job.write(&all, canvas, Some(composite), PsdTimeline::Video { total, fps }))
 }
 
 /// Whether row `row` has a place in a PSD: a camera, a sound row and a video row have none (a

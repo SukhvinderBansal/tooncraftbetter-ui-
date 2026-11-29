@@ -560,6 +560,10 @@ pub enum ExportError {
         reason: String,
     },
     Cancelled,
+    /// A PSD would need more layers than a file holds (`needed` of them, a folder counting twice).
+    TooManyLayers {
+        needed: u32,
+    },
 }
 
 impl std::fmt::Display for ExportError {
@@ -569,7 +573,18 @@ impl std::fmt::Display for ExportError {
             ExportError::Write { reason } => write!(f, "The export couldn't be written: {reason}"),
             ExportError::Video { reason } => write!(f, "The video couldn't be made: {reason}"),
             ExportError::Cancelled => write!(f, "The export was called off."),
+            ExportError::TooManyLayers { needed } => write!(
+                f,
+                "A PSD file can hold {} layers at most, and this one would need {needed}.",
+                tooncraft_engine::export::psd::MAX_RECORDS
+            ),
         }
+    }
+}
+
+impl From<psd_frame::TooManyLayers> for ExportError {
+    fn from(e: psd_frame::TooManyLayers) -> ExportError {
+        ExportError::TooManyLayers { needed: u32::try_from(e.needed).unwrap_or(u32::MAX) }
     }
 }
 
@@ -627,10 +642,11 @@ fn with_source<R>(project: &Project, f: impl FnOnce(PsdSource<'_>) -> R) -> R {
 }
 
 /// Frame `at` of `project` as a layered PSD, the project's canvas's size (its camera's picture's
-/// when the scene has a camera), its flattened picture drawn at that size.
-pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
+/// when the scene has a camera), its flattened picture drawn at that size. Refused when it would
+/// need more layers than a PSD holds.
+pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Result<Vec<u8>, ExportError> {
     let canvas = (project.width, project.height);
-    let Some(clip) = project.scenes.get(at.scene) else { return Vec::new() };
+    let Some(clip) = project.scenes.get(at.scene) else { return Ok(Vec::new()) };
     let size = psd_size(project, at.scene);
     let shown = project.with_symbols_at(clip, at.frame, canvas);
     let composite =
@@ -638,11 +654,17 @@ pub fn psd_of(project: &Project, at: At, settings: PsdSettings) -> Vec<u8> {
     with_source(project, |src| {
         psd_frame::frame_psd(&shown, src, at.frame, size, settings, &composite, APP_NAME, EFFECT_CAP)
     })
+    .map_err(ExportError::from)
 }
 
 /// `frames` of `project` as a PSD's frame animation (at the first frame's scene's rate), its
-/// flattened picture frame `still`.
-pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdSettings) -> Vec<u8> {
+/// flattened picture frame `still`; refused as [`psd_of`] is.
+pub fn psd_frames_of(
+    project: &Project,
+    frames: &[At],
+    still: At,
+    settings: PsdSettings,
+) -> Result<Vec<u8>, ExportError> {
     let canvas = (project.width, project.height);
     let shown: Vec<_> = frames
         .iter()
@@ -654,18 +676,19 @@ pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdS
     with_source(project, |src| {
         psd_frame::frames_psd(&shown, src, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
     })
+    .map_err(ExportError::from)
 }
 
 /// `scenes` of `project` (each with its first frame on the timeline) as a PSD's video timeline of
 /// `total` frames (at the first scene's rate), its flattened picture frame `still`; symbols shown
-/// as on each scene's first frame.
+/// as on each scene's first frame; refused as [`psd_of`] is.
 pub fn psd_video_of(
     project: &Project,
     scenes: &[(usize, u32)],
     total: u32,
     still: At,
     settings: PsdSettings,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ExportError> {
     let canvas = (project.width, project.height);
     let shown: Vec<_> = scenes
         .iter()
@@ -677,6 +700,7 @@ pub fn psd_video_of(
     with_source(project, |src| {
         psd_frame::video_psd(&shown, src, total, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
     })
+    .map_err(ExportError::from)
 }
 
 enum Output {
@@ -1137,17 +1161,17 @@ impl ExportJob {
                 }
             }
             Step::ProjectFile => crate::write_whole(Path::new(&self.result.path), &self.project_file)?,
-            Step::Psd(at) => crate::write_whole(Path::new(&self.result.path), &psd_of(&self.project, *at, self.psd))?,
+            Step::Psd(at) => crate::write_whole(Path::new(&self.result.path), &psd_of(&self.project, *at, self.psd)?)?,
             Step::PsdFrame { at, n, count } => {
                 let name = psd_sequence_name(&file_name(&self.result.file_name), *n, *count);
-                crate::write_whole(&Path::new(&self.result.path).join(name), &psd_of(&self.project, *at, self.psd))?;
+                crate::write_whole(&Path::new(&self.result.path).join(name), &psd_of(&self.project, *at, self.psd)?)?;
             }
             Step::PsdFrames { frames, still } => {
-                let bytes = psd_frames_of(&self.project, frames, *still, self.psd);
+                let bytes = psd_frames_of(&self.project, frames, *still, self.psd)?;
                 crate::write_whole(Path::new(&self.result.path), &bytes)?;
             }
             Step::PsdVideo { scenes, total, still } => {
-                let bytes = psd_video_of(&self.project, scenes, *total, *still, self.psd);
+                let bytes = psd_video_of(&self.project, scenes, *total, *still, self.psd)?;
                 crate::write_whole(Path::new(&self.result.path), &bytes)?;
             }
         }
@@ -1421,6 +1445,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_psd_needing_too_many_layers_is_refused_with_how_many_it_would_need() {
+        let e = ExportError::from(psd_frame::TooManyLayers { needed: 40_000 });
+        assert_eq!(e, ExportError::TooManyLayers { needed: 40_000 });
+        let text = e.to_string();
+        assert!(text.contains("32767") && text.contains("40000"), "{text}");
+    }
+
+    #[test]
     fn the_quality_cards_anti_aliasing_sets_the_passes_and_when_they_run() {
         let with =
             |q, m, r| ExportPrefs { aa_quality: q, aa_mode: m, resampling: r, ..ExportPrefs::default() }.antialiasing();
@@ -1481,12 +1513,13 @@ mod tests {
         let live = PsdSettings::default();
         // PSD_LIVE_KEEP=<folder> keeps the single frame, to check with other programs
         if let Some(dir) = std::env::var_os("PSD_LIVE_KEEP") {
-            std::fs::write(std::path::Path::new(&dir).join("core-live.psd"), psd_of(&project, at, live)).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join("core-live.psd"), psd_of(&project, at, live).unwrap())
+                .unwrap();
         }
         for bytes in [
-            psd_of(&project, at, live),
-            psd_frames_of(&project, &[at, At { scene: 0, frame: 2 }], at, live),
-            psd_video_of(&project, &[(0, 0)], 1, at, live),
+            psd_of(&project, at, live).unwrap(),
+            psd_frames_of(&project, &[at, At { scene: 0, frame: 2 }], at, live).unwrap(),
+            psd_video_of(&project, &[(0, 0)], 1, at, live).unwrap(),
         ] {
             for key in [&b"8BIMTySh"[..], b"8BIMTxt2", b"8BIMSoLd", b"8BIMPlLd", b"8BIMlnk2", b"liFD"] {
                 assert!(has(&bytes, key), "{}", String::from_utf8_lossy(key));
@@ -1496,7 +1529,7 @@ mod tests {
             assert!(has(&bytes, &name));
         }
         // text rasterized: pixels only
-        let flat = psd_of(&project, at, PsdSettings { rasterize_text: true, ..live });
+        let flat = psd_of(&project, at, PsdSettings { rasterize_text: true, ..live }).unwrap();
         assert!(!has(&flat, b"8BIMTySh") && !has(&flat, b"8BIMTxt2") && has(&flat, b"8BIMSoLd"));
     }
 
@@ -1509,16 +1542,16 @@ mod tests {
         };
         let mut project = Project::new("p", 120, 80, 24);
         let at = At { scene: 0, frame: 1 };
-        assert_eq!(size(&psd_of(&project, at, PsdSettings::default())), (120, 80));
+        assert_eq!(size(&psd_of(&project, at, PsdSettings::default()).unwrap()), (120, 80));
         let mut cam = project.new_camera_row((120, 80));
         let c = tooncraft_engine::camera::Camera::new(64, 48);
         cam.camera = Some(c);
         cam.transform = c.placed_on((120, 80));
         project.scenes[0].layers.insert(0, cam);
         for bytes in [
-            psd_of(&project, at, PsdSettings::default()),
-            psd_frames_of(&project, &[at, At { scene: 0, frame: 2 }], at, PsdSettings::default()),
-            psd_video_of(&project, &[(0, 0)], 1, at, PsdSettings::default()),
+            psd_of(&project, at, PsdSettings::default()).unwrap(),
+            psd_frames_of(&project, &[at, At { scene: 0, frame: 2 }], at, PsdSettings::default()).unwrap(),
+            psd_video_of(&project, &[(0, 0)], 1, at, PsdSettings::default()).unwrap(),
         ] {
             assert_eq!(size(&bytes), (64, 48));
         }

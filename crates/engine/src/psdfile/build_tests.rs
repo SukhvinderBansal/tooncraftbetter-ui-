@@ -82,7 +82,7 @@ fn scene() -> (Project, Clip) {
 fn a_still_psd_of_ours_comes_back_as_one_row_of_its_layers_drawn_as_its_picture() {
     let (p, clip) = scene();
     let composite = drawn(&p, &clip, 1);
-    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048);
+    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048).unwrap();
     let (q, imported) = import(&bytes, PsdOptions::default());
     assert_eq!((q.name.as_str(), q.width, q.height, q.scenes.len()), ("Scene", 40, 30, 1));
     let scene = &q.scenes[0];
@@ -142,7 +142,7 @@ fn smart_objects_of_ours_come_back_as_symbol_layers_of_clips_in_the_psds_folder(
     clip.layers.insert(0, moved);
     clip.background_visible = false;
     let composite = drawn(&p, &clip, 1);
-    let bytes = frame_psd(&clip, src_of(&p), 1, (20, 10), PsdSettings::default(), &composite, "Test", 2048);
+    let bytes = frame_psd(&clip, src_of(&p), 1, (20, 10), PsdSettings::default(), &composite, "Test", 2048).unwrap();
     let (q, _) = import(&bytes, PsdOptions::default());
     // one clip for the one file both show, in a folder named after the PSD
     assert_eq!(q.symbols.len(), 1);
@@ -179,7 +179,8 @@ fn a_frame_animation_of_ours_comes_back_as_a_drawing_a_frame_at_fifty_frames_a_s
     clip.layers[0].drawings.push(second);
     let frames: Vec<(Clip, u32)> = (1..=3).map(|f| (clip.clone(), f)).collect();
     let composite = drawn(&p, &clip, 3);
-    let bytes = frames_psd(&frames, src_of(&p), 24, (20, 10), PsdSettings::default(), &composite, "Test", 2048);
+    let bytes =
+        frames_psd(&frames, src_of(&p), 24, (20, 10), PsdSettings::default(), &composite, "Test", 2048).unwrap();
     let (q, imported) = import(&bytes, PsdOptions::default());
     assert!(imported.frames);
     let scene = &q.scenes[0];
@@ -231,7 +232,8 @@ fn a_video_timeline_of_ours_comes_back_as_its_rows_and_drawings() {
         &composite,
         "Test",
         2048,
-    );
+    )
+    .unwrap();
     let (q, _) = import(&bytes, PsdOptions::default());
     let scene = &q.scenes[0];
     assert_eq!(scene.fps, 12);
@@ -253,7 +255,7 @@ fn a_video_timeline_of_ours_comes_back_as_its_rows_and_drawings() {
 fn single_image_takes_the_flattened_picture_or_the_layers_with_a_note() {
     let (p, clip) = scene();
     let composite = drawn(&p, &clip, 1);
-    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048);
+    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048).unwrap();
     let single = PsdOptions { single_image: true, ..PsdOptions::default() };
     let (q, imported) = import(&bytes, single);
     assert!(!imported.missing_image);
@@ -460,7 +462,7 @@ fn path_layer_gradients_of_ours_come_back_the_same_across_their_paths() {
     };
     let (p, clip) = path_scene(&fill, &stroke);
     let composite = drawn(&p, &clip, 1);
-    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048);
+    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &composite, "Test", 2048).unwrap();
     let (q, _) = import(&bytes, PsdOptions::default());
     let (f, s) = path_paints(&q);
     let same = |back: Option<Gradient>, want: &Gradient| {
@@ -503,7 +505,8 @@ fn a_gradient_comes_back_through_the_middle_of_its_path_opaque_and_within_its_re
         ..fill.clone()
     };
     let (p, clip) = path_scene(&fill, &stroke);
-    let bytes = frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &drawn(&p, &clip, 1), "Test", 2048);
+    let bytes =
+        frame_psd(&clip, src_of(&p), 1, (40, 30), PsdSettings::default(), &drawn(&p, &clip, 1), "Test", 2048).unwrap();
     let (q, _) = import(&bytes, PsdOptions::default());
     let (f, s) = path_paints(&q);
     // the line kept its length and turn but runs through the middle of the path (the file keeps no

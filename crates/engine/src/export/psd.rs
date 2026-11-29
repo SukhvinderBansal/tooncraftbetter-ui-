@@ -24,8 +24,8 @@ use crate::vector::StrokeAlign;
 pub const DPI: u32 = 72;
 /// A folder's end record's name.
 pub const GROUP_END_NAME: &str = "</Group Layer>";
-/// The most records a file holds.
-pub const MAX_RECORDS: usize = 32_766;
+/// The most records a file holds (its count is a signed 16-bit number).
+pub const MAX_RECORDS: usize = 32_767;
 
 /// One layer as a PSD shows it.
 pub struct PsdLayer<'a> {

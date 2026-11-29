@@ -163,7 +163,7 @@ fn ending(name: &str) -> String {
 fn read_file(job: &Job, path: &str, base: f32, share: f32) -> Result<Vec<u8>, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0).max(1);
-    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(1 << 30));
+    let mut bytes = Vec::with_capacity(crate::projects_import::set_aside(size));
     let mut block = vec![0u8; BLOCK];
     loop {
         if job.cancelled() {

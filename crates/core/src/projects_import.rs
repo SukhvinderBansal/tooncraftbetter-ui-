@@ -38,6 +38,16 @@ pub struct ProjectsImportReport {
 /// How much of a file is read at once (the bar moves and Cancel is heard between blocks).
 const BLOCK: usize = 1 << 20;
 
+/// The most room set aside for a file before it is read (it grows past that as it is read).
+const SET_ASIDE_MOST: usize = 1 << 30;
+
+/// The room set aside for reading a file of `size` bytes: its size, at most [`SET_ASIDE_MOST`].
+/// Never the size cut down to a pointer's width, which on a 32-bit device made a 7 GB file's 3 GB:
+/// more than such a device can set aside at once.
+pub(crate) fn set_aside(size: u64) -> usize {
+    usize::try_from(size).unwrap_or(usize::MAX).min(SET_ASIDE_MOST)
+}
+
 /// The share of a PSD's part of the bar its reading fills (its layers taken in fill the rest).
 const PSD_READ_SHARE: f32 = 0.5;
 
@@ -75,8 +85,8 @@ impl Job {
 /// when Cancel stopped it (an error when it couldn't be read).
 fn read_file(job: &Job, path: &str, base: f32, share: f32) -> Result<Option<Vec<u8>>, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let size = file.metadata().map_or(0, |m| m.len()) as usize;
-    let mut bytes = Vec::with_capacity(size);
+    let size = file.metadata().map_or(0, |m| m.len());
+    let mut bytes = Vec::with_capacity(set_aside(size));
     let mut block = vec![0u8; BLOCK];
     loop {
         if job.cancelled() {

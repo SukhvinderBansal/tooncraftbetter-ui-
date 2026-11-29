@@ -260,3 +260,18 @@ fn cancel_stops_before_the_next_file_or_layer_and_tells_nothing() {
     assert_eq!(report, ProjectsImportReport::default());
     assert_eq!(l.view().items.len(), 1, "only the earlier Twelve");
 }
+
+#[test]
+fn the_room_set_aside_for_a_file_is_its_size_up_to_a_gigabyte_on_any_build() {
+    assert_eq!(set_aside(0), 0);
+    assert_eq!(set_aside(1000), 1000);
+    assert_eq!(set_aside(1 << 30), 1 << 30);
+    // a 3 GB file: past what a 32-bit build can set aside at once (Vec::with_capacity panicked)
+    assert_eq!(set_aside(3 << 30), 1 << 30);
+    // a 7 GB file and a 4 GB one: cut to 32 bits they were 3 GB and nothing
+    assert_eq!(set_aside(7 << 30), 1 << 30);
+    assert_eq!(set_aside(4 << 30), 1 << 30);
+    assert_eq!(set_aside(u64::MAX), 1 << 30);
+    // the room fits in what any build can hold
+    assert!(set_aside(u64::MAX) <= isize::MAX as usize);
+}

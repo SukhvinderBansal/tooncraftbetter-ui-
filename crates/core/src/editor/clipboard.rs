@@ -2,7 +2,9 @@
 //! there before): layers of a drawing (the Layers panel's Copy, the selection tool's Copy and Cut,
 //! the keyboard's), drawings (the drawing menu's Copy) or timeline rows (the row menu's Copy, the
 //! keyboard's Copy Animation Layer). It stays while other scenes and projects are opened, so what is
-//! copied in one pastes in another. Copying takes no undo step.
+//! copied in one pastes in another: leaving the project puts the clips, videos and sounds it shows
+//! and plays by with it, and each paste after takes them in again (see [`Stash`]). Copying takes no
+//! undo step.
 //!
 //! Copied layers and rows are kept as they were, top first, a group with what is in it (once, when
 //! what is in it was selected too). Pasted, they come in again with new ids and their names, right
@@ -28,9 +30,12 @@
 //! after the last of them, in the same way, leaving the clipboard as it was; a locked row asks to be
 //! unlocked first. The current frame goes to the selected row's first copy.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use tooncraft_engine::groups::{Nested, block_end};
 use tooncraft_engine::moves::retime_group;
-use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Id};
+use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Id, Project};
 
 use super::groups::{LockedGroup, Refused, copy_layers, copy_rows};
 use super::reorder::LayerList;
@@ -75,31 +80,119 @@ pub(super) fn blocks_of<T: Nested + Clone>(list: &[T], tops: &[usize]) -> Vec<T>
     out
 }
 
-/// A copied symbol layer pasted into another project, which hasn't its clip: a pixel layer of the
-/// picture it showed.
+/// What was copied, put by as the project it was copied in was left (another project opened, or
+/// the same one again): the part of that project it needs, its clips (those its symbol layers
+/// show, and theirs in turn), videos and sounds; none when it needs none. Until something is
+/// copied again, every paste takes that part in afresh, as new clips, videos and sounds of the open
+/// project at the top of its Library (named as they were), within the paste's undo step, and the
+/// pasted layers show and play them.
+#[derive(Clone, Debug)]
+pub(crate) struct Stash {
+    part: Option<Arc<Project>>,
+}
+
+/// A pasted symbol layer whose clip isn't there: a pixel layer of the picture it showed.
 fn unlink_symbol(l: &mut DrawingLayer) {
     if l.symbol.take().is_some() && l.blend.is_pass_through() {
         l.blend = tooncraft_engine::blending::NORMAL;
     }
 }
 
+/// A pasted layer's links into `project`: with `taken` (the stash's part taken in, by old id) to
+/// the clips and sounds taken in; without, to what the project has. A symbol layer whose clip
+/// isn't there shows its picture.
+fn relink(l: &mut DrawingLayer, taken: Option<&HashMap<Id, Id>>, project: &Project) {
+    if let Some(u) = l.symbol.as_mut() {
+        match taken {
+            Some(map) => match map.get(&u.clip) {
+                Some(new) => u.clip = *new,
+                None => unlink_symbol(l),
+            },
+            None if project.symbol(u.clip).is_none() => unlink_symbol(l),
+            None => {}
+        }
+    }
+    if let (Some(a), Some(map)) = (l.audio.as_mut(), taken)
+        && let Some(new) = map.get(&a.sound)
+    {
+        a.sound = *new;
+    }
+}
+
+/// A pasted row's video and what is on it, linked as [`relink`] links layers.
+fn relink_row(r: &mut AnimationLayer, taken: Option<&HashMap<Id, Id>>, project: &Project) {
+    if let (Some(v), Some(map)) = (r.video.as_mut(), taken)
+        && let Some(new) = map.get(v)
+    {
+        *v = *new;
+    }
+    for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
+        relink(l, taken, project);
+    }
+}
+
+/// The clips, videos and sounds copied layers and rows show and play.
+fn links_of<'a>(
+    layers: impl Iterator<Item = &'a DrawingLayer>,
+    rows: &[&'a AnimationLayer],
+) -> (Vec<Id>, Vec<Id>, Vec<Id>) {
+    let (mut clips, mut sounds) = (Vec::new(), Vec::new());
+    let videos: Vec<Id> = rows.iter().filter_map(|r| r.video).collect();
+    let on_rows = rows.iter().flat_map(|r| r.drawings.iter()).flat_map(|d| d.layers.iter());
+    for l in layers.chain(on_rows) {
+        if let Some(u) = &l.symbol {
+            clips.push(u.clip);
+        }
+        if let Some(a) = &l.audio {
+            sounds.push(a.sound);
+        }
+    }
+    (clips, videos, sounds)
+}
+
 impl Editor {
-    /// Puts `copied` on the clipboard (what was there goes), noting the project it came from.
+    /// Puts `copied` on the clipboard (what was there goes, and what was put by with it).
     pub(super) fn put_on_clipboard(&mut self, copied: Copied) {
         self.clipboard = Some(copied);
-        self.clipboard_from = self.project.file.project.clone();
+        self.clipboard_stash = None;
         self.clipboard_links.clear();
+    }
+
+    /// The project is being left: what was copied, unless it was put by already, is put by with
+    /// the part of the project it needs (see [`Stash`]).
+    pub(super) fn stash_clipboard(&mut self) {
+        if self.clipboard_stash.is_some() {
+            return;
+        }
+        let (clips, videos, sounds) = match &self.clipboard {
+            None => return,
+            Some(Copied::Layers(l)) => links_of(l.iter(), &[]),
+            Some(Copied::Drawings { drawings, .. }) => {
+                links_of(drawings.iter().flat_map(|(_, d)| d.layers.iter()), &[])
+            }
+            Some(Copied::Rows(rows)) => links_of(std::iter::empty::<&DrawingLayer>(), &rows.iter().collect::<Vec<_>>()),
+            Some(Copied::Effects(_) | Copied::Keys(_)) => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        let part = self.project.needed_by(&clips, &videos, &sounds);
+        let empty = part.clips.is_empty() && part.videos.is_empty() && part.sounds.is_empty();
+        let part = (!empty).then(|| Arc::new(self.project.subset_project(&part)));
+        self.clipboard_stash = Some(Stash { part });
+    }
+
+    /// Within a paste's step: the stash's part taken in, the new ids by the old (none when what
+    /// was copied wasn't put by: it pastes into the project it was copied in).
+    fn take_in_stash(&mut self) -> Option<HashMap<Id, Id>> {
+        let stash = self.clipboard_stash.clone()?;
+        Some(match stash.part {
+            Some(part) => self.project.merge_mapped(Project::clone(&part), None, 0).1,
+            None => HashMap::new(),
+        })
     }
 
     /// The transform hierarchy's parents of rows `rows` (by id) in the open clip, for pasting.
     pub(super) fn row_links(&self, rows: &[AnimationLayer]) -> Vec<(Id, Id)> {
         let Some(c) = self.clip() else { return Vec::new() };
         rows.iter().filter_map(|r| Some((r.id, c.hierarchy.parent_of(r.id)?))).collect()
-    }
-
-    /// Whether what is on the clipboard came from another project.
-    fn copied_elsewhere(&self) -> bool {
-        self.clipboard_from != self.project.file.project
     }
 
     /// The copied layers, if layers are what was copied.
@@ -265,7 +358,6 @@ impl Editor {
             return false;
         };
         let (w, h) = self.canvas_size();
-        let elsewhere = self.copied_elsewhere();
         let mut pasted = None;
         let done = self.step(|e| {
             if e.current_drawing_index().is_none() {
@@ -280,15 +372,14 @@ impl Editor {
             let Some(d) = e.current_drawing() else { return false };
             let at = e.selected_drawing_layer().min(d.layers.len());
             let depth = d.layers.get(at).map_or(0, |l| l.depth);
+            let taken = e.take_in_stash();
             let mut copies = copy_layers(&mut e.project, &layers);
             for l in &mut copies {
                 l.depth += depth;
                 l.fill_reference = false;
                 // copied from a canvas of another size: where it was, on this one
                 l.fit_canvas(w, h);
-            }
-            if elsewhere {
-                copies.iter_mut().for_each(unlink_symbol);
+                relink(l, taken.as_ref(), &e.project);
             }
             pasted = copies.first().map(|l| l.id);
             let Some(d) = e.current_drawing_mut() else { return false };
@@ -330,7 +421,6 @@ impl Editor {
         let Some(Copied::Rows(rows)) = self.clipboard.clone().filter(|_| self.can_paste_rows()) else { return false };
         let links = self.clipboard_links.clone();
         let (w, h) = self.canvas_size();
-        let elsewhere = self.copied_elsewhere();
         self.step(|e| {
             let (at, frame) = (e.layer, e.frame);
             let Some(clip) = e.clip() else { return false };
@@ -339,6 +429,7 @@ impl Editor {
                 return false;
             };
             let scene_end = clip.length();
+            let taken = e.take_in_stash();
             let mut copies = copy_rows(&mut e.project, &rows);
             // each copied row's record (a copied top with what is in it), and its copy
             let records: Vec<usize> = rows
@@ -353,12 +444,10 @@ impl Editor {
             let pairs: Vec<(Id, Id)> = rows.iter().zip(&copies).map(|(o, c)| (o.id, c.id)).collect();
             for r in &mut copies {
                 r.fill_reference = false;
+                relink_row(r, taken.as_ref(), &e.project);
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
                     l.fill_reference = false;
                     l.fit_canvas(w, h);
-                    if elsewhere {
-                        unlink_symbol(l);
-                    }
                 }
             }
             let tops: Vec<usize> = (0..copies.len()).filter(|&k| copies.get(k).is_some_and(|r| r.depth == 0)).collect();
@@ -391,10 +480,10 @@ impl Editor {
         })
     }
 
-    /// Copies of `drawings` with new ids, each `shift` frames later, their pictures the canvas's size.
-    fn pasted_copies(&mut self, drawings: &[&Drawing], shift: i64) -> Vec<Drawing> {
+    /// Copies of `drawings` with new ids, each `shift` frames later, their pictures the canvas's
+    /// size, linked as [`relink`] links (`taken`: the stash's part taken in).
+    fn pasted_copies(&mut self, drawings: &[&Drawing], shift: i64, taken: Option<&HashMap<Id, Id>>) -> Vec<Drawing> {
         let (w, h) = self.canvas_size();
-        let elsewhere = self.copied_elsewhere();
         drawings
             .iter()
             .map(|d| {
@@ -402,9 +491,7 @@ impl Editor {
                 copy.start = (i64::from(d.start) + shift).clamp(1, i64::from(u32::MAX)) as u32;
                 for l in &mut copy.layers {
                     l.fit_canvas(w, h);
-                    if elsewhere {
-                        unlink_symbol(l);
-                    }
+                    relink(l, taken, &self.project);
                 }
                 copy
             })
@@ -433,6 +520,12 @@ impl Editor {
                 })
                 .collect();
             let shift = i64::from(at) - i64::from(first);
+            // what was put by with them comes in once, when something is pasted
+            let lands = targets.iter().enumerate().any(|(k, t)| t.is_some() && drawings.iter().any(|(r, _)| *r == k));
+            if !lands {
+                return false;
+            }
+            let taken = e.take_in_stash();
             let mut done = false;
             for (k, target) in targets.into_iter().enumerate() {
                 let Some(row) = target else { continue };
@@ -440,7 +533,7 @@ impl Editor {
                 if mine.is_empty() {
                     continue;
                 }
-                let copies = e.pasted_copies(&mine, shift);
+                let copies = e.pasted_copies(&mine, shift, taken.as_ref());
                 let scene = e.scene;
                 if let Some(r) = super::open_clip(&mut e.project, scene, e.entered.last().map(|x| x.clip))
                     .and_then(|c| c.layers.get_mut(row))
@@ -486,7 +579,7 @@ impl Editor {
                 let Some((first, span)) = span_of(mine.iter()) else { continue };
                 let at = first.saturating_add(span);
                 let refs: Vec<&Drawing> = mine.iter().collect();
-                let copies = e.pasted_copies(&refs, i64::from(span));
+                let copies = e.pasted_copies(&refs, i64::from(span), None);
                 let scene = e.scene;
                 if let Some(r) = super::open_clip(&mut e.project, scene, e.entered.last().map(|x| x.clip))
                     .and_then(|c| c.layers.get_mut(k))
@@ -740,6 +833,49 @@ mod tests {
         let d = &e.clip().unwrap().layers[0].drawings[0];
         assert_eq!((d.start, d.layers[0].pixels.width(), d.layers[0].pixels.height()), (1, 32, 8));
         assert_eq!(d.layers[0].pixels.pixel(1, 0)[3], 255);
+    }
+
+    #[test]
+    fn sound_and_video_rows_copied_into_another_project_bring_their_sound_and_video() {
+        use tooncraft_engine::audio::{Sound, SoundType};
+        let mut p = Project::new("source", 16, 16, 24);
+        let beat = p.new_id();
+        p.sounds.push(Sound::new(beat, "Beat", SoundType::Wav, vec![0; 8]));
+        let film = p.add_video("Film", std::sync::Arc::new(vec![1, 2, 3]), (8, 6), 12.0, 1.0).unwrap();
+        let sound_row = p.new_sound_row("Beat", beat, 1, 4);
+        let video_row = p.new_video_row(film, (16, 16));
+        if let Some(c) = p.scenes.first_mut() {
+            c.layers.splice(0..0, [sound_row, video_row]);
+        }
+        let mut e = Editor::new(p);
+        e.secondary_rows = vec![e.clip().unwrap().layers[1].id];
+        assert!(e.copy_rows(0));
+        // into another project (whose own ids may be the same numbers)
+        let mut other = Project::new("other", 16, 16, 24);
+        let own = other.new_id();
+        other.sounds.push(Sound::new(own, "Own", SoundType::Wav, vec![0; 4]));
+        e.open(other, &EditState::default());
+        assert!(e.paste_rows(false));
+        let rows = &e.clip().unwrap().layers;
+        let new_beat = e.project.sounds.iter().find(|s| s.name == "Beat").map(|s| s.id).unwrap();
+        let new_film = e.project.videos.iter().find(|v| v.name == "Film").map(|v| v.id).unwrap();
+        let played: Vec<Id> = rows
+            .iter()
+            .flat_map(|r| &r.drawings)
+            .flat_map(|d| &d.layers)
+            .filter_map(|l| l.audio.as_ref())
+            .map(|a| a.sound)
+            .collect();
+        assert_eq!(played, vec![new_beat]);
+        assert_eq!(rows.iter().filter_map(|r| r.video).collect::<Vec<_>>(), vec![new_film]);
+        assert_eq!(e.project.sounds.len(), 2);
+        // one undo step takes the rows, the sound and the video away together
+        assert!(e.undo());
+        assert_eq!((e.project.sounds.len(), e.project.videos.len()), (1, 0));
+        // rows needing nothing paste as they are
+        assert!(e.copy_rows(0));
+        assert!(e.paste_rows(false));
+        assert_eq!((e.project.sounds.len(), e.project.videos.len()), (1, 0));
     }
 
     fn names(e: &Editor) -> Vec<String> {

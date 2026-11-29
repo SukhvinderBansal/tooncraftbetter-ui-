@@ -2,6 +2,7 @@
 //! frame, tinted or in their own colours, behind or in front.
 
 use crate::colour::Rgba;
+use crate::geom::Affine;
 use crate::project::AnimationLayer;
 
 /// The most drawings (or frames) shown on each side.
@@ -40,6 +41,12 @@ pub struct OnionSkin {
     pub after_opacity: [f32; 5],
     /// The opacity sliders move together.
     pub linked: bool,
+    /// Out of pegs: the neighbours at the distances given a transform show moved by it (on the
+    /// canvas, over where they are), off their pegs, to be seen beside the drawing.
+    pub pegs: bool,
+    /// The out-of-peg transforms by distance 1..=5, each side (none: on its pegs).
+    pub before_pegs: [Option<Affine>; 5],
+    pub after_pegs: [Option<Affine>; 5],
 }
 
 /// The default opacities: 0.7 of the way down a ramp in sixths, nearest first.
@@ -59,6 +66,9 @@ impl Default for OnionSkin {
             before_opacity: DEFAULT_OPACITY,
             after_opacity: DEFAULT_OPACITY,
             linked: true,
+            pegs: false,
+            before_pegs: [None; 5],
+            after_pegs: [None; 5],
         }
     }
 }
@@ -73,6 +83,54 @@ pub struct Ghost {
 }
 
 impl OnionSkin {
+    /// The out-of-peg transform at `distance` (negative before, positive after): none with out of
+    /// pegs off, at 0 or past 5.
+    pub fn peg(&self, distance: i32) -> Option<Affine> {
+        if !self.pegs {
+            return None;
+        }
+        let i = (distance.unsigned_abs() as usize).checked_sub(1)?;
+        let side = if distance < 0 { &self.before_pegs } else { &self.after_pegs };
+        side.get(i).copied().flatten()
+    }
+
+    /// Sets the out-of-peg transform at `distance` (0 and past 5: nothing); a transform turns out
+    /// of pegs on.
+    pub fn set_peg(&mut self, distance: i32, t: Option<Affine>) {
+        let Some(i) = (distance.unsigned_abs() as usize).checked_sub(1) else { return };
+        let side = if distance < 0 { &mut self.before_pegs } else { &mut self.after_pegs };
+        if let Some(slot) = side.get_mut(i) {
+            *slot = t;
+            if t.is_some() {
+                self.pegs = true;
+            }
+        }
+    }
+
+    /// Out of pegs is on and a neighbour has a transform.
+    pub fn pegs_active(&self) -> bool {
+        self.pegs && self.before_pegs.iter().chain(&self.after_pegs).any(Option::is_some)
+    }
+
+    /// The popover's out-of-peg button at `distance`: the first tap turns out of pegs on, every
+    /// neighbour back on its pegs; then a neighbour on its pegs is given a transform that leaves
+    /// it where it is, and one with a transform goes back on its pegs. Whether it was given one
+    /// (to be moved with the transform tool); the middle button (0) only turns out of pegs on.
+    pub fn toggle_peg(&mut self, distance: i32) -> bool {
+        if !self.pegs {
+            self.pegs = true;
+            self.before_pegs = [None; 5];
+            self.after_pegs = [None; 5];
+        }
+        if self.peg(distance).is_some() {
+            self.set_peg(distance, None);
+            false
+        } else {
+            self.set_peg(distance, Some(Affine::IDENTITY));
+            true
+        }
+    }
+
     /// Sets the opacity at `distance` (negative before, positive after); linked, the same distance
     /// on the other side follows.
     pub fn set_opacity(&mut self, distance: i32, opacity: f32) {
@@ -186,6 +244,30 @@ impl OnionSkin {
 mod tests {
     use super::*;
     use crate::project::Project;
+
+    #[test]
+    fn out_of_peg_buttons_give_and_take_a_neighbours_transform() {
+        let mut o = OnionSkin::default();
+        assert!(!o.pegs && o.peg(-1).is_none() && !o.pegs_active());
+        // the first tap: out of pegs on, the neighbour given a transform that leaves it in place
+        assert!(o.toggle_peg(-2));
+        assert!(o.pegs && o.pegs_active());
+        assert_eq!(o.peg(-2), Some(Affine::IDENTITY));
+        assert_eq!((o.peg(2), o.peg(0), o.peg(6)), (None, None, None));
+        o.set_peg(3, Some(Affine::translate(crate::geom::Vec2::new(5.0, 0.0))));
+        assert_eq!(o.peg(3).map(|t| t.e), Some(5.0));
+        // tapped again: back on its pegs
+        assert!(!o.toggle_peg(-2));
+        assert!(o.peg(-2).is_none() && o.pegs_active());
+        // the middle one only turns out of pegs on; off, nothing shows moved
+        assert!(o.toggle_peg(0));
+        assert!(o.peg(0).is_none());
+        o.pegs = false;
+        assert!(o.peg(3).is_none() && !o.pegs_active());
+        // on again by its button: every neighbour back on its pegs first
+        assert!(o.toggle_peg(1));
+        assert!(o.peg(3).is_none() && o.peg(1).is_some());
+    }
 
     fn layer(spans: &[(u32, u32)]) -> AnimationLayer {
         let mut p = Project::new("t", 4, 4, 24);

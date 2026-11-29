@@ -77,27 +77,7 @@ impl Project {
                 _ => {}
             }
         }
-        // what each clip needs, and what those clips need in turn
-        let mut at = 0;
-        while let Some(&id) = pending.get(at) {
-            at += 1;
-            let Some(s) = self.symbol(id) else { continue };
-            for clip in needs(&s.clip) {
-                if self.symbol(clip).is_some() && add(&mut out.clips, clip) {
-                    pending.push(clip);
-                }
-            }
-            for row in &s.clip.layers {
-                if let Some(v) = row.video.filter(|v| self.video(*v).is_some()) {
-                    add(&mut out.videos, v);
-                }
-                for l in row.drawings.iter().flat_map(|d| &d.layers) {
-                    if let Some(a) = &l.audio {
-                        self.add_sound(&mut out, a.sound);
-                    }
-                }
-            }
-        }
+        self.add_needs(&mut out, pending);
         // the folders inside the selection's, at any depth
         let mut at = 0;
         while let Some(&f) = out.folders.get(at) {
@@ -114,6 +94,53 @@ impl Project {
             }
         }
         out
+    }
+
+    /// What content showing clips `clips` (through symbol layers), videos `videos` (through video
+    /// rows) and playing sounds `sounds` needs, as a part of this project: those, and what they
+    /// need in turn (see the module). No folder. Ids this project hasn't are left out.
+    pub fn needed_by(&self, clips: &[Id], videos: &[Id], sounds: &[Id]) -> Subset {
+        let mut out = Subset::default();
+        let mut pending = Vec::new();
+        for &c in clips {
+            if self.symbol(c).is_some() && add(&mut out.clips, c) {
+                pending.push(c);
+            }
+        }
+        for &v in videos {
+            if self.video(v).is_some() {
+                add(&mut out.videos, v);
+            }
+        }
+        for &s in sounds {
+            self.add_sound(&mut out, s);
+        }
+        self.add_needs(&mut out, pending);
+        out
+    }
+
+    /// What each clip of `pending` needs into `out`, and what those clips need in turn.
+    fn add_needs(&self, out: &mut Subset, mut pending: Vec<Id>) {
+        let mut at = 0;
+        while let Some(&id) = pending.get(at) {
+            at += 1;
+            let Some(s) = self.symbol(id) else { continue };
+            for clip in needs(&s.clip) {
+                if self.symbol(clip).is_some() && add(&mut out.clips, clip) {
+                    pending.push(clip);
+                }
+            }
+            for row in &s.clip.layers {
+                if let Some(v) = row.video.filter(|v| self.video(*v).is_some()) {
+                    add(&mut out.videos, v);
+                }
+                for l in row.drawings.iter().flat_map(|d| &d.layers) {
+                    if let Some(a) = &l.audio {
+                        self.add_sound(out, a.sound);
+                    }
+                }
+            }
+        }
     }
 
     /// Sound `id` into `out` (a video's own sound with its video).
@@ -221,6 +248,33 @@ mod tests {
         assert_eq!((alone.clips.len(), alone.sounds.clone(), alone.videos.clone()), (0, vec![hum], vec![film]));
         // a scene picked is left out
         assert_eq!(p.subset(&[FolderItem::Clip(p.scenes[0].id)]), Subset::default());
+    }
+
+    #[test]
+    fn copied_content_needs_its_clips_in_turn_and_comes_into_another_project_with_new_ids() {
+        let (p, [a, b, _, d, _], _, [beat, hum], film) = sample();
+        let film_clip = p.video_clip_of(film).unwrap();
+        let film_sound = p.video_sound(film).unwrap().id;
+        // a copied symbol layer showing A and a sound row playing Hum
+        let part = p.needed_by(&[a], &[], &[hum]);
+        assert_eq!(part.clips, vec![a, b, film_clip]);
+        assert_eq!(part.videos, vec![film]);
+        assert_eq!(part.sounds, vec![hum, beat, film_sound]);
+        assert!(part.folders.is_empty());
+        // a video row alone: the video; ids the project hasn't: nothing
+        assert_eq!(p.needed_by(&[], &[film], &[]).videos, vec![film]);
+        assert_eq!(p.needed_by(&[9999], &[9998], &[9997]), Subset::default());
+        // taken into another project: new ids for each, the links between them followed, at the top
+        let stash = p.subset_project(&p.needed_by(&[d], &[], &[]));
+        let mut other = Project::new("Other", 50, 40, 24);
+        let (_, map) = other.merge_mapped(stash.clone(), None, 0);
+        let new_d = map[&d];
+        assert!(other.symbol(new_d).is_some_and(|s| s.clip.name == "D"));
+        assert_eq!(other.folder_items(None), vec![FolderItem::Clip(new_d)]);
+        // again: another copy of its own
+        let (_, again) = other.merge_mapped(stash, None, 0);
+        assert_ne!(again[&d], new_d);
+        assert_eq!(other.symbols.iter().filter(|s| s.clip.name == "D").count(), 2);
     }
 
     #[test]

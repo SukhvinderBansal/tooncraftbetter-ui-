@@ -1084,7 +1084,8 @@ impl Editor {
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
     /// selected layer, or the selection on it, is empty).
     pub fn transform_gizmo(&mut self) -> Option<TransformGizmo> {
-        if self.tool != super::Tool::Pointer || self.playing() {
+        // moving an onion skin's neighbour: no layer's box
+        if self.tool != super::Tool::Pointer || self.playing() || self.peg_edited().is_some() {
             return None;
         }
         self.settle_warp_mode();
@@ -1326,6 +1327,9 @@ impl Editor {
     /// The transform tool goes down at screen point `at`: takes hold of a handle, the pivot (with
     /// pivot editing on), the rotation handle, or the layer. False when there's nothing to move.
     pub(super) fn transform_begin(&mut self, at: Vec2) -> bool {
+        if self.peg_edited().is_some() {
+            return self.peg_begin(at);
+        }
         self.settle_warp_mode();
         if self.warp_effect_editing() {
             self.close_transform_menu();
@@ -1468,6 +1472,10 @@ impl Editor {
 
     /// The press goes on to screen point `at`.
     pub(super) fn transform_to(&mut self, at: Vec2) {
+        if self.peg_pressing() {
+            self.peg_to(at);
+            return;
+        }
         if self.warp_effect_pressing() {
             self.warp_effect_to(at);
             return;
@@ -1584,6 +1592,10 @@ impl Editor {
 
     /// The press ends: a drag becomes one undo step; a tap on the box opens its menu.
     pub(super) fn transform_end(&mut self) {
+        if self.peg_pressing() {
+            self.peg_end();
+            return;
+        }
         if self.warp_effect_pressing() {
             self.warp_effect_end();
             return;
@@ -1684,6 +1696,7 @@ impl Editor {
 
     /// The press is called off: the layer goes back.
     pub(super) fn transform_cancel(&mut self) {
+        self.peg_end();
         self.warp_effect_cancel();
         self.perspective_effect_cancel();
         self.xf.knob_alone = false;
@@ -1723,6 +1736,7 @@ impl Editor {
     pub(super) fn transform_pressing(&self) -> bool {
         self.xf.drag.is_some()
             || self.xf.pick.is_some()
+            || self.peg_pressing()
             || self.warp_effect_pressing()
             || self.perspective_effect_pressing()
     }

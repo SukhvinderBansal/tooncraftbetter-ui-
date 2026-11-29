@@ -603,6 +603,28 @@ fn onion(o: &OnionSkin) -> Value {
     {
         m.insert("l".into(), json!(true));
     }
+    // out of pegs: on only when on; the transforms (six numbers, null on its pegs) only when one
+    // is given
+    if let Value::Object(m) = &mut v {
+        if o.pegs {
+            m.insert("pE".into(), json!(true));
+        }
+        let side = |pegs: &[Option<crate::geom::Affine>; 5]| -> Value {
+            Value::Array(
+                pegs.iter()
+                    .map(|p| {
+                        p.map_or(Value::Null, |t| json!([num(t.a), num(t.b), num(t.c), num(t.d), num(t.e), num(t.f)]))
+                    })
+                    .collect(),
+            )
+        };
+        if o.before_pegs.iter().any(Option::is_some) {
+            m.insert("bP".into(), side(&o.before_pegs));
+        }
+        if o.after_pegs.iter().any(Option::is_some) {
+            m.insert("aP".into(), side(&o.after_pegs));
+        }
+    }
     v
 }
 
@@ -625,6 +647,15 @@ fn onion_over(base: Option<&Value>, o: &OnionSkin) -> Value {
     }
     if !o.looped {
         m.remove("l");
+    }
+    if !o.pegs {
+        m.remove("pE");
+    }
+    if o.before_pegs.iter().all(Option::is_none) {
+        m.remove("bP");
+    }
+    if o.after_pegs.iter().all(Option::is_none) {
+        m.remove("aP");
     }
     m.insert("v".into(), json!(version));
     Value::Object(m)

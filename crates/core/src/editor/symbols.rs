@@ -697,20 +697,45 @@ mod tests {
     }
 
     #[test]
-    fn a_symbol_layer_copied_into_another_project_comes_as_its_picture() {
+    fn a_symbol_layer_copied_into_another_project_brings_its_clip_each_time_it_is_pasted() {
         let mut e = editor();
         assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
         let _ = e.render_frame();
-        // in the same project, Duplicate and paste show the same clip
+        let original = e.project.symbols[0].clip.clone();
+        // in the same project, paste shows the same clip
         assert!(e.copy_layers(0));
         assert!(e.paste_layers());
-        assert!(e.current_drawing().unwrap().layers[0].symbol.is_some());
+        assert_eq!(e.current_drawing().unwrap().layers[0].symbol.as_ref().map(|u| u.clip), Some(original.id));
+        assert_eq!(e.project.symbols.len(), 1);
         assert!(e.copy_layers(0));
-        e.open(Project::new("other", 40, 20, 24), &tooncraft_engine::projfile::EditState::default());
+        let edit = tooncraft_engine::projfile::EditState::default();
+        e.open(Project::new("other", 40, 20, 24), &edit);
+        let shown = |e: &Editor| e.current_drawing().unwrap().layers[0].symbol.as_ref().map(|u| u.clip);
+        // pasted: a new clip of its own, named and drawn as the original, shown by the layer
         assert!(e.paste_layers());
-        let l = &e.current_drawing().unwrap().layers[0];
-        assert!(l.symbol.is_none() && l.blend == tooncraft_engine::blending::NORMAL);
-        assert_eq!(l.pixels.pixel(11, 6), [255, 0, 0, 255]);
+        assert_eq!(e.project.symbols.len(), 1);
+        let first = e.project.symbols[0].clip.id;
+        assert_eq!(shown(&e), Some(first));
+        assert_eq!(e.project.symbols[0].clip.name, original.name);
+        assert_eq!(e.project.symbols[0].clip.layers.len(), original.layers.len());
+        let painted = |c: &tooncraft_engine::project::Clip| {
+            c.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).any(|l| !l.is_clear())
+        };
+        assert!(painted(&e.project.symbols[0].clip) && painted(&original));
+        // pasted again: another clip; one undo step each takes the clip away with the layer
+        assert!(e.paste_layers());
+        assert_eq!(e.project.symbols.len(), 2);
+        assert_ne!(shown(&e), Some(first));
+        assert!(e.undo());
+        assert_eq!(e.project.symbols.len(), 1);
+        // the same project opened again: what was put by stays and comes in once more
+        e.open(e.project.clone(), &edit);
+        assert!(e.paste_layers());
+        assert_eq!(e.project.symbols.len(), 2);
+        // copied here: it pastes as it is, nothing more coming in
+        assert!(e.copy_layers(0));
+        assert!(e.paste_layers());
+        assert_eq!(e.project.symbols.len(), 2);
     }
 
     #[test]

@@ -261,6 +261,11 @@ pub struct OnionSettings {
     /// `0xRRGGBB`.
     pub before_colour: u32,
     pub after_colour: u32,
+    /// Out of pegs is on; which neighbours, by distance 1..=5 each side, have a transform (their
+    /// buttons lit). Set by [`Session::toggle_onion_peg`] alone.
+    pub pegs_on: bool,
+    pub before_pegs: Vec<bool>,
+    pub after_pegs: Vec<bool>,
 }
 
 impl From<OnionSkin> for OnionSettings {
@@ -277,6 +282,9 @@ impl From<OnionSkin> for OnionSettings {
             linked: o.linked,
             before_colour: o.before_colour.rgb_hex(),
             after_colour: o.after_colour.rgb_hex(),
+            pegs_on: o.pegs,
+            before_pegs: (1..=5).map(|d| o.peg(-d).is_some()).collect(),
+            after_pegs: (1..=5).map(|d| o.peg(d).is_some()).collect(),
         }
     }
 }
@@ -1843,6 +1851,13 @@ impl Session {
             let o = settings.apply(&e.onion);
             e.set_onion_settings(o);
         });
+    }
+
+    /// The onion skin popover's out-of-peg button at `distance` (negative before, positive after,
+    /// 0 the middle one), as the editor toggles it. Whether the neighbour was given a
+    /// transform.
+    pub fn toggle_onion_peg(&self, distance: i32) -> bool {
+        self.edit(|e| e.toggle_onion_peg(distance))
     }
 
     /// Sets the onion skin's opacity at `distance` (negative before, positive after); linked, the

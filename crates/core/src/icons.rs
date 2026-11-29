@@ -25,6 +25,9 @@ pub enum Icon {
     PreviousFrame,
     NextFrame,
     Onion,
+    /// The onion skin's out-of-peg buttons: a neighbour moved off its pegs, and on them.
+    PegsOff,
+    PegsOn,
     Loop,
     FastReverse,
     Play,
@@ -439,6 +442,17 @@ pub fn icon_shapes(icon: Icon) -> Vec<IconShape> {
             disc(25.0, 28.0, 9.5),
             fill(&[(19.0, 22.0), (25.0, 12.5), (31.0, 22.0)]),
             line(&[(25.0, 13.0), (27.5, 10.0)], 1.5),
+        ],
+        // a sheet under its two pegs; moved off them, turned a little
+        Icon::PegsOn => vec![
+            disc(20.0, 14.0, 2.5),
+            disc(30.0, 14.0, 2.5),
+            line(&[(20.0, 21.0), (36.0, 18.5), (38.5, 35.0), (22.5, 37.5), (20.0, 21.0)], 1.8),
+        ],
+        Icon::PegsOff => vec![
+            disc(20.0, 14.0, 2.5),
+            disc(30.0, 14.0, 2.5),
+            line(&[(15.0, 19.0), (35.0, 19.0), (35.0, 36.0), (15.0, 36.0), (15.0, 19.0)], 1.8),
         ],
         Icon::Loop => vec![
             line(&arc(25.0, 25.0, 10.0, 8.0, PI * 0.15, PI * 0.95, 10), 2.2),
@@ -1436,6 +1450,8 @@ mod tests {
             Icon::PreviousFrame,
             Icon::NextFrame,
             Icon::Onion,
+            Icon::PegsOff,
+            Icon::PegsOn,
             Icon::Loop,
             Icon::FastReverse,
             Icon::Play,

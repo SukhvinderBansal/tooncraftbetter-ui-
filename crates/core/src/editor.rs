@@ -58,6 +58,7 @@ mod multi;
 mod paper;
 mod path_tool;
 mod paths;
+mod pegs;
 pub mod perspective_effect;
 pub mod pipette;
 mod psd;
@@ -497,6 +498,9 @@ pub struct TimelineInfo {
     pub scene_name: String,
     pub playing: bool,
     pub onion_skin: bool,
+    /// The onion skin is on with a neighbour out of its pegs: its button shows in the Destructive
+    /// colour.
+    pub onion_pegs: bool,
     pub looping: bool,
     pub magnetic: bool,
     pub keyframe_mode: bool,
@@ -720,10 +724,15 @@ pub struct Editor {
     last_text_tap: Option<text_edit::LastTap>,
     caret_blink: Option<text_edit::CaretBlink>,
     text_drag_selects: bool,
-    /// What Copy put by for Paste (kept while other projects are opened), and the project it came
-    /// from (by its UUID).
+    /// The onion skin's neighbour the transform tool moves out of its pegs (its distance), and
+    /// the press moving it.
+    peg_edit: Option<i32>,
+    peg_drag: Option<pegs::PegDrag>,
+    /// What Copy put by for Paste (kept while other projects are opened), and, once a project was
+    /// opened since, put by with it: the clips, videos and sounds it needs from the project it was
+    /// copied in (see `clipboard`).
     clipboard: Option<clipboard::Copied>,
-    clipboard_from: String,
+    clipboard_stash: Option<clipboard::Stash>,
     /// Copied rows' parents in the transform hierarchy then (row, parent).
     clipboard_links: Vec<(Id, Id)>,
     /// A press on a row of the Layers panel or the timeline, and the drag it may become.
@@ -912,8 +921,10 @@ impl Editor {
             last_text_tap: None,
             caret_blink: None,
             text_drag_selects: false,
+            peg_edit: None,
+            peg_drag: None,
             clipboard: None,
-            clipboard_from: String::new(),
+            clipboard_stash: None,
             clipboard_links: Vec::new(),
             drag: None,
             reveal: None,
@@ -1234,6 +1245,10 @@ impl Editor {
     pub fn pick_tool(&mut self, tool: Tool) -> bool {
         // the crop tool is put down by any tool taken up (its rectangle and steps go)
         let cropping = self.crop.is_some();
+        // the transform tool lets an onion skin's neighbour go as another is taken up
+        if tool != Tool::Pointer {
+            self.leave_pegs();
+        }
         self.end_crop();
         let again = self.tool == tool && !cropping;
         if !again {
@@ -4088,6 +4103,8 @@ impl Editor {
         self.merge_pasted = None;
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
+        // what was copied takes along what it needs of the project it leaves
+        self.stash_clipboard();
         self.project = project;
         // a project with no scene (a part of one the Library exported) opens on a new empty one
         if self.project.scenes.is_empty() {
@@ -4405,6 +4422,7 @@ impl Editor {
             scene_name: clip.map_or_else(String::new, |c| c.name.clone()),
             playing: self.playing(),
             onion_skin: self.onion_enabled,
+            onion_pegs: self.onion_enabled && self.onion.pegs_active(),
             looping: self.looping.enabled,
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
@@ -4505,7 +4523,7 @@ impl Editor {
                 let order = self.onion.order;
                 let mut items = Vec::new();
                 if order == OnionOrder::Behind {
-                    ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
+                    ghost_layers(row, &ghosts, (time.frame, fps), &self.onion, &mut items);
                 }
                 if let Some(shown) = self.effects.get(row.id) {
                     items.push(Layered::One(FrameLayer {
@@ -4577,7 +4595,7 @@ impl Editor {
                     items.extend(row_items(row, content));
                 }
                 if order == OnionOrder::InFront {
-                    ghost_layers(row, &ghosts, (time.frame, fps), &mut items);
+                    ghost_layers(row, &ghosts, (time.frame, fps), &self.onion, &mut items);
                 }
                 items
             },
@@ -4644,13 +4662,22 @@ impl Under {
 /// The layers of the onion skin's neighbours on `row`, in drawing order, each where its transform
 /// puts it on its drawing's frame nearest to scene frame `frame` (its last before it, its first
 /// after it).
-fn ghost_layers<'a>(row: &'a AnimationLayer, ghosts: &[Ghost], (frame, fps): (u32, u32), out: &mut Vec<FrameItem<'a>>) {
+fn ghost_layers<'a>(
+    row: &'a AnimationLayer,
+    ghosts: &[Ghost],
+    (frame, fps): (u32, u32),
+    onion: &OnionSkin,
+    out: &mut Vec<FrameItem<'a>>,
+) {
     for g in ghosts {
+        // out of its pegs: moved on the canvas by its distance's transform
+        let peg = onion.peg(g.distance);
         let Some(d) = row.drawings.get(g.drawing) else { continue };
         let local = (i64::from(frame) - i64::from(d.start)).clamp(0, i64::from(d.length.max(1)) - 1);
         let shown = u32::try_from(i64::from(d.start) + local).unwrap_or(d.start);
         let items = drawing_items(d, local, |l| {
             let m = row.world_of(l, shown, local, fps, false);
+            let m = peg.map_or(m, |p| m.then(p));
             vec![Layered::One(FrameLayer {
                 id: l.id,
                 pixels: &l.pixels,

@@ -312,6 +312,30 @@ fn a_new_file_gives_the_timeline_the_apps_frame_width() {
 }
 
 #[test]
+fn the_onion_skins_out_of_peg_transforms_are_kept_only_when_given() {
+    let (p, mut state) = sample();
+    let es = meta(&tables(&unpack(&write(&p, &state, NOW).unwrap()).1["data"]), "eS");
+    assert!(["pE", "bP", "aP"].iter().all(|k| es["oS"].get(k).is_none()), "{}", es["oS"]);
+    assert!(state.onion.toggle_peg(-1));
+    state.onion.set_peg(2, Some(crate::geom::Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 30.0, f: -4.5 }));
+    let bytes = write(&p, &state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["oS"]["pE"], json!(true));
+    assert_eq!(es["oS"]["bP"], json!([[1, 0, 0, 1, 0, 0], null, null, null, null]));
+    assert_eq!(es["oS"]["aP"], json!([null, [1, 0, 0, 1, 30, -4.5], null, null, null]));
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.state.onion, state.onion);
+    // back on their pegs and off: the keys go again, also over what was read
+    let mut off = back.state.clone();
+    off.onion.pegs = false;
+    off.onion.before_pegs = [None; 5];
+    off.onion.after_pegs = [None; 5];
+    let again = write(&back.project, &off, NOW + 60).unwrap();
+    let es = meta(&tables(&unpack(&again).1["data"]), "eS");
+    assert!(["pE", "bP", "aP"].iter().all(|k| es["oS"].get(k).is_none()), "{}", es["oS"]);
+}
+
+#[test]
 fn each_scene_keeps_its_own_loop_onion_skin_timeline_mode_and_frame_width() {
     // a new file: the edit state as the app writes it (v 6), each scene's own in `pCS`
     let (p, state) = sample();

@@ -2517,6 +2517,24 @@ fn onion(v: &Value) -> OnionSkin {
     };
     ramp("bO", &mut o.before_opacity);
     ramp("aO", &mut o.after_opacity);
+    // out of pegs: on, and each distance's transform as its six numbers (null: on its pegs)
+    o.pegs = bool_at(v, "pE").unwrap_or(false);
+    let pegs = |k: &str, out: &mut [Option<crate::geom::Affine>; 5]| {
+        for (o, x) in out.iter_mut().zip(array_at(v, k)) {
+            let n: Vec<f32> = match x {
+                Value::Array(n) => n.iter().filter_map(number).map(|n| n as f32).collect(),
+                _ => Vec::new(),
+            };
+            *o = match n.as_slice() {
+                &[a, b, c, d, e, f] if [a, b, c, d, e, f].iter().all(|x| x.is_finite()) => {
+                    Some(crate::geom::Affine { a, b, c, d, e, f })
+                }
+                _ => None,
+            };
+        }
+    };
+    pegs("bP", &mut o.before_pegs);
+    pegs("aP", &mut o.after_pegs);
     o
 }
 

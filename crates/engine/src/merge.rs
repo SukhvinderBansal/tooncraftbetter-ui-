@@ -53,6 +53,12 @@ impl Project {
     /// videos and sounds in no folder of its own, go into folder `into` (none: the top), which is
     /// marked changed at `now_ms`. What came in.
     pub fn merge(&mut self, src: Project, into: Option<Id>, now_ms: i64) -> Merged {
+        self.merge_mapped(src, into, now_ms).0
+    }
+
+    /// As [`Project::merge`], with the new id of each of the source's clips, videos and sounds by
+    /// its old one.
+    pub fn merge_mapped(&mut self, src: Project, into: Option<Id>, now_ms: i64) -> (Merged, HashMap<Id, Id>) {
         let into = into.filter(|f| self.folder(*f).is_some());
         let as_scenes = (src.width, src.height) == (self.width, self.height) && fps_of(&src) == fps_of(self);
         let mut ids = Ids { map: HashMap::new() };
@@ -210,7 +216,7 @@ impl Project {
                 t.put(it, now_ms);
             }
         }
-        out
+        (out, ids.map)
     }
 }
 

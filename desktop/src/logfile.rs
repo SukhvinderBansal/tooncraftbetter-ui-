@@ -1,7 +1,8 @@
 //! The app's log, kept in a file beside the projects as well as on the console (which a release
 //! build on Windows hasn't got): `tooncraft.log` for this run, `tooncraft.previous.log` for the
 //! one before, so what happened before a crash is still there when the app is started again. A
-//! panic is written to it before the app goes.
+//! panic is written to it before the app goes, and so is a crash in native code (see
+//! [`crate::crash`]).
 //!
 //! The log opens with the computer's summary ([`device_facts`]: the app's build, the system, the
 //! processor, the memory and the screen). Help's Share Log saves both runs' logs as one text file
@@ -53,10 +54,13 @@ impl Write for Both {
 }
 
 /// Starts the log (Info and up unless `RUST_LOG` says otherwise) to the console and `path`, and
-/// writes any panic to it.
+/// writes any panic or native crash to it.
 pub fn start(path: &Path) {
     let file = open(path);
     let made = file.is_some();
+    if let Some(f) = &file {
+        crate::crash::watch(f);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .target(env_logger::Target::Pipe(Box::new(Both(file.map(Mutex::new)))))
         .init();

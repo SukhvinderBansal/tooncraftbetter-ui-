@@ -12,6 +12,7 @@ mod brushes;
 mod camera;
 mod clip_library;
 mod colour;
+mod crash;
 mod crop;
 #[cfg(feature = "drive")]
 mod drive;

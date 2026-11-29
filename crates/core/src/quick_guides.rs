@@ -87,10 +87,12 @@ impl QuickGuide {
     }
 }
 
-/// The card: its size, corners, the caption's, title's and text's boxes (from its top left), the
-/// buttons and the dots.
+/// The card: its size (alone over the editor; 20 shorter over another card), corners, the
+/// caption's, title's and text's boxes (from its top left), the buttons (from its bottom) and the
+/// dots.
 pub const CARD_WIDTH: f32 = 618.0;
-pub const CARD_HEIGHT: f32 = 494.0;
+pub const CARD_HEIGHT: f32 = 514.0;
+pub const STACKED_CARD_HEIGHT: f32 = 494.0;
 pub const CARD_RADIUS: f32 = 10.0;
 pub const INSET: f32 = 29.0;
 pub const CAPTION_TOP: f32 = 22.0;
@@ -114,6 +116,11 @@ pub const TEXT_SIZE: f32 = 17.5;
 pub const BUTTON_SIZE: f32 = 17.5;
 /// Black's opacity over the editor behind the card.
 pub const DIM: f32 = 0.48;
+/// A card under another: drawn this much smaller (583 of 618 wide), its top this far above the
+/// front card's, darkened by black at this opacity (#191919 measured #131313).
+pub const BEHIND_SCALE: f32 = 583.0 / 618.0;
+pub const BEHIND_RISE: f32 = 18.0;
+pub const BEHIND_DARKEN: f32 = 0.24;
 /// The least room kept round the card on every side: on a screen too short or too narrow for the
 /// card and this round it, the card and everything on it are scaled down together to fit.
 pub const CARD_MARGIN: f32 = crate::alert::ALERT_MARGIN;
@@ -121,8 +128,13 @@ pub const CARD_MARGIN: f32 = crate::alert::ALERT_MARGIN;
 /// How much the card is scaled on a screen `width` × `height`: 1 where it fits with
 /// [`CARD_MARGIN`] round it, else as much as keeps it within that.
 pub fn card_scale(width: f32, height: f32) -> f32 {
+    scale_for(width, height, CARD_HEIGHT)
+}
+
+/// [`card_scale`] for a card `card_height` tall.
+fn scale_for(width: f32, height: f32, card_height: f32) -> f32 {
     let room = |side: f32, card: f32| if side.is_finite() { (side - 2.0 * CARD_MARGIN) / card } else { 1.0 };
-    room(width, CARD_WIDTH).min(room(height, CARD_HEIGHT)).clamp(0.05, 1.0)
+    room(width, CARD_WIDTH).min(room(height, card_height)).clamp(0.05, 1.0)
 }
 
 /// One shape of a picture, in the picture's box (before it is scaled to the card).
@@ -173,6 +185,10 @@ pub struct QuickGuideView {
     pub picture: Bounds,
     pub picture_scale: f32,
     pub shapes: Vec<GuideShape>,
+    /// A card waiting under this one (the guide due with it): drawn under it, smaller and darker
+    /// (`behind_fill`, the same corners), peeking out above it.
+    pub behind: Option<Bounds>,
+    pub behind_fill: u32,
 }
 
 /// The guide showing: which, its page, and when the page came (the session's clock).
@@ -183,28 +199,35 @@ pub(crate) struct Showing {
     pub since: f64,
 }
 
-/// The guides kept as shown, and the one showing.
+/// The guides kept as shown, the one showing, and one waiting under it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Guides {
     pub shown: u64,
     pub showing: Option<Showing>,
+    pub under: Option<Showing>,
 }
 
 impl Guides {
-    /// `guide` comes if it hasn't been shown (its bit is set at once, even if it is skipped); not
-    /// over another card (that one stays and this one is lost, its bit set all the same). True when
-    /// it came.
+    /// `guide` comes if it hasn't been shown (its bit is set at once, even if it is skipped); over
+    /// a card already showing it comes on top, that one waiting under it (a third is lost, its bit
+    /// set all the same). True when it came.
     pub fn offer(&mut self, guide: QuickGuide, now: f64) -> bool {
         let bit = guide.bit();
         if bit != 0 && self.shown & bit != 0 {
             return false;
         }
         self.shown |= bit;
-        if self.showing.is_some() {
+        if self.under.is_some() {
             return false;
         }
+        self.under = self.showing.take();
         self.showing = Some(Showing { guide, page: 0, since: now });
         true
+    }
+
+    /// The card showing goes; the one under it, if any, comes forward.
+    pub fn dismiss(&mut self) {
+        self.showing = self.under.take();
     }
 }
 
@@ -512,17 +535,26 @@ fn picture(guide: QuickGuide, page: usize, t: f32, th: &Theme) -> Vec<GuideShape
 }
 
 /// The card for `showing` on a screen `width` × `height`, `t` seconds into its page, in the light
-/// theme or not: as measured, in the screen's middle, where it fits with [`CARD_MARGIN`] round it;
-/// else scaled down whole (its picture, words, buttons and dots with it) to fit within that, Skip
-/// and Next keeping their measured height to tap (about their scaled middle).
-pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, light: bool) -> QuickGuideView {
+/// theme or not, over another card waiting under it (`stacked`) or not: as measured, in the
+/// screen's middle, where it fits with [`CARD_MARGIN`] round it; else scaled down whole (its
+/// picture, words, buttons and dots with it) to fit within that, Skip and Next keeping their
+/// measured height to tap (about their scaled middle).
+pub(crate) fn guide_view(
+    showing: Showing,
+    width: f32,
+    height: f32,
+    t: f32,
+    light: bool,
+    stacked: bool,
+) -> QuickGuideView {
     let th = chrome::theme_of(light);
     let pages = showing.guide.pages();
     let n = pages.len();
     let page = showing.page.min(n.saturating_sub(1));
     let (caption, title, text) = pages.get(page).copied().unwrap_or(("", "", ""));
-    let k = card_scale(width, height);
-    let (w, h) = (CARD_WIDTH * k, CARD_HEIGHT * k);
+    let card_height = if stacked { STACKED_CARD_HEIGHT } else { CARD_HEIGHT };
+    let k = scale_for(width, height, card_height);
+    let (w, h) = (CARD_WIDTH * k, card_height * k);
     let card = Bounds { x: (width - w) / 2.0, y: (height - h) / 2.0, width: w, height: h };
     // a box laid out on the card as measured (its units), scaled with it
     let at = |x: f32, y: f32, bw: f32, bh: f32| Bounds {
@@ -531,7 +563,7 @@ pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, ligh
         width: bw * k,
         height: bh * k,
     };
-    let row = CARD_HEIGHT - BUTTON_BOTTOM - BUTTON_HEIGHT;
+    let row = card_height - BUTTON_BOTTOM - BUTTON_HEIGHT;
     let one = n < 2;
     let dots_w = n as f32 * DOT_PITCH;
     let dots = if one {
@@ -546,7 +578,7 @@ pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, ligh
     };
     let (pw, ph) = showing.guide.picture_size();
     let shrink = if pw > PICTURE_SHARE * CARD_WIDTH { PICTURE_SHARE * CARD_WIDTH / pw } else { 1.0 };
-    let picture_box = at((CARD_WIDTH - pw * shrink) / 2.0, (CARD_HEIGHT - ph * shrink) / 2.0, pw * shrink, ph * shrink);
+    let picture_box = at((CARD_WIDTH - pw * shrink) / 2.0, (card_height - ph * shrink) / 2.0, pw * shrink, ph * shrink);
     // a button's box to tap: never shorter than measured
     let tap = |b: Bounds| {
         let height = b.height.max(BUTTON_HEIGHT);
@@ -580,6 +612,11 @@ pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, ligh
         picture: picture_box,
         picture_scale: shrink * k,
         shapes: picture(showing.guide, page, t.max(0.0), th),
+        behind: stacked.then(|| {
+            let (bw, bh) = (CARD_WIDTH * BEHIND_SCALE * k, CARD_HEIGHT * BEHIND_SCALE * k);
+            Bounds { x: (width - bw) / 2.0, y: card.y - BEHIND_RISE * k, width: bw, height: bh }
+        }),
+        behind_fill: chrome::over(0x000000, BEHIND_DARKEN, fill),
     }
 }
 
@@ -619,11 +656,13 @@ impl Session {
         self.with(|st| {
             let showing = st.guides.showing?;
             let light = st.prefs.index(crate::settings::Pref::Theme) == 1;
-            Some(guide_view(showing, width, height, (now - showing.since) as f32, light))
+            let stacked = st.guides.under.is_some();
+            Some(guide_view(showing, width, height, (now - showing.since) as f32, light, stacked))
         })
     }
 
-    /// Next: the next page (its picture from its start), or Done on the last: the card goes.
+    /// Next: the next page (its picture from its start), or Done on the last: the card goes (the
+    /// one under it, if any, comes forward).
     pub fn quick_guide_next(&self) {
         let now = self.shared.now();
         self.with(|st| {
@@ -632,15 +671,25 @@ impl Session {
                     s.page += 1;
                     s.since = now;
                 } else {
-                    st.guides.showing = None;
+                    st.guides.dismiss();
                 }
             }
         });
     }
 
-    /// Skip: the card goes.
+    /// Skip: the card goes (the one under it, if any, comes forward).
     pub fn quick_guide_skip(&self) {
-        self.with(|st| st.guides.showing = None);
+        self.with(|st| st.guides.dismiss());
+    }
+
+    /// A tap beside the card (on the dimmed editor): on its last page the card goes as Done does;
+    /// on an earlier page nothing happens (the editor under it takes no tap either way).
+    pub fn quick_guide_outside(&self) {
+        self.with(|st| {
+            if st.guides.showing.is_some_and(|s| s.page + 1 >= s.guide.pages().len()) {
+                st.guides.dismiss();
+            }
+        });
     }
 
     /// A dot tapped: its page.

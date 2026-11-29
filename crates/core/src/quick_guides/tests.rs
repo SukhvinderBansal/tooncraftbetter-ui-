@@ -2,55 +2,95 @@ use super::*;
 use crate::{SettingsButton, SettingsControl, SettingsOutcome};
 
 #[test]
-fn each_guide_shows_once_and_a_second_due_meanwhile_is_lost() {
+fn each_guide_shows_once_and_a_second_due_meanwhile_comes_on_top() {
     let mut g = Guides::default();
     assert!(g.offer(QuickGuide::Editor, 1.0));
     assert_eq!(g.shown, 1);
     // its bit is kept even while it shows: it won't come again
-    g.showing = None;
+    g.dismiss();
     assert!(!g.offer(QuickGuide::Editor, 2.0));
-    // the first effect a Parallax: its card, then the effects' is lost with its bit set
+    // the first effect a Parallax: its card, then the effects' over it, the Parallax waiting under
     assert!(g.offer(QuickGuide::Parallax, 3.0));
-    assert!(!g.offer(QuickGuide::Effects, 3.0));
-    assert_eq!((g.shown, g.showing.map(|s| s.guide)), (1 | 8 | 2, Some(QuickGuide::Parallax)));
-    // the IK loop's has no bit: it shows whenever asked (when nothing else shows)
-    g.showing = None;
+    assert!(g.offer(QuickGuide::Effects, 3.0));
+    assert_eq!((g.shown, g.showing.map(|s| s.guide)), (1 | 8 | 2, Some(QuickGuide::Effects)));
+    assert_eq!(g.under.map(|s| s.guide), Some(QuickGuide::Parallax));
+    // a third meanwhile is lost, its bit set all the same
+    assert!(!g.offer(QuickGuide::PixelLayer, 3.5) && g.shown & 4 == 4);
+    // the effects' card goes: the Parallax comes forward, alone
+    g.dismiss();
+    assert_eq!((g.showing.map(|s| s.guide), g.under), (Some(QuickGuide::Parallax), None));
+    // the IK loop's has no bit: it shows whenever asked
+    g.dismiss();
     assert!(g.offer(QuickGuide::IkLoop, 4.0));
-    assert!(!g.offer(QuickGuide::PixelLayer, 5.0) && g.shown & 4 == 4);
+    assert!(g.showing.is_some_and(|s| s.guide == QuickGuide::IkLoop));
+}
+
+#[test]
+fn a_card_over_another_is_shorter_with_the_one_under_peeking_out_above() {
+    let effects = Showing { guide: QuickGuide::Effects, page: 0, since: 0.0 };
+    // portrait 744 × 1133, over the Parallax card: the front x 63–681, y 319.5–813.5; the one under
+    // 583 wide (x 80.5), its top at 301.5, #131313
+    let v = guide_view(effects, 744.0, 1133.0, 0.0, false, true);
+    assert_eq!(v.card, Bounds { x: 63.0, y: 319.5, width: 618.0, height: 494.0 });
+    let b = v.behind.unwrap();
+    assert!((b.x - 80.5).abs() < 1e-3 && (b.width - 583.0).abs() < 1e-3 && (b.y - 301.5).abs() < 1e-3, "{b:?}");
+    assert!(b.y + b.height < v.card.y + v.card.height);
+    assert_eq!(v.behind_fill, 0x131313);
+    // the words from the top, the buttons from the bottom, the picture on the middle, as alone
+    assert_eq!(v.caption_box.y - v.card.y, CAPTION_TOP);
+    assert_eq!(v.card.y + v.card.height - (v.next.y + v.next.height), BUTTON_BOTTOM);
+    assert_eq!(v.picture.y + v.picture.height / 2.0, v.card.y + v.card.height / 2.0);
+    // alone: 514 tall, nothing under
+    let alone = guide_view(effects, 744.0, 1133.0, 0.0, false, false);
+    assert_eq!((alone.card.height, alone.behind), (514.0, None));
+}
+
+#[test]
+fn a_tap_beside_the_card_closes_it_only_on_its_last_page() {
+    let s = Session::with_canvas(64, 64, 24);
+    s.show_quick_guide(QuickGuide::Effects);
+    s.quick_guide_outside();
+    assert!(s.quick_guide(744.0, 1133.0).is_some_and(|v| v.page == 0));
+    s.quick_guide_next();
+    s.quick_guide_outside();
+    assert!(s.quick_guide(744.0, 1133.0).is_none());
 }
 
 #[test]
 fn the_card_is_laid_out_as_measured() {
     let s = Showing { guide: QuickGuide::Effects, page: 1, since: 0.0 };
-    // portrait 744 × 1133: the card x 63–681, y 319.5–813.5
-    let v = guide_view(s, 744.0, 1133.0, 0.0, false);
-    assert_eq!(v.card, Bounds { x: 63.0, y: 319.5, width: 618.0, height: 494.0 });
+    // portrait 744 × 1133, alone over the editor: the card x 63–681, y 309.5–823.5 (either way
+    // round the iPad measures it 514 tall)
+    let v = guide_view(s, 744.0, 1133.0, 0.0, false, false);
+    assert_eq!(v.card, Bounds { x: 63.0, y: 309.5, width: 618.0, height: 514.0 });
     assert_eq!((v.radius, v.fill, v.dim), (10.0, 0x191919, 0.48));
-    assert_eq!(v.caption_box, Bounds { x: 92.0, y: 341.5, width: 500.0, height: 18.0 });
-    assert_eq!(v.title_box, Bounds { x: 92.0, y: 359.5, width: 500.0, height: 48.0 });
-    assert_eq!(v.text_box, Bounds { x: 92.0, y: 419.5, width: 560.0, height: 75.0 });
+    assert_eq!(v.caption_box, Bounds { x: 92.0, y: 331.5, width: 500.0, height: 18.0 });
+    assert_eq!(v.title_box, Bounds { x: 92.0, y: 349.5, width: 500.0, height: 48.0 });
+    assert_eq!(v.text_box, Bounds { x: 92.0, y: 409.5, width: 560.0, height: 75.0 });
     // the buttons 100 × 30, 29 in and 17 up; the dots 11 across, 18 apart, on the buttons' middle
-    assert_eq!(v.skip, Some(Bounds { x: 92.0, y: 766.5, width: 100.0, height: 30.0 }));
-    assert_eq!(v.next, Bounds { x: 552.0, y: 766.5, width: 100.0, height: 30.0 });
+    // (measured y 786–797)
+    assert_eq!(v.skip, Some(Bounds { x: 92.0, y: 776.5, width: 100.0, height: 30.0 }));
+    assert_eq!(v.next, Bounds { x: 552.0, y: 776.5, width: 100.0, height: 30.0 });
     assert_eq!((v.next_label.as_str(), v.page), ("Done", 1));
     assert_eq!(v.dots.len(), 2);
-    assert_eq!(v.dots[0], Bounds { x: 357.5, y: 776.0, width: 11.0, height: 11.0 });
+    assert_eq!(v.dots[0], Bounds { x: 357.5, y: 786.0, width: 11.0, height: 11.0 });
     assert_eq!(v.dots[1].x - v.dots[0].x, 18.0);
     // the picture 400 × 300 on the card's middle
     assert_eq!(v.picture, Bounds { x: 172.0, y: 416.5, width: 400.0, height: 300.0 });
     // the body and buttons: the foreground at 70 % and 90 % over the card (#AFAFAF, #D9D9D9 measured)
     assert_eq!((v.text_colour, v.button_colour), (0xAEAEAE, 0xD9D9D9), "measured #AFAFAF and #D9D9D9");
     // a wide picture is shrunk to 0.9 of the card; a one-page guide has no Skip and no dots
-    let p = guide_view(Showing { guide: QuickGuide::Parallax, page: 0, since: 0.0 }, 1133.0, 744.0, 0.0, false);
+    let p = guide_view(Showing { guide: QuickGuide::Parallax, page: 0, since: 0.0 }, 1133.0, 744.0, 0.0, false, false);
     assert!((p.picture_scale - 556.2 / 560.0).abs() < 1e-5);
     assert_eq!((p.skip, p.dots.len(), p.next_label.as_str()), (None, 0, "Done"));
-    let first = guide_view(Showing { guide: QuickGuide::Editor, page: 0, since: 0.0 }, 744.0, 1133.0, 0.0, false);
+    let first =
+        guide_view(Showing { guide: QuickGuide::Editor, page: 0, since: 0.0 }, 744.0, 1133.0, 0.0, false, false);
     assert_eq!(
         (first.caption.as_str(), first.title.as_str(), first.next_label.as_str()),
         ("Overview", "Tools", "Next")
     );
     // the light theme's card
-    assert_eq!(guide_view(s, 744.0, 1133.0, 0.0, true).fill, 0xBEBEBE);
+    assert_eq!(guide_view(s, 744.0, 1133.0, 0.0, true, false).fill, 0xBEBEBE);
 }
 
 /// Whether `inner` lies within `outer` (to a hundredth).
@@ -67,21 +107,21 @@ fn on_a_short_or_narrow_screen_the_whole_card_is_scaled_down_to_stay_on_it() {
     let s = Showing { guide: QuickGuide::Editor, page: 0, since: 0.0 };
     // the iPad either way round, and a tablet in landscape: the measured card, in the middle
     for (w, h) in [(744.0, 1133.0), (1133.0, 744.0), (1280.0, 800.0)] {
-        let v = guide_view(s, w, h, 0.0, false);
+        let v = guide_view(s, w, h, 0.0, false, false);
         assert_eq!(card_scale(w, h), 1.0, "{w} × {h}");
-        assert_eq!(v.card, Bounds { x: (w - 618.0) / 2.0, y: (h - 494.0) / 2.0, width: 618.0, height: 494.0 });
+        assert_eq!(v.card, Bounds { x: (w - 618.0) / 2.0, y: (h - 514.0) / 2.0, width: 618.0, height: 514.0 });
         assert_eq!((v.next.width, v.next.height, v.title_size, v.radius), (100.0, 30.0, TITLE_SIZE, 10.0));
         assert_eq!((v.picture.width, v.picture_scale), (400.0, 1.0));
     }
     // phones and small windows in landscape (and a phone upright): every part on the screen, 20 off
     // its edges, the card scaled whole by what the shorter (or narrower) side leaves
     for (w, h, k) in [
-        (915.0, 412.0, 372.0 / 494.0),
-        (800.0, 360.0, 320.0 / 494.0),
-        (640.0, 480.0, 440.0 / 494.0),
+        (915.0, 412.0, 372.0 / 514.0),
+        (800.0, 360.0, 320.0 / 514.0),
+        (640.0, 480.0, 440.0 / 514.0),
         (412.0, 915.0, 372.0 / 618.0),
     ] {
-        let v = guide_view(s, w, h, 0.0, false);
+        let v = guide_view(s, w, h, 0.0, false, false);
         assert!((card_scale(w, h) - k).abs() < 1e-6, "{w} × {h}");
         let room =
             Bounds { x: CARD_MARGIN, y: CARD_MARGIN, width: w - 2.0 * CARD_MARGIN, height: h - 2.0 * CARD_MARGIN };
@@ -109,13 +149,13 @@ fn on_a_short_or_narrow_screen_the_whole_card_is_scaled_down_to_stay_on_it() {
         assert!(v.picture.y + v.picture.height <= v.next.y + 0.01);
     }
     // a wide picture is shrunk to 0.9 of the card, and then with it
-    let p = guide_view(Showing { guide: QuickGuide::Parallax, page: 0, since: 0.0 }, 800.0, 360.0, 0.0, false);
-    let k = 320.0 / 494.0;
+    let p = guide_view(Showing { guide: QuickGuide::Parallax, page: 0, since: 0.0 }, 800.0, 360.0, 0.0, false, false);
+    let k = 320.0 / 514.0;
     assert!((p.picture_scale - 556.2 / 560.0 * k).abs() < 1e-5 && inside(&p.picture, &p.card));
     // a screen with no room at all still gives a card (scaled to the least), never a bad number
-    let tiny = guide_view(s, 10.0, 10.0, 0.0, false);
+    let tiny = guide_view(s, 10.0, 10.0, 0.0, false, false);
     assert!(tiny.card.width > 0.0 && tiny.card.width.is_finite() && tiny.next.height > 0.0);
-    assert!(guide_view(s, f32::NAN, 600.0, 0.0, false).card.height.is_finite());
+    assert!(guide_view(s, f32::NAN, 600.0, 0.0, false, false).card.height.is_finite());
 }
 
 #[test]

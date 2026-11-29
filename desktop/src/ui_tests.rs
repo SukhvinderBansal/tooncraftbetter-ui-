@@ -1319,3 +1319,27 @@ fn with_all_layers_each_rows_labels_sit_under_it_and_a_tap_in_another_block_sele
     let position = keys.iter().position(|r| r.block == tl.rows[1].index && r.label == "Position").unwrap();
     assert_eq!(selected, [position]);
 }
+
+#[test]
+fn a_click_beside_the_quick_guides_card_closes_it_on_its_last_page_only() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.show_quick_guide(tooncraft_core::QuickGuide::Effects);
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    // beside the card on its first page: it stays, on its page
+    let beside = egui::pos2(60.0, 450.0);
+    feed_at(&ctx, screen, click_at(beside), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.quick_guide(screen.0, screen.1).map(|v| v.page), Some(0));
+    // on its last page a click on the card itself leaves it; beside it, it goes
+    session.quick_guide_next();
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    let v = session.quick_guide(screen.0, screen.1).expect("its last page");
+    let on_card = egui::pos2(v.picture.x + v.picture.width / 2.0, v.picture.y + v.picture.height / 2.0);
+    feed_at(&ctx, screen, click_at(on_card), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.quick_guide(screen.0, screen.1).is_some());
+    feed_at(&ctx, screen, click_at(beside), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.quick_guide(screen.0, screen.1).is_none());
+    assert!(!session.tool_state().can_undo, "nothing painted under the card");
+}

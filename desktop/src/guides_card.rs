@@ -20,14 +20,24 @@ pub fn show(ui: &mut Ui, session: &Session, screen: Rect) {
     let layer = egui::LayerId::new(egui::Order::Foreground, id);
     let p = ui.ctx().layer_painter(layer);
     // the card blocks the editor
-    egui::Area::new(id.with("block"))
+    let blocked = egui::Area::new(id.with("block"))
         .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
-        .show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
+        .show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()))
+        .inner;
     p.rect_filled(screen, 0, Color32::from_black_alpha((v.dim * 255.0) as u8));
+    // a card waiting under this one peeks out above it
+    if let Some(b) = v.behind.as_ref() {
+        let corner = v.radius * b.width / v.card.width.max(1.0);
+        p.rect_filled(rect(b).translate(screen.min.to_vec2()), corner, c(v.behind_fill));
+    }
     let card = rect(&v.card).translate(screen.min.to_vec2());
     p.rect_filled(card, v.radius, c(v.fill));
+    // a tap beside the card: on its last page it goes
+    if blocked.clicked() && blocked.interact_pointer_pos().is_some_and(|q| !card.contains(q)) {
+        session.quick_guide_outside();
+    }
     let at = |b: &Bounds| rect(b).translate(screen.min.to_vec2());
     let caption = at(&v.caption_box);
     p.text(caption.left_center(), Align2::LEFT_CENTER, &v.caption, semibold(v.caption_size), c(v.foreground));

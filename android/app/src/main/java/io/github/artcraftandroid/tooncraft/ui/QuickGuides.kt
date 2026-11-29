@@ -91,9 +91,21 @@ fun QuickGuideCard(s: Session, vm: CanvasViewModel, w: Float, h: Float) {
     }
     val v = view ?: return
     val measurer = rememberTextMeasurer()
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = v.dim)).blockTouches())
+    // the dim takes every touch from the editor; a tap on it beside the card: on its last page it goes
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = v.dim)).blockTouches()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                s.quickGuideOutside()
+                vm.changed()
+            },
+    )
+    // a card waiting under this one peeks out above it
+    v.behind?.let { b ->
+        val corner = v.radius * b.width / maxOf(v.card.width, 1f)
+        Box(Modifier.offset(b.x.dp, b.y.dp).size(b.width.dp, b.height.dp).background(rgb(v.behindFill), RoundedCornerShape(corner.dp)))
+    }
     val card = v.card
-    Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).background(rgb(v.fill), RoundedCornerShape(v.radius.dp)))
+    Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).background(rgb(v.fill), RoundedCornerShape(v.radius.dp)).blockTouches())
     fun label(b: io.github.artcraftandroid.tooncraft.core.Bounds, text: String, size: Float, colour: Color, weight: FontWeight, centre: Alignment = Alignment.CenterStart) =
         @Composable {
             At(b.x, b.y, b.width, b.height) {

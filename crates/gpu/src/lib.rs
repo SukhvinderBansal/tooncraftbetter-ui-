@@ -646,6 +646,10 @@ pub struct Renderer {
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
+    /// A run of tiles laid side by side to be sent as one write (kept between writes).
+    strip: Vec<u8>,
+    /// The texture writes the last render sent.
+    writes: usize,
 }
 
 const PREMULTIPLIED_OVER: wgpu::BlendState = wgpu::BlendState {
@@ -921,6 +925,8 @@ impl Renderer {
             composed: None,
             layers: HashMap::new(),
             renders: 0,
+            strip: Vec::new(),
+            writes: 0,
         }
     }
 
@@ -958,6 +964,7 @@ impl Renderer {
         surround: [f32; 4],
     ) -> wgpu::CommandBuffer {
         self.renders += 1;
+        self.writes = 0;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
         let max_side = device.limits().max_texture_dimension_2d;
         let area = composite_area(frame, view, target_size, max_side);
@@ -1028,17 +1035,45 @@ impl Renderer {
         };
         tex.used = renders;
         let mut sent = false;
+        let row_bytes = (TILE * 4) as usize;
         for ty in 0..rows {
-            for tx in 0..cols {
-                let Some(kept) = tex.versions.get_mut((ty * cols + tx) as usize) else { continue };
-                let version = pixels.tile_version(tx, ty);
-                if *kept == version {
+            let y = ty * TILE;
+            let mut tx = 0;
+            while tx < cols {
+                // a run of changed tiles along the row: one write for all of it
+                let start = tx;
+                while tx < cols {
+                    let Some(kept) = tex.versions.get_mut((ty * cols + tx) as usize) else { break };
+                    let version = pixels.tile_version(tx, ty);
+                    if *kept == version {
+                        break;
+                    }
+                    *kept = version;
+                    tx += 1;
+                }
+                if tx == start {
+                    tx += 1;
                     continue;
                 }
-                *kept = version;
                 sent = true;
-                let data = pixels.tile(tx, ty).map_or(&ZEROS[..], |t| &t.px[..]);
-                let (x, y) = (tx * TILE, ty * TILE);
+                let run = (tx - start) as usize;
+                let tile = |t: u32| pixels.tile(t, ty).map_or(&ZEROS[..], |t| &t.px[..]);
+                let data: &[u8] = if run == 1 {
+                    tile(start)
+                } else {
+                    // the run's rows side by side: row r of each tile, then row r + 1
+                    self.strip.clear();
+                    self.strip.reserve(run * TILE_BYTES);
+                    for r in 0..TILE as usize {
+                        for t in start..tx {
+                            let px = tile(t);
+                            let row = px.get(r * row_bytes..(r + 1) * row_bytes).or_else(|| ZEROS.get(..row_bytes));
+                            self.strip.extend_from_slice(row.unwrap_or(&[]));
+                        }
+                    }
+                    &self.strip
+                };
+                let x = start * TILE;
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &tex.texture,
@@ -1049,14 +1084,20 @@ impl Renderer {
                     data,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(TILE * 4),
+                        bytes_per_row: Some(TILE * 4 * run as u32),
                         rows_per_image: Some(TILE),
                     },
-                    extent(TILE.min(size.0 - x), TILE.min(size.1 - y)),
+                    extent((TILE * run as u32).min(size.0 - x), TILE.min(size.1 - y)),
                 );
+                self.writes += 1;
             }
         }
         sent
+    }
+
+    /// How many texture writes the last render sent (each run of changed tiles along a row is one).
+    pub fn writes(&self) -> usize {
+        self.writes
     }
 
     /// Lets go of the least recently drawn layer textures past the budget (never this render's).

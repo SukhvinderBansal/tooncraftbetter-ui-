@@ -496,3 +496,71 @@ fn the_screen_round_a_selection_is_hatched_and_a_layer_can_take_whole_pixels() {
     let (faint, _) = render(Some(none), true);
     assert_eq!(at(&faint, tw, 30, 20), at(&plain, tw, 30, 20));
 }
+
+/// A layer is sent a run of changed tiles at a time along each row of tiles, not tile by tile: a
+/// whole 1000 × 600 layer in 10 writes (it was 160), the right and bottom tiles cut to the
+/// picture's edge, every pixel where it belongs; then only the runs changed.
+#[test]
+fn a_layer_is_sent_a_run_of_changed_tiles_at_a_time() {
+    use tooncraft_engine::raster::TILE;
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (1000u32, 600u32);
+    let shade = |x: u32, y: u32, k: u8| [(x % 251) as u8, (y % 241) as u8, k, 255];
+    let mut ink = Raster::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let tile = ink.tile_mut(x / TILE, y / TILE).unwrap();
+            let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+            tile.px[at..at + 4].copy_from_slice(&shade(x, y, 1));
+        }
+    }
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let draw = |r: &mut Renderer, ink: &Raster, revision: u64| {
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0; 3]),
+            paper_infinite: false,
+            layers: vec![Layered::One(FrameLayer {
+                id: 1,
+                pixels: ink,
+                opacity: 1.0,
+                tint: None,
+                transform: UNMOVED,
+                nearest: false,
+                blend: BlendMode::Normal,
+            })],
+            selection: None,
+            revision,
+        };
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        let cmds = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0]);
+        gpu.queue.submit([cmds]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    let px = draw(&mut r, &ink, 1);
+    let tiles = w.div_ceil(TILE) * h.div_ceil(TILE);
+    println!("a whole {w}×{h} layer: {} writes ({tiles} tile by tile)", r.writes());
+    assert_eq!(r.writes(), h.div_ceil(TILE) as usize);
+    for (x, y) in [(0, 0), (63, 0), (64, 0), (500, 300), (999, 0), (999, 599), (0, 599), (959, 575), (960, 576)] {
+        assert_eq!(at(&px, w, x, y), shade(x, y, 1), "at {x}, {y}");
+    }
+    // tiles 2, 5 and 6 of the fourth row changed: two runs
+    for tx in [2u32, 5, 6] {
+        for y in 3 * TILE..4 * TILE {
+            for x in tx * TILE..(tx + 1) * TILE {
+                let tile = ink.tile_mut(tx, 3).unwrap();
+                let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+                tile.px[at..at + 4].copy_from_slice(&shade(x, y, 9));
+            }
+        }
+    }
+    let px = draw(&mut r, &ink, 2);
+    assert_eq!(r.writes(), 2);
+    assert_eq!(at(&px, w, 2 * TILE + 5, 3 * TILE + 5), shade(2 * TILE + 5, 3 * TILE + 5, 9));
+    assert_eq!(at(&px, w, 7 * TILE - 1, 4 * TILE - 1), shade(7 * TILE - 1, 4 * TILE - 1, 9));
+    assert_eq!(at(&px, w, 4 * TILE, 3 * TILE), shade(4 * TILE, 3 * TILE, 1));
+    // nothing changed: nothing sent
+    draw(&mut r, &ink, 3);
+    assert_eq!(r.writes(), 0);
+}

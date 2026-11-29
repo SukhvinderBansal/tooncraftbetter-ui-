@@ -908,7 +908,8 @@ impl Session {
 
     /// Draws the canvas into `target` (`size` pixels) with `renderer`, over the surround colour;
     /// the commands are returned to be submitted before the interface drawn over them. The session
-    /// is held only while the frame is gathered (see [`gather`]).
+    /// is held only to take what the frame's heavy pictures are made from and to gather it (see
+    /// [`gather_away`]); a frame whose pictures came short is gathered again at once.
     pub fn render(
         &self,
         renderer: &mut Renderer,
@@ -918,7 +919,14 @@ impl Session {
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
         let time = self.shared.started.elapsed().as_secs_f32();
-        let gathered = gather(&mut self.shared.state.lock(), time);
+        let mut gathered = gather_away(&self.shared, time, |_| true);
+        if gathered.as_ref().is_some_and(|(_, current)| !current) {
+            gathered = gather_away(&self.shared, time, |_| true);
+        }
+        let gathered = match gathered {
+            Some((g, _)) => g,
+            None => gather(&mut self.shared.state.lock(), time),
+        };
         let started = Instant::now();
         let commands = paint(&gathered, renderer, device, queue, target, size);
         self.shared.frame_took(&gathered, started.elapsed());
@@ -1127,8 +1135,10 @@ pub(crate) struct Gathered {
     view: [f32; 6],
     surround: [f32; 4],
     grid: Option<gpu::BackgroundGrid>,
-    /// How long gathering took, the session held.
+    /// How long gathering took, the session held; and how long its pictures took to be made with
+    /// the session let go (see [`gather_away`]).
     pub(crate) took: std::time::Duration,
+    pub(crate) worked: std::time::Duration,
 }
 
 impl Gathered {
@@ -1139,14 +1149,56 @@ impl Gathered {
 }
 
 /// Gathers the frame `st` shows (its view, surround and grid; the selection's hatching moved on
-/// to `time`). Quick: the session is held for it.
+/// to `time`), its heavy pictures made here too: the session is held for all of it (see
+/// [`gather_away`]).
 pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
+    gather_frame(st, time, None).0
+}
+
+/// Gathers the frame the session shows with its heavy pictures (effects, symbols' frames, keyed
+/// paths and text, the Liquify and lift previews) made away from it (see `editor::frame_work`):
+/// the session is held only to take what they are made from, then to take them in and gather the
+/// frame, each quick; the time between goes in [`Gathered::worked`]. `ok` says whether to go on,
+/// looking at the session then (none gathered when it says not). The frame and whether it is up to
+/// date; the session's `drawn` says which revision it showed (another frame is owed when the
+/// session has moved on since or its pictures came short).
+pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> bool) -> Option<(Gathered, bool)> {
+    let started = Instant::now();
+    let mut work = {
+        let mut st = shared.state.lock();
+        if !ok(&st) {
+            return None;
+        }
+        st.editor.frame_work()
+    };
+    let taken = started.elapsed();
+    let working = Instant::now();
+    work.run();
+    let worked = working.elapsed();
+    let mut st = shared.state.lock();
+    if !ok(&st) {
+        return None;
+    }
+    let revision = work.revision();
+    let (mut g, current) = gather_frame(&mut st, time, Some(work));
+    st.drawn = if current { revision } else { revision.wrapping_sub(1) };
+    g.took += taken;
+    g.worked = worked;
+    Some((g, current))
+}
+
+/// [`gather`], or with `work` the pictures it made taken in and nothing heavy made (see
+/// [`gather_away`]); whether the frame is up to date.
+fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::FrameWork>) -> (Gathered, bool) {
     let started = Instant::now();
     let grid = appearance::background_grid(st);
     let editor = &mut st.editor;
     let m = editor.shown_view();
     let surround = Rgba::from_rgb_hex(editor.surround());
-    let frame = editor.render_frame();
+    let (frame, current) = match work {
+        Some(work) => editor.frame_after(work),
+        None => (editor.render_frame(), true),
+    };
     let layers = frame
         .layers
         .iter()
@@ -1164,7 +1216,7 @@ pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
         .collect();
     // the selection's hatching moves with the clock
     let selection = frame.selection.map(|s| (s.id, s.pixels.clone(), s.transform, s.strength, time % 100_000.0));
-    Gathered {
+    let g = Gathered {
         canvas: frame.canvas,
         paper: frame.paper,
         paper_infinite: frame.paper_infinite,
@@ -1175,7 +1227,9 @@ pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
         surround: [surround.r, surround.g, surround.b, 1.0],
         grid,
         took: started.elapsed(),
-    }
+        worked: std::time::Duration::ZERO,
+    };
+    (g, current)
 }
 
 /// Draws a gathered frame into `target` (`size` pixels) with `renderer`: the commands, to be
@@ -1235,16 +1289,17 @@ pub(crate) struct SlowFrames {
 }
 
 impl SlowFrames {
-    /// A frame that held the session `held` to be gathered and took `drawn` more to be sent and
-    /// drawn: the line for the log when it is slow and its turn to be told (see
-    /// [`SLOW_FRAMES_TOLD`]).
+    /// A frame that held the session `held` to be gathered, took `g.worked` making its pictures
+    /// with the session let go and `drawn` more to be sent and drawn: the line for the log when it
+    /// is slow and its turn to be told (see [`SLOW_FRAMES_TOLD`]).
     pub(crate) fn look(
         &mut self,
         held: std::time::Duration,
         drawn: std::time::Duration,
         g: &Gathered,
     ) -> Option<String> {
-        if held + drawn < SLOW_FRAME {
+        let worked = g.worked;
+        if held + worked + drawn < SLOW_FRAME {
             return None;
         }
         self.seen += 1;
@@ -1252,11 +1307,12 @@ impl SlowFrames {
             return None;
         }
         Some(format!(
-            "slow frame ({} so far): {} ms, {} ms of it holding the session to gather it, {} ms sending and drawing; \
-             {} pictures on a {}×{} canvas",
+            "slow frame ({} so far): {} ms, {} ms of it holding the session to gather it, {} ms making its pictures \
+             away from it, {} ms sending and drawing; {} pictures on a {}×{} canvas",
             self.seen,
-            (held + drawn).as_millis(),
+            (held + worked + drawn).as_millis(),
             held.as_millis(),
+            worked.as_millis(),
             drawn.as_millis(),
             g.pictures(),
             g.canvas.0,

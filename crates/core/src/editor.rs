@@ -43,6 +43,7 @@ pub mod crop;
 pub mod effect_menu;
 mod effects;
 mod flatten;
+pub(crate) mod frame_work;
 pub mod gradients;
 pub mod grid;
 mod group_loop;
@@ -782,6 +783,8 @@ pub struct Editor {
     grid: grid::GridState,
     /// The symbol clips entered to edit, the innermost last (none: the scene is open).
     entered: Vec<symbols::Entered>,
+    /// What the pictures kept to draw quicker belong to (see `frame_work`).
+    kept: frame_work::Kept,
     /// The pictures of symbol clips' frames made for the symbol layers shown.
     symbol_pictures: tooncraft_engine::symbol::SymbolPictures,
     /// Settings' symbol context (the clips a symbol was entered from, drawn behind it): shown,
@@ -971,6 +974,7 @@ impl Editor {
             locked_prompt: None,
             grid: grid::GridState::default(),
             entered: Vec::new(),
+            kept: frame_work::Kept::default(),
             symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default(),
             symbol_context: (true, 0.5),
             context_picture: None,
@@ -4254,6 +4258,9 @@ impl Editor {
         self.origins.clear();
         self.entered.clear();
         self.forget_symbol_pictures();
+        // pictures made for the project left aren't taken in
+        self.kept.project = frame_work::fresh();
+        self.clear_effects();
         // a project opens with nothing selected (what was copied stays, for Paste)
         self.sel.lift = None;
         self.sel.open = None;
@@ -4600,7 +4607,7 @@ impl Editor {
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
         match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
             Some(clip) if self.effects_shown() => self.effects.update(clip, self.frame, cap, &self.project.file),
-            _ => self.effects = tooncraft_engine::effects::EffectCache::default(),
+            _ => self.clear_effects(),
         }
         let this = &*self;
         this.frame_layers()
@@ -4609,11 +4616,17 @@ impl Editor {
     /// Lets go of the pictures kept only to draw quicker (the effects' and the symbols'): for when
     /// the system is short of memory. They are made again when next drawn.
     pub(crate) fn trim_caches(&mut self) {
-        self.effects = tooncraft_engine::effects::EffectCache::default();
+        self.clear_effects();
         self.forget_symbol_pictures();
     }
 
     fn frame_layers(&self) -> Frame<'_> {
+        self.frame_layers_at(self.frame)
+    }
+
+    /// The frame `frame` of the open clip as it shows (see [`Editor::render_frame`]), with the
+    /// pictures kept as they are.
+    fn frame_layers_at(&self, frame: u32) -> Frame<'_> {
         let Some(clip) = self.clip() else {
             return Frame {
                 canvas: self.canvas_size(),
@@ -4658,7 +4671,7 @@ impl Editor {
         };
         let rows = clip_part(
             clip,
-            self.frame,
+            frame,
             0..clip.layers.len(),
             |row, time| {
                 let i = clip.layers.iter().position(|r| r.id == row.id).unwrap_or(usize::MAX);
@@ -4749,7 +4762,7 @@ impl Editor {
             |g, op| effected(g.id, op, g.blend.mode()),
         );
         layers.extend(rows);
-        let paper = clip.background_visible.then(|| clip.paper_colour_at(self.frame)).map(|c| [c.r, c.g, c.b]);
+        let paper = clip.background_visible.then(|| clip.paper_colour_at(frame)).map(|c| [c.r, c.g, c.b]);
         let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {
             id: selection::MASK_ID,
             pixels: mask,

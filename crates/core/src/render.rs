@@ -159,16 +159,11 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
             }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // the session held only while the frame is gathered: its pictures are sent and its
-        // commands made with it let go, so the app's thread never waits on them
-        let gathered = {
-            let mut st = shared.state.lock();
-            if st.window_size != size {
-                continue;
-            }
-            st.drawn = st.editor.revision();
-            crate::gather(&mut st, shared.started.elapsed().as_secs_f32())
-        };
+        // the session held only to take what the frame's heavy pictures are made from and to
+        // gather the frame: its pictures are made, sent and its commands made with it let go, so
+        // the app's thread never waits on them
+        let time = shared.started.elapsed().as_secs_f32();
+        let Some((gathered, _)) = crate::gather_away(shared, time, |st| st.window_size == size) else { continue };
         let started = Instant::now();
         let commands = crate::paint(&gathered, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
         gpu.queue.submit([commands]);

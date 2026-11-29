@@ -64,6 +64,36 @@ pub(crate) struct LiquifySession {
     stale: bool,
 }
 
+/// The session's layer drawn through its map again, away from the session (a whole layer
+/// resampled): what it is drawn from, and the picture once drawn.
+#[derive(Debug)]
+pub(crate) struct LiquifyWork {
+    session: u64,
+    source: Raster,
+    map: OffsetMap,
+    region: IRect,
+    intensity: f32,
+    filter: LiquifyFilter,
+    mask: Option<Raster>,
+    preview: Option<Raster>,
+}
+
+impl LiquifyWork {
+    pub(super) fn run(&mut self) {
+        let mut preview = self.source.clone();
+        liquify::resample(
+            &self.source,
+            &self.map,
+            self.region,
+            self.intensity,
+            self.filter,
+            self.mask.as_ref(),
+            &mut preview,
+        );
+        self.preview = Some(preview);
+    }
+}
+
 /// A Liquify stroke under way.
 #[derive(Clone, Debug)]
 struct LiquifyPress {
@@ -503,6 +533,48 @@ impl Editor {
     /// The layer shown through the map for layer `id`, while a session works on it.
     pub(super) fn liquify_preview(&self, id: Id) -> Option<&Raster> {
         self.lq.session.as_ref().filter(|s| s.target.layer == id).and_then(|s| s.preview.as_ref())
+    }
+
+    /// What drawing the session's layer through its map again takes, when it must be (see
+    /// [`LiquifyWork`]): quick, for while the session is held.
+    pub(super) fn liquify_work(&self) -> Option<LiquifyWork> {
+        let s = self.lq.session.as_ref().filter(|s| s.stale || s.preview.is_none())?;
+        let source = target_layer(&self.project, &s.target)?;
+        Some(LiquifyWork {
+            session: s.id,
+            source: source.pixels.clone(),
+            map: s.map.clone(),
+            region: s.region,
+            intensity: s.intensity,
+            filter: self.lq.filter,
+            mask: s.mask.clone(),
+            preview: None,
+        })
+    }
+
+    /// Takes the layer `work` drew through the map: the session's to show, and up to date when
+    /// the session, its layer and its map are as they were when the work was taken (else it is
+    /// drawn again next time). Whether nothing was left to draw again.
+    pub(super) fn liquify_take(&mut self, work: LiquifyWork) -> bool {
+        let filter = self.lq.filter;
+        let Some(s) = self.lq.session.as_mut().filter(|s| s.id == work.session) else { return true };
+        let Some(preview) = work.preview else { return false };
+        let same = target_layer(&self.project, &s.target).is_some_and(|l| l.pixels.shares_all(&work.source))
+            && s.map == work.map
+            && s.region == work.region
+            && s.intensity == work.intensity
+            && filter == work.filter
+            && s.mask == work.mask;
+        s.preview = Some(preview);
+        if same {
+            s.stale = false;
+        }
+        same
+    }
+
+    /// Whether the session's layer waits to be drawn through its map again.
+    pub(super) fn liquify_stale(&self) -> bool {
+        self.lq.session.as_ref().is_some_and(|s| s.stale || s.preview.is_none())
     }
 
     /// Draws the session's layer through its map again where it must be.

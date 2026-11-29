@@ -210,6 +210,29 @@ pub struct SymbolPictures {
     /// A video's picture shown wasn't the one wanted (it is being decoded): what was drawn with it
     /// isn't kept.
     pub pending: bool,
+    /// Only pictures made already are given (see [`Project::show_kept_symbols`]): the others are
+    /// left as they were and `skipped` says so.
+    only_kept: bool,
+    pub skipped: bool,
+    /// The pictures the shown clip's symbol layers were given by the last pass that made them, by
+    /// the layer's id, with what each shows; and its keyed path and text layers drawn, with the
+    /// frame (of its drawing) each was drawn for. Made away from the project, they are given to it
+    /// by the next [`Project::show_kept_symbols`] after [`SymbolPictures::take_made`] (`given`).
+    ready: HashMap<Id, Made>,
+    drawn: HashMap<Id, (i64, Raster)>,
+    given: bool,
+}
+
+/// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
+/// picture, its camera's size, the paper filling everything round it, and whether a video's picture
+/// in it was still coming.
+#[derive(Clone, Debug)]
+struct Made {
+    want: (Id, u32, (u32, u32)),
+    pixels: Raster,
+    framed: Option<(u32, u32)>,
+    fills: Option<Raster>,
+    pending: bool,
 }
 
 impl SymbolPictures {
@@ -223,6 +246,21 @@ impl SymbolPictures {
     pub fn forget(&mut self) {
         self.frames.clear();
         self.shown.clear();
+        self.ready.clear();
+        self.drawn.clear();
+    }
+
+    /// Takes in what `made` (a copy of these, given to [`Project::show_symbols`] on a copy of the
+    /// project, with nothing forgotten here since) made away from the project: the clips' frames
+    /// drawn, and the pictures the shown clip's symbol layers were given, for the next
+    /// [`Project::show_kept_symbols`] to give where they still fit; with `layers_drawn` (nothing
+    /// shown changed since the copy was taken) its keyed path and text layers' pictures too.
+    pub fn take_made(&mut self, made: SymbolPictures, layers_drawn: bool) {
+        // (they began as a copy of these: what they hold now is the newer)
+        self.frames = made.frames;
+        self.ready = made.ready;
+        self.drawn = if layers_drawn { made.drawn } else { HashMap::new() };
+        self.given = true;
     }
 }
 
@@ -521,14 +559,47 @@ pub(crate) fn show_drawing(
     pictures: &mut SymbolPictures,
     chain: &mut Vec<Id>,
 ) {
+    // (the shown clip's own layers, not those of clips drawn inside it)
+    let top = chain.len() == 1;
     for l in d.layers.iter_mut() {
-        l.show_at(local);
+        show_layer_at(l, local, pictures, top);
         let Some(u) = l.symbol.as_ref() else { continue };
         let found = symbols.iter().find(|s| s.clip.id == u.clip);
         let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
         let want = (u.clip, at, canvas);
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
             continue;
+        }
+        // made away from the project for what it shows now
+        if pictures.only_kept
+            && let Some(m) = pictures.ready.remove(&l.id).filter(|m| m.want == want)
+        {
+            if let Some(u) = l.symbol.as_mut() {
+                u.framed = m.framed;
+                u.fills = m.fills;
+            }
+            l.pixels = m.pixels;
+            // drawn with a video's picture still coming: drawn again next time
+            if m.pending {
+                pictures.pending = true;
+                pictures.shown.remove(&l.id);
+            } else {
+                pictures.shown.insert(l.id, want);
+            }
+            continue;
+        }
+        // only what is made already: a frame drawn of its canvas's size (anything else is left)
+        if pictures.only_kept {
+            let kept = match found {
+                Some(s) if !chain.contains(&u.clip) => {
+                    pictures.frames.get(&(s.clip.id, at)).is_some_and(|r| (r.width(), r.height()) == canvas)
+                }
+                _ => true,
+            };
+            if !kept {
+                pictures.skipped = true;
+                continue;
+            }
         }
         let was = std::mem::replace(&mut pictures.pending, false);
         let picture = match found {
@@ -542,6 +613,16 @@ pub(crate) fn show_drawing(
             u.fills = fills;
         }
         l.pixels = fitted(picture, canvas);
+        if top && !pictures.only_kept {
+            let m = Made {
+                want,
+                pixels: l.pixels.clone(),
+                framed,
+                fills: l.symbol.as_ref().and_then(|u| u.fills.clone()),
+                pending: pictures.pending,
+            };
+            pictures.ready.insert(l.id, m);
+        }
         // a picture drawn with a video's picture still coming is drawn again next time
         if pictures.pending {
             pictures.shown.remove(&l.id);
@@ -549,6 +630,23 @@ pub(crate) fn show_drawing(
             pictures.shown.insert(l.id, want);
         }
         pictures.pending |= was;
+    }
+}
+
+/// Layer `l`, `local` frames into its drawing, shows its keyed path or text there: drawn away from
+/// the project already, or now (unless only pictures made already are given: then left). A layer
+/// of the shown clip itself (`top`) drawn now is kept for [`SymbolPictures::take_made`].
+fn show_layer_at(l: &mut DrawingLayer, local: i64, pictures: &mut SymbolPictures, top: bool) {
+    if pictures.only_kept && l.draws_at(local) {
+        if let Some((_, pixels)) = pictures.drawn.remove(&l.id).filter(|(at, _)| *at == local) {
+            l.take_drawn(local, pixels);
+        } else {
+            pictures.skipped = true;
+        }
+        return;
+    }
+    if l.show_at(local) && top && !pictures.only_kept {
+        pictures.drawn.insert(l.id, (local, l.pixels.clone()));
     }
 }
 
@@ -636,6 +734,12 @@ impl Project {
         pictures.videos.clone_from(&self.videos);
         pictures.wait = false;
         pictures.pending = false;
+        // a pass making pictures keeps those it gives the shown clip (see `take_made`)
+        if !pictures.only_kept {
+            pictures.ready.clear();
+            pictures.drawn.clear();
+            pictures.given = false;
+        }
         match symbol {
             None => {
                 let canvas = (self.width, self.height);
@@ -656,6 +760,29 @@ impl Project {
                 }
             }
         }
+    }
+
+    /// [`Project::show_symbols`] giving only pictures made already (by [`SymbolPictures::take_made`]
+    /// or before): quick, for while the project is held. Whether every picture it wanted was there
+    /// (else those are left as they were).
+    pub fn show_kept_symbols(
+        &mut self,
+        scene: usize,
+        symbol: Option<Id>,
+        frame: u32,
+        pictures: &mut SymbolPictures,
+    ) -> bool {
+        if !std::mem::replace(&mut pictures.given, false) {
+            pictures.ready.clear();
+            pictures.drawn.clear();
+        }
+        pictures.only_kept = true;
+        pictures.skipped = false;
+        self.show_symbols(scene, symbol, frame, pictures);
+        pictures.only_kept = false;
+        pictures.ready.clear();
+        pictures.drawn.clear();
+        !pictures.skipped
     }
 
     /// Gives every symbol layer of every drawing in the project the picture of its drawing's first
@@ -922,6 +1049,49 @@ mod tests {
         let mut pictures = SymbolPictures::default();
         show_symbols(&p.symbols, &mut clip, 3, (8, 8), &mut pictures);
         assert_eq!(clip.layers[0].drawings[0].layers[0].pixels.pixel(0, 0), [0, 0, 255, 255]);
+    }
+
+    /// A symbol's frames made on a copy of the project (away from it) and taken in: shown with only
+    /// the pictures kept, as showing them there would; nothing made, the layer is left as it was
+    /// and said so.
+    #[test]
+    fn symbols_made_on_a_copy_are_shown_from_what_it_made() {
+        let mut p = Project::new("s", 8, 8, 24);
+        let mut row = p.new_animation_layer("Ink");
+        row.drawings = (1..=3u8)
+            .map(|f| {
+                let mut d = p.new_drawing(u32::from(f), 1);
+                d.layers[0].pixels.paste(i32::from(f), 0, 1, 1, &[0, 0, 255, 255]);
+                d
+            })
+            .collect();
+        p.scenes[0].layers.insert(0, row);
+        let mut clip = p.scenes[0].clone();
+        p.symbol_from_rows(&mut clip, (8, 8), &[0], Some("Ink".into()), 1).unwrap();
+        p.scenes[0] = clip;
+        let mut pictures = SymbolPictures::of(&p.file);
+        p.show_symbols(0, None, 1, &mut pictures);
+        let pixel = |p: &Project| p.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
+        // frame 2 wanted, nothing made for it: left as frame 1's
+        let one = pixel(&p);
+        assert!(!p.show_kept_symbols(0, None, 2, &mut pictures));
+        assert!(pixel(&p) == one);
+        // made on a copy and taken in: frame 2's, as shown on another copy directly
+        let mut copy = p.frame_copy(0);
+        let mut made = pictures.clone();
+        copy.show_symbols(0, None, 2, &mut made);
+        pictures.take_made(made, true);
+        assert!(p.show_kept_symbols(0, None, 2, &mut pictures));
+        let mut direct = p.frame_copy(0);
+        direct.show_symbols(0, None, 2, &mut SymbolPictures::of(&p.file));
+        assert!(pixel(&p) == pixel(&direct));
+        assert_eq!(pixel(&p).pixel(2, 0), [0, 0, 255, 255]);
+        assert!(pixel(&p) != one);
+        // shown again: already shown, nothing to make
+        assert!(p.show_kept_symbols(0, None, 2, &mut pictures));
+        // forgotten (the symbol changed): nothing kept to show frame 3 from
+        pictures.forget();
+        assert!(!p.show_kept_symbols(0, None, 3, &mut pictures));
     }
 
     #[test]

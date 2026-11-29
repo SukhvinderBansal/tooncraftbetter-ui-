@@ -97,6 +97,41 @@ fn clip_picture(p: &Project, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Ras
     r
 }
 
+/// The picture of the clips a symbol open on a canvas `canvas` was entered from (`entered`, the
+/// innermost last; the outermost from scene `scene` of `project`), each without the symbol layer
+/// entered through, at the frame they were left on, where they lie around it.
+pub(crate) fn context_picture(
+    project: &Project,
+    entered: &[Entered],
+    scene: usize,
+    canvas: (u32, u32),
+) -> Option<Raster> {
+    let top = entered.last()?;
+    top.through?;
+    let frame = top.parent_frame;
+    // each level from the innermost out: the clip it was entered from, the layer, and the map
+    // from that clip's canvas to the open one's
+    let mut map = Affine::IDENTITY;
+    let mut levels = Vec::new();
+    for k in (0..entered.len()).rev() {
+        let Some(e) = entered.get(k) else { break };
+        let Some((layer, to_parent)) = e.through else { break };
+        map = to_parent.inverse().unwrap_or(to_parent).then(map);
+        let parent = match k.checked_sub(1).and_then(|j| entered.get(j)) {
+            Some(outer) => project.symbol(outer.clip).map(|s| (&s.clip, (s.width, s.height))),
+            None => project.scenes.get(scene).map(|c| (c, (project.width, project.height))),
+        };
+        let Some((clip, size)) = parent else { break };
+        levels.push((clip, size, layer, map));
+    }
+    let mut out = Raster::new(canvas.0, canvas.1);
+    for (clip, size, layer, map) in levels.into_iter().rev() {
+        let picture = clip_picture(project, &without(clip, layer), frame, size);
+        out.composite_over(&place(&picture, map, canvas.0, canvas.1, false), 1.0);
+    }
+    Some(out)
+}
+
 impl Editor {
     /// The symbol clip open (none: a scene).
     pub fn open_symbol(&self) -> Option<Id> {
@@ -109,6 +144,7 @@ impl Editor {
         if self.symbol_context != (show, opacity) {
             self.symbol_context = (show, opacity);
             self.context_picture = None;
+            self.kept.symbols = super::frame_work::fresh();
             self.changed();
         }
     }
@@ -117,6 +153,8 @@ impl Editor {
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();
         self.context_picture = None;
+        // (pictures made away from the editor before now aren't taken in)
+        self.kept.symbols = super::frame_work::fresh();
     }
 
     /// Gives the symbol layers showing at the current frame their pictures, and makes the
@@ -129,37 +167,32 @@ impl Editor {
         }
     }
 
-    /// The picture of the clips the open symbol was entered from (each without the symbol layer
-    /// entered through), at the frame they were left on, where they lie around it.
+    /// The picture of the clips the open symbol was entered from (see [`context_picture`]), when
+    /// Settings show it.
     fn make_context(&self) -> Option<Raster> {
         if !self.symbol_context.0 {
             return None;
         }
-        let top = self.entered.last()?;
-        top.through?;
-        let canvas = self.canvas_size();
-        let frame = top.parent_frame;
-        // each level from the innermost out: the clip it was entered from, the layer, and the map
-        // from that clip's canvas to the open one's
-        let mut map = Affine::IDENTITY;
-        let mut levels = Vec::new();
-        for k in (0..self.entered.len()).rev() {
-            let Some(e) = self.entered.get(k) else { break };
-            let Some((layer, to_parent)) = e.through else { break };
-            map = to_parent.inverse().unwrap_or(to_parent).then(map);
-            let parent = match k.checked_sub(1).and_then(|j| self.entered.get(j)) {
-                Some(outer) => self.project.symbol(outer.clip).map(|s| (&s.clip, (s.width, s.height))),
-                None => self.project.scenes.get(self.scene).map(|c| (c, (self.project.width, self.project.height))),
-            };
-            let Some((clip, size)) = parent else { break };
-            levels.push((clip, size, layer, map));
+        context_picture(&self.project, &self.entered, self.scene, self.canvas_size())
+    }
+
+    /// Whether the picture of the clips the open symbol was entered from shows and isn't made yet.
+    pub(crate) fn context_wanted(&self) -> bool {
+        self.context_picture.is_none()
+            && self.symbol_context.0
+            && self.entered.last().is_some_and(|e| e.through.is_some())
+    }
+
+    /// The symbol clips entered, for making their context away from the editor.
+    pub(crate) fn entered_clips(&self) -> &[Entered] {
+        &self.entered
+    }
+
+    /// Takes the context picture made away from the editor, while it is still wanted.
+    pub(crate) fn take_context(&mut self, picture: Option<Raster>) {
+        if self.context_wanted() {
+            self.context_picture = picture;
         }
-        let mut out = Raster::new(canvas.0, canvas.1);
-        for (clip, size, layer, map) in levels.into_iter().rev() {
-            let picture = clip_picture(&self.project, &without(clip, layer), frame, size);
-            out.composite_over(&place(&picture, map, canvas.0, canvas.1, false), 1.0);
-        }
-        Some(out)
     }
 
     /// The picture drawn behind the open symbol and how strongly, if any.
@@ -245,8 +278,7 @@ impl Editor {
         self.drawing_layer = 0;
         self.clamp_place();
         self.clear_secondary_in_step();
-        self.context_picture = None;
-        self.symbol_pictures.forget();
+        self.forget_symbol_pictures();
         self.fit();
         self.changed();
     }
@@ -274,8 +306,7 @@ impl Editor {
         self.drawing_layer = e.parent_drawing_layer;
         self.clamp_place();
         self.clear_secondary_in_step();
-        self.context_picture = None;
-        self.symbol_pictures.forget();
+        self.forget_symbol_pictures();
         self.view = e.parent_view;
         self.fitted = e.parent_fitted;
         if self.fitted {

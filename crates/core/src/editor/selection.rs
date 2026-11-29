@@ -353,16 +353,46 @@ impl Editor {
     /// Brings the picture of bent lifted pixels up to date (made on the processor, where they
     /// show on their layer, each time they are bent or moved).
     pub(super) fn update_lift_preview(&mut self) {
+        if let Some(mut work) = self.lift_work() {
+            work.run();
+            self.lift_take(work);
+        }
+    }
+
+    /// What the picture of bent lifted pixels is made from, when it must be made again (see
+    /// [`LiftWork`]); none bent, none shown. Quick, for while the session is held.
+    pub(super) fn lift_work(&mut self) -> Option<LiftWork> {
         let Some(lift) = self.sel.lift.as_ref().filter(|l| !l.distortion.is_flat()) else {
             self.sel.preview = None;
-            return;
+            return None;
         };
-        let key = format!("{:?}{:?}{:?}{}", lift.transform, lift.distortion, self.sel.filter, lift.layer);
+        let key = lift_key(lift, self.sel.filter);
         if self.sel.preview.as_ref().is_some_and(|(k, _)| *k == key) {
-            return;
+            return None;
         }
-        let picture = lift.placed(self.sel.filter);
-        self.sel.preview = Some((key, picture));
+        Some(LiftWork { key, lift: lift.clone(), filter: self.sel.filter, picture: None })
+    }
+
+    /// Takes the picture `work` made: shown while pixels lifted from the same layer are bent, and
+    /// up to date when they are still bent as they were then (else made again next time). Whether
+    /// it was.
+    pub(super) fn lift_take(&mut self, work: LiftWork) -> bool {
+        let Some(picture) = work.picture else { return false };
+        let Some(lift) = self.sel.lift.as_ref().filter(|l| !l.distortion.is_flat() && l.layer == work.lift.layer)
+        else {
+            return true;
+        };
+        let current = lift_key(lift, self.sel.filter) == work.key;
+        self.sel.preview = Some((work.key, picture));
+        current
+    }
+
+    /// Whether the picture of bent lifted pixels waits to be made again.
+    pub(super) fn lift_stale(&self) -> bool {
+        self.sel.lift.as_ref().filter(|l| !l.distortion.is_flat()).is_some_and(|lift| {
+            let key = lift_key(lift, self.sel.filter);
+            self.sel.preview.as_ref().is_none_or(|(k, _)| *k != key)
+        })
     }
 
     /// The map from the lifted pixels' layer to the canvas (none while nothing is lifted from the
@@ -372,6 +402,27 @@ impl Editor {
         let d = self.current_drawing()?;
         let i = d.layers.iter().position(|l| l.id == lift.layer)?;
         self.drawing_layer_world(i)
+    }
+}
+
+/// What the picture of bent lifted pixels is made from, as words to compare.
+fn lift_key(lift: &Lift, filter: ResizingFilter) -> String {
+    format!("{:?}{:?}{:?}{}", lift.transform, lift.distortion, filter, lift.layer)
+}
+
+/// The picture of bent lifted pixels made away from the session (each pixel through the bent
+/// box): what it is made from, and the picture once made.
+#[derive(Debug)]
+pub(crate) struct LiftWork {
+    key: String,
+    lift: Lift,
+    filter: ResizingFilter,
+    picture: Option<Raster>,
+}
+
+impl LiftWork {
+    pub(super) fn run(&mut self) {
+        self.picture = Some(self.lift.placed(self.filter));
     }
 }
 

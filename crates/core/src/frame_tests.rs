@@ -1,14 +1,18 @@
-//! Frames on a real device (skipped where there is none): the session is held only while a frame
-//! is gathered, never while its pictures are sent and drawn.
+//! Frames: the session is held only to take what a frame's heavy pictures are made from and to
+//! gather it, never while its pictures are made, sent and drawn (those on a real device skipped
+//! where there is none).
 
 use std::time::{Duration, Instant};
 
+use tooncraft_engine::effects::{Effect, GAUSSIAN_BLUR};
+use tooncraft_engine::layered::Layered;
 use tooncraft_engine::project::{Drawing, Project};
 use tooncraft_engine::projfile::EditState;
 use tooncraft_engine::raster::Raster;
 use tooncraft_gpu::{Gpu, Renderer, wgpu};
 
-use crate::{Session, gather, paint};
+use crate::editor::Tool;
+use crate::{Gathered, Session, gather, gather_away, paint};
 
 /// A whole layer of one colour.
 fn painted(side: u32, shade: u8) -> Raster {
@@ -139,4 +143,145 @@ fn a_frame_holds_the_session_to_gather_its_pictures_not_to_send_them() {
     // held, it waited for most of the frame; let go, for no more than a sliver of it
     assert!(before >= before_took / 2, "{before:?} of {before_took:?}");
     assert!(after * 3 < before.max(Duration::from_millis(30)), "{after:?} against {before:?}");
+}
+
+/// A `side`² project whose row holds a drawing four frames long of a whole painted layer, with a
+/// Gaussian blur of radius 40 on it.
+fn blurred(side: u32) -> Project {
+    let mut p = Project::new("blurred", side, side, 24);
+    let id = p.new_id();
+    let d = &mut p.scenes[0].layers[0].drawings[0];
+    d.length = 4;
+    d.layers[0].pixels = painted(side, 90);
+    let mut blur = Effect::new(id, GAUSSIAN_BLUR);
+    blur.kind = tooncraft_engine::effects::EffectKind::GaussianBlur { radius: 40.0, clip_to_bounds: false };
+    d.layers[0].effects.push(blur);
+    p
+}
+
+/// A session on `p`, the transform tool in hand (it shows effects).
+fn session_on(p: Project) -> std::sync::Arc<Session> {
+    let s = Session::new();
+    s.with(|st| {
+        st.editor.open(p, &EditState::default());
+        st.editor.tap_tool(Tool::Pointer);
+    });
+    s
+}
+
+/// The pictures of a gathered frame, in order.
+fn pictures(g: &Gathered) -> Vec<(u64, Raster)> {
+    g.layers.iter().flat_map(Layered::leaves).map(|l| (l.id, l.pixels.clone())).collect()
+}
+
+/// The first layer of the open scene's first row's drawing changed (its first tile), as a stroke
+/// would: its effects are made again for the next frame.
+fn touch_first_layer(s: &Session, shade: u8) {
+    s.with(|st| {
+        if let Some(t) = st.editor.project.scenes[0].layers[0].drawings[0].layers[0].pixels.tile_mut(0, 0) {
+            t.px.fill(shade);
+        }
+        st.editor.changed();
+    });
+}
+
+/// A blur over a whole 2048² layer takes a while on the processor. Made while the frame was
+/// gathered holding the session, as it was, the app's thread waited for all of it; now it is made
+/// with the session let go, and the frame shows the same pictures.
+#[test]
+fn a_frames_effects_are_made_with_the_session_let_go() {
+    let side = 2048;
+    let s = session_on(blurred(side));
+    // the first frame: every picture made
+    let _ = gather(&mut s.shared.state.lock(), 0.0);
+    touch_first_layer(&s, 10);
+    let (before, before_took) = waits_while(&s, || {
+        let _ = gather(&mut s.shared.state.lock(), 0.0);
+    });
+    touch_first_layer(&s, 20);
+    let mut away = None;
+    let (after, after_took) = waits_while(&s, || away = gather_away(&s.shared, 0.0, |_| true));
+    let (g, current) = away.expect("gathered");
+    // the same frame, drawn holding a session of its own
+    let copy = s.with(|st| st.editor.project.clone());
+    let held = gather(&mut session_on(copy).shared.state.lock(), 0.0);
+    println!(
+        "a blur of radius 40 over a {side}² layer: the app's thread waited up to {} ms while the frame was made \
+         holding the session ({} ms), {} µs while it was made away from it ({} ms: {} µs holding the session, {} ms \
+         making its pictures)",
+        before.as_millis(),
+        before_took.as_millis(),
+        after.as_micros(),
+        after_took.as_millis(),
+        g.took.as_micros(),
+        g.worked.as_millis()
+    );
+    assert!(current);
+    assert_eq!(pictures(&g), pictures(&held));
+    // the blur is the frame's heavy part, and it no longer holds the session
+    assert!(before >= Duration::from_millis(30), "{before:?}");
+    assert!(g.worked >= before / 2, "{:?} of {before:?}", g.worked);
+    assert!(g.took < Duration::from_millis(20), "{:?}", g.took);
+    assert!(after * 4 < before, "{after:?} against {before:?}");
+}
+
+/// A symbol layer's frames and a blurred layer's picture, made away from the session, are the
+/// pictures made holding it; a frame whose clip moved on while they were made shows the frame they
+/// were made for and owes the next, which shows its own.
+#[test]
+fn a_frame_made_away_from_the_session_shows_what_one_made_holding_it_does() {
+    let mut p = blurred(256);
+    // a second row of four drawings, a frame each, made a symbol showing them
+    let mut row = p.new_animation_layer("Row 2");
+    row.drawings = (1..=4u32)
+        .map(|f| {
+            let mut d = p.new_drawing(f, 1);
+            d.layers[0].pixels.paste(20 * f as i32, 30, 50, 40, &[0, 90, 200, 255].repeat(50 * 40));
+            d
+        })
+        .collect();
+    p.scenes[0].layers.push(row);
+    let s = session_on(p);
+    s.with(|st| {
+        let e = &mut st.editor;
+        e.select_layer(1);
+        assert!(e.create_symbol_from_rows(1));
+        e.tap_tool(Tool::Pointer);
+        e.go_to_frame(3);
+    });
+    let same_as_held = |g: &Gathered| {
+        let (copy, frame) = s.with(|st| (st.editor.project.clone(), st.editor.frame()));
+        let fresh = session_on(copy);
+        fresh.with(|st| st.editor.go_to_frame(frame));
+        let held = gather(&mut fresh.shared.state.lock(), 0.0);
+        assert_eq!(pictures(g), pictures(&held));
+    };
+    let (g, current) = gather_away(&s.shared, 0.0, |_| true).expect("gathered");
+    assert!(current);
+    assert_eq!(pictures(&g).len(), 2);
+    same_as_held(&g);
+    // the clip moves on to frame 4 while frame 3's pictures are made
+    touch_first_layer(&s, 30);
+    let mut work = s.with(|st| st.editor.frame_work());
+    work.run();
+    s.with(|st| st.editor.go_to_frame(4));
+    let (frame, current) = s.with(|st| {
+        let (f, current) = st.editor.frame_after(work);
+        (f.layers.iter().flat_map(Layered::leaves).map(|l| l.pixels.clone()).collect::<Vec<_>>(), current)
+    });
+    assert!(!current);
+    s.with(|st| st.editor.go_to_frame(3));
+    let three = gather(&mut s.shared.state.lock(), 0.0);
+    assert_eq!(frame, pictures(&three).into_iter().map(|(_, r)| r).collect::<Vec<_>>());
+    // (frames 3 and 4 differ: the symbol shows another drawing)
+    s.with(|st| st.editor.go_to_frame(4));
+    let four = gather(&mut s.shared.state.lock(), 0.0);
+    assert_ne!(pictures(&three), pictures(&four));
+    // the frame owed: frame 4's own
+    s.with(|st| st.editor.go_to_frame(4));
+    let (g, current) = gather_away(&s.shared, 0.0, |_| true).expect("gathered");
+    assert!(current);
+    same_as_held(&g);
+    let drawn = s.with(|st| (st.drawn, st.editor.revision()));
+    assert_eq!(drawn.0, drawn.1);
 }

@@ -203,6 +203,37 @@ impl DrawingLayer {
         true
     }
 
+    /// Whether [`DrawingLayer::show_at`] would draw its picture again for `local`: a path or text
+    /// layer whose keys change what it draws, not drawn there yet.
+    pub fn draws_at(&self, local: i64) -> bool {
+        match (self.text.as_ref(), self.path.as_ref()) {
+            (Some(t), _) => t.drawn_at != local && text::keyed(&self.keyframes),
+            (None, Some(p)) => p.drawn_at != local && path_layer::keyed(&self.keyframes),
+            (None, None) => false,
+        }
+    }
+
+    /// The frame its keyed path or text was last drawn at (none: it has no keys changing it).
+    pub fn keyed_drawn_at(&self) -> Option<i64> {
+        match (self.text.as_ref(), self.path.as_ref()) {
+            (Some(t), _) => text::keyed(&self.keyframes).then_some(t.drawn_at),
+            (None, Some(p)) => path_layer::keyed(&self.keyframes).then_some(p.drawn_at),
+            (None, None) => None,
+        }
+    }
+
+    /// Takes `pixels` as its path or text drawn for `local` (drawn elsewhere, from the same keys).
+    pub fn take_drawn(&mut self, local: i64, pixels: Raster) {
+        if let Some(t) = self.text.as_mut() {
+            t.drawn_at = local;
+        } else if let Some(p) = self.path.as_mut() {
+            p.drawn_at = local;
+        } else {
+            return;
+        }
+        self.pixels = pixels;
+    }
+
     /// Its opacity at `local` (frames from its drawing's first): its keys', where it has any.
     pub fn opacity_at(&self, local: i64) -> f32 {
         self.keyframes.float_at(OPACITY, local).unwrap_or(self.opacity).clamp(0.0, 1.0)
@@ -799,6 +830,26 @@ impl Project {
             counted.push(pixels);
         }
         held
+    }
+
+    /// What drawing a frame of scene `scene` (or of a symbol clip) needs, to draw it away from the
+    /// project: that scene alone (as the copy's only one), the symbol clips, the videos and the
+    /// file's ids; its sounds, folders, guides and other scenes left out. Cheap: pictures share
+    /// their tiles, videos their bytes.
+    pub fn frame_copy(&self, scene: usize) -> Project {
+        Project {
+            name: String::new(),
+            width: self.width,
+            height: self.height,
+            scenes: self.scenes.get(scene).cloned().into_iter().collect(),
+            symbols: self.symbols.clone(),
+            sounds: Vec::new(),
+            videos: self.videos.clone(),
+            folders: Vec::new(),
+            guides: None,
+            file: self.file.clone(),
+            next_id: self.next_id,
+        }
     }
 
     /// A project with "Scene 1" holding "Layer 1" with one empty drawing at frame 1, over a white

@@ -33,7 +33,7 @@ fn a_press_held_a_tenth_of_a_second_takes_the_timelines_top_edge_along() {
     // nine rows (the paper's too) of 50 under the bars' 124: the rows' area at its 200
     assert_eq!(height(&e), 324.0);
     let top = VIEW - 324.0;
-    e.header_down(500.0, top + 20.0, top, VIEW, 0.0);
+    e.header_down(500.0, top + 20.0, top, VIEW, 0.0, false);
     // before the tenth of a second nothing moves, even moving a little
     assert!(!e.header_move(500.0, top + 25.0, 0.05));
     assert_eq!(e.timeline_dragged_height(), None);
@@ -70,29 +70,29 @@ fn a_press_that_moves_first_or_lifts_at_once_drags_nothing_and_a_slow_tap_still_
     let mut e = editor();
     let top = VIEW - 324.0;
     // 12 across before the tenth: called off, even held after
-    e.header_down(500.0, top + 20.0, top, VIEW, 0.0);
+    e.header_down(500.0, top + 20.0, top, VIEW, 0.0, false);
     assert!(!e.header_move(512.0, top + 20.0, 0.05));
     assert!(!e.header_move(512.0, top - 80.0, 0.3));
     assert_eq!(e.header_up(512.0, top - 80.0, 0.4), HeaderLift { held: false, dragged: false });
     assert_eq!(e.timeline_dragged_height(), None);
     // a quick tap: a tap (and with no dragged height, no menu)
-    e.header_down(500.0, top + 20.0, top, VIEW, 1.0);
+    e.header_down(500.0, top + 20.0, top, VIEW, 1.0, false);
     assert_eq!(e.header_up(500.0, top + 20.0, 1.05), HeaderLift { held: false, dragged: false });
     assert!(!e.header_menu());
     // a slow tap with a little shake: held where it went down (the edge 3 lower with it), a
     // button under it still acts
-    e.header_down(500.0, top + 20.0, top, VIEW, 2.0);
+    e.header_down(500.0, top + 20.0, top, VIEW, 2.0, false);
     assert!(!e.header_move(500.0, top + 23.0, 2.12));
     assert_eq!(e.header_up(500.0, top + 23.0, 2.15), HeaderLift { held: true, dragged: false });
     assert_eq!((e.timeline_dragged_height(), height(&e)), (Some(321.0), 321.0));
     // the folded timeline takes no press
     e.set_timeline_expanded(false);
-    e.header_down(500.0, VIEW - 30.0, VIEW - 50.0, VIEW, 3.0);
+    e.header_down(500.0, VIEW - 30.0, VIEW - 50.0, VIEW, 3.0, false);
     assert!(!e.header_move(500.0, 100.0, 3.5));
     assert_eq!(e.timeline_dragged_height(), Some(321.0));
     // a bad number goes nowhere
     e.set_timeline_expanded(true);
-    e.header_down(f32::NAN, top, top, VIEW, 4.0);
+    e.header_down(f32::NAN, top, top, VIEW, 4.0, false);
     assert!(!e.header_move(500.0, 100.0, 4.5));
     assert_eq!(e.timeline_dragged_height(), Some(321.0));
 }
@@ -101,7 +101,7 @@ fn a_press_that_moves_first_or_lifts_at_once_drags_nothing_and_a_slow_tap_still_
 fn the_header_menu_sets_the_height_back_and_each_clip_keeps_its_own_in_the_file() {
     let mut e = editor();
     let top = VIEW - 324.0;
-    e.header_down(500.0, top + 10.0, top, VIEW, 0.0);
+    e.header_down(500.0, top + 10.0, top, VIEW, 0.0, false);
     e.header_up(500.0, top + 110.0, 0.3);
     assert_eq!(e.timeline_dragged_height(), Some(224.0));
     // the menu while open with a dragged height
@@ -133,4 +133,22 @@ fn the_header_menu_sets_the_height_back_and_each_clip_keeps_its_own_in_the_file(
     e.reset_timeline_height();
     assert_eq!((e.timeline_dragged_height(), e.header_menu()), (None, false));
     assert_eq!(e.edit_state().scene_view(0).timeline_height, None);
+}
+
+#[test]
+fn a_press_on_a_header_button_never_drags_the_timeline_and_the_button_acts() {
+    let mut e = editor();
+    let top = VIEW - 324.0;
+    // held 0.3 s on a button and dragged 50 up: the timeline stays, the lift no drag and no hold
+    e.header_down(75.0, top + 25.0, top, VIEW, 0.0, true);
+    assert!(!e.header_move(75.0, top + 25.0, 0.3));
+    assert!(!e.header_move(75.0, top - 25.0, 0.6));
+    let lift = e.header_up(75.0, top - 25.0, 0.7);
+    assert_eq!(lift, HeaderLift { held: false, dragged: false });
+    assert_eq!(e.timeline_dragged_height(), None);
+    // the room beside it still drags
+    e.header_down(285.0, top + 25.0, top, VIEW, 1.0, false);
+    e.header_move(285.0, top + 25.0, 1.3);
+    e.header_up(285.0, top - 25.0, 1.6);
+    assert_eq!(e.timeline_dragged_height(), Some(374.0));
 }

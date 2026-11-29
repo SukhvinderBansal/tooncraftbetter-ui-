@@ -16,8 +16,8 @@ impl Session {
     /// A press on the timeline's header (buttons included) at (`x`, `y`) at `time` (seconds, the
     /// interface's clock), the timeline's top edge at `top` and its bottom at `bottom` (interface
     /// units, the editor's, y down).
-    pub fn timeline_header_down(&self, x: f32, y: f32, top: f32, bottom: f32, time: f64) {
-        self.edit(|e| e.header_down(x, y, top, bottom, time));
+    pub fn timeline_header_down(&self, x: f32, y: f32, top: f32, bottom: f32, time: f64, on_button: bool) {
+        self.edit(|e| e.header_down(x, y, top, bottom, time, on_button));
     }
 
     /// The press moved: true once it drags the height far enough that a button under it no longer

@@ -2201,9 +2201,9 @@ fn keyframes_all_scene(session: &Session, scene: &str, h: f32, (pw, ph): (f32, f
     let tl = session.timeline();
     let top =
         h - tooncraft_core::chrome::timeline_height_with_keys(tl.rows.len() as u32 + 1, session.key_lines(), true);
-    // (on the header beside its buttons; a drag that far leaves any button under it alone)
+    // (on the header beside its buttons: a press on a button would be the button's)
     let x = 300.0;
-    session.timeline_header_down(x, top + 25.0, top, h, 10.0);
+    session.timeline_header_down(x, top + 25.0, top, h, 10.0, false);
     session.timeline_header_move(x, top + 25.0, 10.5);
     session.timeline_header_move(x, top - 375.0, 10.6);
     session.timeline_header_up(x, top - 375.0, 10.7);

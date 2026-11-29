@@ -814,27 +814,31 @@ fn the_timeline_header_held_and_dragged_sets_the_timelines_height_and_its_menu_s
     // nine rows past the 200 the rows' area shows
     assert_eq!(height(&session), 324.0);
     let top = 900.0 - 324.0;
-    // the play button (the header's middle) held a moment and dragged 100 up: the timeline's top
-    // edge with it; play left alone
+    // held a moment and dragged 100 up: on the play button (the header's middle) the timeline
+    // stays (a button's press is the button's); beside the buttons (right of next) its top edge
+    // follows
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    let play = egui::pos2(720.0, top + 25.0);
-    let up = egui::pos2(720.0, top - 75.0);
-    let events = vec![
-        egui::Event::PointerMoved(play),
-        button(play, true),
-        egui::Event::PointerMoved(play),
-        egui::Event::PointerMoved(play),
-        egui::Event::PointerMoved(egui::pos2(720.0, top - 25.0)),
-        egui::Event::PointerMoved(up),
-        button(up, false),
-        egui::Event::PointerMoved(up),
-    ];
-    feed(&ctx, events, |ui| ui::editor(ui, &session, &mut state));
+    let held_drag = |x: f32| {
+        let (from, up) = (egui::pos2(x, top + 25.0), egui::pos2(x, top - 75.0));
+        vec![
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerMoved(egui::pos2(x, top - 25.0)),
+            egui::Event::PointerMoved(up),
+            button(up, false),
+            egui::Event::PointerMoved(up),
+        ]
+    };
+    feed(&ctx, held_drag(720.0), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.timeline().dragged_height, None);
+    feed(&ctx, held_drag(110.0), |ui| ui::editor(ui, &session, &mut state));
     assert!(!session.timeline().playing);
     assert_eq!(session.timeline().dragged_height, Some(424.0));
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));

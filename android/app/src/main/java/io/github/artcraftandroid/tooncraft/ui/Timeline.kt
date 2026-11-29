@@ -93,6 +93,7 @@ import io.github.artcraftandroid.tooncraft.core.rulerNumbersTop
 import io.github.artcraftandroid.tooncraft.core.bottomBarFit
 import io.github.artcraftandroid.tooncraft.core.sceneButtonWidth
 import io.github.artcraftandroid.tooncraft.core.timelineHeaderSided
+import io.github.artcraftandroid.tooncraft.core.timelineHeaderOnButton
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.rowsScroll
@@ -1005,19 +1006,26 @@ private fun ScrolledBar(x: Float, y: Float, w: Float, h: Float, content: Float, 
 }
 
 /**
- * A press on the header (its buttons too) handed to the core, which decides whether it drags the
- * timeline's height: held a tenth of a second, the timeline's top edge follows it, and once it
- * drags the buttons under it are let go. [lift] keeps what the last press let go did (a press held
- * opens no menu). Places are the editor's: the header's [top] and the timeline's [bottom].
+ * A press on the header handed to the core, which decides whether it drags the timeline's height:
+ * held a tenth of a second beside the buttons, the timeline's top edge follows it (a press
+ * [onButton] is the button's). [lift] keeps what the last press let go did (a press held opens no
+ * menu). Places are the editor's: the header's [top] and the timeline's [bottom].
  */
-private fun Modifier.headerDrag(s: Session, vm: CanvasViewModel, top: () -> Float, bottom: () -> Float, lift: (HeaderLift) -> Unit): Modifier =
+private fun Modifier.headerDrag(
+    s: Session,
+    vm: CanvasViewModel,
+    top: () -> Float,
+    bottom: () -> Float,
+    onButton: (Float) -> Boolean,
+    lift: (HeaderLift) -> Unit,
+): Modifier =
     pointerInput(s) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val d = density
             val at = { p: Offset -> p.x / d to top() + p.y / d }
             val (x0, y0) = at(down.position)
-            s.timelineHeaderDown(x0, y0, top(), bottom(), down.uptimeMillis / 1000.0)
+            s.timelineHeaderDown(x0, y0, top(), bottom(), down.uptimeMillis / 1000.0, onButton(x0))
             var dragging = false
             var done = false
             try {
@@ -1069,8 +1077,12 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height
     val latestBottom by rememberUpdatedState(top + height)
     var lastLift by remember { mutableStateOf<HeaderLift?>(null) }
     val openMenu by rememberUpdatedState(onSettings)
+    // whether a press at x (as the header shows, scrolled) lands on one of its buttons
+    val onButton by rememberUpdatedState { x: Float ->
+        timelineHeaderOnButton(x + scroll.value / density, w, tl.hasEffects, titleW, leftHanded)
+    }
     val pressed = Modifier
-        .headerDrag(s, vm, { latestTop }, { latestBottom }) { lastLift = it }
+        .headerDrag(s, vm, { latestTop }, { latestBottom }, { x -> onButton(x) }) { lastLift = it }
         .pointerInput(s) {
             detectTapGestures { p ->
                 // the tap's place on the header as it shows (outside its scroll)

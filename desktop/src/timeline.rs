@@ -15,7 +15,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let p = ui.painter().clone();
     p.rect_filled(rect, 0, c(theme().background2));
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), chrome::TIMELINE_HEADER));
-    header_press(ui, session, state, header, rect);
+    header_press(ui, session, state, header, rect, tl);
     header_bar(ui, session, state, header, tl);
     if !tl.expanded {
         // the hierarchy popover points at a button no longer shown
@@ -1016,10 +1016,11 @@ fn grid_input(
     Some(view)
 }
 
-/// A press on the header (its buttons too) handed to the core, which decides whether it drags the
-/// timeline's height: held a tenth of a second, the timeline's top edge follows it. What the press
-/// let go this frame did is kept for the buttons and the tap beside them.
-fn header_press(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, timeline: Rect) {
+/// A press on the header handed to the core, which decides whether it drags the timeline's height:
+/// held a tenth of a second beside the buttons, the timeline's top edge follows it (a press on a
+/// button is the button's). What the press let go this frame did is kept for the buttons and the
+/// tap beside them.
+fn header_press(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect, timeline: Rect, tl: &TimelineInfo) {
     state.header_lift = None;
     let (pressed, released, down, at, time) = ui.input(|i| {
         let p = &i.pointer;
@@ -1030,7 +1031,14 @@ fn header_press(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rec
         && header.contains(p)
         && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
     {
-        session.timeline_header_down(p.x, p.y, timeline.top(), timeline.bottom(), time);
+        // on a button? the header laid as `header_bar` lays it, scrolled as it shows
+        let title =
+            ui.painter().layout_no_wrap(tl.scene_name.clone(), egui::FontId::proportional(17.0), Color32::WHITE);
+        let left_handed = session.appearance().left_handed;
+        let x = p.x - header.left() + state.header_scroll;
+        let on_button =
+            chrome::timeline_header_on_button(x, header.width(), tl.has_effects, title.size().x, left_handed);
+        session.timeline_header_down(p.x, p.y, timeline.top(), timeline.bottom(), time, on_button);
         state.header_pressed = true;
         state.header_dragging = false;
     }

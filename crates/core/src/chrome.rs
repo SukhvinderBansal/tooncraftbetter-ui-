@@ -1005,6 +1005,44 @@ pub fn timeline_header_titled(width: f32, fx: bool, scene_text: f32) -> BarLayou
 /// still kept in the middle). The lefts come in the same order of buttons either way.
 #[uniffi::export]
 pub fn timeline_header_sided(width: f32, fx: bool, scene_text: f32, left_handed: bool) -> BarLayout {
+    let (items, first, eject, m) = header_items(fx, scene_text, left_handed);
+    let o = usize::from(fx);
+    let laid = lay_out_bar(width, &items);
+    let at = |i: usize| laid.xs.get(i).copied().unwrap_or(0.0);
+    // previous and next
+    let (prev, next) = if left_handed { (2 + m + 1, 2 + m + 2) } else { (0, 1) };
+    // the places in `items` of the buttons in the order the interfaces name them
+    let mut xs: Vec<f32> = vec![at(prev), at(next)];
+    xs.extend([o, 1 + o, 3 + o, 4 + o, 5 + o, 7 + o, 9 + o].map(|k| at(first + k)));
+    xs.push(at(eject));
+    if fx {
+        xs.push(at(first));
+    }
+    BarLayout { xs, content: laid.content }
+}
+
+/// Whether `x` (from the header's left, the header `width` wide and laid as
+/// [`timeline_header_sided`] lays it) lands on one of its buttons rather than the room between
+/// them (the space between the scene's title and the rate counts as room): a press on a button is
+/// the button's, never the timeline's height being dragged.
+#[uniffi::export]
+pub fn timeline_header_on_button(x: f32, width: f32, fx: bool, scene_text: f32, left_handed: bool) -> bool {
+    let (items, first, _, _) = header_items(fx, scene_text, left_handed);
+    let spacer = first + usize::from(fx) + 8;
+    let laid = lay_out_bar(width, &items);
+    items.iter().enumerate().any(|(i, item)| {
+        let w = match item {
+            BarItem::Fixed(w) | BarItem::Middle(w) => *w,
+            BarItem::Gap => return false,
+        };
+        let left = laid.xs.get(i).copied().unwrap_or(f32::NAN);
+        i != spacer && x >= left && x < left + w
+    })
+}
+
+/// The timeline header's items in their order, where its middle groups begin, the eject's place
+/// and how many items the middle groups hold.
+fn header_items(fx: bool, scene_text: f32, left_handed: bool) -> (Vec<BarItem>, usize, usize, usize) {
     use BarItem::{Fixed, Gap, Middle};
     let b = HEADER_BUTTON;
     // the middle groups: FX, onion skin and loop; the transport; scene and fps
@@ -1024,7 +1062,6 @@ pub fn timeline_header_sided(width: f32, fx: bool, scene_text: f32, left_handed:
         Fixed(TITLES_SPACE),
         Fixed(FPS_WIDTH),
     ]);
-    let o = usize::from(fx);
     let m = middle.len();
     let (items, first, eject): (Vec<BarItem>, usize, usize) = if left_handed {
         // eject, gap, the middle, gap, previous and next
@@ -1039,18 +1076,7 @@ pub fn timeline_header_sided(width: f32, fx: bool, scene_text: f32, left_handed:
         items.extend([Gap, Fixed(b)]);
         (items, 3, 3 + m + 1)
     };
-    let laid = lay_out_bar(width, &items);
-    let at = |i: usize| laid.xs.get(i).copied().unwrap_or(0.0);
-    // previous and next
-    let (prev, next) = if left_handed { (2 + m + 1, 2 + m + 2) } else { (0, 1) };
-    // the places in `items` of the buttons in the order the interfaces name them
-    let mut xs: Vec<f32> = vec![at(prev), at(next)];
-    xs.extend([o, 1 + o, 3 + o, 4 + o, 5 + o, 7 + o, 9 + o].map(|k| at(first + k)));
-    xs.push(at(eject));
-    if fx {
-        xs.push(at(first));
-    }
-    BarLayout { xs, content: laid.content }
+    (items, first, eject, m)
 }
 
 /// The bottom bar's text buttons sit at the right end, the first `from_right` in from the
@@ -1527,6 +1553,21 @@ mod tests {
         let fx = timeline_header(744.0, true);
         near(&fx.xs, &[(10, 123.0), (2, 174.0), (5, 347.0), (9, 694.0)]);
         assert_eq!((slider_width(744.0), slider_width(1133.0)), (165.0, 206.0));
+    }
+
+    #[test]
+    fn a_press_on_the_headers_buttons_is_told_from_one_on_the_room_between_them() {
+        // portrait with FX (the iPad's check): previous, next, the onion skin, play and eject are
+        // buttons; between loop and rewind (285) and between the scene and the rate is room
+        let laid = timeline_header_sided(744.0, true, 60.0, false);
+        let on = |x: f32| timeline_header_on_button(x, 744.0, true, 60.0, false);
+        assert!(on(10.0) && on(75.0) && on(laid.xs[2] + 25.0) && on(372.0) && on(720.0));
+        assert!(!on(285.0));
+        let scene_end = laid.xs[7] + scene_button_width(60.0);
+        assert!(!on((scene_end + laid.xs[8]) / 2.0));
+        // left-handed the eject is at the left
+        assert!(timeline_header_on_button(10.0, 744.0, false, 60.0, true));
+        assert!(!timeline_header_on_button(f32::NAN, 744.0, false, 60.0, false));
     }
 
     #[test]

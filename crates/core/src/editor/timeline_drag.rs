@@ -11,8 +11,8 @@ use super::Editor;
 /// may move before then (interface units) without being called off.
 pub const HOLD: f64 = 0.1;
 pub const HOLD_SLOP: f32 = 10.0;
-/// How far a drag must go before a button under the press no longer acts on its lift (interface
-/// units): a slow tap on a button still taps it.
+/// How far a press beside the buttons must drag (once held) before it counts as a drag, not a tap
+/// (interface units).
 pub const BUTTON_SLOP: f32 = 8.0;
 /// The header menu's one item.
 pub const RESET_TIMELINE_HEIGHT: &str = "Reset Timeline Height to Default";
@@ -62,10 +62,12 @@ impl Editor {
     }
 
     /// A press on the timeline's header at (`x`, `y`) at `time` (seconds), the timeline's top edge
-    /// at `top` and its bottom at `bottom`; only while the timeline is open.
-    pub fn header_down(&mut self, x: f32, y: f32, top: f32, bottom: f32, time: f64) {
+    /// at `top` and its bottom at `bottom`; only while the timeline is open. A press on one of its
+    /// buttons (`on_button`, see [`crate::chrome::timeline_header_on_button`]) is the button's: held
+    /// or dragged, it never moves the timeline, and the button acts on its lift.
+    pub fn header_down(&mut self, x: f32, y: f32, top: f32, bottom: f32, time: f64, on_button: bool) {
         let finite = x.is_finite() && y.is_finite() && top.is_finite() && bottom.is_finite() && time.is_finite();
-        self.header_press = (finite && self.timeline_expanded()).then_some(HeaderPress {
+        self.header_press = (finite && !on_button && self.timeline_expanded()).then_some(HeaderPress {
             from: (x, y),
             time,
             last: (x, y),

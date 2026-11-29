@@ -127,6 +127,12 @@ android {
         ndk { abiFilters.addAll(rustAbis) }
     }
 
+    androidResources {
+        // aapt's own pattern, and the icons' masters and slots (assets/icons): the sources of the
+        // icons the core holds, never read by the app
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:<dir>icons"
+    }
+
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {

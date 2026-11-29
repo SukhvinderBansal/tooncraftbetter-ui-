@@ -814,11 +814,18 @@ fn children(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
             0 => (at + 8, (data.len() - at - 8) as u64),
             s => (at + 8, s.saturating_sub(8)),
         };
-        let Some(body) = data.get(start..start + len as usize) else { break };
+        let Some(body) = bytes_at(data, start as u64, len) else { break };
         out.push((kind, body));
-        at = start + len as usize;
+        at = start + body.len();
     }
     out
+}
+
+/// The `len` bytes of `data` from `at`: none where they run past its end. A place or length past
+/// what a pointer holds is past it too (cut to 32 bits, a place 4 GB on was one near the start).
+fn bytes_at(data: &[u8], at: u64, len: u64) -> Option<&[u8]> {
+    let from = usize::try_from(at).ok()?;
+    data.get(from..from.checked_add(usize::try_from(len).ok()?)?)
 }
 
 fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
@@ -884,8 +891,8 @@ pub fn read_audio_track(file: &[u8]) -> Option<AudioTrack> {
             let mut at = offset;
             for _ in 0..per {
                 let Some(&size) = sizes.get(samples.len()) else { break };
-                samples.push(file.get(at as usize..at as usize + size as usize)?.to_vec());
-                at += u64::from(size);
+                samples.push(bytes_at(file, at, u64::from(size))?.to_vec());
+                at = at.saturating_add(u64::from(size));
             }
         }
         return Some(AudioTrack { rate, channels, config, samples });
@@ -938,7 +945,7 @@ fn samples_of(file: &[u8], trak: &[u8], stbl: &[u8], timescale: u32) -> Option<V
         for _ in 0..per {
             let Some(&size) = sizes.get(places.len()) else { break };
             places.push((at, size));
-            at += u64::from(size);
+            at = at.saturating_add(u64::from(size));
         }
     }
     let mut dts = Vec::with_capacity(count);
@@ -960,7 +967,7 @@ fn samples_of(file: &[u8], trak: &[u8], stbl: &[u8], timescale: u32) -> Option<V
         .map_or(0, |t| i64::from(t as i32).max(0));
     let mut samples = Vec::with_capacity(count);
     for (i, (at, size)) in places.iter().enumerate() {
-        let data = file.get(*at as usize..*at as usize + *size as usize)?.to_vec();
+        let data = bytes_at(file, *at, u64::from(*size))?.to_vec();
         let pts = dts.get(i).copied().unwrap_or(0) + shift.get(i).copied().unwrap_or(0) - start;
         let us = (pts as f64 * 1e6 / f64::from(timescale)).round() as i64;
         let key = keys.as_ref().is_none_or(|k| k.contains(&(i as u32 + 1)));
@@ -1274,5 +1281,32 @@ mod tests {
         let qt = movie(Container::QuickTime, &[(0, true)]);
         assert!(qt.windows(4).any(|w| w == b"nclc"));
         assert!(qt.windows(4).any(|w| w == b"mhlr"));
+    }
+
+    #[test]
+    fn places_past_the_file_are_none_on_any_build() {
+        let data: Vec<u8> = (0..16).collect();
+        assert_eq!(bytes_at(&data, 4, 4), Some(&data[4..8]));
+        assert_eq!(bytes_at(&data, 16, 0), Some(&data[16..]));
+        assert_eq!(bytes_at(&data, 12, 8), None);
+        // 4 GB on, or 4 GB long: cut to 32 bits they were 4, a place and a length inside the file
+        assert_eq!(bytes_at(&data, (1 << 32) + 4, 4), None);
+        assert_eq!(bytes_at(&data, 4, (1 << 32) + 4), None);
+        assert_eq!(bytes_at(&data, u64::MAX, 2), None);
+        assert_eq!(bytes_at(&data, 2, u64::MAX), None);
+    }
+
+    #[test]
+    fn a_box_longer_than_the_file_ends_the_boxes_on_any_build() {
+        let moov = boxed(b"moov", &[1, 2, 3]);
+        let two = [boxed(b"free", &[0; 4]), moov.clone()].concat();
+        let kinds: Vec<[u8; 4]> = children(&two).iter().map(|(k, _)| *k).collect();
+        assert_eq!(kinds, [*b"free", *b"moov"]);
+        // a 64-bit size of 4 GB and 32 bytes, and the most there is: cut to 32 bits the first was
+        // a 32-byte box, and the box after it was read as well
+        for big in [(1u64 << 32) + 32, u64::MAX] {
+            let file = [&1u32.to_be_bytes()[..], b"free", &big.to_be_bytes(), &[0; 16], &moov[..]].concat();
+            assert!(children(&file).is_empty(), "{big}");
+        }
     }
 }

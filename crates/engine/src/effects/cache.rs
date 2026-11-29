@@ -11,6 +11,10 @@
 //! (of layers or of rows) with effects shows what it holds laid together the same way, at full
 //! opacity in Normal, with its effects run over that, as one picture laid at its own opacity and
 //! mode (Pass Through as Normal); groups inside groups first.
+//!
+//! Pictures made for frames shown before are kept while their layers, groups and rows are out of
+//! sight (within a budget of memory), so that a scene played again, or a frame gone back to, shows
+//! them without making them again.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -193,18 +197,55 @@ fn full_key(key: &Key) -> FullKey {
     (key.sources.clone(), key.cap, key.bend.clone())
 }
 
+/// The most memory the pictures kept for frames out of sight may hold, by default (see
+/// [`EffectCache::set_budget`]).
+pub const KEPT_BYTES: u64 = 512 << 20;
+
+/// A picture made for a frame shown before, kept while what it shows is out of sight: what it was
+/// made from, the picture, the scene frame it was made for, the memory it holds, and when it was
+/// kept (a count).
+#[derive(Clone, Debug)]
+struct Kept {
+    key: Key,
+    picture: Option<Raster>,
+    frame: u32,
+    bytes: u64,
+    when: u64,
+}
+
 /// The pictures effects made, by the drawing layer's, row's or group's id; and where bones carry
 /// text and symbol layers.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct EffectCache {
     entries: HashMap<Id, (Key, Option<Raster>)>,
+    /// The scene frame each of `entries` was made for.
+    made_at: HashMap<Id, u32>,
     placed: HashMap<Id, Affine>,
     /// What layers, groups and rows whose effects work at the quality's full size show, drawn at
     /// that size: kept while only their effects change (a warp being dragged draws only the warp).
     full: HashMap<Id, (FullKey, FullPicture)>,
-    /// How many pictures were drawn at full size (for the tests).
+    /// The pictures made for frames shown before that this one doesn't show, within `budget`
+    /// bytes all told (`kept_bytes`); see [`EffectCache::trim_kept`].
+    kept: HashMap<Id, Vec<Kept>>,
+    kept_bytes: u64,
+    budget: u64,
+    /// Counts the pictures kept, so the ones kept last are known.
+    kept_count: u64,
+    /// The frame being brought up to date, and the scene's length.
+    frame: u32,
+    length: u32,
+    /// How many pictures were drawn at full size, and how many pictures effects made (for the
+    /// tests).
     #[cfg(test)]
     draws: usize,
+    #[cfg(test)]
+    made: usize,
+}
+
+impl Default for EffectCache {
+    fn default() -> EffectCache {
+        EffectCache::with_budget(KEPT_BYTES)
+    }
 }
 
 /// The scene being brought up to date: its rows' times, and the file's UUIDs (bones bound to layers
@@ -216,6 +257,124 @@ struct Scene<'a> {
 }
 
 impl EffectCache {
+    /// An empty cache keeping pictures of frames out of sight within `budget` bytes.
+    pub fn with_budget(budget: u64) -> EffectCache {
+        EffectCache {
+            entries: HashMap::new(),
+            made_at: HashMap::new(),
+            placed: HashMap::new(),
+            full: HashMap::new(),
+            kept: HashMap::new(),
+            kept_bytes: 0,
+            budget,
+            kept_count: 0,
+            frame: 1,
+            length: 1,
+            #[cfg(test)]
+            draws: 0,
+            #[cfg(test)]
+            made: 0,
+        }
+    }
+
+    /// Keeps pictures of frames out of sight within `budget` bytes from now on (letting go of
+    /// those past it).
+    pub fn set_budget(&mut self, budget: u64) {
+        self.budget = budget;
+        self.trim_kept();
+    }
+
+    /// The memory the pictures kept for frames out of sight hold.
+    pub fn kept_bytes(&self) -> u64 {
+        self.kept_bytes
+    }
+
+    /// Whether `id`'s picture of `key` is at hand: made for this frame already, or kept from a
+    /// frame before (taken back in). When it is to be made, a picture kept of it for this same
+    /// frame is let go of (what it was made from has changed since); the one it shows now, made
+    /// for another frame (its settings keyed, say), is kept for when that frame comes again.
+    fn have(&mut self, id: Id, key: &Key) -> bool {
+        if self.made_from(id, key) {
+            return true;
+        }
+        let frame = self.frame;
+        if let Some((old, picture)) = self.entries.remove(&id) {
+            let at = self.made_at.remove(&id).unwrap_or(frame);
+            if at != frame {
+                self.keep(id, old, picture, at);
+            }
+        }
+        let mut found = None;
+        let mut freed = 0;
+        if let Some(list) = self.kept.get_mut(&id) {
+            if let Some(i) = list.iter().position(|k| k.key == *key) {
+                found = Some(list.swap_remove(i));
+            } else {
+                list.retain(|k| {
+                    let stale = k.frame == frame;
+                    if stale {
+                        freed += k.bytes;
+                    }
+                    !stale
+                });
+            }
+            if list.is_empty() {
+                self.kept.remove(&id);
+            }
+        }
+        if let Some(k) = found {
+            self.kept_bytes = self.kept_bytes.saturating_sub(k.bytes);
+            self.made_at.insert(id, k.frame);
+            self.entries.insert(id, (k.key, k.picture));
+            return true;
+        }
+        self.kept_bytes = self.kept_bytes.saturating_sub(freed);
+        self.made_at.insert(id, frame);
+        #[cfg(test)]
+        {
+            self.made += 1;
+        }
+        false
+    }
+
+    /// Keeps `id`'s picture of `key`, made for scene frame `frame`, while it is out of sight.
+    fn keep(&mut self, id: Id, key: Key, picture: Option<Raster>, frame: u32) {
+        // the picture's tiles, and its key's numbers
+        let bytes = picture.as_ref().map_or(0, Raster::painted_bytes)
+            + key.sources.iter().map(|s| s.0.len() as u64 * 8).sum::<u64>();
+        self.kept_count += 1;
+        let when = self.kept_count;
+        self.kept.entry(id).or_default().push(Kept { key, picture, frame, bytes, when });
+        self.kept_bytes += bytes;
+    }
+
+    /// Lets go of kept pictures while they hold more than the budget, those whose frames come
+    /// furthest ahead first (the scene played on from the frame shown, round and round, needs them
+    /// last), of one frame the one kept last. So a scene longer than the budget holds, played round
+    /// and round, keeps showing the frames kept first without making them again (letting go of the
+    /// ones kept first would leave none to show).
+    fn trim_kept(&mut self) {
+        let (now, length) = (i64::from(self.frame), i64::from(self.length.max(1)));
+        while self.kept_bytes > self.budget {
+            let ahead = |k: &Kept| (i64::from(k.frame) - now).rem_euclid(length);
+            let last = self
+                .kept
+                .iter()
+                .flat_map(|(id, list)| list.iter().enumerate().map(move |(i, k)| ((ahead(k), k.when), *id, i)))
+                .max_by_key(|(order, _, _)| *order);
+            let Some((_, id, i)) = last else { break };
+            if let Some(list) = self.kept.get_mut(&id) {
+                if i < list.len() {
+                    let k = list.swap_remove(i);
+                    self.kept_bytes = self.kept_bytes.saturating_sub(k.bytes);
+                }
+                if list.is_empty() {
+                    self.kept.remove(&id);
+                }
+            }
+        }
+    }
+
     /// The picture the effects of drawing layer or row `id` made for the frame last updated
     /// (none: show it as it is).
     pub fn get(&self, id: Id) -> Option<&Raster> {
@@ -247,6 +406,7 @@ impl EffectCache {
     /// Bones bound to layers are matched by the UUIDs `ids` gives them.
     pub fn update(&mut self, clip: &Clip, frame: u32, cap: u32, ids: &FileIds) {
         let mut live = HashSet::new();
+        (self.frame, self.length) = (frame, clip.length());
         self.placed.clear();
         let times = clip.row_times(frame);
         let scene = Scene { clip, times: &times, ids };
@@ -262,8 +422,32 @@ impl EffectCache {
         for g in groups {
             self.update_row_group(clip, frame, g, times.get(g).and_then(Option::as_ref), cap, &mut live);
         }
-        self.entries.retain(|id, _| live.contains(id));
+        // what this frame doesn't show is kept for when it shows again, while the clip holds it
+        // and within the scene
+        let gone: Vec<Id> = self.entries.keys().filter(|id| !live.contains(id)).copied().collect();
+        for id in gone {
+            let at = self.made_at.remove(&id).unwrap_or(frame);
+            if let Some((key, picture)) = self.entries.remove(&id) {
+                self.keep(id, key, picture, at);
+            }
+        }
+        self.made_at.retain(|id, _| live.contains(id));
         self.full.retain(|id, _| live.contains(id));
+        let held = ids_in(clip);
+        let length = self.length;
+        let mut freed = 0;
+        self.kept.retain(|id, list| {
+            list.retain(|k| {
+                let keep = held.contains(id) && k.frame <= length;
+                if !keep {
+                    freed += k.bytes;
+                }
+                keep
+            });
+            !list.is_empty()
+        });
+        self.kept_bytes = self.kept_bytes.saturating_sub(freed);
+        self.trim_kept();
     }
 
     /// A picture laid as it is on the canvas, at `opacity` and `mode`: a group's effects' picture.
@@ -389,7 +573,7 @@ impl EffectCache {
         };
         live.insert(group.id);
         let key = group_key(&self.rows_shown(clip, frame, inside.clone()), effects, cap);
-        if !self.made_from(group.id, &key) {
+        if !self.have(group.id, &key) {
             let full = render::needs_full_size(&key.effects);
             let laid = (!self.full_from(group.id, &key))
                 .then(|| laid_for(&self.rows_shown(clip, frame, inside), size, cap, full));
@@ -466,7 +650,7 @@ impl EffectCache {
                 live.insert(l.id);
                 let key =
                     Key { sources: vec![(fingerprint(&l.pixels), 0, [0; 6], Default::default())], effects, cap, bend };
-                if !self.made_from(l.id, &key) {
+                if !self.have(l.id, &key) {
                     self.entries.insert(l.id, (key, Some(Raster::new(l.pixels.width(), l.pixels.height()))));
                 }
                 continue;
@@ -490,7 +674,7 @@ impl EffectCache {
                 sources.push((vec![u64::from(u32::from_le_bytes(p.pixel(1, 1)))], 1, [0; 6], place));
             }
             let key = Key { sources, effects, cap, bend };
-            if self.entries.get(&l.id).is_none_or(|(k, _)| *k != key) {
+            if !self.have(l.id, &key) {
                 let papered = paper.map(|p| crate::symbol::over_paper(&l.pixels, p));
                 let own = papered.as_ref().unwrap_or(&l.pixels);
                 let size = (l.pixels.width(), l.pixels.height());
@@ -554,7 +738,7 @@ impl EffectCache {
             live.insert(g.id);
             let inside = i + 1..block_end(&d.layers, i);
             let key = group_key(&self.layers_shown(row, d, (time, fps), inside.clone()), effects, cap);
-            if !self.made_from(g.id, &key) {
+            if !self.have(g.id, &key) {
                 let full = render::needs_full_size(&key.effects);
                 let laid = (!self.full_from(g.id, &key))
                     .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), size, cap, full));
@@ -587,7 +771,7 @@ impl EffectCache {
             })
             .collect();
         let key = Key { sources, effects, cap, bend: None };
-        if self.entries.get(&row.id).is_some_and(|(k, _)| *k == key) {
+        if self.have(row.id, &key) {
             return;
         }
         // a row's drawing's layers worked on at the quality's full size under a bending effect, a
@@ -664,6 +848,14 @@ impl EffectCache {
     }
 }
 
+/// The ids of every row, drawing layer and group `clip` holds (on any frame).
+fn ids_in(clip: &Clip) -> HashSet<Id> {
+    clip.layers
+        .iter()
+        .flat_map(|r| std::iter::once(r.id).chain(r.drawings.iter().flat_map(|d| d.layers.iter().map(|l| l.id))))
+        .collect()
+}
+
 /// Whether effect `e` is one whose points the bones move (a Mesh or a Warp).
 fn bends_points(e: &Effect) -> bool {
     matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_))
@@ -686,6 +878,7 @@ mod tests {
     use crate::project::Project;
 
     mod full_size;
+    mod kept;
 
     #[test]
     fn pictures_are_made_once_and_again_only_when_their_sources_change() {

@@ -227,6 +227,18 @@ pub fn undo_budget_for(total: Option<u64>) -> u64 {
     total.map_or(UNDO_BYTES_MOST, |t| (t / 8).clamp(UNDO_BYTES_LEAST, UNDO_BYTES_MOST))
 }
 
+/// The most memory the effects' pictures kept for frames out of sight may hold (so that a scene
+/// played again shows them without making them again), and the least they are given: a
+/// sixteenth of the device's memory between them (see [`kept_effects_budget_for`]).
+pub const KEPT_EFFECTS_MOST: u64 = tooncraft_engine::effects::KEPT_BYTES;
+pub const KEPT_EFFECTS_LEAST: u64 = 64 << 20;
+
+/// The budget of the effects' kept pictures on a device of `total` bytes of memory (none known:
+/// the most): a sixteenth of it, within [`KEPT_EFFECTS_LEAST`]..[`KEPT_EFFECTS_MOST`].
+pub fn kept_effects_budget_for(total: Option<u64>) -> u64 {
+    total.map_or(KEPT_EFFECTS_MOST, |t| (t / 16).clamp(KEPT_EFFECTS_LEAST, KEPT_EFFECTS_MOST))
+}
+
 /// The device's memory, bytes, where the system says (Android and Linux).
 pub(crate) fn memory_total() -> Option<u64> {
     if !cfg!(any(target_os = "android", target_os = "linux")) {
@@ -567,6 +579,9 @@ pub struct Editor {
     history: History<Snapshot>,
     /// The most bytes of pictures the undo history may hold (see [`UNDO_BYTES_MOST`]).
     undo_budget: u64,
+    /// The most bytes the effects' pictures kept for frames out of sight may hold (see
+    /// [`kept_effects_budget_for`]).
+    effects_budget: u64,
     /// The steps the budget has let go of (for the log).
     undo_dropped: u64,
     scene: usize,
@@ -852,10 +867,12 @@ impl Editor {
     pub fn new(project: Project) -> Editor {
         // the clip whose own the editor shows at first: the first scene
         let first = project.scenes.first().map_or(0, |c| c.id);
+        let memory = memory_total();
         let mut e = Editor {
             project,
             history: History::new(UNDO_STEPS),
-            undo_budget: undo_budget_for(memory_total()),
+            undo_budget: undo_budget_for(memory),
+            effects_budget: kept_effects_budget_for(memory),
             undo_dropped: 0,
             scene: 0,
             frame: 1,
@@ -941,7 +958,7 @@ impl Editor {
             effects_enabled: true,
             effect_quality: tooncraft_engine::effects::render::DEFAULT_QUALITY,
             light: false,
-            effects: tooncraft_engine::effects::EffectCache::default(),
+            effects: tooncraft_engine::effects::EffectCache::with_budget(kept_effects_budget_for(memory)),
             effect_pick: None,
             colour_target: None,
             gradient_stop: 0,
@@ -4947,6 +4964,17 @@ mod tests {
         assert_eq!((e.undo_steps(), e.undo_bytes()), (1, step));
         assert!(e.undo());
         assert_eq!(e.current_drawing().unwrap().layers[0].pixels.pixel(5, 5), [30; 4]);
+    }
+
+    #[test]
+    fn the_kept_effects_budget_is_a_sixteenth_of_the_devices_memory_within_its_bounds() {
+        let gb = 1u64 << 30;
+        assert_eq!(kept_effects_budget_for(None), KEPT_EFFECTS_MOST);
+        assert_eq!(kept_effects_budget_for(Some(4 * gb)), 256 << 20);
+        assert_eq!(kept_effects_budget_for(Some(gb / 2)), KEPT_EFFECTS_LEAST);
+        assert_eq!(kept_effects_budget_for(Some(12 * gb)), KEPT_EFFECTS_MOST);
+        // a whole 2048² picture holds 16 MB: a 12 GB tablet keeps 32 of them
+        assert_eq!(kept_effects_budget_for(Some(12 * gb)) / (2048 * 2048 * 4), 32);
     }
 
     #[test]

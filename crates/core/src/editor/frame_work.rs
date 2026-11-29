@@ -201,7 +201,7 @@ impl Editor {
 
     /// Lets go of the effects' pictures (made again when next drawn).
     pub(crate) fn clear_effects(&mut self) {
-        self.effects = EffectCache::default();
+        self.effects = EffectCache::with_budget(self.effects_budget);
         self.kept.effects = fresh();
     }
 }

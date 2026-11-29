@@ -24,7 +24,7 @@ mod stroke;
 pub mod timeline;
 pub mod warp;
 
-pub use cache::EffectCache;
+pub use cache::{EffectCache, KEPT_BYTES};
 pub use timeline::TimelineEntry;
 
 use serde_json::{Map, Value, json};

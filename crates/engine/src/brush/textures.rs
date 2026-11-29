@@ -287,6 +287,78 @@ pub fn squared(width: usize, height: usize, grey: &[u8]) -> Option<(usize, Vec<u
     Some((out, pixels))
 }
 
+/// The widest or tallest picture the textures sheet's "+" keeps: larger ones are shrunk to fit,
+/// their proportions kept.
+pub const MOST_TAKEN_SIDE: usize = 1024;
+
+/// How a picture taken in by the textures sheet's "+" holds its colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureKind {
+    /// Colour with transparency: where it is opaque paints (its colours play no part).
+    ColourAlpha,
+    /// Colour, opaque: its brightness paints (white fully).
+    Colour,
+    /// Grey with transparency: its grey over black.
+    GreyAlpha,
+    /// Grey: as it is.
+    Grey,
+}
+
+/// A picture taken in by the textures sheet's "+" as a brush's picture: `width` × `height` RGBA
+/// values (row by row; grey ones with the grey in each colour) made grey, white = paint, as
+/// [`PictureKind`] says, then shrunk to fit [`MOST_TAKEN_SIDE`] (by averaging) when it is that wide
+/// or tall. Its width, height and grey values; none when the values don't fill the size.
+pub fn picture_grey(width: usize, height: usize, rgba: &[u8], kind: PictureKind) -> Option<(usize, usize, Vec<u8>)> {
+    if width == 0 || height == 0 || rgba.len() != width.checked_mul(height)?.checked_mul(4)? {
+        return None;
+    }
+    // sRGB to linear light, its brightness (white at D50) and back with a gamma of 2.2
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let grey: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| {
+            let v = match kind {
+                PictureKind::ColourAlpha => f32::from(a) / 255.0,
+                PictureKind::Colour => {
+                    let y = 0.222_5 * linear(r) + 0.716_9 * linear(g) + 0.060_6 * linear(b);
+                    y.clamp(0.0, 1.0).powf(1.0 / 2.2)
+                }
+                PictureKind::GreyAlpha => f32::from(r) / 255.0 * f32::from(a) / 255.0,
+                PictureKind::Grey => f32::from(r) / 255.0,
+            };
+            (v * 255.0).round().clamp(0.0, 255.0) as u8
+        })
+        .collect();
+    let longest = width.max(height);
+    if longest < MOST_TAKEN_SIDE {
+        return Some((width, height, grey));
+    }
+    // fitted into the square, each side cut to a whole pixel
+    let scale = MOST_TAKEN_SIDE as f64 / longest as f64;
+    let (w, h) = (((width as f64 * scale) as usize).max(1), ((height as f64 * scale) as usize).max(1));
+    let mut out = Vec::with_capacity(w * h);
+    for j in 0..h {
+        let (y0, y1) = (j * height / h, ((j + 1) * height).div_ceil(h).min(height));
+        for i in 0..w {
+            let (x0, x1) = (i * width / w, ((i + 1) * width).div_ceil(w).min(width));
+            let (mut sum, mut n) = (0u64, 0u64);
+            for y in y0..y1.max(y0 + 1).min(height) {
+                for x in x0..x1.max(x0 + 1).min(width) {
+                    sum += u64::from(grey.get(y * width + x).copied().unwrap_or(0));
+                    n += 1;
+                }
+            }
+            out.push((sum + n / 2).checked_div(n).map_or(0, |v| v.min(255) as u8));
+        }
+    }
+    Some((w, h, out))
+}
+
 /// The picture a brush's `id` names, or the kind's first (a hard round, a plain grain) for one we
 /// don't have.
 pub fn find_or_default(id: &str, kind: TextureKind) -> &'static BrushTexture {
@@ -574,6 +646,34 @@ fn clouds() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_taken_in_is_made_grey_by_its_transparency_or_brightness_and_fitted() {
+        // red, half-clear blue, clear white, opaque white
+        let px = [255, 0, 0, 255, 0, 0, 255, 128, 255, 255, 255, 0, 255, 255, 255, 255];
+        let alpha = picture_grey(2, 2, &px, PictureKind::ColourAlpha).unwrap();
+        assert_eq!(alpha, (2, 2, vec![255, 128, 0, 255]));
+        // opaque: by brightness in a gamma of 2.2 (white white, black black, sRGB 128 near 127)
+        let opaque = [255, 255, 255, 255, 0, 0, 0, 255, 128, 128, 128, 255, 0, 255, 0, 255];
+        let (_, _, g) = picture_grey(2, 2, &opaque, PictureKind::Colour).unwrap();
+        assert_eq!((g[0], g[1]), (255, 0));
+        assert!((125..=129).contains(&g[2]), "{}", g[2]);
+        assert!(g[3] > 200, "green is bright: {}", g[3]);
+        // grey: as it is; grey with transparency over black
+        assert_eq!(picture_grey(1, 1, &[200, 200, 200, 255], PictureKind::Grey).unwrap().2, vec![200]);
+        assert_eq!(picture_grey(1, 1, &[200, 200, 200, 128], PictureKind::GreyAlpha).unwrap().2, vec![100]);
+        // under 1024 a side it keeps its size; 2048 × 1000 halves to 1024 × 500, averaged
+        assert_eq!(picture_grey(1023, 1, &[255; 1023 * 4], PictureKind::Grey).unwrap().0, 1023);
+        let mut big = vec![0u8; 2048 * 1000 * 4];
+        for (k, p) in big.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = if k % 2 == 0 { 255 } else { 0 };
+            p.copy_from_slice(&[v, v, v, 255]);
+        }
+        let (w, h, g) = picture_grey(2048, 1000, &big, PictureKind::Grey).unwrap();
+        assert_eq!((w, h), (1024, 500));
+        assert!(g.iter().all(|v| (127..=128).contains(v)));
+        assert!(picture_grey(2, 2, &[0; 4], PictureKind::Grey).is_none());
+    }
 
     #[test]
     fn an_imported_picture_can_be_let_go_of_and_ours_cant() {

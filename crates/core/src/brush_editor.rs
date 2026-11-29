@@ -600,6 +600,8 @@ pub struct BrushEdit {
     /// The textures sheet's select mode, and the pictures selected in it (in the order tapped).
     pub texture_selecting: bool,
     pub texture_selected: Vec<String>,
+    /// The textures sheet's search (kept across its tabs; gone as it closes).
+    pub texture_search: String,
     scratch: Raster,
     stroke: Option<(StrokeBuilder, StrokePaint)>,
     strokes: u64,
@@ -621,6 +623,7 @@ impl BrushEdit {
             textures: None,
             texture_selecting: false,
             texture_selected: Vec::new(),
+            texture_search: String::new(),
             scratch: Raster::new(1, 1),
             stroke: None,
             strokes: 0,

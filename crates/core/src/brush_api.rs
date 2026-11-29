@@ -312,6 +312,47 @@ pub struct TextureInfo {
     pub name: String,
 }
 
+/// What the textures sheet's "+" took in: how many pictures, and a line for each file it couldn't.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TextureImport {
+    pub taken: u32,
+    pub failed: Vec<String>,
+}
+
+/// The textures sheet's "+" menu: Import from Photos, Import from Files (pictures alone).
+#[uniffi::export]
+pub fn texture_add_menu() -> Vec<crate::clips_api::ClipAddItem> {
+    vec![crate::clips_api::ClipAddItem::ImportPhotos, crate::clips_api::ClipAddItem::ImportFiles]
+}
+
+/// The pictures' endings the sheet's pickers offer.
+#[uniffi::export]
+pub fn texture_import_endings() -> Vec<String> {
+    crate::library_import::PICTURE_ENDINGS.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// A picture file read for the textures sheet: its first frame made grey (see
+/// [`textures::picture_grey`]); why not, when it can't be.
+fn texture_of(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
+    let format = image::guess_format(bytes).map_err(|_| "it isn't a picture".to_owned())?;
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
+    if w > 16_384 || h > 16_384 {
+        return Err(format!("it is too large ({w} x {h})"));
+    }
+    let picture = image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?;
+    let colour = picture.color();
+    let kind = match (colour.has_color(), colour.has_alpha()) {
+        (true, true) => textures::PictureKind::ColourAlpha,
+        (true, false) => textures::PictureKind::Colour,
+        (false, true) => textures::PictureKind::GreyAlpha,
+        (false, false) => textures::PictureKind::Grey,
+    };
+    let rgba = picture.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    textures::picture_grey(w as usize, h as usize, rgba.as_raw(), kind).ok_or_else(|| "it holds no picture".to_owned())
+}
+
 /// The library popover's, the editor's and the textures sheet's sizes (interface units, from
 /// the screen's top below any status bar).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -928,15 +969,69 @@ impl Session {
                 }
                 if kind.is_none() {
                     b.texture_selecting = false;
+                    b.texture_search.clear();
                 }
                 b.textures = kind;
             });
         });
     }
 
-    /// The pictures of `kind`, as the sheet lists them.
+    /// The pictures of `kind`, as the sheet lists them: ours, then those taken in, oldest first;
+    /// with a search, those whose names hold it (whatever the case).
     pub fn textures(&self, kind: TextureKind) -> Vec<TextureInfo> {
-        textures::of_kind(kind.engine()).map(|t| TextureInfo { id: t.id.to_owned(), name: t.name.to_owned() }).collect()
+        let search = self.texture_search().to_lowercase();
+        textures::of_kind(kind.engine())
+            .filter(|t| search.is_empty() || t.name.to_lowercase().contains(&search))
+            .map(|t| TextureInfo { id: t.id.to_owned(), name: t.name.to_owned() })
+            .collect()
+    }
+
+    /// The sheet's search field typed into.
+    pub fn set_texture_search(&self, text: String) {
+        self.edit(|e| e.edit_brush(|b| b.texture_search = text));
+    }
+
+    /// What the sheet's search field holds.
+    pub fn texture_search(&self) -> String {
+        self.edit(|e| e.brush_edit().map(|b| b.texture_search.clone()).unwrap_or_default())
+    }
+
+    /// The pictures the sheet's "+" › Import from Photos or Import from Files picked, taken in as
+    /// pictures of `kind` (the tab shown), each with a new id and named after its file: made grey
+    /// (see [`textures::picture_grey`]), kept in the brush folder and listed after the others.
+    /// None is picked for the brush. How many came in, and a line for each that couldn't.
+    pub fn import_textures(&self, kind: TextureKind, files: Vec<crate::library_import::ImportFile>) -> TextureImport {
+        let mut out = TextureImport { taken: 0, failed: Vec::new() };
+        let mut made = Vec::new();
+        for f in files {
+            match texture_of(&f.bytes) {
+                Ok((width, height, grey)) => {
+                    let id = tooncraft_engine::projfile::random_uuid();
+                    let name = std::path::Path::new(&f.name)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if textures::import_picture(&id, &name, kind.engine(), width, height, grey.clone()).is_some() {
+                        made.push(pack::PackTexture { id, name, kind: kind.engine(), width, height, grey });
+                        out.taken += 1;
+                    } else {
+                        out.failed.push(format!("{}: it holds no picture", f.name));
+                    }
+                }
+                Err(why) => out.failed.push(format!("{}: {why}", f.name)),
+            }
+        }
+        if !made.is_empty() {
+            self.with(|st| {
+                if let Some(dir) = st.brush_dir.clone()
+                    && let Err(e) = keep_textures(&dir, &made.iter().collect::<Vec<_>>())
+                {
+                    log::warn!("keeping imported pictures in {}: {e}", dir.display());
+                }
+                st.editor.changed();
+            });
+        }
+        out
     }
 
     /// Picture `id` drawn `side` × `side`: white where it paints, clear elsewhere (a grain fills
@@ -1277,6 +1372,58 @@ mod tests {
             s.brush_editor_cards()[0].rows[0].kind,
             crate::brush_editor::RowKind::Texture { id: shapes[3].id.clone() }
         );
+    }
+
+    #[test]
+    fn the_textures_sheets_plus_takes_pictures_in_as_the_tab_shown_and_its_search_finds_them() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-texadd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        s.open_brush_editor();
+        s.open_textures(Some(TextureKind::Grain));
+        assert_eq!(
+            texture_add_menu(),
+            [crate::clips_api::ClipAddItem::ImportPhotos, crate::clips_api::ClipAddItem::ImportFiles]
+        );
+        // a 3 × 2 PNG with transparency (its opaque pixels paint), a JPEG-less junk file
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_raw(3, 2, [[255, 0, 0, 255], [0, 0, 0, 0], [9, 9, 9, 128]].repeat(2).concat())
+            .unwrap();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let files = vec![
+            crate::library_import::ImportFile { name: "Rough Paper Zq.png".into(), bytes: png },
+            crate::library_import::ImportFile { name: "notes.txt".into(), bytes: b"hello".to_vec() },
+        ];
+        let before = s.textures(TextureKind::Grain).len();
+        let report = s.import_textures(TextureKind::Grain, files);
+        assert_eq!(report.taken, 1);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].starts_with("notes.txt"));
+        let grains = s.textures(TextureKind::Grain);
+        assert_eq!(grains.len(), before + 1);
+        let added = grains.iter().find(|t| t.name == "Rough Paper Zq").unwrap().clone();
+        assert!(!s.textures(TextureKind::Shape).iter().any(|t| t.id == added.id));
+        let (w, h, grey) = textures::find(&added.id).unwrap().source();
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(&grey[..3], &[255, 0, 128]);
+        // kept in the brush folder's list
+        let list = std::fs::read_to_string(dir.join(TEXTURES).join(TEXTURE_LIST)).unwrap();
+        assert!(list.contains(&added.id) && list.contains("\"grain\""));
+        // the search finds it whatever the case, across the tabs; closing the sheet clears it
+        s.set_texture_search("paper zQ".into());
+        assert_eq!(
+            s.textures(TextureKind::Grain).into_iter().map(|t| t.id).collect::<Vec<_>>(),
+            std::slice::from_ref(&added.id)
+        );
+        s.open_textures(Some(TextureKind::Shape));
+        assert_eq!(s.texture_search(), "paper zQ");
+        assert!(s.textures(TextureKind::Shape).is_empty());
+        s.open_textures(None);
+        assert_eq!(s.texture_search(), "");
+        let _ = textures::forget(&added.id);
+        let _ = std::fs::remove_dir_all(&dir);
+        s.close_brush_editor(false);
     }
 
     #[test]

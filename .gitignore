@@ -24,3 +24,6 @@ replay_pid*.log
 *.iml
 .DS_Store
 Thumbs.db
+
+# Python (tools/)
+__pycache__/

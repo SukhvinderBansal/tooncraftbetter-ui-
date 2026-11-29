@@ -298,17 +298,11 @@ fn colour_strip(p: &egui::Painter, r: Rect, before: u32, after: u32) {
     }
 }
 
-/// Two chain links, joined when `closed`.
+/// The link between the two opacities: its links hooked together when `closed`.
 fn link_icon(p: &egui::Painter, centre: Pos2, closed: bool) {
     let colour = c(theme().foreground).gamma_multiply(0.9);
-    let gap = if closed { 0.0 } else { 3.0 };
-    for side in [-1.0f32, 1.0] {
-        let r = Rect::from_center_size(centre + vec2(side * (7.0 + gap), 0.0), vec2(18.0, 11.0));
-        p.rect_stroke(r, 5.5, Stroke::new(2.5, colour), egui::StrokeKind::Middle);
-    }
-    if closed {
-        p.line_segment([centre - vec2(6.0, 0.0), centre + vec2(6.0, 0.0)], Stroke::new(2.5, colour));
-    }
+    let icon = if closed { Icon::Linked } else { Icon::Unlinked };
+    icons::draw(p, Rect::from_center_size(centre, vec2(40.0, 40.0)), icon, colour);
 }
 
 /// A menu card above `anchor`, its arrow pointing down at it: `groups` of items and labels,

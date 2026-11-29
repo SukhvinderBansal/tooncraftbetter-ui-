@@ -28,10 +28,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.Font
@@ -118,31 +116,29 @@ fun RowIconButton(icon: Icon, colour: Color, under: Color, modifier: Modifier = 
 @Composable
 fun units(size: Float): TextUnit = with(LocalDensity.current) { size.dp.toSp() }
 
-/** Draws the core's `icon` centred in this scope, in [colour], its cut-out parts in [under]. */
+/**
+ * Draws the core's `icon` centred in this scope, in [colour]: its outlines filled even-odd, so its
+ * holes show what is under it ([under], what it sits on, is no longer needed to paint them).
+ */
+@Suppress("UNUSED_PARAMETER")
 fun DrawScope.drawIcon(icon: Icon, colour: Color, under: Color = rgb(Look.theme.background2)) {
     val s = minOf(size.width, size.height) / 50f
-    val o = Offset(center.x - 25f * s, center.y - 25f * s)
-    fun path(points: List<Float>): Path = Path().apply {
-        for (k in 0 until points.size / 2) {
-            val x = o.x + points[2 * k] * s
-            val y = o.y + points[2 * k + 1] * s
-            if (k == 0) moveTo(x, y) else lineTo(x, y)
-        }
-    }
+    val ox = center.x - 25f * s
+    val oy = center.y - 25f * s
     for (shape in Look.shapes(icon)) {
-        when (shape) {
-            is IconShape.Fill -> drawPath(path(shape.points).apply { close() }, colour.copy(alpha = colour.alpha * shape.alpha))
-            is IconShape.Line -> drawPath(
-                path(shape.points),
-                if (shape.cut) under else colour,
-                style = Stroke(width = shape.width * s, cap = StrokeCap.Butt, join = StrokeJoin.Round),
-            )
-            is IconShape.Disc -> drawCircle(
-                if (shape.cut) under else colour,
-                radius = shape.radius * s,
-                center = Offset(o.x + shape.x * s, o.y + shape.y * s),
-            )
+        val path = Path().apply { fillType = PathFillType.EvenOdd }
+        var from = 0
+        for (end in shape.ends) {
+            val to = end.toInt()
+            for (k in from until to) {
+                val x = ox + shape.points[2 * k] * s
+                val y = oy + shape.points[2 * k + 1] * s
+                if (k == from) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            from = to
         }
+        drawPath(path, colour.copy(alpha = colour.alpha * shape.alpha))
     }
 }
 

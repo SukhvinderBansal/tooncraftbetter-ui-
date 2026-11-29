@@ -207,14 +207,7 @@ fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
         }
         At(l + mid - 20f, top + 370f, 40f, 40f) {
             Canvas(Modifier.fillMaxSize().clickable { set(o.copy(linked = !o.linked)) }) {
-                val u = density
-                val colour = rgb(t.foreground).copy(alpha = 0.9f)
-                val gap = if (o.linked) 0f else 3f * u
-                for (side in listOf(-1f, 1f)) {
-                    val cx = center.x + side * (7f * u + gap)
-                    drawRoundRect(colour, Offset(cx - 9f * u, center.y - 5.5f * u), Size(18f * u, 11f * u), CornerRadius(5.5f * u), style = Stroke(2.5f * u))
-                }
-                if (o.linked) drawLine(colour, Offset(center.x - 6f * u, center.y), Offset(center.x + 6f * u, center.y), 2.5f * u)
+                drawIcon(if (o.linked) Icon.LINKED else Icon.UNLINKED, rgb(t.foreground).copy(alpha = 0.9f))
             }
         }
         // the out-of-peg buttons: a neighbour given a transform (to move it off its pegs) or put

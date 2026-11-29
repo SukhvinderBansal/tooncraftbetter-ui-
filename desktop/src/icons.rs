@@ -1,28 +1,47 @@
-//! Paints the core's icons (shapes in a 50-unit box) with egui's painter, scaled to a button.
+//! Paints the core's icons (outlines in a 50-unit box): each drawn once per size into a texture
+//! from the core's coverage, then shown tinted with its colour.
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::{Color32, Id, Painter, Pos2, Rect, Stroke, TextureHandle, TextureOptions, pos2, vec2};
 pub use tooncraft_core::icons::Icon;
-use tooncraft_core::icons::{IconShape, icon_shapes};
+use tooncraft_core::icons::icon_mask;
 
-/// Draws `icon` centred in `rect` in `colour`, its cut-out parts in `under` (what it sits on).
-pub fn draw_on(p: &Painter, rect: Rect, icon: Icon, colour: Color32, under: Color32) {
-    let s = rect.width().min(rect.height()) / 50.0;
-    let o = rect.center() - vec2(25.0, 25.0) * s;
-    let pts = |v: &[f32]| -> Vec<Pos2> { v.as_chunks::<2>().0.iter().map(|&[x, y]| o + vec2(x, y) * s).collect() };
-    for shape in icon_shapes(icon) {
-        match shape {
-            IconShape::Fill { points, alpha } => {
-                p.add(Shape::convex_polygon(pts(&points), colour.gamma_multiply(alpha), Stroke::NONE));
-            }
-            IconShape::Line { points, width, cut } => {
-                let c = if cut { under } else { colour };
-                p.add(Shape::line(pts(&points), Stroke::new(width * s, c)));
-            }
-            IconShape::Disc { x, y, radius, cut } => {
-                p.circle_filled(o + vec2(x, y) * s, radius * s, if cut { under } else { colour });
-            }
-        }
+/// The icons drawn so far, by icon and size in pixels.
+#[derive(Clone, Default)]
+struct Drawn(Arc<HashMap<(Icon, u32), TextureHandle>>);
+
+/// `icon`'s texture `px` pixels square: white, its coverage as alpha.
+fn texture(p: &Painter, icon: Icon, px: u32) -> TextureHandle {
+    let id = Id::unique("tooncraft icons");
+    if let Some(t) = p.ctx().data(|d| d.get_temp::<Drawn>(id)).and_then(|d| d.0.get(&(icon, px)).cloned()) {
+        return t;
     }
+    let side = px as usize;
+    let pixels = icon_mask(icon, px).into_iter().map(Color32::from_white_alpha).collect();
+    let image = egui::ColorImage::new([side, side], pixels);
+    let t = p.ctx().load_texture(format!("icon {icon:?} {px}"), image, TextureOptions::LINEAR);
+    p.ctx().data_mut(|d| {
+        let drawn = d.get_temp_mut_or_default::<Drawn>(id);
+        Arc::make_mut(&mut drawn.0).insert((icon, px), t.clone());
+    });
+    t
+}
+
+/// Draws `icon` centred in `rect` in `colour`. Its holes show what is under it (`under`, what it
+/// sits on, is no longer needed to paint them).
+pub fn draw_on(p: &Painter, rect: Rect, icon: Icon, colour: Color32, _under: Color32) {
+    let side = rect.width().min(rect.height());
+    let ppp = p.ctx().pixels_per_point();
+    let px = (side * ppp).round().clamp(1.0, 1024.0) as u32;
+    // on whole pixels, so the texture lands on the screen's pixels as it was drawn
+    let shown = px as f32 / ppp;
+    let min = rect.center() - vec2(shown, shown) / 2.0;
+    let min = pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    let t = texture(p, icon, px);
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    p.image(t.id(), Rect::from_min_size(min, vec2(shown, shown)), uv, colour);
 }
 
 /// Draws `icon` on the bars' colour.

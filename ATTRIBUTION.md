@@ -15,7 +15,8 @@ them.
 | `crates/engine/src/brush/textures.rs` (drawn in code at run time; no picture files) | Brush shapes (Hard Round, Soft Round, Mist, Chalk, Charcoal Block, Bristles, Flat Tip, Splatter, Speckle, Square, Leaf, Star) and grains (Plain, Paper, Woven, Noise, Fibre, Sponge, Hatching, Stipple, Clouds) | ToonCraft contributors | Original work: procedural noise and geometry | MIT OR Apache-2.0 |
 | `crates/core/src/brushes.rs` (settings in code) | The default brushes and their collections (Sketching, Inking, Painting, Vector, Texture) | ToonCraft contributors | Original work | MIT OR Apache-2.0 |
 | `crates/core/src/palettes.rs` (colours in code) | The default colour palettes (Basic, Skin, Greys) | ToonCraft contributors | Original work: colours chosen by simple rules (ten hues strong, light and dark; skin tones light to deep; neutral, warm and cool greys) | MIT OR Apache-2.0 |
-| `crates/core/src/icons.rs` (shapes in code) | Interface icons, the brush library's collection icons, the brush editor's tab icons, the colour picker's tab icons and the palette menu's icons among them | ToonCraft contributors | Original work | MIT OR Apache-2.0 |
+| `assets/icons/tooncraft/*.svg` (masters), `crates/core/src/icons/drawn.rs` (their outlines, written by `tools/icons/draw_icons.py`) | Every interface icon: the bars, tools, timeline, rows, panels, menus, Settings and Export (each one's idea in `docs/icons/STYLE_GUIDE.md`) | ToonCraft contributors | Original work, drawn from plain geometry | MIT OR Apache-2.0 |
+| `assets/icons/tooncraft/Undo.svg`, `Redo.svg` | Undo and Redo: a U-turn arrow (Redo mirrored) | Josh (the project's author) | Original work | MIT OR Apache-2.0 |
 
 ## Libraries
 

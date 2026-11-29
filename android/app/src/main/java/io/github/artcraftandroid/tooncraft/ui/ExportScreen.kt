@@ -162,6 +162,10 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     val sizes = remember { exportSizes() }
     var picker by remember { mutableStateOf<ExportControl?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    // a job called off whose thread hasn't ended yet (the next waits for it)
+    var stopping by remember { mutableStateOf<Job?>(null) }
+    // what was made being copied where the user picked
+    var saving by remember { mutableStateOf(false) }
     var done by remember { mutableFloatStateOf(0f) }
     var made by remember { mutableStateOf<ExportResult?>(null) }
     var alert by remember { mutableStateOf<Triple<String, String, List<Pair<String, Boolean>>>?>(null) }
@@ -171,12 +175,19 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     val layout = remember(version, w, h) { exportLayout(w, h, s.exportAspect()) }
     val page = remember(version, layout.compact) { s.exportPage(layout.compact) }
 
+    // Cancel: the sheet goes at once, and the job's thread stops at its next look
+    fun cancel() {
+        val running = job ?: return
+        running.cancelled = true
+        s.exportCancel()
+        stopping = running
+        job = null
+    }
+
     BackHandler {
         when {
-            job != null -> {
-                job?.cancelled = true
-                s.exportCancel()
-            }
+            job != null -> cancel()
+            saving -> Unit
             picker != null -> picker = null
             alert == null -> {
                 s.exportClose()
@@ -221,13 +232,25 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val file = made?.let { shareFile(it) }
         if (uri != null && file != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                made = null
-            } catch (e: Exception) {
-                Log.e(k.TAG, "saving the export", e)
-                alert = Triple("Export", e.message ?: "", listOf("OK" to false))
-            }
+            // copied off the app's thread (a long movie takes a while); one that fails leaves no half-written file
+            saving = true
+            val resolver = context.contentResolver
+            Thread {
+                val failed = runCatching {
+                    val out = resolver.openOutputStream(uri, "wt") ?: error("the place picked can't be written")
+                    out.use { o -> file.inputStream().use { it.copyTo(o) } }
+                }.exceptionOrNull()
+                if (failed != null) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+                vm.post {
+                    saving = false
+                    if (failed == null) {
+                        made = null
+                    } else {
+                        Log.e(k.TAG, "saving the export", failed)
+                        alert = Triple("Export", failed.message ?: failed.toString(), listOf("OK" to false))
+                    }
+                }
+            }.start()
         } else if (made != null) {
             val o = exportOverlay()
             alert = Triple(o.unsavedTitle, o.unsavedMessage, listOf("Save" to false, "Discard" to true))
@@ -287,6 +310,12 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                 result
             }
             vm.post {
+                if (stopping === running) stopping = null
+                // called off: the sheet went already, and nothing is shared or told
+                if (running.cancelled) {
+                    s.exportCancel()
+                    return@post
+                }
                 job = null
                 outcome.onSuccess { result ->
                     made = result
@@ -360,14 +389,12 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     }
     At(layout.exportX, layout.buttonsY, layout.exportW, 44f) {
         Box(Modifier.fillMaxSize().background(k.export.faded(page.canExport), RoundedCornerShape(10.dp)).tap {
-            if (job == null && alert == null && page.canExport) start()
+            if (job == null && stopping == null && !saving && alert == null && page.canExport) start()
         }, contentAlignment = Alignment.Center) { T("Export", 18f, Color.White.faded(page.canExport)) }
     }
     val running = job
-    if (running != null) ProgressOverlay(w, h, remember { exportOverlay() }.title, done) {
-        running.cancelled = true
-        s.exportCancel()
-    }
+    if (running != null) ProgressOverlay(w, h, remember { exportOverlay() }.title, done) { cancel() }
+    if (saving) ProgressOverlay(w, h, remember { exportOverlay() }.title, null, null)
     val shownAlert = alert
     if (shownAlert != null) {
         Alert(w, h, shownAlert.first, shownAlert.second, shownAlert.third) { i ->

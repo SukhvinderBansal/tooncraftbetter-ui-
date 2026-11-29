@@ -1304,6 +1304,17 @@ impl Session {
     }
 }
 
+/// The longest an export waits on the system's encoder doing nothing (taking no frame, giving no
+/// picture) before it gives up, seconds: a stuck encoder fails the export, saying so, rather than
+/// keep the progress sheet up for good.
+pub const EXPORT_STALL_SECONDS: f64 = 20.0;
+
+/// [`EXPORT_STALL_SECONDS`], for the interfaces.
+#[uniffi::export]
+pub fn export_stall_seconds() -> f64 {
+    EXPORT_STALL_SECONDS
+}
+
 /// The Project tab's Size: whole megabytes, or below one whole kilobytes.
 fn project_size_text(bytes: u64) -> String {
     match bytes >> 20 {

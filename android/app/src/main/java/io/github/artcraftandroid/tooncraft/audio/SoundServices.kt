@@ -229,12 +229,19 @@ object SoundServices {
         val frameBytes = 2 * channels
         var at = 0
         var inputDone = false
+        // an encoder that takes and gives nothing for the core's bound is given up on, not waited on for good
+        val stallMs = (io.github.artcraftandroid.tooncraft.core.exportStallSeconds() * 1000.0).toLong()
+        var lastProgress = android.os.SystemClock.uptimeMillis()
         try {
             while (true) {
                 if (cancelled()) return
+                if (android.os.SystemClock.uptimeMillis() - lastProgress > stallMs) {
+                    error("the system's sound encoder stopped for ${stallMs / 1000} s")
+                }
                 if (!inputDone) {
                     val i = codec.dequeueInputBuffer(TIMEOUT)
                     if (i >= 0) {
+                        lastProgress = android.os.SystemClock.uptimeMillis()
                         val buf = codec.getInputBuffer(i)!!
                         val n = minOf(buf.remaining() / frameBytes * frameBytes, bytes.size - at)
                         val pts = at.toLong() / frameBytes * 1_000_000L / rate
@@ -256,6 +263,7 @@ object SoundServices {
                         s.exportAudioConfig(b)
                     }
                 } else if (o >= 0) {
+                    lastProgress = android.os.SystemClock.uptimeMillis()
                     val buf = codec.getOutputBuffer(o)!!
                     if (info.size > 0) {
                         buf.position(info.offset)

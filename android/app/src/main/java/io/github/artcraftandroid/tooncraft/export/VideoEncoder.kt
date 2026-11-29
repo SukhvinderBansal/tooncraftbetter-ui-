@@ -5,8 +5,10 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.SystemClock
 import io.github.artcraftandroid.tooncraft.core.ExportJobInfo
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.exportStallSeconds
 
 /**
  * A movie's frames through the system's H.264 encoder: each frame the core draws (I420, BT.709's
@@ -17,6 +19,17 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
     private val width = info.width.toInt()
     private val height = info.height.toInt()
     private val fps = info.fps.toInt().coerceAtLeast(1)
+
+    /** How long the encoder may take no frame and give no picture before the export gives up (the core's bound). */
+    private val stallMs = (exportStallSeconds() * 1000.0).toLong()
+
+    /** When the encoder last took a frame or gave a picture. */
+    private var lastProgress = SystemClock.uptimeMillis()
+
+    /** Gives up on an encoder that has done nothing for [stallMs]. */
+    private fun checkStalled(what: String) {
+        if (SystemClock.uptimeMillis() - lastProgress > stallMs) error("the system's encoder stopped $what for ${stallMs / 1000} s")
+    }
 
     /** Encodes every frame; [progress] after each, [cancelled] asked between them. */
     fun run(progress: (Int) -> Unit, cancelled: () -> Boolean) {
@@ -29,23 +42,28 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
                 val frame = s.exportVideoFrame(i.toUInt(), false) ?: error("frame $i couldn't be drawn")
                 var index = codec.dequeueInputBuffer(TIMEOUT)
                 while (index < 0) {
-                    drain(codec, out, false)
+                    drain(codec, out, false, cancelled)
                     if (cancelled()) return
+                    checkStalled("taking frames")
                     index = codec.dequeueInputBuffer(TIMEOUT)
                 }
                 val image = codec.getInputImage(index) ?: error("the encoder gave no picture to fill")
                 fill(image, frame)
                 codec.queueInputBuffer(index, 0, width * height * 3 / 2, ptsUs(i), 0)
-                drain(codec, out, false)
+                lastProgress = SystemClock.uptimeMillis()
+                drain(codec, out, false, cancelled)
                 progress(i + 1)
             }
             var index = codec.dequeueInputBuffer(TIMEOUT)
             while (index < 0) {
-                drain(codec, out, false)
+                drain(codec, out, false, cancelled)
+                if (cancelled()) return
+                checkStalled("taking frames")
                 index = codec.dequeueInputBuffer(TIMEOUT)
             }
             codec.queueInputBuffer(index, 0, 0, ptsUs(steps), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            drain(codec, out, true)
+            lastProgress = SystemClock.uptimeMillis()
+            drain(codec, out, true, cancelled)
         } finally {
             try {
                 codec.stop()
@@ -111,12 +129,19 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
         }
     }
 
-    /** Hands what the encoder gave out to the core; with [end], until the end of the stream. */
-    private fun drain(codec: MediaCodec, out: MediaCodec.BufferInfo, end: Boolean) {
+    /**
+     * Hands what the encoder gave out to the core; with [end], until the end of the stream, or until the job is
+     * [cancelled] or the encoder gives nothing for too long.
+     */
+    private fun drain(codec: MediaCodec, out: MediaCodec.BufferInfo, end: Boolean, cancelled: () -> Boolean) {
         while (true) {
             val index = codec.dequeueOutputBuffer(out, if (end) TIMEOUT else 0)
+            if (index >= 0) lastProgress = SystemClock.uptimeMillis()
             when {
-                index == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!end) return
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (!end || cancelled()) return
+                    checkStalled("giving pictures")
+                }
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     // the parameter sets, where the encoder gives them this way
                     val format = codec.outputFormat

@@ -727,6 +727,42 @@ pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
     written
 }
 
+/// Copies `from` (a file, or a folder and all it holds) to `to` whole: into a place beside `to`
+/// first, then over it, so that a copy cut short (the disk full, the app gone) leaves no half-made
+/// file where the user put it, and whatever was there as it was.
+pub fn copy_whole(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    fn copy_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        if from.is_dir() {
+            std::fs::create_dir_all(to)?;
+            for e in std::fs::read_dir(from)? {
+                let e = e?;
+                copy_all(&e.path(), &to.join(e.file_name()))?;
+            }
+            Ok(())
+        } else {
+            std::fs::copy(from, to)?;
+            // (flushed through a handle that may write: Windows refuses it through a read-only one)
+            std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
+        }
+    }
+    let mut beside = to.as_os_str().to_owned();
+    beside.push(".saving");
+    let beside = std::path::PathBuf::from(beside);
+    let gone = |p: &std::path::Path| if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+    let _ = gone(&beside);
+    let copied = copy_all(from, &beside).and_then(|()| {
+        // a folder can't be renamed over another: the old one goes first
+        if beside.is_dir() && to.exists() {
+            gone(to)?;
+        }
+        std::fs::rename(&beside, to)
+    });
+    if copied.is_err() {
+        let _ = gone(&beside);
+    }
+    copied
+}
+
 /// Milliseconds since 1970, UTC.
 pub(crate) fn unix_now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -2598,5 +2634,41 @@ mod tests {
             assert!(s.attach_window(1, 10, 10).is_err());
         }
         s.detach_window();
+    }
+
+    /// An export saved where the user picked: a copy that fails leaves what was there as it was and
+    /// nothing half-made beside it; one that works replaces it whole, a folder with all it holds.
+    #[test]
+    fn an_export_is_copied_to_its_place_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-copy-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("made").join("frames")).unwrap();
+        let (made, to) = (dir.join("made").join("Movie.mp4"), dir.join("Movie.mp4"));
+        std::fs::write(&made, vec![7u8; 300_000]).unwrap();
+        std::fs::write(&to, b"the one saved before").unwrap();
+        // the source gone mid-way: the old file stays, nothing beside it
+        assert!(copy_whole(&dir.join("made").join("missing.mp4"), &to).is_err());
+        assert_eq!(std::fs::read(&to).unwrap(), b"the one saved before");
+        assert!(!dir.join("Movie.mp4.saving").exists());
+        // into a folder that isn't there: nothing made
+        assert!(copy_whole(&made, &dir.join("gone").join("Movie.mp4")).is_err());
+        assert!(!dir.join("gone").exists());
+        // copied: whole, over the old one
+        copy_whole(&made, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap().len(), 300_000);
+        assert!(!dir.join("Movie.mp4.saving").exists());
+        // a sequence's folder, over the one saved before
+        for n in 1..=3 {
+            std::fs::write(dir.join("made").join("frames").join(format!("Frame {n}.png")), [n]).unwrap();
+        }
+        let seq = dir.join("Frames");
+        std::fs::create_dir_all(&seq).unwrap();
+        std::fs::write(seq.join("old.png"), b"x").unwrap();
+        copy_whole(&dir.join("made").join("frames"), &seq).unwrap();
+        let mut names: Vec<String> =
+            std::fs::read_dir(&seq).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["Frame 1.png", "Frame 2.png", "Frame 3.png"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

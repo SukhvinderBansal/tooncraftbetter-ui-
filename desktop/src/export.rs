@@ -3,7 +3,7 @@
 //! and Export; then the progress overlay while the job runs, and the save dialog for what it made
 //! (with an alert when it goes nowhere). What each row shows and does is the core's.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -109,8 +109,8 @@ fn work_folder() -> PathBuf {
     dir
 }
 
-/// Asks where to save what was made and copies it there (a sequence's folder zipped, as one file);
-/// false when the dialog was closed.
+/// Asks where to save what was made and copies it there whole (a sequence's folder zipped, as one
+/// file; a copy that fails leaves nothing half-made there); false when the dialog was closed.
 fn save(made: &ExportResult) -> Result<bool, String> {
     let (from, name) = if made.folder {
         let zip = format!("{}.zip", made.path);
@@ -122,7 +122,10 @@ fn save(made: &ExportResult) -> Result<bool, String> {
     let Some(to) = rfd::FileDialog::new().set_title("Save Export").set_file_name(&name).save_file() else {
         return Ok(false);
     };
-    std::fs::copy(&from, to).map_err(|e| e.to_string())?;
+    tooncraft_core::copy_whole(Path::new(&from), &to).map_err(|e| {
+        log::error!("saving the export to {}: {e}", to.display());
+        e.to_string()
+    })?;
     Ok(true)
 }
 

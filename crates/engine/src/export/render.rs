@@ -24,7 +24,7 @@ use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::projfile::FileIds;
 use crate::raster::{Raster, TILE};
 use crate::symbol::FILL_EVERYWHERE;
-use crate::transform::{is_identity, place};
+use crate::transform::{is_identity, place, place_exact, snapped};
 use crate::vector::VectorArt;
 
 /// How layers are brought to the export's size.
@@ -117,6 +117,80 @@ pub fn frame(
     resampling: Resampling,
     cap: u32,
 ) -> Vec<u8> {
+    frame_smoothed(clip, ids, frame, canvas, width, height, resampling, cap, Antialiasing::NONE)
+}
+
+/// How an export smooths what it draws off the pixels' grid (the Quality card's Anti-Aliasing):
+/// the frame is drawn `passes` times, each shifted a little (see [`jitters`]), and the drawings
+/// averaged. Unless `always`, only a frame showing a picture moved, turned or scaled by its
+/// transform (the camera's included) is drawn more than once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Antialiasing {
+    pub passes: usize,
+    pub always: bool,
+}
+
+impl Antialiasing {
+    /// Drawn once.
+    pub const NONE: Antialiasing = Antialiasing { passes: 1, always: false };
+}
+
+/// Where each of `passes` drawings is shifted to, in output pixels: the first not at all, the
+/// others evenly round a circle 0.49 of a pixel across from it.
+pub fn jitters(passes: usize) -> Vec<(f32, f32)> {
+    let mut out = vec![(0.0, 0.0)];
+    let round = passes.saturating_sub(1);
+    for i in 0..round {
+        let angle = std::f32::consts::TAU * i as f32 / round as f32;
+        out.push((0.49 * angle.cos(), 0.49 * angle.sin()));
+    }
+    out
+}
+
+/// As [`frame`], smoothed as `aa` says.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_smoothed(
+    clip: &Clip,
+    ids: &FileIds,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    cap: u32,
+    aa: Antialiasing,
+) -> Vec<u8> {
+    let mut fx = EffectCache::default();
+    fx.update(clip, frame, cap, ids);
+    let (first, moved) = draw_once(clip, &fx, frame, canvas, width, height, resampling, (0.0, 0.0));
+    if aa.passes <= 1 || !(aa.always || moved) {
+        return first;
+    }
+    let mut sum: Vec<u32> = first.iter().map(|v| u32::from(*v)).collect();
+    let shifts = jitters(aa.passes);
+    for &shift in shifts.iter().skip(1) {
+        let (more, _) = draw_once(clip, &fx, frame, canvas, width, height, resampling, shift);
+        for (s, v) in sum.iter_mut().zip(&more) {
+            *s += u32::from(*v);
+        }
+    }
+    let n = shifts.len() as u32;
+    sum.into_iter().map(|s| ((s + n / 2) / n).min(255) as u8).collect()
+}
+
+/// The frame drawn once, everything shifted `shift` output pixels; whether a picture on it is
+/// moved, turned or scaled by its transform.
+#[allow(clippy::too_many_arguments)]
+fn draw_once(
+    clip: &Clip,
+    fx: &EffectCache,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    shift: (f32, f32),
+) -> (Vec<u8>, bool) {
     let (w, h) = (width.max(1), height.max(1));
     let mut out = vec![0u8; w as usize * h as usize * 4];
     let page = canvas;
@@ -136,16 +210,26 @@ pub fn frame(
     let same = canvas == (w, h);
     let (sx, sy) = (w as f32 / canvas.0.max(1) as f32, h as f32 / canvas.1.max(1) as f32);
     let mut scratch = Vec::new();
-    let mut fx = EffectCache::default();
-    fx.update(clip, frame, cap, ids);
     let nearest = resampling != Resampling::Standard;
     let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));
+    // the shift in canvas pixels
+    let nudge = Affine::translate(crate::geom::Vec2::new(shift.0 / sx, shift.1 / sy));
+    let shifted = shift != (0.0, 0.0);
+    let mut any_moved = false;
     let mut put = |part: &Part<'_>, out: &mut Vec<u8>| {
-        let moved = !is_identity(part.matrix);
+        any_moved |= !is_identity(part.matrix);
+        // shifted: the picture where it shows (a move alone to whole pixels, as drawn once), then
+        // the shift exactly
+        let matrix = if shifted { snapped(part.matrix).then(nudge) } else { part.matrix };
+        let moved = !is_identity(matrix);
         let sharp = resampling != Resampling::Nearest && (!same || moved);
         let placed;
         let pixels = if moved && !(sharp && part.vector.is_some()) {
-            placed = place(part.pixels, part.matrix, cw, ch, nearest);
+            placed = if shifted {
+                place_exact(part.pixels, matrix, cw, ch, nearest)
+            } else {
+                place(part.pixels, matrix, cw, ch, nearest)
+            };
             &placed
         } else {
             part.pixels
@@ -153,7 +237,7 @@ pub fn frame(
         let mode = part.blend;
         match (part.vector, sharp) {
             (Some(art), true) => {
-                let drawn = art.mapped(part.matrix.then(Affine { a: sx, d: sy, ..Affine::IDENTITY })).render(w, h);
+                let drawn = art.mapped(matrix.then(Affine { a: sx, d: sy, ..Affine::IDENTITY })).render(w, h);
                 over_raster(out, w, &drawn, part.opacity, mode);
             }
             _ if same => over_raster(out, w, pixels, part.opacity, mode),
@@ -177,9 +261,11 @@ pub fn frame(
         sheet.paste(0, 0, page.0.max(1), page.1.max(1), &paper.repeat(page.0.max(1) as usize * page.1.max(1) as usize));
         put(&Part { pixels: &sheet, vector: None, opacity: 1.0, blend: BlendMode::Normal, matrix: view }, &mut out);
     }
-    for item in parts(clip, frame, &fx, view) {
+    let mut grouped_moved = false;
+    for item in parts(clip, frame, fx, view) {
         match group_picture(&item, &like, &leaf) {
             Some((together, blend)) => {
+                grouped_moved |= holds_moved(&item);
                 let group = Part { pixels: &together, vector: None, opacity: 1.0, blend, matrix: Affine::IDENTITY };
                 put(&group, &mut out);
             }
@@ -190,7 +276,12 @@ pub fn frame(
             }
         }
     }
-    out
+    (out, any_moved || grouped_moved)
+}
+
+/// Whether a picture laid in `item` is moved, turned or scaled by its transform.
+fn holds_moved(item: &Layered<Part<'_>>) -> bool {
+    item.leaves().iter().any(|p| !is_identity(p.matrix))
 }
 
 /// One channel of `s` over `d` at `opacity`, `keep` being what is left of `d`.
@@ -339,6 +430,44 @@ mod tests {
     fn at(p: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * w + x) * 4) as usize;
         [p[i], p[i + 1], p[i + 2], p[i + 3]]
+    }
+
+    #[test]
+    fn anti_aliasing_averages_shifted_drawings_of_frames_with_moved_pictures() {
+        // the passes: the middle, then evenly round a circle 0.49 across, adding up to nothing
+        for n in [33, 17, 9] {
+            let j = jitters(n);
+            assert_eq!((j.len(), j[0]), (n, (0.0, 0.0)));
+            assert!(j[1..].iter().all(|(x, y)| ((x * x + y * y).sqrt() - 0.49).abs() < 1e-5));
+            let (sx, sy) = j.iter().fold((0.0, 0.0), |(a, b), (x, y)| (a + x, b + y));
+            assert!(sx.abs() < 1e-5 && sy.abs() < 1e-5);
+        }
+        assert_eq!(jitters(1), [(0.0, 0.0)]);
+        let mut p = Project::new("t", 40, 40, 24);
+        let clip = &mut p.scenes[0];
+        paint(&mut clip.layers[0].drawings[0].layers[0].pixels, 10, 10, 30, 30, [255, 0, 0, 255]);
+        let ids = FileIds::default();
+        let high = Antialiasing { passes: 17, always: false };
+        let draw = |clip: &Clip, aa| frame_smoothed(clip, &ids, 1, (40, 40), 40, 40, Resampling::Standard, 2048, aa);
+        // nothing moved: Automatic draws it once, as without
+        let plain = frame(clip, &ids, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        assert_eq!(draw(clip, high), plain);
+        // Always Enabled: the square's edges soften a little, its middle stays
+        let always = draw(clip, Antialiasing { passes: 17, always: true });
+        assert_ne!(always, plain);
+        assert_eq!(at(&always, 40, 20, 20), [255, 0, 0, 255]);
+        // (over the white paper: red where it covers, white where not, pink between)
+        let edge = [at(&always, 40, 9, 20)[1], at(&always, 40, 10, 20)[1]];
+        assert!(edge.iter().any(|g| *g > 0 && *g < 255), "{edge:?}");
+        // turned: its edges come out smoother than drawn once
+        clip.layers[0].drawings[0].layers[0].transform = Transform { rotation: 0.3, ..Transform::default() };
+        let once = frame(clip, &ids, 1, (40, 40), 40, 40, Resampling::Standard, 2048);
+        let smooth = draw(clip, high);
+        assert_ne!(once, smooth);
+        let partial = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| p[1] > 0 && p[1] < 255).count();
+        assert!(partial(&smooth) >= partial(&once), "{} {}", partial(&smooth), partial(&once));
+        // one pass: as without
+        assert_eq!(draw(clip, Antialiasing { passes: 1, always: true }), once);
     }
 
     #[test]

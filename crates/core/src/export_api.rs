@@ -1120,10 +1120,10 @@ impl Session {
             let at = frames::locate(&spans, n);
             let p = &st.export_prefs;
             let gif = (p.tab == ExportTab::Gif).then(|| p.gif_options());
-            (project.into_owned(), at, p.resampling, gif)
+            (project.into_owned(), at, (p.resampling, p.antialiasing()), gif)
         });
         let mut pixels = match at {
-            Some(at) => export::draw(&project, at, w, h, resampling),
+            Some(at) => export::draw(&project, at, w, h, resampling.0, resampling.1),
             None => vec![0; w as usize * h as usize * 4],
         };
         if let Some(opts) = gif {

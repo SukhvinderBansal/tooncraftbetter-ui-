@@ -18,7 +18,7 @@ use tooncraft_engine::export::gif::{GifOptions, GifWriter};
 use tooncraft_engine::export::image::{self, ImageFormat};
 use tooncraft_engine::export::movie::{Container, MovieWriter, VideoCodec};
 use tooncraft_engine::export::psd_frame::{self, PsdSettings, PsdSource};
-use tooncraft_engine::export::render::{self, Resampling};
+use tooncraft_engine::export::render::{self, Antialiasing, Resampling};
 use tooncraft_engine::export::{prores, yuv};
 use tooncraft_engine::project::{Drawing, Project};
 use tooncraft_engine::projfile::ProjectExport;
@@ -179,6 +179,16 @@ impl AaQuality {
     pub const ALL: [AaQuality; 5] =
         [AaQuality::Best, AaQuality::High, AaQuality::Medium, AaQuality::Low, AaQuality::None];
 
+    /// How many times a frame is drawn to smooth it: Best 33, High 17, Medium 9, Low and None once.
+    pub fn passes(self) -> usize {
+        match self {
+            AaQuality::Best => 33,
+            AaQuality::High => 17,
+            AaQuality::Medium => 9,
+            AaQuality::Low | AaQuality::None => 1,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             AaQuality::Best => "Best (Slowest)",
@@ -306,6 +316,17 @@ pub struct ExportPrefs {
     pub aa_mode: AaMode,
     pub drawing_sequences: bool,
     pub psd: PsdOptions,
+}
+
+impl ExportPrefs {
+    /// How the export smooths its frames: the quality's passes when its resampling is Standard
+    /// (Nearest keeps pixels crisp) or with Always Enabled; with Always Enabled whatever the frame
+    /// shows, else only frames showing something moved, turned or scaled.
+    pub fn antialiasing(&self) -> Antialiasing {
+        let always = self.aa_mode == AaMode::AlwaysEnabled;
+        let passes = if self.resampling == Resampling::Standard || always { self.aa_quality.passes() } else { 1 };
+        Antialiasing { passes, always }
+    }
 }
 
 impl Default for ExportPrefs {
@@ -629,7 +650,7 @@ pub fn psd_frames_of(project: &Project, frames: &[At], still: At, settings: PsdS
         .collect();
     let fps = frames.first().and_then(|a| project.scenes.get(a.scene)).map_or(24, |c| c.fps);
     let size = frames.first().map_or(canvas, |a| psd_size(project, a.scene));
-    let composite = draw(project, still, size.0, size.1, Resampling::Standard);
+    let composite = draw(project, still, size.0, size.1, Resampling::Standard, Antialiasing::NONE);
     with_source(project, |src| {
         psd_frame::frames_psd(&shown, src, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
     })
@@ -652,7 +673,7 @@ pub fn psd_video_of(
         .collect();
     let fps = scenes.first().and_then(|(s, _)| project.scenes.get(*s)).map_or(24, |c| c.fps);
     let size = scenes.first().map_or(canvas, |&(s, _)| psd_size(project, s));
-    let composite = draw(project, still, size.0, size.1, Resampling::Standard);
+    let composite = draw(project, still, size.0, size.1, Resampling::Standard, Antialiasing::NONE);
     with_source(project, |src| {
         psd_frame::video_psd(&shown, src, total, fps, size, settings, &composite, APP_NAME, EFFECT_CAP)
     })
@@ -675,6 +696,8 @@ pub struct ExportJob {
     height: u32,
     fps: u32,
     resampling: Resampling,
+    /// How frames are smoothed.
+    aa: Antialiasing,
     format: ImageFormat,
     quality: f32,
     output: Output,
@@ -753,19 +776,26 @@ pub fn export_size(project: &Project, export: &ProjectExport) -> (u32, u32) {
 }
 
 /// A frame of `project` drawn for an export.
-pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
+pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resampling, aa: Antialiasing) -> Vec<u8> {
     match project.scenes.get(at.scene) {
         Some(clip) => {
             let canvas = (project.width, project.height);
             let shown = project.with_symbols_at(clip, at.frame, canvas);
-            render::frame(&shown, &project.file, at.frame, canvas, width, height, resampling, EFFECT_CAP)
+            render::frame_smoothed(&shown, &project.file, at.frame, canvas, width, height, resampling, EFFECT_CAP, aa)
         }
         None => vec![0; width as usize * height as usize * 4],
     }
 }
 
 /// A drawing on its own (its layers at their opacities, the row's left out), over clear.
-fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampling: Resampling) -> Vec<u8> {
+fn draw_drawing(
+    project: &Project,
+    d: &Drawing,
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    aa: Antialiasing,
+) -> Vec<u8> {
     let mut clip = tooncraft_engine::project::Clip {
         id: 0,
         name: String::new(),
@@ -809,7 +839,8 @@ fn draw_drawing(project: &Project, d: &Drawing, width: u32, height: u32, resampl
         followed: None,
     });
     let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
-    render::frame(&clip, &project.file, 1, (project.width, project.height), width, height, resampling, EFFECT_CAP)
+    let canvas = (project.width, project.height);
+    render::frame_smoothed(&clip, &project.file, 1, canvas, width, height, resampling, EFFECT_CAP, aa)
 }
 
 /// `name` made unique among `taken` ("Name", "Name 2", ...), and taken.
@@ -1036,6 +1067,7 @@ impl ExportJob {
             height,
             fps,
             resampling: p.resampling,
+            aa: p.antialiasing(),
             format: p.image_file,
             quality: p.jpeg_quality,
             output,
@@ -1073,7 +1105,7 @@ impl ExportJob {
         let (w, h) = (self.width, self.height);
         match step {
             Step::Frame(at) => {
-                let rgba = draw(&self.project, *at, w, h, self.resampling);
+                let rgba = draw(&self.project, *at, w, h, self.resampling, self.aa);
                 let seconds = 1.0 / f64::from(self.fps.max(1));
                 if let Output::Gif(Some(gif)) = &mut self.output {
                     gif.frame(&rgba, seconds)?;
@@ -1085,7 +1117,7 @@ impl ExportJob {
                 }
             }
             Step::SequenceFrame { at, n, count } => {
-                let rgba = draw(&self.project, *at, w, h, self.resampling);
+                let rgba = draw(&self.project, *at, w, h, self.resampling, self.aa);
                 let stem = file_name(&self.result.file_name);
                 let name = numbered_name(&stem, *n, *count, self.format.extension());
                 self.picture(&rgba, &Path::new(&self.result.path).join(name))?;
@@ -1098,7 +1130,7 @@ impl ExportJob {
                     .and_then(|c| c.layers.get(*row))
                     .and_then(|r| r.drawings.get(*drawing));
                 if let Some(d) = d {
-                    let rgba = draw_drawing(&self.project, d, w, h, self.resampling);
+                    let rgba = draw_drawing(&self.project, d, w, h, self.resampling, self.aa);
                     std::fs::create_dir_all(folder)?;
                     let path = folder.join(numbered_name(stem, *n, *count, self.format.extension()));
                     self.picture(&rgba, &path)?;
@@ -1126,7 +1158,7 @@ impl ExportJob {
     /// A movie's frame `index` for the encoder: I420 (or NV12 with `interleaved`).
     pub fn video_frame(&self, index: usize, interleaved: bool) -> Option<Vec<u8>> {
         let Some(Step::Frame(at)) = self.steps.get(index) else { return None };
-        let rgba = draw(&self.project, *at, self.width, self.height, self.resampling);
+        let rgba = draw(&self.project, *at, self.width, self.height, self.resampling, self.aa);
         Some(if interleaved {
             yuv::nv12(&rgba, self.width, self.height)
         } else {
@@ -1387,6 +1419,21 @@ pub fn zip_folder(folder: &Path, out: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quality_cards_anti_aliasing_sets_the_passes_and_when_they_run() {
+        let with =
+            |q, m, r| ExportPrefs { aa_quality: q, aa_mode: m, resampling: r, ..ExportPrefs::default() }.antialiasing();
+        let (std, near) = (Resampling::Standard, Resampling::Nearest);
+        // the default: High, Automatic, Standard
+        assert_eq!(ExportPrefs::default().antialiasing(), Antialiasing { passes: 17, always: false });
+        let passes: Vec<usize> = AaQuality::ALL.iter().map(|q| with(*q, AaMode::Automatic, std).passes).collect();
+        assert_eq!(passes, [33, 17, 9, 1, 1]);
+        // Nearest keeps its pixels unless Always Enabled
+        assert_eq!(with(AaQuality::Best, AaMode::Automatic, near).passes, 1);
+        assert_eq!(with(AaQuality::Best, AaMode::Automatic, Resampling::NearestWithSharpVectors).passes, 1);
+        assert_eq!(with(AaQuality::Best, AaMode::AlwaysEnabled, near), Antialiasing { passes: 33, always: true });
+    }
 
     #[test]
     fn movies_are_sized_as_the_system_encoders_take_them() {

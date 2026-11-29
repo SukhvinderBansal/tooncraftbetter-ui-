@@ -392,7 +392,16 @@ mod tests {
         assert!(e.edit_paper_colour());
         e.set_colour(Rgba::new(0.0, 0.0, 1.0, 1.0));
         e.colour_picker_closed();
-        let draw = |e: &Editor| crate::export::draw(&e.project, At { scene: 0, frame: 1 }, 64, 48, Default::default());
+        let draw = |e: &Editor| {
+            crate::export::draw(
+                &e.project,
+                At { scene: 0, frame: 1 },
+                64,
+                48,
+                Default::default(),
+                tooncraft_engine::export::render::Antialiasing::NONE,
+            )
+        };
         let blue = draw(&e);
         assert_eq!(&blue[..4], &[0, 0, 255, 255]);
         let at = e.view().to_screen().apply(Vec2::new(5.0, 5.0));

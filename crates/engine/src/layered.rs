@@ -55,6 +55,34 @@ impl<T> Layered<T> {
         out
     }
 
+    /// The same groups and masks, each picture made by `f` from its own (back to front).
+    pub fn map<'a, U>(&'a self, f: &mut impl FnMut(&'a T) -> U) -> Layered<U> {
+        self.map_with(f)
+    }
+
+    fn map_with<'a, U>(&'a self, f: &mut dyn FnMut(&'a T) -> U) -> Layered<U> {
+        fn all<'a, T, U>(list: &'a [Layered<T>], f: &mut dyn FnMut(&'a T) -> U) -> Vec<Layered<U>> {
+            let mut out = Vec::with_capacity(list.len());
+            for item in list {
+                out.push(item.map_with(f));
+            }
+            out
+        }
+        match self {
+            Layered::One(t) => Layered::One(f(t)),
+            Layered::Masked { base, show_base, inverted, members, blend } => Layered::Masked {
+                base: all(base, f),
+                show_base: *show_base,
+                inverted: *inverted,
+                members: all(members, f),
+                blend: *blend,
+            },
+            Layered::Group { items, opacity, blend, tint } => {
+                Layered::Group { items: all(items, f), opacity: *opacity, blend: *blend, tint: *tint }
+            }
+        }
+    }
+
     fn collect<'a>(&'a self, out: &mut Vec<&'a T>) {
         match self {
             Layered::One(t) => out.push(t),
@@ -420,6 +448,39 @@ mod tests {
     use crate::groups::Group;
     use crate::mask::Masking;
     use crate::project::Project;
+
+    #[test]
+    fn a_layering_mapped_keeps_its_groups_and_masks_and_visits_pictures_back_to_front() {
+        let laid: Layered<u32> = Layered::Group {
+            items: vec![
+                Layered::One(1),
+                Layered::Masked {
+                    base: vec![Layered::One(2)],
+                    show_base: true,
+                    inverted: true,
+                    members: vec![Layered::One(3), Layered::One(4)],
+                    blend: BlendMode::Multiply,
+                },
+            ],
+            opacity: 0.5,
+            blend: BlendMode::Screen,
+            tint: Some([1.0, 0.0, 0.0]),
+        };
+        let mut seen = Vec::new();
+        let mapped = laid.map(&mut |n| {
+            seen.push(*n);
+            format!("#{n}")
+        });
+        assert_eq!(seen, [1, 2, 3, 4]);
+        let Layered::Group { items, opacity, blend, tint } = &mapped else { panic!("{mapped:?}") };
+        assert_eq!((*opacity, *blend, *tint), (0.5, BlendMode::Screen, Some([1.0, 0.0, 0.0])));
+        assert_eq!(items[0], Layered::One("#1".to_owned()));
+        let Layered::Masked { base, show_base, inverted, members, blend } = &items[1] else { panic!() };
+        assert_eq!((*show_base, *inverted, *blend), (true, true, BlendMode::Multiply));
+        assert_eq!(base, &[Layered::One("#2".to_owned())]);
+        assert_eq!(members, &[Layered::One("#3".to_owned()), Layered::One("#4".to_owned())]);
+        assert_eq!(mapped.leaves().len(), laid.leaves().len());
+    }
 
     #[test]
     fn groups_lay_their_members_straight_or_as_one_and_mask_among_themselves() {

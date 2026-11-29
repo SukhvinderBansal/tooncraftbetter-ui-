@@ -817,6 +817,18 @@ pub(crate) struct Shared {
     started: Instant,
     /// Held through each save of the project, so that saves never overlap.
     pub(crate) saving: Mutex<()>,
+    /// The slow frames seen (for the log).
+    pub(crate) slow: Mutex<SlowFrames>,
+}
+
+impl Shared {
+    /// A frame gathered as `g` (the session held for it) and then sent and drawn in `drawn`: a
+    /// slow one goes in the log (see [`SlowFrames`]).
+    pub(crate) fn frame_took(&self, g: &Gathered, drawn: std::time::Duration) {
+        if let Some(line) = self.slow.lock().look(g.took, drawn, g) {
+            log::warn!("{line}");
+        }
+    }
 }
 
 impl Shared {
@@ -856,7 +868,8 @@ impl Session {
     }
 
     /// Draws the canvas into `target` (`size` pixels) with `renderer`, over the surround colour;
-    /// the commands are returned to be submitted before the interface drawn over them.
+    /// the commands are returned to be submitted before the interface drawn over them. The session
+    /// is held only while the frame is gathered (see [`gather`]).
     pub fn render(
         &self,
         renderer: &mut Renderer,
@@ -866,9 +879,11 @@ impl Session {
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
         let time = self.shared.started.elapsed().as_secs_f32();
-        let mut st = self.shared.state.lock();
-        renderer.set_background_grid(appearance::background_grid(&st));
-        draw(&mut st.editor, renderer, device, queue, target, size, time)
+        let gathered = gather(&mut self.shared.state.lock(), time);
+        let started = Instant::now();
+        let commands = paint(&gathered, renderer, device, queue, target, size);
+        self.shared.frame_took(&gathered, started.elapsed());
+        commands
     }
 }
 
@@ -983,32 +998,174 @@ impl Session {
     }
 }
 
-/// Draws the editor's frame through its view.
-pub(crate) fn draw(
-    editor: &mut Editor,
+/// One picture of a gathered frame (see [`Gathered`]): a [`gpu::FrameLayer`] holding its pixels
+/// itself, shared with the project (the tiles' pointers, never their bytes).
+#[derive(Clone, Debug)]
+struct GatheredLayer {
+    id: u64,
+    pixels: tooncraft_engine::raster::Raster,
+    opacity: f32,
+    tint: Option<[f32; 3]>,
+    transform: [f32; 6],
+    nearest: bool,
+    blend: tooncraft_engine::brush::BlendMode,
+}
+
+/// The selection's mask in a gathered frame: its id, pixels, map, strength and the hatching's
+/// time.
+type GatheredSelection = (u64, tooncraft_engine::raster::Raster, [f32; 6], f32, f32);
+
+/// The editor's frame as the renderer draws it, gathered under the session's lock and drawn
+/// after it is let go: sending the frame's pictures to the GPU (a new drawing's whole layers, as
+/// playback or a frame change brings them) and making its commands no longer hold up the app's
+/// thread, its touches and its saves.
+#[derive(Debug)]
+pub(crate) struct Gathered {
+    canvas: (u32, u32),
+    paper: Option<[f32; 3]>,
+    paper_infinite: bool,
+    layers: Vec<tooncraft_engine::layered::Layered<GatheredLayer>>,
+    selection: Option<GatheredSelection>,
+    revision: u64,
+    view: [f32; 6],
+    surround: [f32; 4],
+    grid: Option<gpu::BackgroundGrid>,
+    /// How long gathering took, the session held.
+    pub(crate) took: std::time::Duration,
+}
+
+impl Gathered {
+    /// How many pictures the frame shows.
+    pub(crate) fn pictures(&self) -> usize {
+        self.layers.iter().map(|l| l.leaves().len()).sum()
+    }
+}
+
+/// Gathers the frame `st` shows (its view, surround and grid; the selection's hatching moved on
+/// to `time`). Quick: the session is held for it.
+pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
+    let started = Instant::now();
+    let grid = appearance::background_grid(st);
+    let editor = &mut st.editor;
+    let m = editor.shown_view();
+    let surround = Rgba::from_rgb_hex(editor.surround());
+    let frame = editor.render_frame();
+    let layers = frame
+        .layers
+        .iter()
+        .map(|item| {
+            item.map(&mut |l: &gpu::FrameLayer<'_>| GatheredLayer {
+                id: l.id,
+                pixels: l.pixels.clone(),
+                opacity: l.opacity,
+                tint: l.tint,
+                transform: l.transform,
+                nearest: l.nearest,
+                blend: l.blend,
+            })
+        })
+        .collect();
+    // the selection's hatching moves with the clock
+    let selection = frame.selection.map(|s| (s.id, s.pixels.clone(), s.transform, s.strength, time % 100_000.0));
+    Gathered {
+        canvas: frame.canvas,
+        paper: frame.paper,
+        paper_infinite: frame.paper_infinite,
+        layers,
+        selection,
+        revision: frame.revision,
+        view: [m.a, m.b, m.c, m.d, m.e, m.f],
+        surround: [surround.r, surround.g, surround.b, 1.0],
+        grid,
+        took: started.elapsed(),
+    }
+}
+
+/// Draws a gathered frame into `target` (`size` pixels) with `renderer`: the commands, to be
+/// submitted before anything drawn over them.
+pub(crate) fn paint(
+    g: &Gathered,
     renderer: &mut Renderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     target: &wgpu::TextureView,
     size: (u32, u32),
-    time: f32,
 ) -> wgpu::CommandBuffer {
-    let m = editor.shown_view();
-    let surround = Rgba::from_rgb_hex(editor.surround());
-    let mut frame = editor.render_frame();
-    // the selection's hatching moves with the clock
-    if let Some(s) = frame.selection.as_mut() {
-        s.time = time % 100_000.0;
+    let layers = g
+        .layers
+        .iter()
+        .map(|item| {
+            item.map(&mut |l: &GatheredLayer| gpu::FrameLayer {
+                id: l.id,
+                pixels: &l.pixels,
+                opacity: l.opacity,
+                tint: l.tint,
+                transform: l.transform,
+                nearest: l.nearest,
+                blend: l.blend,
+            })
+        })
+        .collect();
+    let selection = g.selection.as_ref().map(|(id, pixels, transform, strength, time)| gpu::FrameSelection {
+        id: *id,
+        pixels,
+        transform: *transform,
+        strength: *strength,
+        time: *time,
+    });
+    let frame = gpu::Frame {
+        canvas: g.canvas,
+        paper: g.paper,
+        paper_infinite: g.paper_infinite,
+        layers,
+        selection,
+        revision: g.revision,
+    };
+    renderer.set_background_grid(g.grid);
+    renderer.render(device, queue, &frame, target, size, g.view, g.surround)
+}
+
+/// A frame slower than this (gathered and drawn) goes in the log, with what it held.
+pub(crate) const SLOW_FRAME: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How many slow frames go in the log one by one; after them each 50th.
+const SLOW_FRAMES_TOLD: u64 = 20;
+
+/// The slow frames seen, to tell the log of them without filling it.
+#[derive(Debug, Default)]
+pub(crate) struct SlowFrames {
+    seen: u64,
+}
+
+impl SlowFrames {
+    /// A frame that held the session `held` to be gathered and took `drawn` more to be sent and
+    /// drawn: the line for the log when it is slow and its turn to be told (see
+    /// [`SLOW_FRAMES_TOLD`]).
+    pub(crate) fn look(
+        &mut self,
+        held: std::time::Duration,
+        drawn: std::time::Duration,
+        g: &Gathered,
+    ) -> Option<String> {
+        if held + drawn < SLOW_FRAME {
+            return None;
+        }
+        self.seen += 1;
+        if self.seen > SLOW_FRAMES_TOLD && !self.seen.is_multiple_of(50) {
+            return None;
+        }
+        Some(format!(
+            "slow frame ({} so far): {} ms, {} ms of it holding the session to gather it, {} ms sending and drawing; \
+             {} pictures on a {}×{} canvas",
+            self.seen,
+            (held + drawn).as_millis(),
+            held.as_millis(),
+            drawn.as_millis(),
+            g.pictures(),
+            g.canvas.0,
+            g.canvas.1
+        ))
     }
-    renderer.render(
-        device,
-        queue,
-        &frame,
-        target,
-        size,
-        [m.a, m.b, m.c, m.d, m.e, m.f],
-        [surround.r, surround.g, surround.b, 1.0],
-    )
 }
 
 /// The least a line must be to reach the system's log (without one the logger lets nothing through).
@@ -1084,6 +1241,7 @@ impl Session {
                 wake: Condvar::new(),
                 started: Instant::now(),
                 saving: Mutex::new(()),
+                slow: Mutex::new(SlowFrames::default()),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -2094,6 +2252,9 @@ impl Session {
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
+
+#[cfg(test)]
+mod frame_tests;
 
 #[cfg(test)]
 mod tests {

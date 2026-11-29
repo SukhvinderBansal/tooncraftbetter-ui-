@@ -1059,8 +1059,8 @@ impl Editor {
     /// The trash tapped, as Settings' Quick Layer Delete Button says. Delete Animation Layer: the
     /// selected row and the rows selected beside it. Delete Drawing Layer: the selected effect,
     /// else (with a selection) the selected layer's pixels inside it, else the selected layer and
-    /// the layers selected beside it, never a piece of sound; a drawing's last layer takes the
-    /// drawing with it.
+    /// the layers selected beside it, never a piece of sound; a drawing's last layer leaves the
+    /// drawing where it is, empty.
     pub fn trash(&mut self, properties: Option<bool>) -> bool {
         if self.quick_delete_rows {
             let row = self.layer;
@@ -1081,14 +1081,43 @@ impl Editor {
     }
 
     /// The selected layer of the current drawing and those selected beside it; when they are all
-    /// its layers, the drawing.
+    /// its layers, the drawing stays on its frames, empty (a drawing always holds a layer here: a
+    /// fresh empty one takes their place).
     fn delete_chosen_layers(&mut self) -> bool {
         let i = self.selected_drawing_layer();
         let Some(layer) = self.current_drawing().and_then(|d| d.layers.get(i)) else { return false };
         if layer.is_audio() {
             return false;
         }
-        self.delete_chosen(super::LayerList::DrawingLayers, i) || self.delete_drawing()
+        self.delete_chosen(super::LayerList::DrawingLayers, i) || self.empty_current_drawing()
+    }
+
+    /// Every layer of the current drawing deleted, a fresh empty layer in their place (nothing done
+    /// when it holds only such a layer already). One undo step.
+    fn empty_current_drawing(&mut self) -> bool {
+        self.step(|e| {
+            let bare = |l: &tooncraft_engine::project::DrawingLayer| {
+                l.pixels.is_clear()
+                    && l.vector.is_none()
+                    && l.path.is_none()
+                    && l.text.is_none()
+                    && l.symbol.is_none()
+                    && l.audio.is_none()
+                    && l.group.is_none()
+                    && l.effects.is_empty()
+            };
+            match e.current_drawing() {
+                None => return false,
+                Some(d) if d.layers.len() == 1 && d.layers.iter().all(bare) => return false,
+                Some(_) => {}
+            }
+            let layer = e.project.new_drawing_layer("Layer 1");
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers = vec![layer];
+            e.drawing_layer = 0;
+            e.clear_secondary_in_step();
+            true
+        })
     }
 }
 
@@ -1267,19 +1296,29 @@ mod tests {
     }
 
     #[test]
-    fn the_trash_deletes_the_selected_effect_where_the_panel_shows_it_else_the_drawing() {
+    fn the_trash_deletes_the_selected_effect_where_the_panel_shows_it_else_the_layer() {
         let mut e = editor();
         e.add_effect(true, effects::GAUSSIAN_BLUR);
         assert!(e.trash_shown(Some(true)));
-        // the panel shut or on the other tab: the drawing goes
+        // the panel shut or on the other tab: the layer goes
         assert_eq!(e.trash_effect(None), None);
         assert_eq!(e.trash_effect(Some(false)), None);
         assert!(e.trash(Some(true)));
         assert!(e.effects(true).is_empty());
-        assert!(e.current_drawing().is_some());
-        assert!(e.trash(Some(true)));
-        assert!(e.current_drawing().is_none());
-        assert!(!e.trash_shown(None));
+        let drawing = e.current_drawing().map(|d| (d.id, d.layers[0].id));
+        assert!(drawing.is_some());
+        // the drawing's last layer: the drawing stays where it is, empty (a fresh layer in it)
+        e.add_effect(false, effects::GAUSSIAN_BLUR);
+        assert!(e.trash(None));
+        let now = e.current_drawing().map(|d| (d.id, d.layers.len(), d.layers[0].id, d.layers[0].effects.len()));
+        assert!(now.is_some_and(|(id, n, layer, fx)| Some(id) == drawing.map(|d| d.0)
+            && n == 1
+            && Some(layer) != drawing.map(|d| d.1)
+            && fx == 0));
+        // nothing more to take: no further step
+        assert!(!e.trash(None));
+        e.undo();
+        assert_eq!(e.current_drawing().map(|d| d.layers[0].effects.len()), Some(1));
     }
 
     #[test]
@@ -1300,7 +1339,8 @@ mod tests {
         assert!(!after.contains(&before[top]));
         e.undo();
         assert_eq!(names(&e).unwrap_or_default(), before);
-        // with another layer selected beside it, both go in one step; the last layer takes the drawing
+        // with another layer selected beside it, both go in one step; the last layer leaves the
+        // drawing empty
         let chosen = e.selected_drawing_layer();
         let other = e
             .current_drawing()
@@ -1310,10 +1350,14 @@ mod tests {
         e.swipe_entry(LayerList::DrawingLayers, other);
         assert!(e.trash(None));
         assert_eq!(names(&e).unwrap_or_default().len(), 1);
+        // the last one, drawn on: a fresh empty layer in its place, the drawing kept
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+            l.pixels.paste(1, 1, 1, 1, &[0, 0, 0, 255]);
+        }
         assert!(e.trash(None));
-        assert!(e.current_drawing().is_none());
+        assert!(e.current_drawing().is_some_and(|d| d.layers.len() == 1 && d.layers[0].pixels.is_clear()));
         e.undo();
-        assert_eq!(names(&e).unwrap_or_default().len(), 1);
+        assert!(e.current_drawing().is_some_and(|d| d.layers.len() == 1 && !d.layers[0].pixels.is_clear()));
         // Delete Animation Layer: the selected row and those beside it, never the last one
         e.set_quick_delete_rows(true);
         assert!(!e.trash_shown(None));
@@ -1347,9 +1391,9 @@ mod tests {
         assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
         assert!(e.effects(false).is_empty());
         assert!(e.current_drawing().is_some());
-        // nothing selected left: the drawing (its only layer) goes
-        assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
-        assert!(e.current_drawing().is_none());
+        // nothing selected left, its only layer empty: nothing more to take, the drawing stays
+        assert!(!crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
+        assert!(e.current_drawing().is_some());
     }
 
     #[test]

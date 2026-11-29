@@ -34,6 +34,17 @@ pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The most bytes of layer textures kept on the GPU at once (the least recently drawn go first).
 pub const LAYER_BUDGET: u64 = 256 << 20;
 
+/// A readback asks for at most this many bytes of buffer at once (and never more than the device
+/// takes): a bigger rectangle is read in bands of rows.
+pub const READBACK_BAND: u64 = 64 << 20;
+
+/// A wait on the GPU is this long at most at a time; between, whether the device was lost is
+/// looked at (see [`wait_for`]).
+pub const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The longest a wait on the GPU goes on before it gives up.
+pub const WAIT_LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// A device to draw with, and what it has been through.
 #[derive(Clone, Debug)]
 pub struct Gpu {
@@ -1532,55 +1543,114 @@ pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32)
     read_texture_rect(gpu, texture, (0, 0), (width, height))
 }
 
-/// Reads `size` pixels of a texture's first level from `origin`, as [`read_texture`] does.
+/// Reads `size` pixels of a texture's first level from `origin`, as [`read_texture`] does: in bands
+/// of rows within [`READBACK_BAND`] and the device's `max_buffer_size`, each waited for in slices
+/// (see [`wait_for`]).
 pub fn read_texture_rect(
     gpu: &Gpu,
     texture: &wgpu::Texture,
     origin: (u32, u32),
-    (width, height): (u32, u32),
+    size: (u32, u32),
 ) -> Result<Vec<u8>, String> {
+    let band = READBACK_BAND.min(gpu.device.limits().max_buffer_size);
+    read_texture_in_bands(gpu, texture, origin, size, band).map(|(px, _)| px)
+}
+
+/// [`read_texture_rect`] with each band's buffer at most `band` bytes: the pixels, and how many
+/// bands they were read in. Refused when one row is more than a band holds, and when the GPU
+/// doesn't finish (lost, or past [`WAIT_LONGEST`]).
+pub fn read_texture_in_bands(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    origin: (u32, u32),
+    (width, height): (u32, u32),
+    band: u64,
+) -> Result<(Vec<u8>, u32), String> {
     let row = width as usize * 4;
     let padded = row.div_ceil(256) * 256;
-    let size = (padded * height as usize) as u64;
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d { x: origin.0, y: origin.1, z: 0 },
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded as u32),
-                rows_per_image: Some(height),
-            },
-        },
-        extent(width, height),
-    );
-    gpu.queue.submit([encoder.finish()]);
-    let (tx, rx) = mpsc::channel();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let view = buffer.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
-    let mut out = Vec::with_capacity(row * height as usize);
-    for chunk in view.chunks(padded.max(1)) {
-        out.extend_from_slice(chunk.get(..row).unwrap_or(chunk));
+    let rows = (band / padded.max(1) as u64).min(u64::from(height.max(1))) as u32;
+    if rows == 0 {
+        return Err(format!("a row of {width} pixels needs more than a readback of {band} bytes holds"));
     }
-    drop(view);
-    buffer.unmap();
-    Ok(out)
+    let mut out = Vec::with_capacity(row * height as usize);
+    let mut bands = 0;
+    let mut y = 0;
+    while y < height {
+        let h = rows.min(height - y);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (padded * h as usize) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: origin.0, y: origin.1 + y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded as u32),
+                    rows_per_image: Some(h),
+                },
+            },
+            extent(width, h),
+        );
+        let done = gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        wait_for(&gpu.device, done, WAIT_LONGEST, || gpu.watch.is_lost())?;
+        rx.recv_timeout(WAIT_SLICE).map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let view = buffer.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
+        for chunk in view.chunks(padded.max(1)) {
+            out.extend_from_slice(chunk.get(..row).unwrap_or(chunk));
+        }
+        drop(view);
+        buffer.unmap();
+        bands += 1;
+        y += h;
+    }
+    Ok((out, bands))
+}
+
+/// Waits for the GPU to finish submission `done`, [`WAIT_SLICE`] at a time, looking between slices
+/// whether the device was `lost`; gives up past `longest` or when it was. A device lost in the
+/// middle of a wait (which wgpu may answer with a panic) is an error, never a panic. How many
+/// slices it took.
+pub fn wait_for(
+    device: &wgpu::Device,
+    done: wgpu::SubmissionIndex,
+    longest: std::time::Duration,
+    lost: impl Fn() -> bool,
+) -> Result<u32, String> {
+    let started = std::time::Instant::now();
+    let mut slices = 0;
+    loop {
+        slices += 1;
+        let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            device.poll(wgpu::PollType::Wait { submission_index: Some(done.clone()), timeout: Some(WAIT_SLICE) })
+        }));
+        match poll {
+            Ok(Ok(_)) => return Ok(slices),
+            Ok(Err(wgpu::PollError::Timeout)) => {}
+            Ok(Err(e)) => return Err(e.to_string()),
+            Err(_) => return Err("the GPU device was lost while it was waited for".into()),
+        }
+        if lost() {
+            return Err("the GPU device was lost".into());
+        }
+        if started.elapsed() >= longest {
+            return Err(format!("the GPU didn't finish within {} ms", longest.as_millis()));
+        }
+    }
 }
 
 #[cfg(test)]

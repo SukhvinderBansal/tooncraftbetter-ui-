@@ -1,0 +1,322 @@
+# Test builds, run by hand (Actions › Release › Run workflow, or
+# `gh workflow run release.yml --ref main [-f macos=true]`): builds the chosen commit and keeps
+# these as the run's artifacts for a week, releasing nothing:
+#
+#   tooncraft-test-<date>-<commit>-android-arm64.apk     64-bit ARM tablets (the release build)
+#   tooncraft-test-<date>-<commit>-windows-x64.zip       ToonCraft\tooncraft.exe with the licences,
+#                                                        NOTICE and ATTRIBUTION.md
+#   tooncraft-test-<date>-<commit>-linux-x86_64.tar.gz   the same for Linux (glibc 2.35 or newer)
+#   tooncraft-test-<date>-<commit>-macos-arm64.zip       ToonCraft.app for Apple silicon, ad hoc
+#                                                        signed; only when asked for (macos: true)
+#
+# No secrets: the APK is signed with a throwaway key made in the run. It installs beside a debug
+# build (a different package), but each run's key is new, so an earlier test build has to be
+# uninstalled first, its projects with it.
+#
+# Minutes: a private repository pays for each one, Windows' twice and macOS' ten times over; so
+# the Mac is off by default, each platform can be left out, and Rust and Gradle are cached.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: Android APK (arm64)
+        type: boolean
+        default: true
+      windows:
+        description: Windows x64
+        type: boolean
+        default: true
+      linux:
+        description: Linux x86_64
+        type: boolean
+        default: true
+      macos:
+        description: macOS, Apple silicon (10x the minutes)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_VERSION: "1.99.0"
+  NDK_VERSION: "29.0.14206865"
+
+jobs:
+  apk:
+    name: Android (arm64 APK)
+    if: ${{ inputs.android }}
+    runs-on: ubuntu-24.04
+    # a cold build (no cache yet) takes the longest; this only stops one that hangs
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: name
+        name: Name
+        run: echo "stem=tooncraft-test-$(git log -1 --format=%cs)-${GITHUB_SHA::7}" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+          cache-on-failure: true
+
+      - name: Install cargo-ndk and the Android NDK
+        run: |
+          cargo install cargo-ndk --version "^4" --locked
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >>"$GITHUB_ENV"
+
+      # app/build.gradle.kts signs a release build with the key TOONCRAFT_KEYSTORE names
+      - name: Throwaway signing key
+        run: |
+          pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$pass"
+          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/test.p12" -storetype PKCS12 \
+            -storepass "$pass" -keypass "$pass" -alias test -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=ToonCraft test build"
+          {
+            echo "TOONCRAFT_KEYSTORE=$RUNNER_TEMP/test.p12"
+            echo "TOONCRAFT_KEYSTORE_PASSWORD=$pass"
+            echo "TOONCRAFT_KEY_ALIAS=test"
+            echo "TOONCRAFT_KEY_PASSWORD=$pass"
+          } >>"$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleRelease -Ptooncraft.abis=arm64-v8a
+
+      - name: APK
+        env:
+          STEM: ${{ steps.name.outputs.stem }}
+        run: |
+          mkdir -p dist
+          apk="dist/$STEM-android-arm64.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          apksigner="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner"
+          certs="$("$apksigner" verify --print-certs "$apk")"
+          {
+            echo "**$(basename "$apk")** ($(du -h "$apk" | cut -f1)), io.github.artcraftandroid.tooncraft"
+            echo
+            grep -E "certificate (DN|SHA-256)" <<<"$certs" | sed 's/^/    /'
+            echo
+            echo "A throwaway key: over an earlier test build, \`adb uninstall io.github.artcraftandroid.tooncraft\` first."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.stem }}-android-arm64
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/test.p12"
+
+  windows:
+    name: Windows (x64)
+    if: ${{ inputs.windows }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: name
+        name: Name
+        run: echo "stem=tooncraft-test-$(git log -1 --format=%cs)-${GITHUB_SHA::7}" >>"$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-x64
+          cache-on-failure: true
+
+      # the C runtime linked in (for the target only, not build scripts), so the .exe runs without
+      # the Visual C++ runtime installed
+      - name: Build
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p tooncraft-desktop --target x86_64-pc-windows-msvc
+
+      - name: Zip
+        shell: pwsh
+        env:
+          STEM: ${{ steps.name.outputs.stem }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target/x86_64-pc-windows-msvc/release/tooncraft.exe'
+          if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains('VCRUNTIME140.dll')) {
+            throw 'tooncraft.exe needs VCRUNTIME140.dll: the C runtime should be linked in'
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'stage/ToonCraft'
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item $exe, LICENSE-MIT, LICENSE-APACHE, NOTICE, ATTRIBUTION.md -Destination $stage
+          $zip = Join-Path $PWD "dist/$env:STEM-windows-x64.zip"
+          # entries under ToonCraft/, as the zips made by hand have them
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, 'Optimal', $true)
+          $size = '{0:N1} MB' -f ((Get-Item $zip).Length / 1MB)
+          "**$(Split-Path $zip -Leaf)** ($size)" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.stem }}-windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  linux:
+    name: Linux (x86_64)
+    if: ${{ inputs.linux }}
+    # an older Ubuntu, so the binary runs on any distro with glibc 2.35 or newer
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: name
+        name: Name
+        run: echo "stem=tooncraft-test-$(git log -1 --format=%cs)-${GITHUB_SHA::7}" >>"$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-x86_64
+          cache-on-failure: true
+
+      # sound (cpal) links ALSA
+      - name: ALSA headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev >/dev/null
+
+      - name: Build
+        run: cargo build --release --locked -p tooncraft-desktop
+
+      - name: Pack
+        env:
+          STEM: ${{ steps.name.outputs.stem }}
+        run: |
+          stage="$RUNNER_TEMP/stage/ToonCraft"
+          mkdir -p "$stage" dist
+          install -m755 target/release/tooncraft "$stage/tooncraft"
+          strip "$stage/tooncraft"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md "$stage/"
+          tar -C "$RUNNER_TEMP/stage" -czf "dist/$STEM-linux-x86_64.tar.gz" ToonCraft
+          {
+            echo "**$STEM-linux-x86_64.tar.gz** ($(du -h "dist/$STEM-linux-x86_64.tar.gz" | cut -f1))"
+            echo
+            echo "Needs Vulkan, ALSA (libasound2) and, for movies and sounds, ffmpeg on the PATH."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.stem }}-linux-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  macos:
+    name: macOS (Apple silicon)
+    if: ${{ inputs.macos }}
+    runs-on: macos-15
+    timeout-minutes: 50
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: name
+        name: Name
+        run: echo "stem=tooncraft-test-$(git log -1 --format=%cs)-${GITHUB_SHA::7}" >>"$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-arm64
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo build --release --locked -p tooncraft-desktop
+
+      - name: Pack
+        env:
+          STEM: ${{ steps.name.outputs.stem }}
+        run: |
+          version="$(sed -n 's/^tooncraft\.version=//p' android/gradle.properties | tr -d '\r')"
+          app="$RUNNER_TEMP/ToonCraft.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
+          cp target/release/tooncraft "$app/Contents/MacOS/tooncraft"
+          strip -x "$app/Contents/MacOS/tooncraft"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md "$app/Contents/Resources/"
+          cat >"$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>ToonCraft</string>
+            <key>CFBundleDisplayName</key><string>ToonCraft</string>
+            <key>CFBundleIdentifier</key><string>io.github.artcraftandroid.tooncraft</string>
+            <key>CFBundleExecutable</key><string>tooncraft</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
+            <key>CFBundleVersion</key><string>${version%%-*}</string>
+            <key>LSMinimumSystemVersion</key><string>${MACOSX_DEPLOYMENT_TARGET}</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSMicrophoneUsageDescription</key><string>ToonCraft records sound from the microphone when you ask it to.</string>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$app/Contents/Info.plist"
+          # ad hoc: an Apple silicon Mac runs nothing unsigned
+          codesign --force --sign - "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" "dist/$STEM-macos-arm64.zip"
+          {
+            echo "**$STEM-macos-arm64.zip** ($(du -h "dist/$STEM-macos-arm64.zip" | cut -f1))"
+            echo
+            echo "Ad hoc signed: open it once by System Settings › Privacy & Security › Open Anyway (or \`xattr -dr com.apple.quarantine ToonCraft.app\`). Movies and sounds need ffmpeg on the PATH."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.stem }}-macos-arm64
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

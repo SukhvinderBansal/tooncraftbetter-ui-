@@ -3,7 +3,7 @@
 //! and Export; then the progress overlay while the job runs, and the save dialog for what it made
 //! (with an alert when it goes nowhere). What each row shows and does is the core's.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -109,32 +109,20 @@ fn work_folder() -> PathBuf {
     dir
 }
 
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let target = to.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_folder(&e.path(), &target)?;
-        } else {
-            std::fs::copy(e.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
-/// Asks where to save what was made and copies it there; false when the dialog was closed.
+/// Asks where to save what was made and copies it there (a sequence's folder zipped, as one file);
+/// false when the dialog was closed.
 fn save(made: &ExportResult) -> Result<bool, String> {
-    if made.folder {
-        let Some(dir) = rfd::FileDialog::new().set_title("Save Export").pick_folder() else { return Ok(false) };
-        copy_folder(Path::new(&made.path), &dir.join(&made.file_name)).map_err(|e| e.to_string())?;
+    let (from, name) = if made.folder {
+        let zip = format!("{}.zip", made.path);
+        tooncraft_core::zip_folder(made.path.clone(), zip.clone()).map_err(|e| e.to_string())?;
+        (zip, format!("{}.zip", made.file_name))
     } else {
-        let Some(to) = rfd::FileDialog::new().set_title("Save Export").set_file_name(&made.file_name).save_file()
-        else {
-            return Ok(false);
-        };
-        std::fs::copy(&made.path, to).map_err(|e| e.to_string())?;
-    }
+        (made.path.clone(), made.file_name.clone())
+    };
+    let Some(to) = rfd::FileDialog::new().set_title("Save Export").set_file_name(&name).save_file() else {
+        return Ok(false);
+    };
+    std::fs::copy(&from, to).map_err(|e| e.to_string())?;
     Ok(true)
 }
 

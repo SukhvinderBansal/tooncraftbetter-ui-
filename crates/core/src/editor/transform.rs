@@ -1747,16 +1747,49 @@ impl Editor {
         self.xf.select_on_canvas = on;
     }
 
-    /// A tap of the transform tool at screen point `at`, off its box: the top shown layer with
-    /// something drawn there is selected, with its row (nothing changes where nothing is drawn).
+    /// A tap of the transform tool at screen point `at`, off its box: the top shown layer whose
+    /// box takes in the point is selected, with its row (nothing changes outside every box).
     fn pick_layer_at(&mut self, at: Vec2) {
-        let Some(clip) = self.clip() else { return };
-        let Some((_, row, index)) = self.layer_under(clip, at) else { return };
+        let Some((row, index)) = self.layer_boxed_at(at) else { return };
         if row == self.layer && index == self.selected_drawing_layer() {
             return;
         }
         self.select_layer(row);
         self.select_drawing_layer(index);
+    }
+
+    /// The shown layer whose box (its content's bounds, where its transforms put them) holds
+    /// screen point `at`, the top one first, with its row and place: a tap between a layer's
+    /// strokes, inside its box, picks it too.
+    fn layer_boxed_at(&self, at: Vec2) -> Option<(usize, usize)> {
+        let clip = self.clip()?;
+        let p = self.view.to_screen().inverse()?.apply(at);
+        let times = clip.row_times(self.frame);
+        let mut cache = HashMap::new();
+        for (r, (row, time)) in clip.layers.iter().zip(&times).enumerate() {
+            let Some(time) = time.as_ref() else { continue };
+            if groups::hidden_by(&clip.layers, r, |x| !x.visible) {
+                continue;
+            }
+            let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+            let local = i64::from(time.frame) - i64::from(d.start);
+            for (i, l) in d.layers.iter().enumerate() {
+                if l.is_group() || groups::hidden_by(&d.layers, i, |x: &DrawingLayer| !x.visible) {
+                    continue;
+                }
+                let b = content_bounds(&mut cache, l);
+                if b.is_empty() {
+                    continue;
+                }
+                let world = self.effects.world(row, l, time, local, clip.fps, self.effects_shown());
+                let Some(back) = world.inverse() else { continue };
+                let q = back.apply(p);
+                if q.x >= b.x0 as f32 && q.x <= b.x1 as f32 && q.y >= b.y0 as f32 && q.y <= b.y1 as f32 {
+                    return Some((r, i));
+                }
+            }
+        }
+        None
     }
 
     /// The transform the press makes of the layer at screen point `at`.
@@ -2672,6 +2705,35 @@ mod tests {
         e.set_select_on_canvas(false);
         tap(&mut e, Vec2::new(130.0, 50.0));
         assert_eq!(e.selected_drawing_layer(), 2);
+    }
+
+    #[test]
+    fn a_tap_inside_another_layers_box_picks_it_where_it_has_no_ink() {
+        let tap = |e: &mut Editor, at: Vec2| {
+            assert!(e.stroke_begin(at, 1.0));
+            e.stroke_end();
+        };
+        let mut e = editor();
+        // the bottom layer: its square at 40..60 and a dot at 90..92, so its box is 40..92
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+            l.pixels.paste(90, 90, 2, 2, &[0, 0, 0, 255].repeat(4));
+        }
+        // a layer above with a red square at 120..140, selected
+        assert!(e.add_drawing_layer());
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+            l.pixels.paste(120, 40, 20, 20, &[255, 0, 0, 255].repeat(400));
+            l.settle_pivot();
+        }
+        e.tap_tool(Tool::Pointer);
+        assert_eq!(e.selected_drawing_layer(), 0);
+        // between the square and the dot, nothing drawn there: inside the bottom layer's box
+        tap(&mut e, Vec2::new(75.0, 75.0));
+        assert_eq!(e.selected_drawing_layer(), 1);
+        // back on the red one; then just outside the bottom layer's box: nothing changes
+        tap(&mut e, Vec2::new(130.0, 50.0));
+        assert_eq!(e.selected_drawing_layer(), 0);
+        tap(&mut e, Vec2::new(95.0, 95.0));
+        assert_eq!(e.selected_drawing_layer(), 0);
     }
 
     #[test]

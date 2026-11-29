@@ -4107,8 +4107,8 @@ impl Editor {
         })
     }
 
-    /// The scenes popover's Duplicate: a copy of scene `index` ("<its name> Copy", everything in it
-    /// new) right after it, the open scene staying open. One undo step.
+    /// The scenes popover's Duplicate: a copy of scene `index` (under the same name, everything in
+    /// it new) right after it, the open scene staying open. One undo step.
     pub fn duplicate_scene(&mut self, index: usize) -> bool {
         let open = self.scene;
         self.step(|e| {

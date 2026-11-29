@@ -310,10 +310,11 @@ mod tests {
         assert!(!e.list_press(LayerList::Scenes, 0, Vec2::new(300.0 - 2.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 1.0));
         assert_eq!(e.take_swipe_outcome(), Some(SwipeOutcome::RenameScene { index: 0 }));
         assert_eq!(e.take_swipe_outcome(), None);
-        // Duplicate: the copy right after it, the open scene (Intro) staying open
+        // Duplicate: the copy right after it under the same name, the open scene (Intro) staying open
         swipe_left(&mut e, LayerList::Scenes, 0, 150.0, 2.0);
         assert!(!e.list_press(LayerList::Scenes, 0, Vec2::new(300.0 - 1.5 * SWIPE_BUTTON, 10.0), 300.0, 400.0, 3.0));
-        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Scene 1 Copy".to_owned(), "Intro".to_owned()]);
+        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Scene 1".to_owned(), "Intro".to_owned()]);
+        assert_ne!(e.project.scenes[0].id, e.project.scenes[1].id);
         assert_eq!(e.scenes().1, 2);
         // a scene held and dragged to the top moves there; the open one stays open
         assert!(e.list_press(LayerList::Scenes, 2, Vec2::new(150.0, 125.0), 300.0, 400.0, 4.0));
@@ -321,12 +322,12 @@ mod tests {
         e.list_move(Vec2::new(150.0, 60.0), 4.7);
         e.list_move(Vec2::new(150.0, 5.0), 4.8);
         e.list_release(4.9);
-        assert_eq!(names(&e), vec!["Intro".to_owned(), "Scene 1".to_owned(), "Scene 1 Copy".to_owned()]);
+        assert_eq!(names(&e), vec!["Intro".to_owned(), "Scene 1".to_owned(), "Scene 1".to_owned()]);
         assert_eq!(e.scenes().1, 0);
         // Delete the open one: the one in its place opens; one undo step brings it back, open
         swipe_left(&mut e, LayerList::Scenes, 0, 150.0, 6.0);
         assert!(!e.list_press(LayerList::Scenes, 0, Vec2::new(299.0, 10.0), 300.0, 400.0, 7.0));
-        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Scene 1 Copy".to_owned()]);
+        assert_eq!(names(&e), vec!["Scene 1".to_owned(), "Scene 1".to_owned()]);
         assert_eq!(e.scenes().1, 0);
         e.undo();
         assert_eq!(names(&e)[0], "Intro");

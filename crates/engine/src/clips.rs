@@ -173,11 +173,13 @@ impl Project {
         Some(new)
     }
 
-    /// A copy of scene `index` named "<its name> Copy", everything in it with new ids, listed right
-    /// after it. The copy's place.
+    /// A copy of scene `index` under the same name (a scene's copy takes no " Copy"), everything in
+    /// it with new ids, listed right after it. The copy's place.
     pub fn duplicate_scene(&mut self, index: usize) -> Option<usize> {
         let mut copy = self.scenes.get(index)?.clone();
+        let name = copy.name.clone();
         self.renew_clip(&mut copy);
+        copy.name = name;
         self.scenes.insert(index + 1, copy);
         Some(index + 1)
     }

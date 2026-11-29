@@ -570,9 +570,10 @@ mod tests {
         Value::Text(s.to_owned())
     }
 
-    /// A key like the project file's: a UUID-shaped string.
+    /// A key like the project file's: a UUID-shaped string (worked out in 64 bits, which a 32-bit
+    /// build's `usize` overflowed).
     fn key(i: usize) -> String {
-        format!("{:08X}-0000-4000-8000-{:012X}", (i * 2_654_435_761) % 0xFFFF_FFFF, i)
+        format!("{:08X}-0000-4000-8000-{:012X}", (i as u64 * 2_654_435_761) % 0xFFFF_FFFF, i)
     }
 
     #[test]

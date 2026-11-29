@@ -69,8 +69,10 @@ fn main() {
     if snapshot {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     } else {
-        // the app's own runs keep their log beside the projects (a crash's last lines with it)
-        logfile::start(&projects_folder().with_file_name("tooncraft.log"));
+        // the app's own runs keep their log beside the projects (a crash's last lines with it),
+        // with how the run before ended and the GPU start record
+        logfile::start(&app_folder().join(tooncraft_core::applog::LOG_FILE));
+        tooncraft_core::applog::log_kept_in(&app_folder());
     }
     log::info!("ToonCraft {} (core {})", env!("TOONCRAFT_VERSION"), tooncraft_core::core_version());
     if snapshot {
@@ -99,9 +101,16 @@ fn main() {
         screen: None,
         ui: ui::UiState::default(),
     };
-    if let Err(e) = event_loop.run_app(&mut app) {
-        log::error!("the window's event loop stopped: {e}");
+    match event_loop.run_app(&mut app) {
+        // (the next run's log can tell the app closed as it should)
+        Ok(()) => tooncraft_core::applog::log_app_closed(),
+        Err(e) => log::error!("the window's event loop stopped: {e}"),
     }
+}
+
+/// The app's folder: the projects, the brushes, the settings and the log are in it.
+fn app_folder() -> PathBuf {
+    projects_folder().parent().map(std::path::Path::to_path_buf).unwrap_or_default()
 }
 
 /// The projects' folder: in the user's application data folder.
@@ -245,6 +254,12 @@ impl App {
         }
     }
 
+    /// Help's Share Log (the projects screen's Help card, or the editor menu's): the log saved
+    /// where the person picks and shown in its folder; what to say if it couldn't be.
+    fn share_log(&self) -> Option<String> {
+        logfile::share(&app_folder()).err()
+    }
+
     /// Back to the projects screen: the project is saved and let go of first.
     fn show_projects(&mut self) {
         if let Some(session) = &self.session
@@ -289,6 +304,8 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        // the computer, at the top of the log (the screen the window is on)
+        tooncraft_core::applog::log_device(logfile::device_facts(&window));
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
         let session = Session::new();
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
@@ -403,6 +420,12 @@ impl ApplicationHandler for App {
                             std::time::Instant::now() + std::time::Duration::from_millis(16),
                         ));
                     }
+                    if std::mem::take(&mut self.projects.share_log) {
+                        self.projects.message = self.share_log();
+                        if let Some(screen) = self.screen.as_ref() {
+                            screen.window.request_redraw();
+                        }
+                    }
                     if let Some(path) = picked
                         && self.open(&path)
                         && let Some(screen) = self.screen.as_ref()
@@ -446,6 +469,12 @@ impl ApplicationHandler for App {
                     || videos
                 {
                     screen.window.request_redraw();
+                }
+                if std::mem::take(&mut self.ui.share_log) {
+                    self.ui.log_trouble = self.share_log();
+                    if let Some(screen) = self.screen.as_ref() {
+                        screen.window.request_redraw();
+                    }
                 }
                 if std::mem::take(&mut self.ui.to_projects) {
                     self.show_projects();

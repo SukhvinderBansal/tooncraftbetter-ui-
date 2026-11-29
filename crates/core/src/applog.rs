@@ -9,6 +9,20 @@
 //! Also the app thread's watch ([`ThreadWatch`]): when the interface's thread has kept a question
 //! waiting [`WATCH_STALL_MS`], the log says so with where it was, and how long it was gone once it
 //! answers. A log sent after the system closed the app as not responding then says why.
+//!
+//! Each run's log tells the device first ([`log_device`]), then how the run before ended
+//! ([`run_end`]; on Android also as the system says, [`tell_last_runs`]); the window's GPU keeps a
+//! record of how far its start got ([`GPU_START_RECORD`]). Help's Share Log hands both runs' logs
+//! on as one text file (see [`share`]).
+
+mod runs;
+pub mod share;
+
+pub use runs::{
+    CLOSED, CRASHED, DeviceFacts, GPU_START_RECORD, GpuStart, RECORD_LEFT, REOPENED, RUN_BEFORE, RunExit, SYSTEM_SAYS,
+    device_lines, gpu_start, log_app_closed, log_app_reopened, log_crash, log_device, run_end, tell_last_runs,
+};
+pub use share::{SHARED_LOG_FILE, share_log_failed, shared_log, shared_log_name, write_log_to_share, write_shared_log};
 
 use std::fs::File;
 use std::io::Write;
@@ -68,6 +82,26 @@ impl LogFile {
 /// The file the log goes to as well, once its folder is named.
 static FILE: Mutex<Option<(PathBuf, LogFile)>> = Mutex::new(None);
 
+/// The folder the log's files are in (this run's, the run before's, the GPU start record), once
+/// named: by [`set_log_folder`] (Android, whose file the core keeps) or [`log_kept_in`] (the
+/// desktop, which keeps its own file there).
+static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The folder the log's files are in, once named.
+pub fn log_folder() -> Option<PathBuf> {
+    FOLDER.lock().clone()
+}
+
+/// The desktop app keeps its log in `dir` itself (`tooncraft.log`, the run before's beside it):
+/// the GPU start record goes there too, Share Log reads both runs' logs from there, and the log
+/// tells how the run before ended. Once a run.
+pub fn log_kept_in(dir: &Path) {
+    let first = FOLDER.lock().replace(dir.to_path_buf()).is_none();
+    if first {
+        runs::note_run_before(dir);
+    }
+}
+
 /// The system's log and the file.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct AppLogger {
@@ -124,13 +158,13 @@ pub(crate) fn install(system: Option<Box<dyn log::Log>>) {
 }
 
 /// The time of day (UTC) of `unix_ms`, to the millisecond: `14:03:07.250`.
-fn clock(unix_ms: i64) -> String {
+pub(crate) fn clock(unix_ms: i64) -> String {
     let ms = unix_ms.rem_euclid(86_400_000);
     format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }
 
 /// The date (UTC) of `unix_ms`: `2026-11-29`.
-fn date(unix_ms: i64) -> String {
+pub(crate) fn date(unix_ms: i64) -> String {
     // days since 1970 to the civil calendar's year, month and day
     let z = unix_ms.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);
@@ -161,7 +195,13 @@ pub fn set_log_folder(dir: String) -> bool {
         Ok(mut f) => {
             let now = crate::unix_now_ms();
             f.line(&format!("ToonCraft {} log, {} {} UTC", env!("CARGO_PKG_VERSION"), date(now), clock(now)));
-            *file = Some((dir, f));
+            *file = Some((dir.clone(), f));
+            // (the file's lock let go first: these lines go into it)
+            drop(file);
+            let first = FOLDER.lock().replace(dir.clone()).is_none();
+            if first {
+                runs::note_run_before(&dir);
+            }
             true
         }
         Err(e) => {

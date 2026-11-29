@@ -87,6 +87,61 @@ pub const HELP_HEADER: f32 = 75.0;
 pub const HELP_ROW: f32 = 58.0;
 pub const HELP_RADIUS: f32 = 14.0;
 
+/// The Help card's row that hands the app's log on (ours: the app's log as one text file, see
+/// `applog::share`).
+pub const SHARE_LOG: &str = "Share Log";
+
+/// The Help card's rows, top to bottom: its pages and links as measured, then [`SHARE_LOG`]. (The
+/// editor menu's Help shows the same card.)
+pub const HELP_ROWS: [&str; 9] = [
+    "Handbook",
+    "Support",
+    "Report an Issue",
+    "Leave a Review",
+    "Privacy Policy",
+    "Terms of Service",
+    "Licenses",
+    "Imprint",
+    SHARE_LOG,
+];
+
+/// What a tap on a Help card's row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum HelpAction {
+    /// Nothing yet (its page isn't made).
+    Nothing,
+    /// The card closes and the app's log is handed on (Android's share sheet, the desktop's save
+    /// dialog).
+    ShareLog,
+}
+
+/// A Help card's row: its words and what a tap on it does.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct HelpRow {
+    pub label: String,
+    pub action: HelpAction,
+}
+
+/// [`HELP_ROWS`] with what each does, for the interfaces.
+#[uniffi::export]
+pub fn help_rows() -> Vec<HelpRow> {
+    HELP_ROWS
+        .iter()
+        .map(|&label| HelpRow {
+            label: label.to_owned(),
+            action: if label == SHARE_LOG { HelpAction::ShareLog } else { HelpAction::Nothing },
+        })
+        .collect()
+}
+
+/// The Help card's height: its header and the line under it, the rows with a separator between
+/// each two, and the space under the last.
+#[uniffi::export]
+pub fn help_card_height() -> f32 {
+    let rows = HELP_ROWS.len() as f32;
+    HELP_HEADER + 1.0 + rows * HELP_ROW + (rows - 1.0) + 4.0
+}
+
 /// The New Project sheet, from its top left: size, how far above the screen's middle it sits,
 /// corners, padding; the title; the fields (top, height, corners, text inset, the caption's and
 /// value's middles); the FPS row; the workflow row; the presets; the buttons.
@@ -738,6 +793,23 @@ pub fn header_text_widths() -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_help_card_ends_with_share_log_under_its_eight_rows() {
+        let rows = help_rows();
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels.len(), 9);
+        assert_eq!(labels[..2], ["Handbook", "Support"]);
+        assert_eq!(labels[7], "Imprint");
+        assert_eq!(labels[8], "Share Log");
+        // Share Log alone does something yet
+        let acting: Vec<&str> =
+            rows.iter().filter(|r| r.action != HelpAction::Nothing).map(|r| r.label.as_str()).collect();
+        assert_eq!(acting, ["Share Log"]);
+        assert_eq!(rows[8].action, HelpAction::ShareLog);
+        // 75 + 1 + 9 × 58 + 8 + 4 (the eight rows alone: 551)
+        assert_eq!(help_card_height(), 610.0);
+    }
 
     #[test]
     fn the_grid_has_two_columns_upright_and_three_on_its_side() {

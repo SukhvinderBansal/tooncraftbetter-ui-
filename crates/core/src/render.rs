@@ -25,10 +25,13 @@ struct Device {
 impl Device {
     /// A new instance, surface and device on `window`.
     fn make(window: &NativeWindow) -> Result<Device, String> {
+        // (the GPU start record says how far it got: a driver that takes the app down leaves it)
+        crate::applog::gpu_start(crate::applog::GpuStart::Trying, None);
         let instance = wgpu::Instance::default();
         let surface =
             crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
         let gpu = Gpu::for_surface(instance, &surface)?;
+        crate::applog::gpu_start(crate::applog::GpuStart::Made, Some(&gpu));
         Ok(Device { gpu, surface })
     }
 }
@@ -99,6 +102,7 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
     let mut renderer: Option<Renderer> = None;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut reconfigure = true;
+    let mut drew = false;
     loop {
         if gpu.watch.is_lost() {
             return Ended::Lost;
@@ -172,6 +176,10 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);
         shared.frame_took(&gathered, started.elapsed());
+        if !drew {
+            drew = true;
+            crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
+        }
     }
 }
 

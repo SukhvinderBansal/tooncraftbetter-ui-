@@ -178,6 +178,8 @@ fun EditorScreen(vm: CanvasViewModel) {
 
     // a notice from the core (an open area the fill tool found), shown for a moment
     var notice by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    // the Help card (the menu's Help), as the projects screen shows it
+    var helpOpen by remember { mutableStateOf(false) }
     LaunchedEffect(version) {
         s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
     }
@@ -449,8 +451,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (crumb != null && !fullscreen) Crumb(s, vm, crumb)
         // the backup reminder's card, above the breadcrumb, under the panels and popovers
         BackupReminder(s, vm, w, h, shown = !fullscreen)
+        if (helpOpen) {
+            HelpCard(w, h, onClose = { helpOpen = false }, onShareLog = {
+                helpOpen = false
+                io.github.artcraftandroid.tooncraft.LogShare.share(context) { vm.logTrouble = it }
+            })
+        }
         // a save that failed, told once
         vm.saveTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.saveTrouble = null } }
+        // Share Log (the Help card's) couldn't make the log ready
+        vm.logTrouble?.let { m -> Alert(w, h, "Share Log", m, listOf("OK" to false)) { vm.logTrouble = null } }
         // the quick guide, the first time the editor comes on (and its others when due)
         LaunchedEffect(Unit) {
             s.editorShown()
@@ -467,6 +477,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                     "Library" -> vm.openLibrary()
                     "Settings" -> vm.openSettings(toFill = false)
                     "Export" -> vm.openExport()
+                    "Help" -> helpOpen = true
                     "Flip Canvas X" -> s.flipCanvas(true)
                     "Flip Canvas Y" -> s.flipCanvas(false)
                     "Enable Guides" -> s.toggleGuides()

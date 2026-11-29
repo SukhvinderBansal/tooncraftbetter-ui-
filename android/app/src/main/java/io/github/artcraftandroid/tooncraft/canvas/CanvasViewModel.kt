@@ -52,6 +52,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** Something went wrong, to say on the projects screen. */
     var message by mutableStateOf<String?>(null)
 
+    /** The log couldn't be made ready to share from the editor's Help card: what to say. */
+    var logTrouble by mutableStateOf<String?>(null)
+
     /** A project an Import made, for the projects screen to scroll into sight. */
     var showItem by mutableStateOf<String?>(null)
 

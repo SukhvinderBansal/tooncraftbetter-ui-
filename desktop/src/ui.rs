@@ -174,6 +174,10 @@ pub struct UiState {
     pub backup_notice: Option<(String, f64, f32)>,
     /// The open project couldn't be saved: the alert the core gave, once a run of failures.
     pub save_trouble: Option<tooncraft_core::SaveTrouble>,
+    /// The Help card's Share Log was tapped: the app saves the log to send (`main`); and what to
+    /// say when it couldn't.
+    pub share_log: bool,
+    pub log_trouble: Option<String>,
     /// The Add Effect page shows over the Properties panel, with its search so far; the page a
     /// settings card's list row pushed (the card's row flag and id, the row), and the number being
     /// typed.
@@ -278,6 +282,8 @@ pub enum Popover {
     TimelineHeight,
     /// The top bar's Size or Strength slider's preview (`slider_preview` says which).
     SliderPreview,
+    /// The Help card (the menu's Help), as the projects screen shows it.
+    Help,
 }
 
 /// Sound's part of the interface's state lives in `audio_ui`.
@@ -596,6 +602,11 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         && crate::projects::top_alert(ui, screen, &t.title, &t.message, &[("OK", false)]).is_some()
     {
         state.save_trouble = None;
+    }
+    if let Some(m) = state.log_trouble.clone()
+        && crate::projects::top_alert(ui, screen, tooncraft_core::projects::SHARE_LOG, &m, &[("OK", false)]).is_some()
+    {
+        state.log_trouble = None;
     }
     crate::guides_card::show(ui, session, screen);
     state.transform_menu = crate::transform::menu(ui, session);
@@ -1380,6 +1391,18 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             let anchor = state.hierarchy.button;
             crate::hierarchy::popover(ui, session, &mut state.hierarchy, anchor)
         }
+        Popover::Help => {
+            // (it closes on a tap outside itself)
+            match crate::projects::help_card(ui, screen) {
+                crate::projects::HelpPick::Stays => {}
+                crate::projects::HelpPick::Closed => state.popover = None,
+                crate::projects::HelpPick::ShareLog => {
+                    state.popover = None;
+                    state.share_log = true;
+                }
+            }
+            return;
+        }
         Popover::TimelineHeight => {
             let item = vec![vec![((), tooncraft_core::RESET_TIMELINE_HEIGHT.to_owned())]];
             let (picked, r) = crate::popovers::menu_above(ui, "timeline height", state.popover_anchor, 300.0, &item);
@@ -1485,6 +1508,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 return;
             }
             "Export" => state.export.open(session),
+            "Help" => {
+                state.popover = Some(Popover::Help);
+                return;
+            }
             _ => {}
         }
         state.popover = None;

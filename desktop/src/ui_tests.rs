@@ -18,7 +18,7 @@ fn tick() -> f64 {
     })
 }
 
-const POPOVERS: [Popover; 28] = [
+const POPOVERS: [Popover; 29] = [
     Popover::Menu,
     Popover::Fps,
     Popover::Onion,
@@ -47,6 +47,7 @@ const POPOVERS: [Popover; 28] = [
     Popover::CursorMenu,
     Popover::MarkerInfo,
     Popover::TimelineHeight,
+    Popover::Help,
 ];
 
 /// The window's least size (`main.rs`), smaller (a small display scaled up, the window maximised
@@ -209,6 +210,87 @@ fn the_view_popover_takes_a_click_on_its_rows() {
     });
     assert_eq!(library.view().sort, tooncraft_core::SortOrder::Name);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The middle of the Help card's Share Log row on a `w` × `h` screen (the card in its middle).
+fn share_log_row(w: f32, h: f32) -> egui::Pos2 {
+    use tooncraft_core::projects as pj;
+    let rows = pj::help_rows();
+    let at = rows.iter().position(|r| r.action == pj::HelpAction::ShareLog).unwrap();
+    let top = h / 2.0 - pj::help_card_height() / 2.0 + pj::HELP_HEADER + 1.0;
+    egui::pos2(w / 2.0, top + at as f32 * (pj::HELP_ROW + 1.0) + pj::HELP_ROW / 2.0)
+}
+
+#[test]
+fn the_projects_help_card_asks_for_the_log_on_share_log_and_closes_on_a_tap_outside() {
+    let dir = std::env::temp_dir().join(format!("tooncraft-help-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+    let ctx = context();
+    let mut st = crate::projects::ProjectsUi::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    // the header's Help opens the card
+    let help = tooncraft_core::projects::header_positions(1440.0)[0] + 10.0;
+    feed(&ctx, click_at(egui::pos2(help, 24.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(st.popover, Some(crate::projects::Pop::Help));
+    // a row whose page isn't made yet: the card stays, nothing asked
+    feed(&ctx, click_at(share_log_row(1440.0, 900.0) - egui::vec2(0.0, 59.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!((st.popover, st.share_log), (Some(crate::projects::Pop::Help), false));
+    // Share Log: the card closes and the app is asked to save the log
+    feed(&ctx, click_at(share_log_row(1440.0, 900.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!((st.popover, st.share_log), (None, true));
+    // open again, a tap outside closes it without asking
+    st.share_log = false;
+    st.popover = Some(crate::projects::Pop::Help);
+    feed(&ctx, click_at(egui::pos2(100.0, 450.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!((st.popover, st.share_log), (None, false));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_editor_menus_help_shows_the_help_card_whose_share_log_asks_for_the_log() {
+    let ctx = context();
+    // wide (the menu under Actions) and not (under the burger)
+    for screen in [(1440.0, 900.0), (700.0, 700.0)] {
+        let session = Session::new();
+        let mut state = UiState::default();
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        state.popover = Some(Popover::Menu);
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        // the menu's Help row, where the core lays it
+        let wide = screen.0 > tooncraft_core::chrome::WIDE_SCREEN;
+        let rows = tooncraft_core::chrome::editor_menu(wide);
+        let tip = state.menu_anchor;
+        let b = tooncraft_core::chrome::editor_menu_card(tip.x, tip.y, screen.0, wide);
+        let mut y = b.y + tooncraft_core::chrome::MENU_PAD;
+        let mut at = None;
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 && rows.get(i - 1).is_some_and(|r| r.group != row.group) {
+                y += 2.0 * tooncraft_core::chrome::MENU_GAP + 1.0;
+            }
+            if row.label == "Help" {
+                at = Some(egui::pos2(b.x + b.width / 2.0, y + tooncraft_core::chrome::MENU_ROW / 2.0));
+            }
+            y += tooncraft_core::chrome::MENU_ROW;
+        }
+        feed_at(&ctx, screen, click_at(at.unwrap()), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(Popover::Help), "{screen:?}");
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(Popover::Help), "{screen:?}: it stays");
+        feed_at(&ctx, screen, click_at(share_log_row(screen.0, screen.1)), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!((state.popover, state.share_log), (None, true), "{screen:?}");
+    }
 }
 
 #[test]

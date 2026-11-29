@@ -33,6 +33,8 @@ pub struct ProjectsUi {
     pub session: Option<std::sync::Arc<tooncraft_core::Session>>,
     /// Something went wrong: the alert says what.
     pub message: Option<String>,
+    /// The Help card's Share Log was tapped: the app saves the log to send (`main`).
+    pub share_log: bool,
     search: String,
     scroll: f32,
     /// A project an Import made, to scroll into sight on the next frame.
@@ -327,7 +329,7 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
     }
     match st.popover {
         Some(Pop::View) => view_popover(ui, library, st, &view, pos2(x_at(3) + 25.0, top + pj::HEADER)),
-        Some(Pop::Help) => help_card(ui, st, screen),
+        Some(Pop::Help) => projects_help(ui, st, screen),
         Some(Pop::Damaged) => {
             if let Some(path) = damaged_popover(ui, library, st, screen) {
                 open = Some(path);
@@ -1100,20 +1102,38 @@ fn sink(ui: &Ui, rect: Rect, id: &str) {
     area.show(ui.ctx(), |ui| ui.allocate_rect(rect, Sense::click()));
 }
 
-/// The Help card in the middle of the screen; a tap outside closes it.
-fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
-    let rows = [
-        "Handbook",
-        "Support",
-        "Report an Issue",
-        "Leave a Review",
-        "Privacy Policy",
-        "Terms of Service",
-        "Licenses",
-        "Imprint",
-    ];
-    let height = pj::HELP_HEADER + 1.0 + rows.len() as f32 * pj::HELP_ROW + (rows.len() - 1) as f32 + 4.0;
-    let card = Rect::from_center_size(screen.center(), vec2(pj::HELP_WIDTH, height));
+/// What a frame of the Help card came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelpPick {
+    /// It stays open.
+    Stays,
+    /// A tap outside closed it.
+    Closed,
+    /// Share Log was tapped: the card closes and the log is saved to send.
+    ShareLog,
+}
+
+/// The projects screen's Help card: Share Log asks for the log to be saved (see `main`'s
+/// `share_log`); a tap outside closes it.
+fn projects_help(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
+    match help_card(ui, screen) {
+        HelpPick::Stays => {}
+        HelpPick::Closed => {
+            st.popover = None;
+            st.swallow = true;
+        }
+        HelpPick::ShareLog => {
+            st.popover = None;
+            st.share_log = true;
+        }
+    }
+}
+
+/// The Help card in the middle of `screen` (the projects screen's Help, and the editor menu's):
+/// the core's rows, of which Share Log takes a tap; a tap outside closes it.
+pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
+    let rows = pj::help_rows();
+    let card = Rect::from_center_size(screen.center(), vec2(pj::HELP_WIDTH, pj::help_card_height()));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("help"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(card, pj::HELP_RADIUS, c(looks().help_fill));
@@ -1139,15 +1159,27 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
     let mut y = card.top() + pj::HELP_HEADER;
     p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(looks().help_border)));
     y += 1.0;
-    for (i, label) in rows.iter().enumerate() {
+    let mut pick = HelpPick::Stays;
+    for (i, row) in rows.iter().enumerate() {
         text(
             &p,
             pos2(card.center().x, y + pj::HELP_ROW / 2.0),
             Align2::CENTER_CENTER,
-            label,
+            &row.label,
             regular(18.5),
             c(looks().help_row),
         );
+        // (the other rows' pages aren't made yet)
+        if row.action == pj::HelpAction::ShareLog {
+            let line = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::HELP_ROW));
+            let area = egui::Area::new(ui.scope_id().with(("help row", i)))
+                .constrain(false)
+                .order(egui::Order::Foreground)
+                .fixed_pos(line.min);
+            if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
+                pick = HelpPick::ShareLog;
+            }
+        }
         y += pj::HELP_ROW;
         if i + 1 < rows.len() {
             p.line_segment(
@@ -1157,7 +1189,9 @@ fn help_card(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
             y += 1.0;
         }
     }
-    close_on_click_outside(ui, st, card);
+    let outside =
+        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !card.contains(at)));
+    if pick == HelpPick::Stays && outside { HelpPick::Closed } else { pick }
 }
 
 /// A centred alert with a title, a message and buttons (`true` for a destructive one); returns

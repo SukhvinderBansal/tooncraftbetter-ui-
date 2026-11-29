@@ -20,6 +20,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.Shortcut
+import io.github.artcraftandroid.tooncraft.core.logAppClosed
+import io.github.artcraftandroid.tooncraft.core.logAppReopened
+import io.github.artcraftandroid.tooncraft.core.logDevice
 import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.core.setLogFolder
 import io.github.artcraftandroid.tooncraft.ui.EditorScreen
@@ -148,39 +151,35 @@ class MainActivity : ComponentActivity() {
 
     /**
      * The log in a file as well (in the app's folder the system lets a computer see over USB, else its own),
-     * opening with the device: the app's version, the system, the tablet and its memory. Once a run.
+     * opening with the device ([RunLog.device]); a crash nothing caught goes into it; how the system says
+     * the last runs ended follows. Once a run (a screen made again in the same run says so).
      */
     private fun startLog() {
-        if (logStarted) return
+        if (logStarted) {
+            if (logClosed) logAppReopened()
+            logClosed = false
+            return
+        }
         logStarted = true
         setLogFolder((getExternalFilesDir(null) ?: filesDir).absolutePath)
-        val version = try {
-            @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
-        } catch (_: Exception) {
-            "?"
+        RunLog.catchCrashes()
+        runCatching { logDevice(RunLog.device(this)) }.onFailure { logLine(LogLevel.WARNING, "device", "$it") }
+        RunLog.tellLastRuns(applicationContext)
+    }
+
+    /** The app closes (not the screen made again for a change): the log's last line says so. */
+    override fun onDestroy() {
+        if (isFinishing && logStarted) {
+            logAppClosed()
+            logClosed = true
         }
-        val memory = android.app.ActivityManager.MemoryInfo()
-        val am = getSystemService(android.app.ActivityManager::class.java)
-        am?.getMemoryInfo(memory)
-        logLine(
-            LogLevel.INFO,
-            "device",
-            "ToonCraft $version on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
-                "${Build.MANUFACTURER} ${Build.MODEL} (${Build.HARDWARE}), " +
-                "%.1f GB of memory, %.1f GB available, %d MB for the app%s".format(
-                    java.util.Locale.ROOT,
-                    memory.totalMem / 1e9,
-                    memory.availMem / 1e9,
-                    am?.memoryClass ?: 0,
-                    if (am?.isLowRamDevice == true) ", a low-memory device" else "",
-                ),
-        )
+        super.onDestroy()
     }
 
     private companion object {
-        /** The log has begun in this run. */
+        /** The log has begun in this run, and its last line says the app closed. */
         var logStarted = false
+        var logClosed = false
     }
 
     /** Opened again with a file (the app was already running): it is taken in as at a start. */

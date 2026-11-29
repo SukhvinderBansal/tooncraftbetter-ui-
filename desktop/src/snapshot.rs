@@ -65,6 +65,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "menu" {
         state.popover = Some(crate::ui::Popover::Menu);
     }
+    // `help`: the menu's Help, its card over a new project
+    if scene == "help" {
+        state.popover = Some(crate::ui::Popover::Help);
+    }
     // `pipette`: the pipette picked over a new project, the colour white before (as the
     // capture's): its loupe in the middle of the screen
     if scene == "pipette" {
@@ -2690,14 +2694,14 @@ fn open_new_project(session: &Session) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Sets the project up for a scene: `fresh`, `menu` and `new-expanded` are a new project as the app
-/// makes it, the last with the timeline open; `expanded` opens the timeline on an empty drawing;
+/// Sets the project up for a scene: `fresh`, `menu`, `help` and `new-expanded` are a new project as
+/// the app makes it, the last with the timeline open; `expanded` opens the timeline on an empty drawing;
 /// `drawn` draws a few frames and turns the onion skin on.
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
-    if scene == "fresh" || scene == "new-expanded" || scene == "menu" {
+    if scene == "fresh" || scene == "new-expanded" || scene == "menu" || scene == "help" {
         open_new_project(session);
     }
-    if scene == "fresh" || scene == "menu" {
+    if scene == "fresh" || scene == "menu" || scene == "help" {
         return;
     }
     session.set_timeline_expanded(true);

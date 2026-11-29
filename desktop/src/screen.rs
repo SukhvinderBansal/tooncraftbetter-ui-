@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tooncraft_core::Session;
+use tooncraft_core::applog::{self, GpuStart};
 use tooncraft_core::gpu::{Gpu, Renderer};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
@@ -18,6 +19,8 @@ pub struct Screen {
     gpu: Gpu,
     /// Devices lost so far.
     losses: u32,
+    /// The device has drawn a frame (the GPU start record says so once).
+    drew: bool,
     pub egui: egui_winit::State,
     /// Made for the surface's format.
     renderer: egui_wgpu::Renderer,
@@ -35,8 +38,11 @@ impl Screen {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone())));
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
-        // (its errors logged, never a panic: wgpu's own handler panics at the first)
+        // (its errors logged, never a panic: wgpu's own handler panics at the first); the GPU start
+        // record says how far it got, for a driver that takes the app down
+        applog::gpu_start(GpuStart::Trying, None);
         let gpu = Gpu::for_surface(instance, &surface)?;
+        applog::gpu_start(GpuStart::Made, Some(&gpu));
         let size = window.inner_size();
         let config = configure(&gpu, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
@@ -58,6 +64,7 @@ impl Screen {
             config,
             gpu,
             losses: 0,
+            drew: false,
             egui,
             renderer,
             canvas,
@@ -81,6 +88,7 @@ impl Screen {
     /// atlas is sent again here, its pictures as they are made again). False while none can be
     /// made (the next frame tries again).
     fn remake(&mut self) -> bool {
+        applog::gpu_start(GpuStart::Trying, None);
         let gpu = match Gpu::for_surface(self.gpu.instance.clone(), &self.surface) {
             Ok(g) => g,
             Err(e) => {
@@ -90,7 +98,9 @@ impl Screen {
         };
         self.losses += 1;
         log::warn!("drawing again on a new GPU device ({} lost so far)", self.losses);
+        applog::gpu_start(GpuStart::Made, Some(&gpu));
         self.gpu = gpu;
+        self.drew = false;
         let size = self.window.inner_size();
         self.config = configure(&self.gpu, &self.surface, size.width, size.height);
         self.format = self.config.as_ref().map_or(self.format, |c| c.format);
@@ -192,6 +202,10 @@ impl Screen {
         queue.submit(canvas.into_iter().chain(uploads).chain([encoder.finish()]));
         self.window.pre_present_notify();
         queue.present(frame);
+        if !self.drew {
+            self.drew = true;
+            applog::gpu_start(GpuStart::Drew, Some(&self.gpu));
+        }
         // the interface asked for another frame at once (an animation running)
         let again = viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay == Duration::ZERO);
         if again {

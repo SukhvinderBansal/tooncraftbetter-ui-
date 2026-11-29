@@ -623,6 +623,8 @@ mod tests {
         let d = VideoDeck::new();
         let c = Arc::new(Counting::default());
         let folder = std::env::temp_dir().join(format!("tooncraft-deck-{dir}-{}", std::process::id()));
+        // (an earlier run under the same process number may have left movies there)
+        let _ = std::fs::remove_dir_all(&folder);
         d.set_decoder(c.clone(), folder);
         (d, c)
     }

@@ -320,6 +320,10 @@ impl Touches {
                 self.fingers.retain(|f| f.id != ev.id);
                 self.fingers.push(Finger { id: ev.id, at, from: at });
                 let n = self.fingers.len();
+                // a finger down while the pen draws: a shape the stroke became is kept round
+                if self.drawing.is_some_and(|(id, _)| self.fingers.iter().all(|f| f.id != id)) {
+                    e.set_shape_round(true);
+                }
                 // a touch too large for the sensitivity is no tap's
                 let too_large = tap_radius_limit(self.settings.touch_sensitivity)
                     .is_some_and(|limit| ev.radius.is_finite() && ev.radius > limit * density);
@@ -393,6 +397,9 @@ impl Touches {
                 }
                 let known = self.fingers.iter().any(|f| f.id == ev.id);
                 self.fingers.retain(|f| f.id != ev.id);
+                if self.fingers.is_empty() {
+                    e.set_shape_round(false);
+                }
                 // a finger lifted without moving: its dot, where it lifts
                 if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id)
                     && ev.phase == Phase::Up

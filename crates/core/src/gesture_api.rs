@@ -1,5 +1,6 @@
 //! What the interfaces ask of the canvas's gestures beyond each pointer event: when a pointer held
-//! still needs the clock to take the pipette up, the pipette's loupe and the page flip's wheel.
+//! still needs the clock (to take the pipette up, or for Shape Assist), the pipette's loupe and the
+//! page flip's wheel.
 
 use crate::editor::pipette::{self, PipetteLooks, PipetteLoupe};
 use crate::page_flip::PageFlipWheel;
@@ -14,13 +15,18 @@ pub fn pipette_looks() -> PipetteLooks {
 #[uniffi::export]
 impl Session {
     /// Seconds until a pointer held on the canvas wants [`Session::touch_tick`] (to take the
-    /// pipette up), none while none waits.
+    /// pipette up, or to turn a stroke into its shape), none while none waits.
     pub fn touch_due(&self) -> Option<f64> {
         let now = self.shared.now();
-        self.with(|st| st.touches.due().map(|due| (due - (now + st.touches.time_offset)).max(0.0)))
+        self.with(|st| {
+            // or when a pen resting at its stroke's end turns the stroke into a shape
+            let due = [st.touches.due(), st.editor.shape_assist_due()].into_iter().flatten().reduce(f64::min)?;
+            Some((due - (now + st.touches.time_offset)).max(0.0))
+        })
     }
 
-    /// The clock moves on: a pointer held long enough takes the pipette up. True when it did.
+    /// The clock moves on: a pointer held long enough takes the pipette up, or a pen resting long
+    /// enough turns its stroke into a shape. True when either did.
     pub fn touch_tick(&self) -> bool {
         let now = self.shared.now();
         self.with(|st| {
@@ -29,7 +35,8 @@ impl Session {
             if fired {
                 colour_api::keep_recent(st);
             }
-            fired
+            let shaped = st.editor.shape_assist_tick(t);
+            fired || shaped
         })
     }
 

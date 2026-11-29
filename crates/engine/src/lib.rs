@@ -42,6 +42,7 @@ pub mod psdfile;
 pub mod raster;
 pub mod selection;
 pub mod separate;
+pub mod shape_assist;
 pub mod smudge;
 pub mod subset;
 pub mod svg;

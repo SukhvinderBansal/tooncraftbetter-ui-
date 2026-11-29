@@ -67,6 +67,7 @@ pub mod row_merge;
 mod select_tool;
 mod selection;
 mod separate;
+mod shape_assist;
 mod shapes;
 pub(crate) mod sound;
 pub(crate) mod svg_import;
@@ -629,6 +630,9 @@ pub struct Editor {
     /// stroke stays where it is drawn (the timeline growing under a first stroke moved the canvas).
     refit_after_press: bool,
     stroke: Option<Stroke>,
+    /// Settings' Shape Assist, and the stroke under way it watches.
+    shape_settings: shape_assist::ShapeAssistSettings,
+    shaping: Option<shape_assist::Shaping>,
     /// The pipette's loupe and the pointer moving it.
     pp: pipette::Pipette,
     /// The fill tool's settings, and whether they changed since they were last kept.
@@ -871,6 +875,8 @@ impl Editor {
             glide: None,
             refit_after_press: false,
             stroke: None,
+            shape_settings: shape_assist::ShapeAssistSettings::default(),
+            shaping: None,
             pp: pipette::Pipette::default(),
             fill: FillSettings::default(),
             settings_changed: false,
@@ -2306,6 +2312,18 @@ impl Editor {
             Tool::Bone => return self.bone_begin(at),
             Tool::Mesh => return self.mesh_begin(at),
         };
+        if !self.begin_paint_stroke(mode) {
+            return false;
+        }
+        // Shape Assist watches the stroke for the pen to rest
+        self.shaping_begin();
+        self.stroke_to(at, pressure);
+        true
+    }
+
+    /// A brush, eraser or smudge stroke is set up on the selected layer (making the drawing or
+    /// layer it needs). False when the layer can't be painted (hidden or locked).
+    fn begin_paint_stroke(&mut self, mode: PaintMode) -> bool {
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         // nothing is painted on a sound row
         if !row.visible || row.locked || !row.holds_drawings() || row.sound {
@@ -2458,8 +2476,26 @@ impl Editor {
             copies,
             tail: tooncraft_engine::geom::IRect::EMPTY,
         });
-        self.stroke_to(at, pressure);
         true
+    }
+
+    /// The brush or eraser stroke under way begins again as it began, all it laid taken back (for
+    /// Shape Assist to lay its shape instead), with the same stamps' chances; not held to a guide.
+    pub(super) fn restart_paint_stroke(&mut self) -> bool {
+        let Some(old) = self.stroke.take() else { return false };
+        let mode = if self.tool == Tool::Eraser { PaintMode::Erase } else { PaintMode::Paint };
+        // the guides and sounds decoded since stay as they are
+        let guides = self.project.guides.take();
+        let decoded = std::mem::take(&mut self.project.sounds);
+        self.project = old.before.project;
+        self.project.guides = guides;
+        sound::carry_decoded(&decoded, &mut self.project.sounds);
+        self.drawing_layer = old.chosen_before;
+        self.strokes = self.strokes.wrapping_sub(1);
+        let begun = self.begin_paint_stroke(mode);
+        self.ge.assist = None;
+        self.changed();
+        begun
     }
 
     /// The stroke goes on to screen point `at`.
@@ -2516,12 +2552,20 @@ impl Editor {
             time: self.pen_time,
             ..Sample::new(p.x, p.y, pressure)
         };
+        // a stroke Shape Assist turned into a shape: the shape follows the pen
+        if self.shaping_input(at, sample) {
+            return;
+        }
         // held to the ruler or a guide: the samples it lets through, put on it
         let samples = match self.ge.assist.as_mut() {
             Some(a) => a.take(sample),
             None => vec![sample],
         };
         self.add_samples(samples);
+        // inputs coming while the pen rests: it may have rested long enough
+        if let Some(now) = self.pen_time {
+            self.shape_check(now);
+        }
     }
 
     /// Canvas samples into the stroke (in the layer's own pixels), painted, and the line's reach
@@ -2695,6 +2739,9 @@ impl Editor {
             self.forget_symbol_pictures();
             self.changed();
         }
+        // a shape that followed the pen is laid as it is now
+        self.shape_flush();
+        self.shaping = None;
         // samples still waiting for a guide's line go on the line their way gives
         if let Some(mut held) = self.ge.assist.take() {
             let waiting = held.flush();
@@ -2796,6 +2843,7 @@ impl Editor {
         self.crop_cancel();
         self.pipette_cancel();
         self.ge.assist = None;
+        self.shaping = None;
         self.guide_press_cancel();
         self.liquify_cancel();
         self.transform_cancel();
@@ -4454,6 +4502,8 @@ impl Editor {
     /// its own onion skin on), never while playing. Layers and rows with effects show what their
     /// effects make of them (while effects are shown).
     pub fn render_frame(&mut self) -> Frame<'_> {
+        // a shape following the pen is drawn once a frame
+        self.shape_flush();
         self.update_lift_preview();
         self.liquify_update_preview();
         self.show_symbols();

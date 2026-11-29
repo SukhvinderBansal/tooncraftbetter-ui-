@@ -4606,6 +4606,13 @@ impl Editor {
         this.frame_layers()
     }
 
+    /// Lets go of the pictures kept only to draw quicker (the effects' and the symbols'): for when
+    /// the system is short of memory. They are made again when next drawn.
+    pub(crate) fn trim_caches(&mut self) {
+        self.effects = tooncraft_engine::effects::EffectCache::default();
+        self.forget_symbol_pictures();
+    }
+
     fn frame_layers(&self) -> Frame<'_> {
         let Some(clip) = self.clip() else {
             return Frame {

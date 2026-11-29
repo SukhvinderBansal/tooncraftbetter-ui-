@@ -199,6 +199,13 @@ impl Kept {
         self.shrink(budget);
     }
 
+    /// Every picture let go of; the bytes they took.
+    fn clear(&mut self) -> usize {
+        self.pictures.clear();
+        self.order.clear();
+        std::mem::take(&mut self.bytes)
+    }
+
     /// The oldest used pictures let go of until what is kept is within `budget`.
     fn shrink(&mut self, budget: usize) {
         while self.bytes > budget && self.order.len() > 1 {
@@ -307,6 +314,17 @@ impl VideoDeck {
             slots.shrink()
         };
         self.close_all(gone);
+    }
+
+    /// Lets go of the decoded pictures kept (the system short of memory): those wanted again are
+    /// decoded again. The bytes let go of.
+    pub fn let_go_of_pictures(&self) -> usize {
+        self.kept.lock().clear()
+    }
+
+    /// The bytes of decoded pictures kept.
+    pub fn kept_bytes(&self) -> usize {
+        self.kept.lock().bytes
     }
 
     /// How many movies may be held open at once and how many bytes of pictures kept.
@@ -628,6 +646,28 @@ mod tests {
         // the movie written once where the decoder reads it
         let path = d.written.lock().get("VID").cloned().unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"movie");
+    }
+
+    #[test]
+    fn the_pictures_kept_are_let_go_of_when_memory_is_short_and_decoded_again_when_wanted() {
+        let mut kept = Kept::default();
+        for i in 0..3 {
+            kept.put(("VID".into(), i), Arc::new(Raster::new(100, 50)), DEFAULT_BUDGET);
+        }
+        assert_eq!(kept.bytes, 3 * 100 * 50 * 4);
+        assert_eq!(kept.clear(), 60_000);
+        assert_eq!((kept.bytes, kept.pictures.len(), kept.order.len()), (0, 0, 0));
+        // the deck's: whatever it kept goes, and a picture asked for again is decoded again
+        let (d, c) = deck("trim");
+        let v = video();
+        let source = d.source("VID", &v);
+        assert!(source.picture(10, true).is_some());
+        assert!(d.kept_bytes() >= 32);
+        assert!(d.let_go_of_pictures() >= 32);
+        let decoded = c.decoded.load(Ordering::SeqCst);
+        d.let_go_of_pictures();
+        assert_eq!(source.picture(10, true).unwrap().0.pixel(0, 0), [40, 0, 0, 255]);
+        assert!(c.decoded.load(Ordering::SeqCst) > decoded);
     }
 
     #[test]

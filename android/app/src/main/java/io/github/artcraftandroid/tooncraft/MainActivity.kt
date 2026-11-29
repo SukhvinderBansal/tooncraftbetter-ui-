@@ -18,7 +18,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.Shortcut
+import io.github.artcraftandroid.tooncraft.core.logLine
+import io.github.artcraftandroid.tooncraft.core.setLogFolder
 import io.github.artcraftandroid.tooncraft.ui.EditorScreen
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.ProjectsScreen
@@ -47,10 +50,36 @@ class MainActivity : ComponentActivity() {
         vm.save()
     }
 
+    /** In sight: the app's thread is watched (a freeze goes in the log with where it was). */
+    override fun onStart() {
+        super.onStart()
+        MainThreadWatch.start()
+    }
+
     /** Going to the background saves anything changed since (nothing, as a rule). */
     override fun onStop() {
         super.onStop()
+        MainThreadWatch.stop()
         vm.save()
+    }
+
+    /**
+     * The system is short of memory: said in the log with what it has left (a log sent after the system
+     * closed the app then says why), and from Running Low on (or once the app is out of sight, all newer
+     * systems tell) the core lets go of what it keeps only to draw quicker.
+     */
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val memory = android.app.ActivityManager.MemoryInfo()
+        getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
+        val left = "%.2f GB available%s".format(java.util.Locale.ROOT, memory.availMem / 1e9, if (memory.lowMemory) ", low" else "")
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            logLine(LogLevel.WARNING, "memory", "trim level $level, $left")
+            vm.session.trimMemory(level.toUInt())
+        } else {
+            logLine(LogLevel.INFO, "memory", "trim level $level, $left")
+        }
     }
 
     /** A hardware keyboard's keys go to the core's shortcuts. */
@@ -101,6 +130,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        startLog()
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         Look.loadFonts(assets)
@@ -114,6 +144,43 @@ class MainActivity : ComponentActivity() {
                 if (model.showingProjects) ProjectsScreen(model) else EditorScreen(model)
             }
         }
+    }
+
+    /**
+     * The log in a file as well (in the app's folder the system lets a computer see over USB, else its own),
+     * opening with the device: the app's version, the system, the tablet and its memory. Once a run.
+     */
+    private fun startLog() {
+        if (logStarted) return
+        logStarted = true
+        setLogFolder((getExternalFilesDir(null) ?: filesDir).absolutePath)
+        val version = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        val memory = android.app.ActivityManager.MemoryInfo()
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        am?.getMemoryInfo(memory)
+        logLine(
+            LogLevel.INFO,
+            "device",
+            "ToonCraft $version on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
+                "${Build.MANUFACTURER} ${Build.MODEL} (${Build.HARDWARE}), " +
+                "%.1f GB of memory, %.1f GB available, %d MB for the app%s".format(
+                    java.util.Locale.ROOT,
+                    memory.totalMem / 1e9,
+                    memory.availMem / 1e9,
+                    am?.memoryClass ?: 0,
+                    if (am?.isLowRamDevice == true) ", a low-memory device" else "",
+                ),
+        )
+    }
+
+    private companion object {
+        /** The log has begun in this run. */
+        var logStarted = false
     }
 
     /** Opened again with a file (the app was already running): it is taken in as at a start. */

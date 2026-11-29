@@ -12,6 +12,7 @@ uniffi::setup_scaffolding!();
 
 pub mod alert;
 pub mod appearance;
+pub mod applog;
 pub mod autosave;
 pub mod backup;
 mod backup_api;
@@ -1174,19 +1175,14 @@ fn log_level() -> log::LevelFilter {
     log::LevelFilter::Info
 }
 
-/// The system's log for our lines, and a panic on one of our own threads (the renderer's, an
-/// import's) written there before the thread goes.
+/// The system's log for our lines and the app's log file (see [`applog`]), and a panic on one of
+/// our own threads (the renderer's, an import's) written there before the thread goes.
 #[cfg(target_os = "android")]
-fn init_android_log() {
-    android_logger::init_once(android_logger::Config::default().with_tag("tooncraft").with_max_level(log_level()));
-    static HOOK: std::sync::Once = std::sync::Once::new();
-    HOOK.call_once(|| {
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            log::error!("panic: {info}");
-            before(info);
-        }));
-    });
+pub(crate) fn init_android_log() {
+    let system = android_logger::AndroidLogger::new(
+        android_logger::Config::default().with_tag("tooncraft").with_max_level(log_level()),
+    );
+    applog::install(Some(Box::new(system)));
 }
 
 #[uniffi::export]
@@ -1258,6 +1254,19 @@ impl Session {
     /// Changes whenever anything shown changes.
     pub fn revision(&self) -> u64 {
         self.edit(|e| e.revision())
+    }
+
+    /// The system is short of memory (`level`, as it says it, for the log): what is kept only to
+    /// draw quicker is let go of (the videos' decoded pictures, the effects' and symbols'
+    /// pictures). Nothing shown changes; what was let go is made again when next wanted. The bytes
+    /// of video pictures let go of.
+    pub fn trim_memory(&self, level: u32) -> u64 {
+        let freed = self.with(|st| {
+            st.editor.trim_caches();
+            st.media.deck.let_go_of_pictures()
+        });
+        log::warn!("the system is short of memory (level {level}): {} MB of video pictures let go of", freed >> 20);
+        u64::try_from(freed).unwrap_or(u64::MAX)
     }
 
     // ---- the screen ----

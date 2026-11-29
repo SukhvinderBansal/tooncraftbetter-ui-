@@ -9,9 +9,10 @@
 #   tooncraft-test-<date>-<commit>-macos-arm64.zip       ToonCraft.app for Apple silicon, ad hoc
 #                                                        signed; only when asked for (macos: true)
 #
-# No secrets: the APK is signed with a throwaway key made in the run. It installs beside a debug
-# build (a different package), but each run's key is new, so an earlier test build has to be
-# uninstalled first, its projects with it.
+# The APK is signed with the organisation's release key (the TOONCRAFT_KEY* secrets), so each test
+# build installs over the one before and keeps its projects. Without the secrets (a fork) it is
+# signed with a throwaway key made in the run: an earlier test build then has to be uninstalled
+# first, its projects with it. Either way it installs beside a debug build (a different package).
 #
 # Minutes: a private repository pays for each one, Windows' twice and macOS' ten times over; so
 # the Mac is off by default, each platform can be left out, and Rust and Gradle are cached.
@@ -85,9 +86,27 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >>"$GITHUB_ENV"
 
-      # app/build.gradle.kts signs a release build with the key TOONCRAFT_KEYSTORE names
-      - name: Throwaway signing key
+      # app/build.gradle.kts signs a release build with the key TOONCRAFT_KEYSTORE names: the
+      # organisation's release key when the secrets are there, else a throwaway one
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.TOONCRAFT_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.TOONCRAFT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TOONCRAFT_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TOONCRAFT_KEY_PASSWORD }}
         run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d >"$RUNNER_TEMP/release.p12"
+            {
+              echo "TOONCRAFT_KEYSTORE=$RUNNER_TEMP/release.p12"
+              echo "TOONCRAFT_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "TOONCRAFT_KEY_ALIAS=$KEY_ALIAS"
+              echo "TOONCRAFT_KEY_PASSWORD=$KEY_PASSWORD"
+              echo "TOONCRAFT_KEY_KIND=release"
+            } >>"$GITHUB_ENV"
+            exit 0
+          fi
+          echo "::warning::No release key (a fork?): this build is signed with a throwaway key"
           pass="$(openssl rand -hex 24)"
           echo "::add-mask::$pass"
           keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/test.p12" -storetype PKCS12 \
@@ -98,6 +117,7 @@ jobs:
             echo "TOONCRAFT_KEYSTORE_PASSWORD=$pass"
             echo "TOONCRAFT_KEY_ALIAS=test"
             echo "TOONCRAFT_KEY_PASSWORD=$pass"
+            echo "TOONCRAFT_KEY_KIND=throwaway"
           } >>"$GITHUB_ENV"
 
       - uses: gradle/actions/setup-gradle@v4
@@ -120,7 +140,11 @@ jobs:
             echo
             grep -E "certificate (DN|SHA-256)" <<<"$certs" | sed 's/^/    /'
             echo
-            echo "A throwaway key: over an earlier test build, \`adb uninstall io.github.artcraftandroid.tooncraft\` first."
+            if [ "$TOONCRAFT_KEY_KIND" = release ]; then
+              echo "The release key: it installs over an earlier test build signed with it, projects kept."
+            else
+              echo "A throwaway key: over an earlier test build, \`adb uninstall io.github.artcraftandroid.tooncraft\` first."
+            fi
           } >>"$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

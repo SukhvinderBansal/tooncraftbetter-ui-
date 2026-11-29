@@ -53,6 +53,71 @@ fn the_card_is_laid_out_as_measured() {
     assert_eq!(guide_view(s, 744.0, 1133.0, 0.0, true).fill, 0xBEBEBE);
 }
 
+/// Whether `inner` lies within `outer` (to a hundredth).
+fn inside(inner: &Bounds, outer: &Bounds) -> bool {
+    let e = 0.01;
+    inner.x >= outer.x - e
+        && inner.y >= outer.y - e
+        && inner.x + inner.width <= outer.x + outer.width + e
+        && inner.y + inner.height <= outer.y + outer.height + e
+}
+
+#[test]
+fn on_a_short_or_narrow_screen_the_whole_card_is_scaled_down_to_stay_on_it() {
+    let s = Showing { guide: QuickGuide::Editor, page: 0, since: 0.0 };
+    // the iPad either way round, and a tablet in landscape: the measured card, in the middle
+    for (w, h) in [(744.0, 1133.0), (1133.0, 744.0), (1280.0, 800.0)] {
+        let v = guide_view(s, w, h, 0.0, false);
+        assert_eq!(card_scale(w, h), 1.0, "{w} × {h}");
+        assert_eq!(v.card, Bounds { x: (w - 618.0) / 2.0, y: (h - 494.0) / 2.0, width: 618.0, height: 494.0 });
+        assert_eq!((v.next.width, v.next.height, v.title_size, v.radius), (100.0, 30.0, TITLE_SIZE, 10.0));
+        assert_eq!((v.picture.width, v.picture_scale), (400.0, 1.0));
+    }
+    // phones and small windows in landscape (and a phone upright): every part on the screen, 20 off
+    // its edges, the card scaled whole by what the shorter (or narrower) side leaves
+    for (w, h, k) in [
+        (915.0, 412.0, 372.0 / 494.0),
+        (800.0, 360.0, 320.0 / 494.0),
+        (640.0, 480.0, 440.0 / 494.0),
+        (412.0, 915.0, 372.0 / 618.0),
+    ] {
+        let v = guide_view(s, w, h, 0.0, false);
+        assert!((card_scale(w, h) - k).abs() < 1e-6, "{w} × {h}");
+        let room =
+            Bounds { x: CARD_MARGIN, y: CARD_MARGIN, width: w - 2.0 * CARD_MARGIN, height: h - 2.0 * CARD_MARGIN };
+        assert!(inside(&v.card, &room), "{w} × {h}: {:?}", v.card);
+        // as tall as the room (or as wide), in the middle
+        let fits = (v.card.height - room.height).abs() < 0.01 || (v.card.width - room.width).abs() < 0.01;
+        assert!(fits && ((v.card.x + v.card.width / 2.0) - w / 2.0).abs() < 0.01);
+        // Skip, Next and the dots on the card, scaled, apart from each other; the buttons kept 30 tall
+        // to tap
+        let skip = v.skip.unwrap();
+        for b in [&skip, &v.next].into_iter().chain(&v.dots) {
+            assert!(inside(b, &v.card), "{w} × {h}: {b:?}");
+        }
+        assert!((v.next.width - 100.0 * k).abs() < 1e-3 && v.next.height == 30.0 && skip.height == 30.0);
+        assert!((v.dots[0].width - 11.0 * k).abs() < 1e-3 && (v.dots[1].x - v.dots[0].x - 18.0 * k).abs() < 1e-3);
+        let dots_end = v.dots.last().map_or(0.0, |d| d.x + d.width);
+        assert!(skip.x + skip.width < v.dots[0].x && dots_end < v.next.x);
+        // the bottom row's middle 32 (scaled) up from the card's bottom, the words and picture with it
+        assert!((v.card.y + v.card.height - (v.next.y + v.next.height / 2.0) - 32.0 * k).abs() < 1e-3);
+        assert!((v.title_size - TITLE_SIZE * k).abs() < 1e-4 && (v.button_size - BUTTON_SIZE * k).abs() < 1e-4);
+        assert!((v.text_box.width - 560.0 * k).abs() < 1e-3 && (v.radius - 10.0 * k).abs() < 1e-4);
+        assert!((v.picture_scale - k).abs() < 1e-6 && inside(&v.picture, &v.card));
+        // the title's box over the text's, the picture under them, the buttons under the picture
+        assert!(v.title_box.y + v.title_box.height <= v.text_box.y + 0.01);
+        assert!(v.picture.y + v.picture.height <= v.next.y + 0.01);
+    }
+    // a wide picture is shrunk to 0.9 of the card, and then with it
+    let p = guide_view(Showing { guide: QuickGuide::Parallax, page: 0, since: 0.0 }, 800.0, 360.0, 0.0, false);
+    let k = 320.0 / 494.0;
+    assert!((p.picture_scale - 556.2 / 560.0 * k).abs() < 1e-5 && inside(&p.picture, &p.card));
+    // a screen with no room at all still gives a card (scaled to the least), never a bad number
+    let tiny = guide_view(s, 10.0, 10.0, 0.0, false);
+    assert!(tiny.card.width > 0.0 && tiny.card.width.is_finite() && tiny.next.height > 0.0);
+    assert!(guide_view(s, f32::NAN, 600.0, 0.0, false).card.height.is_finite());
+}
+
 #[test]
 fn the_pictures_move_with_their_clocks() {
     let th = chrome::theme_of(false);

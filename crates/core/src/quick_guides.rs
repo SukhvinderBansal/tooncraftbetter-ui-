@@ -114,6 +114,16 @@ pub const TEXT_SIZE: f32 = 17.5;
 pub const BUTTON_SIZE: f32 = 17.5;
 /// Black's opacity over the editor behind the card.
 pub const DIM: f32 = 0.48;
+/// The least room kept round the card on every side: on a screen too short or too narrow for the
+/// card and this round it, the card and everything on it are scaled down together to fit.
+pub const CARD_MARGIN: f32 = crate::alert::ALERT_MARGIN;
+
+/// How much the card is scaled on a screen `width` × `height`: 1 where it fits with
+/// [`CARD_MARGIN`] round it, else as much as keeps it within that.
+pub fn card_scale(width: f32, height: f32) -> f32 {
+    let room = |side: f32, card: f32| if side.is_finite() { (side - 2.0 * CARD_MARGIN) / card } else { 1.0 };
+    room(width, CARD_WIDTH).min(room(height, CARD_HEIGHT)).clamp(0.05, 1.0)
+}
 
 /// One shape of a picture, in the picture's box (before it is scaled to the card).
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
@@ -502,18 +512,26 @@ fn picture(guide: QuickGuide, page: usize, t: f32, th: &Theme) -> Vec<GuideShape
 }
 
 /// The card for `showing` on a screen `width` × `height`, `t` seconds into its page, in the light
-/// theme or not.
+/// theme or not: as measured, in the screen's middle, where it fits with [`CARD_MARGIN`] round it;
+/// else scaled down whole (its picture, words, buttons and dots with it) to fit within that, Skip
+/// and Next keeping their measured height to tap (about their scaled middle).
 pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, light: bool) -> QuickGuideView {
     let th = chrome::theme_of(light);
     let pages = showing.guide.pages();
     let n = pages.len();
     let page = showing.page.min(n.saturating_sub(1));
     let (caption, title, text) = pages.get(page).copied().unwrap_or(("", "", ""));
-    let w = CARD_WIDTH.min(width.max(1.0));
-    let card =
-        Bounds { x: (width - w) / 2.0, y: ((height - CARD_HEIGHT) / 2.0).max(0.0), width: w, height: CARD_HEIGHT };
-    let at = |x: f32, y: f32, bw: f32, bh: f32| Bounds { x: card.x + x, y: card.y + y, width: bw, height: bh };
-    let row = card.height - BUTTON_BOTTOM - BUTTON_HEIGHT;
+    let k = card_scale(width, height);
+    let (w, h) = (CARD_WIDTH * k, CARD_HEIGHT * k);
+    let card = Bounds { x: (width - w) / 2.0, y: (height - h) / 2.0, width: w, height: h };
+    // a box laid out on the card as measured (its units), scaled with it
+    let at = |x: f32, y: f32, bw: f32, bh: f32| Bounds {
+        x: card.x + x * k,
+        y: card.y + y * k,
+        width: bw * k,
+        height: bh * k,
+    };
+    let row = CARD_HEIGHT - BUTTON_BOTTOM - BUTTON_HEIGHT;
     let one = n < 2;
     let dots_w = n as f32 * DOT_PITCH;
     let dots = if one {
@@ -521,24 +539,24 @@ pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, ligh
     } else {
         (0..n)
             .map(|i| {
-                let cx = card.x + w / 2.0 - dots_w / 2.0 + (i as f32 + 0.5) * DOT_PITCH;
-                Bounds { x: cx - DOT / 2.0, y: card.y + row + BUTTON_HEIGHT / 2.0 - DOT / 2.0, width: DOT, height: DOT }
+                let cx = CARD_WIDTH / 2.0 - dots_w / 2.0 + (i as f32 + 0.5) * DOT_PITCH;
+                at(cx - DOT / 2.0, row + BUTTON_HEIGHT / 2.0 - DOT / 2.0, DOT, DOT)
             })
             .collect()
     };
     let (pw, ph) = showing.guide.picture_size();
-    let scale = if pw > PICTURE_SHARE * w { PICTURE_SHARE * w / pw } else { 1.0 };
-    let picture_box = Bounds {
-        x: card.x + (w - pw * scale) / 2.0,
-        y: card.y + (card.height - ph * scale) / 2.0,
-        width: pw * scale,
-        height: ph * scale,
+    let shrink = if pw > PICTURE_SHARE * CARD_WIDTH { PICTURE_SHARE * CARD_WIDTH / pw } else { 1.0 };
+    let picture_box = at((CARD_WIDTH - pw * shrink) / 2.0, (CARD_HEIGHT - ph * shrink) / 2.0, pw * shrink, ph * shrink);
+    // a button's box to tap: never shorter than measured
+    let tap = |b: Bounds| {
+        let height = b.height.max(BUTTON_HEIGHT);
+        Bounds { y: b.y + (b.height - height) / 2.0, height, ..b }
     };
     let fill = th.background1;
     QuickGuideView {
         guide: showing.guide,
         card,
-        radius: CARD_RADIUS,
+        radius: CARD_RADIUS * k,
         fill,
         dim: DIM,
         caption: caption.into(),
@@ -546,21 +564,21 @@ pub(crate) fn guide_view(showing: Showing, width: f32, height: f32, t: f32, ligh
         text: text.into(),
         caption_box: at(INSET, CAPTION_TOP, 500.0, CAPTION_HEIGHT),
         title_box: at(INSET, TITLE_TOP, 500.0, TITLE_HEIGHT),
-        text_box: at(INSET, TEXT_TOP, w - 2.0 * INSET, TEXT_HEIGHT),
-        caption_size: CAPTION_SIZE,
-        title_size: TITLE_SIZE,
-        text_size: TEXT_SIZE,
-        button_size: BUTTON_SIZE,
+        text_box: at(INSET, TEXT_TOP, CARD_WIDTH - 2.0 * INSET, TEXT_HEIGHT),
+        caption_size: CAPTION_SIZE * k,
+        title_size: TITLE_SIZE * k,
+        text_size: TEXT_SIZE * k,
+        button_size: BUTTON_SIZE * k,
         foreground: th.foreground,
         text_colour: chrome::over(th.foreground, 0.7, fill),
         button_colour: chrome::over(th.foreground, 0.9, fill),
-        skip: (!one).then(|| at(INSET, row, BUTTON_WIDTH, BUTTON_HEIGHT)),
-        next: at(w - INSET - BUTTON_WIDTH, row, BUTTON_WIDTH, BUTTON_HEIGHT),
+        skip: (!one).then(|| tap(at(INSET, row, BUTTON_WIDTH, BUTTON_HEIGHT))),
+        next: tap(at(CARD_WIDTH - INSET - BUTTON_WIDTH, row, BUTTON_WIDTH, BUTTON_HEIGHT)),
         next_label: if page + 1 >= n { "Done".into() } else { "Next".into() },
         dots,
         page: page as u32,
         picture: picture_box,
-        picture_scale: scale,
+        picture_scale: shrink * k,
         shapes: picture(showing.guide, page, t.max(0.0), th),
     }
 }

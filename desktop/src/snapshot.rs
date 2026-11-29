@@ -467,6 +467,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {}
     }
+    // `quick-guide` / `quick-guide-effects`: the editor's quick guide (or the effects'), over the
+    // editor; at a short window the card scaled down whole to stay on it
+    match scene {
+        "quick-guide" => session.show_quick_guide(tooncraft_core::QuickGuide::Editor),
+        "quick-guide-effects" => session.show_quick_guide(tooncraft_core::QuickGuide::Effects),
+        _ => {}
+    }
     brush_scene(&session, &mut state, scene);
     colour_scene(&session, &mut state, scene, w);
     fill_scene(&session, &mut state, scene);

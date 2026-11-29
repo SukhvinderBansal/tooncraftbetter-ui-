@@ -1251,3 +1251,32 @@ fn the_librarys_export_button_opens_the_export_page_on_the_clip_checked() {
     assert_eq!(name.as_deref(), Some("Rock"));
     assert_eq!(session.export_aspect(), 80.0 / 60.0);
 }
+
+#[test]
+fn on_a_short_window_the_quick_guides_card_stays_on_it_and_its_buttons_take_clicks() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.show_quick_guide(tooncraft_core::QuickGuide::Editor);
+    // a phone's landscape height, and the window's least size
+    for screen in [(800.0, 360.0), (640.0, 480.0)] {
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        let v = session.quick_guide(screen.0, screen.1).expect("the editor's guide");
+        let margin = tooncraft_core::quick_guides::CARD_MARGIN;
+        assert!(v.card.y >= margin - 0.01 && v.card.y + v.card.height <= screen.1 - margin + 0.01, "{screen:?}");
+        assert!(v.card.x >= margin - 0.01 && v.card.x + v.card.width <= screen.0 - margin + 0.01, "{screen:?}");
+        let middle = |b: &tooncraft_core::alert::Bounds| egui::pos2(b.x + b.width / 2.0, b.y + b.height / 2.0);
+        // Next: the second page; the first dot: back to the first
+        feed_at(&ctx, screen, click_at(middle(&v.next)), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.quick_guide(screen.0, screen.1).map(|v| v.page), Some(1), "{screen:?}");
+        let dot = v.dots.first().expect("its dots");
+        feed_at(&ctx, screen, click_at(middle(dot)), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.quick_guide(screen.0, screen.1).map(|v| v.page), Some(0), "{screen:?}");
+    }
+    // Skip: the card goes
+    let screen = (800.0, 360.0);
+    let skip = session.quick_guide(screen.0, screen.1).and_then(|v| v.skip).expect("its Skip");
+    let at = egui::pos2(skip.x + skip.width / 2.0, skip.y + skip.height / 2.0);
+    feed_at(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.quick_guide(screen.0, screen.1).is_none());
+}

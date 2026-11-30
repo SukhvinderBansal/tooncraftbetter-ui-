@@ -202,6 +202,15 @@ pub use transform_api::{
 pub use video::{VideoDecoder, VideoFacts, VideoPicture};
 pub use video_api::{image_add_text, video_import_endings, video_import_types, video_refusal_text};
 
+/// The fill tool's flash round an open area (see [`Session::fill_flash`]).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FillFlash {
+    pub lines: Vec<Vec<f32>>,
+    pub colour: u32,
+    pub width: f32,
+    pub alpha: f32,
+}
+
 /// A place the system expects a pointer to reach next, and its pressure then.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct PredictedPoint {
@@ -1823,6 +1832,20 @@ impl Session {
             text: text.into_owned(),
             hold_seconds: chrome::NOTICE_HOLD,
             fade_seconds,
+        })
+    }
+
+    /// The lines round an area the fill tool found open, flashed over the canvas: screen points
+    /// (x, y after each other, each line closed back to its start), drawn
+    /// [`editor::vector::FILL_FLASH_COLOUR`] at [`editor::vector::FILL_FLASH_WIDTH`] and `alpha`,
+    /// fading out over [`editor::vector::FILL_FLASH_SECONDS`]; none once gone (draw again until it is).
+    pub fn fill_flash(&self) -> Option<FillFlash> {
+        let now = self.shared.now();
+        self.with(|st| st.editor.fill_flash(now)).map(|(lines, alpha)| FillFlash {
+            lines: lines.into_iter().map(|l| l.into_iter().flat_map(|p| [p.x, p.y]).collect()).collect(),
+            colour: editor::vector::FILL_FLASH_COLOUR,
+            width: editor::vector::FILL_FLASH_WIDTH,
+            alpha,
         })
     }
 

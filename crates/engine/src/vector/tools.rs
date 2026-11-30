@@ -378,6 +378,13 @@ pub fn recolour(shape: &mut VectorShape, colour: Rgba) -> bool {
     true
 }
 
+/// The lines the fill looked at round an area it found open: the edges of the shapes' covered
+/// parts, every outline (outer and inner), as closed polylines.
+pub fn open_lines(art: &VectorArt) -> Vec<Vec<Vec2>> {
+    let all: Vec<Vec<Vec2>> = art.shapes.iter().flat_map(|s| s.covered()).collect();
+    boolean::union(&all, FillRule::NonZero).into_iter().flatten().filter(|c| c.len() > 1).collect()
+}
+
 /// The closed area round canvas point `at` that the layer's shapes enclose, as outlines filled by
 /// the even-odd rule (its edge, then the islands inside it), and the lowest shape on its edge;
 /// none when the shapes leave it open.

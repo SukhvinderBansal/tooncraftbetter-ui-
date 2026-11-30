@@ -134,7 +134,7 @@ pub(crate) struct LiquifyState {
     press: Option<LiquifyPress>,
     next_id: u64,
     /// The editor's clock (seconds), as the pointer and the frames bring it.
-    now: f64,
+    pub(super) now: f64,
 }
 
 impl Default for LiquifyState {

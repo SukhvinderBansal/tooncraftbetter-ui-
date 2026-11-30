@@ -285,6 +285,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
         // the outline of the area the selection tool is drawing
         SelectionOutlineOverlay(s, vm)
+        FillFlashOverlay(s, vm)
         // the path tool's points over the selected path layer
         PathGizmoOverlay(s, vm)
         // the bone tool's bones over the rig's layer

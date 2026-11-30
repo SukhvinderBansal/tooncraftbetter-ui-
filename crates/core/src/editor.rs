@@ -83,7 +83,7 @@ pub mod text_edit;
 pub(crate) mod timeline_drag;
 pub mod tool_banner;
 pub(crate) mod transform;
-mod vector;
+pub mod vector;
 pub mod video;
 pub mod warp_effect;
 
@@ -741,6 +741,9 @@ pub struct Editor {
     system_picture: Option<(u64, bool)>,
     /// A Paste asked for that picture (see [`Editor::take_system_paste`]).
     system_paste_wanted: bool,
+    /// The lines round an area the fill found open (canvas points), and when it did (see
+    /// [`Editor::fill_flash`]).
+    fill_flash: Option<(Vec<Vec<Vec2>>, f64)>,
     /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
     merge_vector_strokes: bool,
     /// Settings' Only Erase Selected Path Layers.
@@ -998,6 +1001,7 @@ impl Editor {
             finger: false,
             system_picture: None,
             system_paste_wanted: false,
+            fill_flash: None,
             merge_vector_strokes: true,
             only_erase_paths: false,
             vector_groups: false,

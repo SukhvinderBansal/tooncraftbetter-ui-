@@ -551,6 +551,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     crate::gestures::tool_banner(ui, session);
     let t = state.now();
     crate::selection::overlay(ui, session, canvas, t);
+    crate::selection::fill_flash(ui, session, canvas);
     keyboard(ui, session, state);
     let now = ui.input(|i| i.time);
     if let Some(n) = session.take_notice() {

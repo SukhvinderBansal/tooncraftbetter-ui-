@@ -212,15 +212,47 @@ impl Editor {
                 }
             },
         };
+        let lines = if open { tools::open_lines(art) } else { Vec::new() };
         if changed {
             layer.redraw();
         }
         if open {
             self.notice = Some(OPEN_AREA.into());
+            let index = self.current_drawing().and_then(|d| d.layers.iter().position(|l| l.id == target));
+            let world =
+                index.and_then(|k| self.drawing_layer_world(k)).unwrap_or(tooncraft_engine::geom::Affine::IDENTITY);
+            self.flash_open(lines, world);
         }
         changed
     }
+
+    /// The lines round an area the fill found open (in the space of `world`, which places them on
+    /// the canvas), flashed over the canvas from now (see [`FILL_FLASH_SECONDS`]).
+    pub(super) fn flash_open(&mut self, lines: Vec<Vec<Vec2>>, world: tooncraft_engine::geom::Affine) {
+        let lines: Vec<Vec<Vec2>> =
+            lines.into_iter().map(|l| l.into_iter().map(|p| world.apply(p)).collect()).collect();
+        self.fill_flash = (!lines.is_empty()).then_some((lines, self.lq.now));
+    }
+
+    /// The fill's flash at time `now` (seconds, the editor's clock): the lines on the screen and how
+    /// opaque they are; none once it has faded.
+    pub fn fill_flash(&self, now: f64) -> Option<(Vec<Vec<Vec2>>, f32)> {
+        let (lines, since) = self.fill_flash.as_ref()?;
+        let gone = ((now - since) / FILL_FLASH_SECONDS).clamp(0.0, 1.0);
+        if gone >= 1.0 || gone.is_nan() {
+            return None;
+        }
+        let m = self.view().to_screen();
+        let screen = lines.iter().map(|l| l.iter().map(|p| m.apply(*p)).collect()).collect();
+        Some((screen, (1.0 - gone) as f32))
+    }
 }
+
+/// The open area's flash: the lines round it drawn this colour (0xRRGGBB, magenta), this wide
+/// (interface units), fading out over this long (seconds).
+pub const FILL_FLASH_COLOUR: u32 = 0xFF00FF;
+pub const FILL_FLASH_WIDTH: f32 = 2.0;
+pub const FILL_FLASH_SECONDS: f64 = 2.0;
 
 impl Editor {
     /// The fill tool's tap on path layer or vector group `k` of the current drawing (canvas point
@@ -287,6 +319,8 @@ impl Editor {
         }
         let Some((region, _)) = tools::enclosed(&art, at) else {
             self.notice = Some(OPEN_AREA.into());
+            // (the paths lie in their group's space, which its parents place on the canvas)
+            self.flash_open(tools::open_lines(&art), tooncraft_engine::transform::parents_at(&space, local));
             return false;
         };
         let shape = VectorShape::filled(&region, colour);
@@ -521,8 +555,22 @@ mod tests {
         let line = &e.current_drawing().unwrap().layers[2];
         assert_eq!(line.path.as_ref().unwrap().shape.stroke, tooncraft_engine::vector::Paint::Colour(blue));
         // outside: an open area does nothing and says so
+        e.set_now(10.0);
         assert!(!tap(&mut e, 150.0, 50.0));
         assert_eq!(e.take_notice().as_deref(), Some(super::OPEN_AREA));
+        // and flashes the lines round it, magenta, 2 wide, fading over 2 s
+        let (lines, alpha) = e.fill_flash(10.0).expect("the flash");
+        assert_eq!(alpha, 1.0);
+        let m = e.view().to_screen();
+        let box_corner = m.apply(Vec2::new(120.0, 80.0));
+        let near = |p: &Vec2| p.distance(box_corner) < 4.0 * m.scale_factor();
+        assert!(lines.iter().flatten().any(near), "the box's lines, on the screen");
+        assert!((e.fill_flash(11.0).unwrap().1 - 0.5).abs() < 1e-4);
+        assert!(e.fill_flash(12.0).is_none());
+        assert_eq!(
+            (super::FILL_FLASH_COLOUR, super::FILL_FLASH_WIDTH, super::FILL_FLASH_SECONDS),
+            (0xFF00FF, 2.0, 2.0)
+        );
         // with the Vector Layer workflow a vector layer holds the area, at the group's top
         assert!(e.undo() && e.undo());
         e.set_vector_groups(false);

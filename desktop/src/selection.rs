@@ -179,6 +179,21 @@ fn trim(v: f32) -> String {
     if r.fract() == 0.0 { format!("{r:.0}") } else { format!("{r:.1}") }
 }
 
+/// The fill tool's flash round an area it found open: the lines round it, fading out.
+pub fn fill_flash(ui: &Ui, session: &Session, canvas: Rect) {
+    let Some(f) = session.fill_flash() else { return };
+    ui.ctx().request_repaint();
+    let p = ui.painter().with_clip_rect(canvas);
+    let colour = c(f.colour).gamma_multiply(f.alpha);
+    for line in &f.lines {
+        let mut points: Vec<egui::Pos2> = line.as_chunks::<2>().0.iter().map(|&[x, y]| pos2(x, y)).collect();
+        if let Some(first) = points.first().copied() {
+            points.push(first);
+        }
+        p.add(Shape::line(points, Stroke::new(f.width, colour)));
+    }
+}
+
 /// The outline of the area being drawn, and the handle closing a lasso (`canvas`: the part of the
 /// screen the canvas shows in; `time`: seconds, the dashes move).
 pub fn overlay(ui: &Ui, session: &Session, canvas: Rect, time: f64) {

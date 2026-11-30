@@ -224,3 +224,38 @@ fun SelectionOutlineOverlay(s: Session, vm: CanvasViewModel) {
         }
     }
 }
+
+/** The fill tool's flash round an area it found open: the lines round it, fading out (drawn each frame until gone). */
+@Composable
+fun FillFlashOverlay(s: Session, vm: CanvasViewModel) {
+    val started = remember(vm.version) { s.fillFlash() != null }
+    var frame by remember { mutableDoubleStateOf(0.0) }
+    var showing by remember { mutableStateOf(false) }
+    LaunchedEffect(started) {
+        showing = started
+        while (showing) withFrameNanos {
+            frame = it / 1e9
+            showing = s.fillFlash() != null
+        }
+    }
+    if (!showing) return
+    // (read each frame: the flash fades by the core's clock)
+    if (frame < 0.0) return
+    val f = s.fillFlash() ?: return
+    Canvas(Modifier.fillMaxSize()) {
+        val u = density
+        for (line in f.lines) {
+            if (line.size < 4) continue
+            val path = Path().apply {
+                moveTo(line[0] * u, line[1] * u)
+                var i = 2
+                while (i + 1 < line.size) {
+                    lineTo(line[i] * u, line[i + 1] * u)
+                    i += 2
+                }
+                close()
+            }
+            drawPath(path, rgb(f.colour).copy(alpha = f.alpha), style = Stroke(f.width * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}

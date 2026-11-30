@@ -355,3 +355,72 @@ fn create_symbol_puts_the_new_row_under_the_parent_its_rows_shared() {
     assert!(!h.contains(c) && !h.contains(a) && !h.contains(b));
     assert!(h.children.iter().all(|(_, kids)| kids.is_empty()));
 }
+
+/// Where the canvas puts frame `layers`' picture holding (`x`, `y`) of its own: the point through
+/// its transform (none when no picture has paint there).
+fn shown_at(e: &mut Editor, x: u32, y: u32) -> Option<Vec2> {
+    let frame = e.render_frame();
+    frame.layers.iter().flat_map(|l| l.leaves()).find(|l| l.pixels.pixel(x, y)[3] > 0).map(|l| {
+        let [a, b, c, d, tx, ty] = l.transform;
+        Vec2::new(a * x as f32 + c * y as f32 + tx, b * x as f32 + d * y as f32 + ty)
+    })
+}
+
+/// The painted pixels of frame `frame` drawn as an export draws it, and their bounds.
+fn painted(e: &Editor) -> (usize, [u32; 4]) {
+    use tooncraft_engine::export::render::{Resampling, frame};
+    let c = e.clip().unwrap();
+    let rgba = frame(c, &e.project.file, e.frame(), (200, 100), 200, 100, Resampling::Standard, 4096);
+    let (mut n, mut b) = (0, [u32::MAX, u32::MAX, 0, 0]);
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        if px[3] > 128 && px[0] < 128 {
+            let (x, y) = ((i % 200) as u32, (i / 200) as u32);
+            n += 1;
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+    }
+    (n, b)
+}
+
+#[test]
+fn a_parent_dragged_with_the_transform_tool_takes_its_child_along_whole_during_the_drag_and_after() {
+    // "Layer 1" (its square at 40..60) the parent of a row above it whose square is at 100..120
+    let mut p = Project::new("h", 200, 100, 24);
+    let black: Vec<u8> = [0, 0, 0, 255].repeat(20 * 20);
+    let mut d = p.new_drawing(1, 10);
+    d.layers[0].pixels.paste(40, 40, 20, 20, &black);
+    d.layers[0].settle_pivot();
+    p.scenes[0].layers[0].drawings = vec![d];
+    let mut child = p.new_animation_layer("Child");
+    let mut d = p.new_drawing(1, 10);
+    d.layers[0].pixels.paste(100, 40, 20, 20, &black);
+    d.layers[0].settle_pivot();
+    child.drawings = vec![d];
+    p.scenes[0].layers.insert(0, child);
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    e.view = tooncraft_engine::view::View::from_affine(tooncraft_engine::geom::Affine::IDENTITY);
+    let (parent, kid) = (id_of(&e, "Layer 1"), id_of(&e, "Child"));
+    assert!(e.hierarchy_drop(parent, HierarchyDrop::Root));
+    assert!(e.hierarchy_drop(kid, HierarchyDrop::Into { id: parent }));
+    assert_eq!(painted(&e), (800, [40, 40, 119, 59]));
+    // the parent picked and dragged 30 right and 10 down with the transform tool
+    e.select_layer(1);
+    e.tap_tool(Tool::Pointer);
+    e.set_transform_snapping(false);
+    assert!(e.stroke_begin(Vec2::new(50.0, 50.0), 1.0));
+    e.stroke_to(Vec2::new(65.0, 55.0), 1.0);
+    // half way: both squares half way on the canvas, whole
+    assert_eq!(shown_at(&mut e, 40, 40), Some(Vec2::new(55.0, 45.0)));
+    assert_eq!(shown_at(&mut e, 100, 40), Some(Vec2::new(115.0, 45.0)));
+    assert_eq!(painted(&e), (800, [55, 45, 134, 64]));
+    e.stroke_to(Vec2::new(80.0, 60.0), 1.0);
+    e.stroke_end();
+    // let go: both moved whole, nothing left where they were
+    assert_eq!(shown_at(&mut e, 40, 40), Some(Vec2::new(70.0, 50.0)));
+    assert_eq!(shown_at(&mut e, 100, 40), Some(Vec2::new(130.0, 50.0)));
+    assert_eq!(painted(&e), (800, [70, 50, 149, 69]));
+    // the next frame of the drawings too
+    e.go_to_frame(5);
+    assert_eq!(painted(&e), (800, [70, 50, 149, 69]));
+}

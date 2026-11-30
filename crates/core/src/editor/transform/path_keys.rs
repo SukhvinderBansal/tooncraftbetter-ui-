@@ -367,7 +367,7 @@ impl Editor {
             key.value = value;
             true
         });
-        if changed && self.target_is_group(t) {
+        if changed && self.target_carries_others(t) {
             self.settle_groups();
         }
         changed

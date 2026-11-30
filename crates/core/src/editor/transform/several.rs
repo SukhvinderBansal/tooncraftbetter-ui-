@@ -262,6 +262,8 @@ impl Editor {
             (self.auto_keys && self.keyframe_mode, self.first_frame_key, self.default_easing.clone());
         let rule = Rule { local, auto, first, easing: &easing };
         let frame = self.frame;
+        // rows following this one in the transform hierarchy move with it as it is dragged
+        let followed = self.clip().is_some_and(|c| !c.hierarchy.children_of(p.row).is_empty());
         let Some(row) = self.clip_mut().and_then(|c| c.layers.iter_mut().find(|r| r.id == p.row)) else { return };
         match p.layer {
             None => rule.apply(&mut row.transform, &mut row.keyframes, was, new),
@@ -271,6 +273,9 @@ impl Editor {
                     rule.apply(&mut l.transform, &mut l.keyframes, was, new);
                 }
             }
+        }
+        if followed {
+            self.settle_groups();
         }
     }
 

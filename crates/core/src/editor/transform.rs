@@ -852,6 +852,22 @@ impl Editor {
         }
     }
 
+    /// Whether what the target moves carries others: a group (what it holds), or a row that rows
+    /// follow in the transform hierarchy (the place each follower keeps of it is made again as it
+    /// moves, so they move with it as it is dragged, not only once it is let go).
+    pub(super) fn target_carries_others(&self, t: Target) -> bool {
+        let row = match t {
+            Target::Layer(_) => self.layer,
+            Target::Row(i) => i,
+        };
+        self.target_is_group(t) || self.row_is_followed(row)
+    }
+
+    /// Whether rows follow row `row` of the open clip in its transform hierarchy.
+    pub(super) fn row_is_followed(&self, row: usize) -> bool {
+        self.clip().is_some_and(|c| c.layers.get(row).is_some_and(|r| !c.hierarchy.children_of(r.id).is_empty()))
+    }
+
     /// The maps from the target's parent and from its content to the screen.
     fn target_maps(&self, t: Target) -> Option<(Affine, Affine)> {
         let screen = self.view.to_screen();
@@ -2031,7 +2047,7 @@ impl Editor {
                 }
             }
         }
-        if self.target_is_group(t) {
+        if self.target_carries_others(t) {
             self.settle_groups();
         }
     }

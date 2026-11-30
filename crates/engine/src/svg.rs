@@ -305,8 +305,8 @@ fn clip_shapes(clip: &usvg::ClipPath, m: Affine, budget: &mut usize) -> ClipOutl
     out
 }
 
-/// The file's shapes in its order, its groups' opacities multiplied into theirs, each under the
-/// nearest clip path round it.
+/// The file's shapes in its order, each with the nearest opacity set round it (its own, else its
+/// nearest group's: never multiplied), each under the nearest clip path round it.
 fn gather(
     g: &usvg::Group,
     opacity: f32,
@@ -320,7 +320,10 @@ fn gather(
         }
         match child {
             usvg::Node::Group(sub) => {
-                let opacity = opacity * sub.opacity().get();
+                // a shape's own opacity comes as a group of its own round it: the nearest one set
+                // (below 1) is the one taken
+                let own_opacity = sub.opacity().get();
+                let opacity = if own_opacity < 1.0 { own_opacity } else { opacity };
                 let own =
                     sub.clip_path().map(|c| (c.id().to_owned(), clip_shapes(c, affine(sub.abs_transform()), budget)));
                 gather(sub, opacity, own.as_ref().or(clip), out, budget);
@@ -396,6 +399,37 @@ fn path_layer(project: &mut Project, name: &str, style: VectorShape, visible: bo
     l
 }
 
+/// `text` with every element set not to display (`display="none"`, or `display:none` in its
+/// style) set hidden instead, so it comes in as a hidden layer rather than not at all. An element
+/// that already says how visible it is keeps its own word on that.
+fn shown_as_hidden(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        let (before, tag_on) = rest.split_at(open);
+        out.push_str(before);
+        let end = tag_on.find('>').map_or(tag_on.len(), |e| e + 1);
+        let (tag, after) = tag_on.split_at(end);
+        let compact: String = tag.chars().filter(|c| !c.is_whitespace()).collect();
+        let none = compact.contains("display=\"none\"")
+            || compact.contains("display='none'")
+            || compact.contains("display:none");
+        if none && !tag.contains("visibility") {
+            let tag = tag
+                .replace("display=\"none\"", "visibility=\"hidden\"")
+                .replace("display='none'", "visibility='hidden'")
+                .replace("display:none", "visibility:hidden")
+                .replace("display: none", "visibility: hidden");
+            out.push_str(&tag);
+        } else {
+            out.push_str(tag);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The name a layer that has none takes in a list of `count` (once it is in).
 fn numbered(id: &str, count: usize) -> String {
     if id.is_empty() { format!("{SHAPE} {count}") } else { id.to_owned() }
@@ -423,7 +457,12 @@ pub fn import(
         },
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_data(bytes, &options).map_err(|_| SvgError::Unreadable)?;
+    // shapes set not to display are kept, hidden (the reader would leave them out)
+    let tree = match std::str::from_utf8(bytes) {
+        Ok(text) => usvg::Tree::from_str(&shown_as_hidden(text), &options),
+        Err(_) => usvg::Tree::from_data(bytes, &options),
+    }
+    .map_err(|_| SvgError::Unreadable)?;
     let mut budget = MOST_POINTS;
     let mut shapes = Vec::new();
     gather(tree.root(), 1.0, None, &mut shapes, &mut budget);

@@ -208,15 +208,45 @@ fn a_file_larger_than_the_canvas_is_shrunk_to_fit_and_centred() {
 }
 
 #[test]
-fn hidden_shapes_stay_hidden_and_groups_opacities_multiply() {
+fn hidden_shapes_stay_hidden_and_the_nearest_opacity_is_taken() {
     let mut p = project();
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
         <g opacity="0.5"><g opacity="0.5"><rect x="0" y="0" width="10" height="10" fill="red"/></g></g>
         <rect x="0" y="0" width="10" height="10" fill="red" visibility="hidden"/>
     </svg>"##;
     let layers = import_str(&mut p, svg);
-    assert!((layers[2].opacity - 0.25).abs() < 1e-4);
+    // as measured: a group's opacity over a shape's is never multiplied into it
+    assert!((layers[2].opacity - 0.5).abs() < 1e-4, "{}", layers[2].opacity);
     assert!(layers[2].visible && !layers[1].visible);
+
+    // the shape's own opacity before its group's; a shape with none of its own takes its group's
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <g opacity="0.5">
+          <rect id="own" x="0" y="0" width="10" height="10" fill="black" opacity="0.8"/>
+          <rect id="inherited" x="20" y="0" width="10" height="10" fill="black"/>
+        </g>
+        <rect id="plain" x="40" y="0" width="10" height="10" fill="black"/>
+    </svg>"##;
+    let layers = import_str(&mut p, svg);
+    let opacity = |name: &str| layers.iter().find(|l| l.name == name).map(|l| l.opacity);
+    assert_eq!(opacity("own").map(|o| (o * 100.0).round()), Some(80.0));
+    assert_eq!(opacity("inherited").map(|o| (o * 100.0).round()), Some(50.0));
+    assert_eq!(opacity("plain"), Some(1.0));
+}
+
+#[test]
+fn shapes_set_not_to_display_come_in_hidden_in_their_place() {
+    let mut p = project();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <rect id="first" x="0" y="0" width="10" height="10" fill="red"/>
+        <rect x="20" y="0" width="10" height="10" fill="green" display="none"/>
+        <rect x="40" y="0" width="10" height="10" fill="blue" style="fill-opacity:1; display: none"/>
+        <rect id="last" x="60" y="0" width="10" height="10" fill="blue"/>
+    </svg>"##;
+    let layers = import_str(&mut p, svg);
+    // the group, then top first: last, Shape 3 (hidden), Shape 2 (hidden), first
+    let names: Vec<(&str, bool)> = layers.iter().skip(1).map(|l| (l.name.as_str(), l.visible)).collect();
+    assert_eq!(names, vec![("last", true), ("Shape 3", false), ("Shape 2", false), ("first", true)]);
 }
 
 #[test]

@@ -34,6 +34,7 @@ mod markers;
 mod media;
 mod mesh;
 mod paths;
+mod pen;
 mod popovers;
 mod projects;
 mod properties;
@@ -63,7 +64,7 @@ use tooncraft_core::{ProjectLibrary, Session};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 fn main() {
@@ -95,6 +96,7 @@ fn main() {
     };
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
+        wake: event_loop.create_proxy(),
         in_front: Arc::new(AtomicBool::new(true)),
         video_busy: false,
         session: None,
@@ -222,6 +224,8 @@ fn save_aside(session: &Arc<Session>) {
 }
 
 struct App {
+    /// Wakes the app for what a pen read by the app itself did (on Wayland).
+    wake: EventLoopProxy<()>,
     /// The window is the one in front (the clock's saves wait while it isn't).
     in_front: Arc<AtomicBool>,
     /// Videos' pictures were being decoded at the last frame (one more frame shows the last).
@@ -267,6 +271,22 @@ impl App {
         logfile::share(&app_folder()).err()
     }
 
+    /// The pen's barrel button pressed (it stands in for a double tap on the pen): what Settings'
+    /// Pen Button says, the colour picker shown when it says so.
+    fn pen_button(&mut self) {
+        let Some(session) = &self.session else { return };
+        if self.showing_projects {
+            return;
+        }
+        if session.press_pen_button() == tooncraft_core::editor::PenButtonOutcome::ShowColourPicker {
+            self.ui.popover = Some(ui::Popover::Colour);
+            self.ui.popover_anchor = self.ui.colour_anchor;
+        }
+        if let Some(screen) = self.screen.as_ref() {
+            screen.window.request_redraw();
+        }
+    }
+
     /// Back to the projects screen: the project is saved and let go of first.
     fn show_projects(&mut self) {
         if let Some(session) = &self.session
@@ -284,6 +304,28 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// A pen read by the app itself (on Wayland) did something: its touches and hovering handed on
+    /// as winit's would come, its lean beside them; a barrel button as the pen's button.
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        let Some((id, scale)) = self.screen.as_ref().map(|s| (s.window.id(), s.window.scale_factor())) else { return };
+        for sample in pen::take_samples() {
+            let Some(event) = pen::window_event(&sample, scale) else {
+                self.pen_button();
+                continue;
+            };
+            match sample.lean {
+                Some(lean) => self.ui.pen_lean.insert(sample.id, lean),
+                None => self.ui.pen_lean.remove(&sample.id),
+            };
+            self.window_event(event_loop, id, event);
+        }
+    }
+
+    /// The loop ends: the pens stop being read before winit closes their connection.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        pen::stop();
+    }
+
     /// A frame asked for later (the text caret's next blink) is due.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
@@ -316,6 +358,8 @@ impl ApplicationHandler for App {
         };
         // the computer, at the top of the log (the screen the window is on)
         tooncraft_core::applog::log_device(logfile::device_facts(&window));
+        // a pen winit doesn't read (on Wayland), read by the app itself
+        pen::watch(&window, self.wake.clone());
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
         let session = Session::new();
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
@@ -387,12 +431,15 @@ impl ApplicationHandler for App {
         {
             self.ui.mouse_releases += 1;
         }
-        // egui hands on a pen's pressure but not its tilt: kept here where the system gives it
-        if let WindowEvent::Touch(t) = &event {
+        // egui hands on a pen's pressure but not its lean: kept here where the system gives it (a
+        // pen the app reads itself has its lean set with its samples)
+        if let WindowEvent::Touch(t) = &event
+            && !pen::reads(t.id)
+        {
             if let Some(winit::event::Force::Calibrated { altitude_angle: Some(a), .. }) = t.force {
-                self.ui.pen_tilt.insert(t.id, (std::f64::consts::FRAC_PI_2 - a) as f32);
+                self.ui.pen_lean.insert(t.id, ((std::f64::consts::FRAC_PI_2 - a) as f32, 0.0));
             } else {
-                self.ui.pen_tilt.remove(&t.id);
+                self.ui.pen_lean.remove(&t.id);
             }
         }
         match event {

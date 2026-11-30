@@ -45,6 +45,14 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalizati
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# a pen on Wayland, which winit doesn't read: the tablet protocol on winit's own connection (the
+# versions winit already brings in)
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+rustix = { version = "1", default-features = false, features = ["std", "event"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }
 

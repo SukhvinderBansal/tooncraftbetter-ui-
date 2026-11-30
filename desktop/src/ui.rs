@@ -142,8 +142,9 @@ pub struct UiState {
     /// A pen hovering over the canvas: when it last moved there (egui's clock). The system says
     /// nothing when it leaves the hover range, so a hover not heard of for [`HOVER_LOST`] ends.
     hovered: Option<f64>,
-    /// A pen's tilt from upright (radians) by touch, where the system gives it.
-    pub pen_tilt: std::collections::HashMap<u64, f32>,
+    /// A pen's lean by touch, where the system gives it: its tilt from upright and the way its top
+    /// leans, clockwise from up (radians; 0 where only the tilt is known).
+    pub pen_lean: std::collections::HashMap<u64, (f32, f32)>,
     /// When the session started, for the selection's moving dashes.
     started: Option<std::time::Instant>,
     /// The pointer events the system handed over since the last frame, each with when it came:
@@ -1679,8 +1680,8 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             {
                 if free(pos) && !popover_open {
                     let (x, y) = px(pos);
-                    let tilt = state.pen_tilt.get(&id.0).copied().unwrap_or(0.0);
-                    session.pen_hover(x, y, 0.0, tilt, 0.0);
+                    let (tilt, towards) = state.pen_lean.get(&id.0).copied().unwrap_or_default();
+                    session.pen_hover(x, y, 0.0, tilt, towards);
                     state.hovered = Some(frame_time);
                 } else if state.hovered.take().is_some() {
                     session.pen_hover_end();
@@ -1714,6 +1715,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 // a pen reports its pressure; a finger doesn't
                 let kind = if force.is_some() { PointerKind::Pen } else { PointerKind::Touch };
                 let (x, y) = px(pos);
+                let (tilt, orientation) = state.pen_lean.get(&key).copied().unwrap_or_default();
                 session.pointer(PointerEvent {
                     id: key,
                     phase,
@@ -1722,8 +1724,8 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     y,
                     pressure: force.unwrap_or(1.0),
                     radius: 0.0,
-                    tilt: state.pen_tilt.get(&key).copied().unwrap_or(0.0),
-                    orientation: 0.0,
+                    tilt,
+                    orientation,
                     time: now,
                 });
             }

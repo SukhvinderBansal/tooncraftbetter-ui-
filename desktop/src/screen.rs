@@ -148,6 +148,8 @@ impl Screen {
             output;
         let delay = viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
         self.repaint_after = delay.filter(|d| !d.is_zero() && *d < Duration::from_secs(3600));
+        // a pen read by the app itself (on Wayland) shows the cursor the mouse would
+        crate::pen::set_cursor(platform_output.cursor_icon);
         self.egui.handle_platform_output(&self.window, platform_output);
         if self.gpu.watch.is_lost() && !self.remake() {
             self.window.request_redraw();

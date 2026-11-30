@@ -325,6 +325,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                     if (e !is ExportException.Cancelled) {
                         Log.e(k.TAG, "exporting", e)
                         val text = if (e is ExportException) exportErrorText(e) else (e.message ?: e.toString())
+                        io.github.artcraftandroid.tooncraft.core.logLine(io.github.artcraftandroid.tooncraft.core.LogLevel.ERROR, "export", "failed: $text")
                         alert = Triple("Export", text, listOf("OK" to false))
                     }
                 }

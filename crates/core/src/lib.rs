@@ -49,6 +49,7 @@ mod liquify_api;
 mod markers_api;
 mod media_import;
 mod mesh_api;
+mod movie_encoder;
 pub mod page_flip;
 pub mod palettes;
 mod path_api;
@@ -158,6 +159,7 @@ pub use library_import::{
 };
 pub use liquify_api::{LiquifyButton, LiquifyLooks, liquify_looks, liquify_popover_height};
 pub use media_import::{ImportFor, ImportPath, ProgressSheet, sound_import_endings};
+pub use movie_encoder::{EncoderAsk, EncoderInfo, EncoderTry, encoder_failure, encoder_tries};
 pub use page_flip::{PageFlipRow, PageFlipSettings, PageFlipWheel};
 pub use palettes::{PaletteAction, PaletteError};
 pub use path_api::{

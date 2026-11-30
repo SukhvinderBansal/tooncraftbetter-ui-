@@ -6,15 +6,38 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.os.SystemClock
+import io.github.artcraftandroid.tooncraft.core.EncoderAsk
+import io.github.artcraftandroid.tooncraft.core.EncoderInfo
+import io.github.artcraftandroid.tooncraft.core.EncoderTry
 import io.github.artcraftandroid.tooncraft.core.ExportJobInfo
+import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.encoderFailure
+import io.github.artcraftandroid.tooncraft.core.encoderTries
 import io.github.artcraftandroid.tooncraft.core.exportStallSeconds
+import io.github.artcraftandroid.tooncraft.core.logLine
 
 /**
  * A movie's frames through the system's H.264 encoder: each frame the core draws (I420, BT.709's
  * video range) goes in, and each encoded picture that comes out goes back to the core, which puts
  * it in the movie file. Runs on the thread that calls [run].
  */
+/** What came of trying the ways to start an encoder in turn: the first that started (with its try), and why each before it didn't. */
+internal class Started<T>(val value: Pair<EncoderTry, T>?, val refused: List<String>)
+
+/** Tries [tries] in order until [start] gives one (it throws for a try that doesn't start). */
+internal fun <T> firstThatStarts(tries: List<EncoderTry>, start: (EncoderTry) -> T): Started<T> {
+    val refused = mutableListOf<String>()
+    for (t in tries) {
+        try {
+            return Started(t to start(t), refused)
+        } catch (e: Exception) {
+            refused += "${t.name} (${t.ask}): ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+    return Started(null, refused)
+}
+
 class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
     private val width = info.width.toInt()
     private val height = info.height.toInt()
@@ -75,31 +98,72 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
 
     private fun ptsUs(i: Int): Long = i.toLong() * 1_000_000L / fps
 
-    /** The encoder, configured for the job; the High profile where it takes it. */
+    /**
+     * The encoder, configured and started for the job: the core orders the tries (the system's own pick, then
+     * those that say they take the size, then the rest; each asked for less until it starts), since what an
+     * encoder says it takes is often narrower than what it does.
+     */
     private fun start(): MediaCodec {
-        val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format(false))
-            ?: error("no encoder takes a ${width}x$height movie")
-        val codec = MediaCodec.createByCodecName(name)
-        try {
-            codec.configure(format(true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val pick = try {
+            list.findEncoderForFormat(format(EncoderAsk.HIGH_PROFILE, info.bitRate))
         } catch (_: Exception) {
-            codec.reset()
-            codec.configure(format(false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            null
         }
-        codec.start()
-        return codec
+        val encoders = list.codecInfos.filter { c -> c.isEncoder && c.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } }
+            .mapNotNull { describe(it) }
+        val started = firstThatStarts(encoderTries(encoders, pick, info.bitRate)) { t ->
+            val codec = MediaCodec.createByCodecName(t.name)
+            try {
+                codec.configure(format(t.ask, t.bitRate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+                codec
+            } catch (e: Exception) {
+                try {
+                    codec.release()
+                } catch (_: Exception) {
+                }
+                throw e
+            }
+        }
+        started.value?.let { (t, codec) ->
+            logLine(LogLevel.INFO, "export", "movie encoder ${t.name} (${t.ask}, ${t.bitRate} b/s) for ${width}x$height" + if (pick == null) ", the system picked none" else "")
+            return codec
+        }
+        logLine(LogLevel.ERROR, "export", "no movie encoder started for ${width}x$height; encoders ${encoders.joinToString { "${it.name} (up to ${it.maxWidth}x${it.maxHeight}, takes the size ${it.takesSize})" }}; refused: ${started.refused.joinToString("; ")}")
+        error(encoderFailure(width.toUInt(), height.toUInt(), encoders))
     }
 
-    private fun format(high: Boolean): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+    /** An encoder as the system describes it for this movie; none if it won't say. */
+    private fun describe(c: MediaCodecInfo): EncoderInfo? = try {
+        val caps = c.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val video = caps.videoCapabilities
+        val rates = video?.bitrateRange
+        val hardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.isHardwareAccelerated else !c.name.startsWith("OMX.google.") && !c.name.startsWith("c2.android.")
+        EncoderInfo(
+            name = c.name,
+            hardware = hardware,
+            takesSize = video?.isSizeSupported(width, height) == true,
+            maxWidth = (video?.supportedWidths?.upper ?: 0).coerceAtLeast(0).toUInt(),
+            maxHeight = (video?.supportedHeights?.upper ?: 0).coerceAtLeast(0).toUInt(),
+            minBitRate = (rates?.lower ?: 0).coerceAtLeast(0).toUInt(),
+            maxBitRate = (rates?.upper ?: 0).coerceAtLeast(0).toUInt(),
+        )
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun format(ask: EncoderAsk, bitRate: UInt): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-        setInteger(MediaFormat.KEY_BIT_RATE, info.bitRate.toInt())
+        setInteger(MediaFormat.KEY_BIT_RATE, bitRate.toInt().coerceAtLeast(1))
         setInteger(MediaFormat.KEY_FRAME_RATE, fps)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        if (ask == EncoderAsk.BARE) return@apply
         setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
         setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-        if (high) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+        if (ask == EncoderAsk.HIGH_PROFILE) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
     }
 
     /** Copies I420 planes into the encoder's picture, by its planes' strides. */

@@ -10,7 +10,8 @@
 //! colour keeps within the 4444 data rate; past it each slice is held to its share of the rate.
 //! Rows of macroblocks are encoded side by side on the machine's cores.
 //!
-//! Frames come premultiplied; the colour is written straight (unpremultiplied), clear pixels black.
+//! Frames come premultiplied and their colour is written so, as it comes (a half clear pixel's colour
+//! at half its level), as the movies of the app this one matches carry it.
 
 use std::sync::OnceLock;
 
@@ -271,7 +272,7 @@ fn slices(mbs: usize) -> Vec<(usize, usize)> {
     out
 }
 
-/// Y'CbCr of a straight colour (0..1 each) in 12-bit video-range units, less the middle level.
+/// Y'CbCr of a colour (0..1 each) in 12-bit video-range units, less the middle level.
 fn ycc(r: f32, g: f32, b: f32) -> [f32; 3] {
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let cb = (b - y) / 1.8556;
@@ -300,8 +301,8 @@ fn strip(rgba: &[u8], width: usize, height: usize, row: usize, padded: usize) ->
                 _ => [0; 4],
             };
             let at = y * padded + x;
-            let straight = |c: u8| if a == 0 { 0.0 } else { (f32::from(c) / f32::from(a)).min(1.0) };
-            let c = ycc(straight(r), straight(g), straight(b));
+            let level = |c: u8| f32::from(c.min(a)) / 255.0;
+            let c = ycc(level(r), level(g), level(b));
             for (p, v) in planes.iter_mut().zip(c) {
                 if let Some(s) = p.get_mut(at) {
                     *s = v;
@@ -509,7 +510,7 @@ fn encode_within(rgba: &[u8], width: u32, height: u32, rate: usize) -> Vec<u8> {
     out
 }
 
-/// A picture read back: straight RGBA.
+/// A picture read back: RGBA as it was written (the colour premultiplied by the alpha).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
     pub width: u32,
@@ -760,7 +761,7 @@ mod tests {
     }
 
     fn worst(a: &[u8], b: &[u8]) -> (u8, u8) {
-        // (colour where opaque, premultiplied colour where partly clear), the most either is off
+        // (colour where opaque, colour where partly clear: both premultiplied), the most either is off
         let (mut opaque, mut part) = (0u8, 0u8);
         for (p, q) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
             assert_eq!(p[3], q[3], "alpha is kept exactly");
@@ -768,8 +769,7 @@ mod tests {
                 if p[3] == 255 {
                     opaque = opaque.max(p[c].abs_diff(q[c]));
                 } else if p[3] > 0 {
-                    let pre = (u32::from(q[c]) * u32::from(q[3]) / 255) as u8;
-                    part = part.max(p[c].abs_diff(pre));
+                    part = part.max(p[c].abs_diff(q[c]));
                 }
             }
         }
@@ -789,6 +789,26 @@ mod tests {
             at += len;
         }
         out
+    }
+
+    #[test]
+    fn a_partly_clear_colour_is_written_premultiplied_as_it_comes() {
+        // a dark grey (20) at three levels of clear, and white at half: written at their
+        // premultiplied levels, not made straight
+        let w = 16u32;
+        let px: Vec<u8> = (0..w * w)
+            .flat_map(|i| match (i % w) / 4 {
+                0 => [19, 19, 19, 238],
+                1 => [14, 14, 14, 182],
+                2 => [7, 7, 7, 94],
+                _ => [128, 128, 128, 128],
+            })
+            .collect();
+        let back = decode(&encode_within(&px, w, w, usize::MAX)).unwrap();
+        for (p, q) in px.as_chunks::<4>().0.iter().zip(back.rgba.as_chunks::<4>().0) {
+            assert_eq!(p[3], q[3]);
+            assert!(p[0].abs_diff(q[0]) <= 2, "{p:?} read back {q:?}");
+        }
     }
 
     #[test]

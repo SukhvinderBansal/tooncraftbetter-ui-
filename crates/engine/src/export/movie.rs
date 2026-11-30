@@ -1239,7 +1239,7 @@ mod tests {
         assert_eq!(alphas(&first.rgba), alphas(&pictures[0]));
     }
 
-    /// The first frame of `movie` as ffmpeg decodes it (straight RGBA), when ffmpeg is installed.
+    /// The first frame of `movie` as ffmpeg decodes it (RGBA as written), when ffmpeg is installed.
     fn ffmpeg_first_frame(movie: &[u8]) -> Option<Vec<u8>> {
         let dir = std::env::temp_dir().join(format!("tooncraft-prores-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

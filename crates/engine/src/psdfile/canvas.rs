@@ -106,12 +106,16 @@ pub fn fit_within(w: u32, h: u32, limit_w: u32, limit_h: u32) -> (u32, u32) {
     (side(w), side(h))
 }
 
-/// Straight RGBA premultiplied, in place.
+/// Straight RGBA premultiplied, in place, as the import lays a PSD's pixels in: each colour times
+/// the transparency's share (in single precision), cut down to a whole level.
 pub fn premultiply(px: &mut [u8]) {
     for p in px.as_chunks_mut::<4>().0 {
-        let a = u16::from(p[3]);
+        if p[3] == 255 {
+            continue;
+        }
+        let share = f32::from(p[3]) / 255.0;
         for c in p.iter_mut().take(3) {
-            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+            *c = (share * f32::from(*c)).min(255.0) as u8;
         }
     }
 }
@@ -273,6 +277,11 @@ mod tests {
         // at full size: a copy, premultiplied
         let r = place(&[255, 255, 255, 128], (1, 1), (1, 0), (1.0, 1.0), (2, 1));
         assert_eq!(r.pixel(1, 0), [128, 128, 128, 128]);
+        // premultiplied by the transparency's share, cut down (rounding would make 101 at 128 into
+        // 51); clear is clear, opaque as it is
+        let mut px = [101, 255, 1, 128, 200, 7, 9, 0, 13, 14, 15, 255, 255, 254, 3, 1];
+        premultiply(&mut px);
+        assert_eq!(px, [50, 128, 0, 128, 0, 0, 0, 0, 13, 14, 15, 255, 1, 0, 0, 1]);
         // cut to a rectangle
         let px: Vec<u8> = (0..16u8).flat_map(|i| [i, 0, 0, 255]).collect();
         let (c, size, at) = crop(&px, (4, 4), (-1, -2), (2, 1)).unwrap();

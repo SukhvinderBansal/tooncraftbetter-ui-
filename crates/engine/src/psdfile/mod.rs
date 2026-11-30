@@ -21,6 +21,8 @@ pub mod timing;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod written_tests;
 
 pub use pixels::Plane;
 
@@ -566,7 +568,8 @@ fn record<'a>(c: &mut Cursor<'a>, big: bool) -> Result<(Record<'a>, Vec<usize>),
     }
     let blend = c.key()?;
     let opacity = c.u8()?;
-    let clipping = c.u8()? != 0;
+    // clipped only by a 1 (other values aren't clipping)
+    let clipping = c.u8()? == 1;
     let flags = c.u8()?;
     c.skip(1)?;
     let extra = c.u32()? as usize;

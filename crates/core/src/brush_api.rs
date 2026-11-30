@@ -621,6 +621,49 @@ impl Session {
     }
 }
 
+/// The shape and grain pictures a user needs first: those of the brushes the tools hold, and of the
+/// collection the library opens on (the brush tool's), each once.
+fn first_pictures(e: &crate::editor::Editor) -> Vec<String> {
+    let lib = e.library();
+    let held = e.held_brushes();
+    let shown = held.first().and_then(|id| lib.find(id)).map(|(c, _)| c);
+    let brushes = held
+        .iter()
+        .filter_map(|id| lib.find(id).and_then(|(c, i)| lib.get(c, i)))
+        .chain(shown.and_then(|c| lib.collections.get(c)).into_iter().flat_map(|c| &c.brushes));
+    let mut ids: Vec<String> = Vec::new();
+    for b in brushes {
+        for b in std::iter::once(b).chain(b.dual.as_deref()) {
+            for id in [&b.shape, &b.grain] {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Draws `pictures` (shape and grain ids) on a thread of their own, so the first stroke and the
+/// library's first previews don't wait for them (each is drawn once, the first time it is wanted:
+/// a large grain takes a few tenths of a second).
+fn draw_ahead(pictures: Vec<String>) -> Option<std::thread::JoinHandle<()>> {
+    let spawned = std::thread::Builder::new().name("brush pictures".into()).spawn(move || {
+        for id in &pictures {
+            if let Some(t) = textures::find(id) {
+                let _ = t.pixels().len();
+            }
+        }
+    });
+    match spawned {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            log::warn!("drawing the brushes' pictures ahead: {e}");
+            None
+        }
+    }
+}
+
 fn thumbnail(width: u32, height: u32, pixels: Vec<u8>) -> Thumbnail {
     Thumbnail { width, height, pixels }
 }
@@ -644,10 +687,12 @@ impl Session {
             .and_then(|v| v.get("held").and_then(|h| h.as_array()).cloned())
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
-        self.with(|st| {
+        let pictures = self.with(|st| {
             st.editor.set_library(library, &held);
             st.brush_dir = Some(dir);
+            first_pictures(&st.editor)
         });
+        draw_ahead(pictures);
     }
 
     /// The library popover opens (a second tap on a brush tool): it shows the tool brush's
@@ -1633,6 +1678,33 @@ mod tests {
         assert_eq!((lib.shown, lib.selected), (0, Some(2)));
         assert_eq!(lib.brushes[2].name, "My Crayon");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pictures_wanted_first_are_drawn_ahead_on_a_thread_of_their_own() {
+        // a tool holding Oil Paint: its collection (Paint) opens first, with its weaves and gauze
+        let s = Session::new();
+        s.open_brush_library();
+        let paint = s.brush_library().shown;
+        s.pick_brush(3);
+        assert_eq!(s.brush_library().brushes[3].name, "Oil Paint");
+        let pictures = s.with(|st| first_pictures(&st.editor));
+        for id in [textures::SWIRL, textures::BASKET_WEAVE, textures::FINE_WEAVE, textures::GAUZE, textures::PEBBLE] {
+            assert!(pictures.iter().any(|p| p == id), "{id}: {pictures:?}");
+        }
+        assert!(pictures.len() < 16, "each once: {pictures:?}");
+        let started = std::time::Instant::now();
+        draw_ahead(pictures.clone()).unwrap().join().unwrap();
+        let ahead = started.elapsed();
+        // then each is there at once (the library's previews and the first stroke wait for none)
+        let started = std::time::Instant::now();
+        for id in &pictures {
+            assert!(!textures::find(id).unwrap().pixels().is_empty());
+        }
+        let after = started.elapsed();
+        println!("the Paint collection's pictures drawn ahead in {ahead:?}, then taken in {after:?}");
+        assert!(after.as_secs_f64() < 0.005, "{after:?}");
+        assert!(s.brush_preview(paint, 3, 250, 80).is_some());
     }
 
     #[test]

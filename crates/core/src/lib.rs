@@ -201,6 +201,14 @@ pub use transform_api::{
 pub use video::{VideoDecoder, VideoFacts, VideoPicture};
 pub use video_api::{image_add_text, video_import_endings, video_import_types, video_refusal_text};
 
+/// A place the system expects a pointer to reach next, and its pressure then.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PredictedPoint {
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
 /// A notice over the canvas: its words, how long it shows whole, then how long it fades.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Notice {
@@ -1579,6 +1587,13 @@ impl Session {
     ) -> Option<TouchOutcome> {
         let time = self.shared.now();
         self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, tilt, orientation, time })
+    }
+
+    /// Where the system expects pointer `id` to be next (its motion prediction): the stroke it
+    /// draws reaches on to them for showing only, replaced at the pointer's next event.
+    pub fn pointer_predicted(&self, id: u64, kind: PointerKind, points: Vec<PredictedPoint>) {
+        let points: Vec<(Vec2, f32)> = points.iter().map(|p| (Vec2::new(p.x, p.y), p.pressure)).collect();
+        self.with(|st| st.touches.predict(&mut st.editor, id, kind, &points));
     }
 
     pub fn set_gesture_settings(&self, settings: GestureSettings) {

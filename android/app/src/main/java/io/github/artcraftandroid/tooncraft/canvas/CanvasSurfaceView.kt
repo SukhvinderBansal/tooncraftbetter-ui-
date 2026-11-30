@@ -13,10 +13,12 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.input.motionprediction.MotionEventPredictor
 import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.PenButtonOutcome
 import io.github.artcraftandroid.tooncraft.core.Phase
 import io.github.artcraftandroid.tooncraft.core.PointerKind
+import io.github.artcraftandroid.tooncraft.core.PredictedPoint
 import io.github.artcraftandroid.tooncraft.core.SessionException
 import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.TextInputState
@@ -43,6 +45,9 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
 
     /** The input method is in the middle of a batch of changes: it hears of them when the batch ends. */
     var inputBatch = 0
+
+    /** Guesses where the pointers go next, so a stroke can be drawn ahead of the latest sample. */
+    private val predictor = MotionEventPredictor.newInstance(this)
 
     init {
         holder.addCallback(this)
@@ -167,6 +172,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (penButton(e)) return true
+        predictor.record(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
@@ -179,20 +185,24 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                 }
                 send(e, i, Phase.DOWN)
             }
-            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
-                if (penStrokes.summing && e.getPointerId(i) == summedPointer) sumPressures(e, i)
-                // the samples gathered since the last event first, for smooth strokes
-                for (h in 0 until e.historySize) {
-                    val pen = kind(e, i) == PointerKind.PEN
-                    vm.session.pointerNow(
-                        e.getPointerId(i).toULong(), Phase.MOVE, kind(e, i),
-                        e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
-                        e.getHistoricalTouchMajor(i, h) / 2f,
-                        if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else 0f,
-                        if (pen) e.getHistoricalOrientation(i, h) else 0f,
-                    )
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until e.pointerCount) {
+                    if (penStrokes.summing && e.getPointerId(i) == summedPointer) sumPressures(e, i)
+                    // the samples gathered since the last event first, for smooth strokes
+                    for (h in 0 until e.historySize) {
+                        val pen = kind(e, i) == PointerKind.PEN
+                        vm.session.pointerNow(
+                            e.getPointerId(i).toULong(), Phase.MOVE, kind(e, i),
+                            e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
+                            e.getHistoricalTouchMajor(i, h) / 2f,
+                            if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else 0f,
+                            if (pen) e.getHistoricalOrientation(i, h) else 0f,
+                        )
+                    }
+                    send(e, i, Phase.MOVE)
                 }
-                send(e, i, Phase.MOVE)
+                // the system's guesses of where they go next, drawn ahead until the next event
+                predict()
             }
             // a touch the system took for a palm is called off, not lifted
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -304,6 +314,24 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     private fun sumPressures(e: MotionEvent, i: Int) {
         for (h in 0 until e.historySize) penStrokes.sample(e.getHistoricalPressure(i, h))
         penStrokes.sample(e.getPressure(i))
+    }
+
+    /** Hands the system's guesses of where the pointers go next to the core: a stroke is drawn on
+     *  to them for showing, replaced at the next event. */
+    private fun predict() {
+        val p = predictor.predict() ?: return
+        try {
+            for (i in 0 until p.pointerCount) {
+                val points = ArrayList<PredictedPoint>(p.historySize + 1)
+                for (h in 0 until p.historySize) {
+                    points += PredictedPoint(p.getHistoricalX(i, h), p.getHistoricalY(i, h), p.getHistoricalPressure(i, h))
+                }
+                points += PredictedPoint(p.getX(i), p.getY(i), p.getPressure(i))
+                vm.session.pointerPredicted(p.getPointerId(i).toULong(), kind(p, i), points)
+            }
+        } finally {
+            p.recycle()
+        }
     }
 
     private fun send(e: MotionEvent, i: Int, phase: Phase) {

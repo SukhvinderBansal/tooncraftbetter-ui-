@@ -286,6 +286,8 @@ pub struct StrokeBuilder {
     second: Option<Box<StrokeBuilder>>,
     /// A smudge's strength: its stamps carry no paint, only how wet they are.
     smudge: Option<f32>,
+    /// Where the pen is expected next (see [`StrokeBuilder::predict`]), until the next sample.
+    predicted: Vec<Sample>,
 }
 
 impl StrokeBuilder {
@@ -325,6 +327,7 @@ impl StrokeBuilder {
             before: None,
             second,
             smudge: None,
+            predicted: Vec::new(),
         }
     }
 
@@ -385,6 +388,8 @@ impl StrokeBuilder {
     }
 
     fn add_own(&mut self, s: Sample) -> Vec<Dab> {
+        // a real sample takes the place of the guesses
+        self.predicted.clear();
         let s = Sample { roll: self.roll_of(s), ..s };
         if let (Some(last), Some(now)) = (self.last_raw, s.time)
             && let Some(then) = last.time
@@ -438,18 +443,34 @@ impl StrokeBuilder {
         out
     }
 
+    /// Where the system expects the pen to be next, after the last sample (its guesses, in
+    /// order): [`StrokeBuilder::tail`] reaches on to them. Never laid; the next sample drops them.
+    pub fn predict(&mut self, samples: &[Sample]) {
+        if self.smoothed.is_none() {
+            return;
+        }
+        let guesses: Vec<Sample> = samples.iter().copied().filter(|s| s.is_finite()).collect();
+        self.predicted = guesses.into_iter().map(|s| Sample { roll: self.roll_of(s), ..s }).collect();
+        if let Some(second) = self.second.as_mut() {
+            second.predict(samples);
+        }
+    }
+
     /// The stamps the line's reach to the pen would lay now, shown while the stroke goes on and
-    /// never laid (the next sample, or the stroke's end, lays its own): with smoothing, when the
-    /// brush catches up when a stroke ends and doesn't show the gap (each brush of a dual brush by
-    /// its own). It changes nothing of the stroke.
+    /// never laid (the next sample, or the stroke's end, lays its own): on to where the pen is
+    /// expected next when the system guesses (see [`StrokeBuilder::predict`]), else with smoothing
+    /// to the pen; when the brush catches up when a stroke ends and doesn't show the gap (each
+    /// brush of a dual brush by its own). It changes nothing of the stroke.
     pub fn tail(&mut self) -> Vec<Dab> {
         let mut out = Vec::new();
+        let guessed = !self.predicted.is_empty();
         if self.brush.catch_up
             && !self.brush.show_gap
-            && self.smoother.smooths()
-            && let (Some(mut from), Some(pen)) = (self.smoothed, self.last_raw)
+            && (self.smoother.smooths() || guessed)
+            && let (Some(mut from), Some(pen)) = (self.smoothed, self.predicted.last().copied().or(self.last_raw))
         {
-            let samples = self.smoother.tail(pen);
+            // smoothed, the end's curve to the furthest guess; else straight through the guesses
+            let samples = if self.smoother.smooths() { self.smoother.tail(pen) } else { self.predicted.clone() };
             if !samples.is_empty() {
                 // a copy of the stroke as it is lays them (its path and second brush left out)
                 let (path, second) = (std::mem::take(&mut self.path), self.second.take());
@@ -987,6 +1008,58 @@ mod tests {
         s.add(Sample::new(0.0, 0.0, 1.0));
         s.add(Sample::new(100.0, 0.0, 1.0));
         assert!(s.finish().is_empty());
+    }
+
+    #[test]
+    fn the_pens_expected_places_are_shown_ahead_and_dropped_at_the_next_sample() {
+        let pen = |x: f32| Sample::new(x, 0.0, 1.0);
+        let plain = brush(|_| {});
+        let mut s = StrokeBuilder::new(&plain, 10.0, INK, 3);
+        // nothing to reach from before the first sample
+        s.predict(&[pen(5.0)]);
+        assert!(s.tail().is_empty());
+        let mut laid = Vec::new();
+        for i in 0..10 {
+            laid.extend(s.add(pen(i as f32 * 4.0)));
+        }
+        // no smoothing and no guesses: nothing ahead
+        assert!(s.tail().is_empty());
+        // two guesses 4 px apart past the last sample (36): the reach goes on to 44
+        s.predict(&[pen(40.0), pen(44.0)]);
+        let ahead = s.tail();
+        let reach = ahead.iter().map(|d| d.x).fold(f32::MIN, f32::max);
+        let laid_to = laid.iter().map(|d| d.x).fold(f32::MIN, f32::max);
+        println!("laid to {laid_to:.1} px, shown to {reach:.1} px");
+        assert!(laid_to <= 36.0 + 1e-3 && (reach - 44.0).abs() < 1.5, "{laid_to} {reach}");
+        assert!(ahead.iter().all(|d| d.x > laid_to - 1e-3));
+        // looking ahead lays nothing: the next sample goes on from 36 as if there had been none
+        let mut twin = StrokeBuilder::new(&plain, 10.0, INK, 3);
+        for i in 0..10 {
+            twin.add(pen(i as f32 * 4.0));
+        }
+        assert_eq!(s.add(pen(40.0)), twin.add(pen(40.0)));
+        // and the guesses are gone with it
+        assert!(s.tail().is_empty());
+        // a bad guess is left out; shown gap or no catching up: nothing ahead
+        s.predict(&[pen(f32::NAN)]);
+        assert!(s.tail().is_empty());
+        for b in [brush(|b| b.show_gap = true), brush(|b| b.catch_up = false)] {
+            let mut s = StrokeBuilder::new(&b, 10.0, INK, 3);
+            s.add(pen(0.0));
+            s.add(pen(4.0));
+            s.predict(&[pen(8.0)]);
+            assert!(s.tail().is_empty());
+        }
+        // smoothed, the end's curve reaches the furthest guess
+        let smooth = brush(|b| b.smoothing = 0.3);
+        let mut s = StrokeBuilder::new(&smooth, 10.0, INK, 3);
+        for i in 0..30 {
+            s.add(pen(i as f32 * 2.0));
+        }
+        let to_pen = s.tail().iter().map(|d| d.x).fold(f32::MIN, f32::max);
+        s.predict(&[pen(62.0), pen(66.0)]);
+        let to_guess = s.tail().iter().map(|d| d.x).fold(f32::MIN, f32::max);
+        assert!((to_pen - 58.0).abs() < 1.5 && (to_guess - 66.0).abs() < 1.5, "{to_pen} {to_guess}");
     }
 
     #[test]

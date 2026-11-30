@@ -2779,6 +2779,30 @@ impl Editor {
         }
     }
 
+    /// Where the system expects the pen to be next (screen points and pressures, in order): the
+    /// stroke's reach drawn on to them for showing only, taken away at the next sample (or the
+    /// stroke's end). Not while the stroke is held to a ruler or guide or turned into a shape.
+    pub fn stroke_predict(&mut self, points: &[(Vec2, f32)]) {
+        if self.ge.assist.is_some() || self.shaped().is_some() || self.shape_edit_grabbing() {
+            return;
+        }
+        let Some((turn, back)) = self.stroke.as_ref().filter(|s| s.vector.is_none()).map(|s| (s.turn, s.back)) else {
+            return;
+        };
+        let orientation = self.canvas_orientation() - turn;
+        let samples: Vec<Sample> = points
+            .iter()
+            .filter_map(|(at, pressure)| {
+                let q = back.apply(self.view.screen_to_canvas(*at)?);
+                Some(Sample { tilt: self.pen_tilt, orientation, ..Sample::new(q.x, q.y, *pressure) })
+            })
+            .collect();
+        if let Some(stroke) = self.stroke.as_mut() {
+            stroke.builder.predict(&samples);
+        }
+        self.show_tail(true);
+    }
+
     /// Canvas samples into the stroke (in the layer's own pixels), painted, and the line's reach
     /// to the pen shown.
     fn add_samples(&mut self, samples: Vec<Sample>) {
@@ -5695,6 +5719,48 @@ mod tests {
         assert!(!g.timeline().looping);
         assert!(g.undo());
         assert_eq!((g.scene_index(), g.timeline().looping), (0, true));
+    }
+
+    #[test]
+    fn a_stroke_is_drawn_ahead_to_where_the_pen_is_expected_and_never_laid_there() {
+        fn alpha(e: &Editor, x: u32, y: u32) -> u8 {
+            e.current_drawing().unwrap().layers[e.selected_drawing_layer()].pixels.pixel(x, y)[3]
+        }
+        let mut e = editor();
+        e.tap_tool(Tool::Brush);
+        let id = e.tool_brush().brush.clone();
+        if let Some((c, b)) = e.library.find(&id)
+            && let Some(b) = e.library.get_mut(c, b)
+        {
+            b.smoothing = 0.0;
+            b.show_gap = false;
+            b.catch_up = true;
+            b.wetness = 0.0;
+        }
+        let v = e.view().to_screen();
+        let at = |x: f32| v.apply(Vec2::new(x, 50.0));
+        assert!(e.stroke_begin(at(20.0), 1.0));
+        for x in [24.0, 28.0, 32.0, 36.0, 40.0] {
+            e.stroke_to(at(x), 1.0);
+        }
+        assert!(alpha(&e, 40, 50) > 0);
+        assert_eq!(alpha(&e, 70, 50), 0);
+        // the system's guesses: shown on to 70 ahead of the pen at 40
+        e.stroke_predict(&[(at(55.0), 1.0), (at(70.0), 1.0)]);
+        assert!(alpha(&e, 60, 50) > 0 && alpha(&e, 69, 50) > 0, "drawn ahead");
+        // the next real sample takes their place: the pen turned back toward 44
+        e.stroke_to(at(44.0), 1.0);
+        assert_eq!(alpha(&e, 69, 50), 0, "the guess is taken away");
+        assert!(alpha(&e, 44, 50) > 0);
+        // guessed again, then the stroke ends short of the guess: nothing of it stays
+        e.stroke_predict(&[(at(80.0), 1.0)]);
+        assert!(alpha(&e, 75, 50) > 0);
+        e.stroke_end();
+        assert_eq!(alpha(&e, 75, 50), 0);
+        assert!(alpha(&e, 44, 50) > 0);
+        // no stroke under way: a guess does nothing
+        e.stroke_predict(&[(at(150.0), 1.0)]);
+        assert_eq!(alpha(&e, 150, 50), 0);
     }
 
     #[test]

@@ -218,6 +218,26 @@ impl Touches {
         }
     }
 
+    /// Where the system expects pointer `id` (of `kind`) to be next: screen points and their raw
+    /// pressures, in order. Shown ahead of the stroke it draws, if it draws one.
+    pub fn predict(&self, e: &mut Editor, id: u64, kind: PointerKind, points: &[(Vec2, f32)]) {
+        if !self.drawing.is_some_and(|(d, _)| d == id) {
+            return;
+        }
+        let points: Vec<(Vec2, f32)> = points
+            .iter()
+            .filter(|(at, _)| at.is_finite())
+            .map(|&(at, p)| {
+                let p = if p.is_finite() && p > 0.0 { p.min(1.0) } else { 1.0 };
+                match (&self.curve, kind) {
+                    (Some(curve), PointerKind::Pen) => (at, curve.apply(p)),
+                    _ => (at, p),
+                }
+            })
+            .collect();
+        e.stroke_predict(&points);
+    }
+
     /// Whether a finger, the pen or the mouse is down.
     pub fn any_down(&self) -> bool {
         !self.fingers.is_empty() || self.drawing.is_some()

@@ -1464,10 +1464,93 @@ pub fn export_overlay() -> ExportOverlay {
     }
 }
 
+/// Where an export can be kept when the share ends without the file going anywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SaveTarget {
+    /// The device's pictures and movies (a single picture or movie, where the system has them).
+    Gallery,
+    /// A folder the user picks.
+    Folder,
+    /// Let go of.
+    Discard,
+}
+
+/// One of the unsaved export alert's buttons: what it does, its words, whether it destroys.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SaveChoice {
+    pub target: SaveTarget,
+    pub label: String,
+    pub destructive: bool,
+}
+
+/// Whether `result` can go into the device's pictures and movies: one picture or movie (not a
+/// sequence's folder, a project or a PSD).
+#[uniffi::export]
+pub fn export_fits_gallery(result: crate::export::ExportResult) -> bool {
+    !result.folder
+        && (result.mime.starts_with("image/") || result.mime.starts_with("video/"))
+        && !result.mime.contains("photoshop")
+}
+
+/// The unsaved export alert's buttons for `result`: the gallery first where there is one
+/// (`gallery`) and the export fits it, then a folder, then letting it go.
+#[uniffi::export]
+pub fn export_save_choices(result: crate::export::ExportResult, gallery: bool) -> Vec<SaveChoice> {
+    let mut out = Vec::new();
+    if gallery && export_fits_gallery(result.clone()) {
+        out.push(SaveChoice { target: SaveTarget::Gallery, label: "Save to Gallery".into(), destructive: false });
+    }
+    let folder = if out.is_empty() { "Save" } else { "Save to Folder" };
+    out.push(SaveChoice { target: SaveTarget::Folder, label: folder.into(), destructive: false });
+    out.push(SaveChoice { target: SaveTarget::Discard, label: "Discard".into(), destructive: true });
+    out
+}
+
+/// The folder in the device's pictures or movies an export saved there goes into (under the
+/// system's Pictures or Movies).
+#[uniffi::export]
+pub fn export_gallery_folder(result: crate::export::ExportResult) -> String {
+    let top = if result.mime.starts_with("video/") { "Movies" } else { "Pictures" };
+    format!("{top}/ToonCraft")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::export::{ExportJobKind, PSD_MIME, psd_sequence_name};
+
+    #[test]
+    fn an_unsaved_picture_or_movie_can_go_to_the_gallery_the_rest_to_a_folder() {
+        let made = |mime: &str, folder: bool| crate::export::ExportResult {
+            path: "/x/a".into(),
+            file_name: "a".into(),
+            mime: mime.into(),
+            folder,
+        };
+        let targets = |r: &crate::export::ExportResult, g: bool| -> Vec<(SaveTarget, String)> {
+            export_save_choices(r.clone(), g).into_iter().map(|c| (c.target, c.label)).collect()
+        };
+        let movie = made("video/mp4", false);
+        assert_eq!(
+            targets(&movie, true),
+            [
+                (SaveTarget::Gallery, "Save to Gallery".to_owned()),
+                (SaveTarget::Folder, "Save to Folder".to_owned()),
+                (SaveTarget::Discard, "Discard".to_owned())
+            ]
+        );
+        assert_eq!(export_gallery_folder(movie.clone()), "Movies/ToonCraft");
+        let gif = made("image/gif", false);
+        assert!(export_fits_gallery(gif.clone()));
+        assert_eq!(export_gallery_folder(gif), "Pictures/ToonCraft");
+        // no gallery (the desktop, older systems), a sequence's folder, a project or a PSD: a folder
+        assert_eq!(targets(&movie, false)[0], (SaveTarget::Folder, "Save".to_owned()));
+        for r in [made("image/png", true), made("application/octet-stream", false), made(PSD_MIME, false)] {
+            assert!(!export_fits_gallery(r.clone()), "{r:?}");
+            assert_eq!(targets(&r, true).len(), 2);
+        }
+        assert!(export_save_choices(movie.clone(), true).last().unwrap().destructive);
+    }
 
     fn session() -> std::sync::Arc<Session> {
         let s = Session::with_canvas(200, 100, 24);

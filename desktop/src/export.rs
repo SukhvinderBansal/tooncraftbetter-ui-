@@ -360,9 +360,11 @@ fn offer(st: &mut ExportUi) {
     match save(&made) {
         Ok(true) => st.made = None,
         Ok(false) => {
+            // no gallery here: saved to a folder, or let go
             let o = export_overlay();
-            st.alert =
-                Some((o.unsaved_title, o.unsaved_message, vec![("Save".into(), false), ("Discard".into(), true)]));
+            let buttons =
+                tooncraft_core::export_save_choices(made, false).into_iter().map(|c| (c.label, c.destructive));
+            st.alert = Some((o.unsaved_title, o.unsaved_message, buttons.collect()));
         }
         Err(e) => st.alert = Some(("Export".into(), e, vec![("OK".into(), false)])),
     }

@@ -6,7 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.content.ContentResolver
+import android.content.ContentValues
 import android.os.Build
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,6 +77,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.SaveChoice
+import io.github.artcraftandroid.tooncraft.core.SaveTarget
+import io.github.artcraftandroid.tooncraft.core.exportGalleryFolder
+import io.github.artcraftandroid.tooncraft.core.exportSaveChoices
 import io.github.artcraftandroid.tooncraft.core.ExportBox
 import io.github.artcraftandroid.tooncraft.core.ExportCard
 import io.github.artcraftandroid.tooncraft.core.ExportControl
@@ -168,6 +176,15 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     var done by remember { mutableFloatStateOf(0f) }
     var made by remember { mutableStateOf<ExportResult?>(null) }
     var alert by remember { mutableStateOf<Triple<String, String, List<Pair<String, Boolean>>>?>(null) }
+    // the unsaved alert's buttons, as the core gives them (none for other alerts)
+    var choices by remember { mutableStateOf<List<SaveChoice>>(emptyList()) }
+    /** The alert when what was made went nowhere: its buttons save it to the gallery or a folder, or let it go. */
+    fun unsaved() {
+        val result = made ?: return
+        val o = exportOverlay()
+        choices = exportSaveChoices(result, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        alert = Triple(o.unsavedTitle, o.unsavedMessage, choices.map { it.label to it.destructive })
+    }
     var sharing by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(false) }
     val version = vm.version
@@ -219,8 +236,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             if (event == Lifecycle.Event.ON_RESUME && sharing) {
                 sharing = false
                 if (!chosen) {
-                    val o = exportOverlay()
-                    alert = Triple(o.unsavedTitle, o.unsavedMessage, listOf("Save" to false, "Discard" to true))
+                    unsaved()
                 } else {
                     made = null
                 }
@@ -252,9 +268,30 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                 }
             }.start()
         } else if (made != null) {
-            val o = exportOverlay()
-            alert = Triple(o.unsavedTitle, o.unsavedMessage, listOf("Save" to false, "Discard" to true))
+            unsaved()
         }
+    }
+
+    /** What was made, into the device's pictures or movies (copied off the app's thread). */
+    fun toGallery(result: ExportResult) {
+        val file = shareFile(result) ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        saving = true
+        val resolver = context.contentResolver
+        Thread {
+            val failed = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) saveToGallery(resolver, file, result)
+            }.exceptionOrNull()
+            vm.post {
+                saving = false
+                if (failed == null) {
+                    made = null
+                } else {
+                    io.github.artcraftandroid.tooncraft.RunLog.failed("saving the export to the gallery", failed)
+                    alert = Triple("Export", failed.message ?: failed.toString(), listOf("OK" to false))
+                }
+            }
+        }.start()
     }
 
     fun share(result: ExportResult) {
@@ -401,12 +438,44 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
         Alert(w, h, shownAlert.first, shownAlert.second, shownAlert.third) { i ->
             alert = null
             val result = made
-            if (shownAlert.third.size > 1 && i == 0 && result != null) {
-                saver.launch(shareFile(result)?.name ?: result.fileName)
-            } else {
-                made = null
+            val choice = choices.getOrNull(i)
+            choices = emptyList()
+            when {
+                result == null || choice == null -> made = null
+                choice.target == SaveTarget.GALLERY -> toGallery(result)
+                choice.target == SaveTarget.FOLDER -> saver.launch(shareFile(result)?.name ?: result.fileName)
+                else -> made = null
             }
         }
+    }
+}
+
+/**
+ * [file] (what [result] made) into the device's pictures or movies, in the core's folder there: the
+ * entry is made pending, filled, then shown; one that fails is taken away again.
+ */
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun saveToGallery(resolver: ContentResolver, file: File, result: ExportResult) {
+    val video = result.mime.startsWith("video/")
+    val place = if (video) {
+        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    } else {
+        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+        put(MediaStore.MediaColumns.MIME_TYPE, result.mime)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, exportGalleryFolder(result))
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(place, values) ?: error("the gallery didn't take it")
+    try {
+        val out = resolver.openOutputStream(uri, "w") ?: error("the gallery can't be written")
+        out.use { o -> file.inputStream().use { it.copyTo(o) } }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    } catch (e: Exception) {
+        resolver.delete(uri, null, null)
+        throw e
     }
 }
 

@@ -65,6 +65,8 @@ mod shape_edit_api;
 mod slider_preview;
 pub mod sound;
 mod sound_api;
+mod stock;
+mod stock_brushes;
 mod text_api;
 mod timeline_api;
 mod tool_api;
@@ -99,8 +101,8 @@ pub use blend_api::BlendPicker;
 pub use brush_api::{
     BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
     CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon, brush_action_label,
-    brush_sizes, collection_action_icon, collection_action_label, library_add_actions, library_add_icon,
-    library_add_label, texture_add_menu, texture_import_endings,
+    brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon, collection_action_label,
+    library_add_actions, library_add_icon, library_add_label, texture_add_menu, texture_import_endings,
 };
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
@@ -2551,7 +2553,14 @@ mod tests {
         assert_eq!((t.frame, t.length, t.fps, t.rows.len()), (1, 1, 24, 1));
         assert!(!t.expanded && t.magnetic && !t.onion_skin && !t.looping);
         let tools = s.tool_state();
-        assert_eq!((tools.tool, tools.size_px, tools.strength, tools.colour), (Tool::Brush, 52.0, 1.0, 0x000000));
+        // the brush tool holds the tapered round, its size slider at 10 % as a new tool's
+        let lib = crate::brushes::BrushLibrary::defaults();
+        let (c, i) = lib.find(crate::brushes::DEFAULT_BRUSH).unwrap();
+        let b = lib.get(c, i).unwrap();
+        assert_eq!(b.name, "Tapered Round");
+        let size = b.size_px(0.1);
+        assert_eq!((tools.tool, tools.size_px, tools.strength, tools.colour), (Tool::Brush, size, 1.0, 0x000000));
+        assert!((49.0..=53.0).contains(&size), "{size}");
     }
 
     #[test]

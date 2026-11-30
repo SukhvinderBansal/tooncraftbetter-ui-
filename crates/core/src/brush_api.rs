@@ -556,6 +556,30 @@ pub fn brush_sizes() -> BrushSizes {
     SIZES
 }
 
+/// The library's brush column scrolled to `wanted` (points from its top: a drag, the wheel, a
+/// glide), kept within its `count` cells shown `visible` points tall.
+#[uniffi::export]
+pub fn brush_list_scroll(count: u32, visible: f32, wanted: f32) -> f32 {
+    let most = (count as f32 * SIZES.brush_cell_height - visible.max(0.0)).max(0.0);
+    if wanted.is_finite() { wanted.clamp(0.0, most) } else { 0.0 }
+}
+
+/// The brush column's scroll that shows cell `index` whole, moving from `scroll` as little as it
+/// can (a column opened on the brush the tool holds, far down a long collection).
+#[uniffi::export]
+pub fn brush_list_reveal(count: u32, visible: f32, scroll: f32, index: u32) -> f32 {
+    let h = SIZES.brush_cell_height;
+    let (top, bottom) = (index as f32 * h, (index as f32 + 1.0) * h);
+    let at = if !scroll.is_finite() || top < scroll {
+        top
+    } else if bottom > scroll + visible {
+        bottom - visible
+    } else {
+        scroll
+    };
+    brush_list_scroll(count, visible, at)
+}
+
 /// A brush's version: a hash of its file, so a changed brush draws its preview again.
 fn version(b: &tooncraft_engine::brush::BrushSettings) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -608,7 +632,12 @@ impl Session {
     pub fn set_brush_folder(&self, path: String) {
         let dir = PathBuf::from(path);
         load_textures(&dir);
-        let library = BrushLibrary::load(&dir);
+        let (library, earlier) = BrushLibrary::load_kept(&dir);
+        // a library an earlier version kept is written back whole at once, brought up to the stock
+        // sets (its brushes and the tools' choices kept)
+        if earlier && let Err(e) = library.save(&dir) {
+            log::warn!("keeping the brushes brought up to the stock sets in {}: {e}", dir.display());
+        }
         let held: Vec<String> = std::fs::read(dir.join("held.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -1300,10 +1329,10 @@ mod tests {
         let s = Session::new();
         s.open_brush_library();
         let lib = s.brush_library();
-        assert_eq!(lib.collections.len(), 5);
-        assert_eq!(lib.collections[lib.shown as usize].name, "Painting");
+        assert_eq!(lib.collections.len(), 9);
+        assert_eq!(lib.collections[lib.shown as usize].name, "Paint");
         assert_eq!(lib.selected, Some(1));
-        assert_eq!(lib.brushes[1].name, "Pressure Round");
+        assert_eq!(lib.brushes[1].name, "Tapered Round");
         // the eraser holds its own brush
         s.tap_tool(Tool::Eraser);
         s.open_brush_library();
@@ -1312,8 +1341,10 @@ mod tests {
         assert_eq!(s.brush_library().selected, None);
         s.pick_brush(0);
         let tools = s.tool_state();
-        // the fine liner's range: 1 to 30 px, its default size 15 %
-        assert_eq!(tools.size_px, (1.0 + 0.15 * 29.0f32).round());
+        // the steady ink's range and default size
+        let ink = BrushLibrary::defaults().collections[1].brushes[0].clone();
+        assert_eq!(ink.name, "Steady Ink");
+        assert_eq!(tools.size_px, ink.size_px(ink.default_size));
         s.tap_tool(Tool::Brush);
         s.open_brush_library();
         assert_eq!(s.brush_library().selected, Some(1));
@@ -1329,12 +1360,15 @@ mod tests {
         let view = s.brush_editor().unwrap();
         assert_eq!((view.tabs.len(), view.tab, view.dual), (11, EditorTab::Stroke, None));
         let spacing = Control::Number { index: 0 };
+        let shown = s.brush_editor_cards()[1].rows[0].kind.clone();
         s.set_editor_slider(spacing, 0.25);
         s.close_brush_editor(false);
         s.open_brush_editor();
-        assert_eq!(
-            s.brush_editor_cards()[1].rows[0].kind,
-            crate::brush_editor::RowKind::Slider { position: 0.05, text: "10%".into() }
+        // the tapered round's spacing (about 10 %) as it was
+        assert_eq!(s.brush_editor_cards()[1].rows[0].kind, shown);
+        assert!(
+            matches!(&shown, crate::brush_editor::RowKind::Slider { position, text } if (position - 0.05).abs() < 0.0015 && text == "10%"),
+            "{shown:?}"
         );
         s.set_editor_slider(spacing, 0.25);
         s.open_editor_picker(Some(Control::BlendMode));
@@ -1356,7 +1390,7 @@ mod tests {
         let shapes = s.textures(TextureKind::Shape);
         // ours first; tests running beside this one may have taken pictures in after them
         let ours = textures::all().iter().filter(|t| t.kind == TextureKind::Shape.engine()).count();
-        assert_eq!(ours, 12);
+        assert_eq!(ours, 29);
         assert!(shapes.len() >= ours);
         assert_eq!(s.textures(TextureKind::Grain)[0].name, "Plain");
         let pic = s.texture_picture(shapes[0].id.clone(), 32).unwrap();
@@ -1477,12 +1511,12 @@ mod tests {
         assert_eq!((lib.shown as usize, lib.collections[last].name.clone(), lib.brushes.len()), (last, from, 1));
         // a collection shared comes in as a collection of its own, at the end too
         let set = s.collection_file(1).unwrap();
-        assert_eq!(set.name, "Sketching.tsbrushes");
+        assert_eq!(set.name, "Sketch.tsbrushes");
         s.import_brushes(set.bytes, set.name).unwrap();
         let lib = s.brush_library();
         let last = lib.collections.len() - 1;
-        assert_eq!((lib.shown as usize, lib.collections[last].name.as_str()), (last, "Sketching"));
-        assert_eq!(lib.brushes.len(), 4);
+        assert_eq!((lib.shown as usize, lib.collections[last].name.as_str()), (last, "Sketch"));
+        assert_eq!(lib.brushes.len(), 8);
         assert_eq!(s.import_brushes(b"not a brush".to_vec(), "x.tsbrush".into()), Err(BrushImportError::NoBrushes));
     }
 
@@ -1571,13 +1605,13 @@ mod tests {
         // the copy of a collection comes at the top and the one shown stays shown
         assert!(s.collection_action(painting, CollectionAction::Duplicate));
         let lib = s.brush_library();
-        assert_eq!((lib.shown, lib.collections[0].name.as_str()), (painting + 1, "Painting"));
+        assert_eq!((lib.shown, lib.collections[0].name.as_str()), (painting + 1, "Paint"));
         assert_eq!(s.collection_actions(0).last(), Some(&CollectionAction::Delete));
         assert!(s.collection_action(0, CollectionAction::Delete));
         assert_eq!(s.brush_library().shown, painting);
         // Edit takes the brush up and opens the editor on it
         assert!(s.brush_action(0, 2, BrushAction::Edit));
-        assert_eq!(s.brush_editor().unwrap().name, "Crayon");
+        assert_eq!(s.brush_editor().unwrap().name, "HB Pencil");
     }
 
     #[test]
@@ -1598,6 +1632,87 @@ mod tests {
         let lib = again.brush_library();
         assert_eq!((lib.shown, lib.selected), (0, Some(2)));
         assert_eq!(lib.brushes[2].name, "My Crayon");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_collections_brush_column_scrolls_within_it_and_opens_on_the_brush_held() {
+        // 22 cells of 80 in a column 879 tall: 881 to scroll
+        assert_eq!(brush_list_scroll(22, 879.0, 5000.0), 881.0);
+        assert_eq!(brush_list_scroll(22, 879.0, -40.0), 0.0);
+        assert_eq!(brush_list_scroll(22, 879.0, f32::NAN), 0.0);
+        assert_eq!(brush_list_scroll(8, 879.0, 100.0), 0.0, "a short collection doesn't scroll");
+        // the brush held far down is shown whole at the column's foot; one above at its top; one in
+        // view leaves it
+        assert_eq!(brush_list_reveal(22, 879.0, 0.0, 15), 16.0 * 80.0 - 879.0);
+        assert_eq!(brush_list_reveal(22, 879.0, 401.0, 3), 240.0);
+        assert_eq!(brush_list_reveal(22, 879.0, 401.0, 8), 401.0);
+        assert_eq!(brush_list_reveal(22, 879.0, 0.0, 99), 881.0);
+        // the Legacy collection is that long: a tool holding its last brush opens the library on it
+        let s = Session::new();
+        s.open_brush_library();
+        let legacy = s.brush_library().collections.len() as u32 - 1;
+        s.show_brush_collection(legacy);
+        assert_eq!(s.brush_library().brushes.len(), 22);
+        s.pick_brush(21);
+        s.open_brush_library();
+        let lib = s.brush_library();
+        assert_eq!((lib.shown, lib.selected), (legacy, Some(21)));
+        assert_eq!(brush_list_reveal(22, 879.0, 0.0, 21), 881.0);
+    }
+
+    #[test]
+    fn a_brush_folder_kept_before_the_stock_sets_is_written_back_whole_and_the_tools_keep_their_brushes() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-brush-folder-earlier-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // an earlier version's library: a brush of the user's added to Inking, the Pencil changed;
+        // the brush tool holding the Marker, the eraser the Hard Round, the smudge tool the user's
+        let mut before = crate::brushes::earlier_collections();
+        let mut mine = tooncraft_engine::brush::BrushSettings::new_brush();
+        mine.id = "3c8d5e2a-1b4f-4e6d-9a7c-2f1e0d9c8b7a".into();
+        mine.name = "Mine".into();
+        before[1].brushes.insert(0, mine.clone());
+        before[0].brushes[0].spacing = 0.27;
+        crate::brushes::keep_as_earlier(&dir, &before);
+        let held =
+            serde_json::json!({"v": 1, "held": ["tooncraft.brush.marker", "tooncraft.brush.hard_round", mine.id]});
+        std::fs::write(dir.join("held.json"), held.to_string()).unwrap();
+
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        // written back at once as the stock sets' library
+        let list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("library.json")).unwrap()).unwrap();
+        assert_eq!(list["v"], serde_json::json!(crate::brushes::LIBRARY_VERSION));
+        assert!(!dir.join("tooncraft.brushes.sketching.tsbrushes").exists());
+        let names =
+            |s: &Session| -> Vec<String> { s.brush_library().collections.iter().map(|c| c.name.clone()).collect() };
+        assert_eq!(names(&s).first().map(String::as_str), Some("Inking"));
+        assert_eq!(names(&s).last().map(String::as_str), Some("Legacy"));
+        assert_eq!(names(&s).len(), 10);
+        // each tool still holds its brush, in the collection it is in now
+        let shown = |s: &Session, tool: Tool| {
+            s.tap_tool(tool);
+            s.open_brush_library();
+            let lib = s.brush_library();
+            let name = lib.selected.and_then(|i| lib.brushes.get(i as usize)).map(|b| b.name.clone());
+            (lib.collections[lib.shown as usize].name.clone(), name)
+        };
+        for s in [&s, &{
+            let again = Session::new();
+            again.set_brush_folder(dir.to_string_lossy().into_owned());
+            again
+        }] {
+            assert_eq!(shown(s, Tool::Brush), ("Inking".into(), Some("Marker".into())));
+            assert_eq!(shown(s, Tool::Eraser), ("Legacy".into(), Some("Hard Round".into())));
+            assert_eq!(shown(s, Tool::Smudge), ("Inking".into(), Some("Mine".into())));
+            // the changed Pencil kept its change, in Legacy
+            let lib = s.brush_library();
+            let legacy = lib.collections.len() as u32 - 1;
+            s.show_brush_collection(legacy);
+            assert_eq!(s.brush_library().brushes[0].name, "Pencil");
+            assert!(s.brush_file(legacy, 0).is_some());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

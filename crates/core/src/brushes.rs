@@ -1,14 +1,18 @@
-//! The brush library: collections of brushes (our own default set, and the user's changes kept in
-//! a folder of brush files), and which brush each brush tool holds.
+//! The brush library: collections of brushes (the stock sets and our brushes from before in the
+//! Legacy collection, and the user's changes kept in a folder of brush files), and which brush each
+//! brush tool holds.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use tooncraft_engine::brush::{BlendMode, BrushMode, BrushSettings, GrainMode, file, pack};
+use tooncraft_engine::brush::{BrushSettings, file, pack};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::raster::Raster;
 
 use crate::icons::Icon;
+
+mod legacy;
 
 /// A collection: its id, name, icon and brushes in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,218 +35,40 @@ pub const UNNAMED: &str = "Unnamed";
 /// A collection the user made or imported shows a paintbrush.
 pub const USER_COLLECTION_ICON: Icon = Icon::CollectionBrush;
 
-/// The default brush of each brush tool: the brush, the eraser and the smudge tool.
-pub const DEFAULT_BRUSH: &str = "tooncraft.brush.pressure_round";
-pub const DEFAULT_ERASER: &str = "tooncraft.brush.hard_round";
-pub const DEFAULT_SMUDGE: &str = "tooncraft.brush.soft_round";
+/// The default brush of each brush tool: the brush, the eraser and the smudge tool (stock brushes).
+pub const DEFAULT_BRUSH: &str = crate::stock_brushes::DEFAULT_BRUSH;
+pub const DEFAULT_ERASER: &str = crate::stock_brushes::DEFAULT_ERASER;
+pub const DEFAULT_SMUDGE: &str = crate::stock_brushes::DEFAULT_SMUDGE;
 
-fn brush(id: &str, name: &str, f: impl FnOnce(&mut BrushSettings)) -> BrushSettings {
-    let mut b = BrushSettings::new_brush();
-    b.id = format!("tooncraft.brush.{id}");
-    name.clone_into(&mut b.name);
-    b.default_size = 0.1;
-    f(&mut b);
-    b
-}
+/// The collection holding our brushes from before the stock sets, after them.
+pub const LEGACY_COLLECTION: &str = "tooncraft.brushes.legacy";
+pub const LEGACY_NAME: &str = "Legacy";
+
+/// The version of the library's list (`library.json`) written: 2 since the stock sets (a list of
+/// version 1, or none, is an earlier version's).
+pub const LIBRARY_VERSION: i64 = 2;
+
+/// The library a new user starts with, made once.
+static DEFAULTS: LazyLock<BrushLibrary> = LazyLock::new(|| {
+    let mut collections = crate::stock::sets();
+    collections.push(Collection {
+        id: LEGACY_COLLECTION.to_owned(),
+        name: LEGACY_NAME.to_owned(),
+        icon: Icon::CollectionTexture,
+        brushes: legacy::collections().into_iter().flat_map(|c| c.brushes).collect(),
+    });
+    BrushLibrary { collections }
+});
+
+/// The collections our brushes from before shipped in (a library kept by an earlier version still
+/// names them).
+static LEGACY_GROUPS: LazyLock<Vec<Collection>> = LazyLock::new(legacy::collections);
 
 impl BrushLibrary {
-    /// Our own brushes, in the collections a new library starts with.
+    /// The library a new user starts with: the stock sets in order, then our brushes from before in
+    /// the Legacy collection.
     pub fn defaults() -> BrushLibrary {
-        let sketching = vec![
-            brush("pencil", "Pencil", |b| {
-                b.shape = "tooncraft.texture.shape.chalk".into();
-                b.grain = "tooncraft.texture.grain.paper".into();
-                b.grain_mode = GrainMode::PerStroke;
-                b.grain_scale = 0.5;
-                b.max_size = 30.0;
-                b.default_size = 0.15;
-                b.spacing = 0.08;
-                b.size_pressure = 0.5;
-                b.flow_pressure = 0.7;
-            }),
-            brush("soft_pencil", "Soft Pencil", |b| {
-                b.shape = "tooncraft.texture.shape.soft_round".into();
-                b.grain = "tooncraft.texture.grain.paper".into();
-                b.grain_mode = GrainMode::PerStroke;
-                b.max_size = 60.0;
-                b.default_size = 0.2;
-                b.flow = 0.6;
-                b.flow_pressure = 0.8;
-                b.size_pressure = 0.3;
-            }),
-            brush("crayon", "Crayon", |b| {
-                b.shape = "tooncraft.texture.shape.chalk".into();
-                b.grain = "tooncraft.texture.grain.canvas".into();
-                b.grain_mode = GrainMode::PerStroke;
-                b.grain_scale = 0.4;
-                b.grain_contrast = 0.3;
-                b.max_size = 80.0;
-                b.default_size = 0.2;
-                b.size_pressure = 0.3;
-            }),
-            brush("charcoal", "Charcoal", |b| {
-                b.shape = "tooncraft.texture.shape.charcoal".into();
-                b.grain = "tooncraft.texture.grain.fibre".into();
-                b.grain_mode = GrainMode::PerStroke;
-                b.grain_scale = 0.6;
-                b.rotation_behaviour = 1.0;
-                b.max_size = 120.0;
-                b.default_size = 0.25;
-                b.flow_pressure = 0.6;
-            }),
-        ];
-        let inking = vec![
-            brush("fine_liner", "Fine Liner", |b| {
-                b.max_size = 30.0;
-                b.default_size = 0.15;
-                b.smoothing = 0.25;
-            }),
-            brush("brush_pen", "Brush Pen", |b| {
-                b.max_size = 60.0;
-                b.default_size = 0.25;
-                b.size_pressure = 1.0;
-                b.smoothing = 0.3;
-                b.spacing = 0.05;
-            }),
-            brush("marker", "Marker", |b| {
-                b.shape = "tooncraft.texture.shape.flat_tip".into();
-                b.base_rotation = 45f32.to_radians();
-                b.max_size = 100.0;
-                b.default_size = 0.3;
-                b.max_opacity = 0.8;
-                b.spacing = 0.03;
-            }),
-            brush("dry_ink", "Dry Ink", |b| {
-                b.grain = "tooncraft.texture.grain.noise".into();
-                b.grain_depth = 0.55;
-                b.grain_scale = 0.3;
-                b.size_pressure = 0.7;
-                b.max_size = 80.0;
-                b.default_size = 0.25;
-            }),
-        ];
-        let painting = vec![
-            brush("hard_round", "Hard Round", |_| {}),
-            brush("pressure_round", "Pressure Round", |b| b.size_pressure = 0.8),
-            brush("soft_round", "Soft Round", |b| {
-                b.shape = "tooncraft.texture.shape.mist".into();
-                b.flow = 0.3;
-                b.flow_pressure = 0.5;
-                b.default_size = 0.2;
-            }),
-            brush("bristle", "Bristle Brush", |b| {
-                b.shape = "tooncraft.texture.shape.bristles".into();
-                b.rotation_behaviour = 1.0;
-                b.grain = "tooncraft.texture.grain.canvas".into();
-                b.grain_depth = 0.4;
-                b.size_pressure = 0.4;
-                b.spacing = 0.04;
-                b.default_size = 0.15;
-            }),
-            brush("sponge", "Sponge", |b| {
-                b.shape = "tooncraft.texture.shape.chalk".into();
-                b.grain = "tooncraft.texture.grain.sponge".into();
-                b.grain_mode = GrainMode::PerStroke;
-                b.scatter = 0.3;
-                b.rotation_jitter = 1.0;
-                b.flow = 0.7;
-                b.spacing = 0.2;
-                b.default_size = 0.2;
-            }),
-            brush("splatter", "Splatter", |b| {
-                b.shape = "tooncraft.texture.shape.splatter".into();
-                b.scatter = 2.0;
-                b.stamp_count = 3.0;
-                b.size_jitter = 0.6;
-                b.rotation_jitter = 1.0;
-                b.spacing = 0.6;
-                b.default_size = 0.15;
-            }),
-        ];
-        let vector = vec![
-            brush("vector_pen", "Vector Pen", |b| {
-                b.mode = BrushMode::VectorStroke;
-                b.size_pressure = 0.6;
-                b.max_size = 40.0;
-                b.default_size = 0.25;
-            }),
-            brush("vector_fill", "Vector Fill", |b| {
-                b.mode = BrushMode::VectorShape;
-                b.size_pressure = 0.3;
-                b.max_size = 60.0;
-                b.default_size = 0.25;
-            }),
-        ];
-        let texture = vec![
-            brush("leaves", "Leaves", |b| {
-                b.shape = "tooncraft.texture.shape.leaf".into();
-                b.scatter = 1.5;
-                b.rotation_jitter = 1.0;
-                b.size_jitter = 0.5;
-                b.hue_jitter = 0.08;
-                b.brightness_jitter = 0.2;
-                b.spacing = 0.6;
-                b.default_size = 0.1;
-            }),
-            brush("stars", "Stars", |b| {
-                b.shape = "tooncraft.texture.shape.star".into();
-                b.scatter = 2.0;
-                b.size_jitter = 0.7;
-                b.rotation_jitter = 1.0;
-                b.spacing = 1.0;
-                b.default_size = 0.08;
-            }),
-            brush("stipple", "Stipple", |b| {
-                b.shape = "tooncraft.texture.shape.speckle".into();
-                b.grain = "tooncraft.texture.grain.stipple".into();
-                b.scatter = 0.5;
-                b.rotation_jitter = 1.0;
-                b.spacing = 0.3;
-                b.default_size = 0.15;
-            }),
-            brush("wet_blend", "Wet Blend", |b| {
-                b.shape = "tooncraft.texture.shape.soft_round".into();
-                b.wetness = 0.7;
-                b.flow = 0.5;
-                b.load = 0.8;
-                b.default_size = 0.2;
-            }),
-            brush("two_tone", "Two Tone", |b| {
-                b.colour_jitter = 0.6;
-                b.size_pressure = 0.5;
-                b.spacing = 0.15;
-                b.default_size = 0.15;
-            }),
-            brush("carved", "Carved", |b| {
-                let mut kept = None;
-                b.set_dual(true, &mut kept);
-                if let Some(d) = b.dual.as_mut() {
-                    d.shape = "tooncraft.texture.shape.splatter".into();
-                    d.scatter = 0.6;
-                    d.rotation_jitter = 1.0;
-                    d.spacing = 0.3;
-                }
-                b.relative_dual_size = 1.4;
-                b.dual_blend_mode = BlendMode::Multiply;
-                b.size_pressure = 0.4;
-                b.default_size = 0.2;
-            }),
-        ];
-        let collection = |id: &str, name: &str, icon: Icon, brushes: Vec<BrushSettings>| Collection {
-            id: format!("tooncraft.brushes.{id}"),
-            name: name.to_owned(),
-            icon,
-            brushes,
-        };
-        BrushLibrary {
-            collections: vec![
-                collection("sketching", "Sketching", Icon::CollectionPencil, sketching),
-                collection("inking", "Inking", Icon::CollectionNib, inking),
-                collection("painting", "Painting", Icon::CollectionBrush, painting),
-                collection("vector", "Vector", Icon::CollectionVector, vector),
-                collection("texture", "Texture", Icon::CollectionTexture, texture),
-            ],
-        }
+        DEFAULTS.clone()
     }
 
     /// Where the brush of `id` is: its collection and place in it.
@@ -261,16 +87,17 @@ impl BrushLibrary {
         self.collections.get_mut(collection)?.brushes.get_mut(index)
     }
 
-    /// The brush of `id` as it ships (for Reset), if it is one of ours.
+    /// The brush of `id` as it ships (for Reset), if it is one of ours: a stock brush or one of our
+    /// brushes from before.
     pub fn factory(id: &str) -> Option<BrushSettings> {
-        let lib = BrushLibrary::defaults();
-        let (c, b) = lib.find(id)?;
-        lib.get(c, b).cloned()
+        let (c, b) = DEFAULTS.find(id)?;
+        DEFAULTS.get(c, b).cloned()
     }
 
-    /// Whether the collection of `id` is one the app ships (it can't be deleted).
+    /// Whether the collection of `id` is one the app ships (it can't be deleted): a stock set, the
+    /// Legacy collection, or one our brushes from before shipped in (kept by a user who changed it).
     pub fn is_shipped_collection(id: &str) -> bool {
-        BrushLibrary::defaults().collections.iter().any(|c| c.id == id)
+        DEFAULTS.collections.iter().chain(LEGACY_GROUPS.iter()).any(|c| c.id == id)
     }
 
     /// A new brush with the new-brush settings at the top of collection `c`; its place.
@@ -424,28 +251,43 @@ impl BrushLibrary {
     /// The library as kept in `dir`: `library.json` lists the collections' ids, each collection
     /// is `<id>.tsbrushes` listing its brushes' ids, each brush `<id>.tsbrush`. A brush or
     /// collection that can't be read keeps our default (or is left out); with no list the
-    /// defaults stand.
+    /// defaults stand. A library an earlier version kept is brought up to the stock sets (see
+    /// [`BrushLibrary::load_kept`]).
     pub fn load(dir: &Path) -> BrushLibrary {
-        let mut lib = BrushLibrary::defaults();
+        BrushLibrary::load_kept(dir).0
+    }
+
+    /// The library as kept in `dir` (see [`BrushLibrary::load`]), and whether an earlier version
+    /// kept it: then the stock sets join it, after the user's collections, and the collections our
+    /// brushes from before shipped in go into the Legacy collection at its end, as a new library
+    /// has them. Only those left as they shipped go (under their own name, holding nothing but
+    /// brushes that shipped in them); a collection the user renamed or added brushes to stays where
+    /// it was. Every brush keeps its id, its changes and its place for the tools holding it. The
+    /// caller writes such a library back whole ([`BrushLibrary::save`]).
+    pub fn load_kept(dir: &Path) -> (BrushLibrary, bool) {
         let read = |name: String| -> Option<serde_json::Value> {
             let bytes = std::fs::read(dir.join(name)).ok()?;
             serde_json::from_slice(&bytes).ok()
         };
-        let Some(list) = read("library.json".into()) else { return lib };
+        let Some(list) = read("library.json".into()) else { return (BrushLibrary::defaults(), false) };
+        let earlier = list.get("v").and_then(serde_json::Value::as_i64).unwrap_or(1) < LIBRARY_VERSION;
         let ids: Vec<String> = list
             .get("collections")
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
-        let defaults = std::mem::take(&mut lib.collections);
+        // the collections the app ships, by id: the stock sets and Legacy now, and those our brushes
+        // from before shipped in
+        let known = |id: &str| DEFAULTS.collections.iter().chain(LEGACY_GROUPS.iter()).find(|d| d.id == id);
+        let mut collections = Vec::new();
         for id in ids {
             let Some(c) = read(file_name(&id, "tsbrushes")).as_ref().and_then(file::read_collection) else {
-                if let Some(d) = defaults.iter().find(|d| d.id == id) {
-                    lib.collections.push(d.clone());
+                if let Some(d) = known(&id) {
+                    collections.push(d.clone());
                 }
                 continue;
             };
-            let known = defaults.iter().find(|d| d.id == id);
+            let shipped = known(&id);
             let brushes = c
                 .brushes
                 .iter()
@@ -453,35 +295,75 @@ impl BrushLibrary {
                     read(file_name(bid, "tsbrush")).as_ref().and_then(file::read).or_else(|| BrushLibrary::factory(bid))
                 })
                 .collect();
-            lib.collections.push(Collection {
+            collections.push(Collection {
                 id: c.id.clone(),
-                name: if c.name.is_empty() { known.map(|d| d.name.clone()).unwrap_or_default() } else { c.name },
-                icon: known.map_or(Icon::CollectionBrush, |d| d.icon),
+                name: if c.name.is_empty() { shipped.map(|d| d.name.clone()).unwrap_or_default() } else { c.name },
+                icon: shipped.map_or(USER_COLLECTION_ICON, |d| d.icon),
                 brushes,
             });
         }
-        if lib.collections.is_empty() {
-            return BrushLibrary::defaults();
+        if collections.is_empty() {
+            return (BrushLibrary::defaults(), earlier);
         }
-        lib
+        let mut lib = BrushLibrary { collections };
+        if earlier {
+            lib.join_stock_sets();
+        }
+        (lib, earlier)
     }
 
-    /// Keeps the library in `dir` (made if missing), each file written beside and moved over.
+    /// Brings a library an earlier version kept up to the stock sets (see
+    /// [`BrushLibrary::load_kept`]).
+    fn join_stock_sets(&mut self) {
+        let as_shipped = |c: &Collection| {
+            LEGACY_GROUPS.iter().any(|g| {
+                g.id == c.id && g.name == c.name && c.brushes.iter().all(|b| g.brushes.iter().any(|s| s.id == b.id))
+            })
+        };
+        let (folded, kept): (Vec<Collection>, Vec<Collection>) =
+            std::mem::take(&mut self.collections).into_iter().partition(as_shipped);
+        self.collections = kept;
+        let mut legacy: Vec<BrushSettings> = folded.into_iter().flat_map(|c| c.brushes).collect();
+        // brushes from before that no collection holds any more come back into it, in their order
+        for b in LEGACY_GROUPS.iter().flat_map(|g| &g.brushes) {
+            if self.find(&b.id).is_none() && !legacy.iter().any(|l| l.id == b.id) {
+                legacy.push(b.clone());
+            }
+        }
+        // the stock sets after the user's collections, then Legacy (each only if the library
+        // doesn't hold it already)
+        for set in &DEFAULTS.collections {
+            if self.collections.iter().any(|c| c.id == set.id) {
+                continue;
+            }
+            if set.id == LEGACY_COLLECTION {
+                self.collections.push(Collection { brushes: std::mem::take(&mut legacy), ..set.clone() });
+            } else {
+                let fresh: Vec<BrushSettings> =
+                    set.brushes.iter().filter(|b| self.find(&b.id).is_none()).cloned().collect();
+                self.collections.push(Collection { brushes: fresh, ..set.clone() });
+            }
+        }
+    }
+
+    /// Keeps the library in `dir` (made if missing), each file written beside and moved over: the
+    /// brushes and collections first, the list naming them last (so a library cut short keeps its
+    /// last whole list, whose files are all still there), then the files nothing names any more go.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let ids: Vec<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
-        write_json(dir, "library.json", &serde_json::json!({"v": 1, "collections": ids}))?;
         for c in &self.collections {
+            for b in &c.brushes {
+                write_json(dir, &file_name(&b.id, "tsbrush"), &file::write(b))?;
+            }
             let entry = file::CollectionFile {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 brushes: c.brushes.iter().map(|b| b.id.clone()).collect(),
             };
             write_json(dir, &file_name(&c.id, "tsbrushes"), &file::write_collection(&entry))?;
-            for b in &c.brushes {
-                write_json(dir, &file_name(&b.id, "tsbrush"), &file::write(b))?;
-            }
         }
+        let ids: Vec<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
+        write_json(dir, "library.json", &serde_json::json!({"v": LIBRARY_VERSION, "collections": ids}))?;
         // the files of brushes and collections no longer in the library go (only ours, here)
         let kept: std::collections::HashSet<String> = self
             .collections
@@ -543,142 +425,31 @@ pub fn preview(b: &BrushSettings, width: u32, height: u32) -> Vec<u8> {
     raster.read_rect(raster.bounds())
 }
 
+/// Our collections as an earlier version shipped them (for tests).
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) fn earlier_collections() -> Vec<Collection> {
+    legacy::collections()
+}
 
-    #[test]
-    fn the_default_library_has_our_brushes_with_unique_ids() {
-        let lib = BrushLibrary::defaults();
-        let names: Vec<&str> = lib.collections.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["Sketching", "Inking", "Painting", "Vector", "Texture"]);
-        let mut ids = std::collections::HashSet::new();
-        for c in &lib.collections {
-            assert!(!c.brushes.is_empty());
-            for b in &c.brushes {
-                assert!(ids.insert(b.id.clone()), "{}", b.id);
-                assert_eq!(b.clone().clamped(), *b, "{} is out of range", b.id);
-                assert!(tooncraft_engine::brush::textures::find(&b.shape).is_some(), "{}", b.id);
-                assert!(tooncraft_engine::brush::textures::find(&b.grain).is_some(), "{}", b.id);
-            }
-        }
-        for id in [DEFAULT_BRUSH, DEFAULT_ERASER, DEFAULT_SMUDGE] {
-            assert!(lib.find(id).is_some(), "{id}");
-        }
-        // the default brush has the measured settings
-        let (c, i) = lib.find(DEFAULT_BRUSH).unwrap();
-        let b = lib.get(c, i).unwrap();
-        assert_eq!((b.size_pressure, b.spacing, b.smoothing, b.max_size, b.default_size), (0.8, 0.1, 0.1, 512.0, 0.1));
-    }
-
-    #[test]
-    fn the_library_keeps_changes_in_its_folder() {
-        let dir = std::env::temp_dir().join(format!("tooncraft-brushes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(BrushLibrary::load(&dir), BrushLibrary::defaults());
-        let mut lib = BrushLibrary::defaults();
-        lib.get_mut(0, 0).unwrap().spacing = 0.5;
-        lib.collections.swap(0, 1);
-        lib.save(&dir).unwrap();
-        let back = BrushLibrary::load(&dir);
-        assert_eq!(back, lib);
-        // a damaged brush file falls back to ours
-        std::fs::write(dir.join("tooncraft.brush.pencil.tsbrush"), b"{not json").unwrap();
-        let back = BrushLibrary::load(&dir);
-        assert_eq!(back.get(1, 0).map(|b| b.spacing), Some(0.08));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn brushes_and_collections_are_made_copied_renamed_and_deleted_but_ours_kept() {
-        let mut lib = BrushLibrary::defaults();
-        let painting = 2;
-        let n = lib.collections[painting].brushes.len();
-        assert_eq!(lib.new_brush(painting), Some(0));
-        let made = lib.get(painting, 0).unwrap().clone();
-        assert_eq!((made.name.as_str(), made.spacing), (UNNAMED, 0.1));
-        assert_eq!(lib.collections[painting].brushes.len(), n + 1);
-        // a copy keeps the name with an id of its own, right after
-        assert_eq!(lib.duplicate_brush(painting, 0), Some(1));
-        assert_eq!(lib.get(painting, 1).unwrap().name, UNNAMED);
-        assert_ne!(lib.get(painting, 1).unwrap().id, made.id);
-        assert!(lib.rename_brush(painting, 1, "  Mine "));
-        assert!(!lib.rename_brush(painting, 1, "   "));
-        assert_eq!(lib.get(painting, 1).unwrap().name, "Mine");
-        assert!(lib.delete_brush(painting, 1));
-        // ours can't be deleted, only put back as they ship
-        let ours = lib.find(DEFAULT_BRUSH).unwrap();
-        assert!(!lib.delete_brush(ours.0, ours.1));
-        lib.get_mut(ours.0, ours.1).unwrap().spacing = 0.9;
-        assert!(lib.reset_brush(ours.0, ours.1));
-        assert_eq!(lib.get(ours.0, ours.1).unwrap().spacing, 0.1);
-        assert!(!lib.reset_brush(painting, 0));
-        // collections
-        assert_eq!(lib.new_collection(), 0);
-        assert_eq!(lib.collections[0].name, UNNAMED);
-        assert!(lib.rename_collection(0, "Set"));
-        assert_eq!(lib.duplicate_collection(3), Some(0));
-        assert_eq!(lib.collections[0].name, "Painting");
-        assert_ne!(lib.collections[0].brushes[1].id, lib.collections[3].brushes[1].id);
-        assert!(lib.delete_collection(0));
-        assert!(!lib.delete_collection(1), "Sketching ships with the app");
-        assert!(lib.delete_collection(0));
-        assert_eq!(lib.collections.len(), 5);
-    }
-
-    #[test]
-    fn imported_brushes_and_collections_land_with_ids_of_their_own() {
-        let mut lib = BrushLibrary::defaults();
-        let b = lib.get(0, 0).unwrap().clone();
-        let one = pack::Pack { brushes: vec![b.clone()], ..pack::Pack::default() };
-        assert_eq!(lib.import(one, "x", 1, false), Some((1, 0)));
-        assert_eq!(lib.get(1, 0).unwrap().name, b.name);
-        assert_ne!(lib.get(1, 0).unwrap().id, b.id);
-        // a collection from the common image editors' file goes on top
-        let set = pack::Pack {
-            collection: Some(String::new()),
-            brushes: vec![b.clone(), b.clone()],
-            ..pack::Pack::default()
+/// Keeps `collections` in `dir` as an earlier version kept a library (for tests): its list (version
+/// 1), each collection's file and each brush's.
+#[cfg(test)]
+pub(crate) fn keep_as_earlier(dir: &Path, collections: &[Collection]) {
+    std::fs::create_dir_all(dir).unwrap();
+    let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
+    write_json(dir, "library.json", &serde_json::json!({"v": 1, "collections": ids})).unwrap();
+    for c in collections {
+        let entry = file::CollectionFile {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            brushes: c.brushes.iter().map(|b| b.id.clone()).collect(),
         };
-        assert_eq!(lib.import(set, "Inks", 1, true), Some((0, 0)));
-        assert_eq!((lib.collections[0].name.as_str(), lib.collections[0].brushes.len()), ("Inks", 2));
-        assert_ne!(lib.collections[0].brushes[0].id, lib.collections[0].brushes[1].id);
-        // one from a brush or collection file at the end, as the app puts it
-        let n = lib.collections.len();
-        let shared = pack::Pack { collection: Some("Shared".into()), brushes: vec![b], ..pack::Pack::default() };
-        assert_eq!(lib.import(shared, "file", 0, false), Some((n, 0)));
-        assert_eq!(lib.collections[n].name, "Shared");
-        assert_eq!(lib.import(pack::Pack::default(), "", 0, false), None);
-    }
-
-    #[test]
-    fn the_folder_lets_go_of_brushes_no_longer_in_the_library() {
-        let dir = std::env::temp_dir().join(format!("tooncraft-brushes-gone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut lib = BrushLibrary::defaults();
-        lib.new_brush(0);
-        let id = lib.get(0, 0).unwrap().id.clone();
-        lib.save(&dir).unwrap();
-        assert!(dir.join(file_name(&id, "tsbrush")).exists());
-        assert!(lib.delete_brush(0, 0));
-        std::fs::write(dir.join("notes.txt"), b"keep me").unwrap();
-        lib.save(&dir).unwrap();
-        assert!(!dir.join(file_name(&id, "tsbrush")).exists());
-        assert!(dir.join("notes.txt").exists());
-        assert_eq!(BrushLibrary::load(&dir), lib);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn previews_show_a_stroke() {
-        let lib = BrushLibrary::defaults();
-        for c in &lib.collections {
-            for b in &c.brushes {
-                let px = preview(b, 250, 80);
-                assert_eq!(px.len(), 250 * 80 * 4);
-                let painted = px.chunks(4).filter(|p| p[3] > 0).count();
-                assert!(painted > 200, "{}: {painted}", b.id);
-            }
+        write_json(dir, &file_name(&c.id, "tsbrushes"), &file::write_collection(&entry)).unwrap();
+        for b in &c.brushes {
+            write_json(dir, &file_name(&b.id, "tsbrush"), &file::write(b)).unwrap();
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -872,9 +872,11 @@ impl BrushEdit {
 mod tests {
     use super::*;
 
+    /// The editor on our Pressure Round (in the Legacy collection): the measured new-brush settings
+    /// but its size pressure (80 %) and default size (10 %), as the captures' brush.
     fn edit() -> BrushEdit {
         let lib = crate::brushes::BrushLibrary::defaults();
-        let (c, i) = lib.find(crate::brushes::DEFAULT_BRUSH).unwrap();
+        let (c, i) = lib.find("tooncraft.brush.pressure_round").unwrap();
         BrushEdit::new(c, i, lib.get(c, i).unwrap())
     }
 

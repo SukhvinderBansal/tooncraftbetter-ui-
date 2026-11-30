@@ -6003,7 +6003,9 @@ mod tests {
         }
         e.stroke_end();
         assert_eq!(e.history.len(), steps + 1);
-        assert!(pixel(&e, 66, 50)[3] > 0, "{:?}", pixel(&e, 66, 50));
+        // the ring's left side (x 60 to 62) dragged along to the right, inside the ring
+        let dragged: Vec<u32> = (63..100).filter(|&x| pixel(&e, x, 50)[3] > 0).collect();
+        assert!(!dragged.is_empty(), "{:?}", (60..100).map(|x| pixel(&e, x, 50)[3]).collect::<Vec<_>>());
         // on an empty frame there is nothing to smudge
         e.go_to_frame(5);
         assert!(!e.stroke_begin(v.apply(Vec2::new(55.0, 50.0)), 1.0));

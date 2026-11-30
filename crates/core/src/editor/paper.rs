@@ -486,8 +486,10 @@ mod tests {
         // (mixed in OKLab, so white comes back within a hair)
         let white = clip.paper_colour_at(1);
         assert!(white.r > 0.9999 && white.g > 0.9999 && white.b > 0.9999, "{white:?}");
-        // the well and the card show the colour at the frame
+        // the well and the card show the colour at the frame; the paper's cell in the timeline its
+        // own colour (white: the keys alone are red)
         assert_eq!(e.paper_colour(), Some(Rgba::new(1.0, 0.0, 0.0, 1.0)));
+        assert_eq!(e.timeline().paper_colour, 0xFFFFFF);
         e.go_to_frame(1);
         assert!(
             matches!(e.paper_cards()[0].rows[0].kind, EffectRowKind::Colour { r, g, .. } if r > 0.9999 && g > 0.9999)
@@ -524,6 +526,9 @@ mod tests {
         assert!(
             e.clip().is_some_and(|c| c.paper.keyframes.is_empty() && c.background == Rgba::new(0.0, 0.0, 1.0, 1.0))
         );
+        // its cell then drawn blue, the paper selected
+        let tl = e.timeline();
+        assert_eq!((tl.paper_colour, tl.paper_selected), (0x0000FF, true));
     }
 
     #[test]

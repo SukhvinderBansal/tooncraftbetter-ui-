@@ -583,7 +583,12 @@ pub struct TimelineInfo {
     /// strip of them over its numbers; 30 without).
     pub markers: Vec<markers::MarkerInfo>,
     pub background_visible: bool,
-    /// The paper's row is the selected one (the rows then have none selected).
+    /// The colour the paper's cell is drawn in: the paper's own colour (`0xRRGGBB`), not what its
+    /// colour keys make of it at the current frame.
+    pub paper_colour: u32,
+    /// The paper's row is the selected one (the rows then have none selected): its whole cell
+    /// framed (a [`crate::chrome::COLUMN_LINE`] accent line inside its edge) and the current
+    /// frame's column not boxed on it.
     pub paper_selected: bool,
     /// The paper's row: its place (after the last row: its menu's and renaming's index), its name
     /// and whether it is locked.
@@ -4639,6 +4644,7 @@ impl Editor {
             rows,
             markers: self.markers(),
             background_visible: clip.is_some_and(|c| c.background_visible),
+            paper_colour: clip.map_or(0xFFFFFF, |c| c.background.rgb_hex()),
             paper_selected: self.paper_selected(),
             paper_index: clip.map_or(0, |c| c.layers.len() as u32),
             paper_name: clip.map_or_else(String::new, |c| c.paper.name.clone()),

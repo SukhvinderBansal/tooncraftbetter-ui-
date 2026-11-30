@@ -330,7 +330,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 if tl.background_visible {
                     let b = chrome::paper_cell(x_of(1), tl.length, fw, y);
                     let paper = Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
-                    clip.rect_filled(paper, chrome::CELL_RADIUS, Color32::WHITE);
+                    clip.rect_filled(paper, chrome::CELL_RADIUS, c(tl.paper_colour));
                 }
             }
         }
@@ -373,12 +373,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
         None => tint(inner),
     }
-    // the selected row's box: square, its sides the column's (the capture's empty frame 1)
-    if let Some(b) = framed {
+    // the selected row's box: square, its sides the column's (the capture's empty frame 1); the
+    // paper's row selected is framed round its whole cell instead
+    if let Some(b) = framed.filter(|_| !tl.paper_selected) {
         clip.rect_stroke(b, 0, Stroke::new(line, c(theme().accent1)), StrokeKind::Inside);
     }
     for side in [column.with_max_x(column.left() + line), column.with_min_x(column.right() - line)] {
         clip.rect_filled(side, 0, c(theme().accent1));
+    }
+    if tl.paper_selected {
+        let b = chrome::paper_cell(x_of(1), tl.length, fw, y_of(n));
+        let paper = Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
+        clip.rect_stroke(paper, chrome::CELL_RADIUS, Stroke::new(line, c(theme().accent1)), StrokeKind::Inside);
     }
     // the chosen drawing and those selected beside it: the core's marks (an accent outline round
     // the window its picture shows through, both edged dark, and grips on its ends to retime them

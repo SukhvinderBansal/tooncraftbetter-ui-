@@ -854,7 +854,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the paper: one rounded cell the row's height, to the clip's end
         if (tl.backgroundVisible) {
             val b = paperCell(frameX(1u, fw, scroll), tl.length, fw, 0f)
-            drawRoundRect(Color.White, Offset(b.x * u, rowY(tl.rows.size)), Size(b.width * u, b.height * u), CornerRadius(z.cellRadius * u))
+            drawRoundRect(rgb(tl.paperColour), Offset(b.x * u, rowY(tl.rows.size)), Size(b.width * u, b.height * u), CornerRadius(z.cellRadius * u))
         }
         // the current frame's column (the core's): accent sides down all of it, tinted between them
         // above and below the selected row, whose box is framed
@@ -874,13 +874,26 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             val by = rowY(sel)
             tint(areaTop, by)
             tint(by + rowH, areaBottom)
-            // the selected row's box: square, its sides the column's
-            drawRect(rgb(t.accent1), Offset(cx + line / 2, by + line / 2), Size(cw - line, rowH - line), style = Stroke(line))
+            // the selected row's box: square, its sides the column's (the paper's row is framed
+            // round its whole cell instead)
+            if (!tl.paperSelected) {
+                drawRect(rgb(t.accent1), Offset(cx + line / 2, by + line / 2), Size(cw - line, rowH - line), style = Stroke(line))
+            }
         } else {
             tint(areaTop, areaBottom)
         }
         drawRect(rgb(t.accent1), Offset(cx, areaTop), Size(line, areaBottom - areaTop))
         drawRect(rgb(t.accent1), Offset(cx + cw - line, areaTop), Size(line, areaBottom - areaTop))
+        if (tl.paperSelected) {
+            val b = paperCell(frameX(1u, fw, scroll), tl.length, fw, 0f)
+            drawRoundRect(
+                rgb(t.accent1),
+                Offset(b.x * u + line / 2, rowY(tl.rows.size) + line / 2),
+                Size(b.width * u - line, b.height * u - line),
+                CornerRadius(z.cellRadius * u - line / 2),
+                style = Stroke(line),
+            )
+        }
         // the chosen drawing and those selected beside it: the core's marks (an accent outline round
         // the window its picture shows through, both edged dark, and grips on its ends to retime
         // them); a selected group of rows' cell: its grips

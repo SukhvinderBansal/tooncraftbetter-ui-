@@ -13,34 +13,52 @@ val rustAbis: List<String> =
     providers.gradleProperty("tooncraft.abis").getOrElse("arm64-v8a,x86_64").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 val minApi = 28
 
-// The app's version: gradle.properties' tooncraft.version, or the version tag's when the release
-// workflow builds a release. The version code follows from it (0.0.1-beta → 101, 0.0.1-beta.2 →
-// 102, 0.0.1 → 199, 0.1.0-beta → 10001), so a pre-release comes before its release and every
-// release before the next version's pre-releases; times ten plus the ABI of a one-ABI build
-// (armeabi-v7a 1, arm64-v8a 2, x86_64 3; 0 for several), so each APK of a release has its own code.
-val appVersion: String = providers.gradleProperty("tooncraft.version").get()
-val appVersionCode: Int = run {
-    val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z-]+?(\.(\d+))?)?""").matchEntire(appVersion)) {
-        "tooncraft.version $appVersion is not a version like 1.2.3, 1.2.3-beta or 1.2.3-beta.4"
+// The app's version (its name): gradle.properties' tooncraft.version, or the version tag's when
+// the release workflow builds a release.
+val appVersion: String = providers.gradleProperty("tooncraft.version").get().also { v ->
+    require(Regex("""\d+\.\d+\.\d+(-[0-9A-Za-z-]+?(\.\d+)?)?""").matches(v)) {
+        "tooncraft.version $v is not a version like 1.2.3, 1.2.3-beta or 1.2.3-beta.4"
     }
-    val (major, minor, patch) = m.groupValues.subList(1, 4).map { it.toInt() }
-    val pre = if (m.groupValues[4].isEmpty()) null else m.groupValues[6].toIntOrNull() ?: 1
-    require(minor < 100 && patch < 100 && (pre ?: 1) in 1..98) {
-        "tooncraft.version $appVersion: minor and patch must be under 100, and a pre-release's number 1 to 98"
+}
+
+// The version code rises with every build, so an installer takes each later build as an update:
+// the commits up to the one built (`git rev-list --count HEAD`; a clone needs its whole history,
+// in CI checkout's fetch-depth 0), or -Ptooncraft.buildNumber=<n> for a copy without git; times
+// ten plus the ABI of a one-ABI build (armeabi-v7a 1, arm64-v8a 2, x86_64 3; 0 for several), so
+// each APK of a build has its own code. Every APK before this had 1992, so a code must pass it.
+val lastFixedVersionCode = 1992
+val buildCommits: Pair<Int, Boolean> = run {
+    providers.gradleProperty("tooncraft.buildNumber").orNull?.let { listed ->
+        val n = requireNotNull(listed.trim().toIntOrNull()?.takeIf { it > 0 }) { "tooncraft.buildNumber $listed is not a count" }
+        return@run n to false
     }
-    val base = ((major * 100 + minor) * 100 + patch) * 100 + (pre ?: 99)
-    providers.gradleProperty("tooncraft.versionCode").orNull?.let { listed ->
-        require(listed.trim().toIntOrNull() == base) {
-            "gradle.properties: tooncraft.versionCode=$listed, but version $appVersion's is $base (set both before tagging)"
+    fun git(vararg args: String): String? = runCatching {
+        val out = providers.exec {
+            commandLine("git", *args)
+            workingDir = cargoWorkspaceDir
+            isIgnoreExitValue = true
         }
+        out.standardOutput.asText.get().trim().takeIf { out.result.get().exitValue == 0 }
+    }.getOrNull()
+    val count = git("rev-list", "--count", "HEAD")?.toIntOrNull()
+        ?: error("the version code counts the commits, but git can't (no git, or not a clone): pass -Ptooncraft.buildNumber=<n>")
+    require(git("rev-parse", "--is-shallow-repository") != "true") {
+        "a shallow clone counts only $count commits, so its version code would fall behind: fetch the whole history (git fetch --unshallow; in CI checkout's fetch-depth: 0) or pass -Ptooncraft.buildNumber=<n>"
     }
+    count to true
+}
+val appVersionCode: Int = run {
     val abi = when (rustAbis.singleOrNull()) {
         "armeabi-v7a" -> 1
         "arm64-v8a" -> 2
         "x86_64" -> 3
         else -> 0
     }
-    base * 10 + abi
+    val code = buildCommits.first * 10 + abi
+    require(code > lastFixedVersionCode && buildCommits.first < 200_000_000) {
+        "version code $code (build ${buildCommits.first}) is not past $lastFixedVersionCode, the code every APK before had"
+    }
+    code
 }
 
 // The release key, when the build is given one (the release workflow passes it from the
@@ -211,4 +229,13 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.jna) { artifact { type = "aar" } }
     testImplementation(libs.junit)
+}
+
+// The unit tests check the version code against the commits (VersionCodeTest).
+tasks.withType<Test>().configureEach {
+    systemProperty("tooncraft.versionCode", appVersionCode)
+    systemProperty("tooncraft.buildCommits", buildCommits.first)
+    systemProperty("tooncraft.commitsCounted", buildCommits.second)
+    systemProperty("tooncraft.abis", rustAbis.joinToString(","))
+    systemProperty("tooncraft.lastFixedVersionCode", lastFixedVersionCode)
 }

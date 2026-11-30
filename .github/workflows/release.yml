@@ -84,7 +84,10 @@ jobs:
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     steps:
+      # the whole history: the version code counts its commits
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - id: name
         name: Name

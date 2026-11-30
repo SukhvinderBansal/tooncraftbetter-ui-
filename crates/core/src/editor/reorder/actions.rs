@@ -2,7 +2,10 @@
 //! the timeline, Lock (or Unlock), Duplicate and Delete for a layer of the Layers panel, Rename,
 //! Duplicate and Delete for a scene of the scenes popover. Each acts on the swiped row alone. Let go past
 //! [`super::SWIPE_STRIP`], the actions come out to their full width and stay; a tap on one runs it
-//! and the row slides back, a press anywhere else in a list only sends the row back.
+//! and the row slides back. In the Layers panel and the scenes popover one row shows its actions at
+//! a time, a press anywhere else in a list only sending it back; the timeline's rows stay out
+//! together, through presses elsewhere (another row picked, a tool, the canvas, the frames), until
+//! one is swiped back to the right or one of its actions is tapped.
 
 use tooncraft_engine::project::Id;
 
@@ -124,37 +127,77 @@ impl Editor {
             .collect()
     }
 
-    /// A swipe to the left let go at `offset`: the actions (reaching `reach`) come out in full.
+    /// A swipe to the left let go at `offset`: the actions (reaching `reach`) come out in full;
+    /// in a list that shows them one row at a time, any other row's go back.
     pub(super) fn reveal_actions(&mut self, list: LayerList, id: Id, offset: f32, reach: f32, now: f64) {
-        self.reveal = Some(Reveal { list, id, from: offset, to: -reach, since: now });
+        if !Self::several_out(list) {
+            self.close_swipes_of(now, |r| !Self::several_out(r.list));
+        }
+        self.reveals.retain(|r| (r.list, r.id) != (list, id));
+        self.reveals.push(Reveal { list, id, from: offset, to: -reach, since: now });
         self.changed();
     }
 
-    /// The row whose actions show sent back (from where it shows at `now`).
-    pub fn close_swipe(&mut self, now: f64) {
-        if let Some(r) = self.reveal.filter(Reveal::open) {
-            self.reveal = Some(Reveal { from: r.offset(now), to: 0.0, since: now, ..r });
+    /// The rows whose actions show and `which` takes sent back (each from where it shows at `now`).
+    fn close_swipes_of(&mut self, now: f64, which: impl Fn(&Reveal) -> bool) {
+        let mut closed = false;
+        for r in self.reveals.iter_mut().filter(|r| r.open() && which(r)) {
+            *r = Reveal { from: r.offset(now), to: 0.0, since: now, ..*r };
+            closed = true;
+        }
+        if closed {
             self.changed();
         }
     }
 
+    /// The row of the Layers panel or the scenes popover whose actions show sent back (from where
+    /// it shows at `now`); the timeline's stay out.
+    pub fn close_swipe(&mut self, now: f64) {
+        self.close_swipes_of(now, |r| !Self::several_out(r.list));
+    }
+
+    /// Row `id` of `list` swiped back to the right while its actions show: they go back. True when
+    /// they showed.
+    pub(super) fn swipe_back(&mut self, list: LayerList, id: Id, now: f64) -> bool {
+        let open = self.reveals.iter().any(|r| r.open() && (r.list, r.id) == (list, id));
+        if open {
+            self.close_swipes_of(now, |r| (r.list, r.id) == (list, id));
+        }
+        open
+    }
+
     /// A press on row `index` (as it shows) of `list` at `at` across, the list `width` wide, while
-    /// a row's actions show: on one of them it runs (the swiped row alone), else nothing; either
-    /// way the row slides back. True when the press was taken so.
+    /// rows' actions show: on one of the pressed row's actions it runs (that row alone) and the row
+    /// slides back. Elsewhere a row of a list that shows them one at a time goes back (the press
+    /// taken by that alone), and the timeline's rows stay out (the press going on as any). True
+    /// when the press was taken so.
     pub(super) fn swipe_press(&mut self, list: LayerList, index: usize, at_x: f32, width: f32, now: f64) -> bool {
-        let Some(r) = self.reveal.filter(Reveal::open) else { return false };
-        self.close_swipe(now);
-        let on_row = list == r.list && self.list_items(list).get(index).is_some_and(|i| i.id == r.id);
-        let acts = self.swipe_acts(r.list, r.id);
-        let reach = acts.len() as f32 * SWIPE_BUTTON;
-        let left = width - reach;
-        if on_row && at_x >= left && at_x <= width {
-            let k = ((at_x - left) / SWIPE_BUTTON) as usize;
-            if let Some(a) = acts.get(k.min(acts.len().saturating_sub(1))) {
-                self.run_swipe(r.list, r.id, *a);
+        let pressed = self.list_items(list).get(index).map(|i| i.id);
+        let on = self.reveals.iter().copied().find(|r| r.open() && r.list == list && Some(r.id) == pressed);
+        if let Some(r) = on {
+            let acts = self.swipe_acts(r.list, r.id);
+            let reach = acts.len() as f32 * SWIPE_BUTTON;
+            let left = width - reach;
+            if at_x >= left && at_x <= width {
+                self.close_swipes_of(now, |o| (o.list, o.id) == (r.list, r.id));
+                let k = ((at_x - left) / SWIPE_BUTTON) as usize;
+                if let Some(a) = acts.get(k.min(acts.len().saturating_sub(1))) {
+                    self.run_swipe(r.list, r.id, *a);
+                }
+                return true;
             }
         }
-        true
+        if self.reveals.iter().any(|r| r.open() && !Self::several_out(r.list)) {
+            self.close_swipes_of(now, |r| !Self::several_out(r.list));
+            return true;
+        }
+        false
+    }
+
+    /// Whether `list`'s rows keep their actions out together and through presses elsewhere (the
+    /// timeline's); in the other lists one row shows them at a time.
+    fn several_out(list: LayerList) -> bool {
+        list == LayerList::Rows
     }
 
     /// Runs action `a` on entry `id` of `list`.
@@ -195,22 +238,30 @@ impl Editor {
         self.swipe_outcome.take()
     }
 
-    /// The row whose actions show (or are going back) at `now`; none once it is back, or gone.
+    /// The rows whose actions show (or are going back) at `now`, those that are back (or gone)
+    /// forgotten.
+    pub fn swipe_views(&mut self, now: f64) -> Vec<SwipeView> {
+        let reveals = std::mem::take(&mut self.reveals);
+        let mut views = Vec::with_capacity(reveals.len());
+        for r in reveals {
+            let index = self.list_items(r.list).iter().position(|i| i.id == r.id);
+            let t = progress(now, r.since, r.seconds());
+            let (Some(index), false) = (index, !r.open() && t >= 1.0) else { continue };
+            views.push(SwipeView {
+                list: r.list,
+                index: index as u32,
+                offset: r.offset(now),
+                buttons: self.swipe_buttons(r.list, r.id),
+                animating: t < 1.0,
+            });
+            self.reveals.push(r);
+        }
+        views
+    }
+
+    /// The first row whose actions show (or are going back) at `now` (see [`Self::swipe_views`]).
     pub fn swipe_view(&mut self, now: f64) -> Option<SwipeView> {
-        let r = self.reveal?;
-        let index = self.list_items(r.list).iter().position(|i| i.id == r.id);
-        let t = progress(now, r.since, r.seconds());
-        let (Some(index), false) = (index, !r.open() && t >= 1.0) else {
-            self.reveal = None;
-            return None;
-        };
-        Some(SwipeView {
-            list: r.list,
-            index: index as u32,
-            offset: r.offset(now),
-            buttons: self.swipe_buttons(r.list, r.id),
-            animating: t < 1.0,
-        })
+        self.swipe_views(now).into_iter().next()
     }
 }
 
@@ -268,15 +319,34 @@ mod tests {
         swipe_left(&mut e, LayerList::Rows, 0, 150.0, 5.0);
         let titles = e.swipe_view(6.0).map(|v| v.buttons.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
         assert_eq!(titles, Some(vec!["Duplicate".to_owned(), "Delete".to_owned()]));
-        // a press elsewhere only sends the row back
+        // a press on another row picks it as any press does, and the swiped row's actions stay out
         let n = rows(&e).len();
-        assert!(!e.list_press(LayerList::Rows, 1, Vec2::new(20.0, 10.0), 300.0, 400.0, 7.0));
+        assert!(e.list_press(LayerList::Rows, 1, Vec2::new(20.0, 10.0), 300.0, 400.0, 7.0));
+        assert!(e.list_release(7.05));
         assert_eq!(rows(&e).len(), n);
-        assert!(e.swipe_view(7.5).is_none());
-        // Delete on the swiped row
+        let out = |e: &mut Editor, t: f64| e.swipe_views(t).iter().map(|v| (v.index, v.offset)).collect::<Vec<_>>();
+        assert_eq!(out(&mut e, 7.5), vec![(0, -2.0 * SWIPE_BUTTON)]);
+        // a second row swiped: both out together
         swipe_left(&mut e, LayerList::Rows, 2, 150.0, 8.0);
+        assert_eq!(out(&mut e, 9.0), vec![(0, -2.0 * SWIPE_BUTTON), (2, -2.0 * SWIPE_BUTTON)]);
+        // Delete on the second one: it goes, the first stays out
         assert!(!e.list_press(LayerList::Rows, 2, Vec2::new(299.0, 10.0), 300.0, 400.0, 9.0));
         assert_eq!(rows(&e).len(), n - 1);
+        assert_eq!(out(&mut e, 10.0), vec![(0, -2.0 * SWIPE_BUTTON)]);
+        // the first swiped back to the right: its actions go back, nothing more selected
+        let beside = e.secondary_rows.clone();
+        assert!(e.list_press(LayerList::Rows, 0, Vec2::new(60.0, 10.0), 300.0, 400.0, 10.0));
+        for k in 1..=4 {
+            e.list_move(Vec2::new(60.0 + 15.0 * k as f32, 10.0), 10.0 + 0.01 * k as f64);
+        }
+        e.list_release(10.05);
+        assert_eq!(e.secondary_rows, beside);
+        assert!(out(&mut e, 11.0).is_empty());
+        // the Layers panel's rows show theirs one at a time, a press elsewhere sending them back
+        assert!(e.add_drawing_layer());
+        swipe_left(&mut e, LayerList::DrawingLayers, 0, 150.0, 12.0);
+        assert!(!e.list_press(LayerList::DrawingLayers, 1, Vec2::new(20.0, 10.0), 300.0, 400.0, 13.0));
+        assert!(out(&mut e, 14.0).is_empty());
         // a short swipe left goes back by itself
         swipe_left(&mut e, LayerList::Rows, 0, 40.0, 10.0);
         assert!(e.swipe_view(10.1).is_none());

@@ -45,27 +45,27 @@ pub fn action_strip(p: &Painter, row: Rect, offset: f32, buttons: &[SwipeButton]
 /// swiped while pressed, or with its actions out.
 pub fn shift_of(
     view: Option<&ListDragView>,
-    swipe: Option<&SwipeView>,
+    swipes: &[SwipeView],
     list: LayerList,
     index: usize,
 ) -> (f32, Vec<SwipeButton>) {
     if let Some(v) = view.filter(|v| v.list == list && v.index as usize == index && v.swipe != 0.0) {
         return (v.swipe, v.actions.clone());
     }
-    match swipe.filter(|s| s.list == list && s.index as usize == index) {
+    match swipes.iter().find(|s| s.list == list && s.index as usize == index) {
         Some(s) => (s.offset, s.buttons.clone()),
         None => (0.0, Vec::new()),
     }
 }
 
-/// The row with its actions out (or going back), drawn again while it moves.
-pub fn swipe_view(ui: &Ui, session: &Session) -> Option<SwipeView> {
+/// The rows with their actions out (or going back), drawn again while one moves.
+pub fn swipe_views(ui: &Ui, session: &Session) -> Vec<SwipeView> {
     let now = ui.input(|i| i.time);
-    let v = session.swipe_view(now)?;
-    if v.animating {
+    let views = session.swipe_views(now);
+    if views.iter().any(|v| v.animating) {
         ui.ctx().request_repaint();
     }
-    Some(v)
+    views
 }
 
 /// The count of rows dragged together, on the top right corner of their picture `rect` (none for

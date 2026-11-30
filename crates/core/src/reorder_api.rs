@@ -73,13 +73,15 @@ impl Session {
         self.edit(|e| e.list_drag(now))
     }
 
-    /// The row swiped to the left whose actions show (or are going back) at `now`: how far left it
-    /// shows and its actions, laid left to right across the strip it uncovers.
-    pub fn swipe_view(&self, now: f64) -> Option<SwipeView> {
-        self.edit(|e| e.swipe_view(now))
+    /// The rows swiped to the left whose actions show (or are going back) at `now`: for each, its
+    /// list and place, how far left it shows and its actions, laid left to right across the strip
+    /// it uncovers. The timeline's rows can show theirs together; the other lists one at a time.
+    pub fn swipe_views(&self, now: f64) -> Vec<SwipeView> {
+        self.edit(|e| e.swipe_views(now))
     }
 
-    /// The row whose actions show sent back (a press outside the lists, a popover closing).
+    /// The Layers panel's or scenes popover's row whose actions show sent back (the popover
+    /// closing); the timeline's rows keep theirs out.
     pub fn close_swipe(&self, now: f64) {
         self.edit(|e| e.close_swipe(now));
     }

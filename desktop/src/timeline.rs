@@ -211,7 +211,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         pos2(rect.left(), rows.top()),
         pos2(rect.left() + chrome::LAYER_COLUMN, rows.bottom()),
     ));
-    let swipe = crate::reorder::swipe_view(ui, session);
+    let swipe = crate::reorder::swipe_views(ui, session);
     for i in 0..=n {
         let hr = header_at(i);
         if hr.top() >= rows.bottom() || hr.bottom() + below(i) <= rows.top() || riding(i) {
@@ -235,7 +235,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             _ => {
                 // swiped left (or with its actions out): moved left off the actions it uncovers
                 let list = tooncraft_core::LayerList::Rows;
-                let (shift, actions) = crate::reorder::shift_of(view.as_ref(), swipe.as_ref(), list, i);
+                let (shift, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, list, i);
                 if shift < 0.0 {
                     let header = Rect::from_min_size(hr.min, vec2(hr.width(), chrome::TIMELINE_ROW));
                     crate::reorder::action_strip(&column, header, shift, &actions);

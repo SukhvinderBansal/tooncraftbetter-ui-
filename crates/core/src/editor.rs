@@ -825,7 +825,7 @@ pub struct Editor {
     drag: Option<reorder::ListDrag>,
     /// A row swiped to the left whose actions show (or are going back), and what the last one
     /// tapped left to the interface.
-    reveal: Option<reorder::Reveal>,
+    reveals: Vec<reorder::Reveal>,
     swipe_outcome: Option<reorder::SwipeOutcome>,
     /// A locked group a move would have left or joined: the alert asking to unlock it.
     locked_prompt: Option<groups::LockedGroup>,
@@ -1024,7 +1024,7 @@ impl Editor {
             clipboard_stash: None,
             clipboard_links: Vec::new(),
             drag: None,
-            reveal: None,
+            reveals: Vec::new(),
             swipe_outcome: None,
             locked_prompt: None,
             grid: grid::GridState::default(),

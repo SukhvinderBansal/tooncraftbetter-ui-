@@ -620,7 +620,8 @@ impl Editor {
                     return false;
                 }
                 drag.phase = Phase::SwipeBack { since: now, from: offset };
-                if offset > 0.0 {
+                // a row with its actions out swiped to the right: they go back (nothing selected)
+                if offset > 0.0 && !self.swipe_back(list, id, now) {
                     self.swipe_entry(list, id);
                 }
                 self.changed();

@@ -1211,7 +1211,7 @@ fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
     };
     feed(&ctx, swipe_first(), |ui| ui::editor(ui, &session, &mut state));
     frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
-    let out = session.swipe_view(ctx.input(|i| i.time));
+    let out = session.swipe_views(ctx.input(|i| i.time)).into_iter().next();
     let titles = out.map(|v| v.buttons.into_iter().map(|b| b.title).collect::<Vec<_>>());
     assert_eq!(titles, Some(vec!["Rename".to_owned(), "Duplicate".to_owned(), "Delete".to_owned()]));
     // Rename: the scene's name edited in place

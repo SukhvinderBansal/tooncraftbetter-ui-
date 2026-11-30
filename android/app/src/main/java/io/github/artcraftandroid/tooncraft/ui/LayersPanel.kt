@@ -105,7 +105,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val listTop = top + z.panelHeader
     val drag = rememberListDrag(s, LayerList.DRAWING_LAYERS)
     val view = drag.view()
-    val out = drag.swipe()
+    val out = drag.swipes()
     val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
     val latestTops by rememberUpdatedState(List(layers.size) { rowTop(it) })
     val latestLayers by rememberUpdatedState(layers)

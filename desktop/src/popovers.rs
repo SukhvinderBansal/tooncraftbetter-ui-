@@ -398,7 +398,7 @@ pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, an
             visible: list.height(),
         };
         let view = area.view(ui, session);
-        let swipe = crate::reorder::swipe_view(ui, session);
+        let swipe = crate::reorder::swipe_views(ui, session);
         let row_at = |i: usize| {
             let top = area.top(view.as_ref(), i, i as f32 * row_h);
             Rect::from_min_size(pos2(list.left(), top), vec2(list.width(), row_h))
@@ -433,8 +433,7 @@ pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, an
                 Some(v) if !v.in_place => {}
                 Some(v) if v.scale != 1.0 => draw(&area.lifted(ui, row, v.scale), row),
                 _ => {
-                    let (shift, actions) =
-                        crate::reorder::shift_of(view.as_ref(), swipe.as_ref(), LayerList::Scenes, i);
+                    let (shift, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, LayerList::Scenes, i);
                     crate::reorder::action_strip(&clipped, row, shift, &actions);
                     draw(&clipped, row.translate(vec2(shift.min(0.0), 0.0)));
                 }

@@ -219,7 +219,7 @@ fun Timeline(
     // over the column's)
     val drag = rememberListDrag(s, LayerList.ROWS)
     val view = drag.view()
-    val out = drag.swipe()
+    val out = drag.swipes()
     val headerTop = { i: Int -> drag.top(view, i, rowTop(i)) }
     val cellBelow = { i: Int -> linesUnder(tl, i) * z.keyRow }
     val latestHeaders by rememberUpdatedState(List(tl.rows.size) { headerTop(it) })

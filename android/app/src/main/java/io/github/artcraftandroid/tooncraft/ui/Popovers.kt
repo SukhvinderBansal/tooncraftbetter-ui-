@@ -314,7 +314,7 @@ fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Floa
     // the scenes: held and dragged to a new place, swiped left for Rename, Duplicate, Delete
     val drag = rememberListDrag(s, LayerList.SCENES)
     val view = drag.view()
-    val out = drag.swipe()
+    val out = drag.swipes()
     var renaming by remember { mutableStateOf<Int?>(null) }
     var text by remember { mutableStateOf("") }
     LaunchedEffect(vm.version) {

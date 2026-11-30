@@ -44,14 +44,14 @@ class ListDragState(private val s: Session, val list: LayerList) {
     /** Row [index]'s top from the list's top: where the drag puts it, else [natural]. */
     fun top(view: ListDragView?, index: Int, natural: Float): Float = view?.tops?.getOrNull(index) ?: natural
 
-    /** The row of this list with its actions out (swiped left), or going back. */
-    fun swipe(): SwipeView? = s.swipeView(clock)?.takeIf { it.list == list }
+    /** The rows of this list with their actions out (swiped left), or going back (the timeline's can show theirs together). */
+    fun swipes(): List<SwipeView> = s.swipeViews(clock).filter { it.list == list }
 
     /** How far row [index] shows to the right (left below 0) and the actions it uncovers: swiped while pressed, or with its actions out. */
-    fun shift(view: ListDragView?, swipe: SwipeView?, index: Int): Pair<Float, List<SwipeButton>> {
+    fun shift(view: ListDragView?, swipes: List<SwipeView>, index: Int): Pair<Float, List<SwipeButton>> {
         val held = view?.takeIf { it.index.toInt() == index && it.swipe != 0f }
         if (held != null) return held.swipe to held.actions
-        val out = swipe?.takeIf { it.index.toInt() == index } ?: return 0f to emptyList()
+        val out = swipes.firstOrNull { it.index.toInt() == index } ?: return 0f to emptyList()
         return out.offset to out.buttons
     }
 }
@@ -59,11 +59,11 @@ class ListDragState(private val s: Session, val list: LayerList) {
 @Composable
 fun rememberListDrag(s: Session, list: LayerList): ListDragState {
     val state = remember(s, list) { ListDragState(s, list) }
-    val showing = state.view() != null || state.swipe()?.animating == true
+    val showing = state.view() != null || state.swipes().any { it.animating }
     LaunchedEffect(showing) {
         while (showing) {
             withFrameNanos { state.clock = it / 1e9 }
-            if (s.listDrag(state.clock) == null && s.swipeView(state.clock)?.animating != true) break
+            if (s.listDrag(state.clock) == null && s.swipeViews(state.clock).none { it.animating }) break
         }
     }
     return state

@@ -280,19 +280,17 @@ fn the_pages_drawing_layers_show_their_thumbnails_and_its_rows_none() {
     let thumb = |id: Id| page.rows.iter().find(|x| x.id == id).unwrap().thumbnail;
     assert_eq!(thumb(r), None);
     assert!(thumb(g).is_some() && thumb(a).is_some() && thumb(b).is_some());
-    // A's block (40 to 80 of 400 × 300) shows in its thumbnail; B's is elsewhere
+    // each layer's thumbnail is what it holds fitted whole: A's block (40 to 80 of 400 × 300) and
+    // B's (200 to 240) each fill theirs
     let side = 40;
     let px = e.bone_binding_thumbnail(a, side, side).unwrap();
     assert_eq!(px.len(), (side * side * 4) as usize);
     let alpha_at = |px: &[u8], x: u32, y: u32| px[((y * side + x) * 4 + 3) as usize];
-    // the canvas covering 40 × 40 (its middle 300 × 300): A at 0 to 4 across, 5 to 10 down; B's
-    // place (20 to 25) clear in A's
-    assert!(alpha_at(&px, 2, 8) > 0, "A's block");
-    assert_eq!(alpha_at(&px, 22, 22), 0);
-    assert!(alpha_at(&e.bone_binding_thumbnail(b, side, side).unwrap(), 22, 22) > 0);
+    assert!(alpha_at(&px, 2, 2) > 0 && alpha_at(&px, 20, 20) > 0 && alpha_at(&px, 37, 37) > 0, "A's block");
+    assert!(alpha_at(&e.bone_binding_thumbnail(b, side, side).unwrap(), 20, 20) > 0);
     // the group's shows what it holds (A)
     let gp = e.bone_binding_thumbnail(g, side, side).unwrap();
-    assert!(alpha_at(&gp, 2, 8) > 0);
+    assert!(alpha_at(&gp, 20, 20) > 0);
     // a row (and an unknown id) has none
     assert!(e.bone_binding_thumbnail(r, side, side).is_none());
     // painted again: the row's thumbnail number changes

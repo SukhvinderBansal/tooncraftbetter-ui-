@@ -1,8 +1,8 @@
-//! Small pictures: a drawing's or a layer's for the Layers panel (the canvas scaled to cover the
-//! place, centred, its overflow cut off), and those along the timeline's cells (a drawing's or a
-//! group of rows' content at a frame, cropped to the box round it and fitted into
-//! [`CELL_PICTURE`]). Each pixel the average of a few samples of the canvas under it; masks and
-//! blend modes laid as they show. Premultiplied RGBA.
+//! Small pictures: a layer's for the Layers panel (what it holds in its own space, a group's what
+//! its layers show, cropped to the box round it and fitted whole into the place, centred), and
+//! those along the timeline's cells (a drawing's or a group of rows' content at a frame, cropped
+//! to the box round it and fitted into [`CELL_PICTURE`]). Each pixel the average of a few samples
+//! of the canvas under it; masks and blend modes laid as they show. Premultiplied RGBA.
 
 use std::hash::{Hash, Hasher};
 
@@ -47,37 +47,53 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
     h.finish()
 }
 
-/// The drawing's picture, `width` × `height` pixels (at least one each way), its masks and blend
-/// modes laid as they show.
+/// What the drawing's layers show laid together (a group's thumbnail: what it holds, as if alone),
+/// each where it lies on its first frame: the box round it cropped and fitted whole into `width` ×
+/// `height` pixels (at least one each way), centred, clear round it; masks and blend modes laid as
+/// they show.
 pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
     let items = drawing_items(drawing, 0, |l| {
         if l.opacity > 0.0 { vec![Layered::One((l, back_map(first_frame_map(l))))] } else { Vec::new() }
     });
-    let canvas = drawing.layers.first().map(|l| (l.pixels.width(), l.pixels.height()));
-    render_items(&items, canvas, width, height)
+    let mut bounds = None;
+    take_in_layers(&mut bounds, drawing, 0, first_frame_map);
+    render_items(&items, bounds, width, height)
 }
 
-/// One layer's picture, whether it shows or not, unmasked (the Layers panel's thumbnail).
+/// One layer's picture, whether it shows or not, unmasked, in its own space (its transform left
+/// out): the box round what it holds cropped and fitted whole into `width` × `height`, centred,
+/// clear round it, wherever it lies on the canvas (the Layers panel's thumbnail).
 pub fn render_layer(layer: &DrawingLayer, width: u32, height: u32) -> Vec<u8> {
     let whole = DrawingLayer { opacity: 1.0, ..layer.clone() };
-    let items = [Layered::One((&whole, back_map(first_frame_map(&whole))))];
-    render_items(&items, Some((whole.pixels.width(), whole.pixels.height())), width, height)
+    let b = whole.content_bounds();
+    let bounds = (!b.is_empty()).then_some([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
+    render_items(&[Layered::One((&whole, None))], bounds, width, height)
 }
 
-/// `items` (layers and where they show, bottom first) composited on a canvas of `canvas` pixels,
-/// `width` × `height` pixels.
+/// `items` (layers and where they show, bottom first) composited, the box `bounds` (canvas units)
+/// fitted whole into `width` × `height` pixels; clear without one.
 fn render_items(
     items: &[Layered<(&DrawingLayer, Option<Affine>)>],
-    canvas: Option<(u32, u32)>,
+    bounds: Option<[f32; 4]>,
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let canvas = canvas.filter(|_| !items.is_empty()).map(|(w, h)| [0.0, 0.0, w.max(1) as f32, h.max(1) as f32]);
-    covering(canvas, width, height, |cx, cy| {
+    let bounds = bounds.filter(|[x0, y0, x1, y1]| !items.is_empty() && x1 > x0 && y1 > y0);
+    covering(bounds.map(|b| fitting(b, width, height)), width, height, |cx, cy| {
         colour_over([0.0; 4], items, &|&(l, back): &(&DrawingLayer, Option<Affine>)| {
             (pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * l.opacity), l.blend.mode())
         })
     })
+}
+
+/// The box `[x0, y0, x1, y1]` grown on its short side to the shape of a `width` × `height` picture,
+/// about its middle: covering the picture with it fits the box whole, centred.
+fn fitting([x0, y0, x1, y1]: [f32; 4], width: u32, height: u32) -> [f32; 4] {
+    let (w, h) = (width.clamp(1, 1024) as f32, height.clamp(1, 1024) as f32);
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let (fw, fh) = if bw * h > bh * w { (bw, bw * h / w) } else { (bh * w / h, bh) };
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    [cx - fw / 2.0, cy - fh / 2.0, cx + fw / 2.0, cy + fh / 2.0]
 }
 
 /// A picture `width` × `height` pixels (at least one, at most 1024 each way) of the part `source`
@@ -331,7 +347,7 @@ mod tests {
     use crate::raster::TILE;
 
     #[test]
-    fn the_thumbnail_covers_the_cell_and_follows_changes() {
+    fn a_drawings_thumbnail_is_what_it_shows_cropped_fitted_and_follows_changes() {
         let mut p = Project::new("t", 200, 100, 24);
         let mut d = p.new_drawing(1, 1);
         let blank = version(&d);
@@ -350,16 +366,42 @@ mod tests {
             }
         }
         assert_ne!(version(&d), blank);
-        // 200 x 100 covering 40 x 25: scaled by 0.25, 160 x 100 of the canvas shown, from x 20
+        // the 100 x 100 painted fitted whole into 40 x 25: 25 x 25 in the middle (7.5 to 32.5)
         let t = render(&d, 40, 25);
         assert_eq!(t.len(), 40 * 25 * 4);
         let at = |x: usize, y: usize| t[(y * 40 + x) * 4 + 3];
-        assert_eq!(at(0, 12), 255);
-        assert_eq!(at(39, 12), 0);
-        // canvas x 100 is thumbnail x 20
-        assert!(at(19, 0) == 255 && at(20, 0) == 0);
+        assert_eq!((at(0, 12), at(6, 12), at(8, 12), at(31, 12), at(33, 12), at(39, 12)), (0, 0, 255, 255, 0, 0));
+        assert!(at(20, 0) == 255 && at(20, 24) == 255);
         d.layers[0].visible = false;
         assert!(render(&d, 40, 25).iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn a_layers_thumbnail_shows_what_it_holds_whole_wherever_it_lies_on_the_canvas() {
+        // a 1920 x 1080 canvas, a ball near its left edge (as the demo's first pose): covering the
+        // thumbnail with the canvas's middle left it out, so the thumbnail showed nothing
+        let mut p = Project::new("t", 1920, 1080, 24);
+        let mut d = p.new_drawing(1, 1);
+        d.layers[0].pixels.paste(240, 600, 180, 120, &[200, 60, 40, 255].repeat(180 * 120));
+        let t = render_layer(&d.layers[0], 40, 40);
+        let alpha = |t: &[u8], x: usize, y: usize| t[(y * 40 + x) * 4 + 3];
+        // 180 x 120 fitted into 40 x 40: 40 across, 26.7 down from 6.7
+        assert_eq!((alpha(&t, 0, 20), alpha(&t, 39, 20), alpha(&t, 20, 8), alpha(&t, 20, 31)), (255, 255, 255, 255));
+        assert_eq!((alpha(&t, 20, 5), alpha(&t, 20, 34)), (0, 0));
+        assert_eq!(&t[(20 * 40 + 20) * 4..(20 * 40 + 20) * 4 + 4], &[200, 60, 40, 255]);
+        // in its own space: moved, turned or scaled, the same thumbnail
+        let mut moved = d.layers[0].clone();
+        moved.transform.position = crate::geom::Vec2::new(900.0, -300.0);
+        moved.transform.scale = crate::geom::Vec2::new(0.25, 0.25);
+        assert_eq!(render_layer(&moved, 40, 40), t);
+        // a group's: what it holds where each lies, fitted (here the ball and a mark to its right)
+        let mut g = p.new_drawing(1, 1);
+        g.layers[0].pixels.paste(240, 600, 180, 120, &[200, 60, 40, 255].repeat(180 * 120));
+        g.layers[0].pixels.paste(1600, 600, 20, 120, &[0, 0, 255, 255].repeat(20 * 120));
+        let t = render(&g, 40, 40);
+        // 240..1620 across (1380) fitted into 40: the ball at the left, the mark at the right
+        assert!(alpha(&t, 1, 20) == 255 && alpha(&t, 39, 20) > 0 && alpha(&t, 20, 20) == 0);
+        assert!(render_layer(&p.new_drawing_layer("empty"), 40, 40).iter().all(|v| *v == 0));
     }
 
     #[test]

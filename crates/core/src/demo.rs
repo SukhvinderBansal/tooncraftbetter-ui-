@@ -222,6 +222,27 @@ mod tests {
     }
 
     #[test]
+    fn each_rows_layer_shows_in_its_layers_panel_thumbnail_on_every_frame() {
+        // the ball starts near the canvas's left and ends near its right: the thumbnails showed
+        // the canvas's middle, so stopped on frame 1 the ball's and the shadow's showed nothing
+        let p = project();
+        let scene = &p.scenes[0];
+        for row in &scene.layers {
+            for frame in [1, 7, 12, 24] {
+                let Some(d) = row.drawings.iter().find(|d| d.covers(frame)) else { continue };
+                let t = crate::editor::layer_thumbnail(d, 0, 40, 40).unwrap();
+                // what it holds fitted whole: across or down most of the 40 (the flat shadow across,
+                // the stretched ball down)
+                let painted = |at: &dyn Fn(usize, usize) -> usize| {
+                    (0..40).filter(|a| (0..40).any(|b| t.get(at(*a, b) * 4 + 3).is_some_and(|v| *v > 0))).count()
+                };
+                let (columns, rows) = (painted(&|x, y| y * 40 + x), painted(&|y, x| y * 40 + x));
+                assert!(columns.max(rows) >= 36, "{} on {frame}: {columns} columns, {rows} rows painted", row.name);
+            }
+        }
+    }
+
+    #[test]
     fn the_demo_is_three_rows_of_our_drawings_that_save_and_read_back() {
         let p = project();
         assert_eq!((p.name.as_str(), p.width, p.height), (NAME, 1920, 1080));

@@ -404,7 +404,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             panelBottom
         }
         Box(Modifier.offset(panelShift.dp, 0.dp)) {
-            if (layersOpen) LayersPanel(s, vm, w, panelTop, split)
+            if (layersOpen) LayersPanel(s, vm, w, h, panelTop, split)
             if (propertiesOpen) {
                 PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }, onEffectMenu = { row, header, x, y ->
                     effectMenu = row to header

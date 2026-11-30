@@ -47,14 +47,19 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.scrollWithin
+import io.github.artcraftandroid.tooncraft.core.ArrowPoints
+import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.DrawingLayerInfo
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerAction
 import io.github.artcraftandroid.tooncraft.core.LayerList
+import io.github.artcraftandroid.tooncraft.core.PanelMenuKind
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.badgeColours
+import io.github.artcraftandroid.tooncraft.core.editorSides
 import io.github.artcraftandroid.tooncraft.core.layerActionLabel
 import io.github.artcraftandroid.tooncraft.core.listIndent
+import io.github.artcraftandroid.tooncraft.core.panelMenu
 import io.github.artcraftandroid.tooncraft.core.rowMarkers
 import java.nio.ByteBuffer
 
@@ -77,7 +82,7 @@ private class LayerThumbs {
  * empty frame, a tap on the empty list offers Paste when layers are copied.
  */
 @Composable
-fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: Float) {
+fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float, bottom: Float) {
     val t = Look.theme
     val z = Look.sizes
     val layers = remember(vm.version) { s.drawingLayers() }
@@ -86,9 +91,13 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
     val thumbs = remember { LayerThumbs() }
     var addMenu by remember { mutableStateOf<Float?>(null) }
     var layerMenu by remember { mutableStateOf<Pair<Int, Float>?>(null) }
-    var pasteMenu by remember { mutableStateOf<Float?>(null) }
+    var pasteMenu by remember { mutableStateOf<Offset?>(null) }
     var renaming by remember { mutableStateOf<Pair<Int, String>?>(null) }
     val left = w - z.sideBar - z.panelWidth
+    // the panel is drawn here as on the right and moved where the sides put it (left-handed, on the
+    // left); its menus open beside it where it really is, on the screen
+    val sides = remember(vm.version, w) { editorSides(w, s.appearance().leftHanded) }
+    val menuAt = MenuPlace(sides.panelX - left, w, h, sides.panelFromLeft)
 
     Box(Modifier.offset(left.dp, top.dp).size(z.panelWidth.dp, (bottom - top).dp).background(rgb(t.background1)).blockTouches())
     At(left + 15.5f, top, 200f, z.panelHeader) {
@@ -149,7 +158,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             Modifier.offset(left.dp, listTop.dp).size(z.panelWidth.dp, (bottom - listTop).coerceAtLeast(0f).dp).pointerInput(Unit) {
                 detectTapGestures { at ->
                     if (s.layersPasteOffered()) {
-                        pasteMenu = latestListTop + at.y / density
+                        pasteMenu = Offset(left + at.x / density, latestListTop + at.y / density)
                         addMenu = null
                     }
                 }
@@ -186,15 +195,16 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
         CountBadge(left + p.x + p.width / 2f, listTop + p.y - ls - p.height / 2f, view.count)
     }
 
-    addMenu?.let { y ->
-        Menu(left, y, 160f, listOf(listOf(0 to "Layer", 1 to "Group")), onClose = { addMenu = null }) { item ->
+    addMenu?.let { _ ->
+        val add = Bounds(left + z.panelAddX, top, z.button, z.button)
+        Menu(menuAt, PanelMenuKind.ADD, add, listOf(listOf(0 to "Layer", 1 to "Group")), onClose = { addMenu = null }) { item ->
             addMenu = null
             if (item == 0) s.addDrawingLayer() else s.addLayerGroup()
             vm.changed()
         }
     }
-    pasteMenu?.let { y ->
-        Menu(left, y, z.menuWidth, listOf(listOf(0 to "Paste")), onClose = { pasteMenu = null }) { _ ->
+    pasteMenu?.let { at ->
+        Menu(menuAt, PanelMenuKind.PASTE, Bounds(at.x, at.y, 0f, 0f), listOf(listOf(0 to "Paste")), onClose = { pasteMenu = null }) { _ ->
             pasteMenu = null
             s.pasteLayers()
             vm.changed()
@@ -207,7 +217,8 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, top: Float, bottom: F
             return@let
         }
         val groups = s.layerMenu(index.toUInt()).map { g -> g.map { it to layerActionLabel(it) } }
-        Menu(left, y, z.menuWidth, groups, onClose = { layerMenu = null }) { action ->
+        val row = Bounds(left, y - z.panelRow / 2f, z.panelWidth, z.panelRow)
+        Menu(menuAt, PanelMenuKind.LAYER, row, groups, onClose = { layerMenu = null }) { action ->
             layerMenu = null
             if (action == LayerAction.RENAME) {
                 renaming = index to layer.name
@@ -360,30 +371,54 @@ fun androidx.compose.ui.graphics.drawscope.DrawScope.checkerIn(x: Float, y: Floa
 }
 
 /**
- * A menu card left of [panelLeft], its middle at [y] (kept on the screen), its arrow pointing right
- * at the panel; [groups] of items and their labels, separated by lines.
+ * Where the panel's menus open: how far the panel is drawn moved from where it lays itself out
+ * [shift] (left-handed, it docks on the left), the screen's size, and whether it docks on the left.
+ */
+private class MenuPlace(val shift: Float, val screenW: Float, val screenH: Float, val fromLeft: Boolean)
+
+/**
+ * A menu of [kind] from [source] (in this panel's own place: the "+" button, the layer's row, the
+ * point tapped), its card where the core lays it on the screen with its arrow at the source;
+ * [groups] of items and their labels, separated by lines.
  */
 @Composable
-private fun <T> Menu(panelLeft: Float, y: Float, width: Float, groups: List<List<Pair<T, String>>>, onClose: () -> Unit, onPick: (T) -> Unit) {
+private fun <T> Menu(at: MenuPlace, kind: PanelMenuKind, source: Bounds, groups: List<List<Pair<T, String>>>, onClose: () -> Unit, onPick: (T) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     val rows = groups.sumOf { it.size }
     val height = 2 * z.menuPad + rows * z.menuRow + (groups.size - 1).coerceAtLeast(0) * (2 * z.menuGap + 1)
-    val top = (y - height / 2f).coerceAtLeast(10f)
-    val left = panelLeft - 14f - width
-    val source = remember { MutableInteractionSource() }
-    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
-    // the arrow
-    At(left + width - 1f, top, 15f, height) {
-        Canvas(Modifier.fillMaxSize()) {
-            val u = density
-            val ty = (y - top) * u
-            drawPath(Path().apply {
-                moveTo(0f, ty - 13 * u)
-                lineTo(14 * u, ty)
-                lineTo(0f, ty + 13 * u)
-                close()
-            }, rgb(t.background3))
+    val onScreen = Bounds(source.x + at.shift, source.y, source.width, source.height)
+    val m = panelMenu(kind, onScreen, height, at.screenW, at.screenH, at.fromLeft)
+    val top = m.card.y
+    val left = m.card.x - at.shift
+    val width = m.card.width
+    val source2 = remember { MutableInteractionSource() }
+    Box(Modifier.offset((-at.shift).dp, 0.dp).fillMaxSize().clickable(interactionSource = source2, indication = null, onClick = onClose))
+    // the arrow, its base on the card's side facing the source
+    val half = 13f
+    val tipX = m.tipX - at.shift
+    val tipY = m.tipY
+    if (m.arrow != ArrowPoints.NOWHERE) {
+        val boxLeft = minOf(tipX, left) - 1f
+        val boxTop = minOf(tipY, top) - 1f
+        At(boxLeft, boxTop, maxOf(tipX, left + width) - boxLeft + 1f, maxOf(tipY, top + height) - boxTop + 1f) {
+            Canvas(Modifier.fillMaxSize()) {
+                val u = density
+                fun pt(x: Float, y: Float) = Offset((x - boxLeft) * u, (y - boxTop) * u)
+                val (a, b) = when (m.arrow) {
+                    ArrowPoints.RIGHT -> pt(left + width - 1f, tipY - half) to pt(left + width - 1f, tipY + half)
+                    ArrowPoints.LEFT -> pt(left + 1f, tipY - half) to pt(left + 1f, tipY + half)
+                    ArrowPoints.UP -> pt(tipX - half, top + 1f) to pt(tipX + half, top + 1f)
+                    else -> pt(tipX - half, top + height - 1f) to pt(tipX + half, top + height - 1f)
+                }
+                val tip = pt(tipX, tipY)
+                drawPath(Path().apply {
+                    moveTo(a.x, a.y)
+                    lineTo(tip.x, tip.y)
+                    lineTo(b.x, b.y)
+                    close()
+                }, rgb(t.background3))
+            }
         }
     }
     Column(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).popoverCard().blockTouches().padding(vertical = z.menuPad.dp)) {

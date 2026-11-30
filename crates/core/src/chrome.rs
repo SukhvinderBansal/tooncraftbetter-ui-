@@ -566,6 +566,137 @@ pub fn side_menu_card(right: f32, middle: f32, width: f32, rows: u32) -> Bounds 
     Bounds { x: right + ACTION_MENU_GAP, y: middle - height / 2.0, width, height }
 }
 
+/// A popover's margin from the screen's edges, and its arrow's size: the card stands this far off
+/// its source, the arrow's half base one less.
+pub const POPOVER_MARGIN: f32 = 10.0;
+pub const POPOVER_ARROW: f32 = 14.0;
+
+/// Where a popover's arrow points (its card on the other side of its source), or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ArrowPoints {
+    Down,
+    Up,
+    Left,
+    Right,
+    Nowhere,
+}
+
+/// A popover laid out: its card, where its arrow points and where its tip is (on the card's side
+/// facing the source, [`POPOVER_ARROW`] − 1 out from it).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PopoverPlace {
+    pub card: Bounds,
+    pub arrow: ArrowPoints,
+    pub tip_x: f32,
+    pub tip_y: f32,
+}
+
+/// A popover `width` × `height` from `source` on a screen `screen_w` × `screen_h`, its arrow
+/// pointing one of the `permitted` ways (first the most wanted). Each way puts the card centred on
+/// the source's side facing it, [`POPOVER_ARROW`] off: pointing down above the source, up below
+/// it, left right of it, right left of it (nowhere: on its middle). The way whose card shows most
+/// within the screen less [`POPOVER_MARGIN`] wins (of equals, the one wanted first); its card is
+/// then moved to lie within that, and has no arrow when its source ends up under it.
+pub fn place_popover(
+    source: Bounds,
+    width: f32,
+    height: f32,
+    (screen_w, screen_h): (f32, f32),
+    permitted: &[ArrowPoints],
+) -> PopoverPlace {
+    let m = POPOVER_MARGIN;
+    let (lo_x, lo_y, hi_x, hi_y) = (m, m, (screen_w - m).max(m), (screen_h - m).max(m));
+    let mid = (source.x + source.width / 2.0, source.y + source.height / 2.0);
+    let candidate = |way: ArrowPoints| {
+        let (px, py, fx, fy, dx, dy) = match way {
+            ArrowPoints::Down => (mid.0, source.y, 0.5, 1.0, 0.0, -POPOVER_ARROW),
+            ArrowPoints::Up => (mid.0, source.bottom(), 0.5, 0.0, 0.0, POPOVER_ARROW),
+            ArrowPoints::Left => (source.right(), mid.1, 0.0, 0.5, POPOVER_ARROW, 0.0),
+            ArrowPoints::Right => (source.x, mid.1, 1.0, 0.5, -POPOVER_ARROW, 0.0),
+            ArrowPoints::Nowhere => (mid.0, mid.1, 0.5, 0.5, 0.0, 0.0),
+        };
+        let (px, py) = (px.clamp(lo_x, hi_x), py.clamp(lo_y, hi_y));
+        let card = Bounds { x: px - fx * width + dx, y: py - fy * height + dy, width, height };
+        let shown_w = (card.right().min(hi_x) - card.x.max(lo_x)).max(0.0);
+        let shown_h = (card.bottom().min(hi_y) - card.y.max(lo_y)).max(0.0);
+        (way, card, (px, py), shown_w * shown_h)
+    };
+    let ways = if permitted.is_empty() { &[ArrowPoints::Nowhere][..] } else { permitted };
+    let mut best = candidate(ways.first().copied().unwrap_or(ArrowPoints::Nowhere));
+    for way in ways.iter().skip(1) {
+        let c = candidate(*way);
+        if c.3 > best.3 {
+            best = c;
+        }
+    }
+    let (way, mut card, (px, py), _) = best;
+    // kept within the margins: the bottom and right first, so a card too big keeps its top and left
+    if card.bottom() > hi_y {
+        card.y = hi_y - height;
+    }
+    if card.y < lo_y {
+        card.y = lo_y;
+    }
+    if card.right() > hi_x {
+        card.x = hi_x - width;
+    }
+    if card.x < lo_x {
+        card.x = lo_x;
+    }
+    // the tip on the side facing the source, its base kept on the card
+    let half = POPOVER_ARROW - 1.0;
+    let along = |v: f32, start: f32, len: f32| {
+        if len > 2.0 * half { v.clamp(start + half, start + len - half) } else { start + len / 2.0 }
+    };
+    let (tip_x, tip_y) = match way {
+        ArrowPoints::Down => (along(px, card.x, width), card.bottom() + half),
+        ArrowPoints::Up => (along(px, card.x, width), card.y - half),
+        ArrowPoints::Left => (card.x - half, along(py, card.y, height)),
+        ArrowPoints::Right => (card.right() + half, along(py, card.y, height)),
+        ArrowPoints::Nowhere => (px, py),
+    };
+    // the source under the card (pushed onto it): no arrow
+    let over = px > card.x - half && px < card.right() + half && py > card.y - half && py < card.bottom() + half;
+    let inside = px > card.x && px < card.right() && py > card.y && py < card.bottom();
+    let arrow = if way == ArrowPoints::Nowhere || (inside && over) { ArrowPoints::Nowhere } else { way };
+    PopoverPlace { card, arrow, tip_x, tip_y }
+}
+
+/// The Layers panel's menus: its "+" (Layer, Group), a layer's actions (the selected layer tapped)
+/// and the empty list's Paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PanelMenuKind {
+    Add,
+    Layer,
+    Paste,
+}
+
+/// The "+" menu's width.
+pub const ADD_MENU_WIDTH: f32 = 220.0;
+
+/// A Layers panel menu `height` tall from `source` (the "+" button; the layer's row; the point
+/// tapped) on a screen `screen_width` × `screen_height` (see [`place_popover`]): the "+" any way it
+/// fits best (down, up, left, right; so beside the button on the left, under it left-handed), a
+/// layer's actions left of its row (right of it left-handed), Paste left of the tap or else right.
+#[uniffi::export]
+pub fn panel_menu(
+    kind: PanelMenuKind,
+    source: Bounds,
+    height: f32,
+    screen_width: f32,
+    screen_height: f32,
+    left_handed: bool,
+) -> PopoverPlace {
+    use ArrowPoints as A;
+    let (width, ways): (f32, &[ArrowPoints]) = match kind {
+        PanelMenuKind::Add => (ADD_MENU_WIDTH, &[A::Down, A::Up, A::Left, A::Right, A::Nowhere]),
+        PanelMenuKind::Layer if left_handed => (MENU_WIDTH, &[A::Left]),
+        PanelMenuKind::Layer => (MENU_WIDTH, &[A::Right]),
+        PanelMenuKind::Paste => (MENU_WIDTH, &[A::Right, A::Left]),
+    };
+    place_popover(source, width, height, (screen_width, screen_height), ways)
+}
+
 /// The editor's menu (the top bar's burger; on a wide screen the bar's Actions): its card's width,
 /// its arrow's depth and half its base, each row's icon (a box this big, its middle this far in)
 /// and label (this far in, this big). The card hangs under the button by its arrow, centred on it
@@ -2004,6 +2135,67 @@ mod tests {
         assert_eq!((ROW_RADIUS, THUMB_RADIUS), (4.0, 4.0));
         let sizes = chrome_sizes();
         assert_eq!((sizes.row_radius, sizes.thumb_radius), (4.0, 4.0));
+    }
+
+    #[test]
+    fn the_layers_panels_menus_open_where_they_fit_as_measured_and_stay_on_the_screen() {
+        let (w, h) = (744.0, 1133.0);
+        let b = |x, y, width, height| Bounds { x, y, width, height };
+        let menu = |rows: f32| 2.0 * MENU_PAD + rows * MENU_ROW;
+        for left_handed in [false, true] {
+            let panel = crate::appearance::editor_sides(w, left_handed).panel_x;
+            // the "+": beside the button (no room below it on the right: it would pass the margin),
+            // pointing right; left-handed under it, pointing up (the first way that fits)
+            let add = b(panel + PANEL_ADD_X, TOP_BAR, BUTTON, BUTTON);
+            let m = panel_menu(PanelMenuKind::Add, add, menu(2.0), w, h, left_handed);
+            if left_handed {
+                assert_eq!(m.arrow, ArrowPoints::Up);
+                assert_eq!(m.card, b(add.x + 25.0 - 110.0, add.bottom() + POPOVER_ARROW, ADD_MENU_WIDTH, 92.0));
+                assert_eq!((m.tip_x, m.tip_y), (add.x + 25.0, m.card.y - 13.0));
+            } else {
+                assert_eq!(m.arrow, ArrowPoints::Right);
+                assert_eq!(m.card, b(add.x - POPOVER_ARROW - ADD_MENU_WIDTH, 75.0 - 46.0, ADD_MENU_WIDTH, 92.0));
+                assert_eq!((m.tip_x, m.tip_y), (m.card.right() + 13.0, 75.0));
+            }
+            // a layer's actions: left of its row, as measured (x 150 to 380 in portrait); right of it
+            // left-handed
+            let row = b(panel, 400.0, PANEL_WIDTH, PANEL_ROW);
+            let m = panel_menu(PanelMenuKind::Layer, row, menu(5.0), w, h, left_handed);
+            match left_handed {
+                false => assert_eq!((m.card.x, m.card.right(), m.arrow), (150.0, 380.0, ArrowPoints::Right)),
+                true => assert_eq!((m.card.x, m.arrow), (row.right() + POPOVER_ARROW, ArrowPoints::Left)),
+            }
+            // Paste: left of the tap, else right of it
+            let tap = |x| b(x, 600.0, 0.0, 0.0);
+            let m = panel_menu(PanelMenuKind::Paste, tap(500.0), menu(1.0), w, h, left_handed);
+            assert_eq!((m.card.right(), m.arrow), (486.0, ArrowPoints::Right));
+            let m = panel_menu(PanelMenuKind::Paste, tap(150.0), menu(1.0), w, h, left_handed);
+            assert_eq!((m.card.x, m.arrow), (164.0, ArrowPoints::Left));
+        }
+        // every menu on every screen and either hand: within the margins
+        for (w, h) in [(640.0, 480.0), (1024.0, 600.0), (1440.0, 900.0), (2560.0, 1440.0)] {
+            for left_handed in [false, true] {
+                let panel = crate::appearance::editor_sides(w, left_handed).panel_x;
+                for y in [0.0, 30.0, h / 2.0, h - 5.0, h + 100.0] {
+                    for (kind, source) in [
+                        (PanelMenuKind::Add, b(panel + PANEL_ADD_X, TOP_BAR, BUTTON, BUTTON)),
+                        (PanelMenuKind::Layer, b(panel, y - 25.0, PANEL_WIDTH, PANEL_ROW)),
+                        (PanelMenuKind::Paste, b(panel + 100.0, y, 0.0, 0.0)),
+                    ] {
+                        let m = panel_menu(kind, source, 300.0, w, h, left_handed);
+                        let c = m.card;
+                        assert!(
+                            c.x >= POPOVER_MARGIN && c.right() <= w - POPOVER_MARGIN,
+                            "{w} {left_handed} {kind:?}: {c:?}"
+                        );
+                        assert!(c.y >= POPOVER_MARGIN && c.bottom() <= h - POPOVER_MARGIN, "{h} {kind:?}: {c:?}");
+                    }
+                }
+            }
+        }
+        // the source under the card (a card taller than the screen pushed onto it): no arrow
+        let m = place_popover(b(300.0, 50.0, 10.0, 10.0), 200.0, 2000.0, (744.0, 1133.0), &[ArrowPoints::Up]);
+        assert_eq!((m.arrow, m.card.y), (ArrowPoints::Nowhere, POPOVER_MARGIN));
     }
 
     #[test]

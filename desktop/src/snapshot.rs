@@ -1086,7 +1086,7 @@ fn rows_and_layers_clipboard_scene(session: &Session, state: &mut UiState, scene
         "layers-paste-empty" => {
             session.layer_action(0, LayerAction::Copy);
             session.go_to_frame(8);
-            state.paste_menu = Some(175.0);
+            state.paste_menu = Some(egui::pos2(544.0, 175.0));
         }
         "rowmenu-paste" => {
             session.row_action(0, RowAction::Copy);

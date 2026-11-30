@@ -30,7 +30,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         && at.y > panel.top() + chrome::PANEL_HEADER
         && session.layers_paste_offered()
     {
-        state.paste_menu = Some(at.y);
+        state.paste_menu = Some(at);
         state.add_menu = None;
     }
     p.text(
@@ -130,11 +130,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         layer_row(ui, &painter, session, state, layer, rect, indent_of(layer, deepest), false);
         crate::reorder::count_badge(&painter, rect, v.count);
     }
-    if let Some(y) = state.add_menu {
-        add_menu(ui, session, state, panel, y);
+    if state.add_menu.is_some() {
+        add_menu(ui, session, state, panel);
     }
-    if let Some(y) = state.paste_menu {
-        paste_menu(ui, session, state, panel, y);
+    if let Some(at) = state.paste_menu {
+        paste_menu(ui, session, state, at);
     }
     if let Some((index, y)) = state.layer_menu {
         match layers.iter().any(|l| l.index as usize == index) {
@@ -297,22 +297,43 @@ fn layer_thumbnail(
     Some(texture)
 }
 
-/// A menu card to the left of the panel, its middle at `y` (kept on the screen), with an arrow
-/// pointing right at the panel. Returns the card.
-fn menu_card(ui: &Ui, panel: Rect, width: f32, height: f32, y: f32) -> (egui::Painter, Rect) {
+/// A menu card of `kind`, `height` tall, from `source` (the "+" button, the layer's row, the point
+/// tapped), where the core lays it on the screen, with its arrow at the source. Returns the card.
+fn menu_card(
+    ui: &Ui,
+    session: &Session,
+    kind: chrome::PanelMenuKind,
+    source: Rect,
+    height: f32,
+) -> (egui::Painter, Rect) {
     let screen = ui.ctx().content_rect();
-    let top = (y - height / 2.0).clamp(screen.top() + 10.0, (screen.bottom() - height - 10.0).max(screen.top() + 10.0));
-    let card = Rect::from_min_size(pos2(panel.left() - 14.0 - width, top), vec2(width, height));
+    let left_handed = session.appearance().left_handed;
+    let at = |r: Rect| tooncraft_core::alert::Bounds {
+        x: r.left() - screen.left(),
+        y: r.top() - screen.top(),
+        width: r.width(),
+        height: r.height(),
+    };
+    let m = chrome::panel_menu(kind, at(source), height, screen.width(), screen.height(), left_handed);
+    let card =
+        Rect::from_min_size(pos2(screen.left() + m.card.x, screen.top() + m.card.y), vec2(m.card.width, m.card.height));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("layer menu"));
     let p = ui.ctx().layer_painter(layer);
     popover_card(&p, card);
-    // the arrow
-    let tip = pos2(card.right() + 13.0, crate::ui::within(y, card.top() + 20.0, card.bottom() - 20.0));
-    p.add(egui::Shape::convex_polygon(
-        vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
-        c(theme().background3),
-        Stroke::NONE,
-    ));
+    // the arrow, its base on the card's side facing the source
+    let tip = pos2(screen.left() + m.tip_x, screen.top() + m.tip_y);
+    let half = chrome::POPOVER_ARROW - 1.0;
+    use chrome::ArrowPoints as A;
+    let base = match m.arrow {
+        A::Right => Some([pos2(card.right() - 1.0, tip.y - half), pos2(card.right() - 1.0, tip.y + half)]),
+        A::Left => Some([pos2(card.left() + 1.0, tip.y - half), pos2(card.left() + 1.0, tip.y + half)]),
+        A::Up => Some([pos2(tip.x - half, card.top() + 1.0), pos2(tip.x + half, card.top() + 1.0)]),
+        A::Down => Some([pos2(tip.x - half, card.bottom() - 1.0), pos2(tip.x + half, card.bottom() - 1.0)]),
+        A::Nowhere => None,
+    };
+    if let Some([a, b]) = base {
+        p.add(egui::Shape::convex_polygon(vec![a, tip, b], c(theme().background3), Stroke::NONE));
+    }
     (p, card)
 }
 
@@ -366,7 +387,11 @@ fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
         .map(|g| g.into_iter().map(|a| (a, layer_action_label(a))).collect())
         .collect();
     let rows = groups.iter().map(Vec::len).sum();
-    let (p, card) = menu_card(ui, panel, chrome::MENU_WIDTH, menu_height(groups.len(), rows), y);
+    let row = Rect::from_min_size(
+        pos2(panel.left(), y - chrome::PANEL_ROW / 2.0),
+        vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW),
+    );
+    let (p, card) = menu_card(ui, session, chrome::PanelMenuKind::Layer, row, menu_height(groups.len(), rows));
     if let Some(action) = menu_rows(ui, &p, card, &groups, "layer action") {
         state.layer_menu = None;
         if action == LayerAction::Rename {
@@ -381,9 +406,13 @@ fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
     }
 }
 
-fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y: f32) {
+fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let groups = vec![vec![(0u8, "Layer".to_owned()), (1u8, "Group".to_owned())]];
-    let (p, card) = menu_card(ui, panel, 160.0, menu_height(1, 2), y);
+    let add = Rect::from_min_size(
+        pos2(panel.left() + chrome::PANEL_ADD_X, panel.top()),
+        vec2(chrome::BUTTON, chrome::BUTTON),
+    );
+    let (p, card) = menu_card(ui, session, chrome::PanelMenuKind::Add, add, menu_height(1, 2));
     match menu_rows(ui, &p, card, &groups, "add layer") {
         Some(0) => {
             session.add_drawing_layer();
@@ -399,13 +428,19 @@ fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y:
 }
 
 /// The empty list's one-item menu: Paste, the copied layers into a new drawing on the empty frame.
-fn paste_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, y: f32) {
+fn paste_menu(ui: &mut Ui, session: &Session, state: &mut UiState, at: egui::Pos2) {
     if !session.layers_paste_offered() {
         state.paste_menu = None;
         return;
     }
     let groups = vec![vec![((), "Paste".to_owned())]];
-    let (p, card) = menu_card(ui, panel, chrome::MENU_WIDTH, menu_height(1, 1), y);
+    let (p, card) = menu_card(
+        ui,
+        session,
+        chrome::PanelMenuKind::Paste,
+        Rect::from_min_size(at, vec2(0.0, 0.0)),
+        menu_height(1, 1),
+    );
     match menu_rows(ui, &p, card, &groups, "paste layers") {
         Some(()) => {
             session.paste_layers();

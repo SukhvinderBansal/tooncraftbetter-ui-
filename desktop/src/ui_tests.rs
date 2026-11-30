@@ -1754,3 +1754,37 @@ fn the_ruler_dragged_takes_the_playhead_along_frame_by_frame_without_scrolling()
     feed_at(&ctx, screen, click_at(egui::pos2(x_of(5), mid)), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(session.timeline().frame, 5);
 }
+
+#[test]
+fn left_handed_the_layers_panels_add_menu_opens_under_its_button_on_the_screen_and_takes_a_click() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    for (w, h) in [(1440.0, 900.0), (640.0, 480.0)] {
+        let session = Session::new();
+        session.settings_toggle(tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::LeftHanded }, true);
+        let mut state = UiState::default();
+        state.layers_open = true;
+        frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
+        // the panel's "+" (its header's button) opens the menu at the button's middle
+        let sides = tooncraft_core::appearance::editor_sides(w, true);
+        let add = egui::pos2(
+            sides.panel_x + chrome::PANEL_ADD_X + chrome::BUTTON / 2.0,
+            chrome::TOP_BAR + chrome::BUTTON / 2.0,
+        );
+        feed_at(&ctx, (w, h), click_at(add), |ui| ui::editor(ui, &session, &mut state));
+        assert!(state.add_menu.is_some(), "the + opens its menu");
+        // where the core lays it: under the "+" (no room above it), its arrow pointing up at it, on
+        // the screen (it opened left of the panel, off the screen)
+        let source = tooncraft_core::alert::Bounds { x: add.x - 25.0, y: add.y - 25.0, width: 50.0, height: 50.0 };
+        let height = 2.0 * chrome::MENU_PAD + 2.0 * chrome::MENU_ROW;
+        let m = chrome::panel_menu(chrome::PanelMenuKind::Add, source, height, w, h, true);
+        assert!(m.arrow == chrome::ArrowPoints::Up && m.card.x >= 0.0 && m.card.right() <= w, "{m:?}");
+        // its second row, Group, takes a click
+        let group = egui::pos2(m.card.x + 80.0, m.card.y + chrome::MENU_PAD + 1.5 * chrome::MENU_ROW);
+        let before = session.drawing_layers().len();
+        feed_at(&ctx, (w, h), click_at(group), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.add_menu, None, "{w} × {h}");
+        let layers = session.drawing_layers();
+        assert!(layers.len() > before && layers.iter().any(|l| l.group), "{w} × {h}: a group added");
+    }
+}

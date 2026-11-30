@@ -35,6 +35,8 @@ png = "0.18"
 rfd = "0.17"
 # sound output and the microphone (WASAPI, Core Audio, ALSA)
 cpal = "0.16"
+# pictures copied in other apps (the system's clipboard; egui's own reads only text)
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 
 # movies through the system's own H.264 encoder (Media Foundation); the user's locale; the memory and free space, for
 # the log; a crash in native code written to the log with the file it happened in; a pen's pointer messages (which

@@ -2147,6 +2147,39 @@ impl Session {
         self.edit(|e| e.drawing_action(action))
     }
 
+    // ---- pictures copied in other apps ----
+
+    /// The system's clipboard holds a picture another app copied, `stamp` telling one copy from the
+    /// next (none: no picture there): the interfaces say so as the app comes to the front and as
+    /// the clipboard changes. A copy not seen before is newer than what was copied here, and Paste
+    /// takes it (the app never puts pictures on the system's clipboard itself).
+    pub fn note_system_picture(&self, stamp: Option<u64>) {
+        self.with(|st| st.editor.note_system_picture(stamp));
+    }
+
+    /// Whether a Paste asked for the picture on the system's clipboard since last asked: the
+    /// interface reads it then and hands it to [`Session::paste_picture`].
+    pub fn take_system_paste(&self) -> bool {
+        self.with(|st| st.editor.take_system_paste())
+    }
+
+    /// A picture's file (PNG, JPEG, GIF, WebP …) from the system's clipboard as a new layer above
+    /// the selected one, centred and shrunk to fit. False when it couldn't be read or put in.
+    pub fn paste_picture(&self, bytes: Vec<u8>) -> bool {
+        let Ok(picture) = library_import::decode_picture(&bytes) else { return false };
+        self.edit(|e| e.paste_picture(&picture))
+    }
+
+    /// As [`Session::paste_picture`], for a picture the system hands over as straight RGBA,
+    /// `width` × `height`, row by row.
+    pub fn paste_picture_rgba(&self, width: u32, height: u32, rgba: Vec<u8>) -> bool {
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return false;
+        }
+        let picture = library_import::Picture { width, height, frames: vec![(rgba, 0)] };
+        self.edit(|e| e.paste_picture(&picture))
+    }
+
     pub fn scenes(&self) -> Scenes {
         self.edit(|e| {
             let (names, open) = e.scenes();

@@ -731,6 +731,11 @@ pub struct Editor {
     merging: Option<(&'static str, Id)>,
     /// The canvas is shown mirrored across (x) or up and down (y).
     flip: (bool, bool),
+    /// A picture another app copied, on the system's clipboard: its stamp, and whether it was
+    /// copied after anything here (Paste takes it then).
+    system_picture: Option<(u64, bool)>,
+    /// A Paste asked for that picture (see [`Editor::take_system_paste`]).
+    system_paste_wanted: bool,
     /// Settings › Tools › Brush › Merge Vector Brush Strokes If Possible.
     merge_vector_strokes: bool,
     /// Settings' Only Erase Selected Path Layers.
@@ -984,6 +989,8 @@ impl Editor {
             retime: None,
             merging: None,
             flip: (false, false),
+            system_picture: None,
+            system_paste_wanted: false,
             merge_vector_strokes: true,
             only_erase_paths: false,
             vector_groups: false,

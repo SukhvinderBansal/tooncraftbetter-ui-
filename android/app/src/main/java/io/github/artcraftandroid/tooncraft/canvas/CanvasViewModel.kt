@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.app.Application
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -201,6 +202,41 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun changed() {
         version++
+        // a Paste asked for the picture another app copied: read in off this thread, then pasted
+        if (session.takeSystemPaste()) pasteFromClipboard()
+    }
+
+    /** Tells the core whether the system's clipboard holds a picture another app copied, and which copy (in front only: the system lets only the app in front read it). */
+    fun lookAtClipboard() {
+        val clipboard = getApplication<Application>().getSystemService(ClipboardManager::class.java) ?: return
+        val desc = runCatching { clipboard.primaryClipDescription }.getOrNull()
+        val picture = desc != null && (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+        session.noteSystemPicture(if (picture) desc!!.timestamp.toULong() else null)
+    }
+
+    /** The clipboard's picture read in (its file's bytes) and pasted as a layer of its own. */
+    private fun pasteFromClipboard() {
+        val app = getApplication<Application>()
+        val uri = runCatching {
+            val clip = app.getSystemService(ClipboardManager::class.java)?.primaryClip
+            (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull { clip?.getItemAt(it)?.uri }
+        }.getOrNull()
+        if (uri == null) {
+            // gone since: Paste takes what was copied here
+            session.noteSystemPicture(null)
+            if (session.paste()) changed()
+            return
+        }
+        saver.execute {
+            val bytes = runCatching { app.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            main.post {
+                if (bytes != null && session.pastePicture(bytes)) {
+                    changed()
+                } else {
+                    message = "The picture on the clipboard couldn't be pasted"
+                }
+            }
+        }
     }
 
     /** Moves on with each pointer move on the canvas: what follows a drag (the transform tool's gizmo) is read again. */

@@ -70,7 +70,7 @@ pub fn stem(name: &str) -> String {
 
 /// `picture`'s first frame as a layer's picture on a canvas `canvas`: shrunk to fit it when
 /// larger (never enlarged), centred.
-fn placed_picture(picture: &Picture, canvas: (u32, u32)) -> Option<Raster> {
+pub(super) fn placed_picture(picture: &Picture, canvas: (u32, u32)) -> Option<Raster> {
     let (rgba, _) = picture.frames.first()?;
     let (w, h) = (picture.width.max(1), picture.height.max(1));
     let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));

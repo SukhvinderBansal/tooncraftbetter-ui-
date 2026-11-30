@@ -42,6 +42,9 @@ use super::groups::{LockedGroup, Refused, copy_layers, copy_rows};
 use super::reorder::LayerList;
 use super::{Editor, Tool};
 
+/// The name a picture pasted from another app takes (a free one like it when taken).
+pub const PASTED_PICTURE: &str = "Pasted Picture";
+
 /// What Copy put by.
 #[derive(Clone, Debug)]
 pub(crate) enum Copied {
@@ -154,6 +157,10 @@ fn links_of<'a>(
 impl Editor {
     /// Puts `copied` on the clipboard (what was there goes, and what was put by with it).
     pub(super) fn put_on_clipboard(&mut self, copied: Copied) {
+        // our own copy is newer than a picture copied in another app before it
+        if let Some(p) = self.system_picture.as_mut() {
+            p.1 = false;
+        }
         self.clipboard = Some(copied);
         self.clipboard_stash = None;
         self.clipboard_links.clear();
@@ -392,6 +399,11 @@ impl Editor {
     /// The keyboard's Paste: keys into the selected property rows on their own frames, rows above the
     /// selected one, drawings along the rows, or layers as new layers.
     pub fn paste(&mut self) -> bool {
+        // a picture copied in another app since: the interface reads it in
+        if self.system_picture_first() {
+            self.system_paste_wanted = true;
+            return false;
+        }
         // copied keys: into the selected property rows, on their own frames
         if matches!(self.clipboard, Some(Copied::Keys(_))) {
             return self.paste_keys(None);
@@ -408,18 +420,23 @@ impl Editor {
     /// The drawing menu's Paste: as the keyboard's, a pasted group of rows moved to start on the
     /// current frame.
     pub fn paste_from_menu(&mut self) -> bool {
-        if self.can_paste_rows() { self.paste_rows(true) } else { self.paste() }
+        if self.can_paste_rows() && !self.system_picture_first() { self.paste_rows(true) } else { self.paste() }
     }
 
-    /// The Layers panel's list, empty (an empty frame), offers Paste for copied layers.
+    /// The Layers panel's list, empty (an empty frame), offers Paste for copied layers (or a
+    /// picture copied in another app).
     pub fn layers_paste_offered(&self) -> bool {
-        self.current_drawing().is_none() && self.can_paste_layers()
+        self.current_drawing().is_none() && (self.can_paste_layers() || self.system_picture_first())
     }
 
     /// Adds the copied layers to the current drawing right above the selected layer, beside it (on
     /// an empty frame, into a new drawing made there as Add Drawing makes one), selects the top one
     /// and picks the transform tool. One undo step.
     pub fn paste_layers(&mut self) -> bool {
+        if self.system_picture_first() {
+            self.system_paste_wanted = true;
+            return false;
+        }
         let Some(layers) = self.copied_layers().map(<[_]>::to_vec).filter(|_| self.can_paste_layers()) else {
             return false;
         };
@@ -1174,5 +1191,47 @@ mod tests {
         assert!(e.paste_layers());
         assert!(!e.pick_tool(Tool::Brush));
         assert_eq!(layer_names(&e).len(), 4);
+    }
+
+    /// A picture copied in another app is pasted while it is newer than what was copied here: as
+    /// a layer of its own above the selected one, one undo step.
+    #[test]
+    fn a_picture_copied_in_another_app_is_pasted_while_it_is_the_newest_copy() {
+        use crate::library_import::Picture;
+        let mut e = Editor::new(Project::new("t", 200, 100, 24));
+        e.set_viewport(crate::editor::Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        let red = Picture { width: 4, height: 2, frames: vec![([255, 0, 0, 255].repeat(8), 0)] };
+        // nothing copied anywhere: no Paste
+        assert!(!e.can_paste());
+        // another app copied a picture: Paste offered, and asks the interface for it
+        e.note_system_picture(Some(7));
+        assert!(e.can_paste() && e.system_picture_first());
+        assert!(!e.paste() && e.take_system_paste());
+        assert!(!e.take_system_paste(), "asked once");
+        // handed over: a new layer above the selected one, the transform tool picked
+        assert!(e.paste_picture(&red));
+        let d = e.current_drawing().unwrap();
+        let l = &d.layers[e.selected_drawing_layer()];
+        assert!(l.name.starts_with(PASTED_PICTURE), "{}", l.name);
+        assert_eq!(l.pixels.pixel(98, 49), [255, 0, 0, 255], "centred");
+        assert_eq!(l.pixels.pixel(10, 10), [0, 0, 0, 0]);
+        assert_eq!(e.tool(), Tool::Pointer);
+        let layers = d.layers.len();
+        // one undo step, named
+        assert!(e.undo());
+        assert!(e.take_notice().is_some_and(|n| n.contains("Layers Pasted")));
+        assert!(e.current_drawing().is_none_or(|d| d.layers.len() < layers));
+        assert!(e.redo());
+        // a copy made here after it wins over it; the same picture told again changes nothing
+        e.pick_tool(Tool::Brush);
+        assert!(e.copy_layers(e.selected_drawing_layer()));
+        assert!(!e.system_picture_first());
+        e.note_system_picture(Some(7));
+        assert!(!e.system_picture_first());
+        // a new copy in the other app wins again; none there any more: nothing
+        e.note_system_picture(Some(8));
+        assert!(e.system_picture_first());
+        e.note_system_picture(None);
+        assert!(!e.system_picture_first());
     }
 }

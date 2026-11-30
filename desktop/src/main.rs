@@ -46,6 +46,7 @@ mod shape_edit;
 mod slider_preview;
 mod snapshot;
 mod sound;
+mod system_clipboard;
 mod text;
 mod timeline;
 mod transform;
@@ -640,6 +641,10 @@ impl App {
             }
             WindowEvent::Focused(front) => {
                 self.in_front.store(front, Ordering::Relaxed);
+                // back in front: a picture copied in another app meanwhile is what Paste takes
+                if front && let Some(session) = &self.session {
+                    system_clipboard::look(session);
+                }
                 // no longer in front: the project is saved, as when the app goes
                 if !front && let Some(session) = &self.session {
                     save_aside(session);
@@ -698,6 +703,8 @@ impl App {
                 self.ui.frame_begins(std::time::Instant::now());
                 screen.frame(&session, true, |ui| ui::editor(ui, &session, &mut self.ui));
                 self.ui.frame_ends();
+                // a Paste that asked for the picture another app copied
+                system_clipboard::paste_if_asked(&session);
                 // the project's first frame drawn: its open is over (the next run may open it again)
                 if !self.settled && session.project_shown() {
                     self.settled = true;

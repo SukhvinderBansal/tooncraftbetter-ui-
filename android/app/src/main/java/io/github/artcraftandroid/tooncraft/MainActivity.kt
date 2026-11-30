@@ -42,7 +42,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.resumeAutosave()
+        clipboard?.addPrimaryClipChangedListener(clipChanged)
     }
+
+    /** In front with the focus (the system lets only then read the clipboard): a picture another app copied is what Paste takes. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) vm.lookAtClipboard()
+    }
+
+    private val clipboard get() = getSystemService(android.content.ClipboardManager::class.java)
+    private val clipChanged = android.content.ClipboardManager.OnPrimaryClipChangedListener { vm.lookAtClipboard() }
 
     /**
      * No longer in front (the recent apps, another app, the screen off): the project is saved (the
@@ -50,6 +60,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onPause() {
         super.onPause()
+        clipboard?.removePrimaryClipChangedListener(clipChanged)
         vm.pauseAutosave()
         vm.save()
     }

@@ -932,28 +932,21 @@ fn popover_toward(p: &egui::Painter, card: Rect, tip: Pos2, up: bool, fill: Colo
     p.line_segment([tip, pos2(tip.x + half, base)], Stroke::new(1.0, edge));
 }
 
-/// The damaged project's popover pointing at its cell's picture: its title and file name, then
-/// Restore from Backup, Export and Delete; a tap outside closes it. Returns a restored project to
-/// open.
+/// The damaged project's card in the screen's middle: its title and file name, then Restore from
+/// Backup, Export and Delete; a tap outside closes it. Returns a restored project to open.
 fn damaged_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, screen: Rect) -> Option<String> {
-    let (id, picture) = st.damaged.clone()?;
+    let (id, _) = st.damaged.clone()?;
     let Some(menu) = library.damaged_menu(id.clone()) else {
         st.popover = None;
         return None;
     };
-    let cell = tooncraft_core::alert::Bounds {
-        x: picture.left() - screen.left(),
-        y: picture.top() - screen.top(),
-        width: picture.width(),
-        height: picture.height(),
-    };
-    let place = tooncraft_core::library::damaged_popover_place(screen.width(), screen.height(), cell);
+    let place = tooncraft_core::library::damaged_popover_place(screen.width(), screen.height());
     let card =
         Rect::from_min_size(screen.min + vec2(place.card.x, place.card.y), vec2(place.card.width, place.card.height));
-    let tip = screen.min + vec2(place.tip_x, place.tip_y);
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("damaged"));
     let p = ui.ctx().layer_painter(layer);
-    popover_toward(&p, card, tip, place.arrow_up, c(looks().help_fill), c(looks().help_border));
+    p.rect_filled(card, pj::HELP_RADIUS, c(looks().help_fill));
+    p.rect_stroke(card, pj::HELP_RADIUS, Stroke::new(1.0, c(looks().help_border)), StrokeKind::Inside);
     sink(ui, card, "damaged");
     let title_at = pos2(card.center().x, card.top() + 25.5);
     text(&p, title_at, Align2::CENTER_CENTER, &menu.title, semibold(14.5), c(looks().help_title));
@@ -982,8 +975,7 @@ fn damaged_popover(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, s
             y += 1.0;
         }
     }
-    let arrow = Rect::from_two_pos(tip, pos2(tip.x, if place.arrow_up { card.top() } else { card.bottom() }));
-    close_on_click_outside(ui, st, card.union(arrow));
+    close_on_click_outside(ui, st, card);
     let picked = picked?;
     st.popover = None;
     match picked {

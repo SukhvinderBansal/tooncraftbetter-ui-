@@ -85,7 +85,6 @@ import io.github.artcraftandroid.tooncraft.core.DragView
 import io.github.artcraftandroid.tooncraft.core.DropOutcome
 import io.github.artcraftandroid.tooncraft.core.DropTarget
 import io.github.artcraftandroid.tooncraft.core.TapOutcome
-import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.RestoreOutcome
 import io.github.artcraftandroid.tooncraft.core.damagedNoticeSeconds
 import io.github.artcraftandroid.tooncraft.core.damagedPopoverPlace
@@ -395,8 +394,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         }
         HelpPages(vm, w, h)
         vm.damaged?.let { at ->
-            DamagedCard(vm, lib, at, w, h, areaTop - scroll.value / density,
-                onExport = { exportDamaged = it }, onDelete = { confirmDelete = it })
+            DamagedCard(vm, lib, at, w, h, onExport = { exportDamaged = it }, onDelete = { confirmDelete = it })
         }
         exportDamaged?.let { id ->
             val message = remember(id) { lib.damagedMenu(id)?.exportMessage ?: "" }
@@ -856,12 +854,12 @@ internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () ->
 data class DamagedAt(val id: String, val x: Float, val y: Float, val w: Float, val h: Float)
 
 /**
- * The damaged project's popover pointing at its cell's picture ([at], shifted by [shift] from the
- * cells' content onto the screen): its title and file name, then Restore from Backup, Export and
- * Delete; a tap outside closes it. Export asks first ([onExport]); Delete's alert goes to [onDelete].
+ * The damaged project [at]'s card in the screen's middle (as the Help card): its title and file name, then Restore
+ * from Backup, Export and Delete; a tap outside closes it. Export asks first ([onExport]); Delete's alert goes to
+ * [onDelete].
  */
 @Composable
-private fun DamagedCard(vm: CanvasViewModel, lib: ProjectLibrary, at: DamagedAt, w: Float, h: Float, shift: Float, onExport: (String) -> Unit, onDelete: (DeletePrompt?) -> Unit) {
+private fun DamagedCard(vm: CanvasViewModel, lib: ProjectLibrary, at: DamagedAt, w: Float, h: Float, onExport: (String) -> Unit, onDelete: (DeletePrompt?) -> Unit) {
     val k = Look.projects
     val z = Projects.sizes
     val menu = remember(at.id, vm.version) { lib.damagedMenu(at.id) }
@@ -870,7 +868,7 @@ private fun DamagedCard(vm: CanvasViewModel, lib: ProjectLibrary, at: DamagedAt,
         return
     }
     Outside { vm.damaged = null }
-    val place = damagedPopoverPlace(w, h, Bounds(at.x, at.y + shift, at.w, at.h))
+    val place = damagedPopoverPlace(w, h)
     val card = place.card
     Box(
         Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp)
@@ -878,19 +876,6 @@ private fun DamagedCard(vm: CanvasViewModel, lib: ProjectLibrary, at: DamagedAt,
             .border(1.dp, rgb(k.helpBorder), RoundedCornerShape(z.helpRadius.dp))
             .blockTouches(),
     )
-    val arrowTop = if (place.arrowUp) place.tipY else place.tipY - z.arrow - 1f
-    At(place.tipX - z.arrowBase / 2f, arrowTop, z.arrowBase, z.arrow + 1f) {
-        Canvas(Modifier.fillMaxSize()) {
-            val (tip, base) = if (place.arrowUp) 0f to size.height else size.height to 0f
-            val path = Path().apply {
-                moveTo(0f, base)
-                lineTo(size.width / 2f, tip)
-                lineTo(size.width, base)
-            }
-            drawPath(Path().apply { addPath(path); close() }, rgb(k.helpFill))
-            drawPath(path, rgb(k.helpBorder), style = Stroke(width = density))
-        }
-    }
     val cx = card.x + card.width / 2f
     TextAt(cx, card.y + 25.5f, menu.title, 14.5f, rgb(k.helpTitle), FontWeight.SemiBold, Alignment.Center, card.width)
     TextAt(cx, card.y + 47.5f, menu.description, 14.5f, rgb(k.helpVersion), align = Alignment.Center, width = card.width)

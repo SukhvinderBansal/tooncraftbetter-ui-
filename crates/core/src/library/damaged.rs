@@ -15,7 +15,7 @@ use tooncraft_engine::projfile;
 
 use super::{DeletePrompt, ExportFile, Inner, ItemKind, ProjectLibrary};
 use crate::alert::Bounds;
-use crate::projects::{ARROW, HELP_HEADER, HELP_ROW};
+use crate::projects::{HELP_HEADER, HELP_ROW};
 
 /// The popover's title, its rows, and the export's alert.
 pub const TITLE: &str = "Corrupted Project";
@@ -28,9 +28,8 @@ pub const EXPORT_MESSAGE: &str =
 pub const NO_BACKUP: &str = "No Backup Found";
 pub const NOT_RESTORED: &str = "The Backup Couldn't Be Restored";
 pub const NOTICE_SECONDS: f32 = 2.0;
-/// The card's width (as the Help card otherwise), and how far it keeps from the screen's sides.
+/// The card's width (as the Help card otherwise).
 pub const WIDTH: f32 = 400.0;
-pub const MARGIN: f32 = 10.0;
 
 /// What the popover shows: its title, the damaged file's name under it, its rows, and the
 /// message of the alert before Export.
@@ -50,15 +49,10 @@ pub enum RestoreOutcome {
     Refused { title: String },
 }
 
-/// Where the popover goes for a cell whose picture is `cell` on a screen `width` × `height`: the
-/// card and the tip of its arrow, which points up at the picture's bottom middle when the card
-/// fits under it, else down at its top middle; kept within the screen's sides.
+/// Where the popover goes on the screen: its card, drawn as the Help card is (no arrow).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct DamagedPlace {
     pub card: Bounds,
-    pub tip_x: f32,
-    pub tip_y: f32,
-    pub arrow_up: bool,
 }
 
 /// The card's height: the title and the file's name, then the three rows with their separators.
@@ -71,15 +65,12 @@ pub fn damaged_notice_seconds() -> f32 {
     NOTICE_SECONDS
 }
 
+/// The popover on a screen `width` × `height`: in the screen's middle whatever cell opened it
+/// (as measured: 400 × 256 centred both ways), as the Help card is.
 #[uniffi::export]
-pub fn damaged_popover_place(width: f32, height: f32, cell: Bounds) -> DamagedPlace {
+pub fn damaged_popover_place(width: f32, height: f32) -> DamagedPlace {
     let h = card_height();
-    let mid = cell.x + cell.width / 2.0;
-    let x = (mid - WIDTH / 2.0).min(width - MARGIN - WIDTH).max(MARGIN);
-    let under = cell.y + cell.height + ARROW;
-    let arrow_up = under + h <= height - MARGIN || cell.y - ARROW - h < MARGIN;
-    let (y, tip_y) = if arrow_up { (under, cell.y + cell.height) } else { (cell.y - ARROW - h, cell.y) };
-    DamagedPlace { card: Bounds { x, y, width: WIDTH, height: h }, tip_x: mid, tip_y, arrow_up }
+    DamagedPlace { card: Bounds { x: (width - WIDTH) / 2.0, y: (height - h) / 2.0, width: WIDTH, height: h } }
 }
 
 /// The file in project `uuid`'s folder of backups (in `backups`) written last, if there is one.
@@ -317,18 +308,11 @@ mod tests {
     }
 
     #[test]
-    fn the_popover_goes_under_its_cell_unless_it_only_fits_over_it() {
+    fn the_popover_is_the_help_cards_size_in_the_screens_middle() {
         let h = card_height();
         assert_eq!(h, 75.0 + 1.0 + 174.0 + 2.0 + 4.0);
-        let cell = Bounds { x: 20.0, y: 100.0, width: 160.0, height: 120.0 };
-        let p = damaged_popover_place(744.0, 1133.0, cell);
-        assert!(p.arrow_up);
-        assert_eq!((p.card.x, p.card.y, p.card.width), (10.0, 220.0 + ARROW, 400.0));
-        assert_eq!((p.tip_x, p.tip_y), (100.0, 220.0));
-        // near the bottom: over the cell, its arrow down at the cell's top
-        let low = Bounds { y: 900.0, ..cell };
-        let p = damaged_popover_place(744.0, 1133.0, Bounds { x: 600.0, ..low });
-        assert!(!p.arrow_up);
-        assert_eq!((p.card.x, p.card.y + h + ARROW, p.tip_y), (744.0 - 10.0 - 400.0, 900.0, 900.0));
+        // as measured on a portrait screen: x 172-572, y 438.5-694.5
+        let p = damaged_popover_place(744.0, 1133.0);
+        assert_eq!((p.card.x, p.card.y, p.card.width, p.card.height), (172.0, 438.5, 400.0, 256.0));
     }
 }

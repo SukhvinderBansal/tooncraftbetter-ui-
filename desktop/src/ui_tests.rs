@@ -1788,3 +1788,62 @@ fn left_handed_the_layers_panels_add_menu_opens_under_its_button_on_the_screen_a
         assert!(layers.len() > before && layers.iter().any(|l| l.group), "{w} × {h}: a group added");
     }
 }
+
+/// The shapes a frame of `run` paints on a `w` × `h` screen, in the order painted.
+fn painted(
+    ctx: &egui::Context,
+    (w, h): (f32, f32),
+    mut run: impl FnMut(&mut egui::Ui),
+) -> Vec<egui::epaint::ClippedShape> {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+        time: Some(tick()),
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |ui| run(ui)).shapes
+}
+
+/// The filled rectangles of `shapes` (nested ones too) in `colour`.
+fn rects_in(shapes: &[egui::epaint::ClippedShape], colour: egui::Color32) -> Vec<(usize, egui::Rect)> {
+    fn walk(s: &egui::Shape, colour: egui::Color32, i: usize, out: &mut Vec<(usize, egui::Rect)>) {
+        match s {
+            egui::Shape::Rect(r) if r.fill == colour => out.push((i, r.rect)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, colour, i, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (i, s) in shapes.iter().enumerate() {
+        walk(&s.shape, colour, i, &mut out);
+    }
+    out
+}
+
+#[test]
+fn a_selected_sound_rows_cell_shows_its_waveform_inside_the_selections_outline() {
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    // a second of sound, on a new sound row (selected), its cell from the current frame
+    let samples: Vec<u8> =
+        (0..44_100).flat_map(|i| (((i as f32 * 0.05).sin() * 20_000.0) as i16).to_le_bytes()).collect();
+    let decoded = tooncraft_core::SoundSamples { rate: 44_100, channels: 1, samples };
+    assert!(session.import_sound("Beat.wav".into(), Vec::new(), Some(decoded)));
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let shapes = painted(&ctx, (1440.0, 900.0), |ui| ui::editor(ui, &session, &mut state));
+    // the sound cell's ground (the row's), then the selection's outline in it (the accent, as the
+    // waveform's bars are: told apart by their width), then bars inside it painted after it: the
+    // waveform shows over the selection, not a drawing's empty picture
+    let ground = rects_in(&shapes, ui::c(ui::theme().sound_cell));
+    let cell = ground.iter().map(|(_, r)| *r).max_by(|a, b| a.width().total_cmp(&b.width())).expect("the sound cell");
+    let accent = rects_in(&shapes, ui::c(ui::theme().sound_wave));
+    let (at, sel) = accent
+        .iter()
+        .filter(|(_, r)| r.width() > 40.0 && r.center().y > cell.top() && r.center().y < cell.bottom())
+        .max_by(|a, b| a.1.width().total_cmp(&b.1.width()))
+        .copied()
+        .expect("the selected cell's outline");
+    let over = accent.iter().filter(|(i, r)| *i > at && r.width() <= 1.5 && sel.contains(r.center())).count();
+    assert!(over > 10, "{over} of the waveform's bars over the selection's outline at {sel:?}");
+}

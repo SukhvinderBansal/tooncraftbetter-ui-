@@ -401,10 +401,15 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             let outer = (m.radius + m.line / 2.0) as u8;
             // the outline in the accent, then the cell again inside the window's line
             clip.rect_filled(outline, outer, c(theme().accent1));
-            let info = tl.rows.get(*i).and_then(|r| r.cells.iter().find(|c| c.id == cell.id).map(|c| (r.index, c)));
+            let info = tl.rows.get(*i).and_then(|r| r.cells.iter().find(|c| c.id == cell.id).map(|c| (r, c)));
             if let Some((row, info)) = info {
                 let inside = clip.with_clip_rect(window.shrink(m.line).intersect(clip.clip_rect()));
-                drawing_cell(ui, session, state, &inside, row, info, d.min, cells, fw);
+                // a sound row's cell shows its waveform again, a drawing's its pictures
+                if row.sound {
+                    crate::audio_ui::sound_cell(session, &inside, cell.id, d.min, d.width(), cells);
+                } else {
+                    drawing_cell(ui, session, state, &inside, row.index, info, d.min, cells, fw);
+                }
             }
             for r in [outline, window].into_iter().filter(|r| r.width() > m.line) {
                 clip.rect_stroke(r, outer, Stroke::new(m.line, c(theme().retime)), StrokeKind::Inside);

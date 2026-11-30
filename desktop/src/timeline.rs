@@ -94,28 +94,50 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // the ruler: the markers' strip over it, numbers centred in their cells, ticks at the
     // boundaries, the current frame's tab
     crate::markers::ruler(ui, session, state, tl, cells, ruler, numbers_top, fw, scroll);
-    let first = chrome::frame_at(0.0, fw, scroll);
-    let last = chrome::frame_at(cells.width(), fw, scroll);
-    for f in first..=last {
+    // ticks (one band where they run together), the numbers the core says (whole seconds on
+    // narrow frames, cut to their room), and the current frame's tab with its own number
+    let marks = chrome::ruler_marks(fw, tl.fps, scroll, cells.width());
+    if marks.band {
+        clip.rect_filled(
+            Rect::from_min_max(pos2(cells.left(), ruler.bottom() - 10.0), pos2(cells.right(), ruler.bottom())),
+            0,
+            c(theme().tick),
+        );
+    }
+    for &f in &marks.ticks {
+        // the current frame's tab covers its own tick and the next frame's
+        if f == tl.frame || f == tl.frame.saturating_add(1) {
+            continue;
+        }
         let x = x_of(f);
         let strong = (f - 1) % 4 == 0;
-        // the current frame's tab covers its own tick and the next frame's
-        if f != tl.frame && f != tl.frame.saturating_add(1) {
-            clip.rect_filled(
-                Rect::from_min_max(pos2(x - 1.0, ruler.bottom() - 10.0), pos2(x + 1.0, ruler.bottom())),
-                1,
-                c(if strong { theme().tick_strong } else { theme().tick }),
-            );
+        clip.rect_filled(
+            Rect::from_min_max(pos2(x - 1.0, ruler.bottom() - 10.0), pos2(x + 1.0, ruler.bottom())),
+            1,
+            c(if strong { theme().tick_strong } else { theme().tick }),
+        );
+    }
+    let centre = |f: u32| pos2(x_of(f) + fw / 2.0, numbers_top + 15.0);
+    // the current frame's number, on its tab: the others keep clear of it
+    let current = clip.layout_no_wrap(tl.frame.to_string(), crate::ui::semibold(14.0), c(theme().background2));
+    let current_at = centre(tl.frame) - current.size() / 2.0;
+    let kept_clear = Rect::from_min_size(current_at, current.size()).expand2(vec2(chrome::LABEL_GAP / 2.0, 0.0));
+    for &f in marks.labels.iter().filter(|&&f| f != tl.frame) {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(f.to_string(), egui::FontId::proportional(14.0), c(theme().icon));
+        job.wrap = egui::text::TextWrapping::truncate_at_width(marks.label_room.max(1.0));
+        let galley = clip.layout_job(job);
+        let at = centre(f) - galley.size() / 2.0;
+        if Rect::from_min_size(at, galley.size()).intersects(kept_clear) {
+            continue;
         }
-        let centre = pos2(x + fw / 2.0, numbers_top + 15.0);
-        if f == tl.frame {
-            let col = chrome::current_frame_box(x, fw, numbers_top);
-            let tab = Rect::from_min_max(pos2(col.x, numbers_top), pos2(col.right(), ruler.bottom() + 2.0));
-            clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(theme().accent1));
-            clip.text(centre, Align2::CENTER_CENTER, f.to_string(), crate::ui::semibold(14.0), c(theme().background2));
-        } else {
-            label(&clip, centre, Align2::CENTER_CENTER, &f.to_string(), 14.0, c(theme().icon));
-        }
+        clip.galley(at, galley, c(theme().icon));
+    }
+    let col = chrome::current_frame_box(x_of(tl.frame), fw, numbers_top);
+    if col.x < cells.right() && col.right() > cells.left() {
+        let tab = Rect::from_min_max(pos2(col.x, numbers_top), pos2(col.right(), ruler.bottom() + 2.0));
+        clip.rect_filled(tab, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, c(theme().accent1));
+        clip.galley(current_at, current, c(theme().background2));
     }
 
     // the rows: the layers, then the paper's. Their headers go where a drag puts them; a press held

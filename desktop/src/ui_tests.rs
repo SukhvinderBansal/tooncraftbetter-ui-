@@ -1433,3 +1433,70 @@ fn every_popover_lays_itself_out_at_each_interface_size_without_panicking() {
     }
     ctx.options_mut(|o| o.zoom_factor = 1.0);
 }
+
+/// The text one frame on a `w` × `h` screen draws, with where each piece sits.
+fn texts_drawn(
+    ctx: &egui::Context,
+    (w, h): (f32, f32),
+    mut run: impl FnMut(&mut egui::Ui),
+) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, found: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => found.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, found)),
+            _ => {}
+        }
+    }
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+        time: Some(tick()),
+        ..Default::default()
+    };
+    let out = ctx.run_ui(raw, |ui| run(ui));
+    let mut found = Vec::new();
+    for c in &out.shapes {
+        walk(&c.shape, &mut found);
+    }
+    found
+}
+
+#[test]
+fn the_rulers_numbers_never_run_into_each_other_however_narrow_the_frames() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let tl = session.timeline();
+    let h = chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, false, true, None, screen.1);
+    let top = screen.1 - h + chrome::TIMELINE_HEADER;
+    let ruler = egui::Rect::from_min_max(
+        egui::pos2(chrome::LAYER_COLUMN, top),
+        egui::pos2(screen.0, top + chrome::markers::ruler_height(false)),
+    );
+    // from the usual width to the narrowest a pinch gives (the tester's ruler was a smear of digits)
+    for fw in [80.0, 20.0, 19.0, 12.0, 5.0, 2.0, 1.0, 0.5, 0.05, chrome::MIN_FRAME_WIDTH] {
+        session.set_timeline_frame_width(fw);
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+        let mut numbers: Vec<(String, egui::Rect)> =
+            texts_drawn(&ctx, screen, |ui| ui::editor(ui, &session, &mut state))
+                .into_iter()
+                .filter(|(_, r)| ruler.contains(r.center()))
+                .collect();
+        assert!(!numbers.is_empty(), "{fw}: no numbers");
+        assert!(numbers.len() <= 1 + (ruler.width() / 10.0) as usize, "{fw}: {} numbers", numbers.len());
+        numbers.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        for w in numbers.windows(2) {
+            assert!(w[0].1.right() <= w[1].1.left() + 0.5, "{fw}: {:?} runs into {:?}", w[0], w[1]);
+        }
+        if fw >= chrome::DISCRETE_FRAME_WIDTH {
+            // every frame numbered: 1, 2, 3 …
+            assert_eq!(numbers.get(1).map(|n| n.0.as_str()), Some("2"), "{fw}");
+        } else if fw >= 1.0 {
+            // whole seconds: 25 after 1 at 24 fps
+            assert!(numbers.iter().any(|n| n.0 == "25" || n.0 == "49"), "{fw}: {numbers:?}");
+        }
+    }
+}

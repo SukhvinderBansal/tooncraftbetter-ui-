@@ -81,7 +81,6 @@ import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.currentFrameBox
 import io.github.artcraftandroid.tooncraft.core.drawingMarks
 import io.github.artcraftandroid.tooncraft.core.fitPicture
-import io.github.artcraftandroid.tooncraft.core.frameAt
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.gridLooks
 import io.github.artcraftandroid.tooncraft.core.paperCell
@@ -89,6 +88,8 @@ import io.github.artcraftandroid.tooncraft.core.RulerTap
 import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
 import io.github.artcraftandroid.tooncraft.core.markerLooks
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
+import io.github.artcraftandroid.tooncraft.core.labelGap
+import io.github.artcraftandroid.tooncraft.core.rulerMarks
 import io.github.artcraftandroid.tooncraft.core.rulerNumbersTop
 import io.github.artcraftandroid.tooncraft.core.bottomBarFit
 import io.github.artcraftandroid.tooncraft.core.sceneButtonWidth
@@ -398,8 +399,10 @@ fun Timeline(
                             gridPointer = change.position
                             val (mx, my) = grid(change.position)
                             s.gridMove(mx, my, nowSeconds())
-                            if (s.gridView(nowSeconds())?.scrolling == true) {
-                                scroll = (scroll - (change.position.x - change.previousPosition.x) / u).coerceAtLeast(0f)
+                            val scrolling = s.gridView(nowSeconds())?.scrolling == true
+                            if (scrolling) {
+                                val dx = (change.position.x - change.previousPosition.x) / u
+                                scroll = (scroll - dx).coerceAtLeast(0f)
                                 scrollRows(-(change.position.y - change.previousPosition.y) / u)
                             }
                             gridClock = nowSeconds()
@@ -701,35 +704,51 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     fun rowY(i: Int) = rulerH + tops.getOrElse(i) { 0f } * u
     drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
     fun x(frame: UInt) = frameX(frame, fw, scroll) * u
-    val first = frameAt(0f, fw, scroll)
-    val last = frameAt(size.width / u, fw, scroll)
-    // the ruler: ticks at the boundaries (every fourth brighter), numbers centred, the current tab
-    for (f in first..last) {
-        val fx = x(f)
-        val strong = (f - 1u) % 4u == 0u
+    // the ruler: ticks at the boundaries (every fourth brighter; one band where they run together),
+    // the numbers the core says centred (whole seconds on narrow frames, cut to their room), the
+    // current tab with its own number
+    val marks = rulerMarks(fw, tl.fps, scroll, size.width / u)
+    if (marks.band) drawRect(rgb(t.tick), topLeft = Offset(0f, rulerH - 10 * u), size = Size(size.width, 10 * u))
+    for (f in marks.ticks) {
         // the current frame's tab covers its own tick and the next frame's
-        if (f != tl.frame && f != tl.frame + 1u) {
-            drawRoundRect(
-                rgb(if (strong) t.tickStrong else t.tick),
-                topLeft = Offset(fx - u, rulerH - 10 * u),
-                size = Size(2 * u, 10 * u),
-                cornerRadius = CornerRadius(u),
-            )
-        }
-        val current = f == tl.frame
-        if (current) {
-            val tab = currentFrameBox(frameX(f, fw, scroll), fw, 0f)
-            drawRoundRect(rgb(t.accent1), topLeft = Offset(tab.x * u, numbers), size = Size(tab.width * u, rulerH - numbers + 2 * u), cornerRadius = CornerRadius(4 * u))
-        }
-        // 14 interface units, whatever the system's font size
-        val style = TextStyle(
+        if (f == tl.frame || f == tl.frame + 1u) continue
+        val strong = (f - 1u) % 4u == 0u
+        drawRoundRect(
+            rgb(if (strong) t.tickStrong else t.tick),
+            topLeft = Offset(x(f) - u, rulerH - 10 * u),
+            size = Size(2 * u, 10 * u),
+            cornerRadius = CornerRadius(u),
+        )
+    }
+    // 14 interface units, whatever the system's font size
+    fun measured(f: UInt, current: Boolean, room: Float?) = measurer.measure(
+        f.toString(),
+        TextStyle(
             color = rgb(if (current) t.background2 else t.icon),
             fontSize = (14f / fontScale).sp,
             fontFamily = Look.family,
             fontWeight = if (current) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-        )
-        val text = measurer.measure(f.toString(), style)
-        drawText(text, topLeft = Offset(fx + fw * u / 2 - text.size.width / 2, numbers + 15 * u - text.size.height / 2))
+        ),
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        maxLines = 1,
+        constraints = room?.let { androidx.compose.ui.unit.Constraints(maxWidth = (it * u).toInt().coerceIn(1, 100_000)) } ?: androidx.compose.ui.unit.Constraints(),
+    )
+    fun left(f: UInt, width: Int) = x(f) + fw * u / 2 - width / 2
+    // the current frame's number, on its tab: the others keep clear of it
+    val current = measured(tl.frame, true, null)
+    val clearFrom = left(tl.frame, current.size.width) - labelGap() / 2 * u
+    val clearTo = clearFrom + current.size.width + labelGap() * u
+    for (f in marks.labels) {
+        if (f == tl.frame) continue
+        val text = measured(f, false, marks.labelRoom)
+        val at = left(f, text.size.width)
+        if (at < clearTo && at + text.size.width > clearFrom) continue
+        drawText(text, topLeft = Offset(at, numbers + 15 * u - text.size.height / 2))
+    }
+    val tab = currentFrameBox(frameX(tl.frame, fw, scroll), fw, 0f)
+    if (tab.x * u < size.width && (tab.x + tab.width) * u > 0f) {
+        drawRoundRect(rgb(t.accent1), topLeft = Offset(tab.x * u, numbers), size = Size(tab.width * u, rulerH - numbers + 2 * u), cornerRadius = CornerRadius(4 * u))
+        drawText(current, topLeft = Offset(left(tl.frame, current.size.width), numbers + 15 * u - current.size.height / 2))
     }
     val hidden = grid?.hidden.orEmpty()
     // the rows scrolled up by vs: what spans the area (the column, its tint) spans it scrolled too

@@ -805,6 +805,67 @@ pub fn frame_at(x: f32, frame_width: f32, scroll: f32) -> u32 {
     if f.is_finite() && f >= 0.0 { (f as u32).saturating_add(1) } else { 1 }
 }
 
+/// How many frames apart the ruler's numbers are, frames `frame_width` wide in a scene of `fps`:
+/// every frame while the frames are [`DISCRETE_FRAME_WIDTH`] wide or more; narrower, whole seconds,
+/// as many of them as keep the numbers that far apart.
+#[uniffi::export]
+pub fn ruler_label_stride(frame_width: f32, fps: u32) -> u32 {
+    if !(frame_width.is_finite() && frame_width > 0.0) || frame_width >= DISCRETE_FRAME_WIDTH {
+        return 1;
+    }
+    let fps = fps.max(1);
+    let seconds = (DISCRETE_FRAME_WIDTH / (frame_width * fps as f32)).floor();
+    let seconds = if seconds.is_finite() && seconds >= 1.0 { seconds.min(u32::MAX as f32) as u32 } else { 1 };
+    seconds.saturating_mul(fps)
+}
+
+/// What the ruler shows over a stretch of the cells `width` wide, scrolled by `scroll`: each
+/// frame's tick at its cell's left edge (every fourth brighter) unless the ticks run together, and
+/// the frames whose numbers show (see [`ruler_label_stride`]). Never more marks than fit.
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct RulerMarks {
+    /// The frames whose ticks show, from the first in view.
+    pub ticks: Vec<u32>,
+    /// The ticks are too close to tell apart (each [`RULER_TICK`] wide): one band of them in place
+    /// of each.
+    pub band: bool,
+    /// The frames whose numbers show, each centred on its cell.
+    pub labels: Vec<u32>,
+    /// The most room a number may take: up to a little short of the next one (cut short past it).
+    pub label_room: f32,
+}
+
+/// A ruler tick's width.
+pub const RULER_TICK: f32 = 2.0;
+
+/// A ruler number is at most this much narrower than the stretch from it to the next.
+pub const LABEL_GAP: f32 = 4.0;
+
+/// [`LABEL_GAP`], for the interfaces (the numbers also keep this clear of the current frame's).
+#[uniffi::export]
+pub fn label_gap() -> f32 {
+    LABEL_GAP
+}
+
+/// The ruler's marks over the cells `width` wide, scrolled by `scroll`, frames `frame_width` wide
+/// in a scene of `fps`.
+#[uniffi::export]
+pub fn ruler_marks(frame_width: f32, fps: u32, scroll: f32, width: f32) -> RulerMarks {
+    let fw = if frame_width.is_finite() && frame_width > 0.0 { frame_width } else { FRAME_WIDTH };
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let first = frame_at(0.0, fw, scroll);
+    let last = frame_at(width, fw, scroll).max(first);
+    let band = fw < RULER_TICK;
+    let ticks = if band { Vec::new() } else { (first..=last).collect() };
+    let stride = ruler_label_stride(fw, fps).max(1);
+    // the first labelled frame at or before the first in view (its number may reach into view)
+    let from = first - (first - 1) % stride;
+    let labels =
+        (0..).map_while(|i: u32| i.checked_mul(stride)?.checked_add(from)).take_while(|&f| f <= last).collect();
+    let label_room = (stride as f32 * fw - LABEL_GAP).max(0.0);
+    RulerMarks { ticks, band, labels, label_room }
+}
+
 /// A drawing's cell width: its frames less a point between neighbours, at least one.
 #[uniffi::export]
 pub fn cell_width(length: u32, frame_width: f32) -> f32 {
@@ -1386,6 +1447,71 @@ pub fn row_markers(locked: bool, alpha_lock: bool, fill_reference: bool, eye_x: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_rulers_numbers_go_to_whole_seconds_on_narrow_frames_and_never_crowd() {
+        use super::{DISCRETE_FRAME_WIDTH, MIN_FRAME_WIDTH, ruler_label_stride, ruler_marks};
+        // every frame at 20 wide or more
+        for fw in [20.0, 40.0, 80.0, 160.0] {
+            assert_eq!(ruler_label_stride(fw, 24), 1, "{fw}");
+        }
+        // narrower: whole seconds, as many as keep the numbers 20 apart
+        assert_eq!(ruler_label_stride(19.9, 24), 24);
+        assert_eq!(ruler_label_stride(0.5, 24), 24);
+        assert_eq!(ruler_label_stride(0.4, 24), 48);
+        assert_eq!(ruler_label_stride(0.1, 24), 8 * 24);
+        assert_eq!(ruler_label_stride(5.0, 1), 4);
+        // bad numbers: every frame
+        assert_eq!(ruler_label_stride(f32::NAN, 24), 1);
+        assert_eq!(ruler_label_stride(0.0, 0), 1);
+        // whatever the width, the numbers shown are at least 20 apart (or one a frame) and few
+        for fps in [1, 12, 24, 30, 60, 120] {
+            for fw in [MIN_FRAME_WIDTH, 0.001, 0.01, 0.1, 0.5, 1.0, 2.0, 3.3, 7.0, 12.0, 19.99, 20.0, 80.0, 160.0] {
+                let stride = ruler_label_stride(fw, fps);
+                // more than 10 apart, the numbers cut to the room between them
+                assert!(stride == 1 || stride as f32 * fw > DISCRETE_FRAME_WIDTH / 2.0, "{fw} {fps}: {stride}");
+                assert!(stride == 1 || stride.is_multiple_of(fps), "whole seconds: {fw} {fps}: {stride}");
+                for scroll in [0.0, 13.0, 5000.0, 1.0e7] {
+                    let m = ruler_marks(fw, fps, scroll, 1200.0);
+                    assert!(m.labels.len() <= 1200 / 10 + 2, "{fw} {fps} {scroll}: {} labels", m.labels.len());
+                    let gap = if m.labels.len() > 1 { (m.labels[1] - m.labels[0]) as f32 * fw } else { f32::MAX };
+                    assert!(m.label_room <= gap - super::LABEL_GAP + 1e-3, "the room: {fw} {fps}");
+                    assert!(m.ticks.len() <= 1200 / 2 + 2, "{fw} {fps} {scroll}: {} ticks", m.ticks.len());
+                    assert!(m.labels.windows(2).all(|w| w[1] - w[0] == stride));
+                    // labels on whole seconds: frame 1, 1 + fps, …
+                    assert!(m.labels.iter().all(|f| (f - 1).is_multiple_of(stride)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ruler_shows_each_frames_tick_and_number_at_the_usual_width_and_a_band_when_they_run_together() {
+        use super::ruler_marks;
+        // 80 wide: frames 1 to 5 in 400 (each tick and number; the sixth starts at 401)
+        let m = ruler_marks(80.0, 24, 0.0, 400.0);
+        assert_eq!(m.ticks, (1..=5).collect::<Vec<_>>());
+        assert_eq!(m.labels, (1..=5).collect::<Vec<_>>());
+        assert_eq!(ruler_marks(80.0, 24, 0.0, 401.0).ticks.len(), 6);
+        assert_eq!(m.label_room, 76.0);
+        assert!(!m.band);
+        // scrolled half a frame in, the first frame still counts (its number reaches into view)
+        let m = ruler_marks(80.0, 24, 40.0, 400.0);
+        assert_eq!(m.ticks.first(), Some(&1));
+        // 10 wide at 24 fps: a number each second, from the second before the first in view
+        let m = ruler_marks(10.0, 24, 300.0, 600.0);
+        assert_eq!(m.labels, vec![25, 49, 73]);
+        assert_eq!(m.label_room, 236.0);
+        assert_eq!(m.ticks.len(), 61);
+        // under 2 wide the 2-wide ticks run together: a band, no single ticks
+        let m = ruler_marks(1.0, 24, 0.0, 600.0);
+        assert!(m.band && m.ticks.is_empty());
+        assert_eq!(m.labels, (0..25).map(|k| 1 + 24 * k).collect::<Vec<_>>());
+        assert_eq!(m.label_room, 20.0);
+        // the narrowest frames: a few labels many seconds apart, no millions of marks
+        let m = ruler_marks(super::MIN_FRAME_WIDTH, 24, 0.0, 1200.0);
+        assert!(m.band && m.labels.len() <= 61, "{}", m.labels.len());
+    }
+
     #[test]
     fn the_crumb_shares_its_room_between_its_names() {
         use super::crumb_layout;

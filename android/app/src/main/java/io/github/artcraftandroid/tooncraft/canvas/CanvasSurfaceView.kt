@@ -13,6 +13,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.inputmethod.EditorInfoCompat
+import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.PenButtonOutcome
 import io.github.artcraftandroid.tooncraft.core.Phase
 import io.github.artcraftandroid.tooncraft.core.PointerKind
@@ -20,6 +21,7 @@ import io.github.artcraftandroid.tooncraft.core.SessionException
 import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.TextInputState
 import io.github.artcraftandroid.tooncraft.core.TextMenuItem
+import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.ui.clipboardText
 import io.github.artcraftandroid.tooncraft.ui.copyToClipboard
 
@@ -168,9 +170,17 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
-                send(e, e.actionIndex, Phase.DOWN)
+                val i = e.actionIndex
+                tellPointer(e, i, "down")
+                if (kind(e, i) == PointerKind.PEN) {
+                    penStrokes.began(e.deviceId)
+                    summedPointer = e.getPointerId(i)
+                    sumPressures(e, i)
+                }
+                send(e, i, Phase.DOWN)
             }
             MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                if (penStrokes.summing && e.getPointerId(i) == summedPointer) sumPressures(e, i)
                 // the samples gathered since the last event first, for smooth strokes
                 for (h in 0 until e.historySize) {
                     val pen = kind(e, i) == PointerKind.PEN
@@ -185,9 +195,18 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                 send(e, i, Phase.MOVE)
             }
             // a touch the system took for a palm is called off, not lifted
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
-                send(e, e.actionIndex, if (canceled(e)) Phase.CANCEL else Phase.UP)
-            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(e, i, Phase.CANCEL)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val i = e.actionIndex
+                if (penStrokes.summing && e.getPointerId(i) == summedPointer) {
+                    sumPressures(e, i)
+                    penStrokes.lifted()?.let { logLine(LogLevel.INFO, "pen", if (canceled(e)) "$it (called off by the system: a palm)" else it) }
+                }
+                send(e, i, if (canceled(e)) Phase.CANCEL else Phase.UP)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                penStrokes.lifted()?.let { logLine(LogLevel.INFO, "pen", "$it (called off by the system)") }
+                for (i in 0 until e.pointerCount) send(e, i, Phase.CANCEL)
+            }
             else -> return false
         }
         // a pointer held still takes the pipette up when its time comes (the core says when)
@@ -211,6 +230,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
      * what the core says Settings' Pen Button does; the colour picker shown when it says so.
      */
     private fun penButton(e: MotionEvent): Boolean {
+        tellPenButtons(e)
         if (e.actionMasked != MotionEvent.ACTION_BUTTON_PRESS) return false
         if (e.actionButton != MotionEvent.BUTTON_STYLUS_PRIMARY && e.actionButton != MotionEvent.BUTTON_STYLUS_SECONDARY) return false
         when (vm.session.pressPenButton()) {
@@ -228,6 +248,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         if (penButton(e)) return true
         val tool = e.getToolType(0)
         if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return super.onHoverEvent(e)
+        tellPointer(e, 0, "hovering")
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 // its height up the hover range, 0 touching … 1 its top
@@ -240,6 +261,49 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         }
         vm.moved()
         return true
+    }
+
+    /** The kinds of pointer, pens' buttons and first pen strokes told in the log so far, and the pointer summed. */
+    private val pointersTold = PointersTold()
+    private val penButtonsTold = PenButtonsTold()
+    private val penStrokes = PenStrokesTold()
+    private var summedPointer = -1
+
+    /**
+     * Pointer [i] of [e], [what] it does (down, or hovering): the first of its kind from its device
+     * told in the log, with what a report of a pen that doesn't paint needs (a pen's axes and the
+     * keys its buttons may come as too).
+     */
+    private fun tellPointer(e: MotionEvent, i: Int, what: String) {
+        val toolType = e.getToolType(i)
+        if (!pointersTold.isNew(e.deviceId, toolType, e.source)) return
+        val device = e.device
+        val axis = device?.getMotionRange(MotionEvent.AXIS_PRESSURE, e.source)?.let { it.min..it.max }
+        val kind = kind(e, i).name.lowercase(java.util.Locale.ROOT)
+        logLine(LogLevel.INFO, "pen", pointerFacts(what, deviceFacts(device), toolType, e.source, kind, e.getPressure(i), axis, e.buttonState, e.getTouchMajor(i)))
+        if (kind(e, i) == PointerKind.PEN) {
+            val axes = device?.motionRanges.orEmpty().filter { it.source and e.source != 0 }.map { MotionEvent.axisToString(it.axis) }.distinct()
+            logLine(LogLevel.INFO, "pen", "its axes: ${axes.joinToString().ifEmpty { "none said" }}")
+            val asKeys = intArrayOf(KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY, KeyEvent.KEYCODE_STYLUS_BUTTON_TERTIARY, KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL)
+            val has = device?.hasKeys(*asKeys)
+            val keys = asKeys.filterIndexed { k, _ -> has?.getOrNull(k) == true }.map { KeyEvent.keyCodeToString(it) }
+            logLine(LogLevel.INFO, "pen", penButtonKeysFacts(keys, device?.sources ?: 0, systemHearsStylusButtons(context)))
+        }
+    }
+
+    /** A pen's event [e]: the buttons it shows held, or names, told in the log the first time its device's events show them so. */
+    private fun tellPenButtons(e: MotionEvent) {
+        val own = e.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || e.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
+        val named = if (own) e.actionButton else 0
+        if (!penButtonsTold.isNew(e.deviceId, e.buttonState, named)) return
+        val tool = (0 until e.pointerCount).map { e.getToolType(it) }.firstOrNull { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER } ?: e.getToolType(0)
+        logLine(LogLevel.INFO, "pen", penButtonsFacts(MotionEvent.actionToString(e.action), e.buttonState, named, tool, e.source, e.deviceId))
+    }
+
+    /** The pressures of pointer [i]'s samples in [e], into the first pen stroke's sum. */
+    private fun sumPressures(e: MotionEvent, i: Int) {
+        for (h in 0 until e.historySize) penStrokes.sample(e.getHistoricalPressure(i, h))
+        penStrokes.sample(e.getPressure(i))
     }
 
     private fun send(e: MotionEvent, i: Int, phase: Phase) {

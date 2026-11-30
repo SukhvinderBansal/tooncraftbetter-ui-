@@ -1,5 +1,12 @@
 //! Playback: stepping through the frames at the clip's rate, once or in a loop (round and round,
 //! or back and forth), and the jumps to either end.
+//!
+//! Every frame is shown: each tick due moves on by one frame, never more, so frames that take
+//! longer to draw than their time slow playback down rather than leave drawings out. The ticks
+//! keep to the clip's rate from when playback started (a frame drawn quickly after slow ones comes
+//! sooner, to get back to time), but no more than [`MOST_BEHIND`] behind: further back (the app
+//! away, or a long run of slow frames) the clock starts again from now. Sound isn't held back with
+//! the frames: it plays on at its own pace.
 
 /// How a loop runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +99,9 @@ impl Player {
         self.playing = false;
     }
 
-    /// The frame to show at time `now`, from `frame`: stepped once for each frame time gone by.
-    /// Without a loop, playback stops on the range's last frame.
+    /// The frame to show at time `now`, from `frame`: the next one once its time has come (one
+    /// frame a tick however late: none is left out). Without a loop, playback stops on the
+    /// range's last frame.
     pub fn tick(&mut self, now: f64, frame: u32, fps: u32, clip_length: u32, lp: &Loop) -> u32 {
         if !self.playing || !now.is_finite() {
             return frame;
@@ -101,11 +109,11 @@ impl Player {
         let (lo, hi) = lp.range(clip_length);
         let dt = frame_time(fps);
         let mut f = frame.clamp(lo, hi);
-        // far behind (the app was away): carry on from now rather than race to catch up
-        if now - self.due > 0.5 {
+        // far behind: carry on from now rather than race to catch up
+        if now - self.due > MOST_BEHIND {
             self.due = now;
         }
-        while now >= self.due && self.playing {
+        if now >= self.due && self.playing {
             self.due += dt;
             let next = i64::from(f) + i64::from(self.step);
             f = if next > i64::from(hi) || next < i64::from(lo) {
@@ -136,6 +144,9 @@ impl Player {
     }
 }
 
+/// How far behind its clock playback may fall (seconds) before it starts again from now.
+pub const MOST_BEHIND: f64 = 0.5;
+
 /// One frame's time at `fps`.
 pub fn frame_time(fps: u32) -> f64 {
     1.0 / f64::from(fps.max(1))
@@ -154,7 +165,9 @@ mod tests {
         let dt = frame_time(24);
         assert_eq!(p.tick(dt * 0.5, 1, 24, 4, &lp), 1);
         assert_eq!(p.tick(dt * 1.01, 1, 24, 4, &lp), 2);
-        assert_eq!(p.tick(dt * 3.01, 2, 24, 4, &lp), 4);
+        // late: the next frame, not the one the time would say
+        assert_eq!(p.tick(dt * 3.01, 2, 24, 4, &lp), 3);
+        assert_eq!(p.tick(dt * 3.02, 3, 24, 4, &lp), 4);
         assert!(!p.is_playing());
         assert_eq!(p.tick(dt * 9.0, 4, 24, 4, &lp), 4);
         assert_eq!(p.started_from(), 4);
@@ -203,5 +216,36 @@ mod tests {
         let f = p.tick(60.0, 1, 24, 100, &lp);
         assert_eq!(f, 2);
         assert!(p.wait(60.0) > 0.0);
+    }
+
+    /// Frames that take three times their time to draw: every frame shown, one a tick, playback
+    /// running at a third of its rate; quick ones after get back to time, while not too far behind.
+    #[test]
+    fn slow_frames_slow_playback_and_none_is_left_out() {
+        let lp = Loop { enabled: true, ..Loop::default() };
+        let (fps, len) = (24, 48);
+        let dt = frame_time(fps);
+        let mut p = Player::default();
+        let mut f = p.play(0.0, 1, fps, len, &lp);
+        let (mut now, mut shown) = (0.0, vec![f]);
+        for _ in 0..12 {
+            // each frame takes 3 frame times to draw, then the next tick comes
+            now += 3.0 * dt;
+            f = p.tick(now, f, fps, len, &lp);
+            shown.push(f);
+        }
+        assert_eq!(shown, (1..=13).collect::<Vec<u32>>(), "every frame, in order");
+        let rate = 12.0 / now;
+        println!("drawn at 1/3 of the frame time: {rate:.1} frames a second of 24");
+        assert!((rate - 8.0).abs() < 0.01);
+        // far behind by now (1.5 s): the clock started again rather than racing
+        assert!(now - p.due < MOST_BEHIND);
+        // quick frames again: due at the clip's rate, one a tick
+        let before = f;
+        for _ in 0..4 {
+            now += dt * 0.25;
+            f = p.tick(now, f, fps, len, &lp);
+        }
+        assert!(f - before <= 4);
     }
 }

@@ -34,6 +34,18 @@ pub fn encode(texture: &Texture) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A container's width and height, read from its header alone; none when it isn't one.
+pub fn dimensions(data: &[u8]) -> Option<(u16, u16)> {
+    let header = data.get(..HEADER)?;
+    if header.get(..4)? != MAGIC {
+        return None;
+    }
+    Some((
+        u16::from_le_bytes([*header.get(6)?, *header.get(7)?]),
+        u16::from_le_bytes([*header.get(8)?, *header.get(9)?]),
+    ))
+}
+
 /// Reads a container; none when it isn't one, is damaged, or doesn't hold its size's pixels.
 pub fn decode(data: &[u8]) -> Option<Texture> {
     let header = data.get(..HEADER)?;

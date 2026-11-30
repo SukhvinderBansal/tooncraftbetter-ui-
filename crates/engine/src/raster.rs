@@ -3,6 +3,10 @@
 //! Tiles are shared between copies (an undo step, a duplicated drawing) and copied on the first
 //! change. Each change stamps the tile with a new version, unique across the process, so the
 //! renderer can tell which tiles to send to the GPU again without keeping them itself.
+//!
+//! A picture read from a file can stay packed as the file has it until its pixels are first wanted
+//! (see [`Raster::packed`]): its copies share it, so it is unpacked once for all of them, and its
+//! packed bytes stay with it, so nothing of it is lost however it is unpacked (or if it can't be).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -40,6 +44,76 @@ impl Tile {
     }
 }
 
+type Tiles = Arc<Vec<Option<Arc<Tile>>>>;
+
+/// Where a packed picture's pixels come from: a file's picture container (`bytes`), whose top
+/// left `area` lands with its top left at `at`, its colours in the file's order (blue, green, red).
+#[derive(Clone, Debug)]
+pub struct PackedSource {
+    pub bytes: Arc<[u8]>,
+    pub at: (i32, i32),
+    pub area: (u32, u32),
+}
+
+/// A picture still packed: its tiles once unpacked (shared by every copy of the picture).
+#[derive(Debug)]
+pub struct Packed {
+    tiles: OnceLock<Tiles>,
+    source: PackedSource,
+    size: (u32, u32),
+}
+
+static UNPACKED: AtomicU64 = AtomicU64::new(0);
+
+/// How many packed pictures have been unpacked so far in this process.
+pub fn unpacked_count() -> u64 {
+    UNPACKED.load(Ordering::Relaxed)
+}
+
+impl Packed {
+    /// Its tiles, unpacked now if they weren't (a damaged picture unpacks clear; its bytes stay).
+    fn tiles(&self) -> &Tiles {
+        self.tiles.get_or_init(|| {
+            let mut r = Raster::new(self.size.0, self.size.1);
+            let (x, y) = self.source.at;
+            // (damaged: it unpacks clear, its bytes kept)
+            if let Some(t) = crate::texture::decode(&self.source.bytes) {
+                let (w, h) = (u32::from(t.width), u32::from(t.height));
+                let (aw, ah) = (self.source.area.0.min(w), self.source.area.1.min(h));
+                let mut px = t.pixels;
+                for p in px.as_chunks_mut::<4>().0 {
+                    p.swap(0, 2);
+                }
+                if (aw, ah) != (w, h) {
+                    px = px
+                        .chunks_exact(w as usize * 4)
+                        .take(ah as usize)
+                        .flat_map(|row| row.get(..aw as usize * 4).unwrap_or_default().iter().copied())
+                        .collect();
+                }
+                r.paste(x, y, aw, ah, &px);
+            }
+            UNPACKED.fetch_add(1, Ordering::Relaxed);
+            r.tiles
+        })
+    }
+
+    /// Unpacks it now (a worker getting it ready before it is wanted).
+    pub fn unpack(&self) {
+        self.tiles();
+    }
+
+    /// Whether it has been unpacked.
+    pub fn is_unpacked(&self) -> bool {
+        self.tiles.get().is_some()
+    }
+
+    /// The bytes it takes unpacked, about: its area's.
+    pub fn unpacked_bytes(&self) -> u64 {
+        u64::from(self.source.area.0) * u64::from(self.source.area.1) * 4
+    }
+}
+
 /// A picture of `width` × `height` pixels in tiles.
 #[derive(Clone, Debug)]
 pub struct Raster {
@@ -47,7 +121,9 @@ pub struct Raster {
     height: u32,
     cols: u32,
     rows: u32,
-    tiles: Arc<Vec<Option<Arc<Tile>>>>,
+    tiles: Tiles,
+    /// While the picture is still packed as read: it, whose tiles stand for `tiles`.
+    packed: Option<Arc<Packed>>,
     /// Stamped on every change of its tiles (see [`next_version`]; 0 while it was never painted),
     /// and kept by copies: two pictures with one stamp hold the same pixels.
     stamp: u64,
@@ -59,9 +135,15 @@ pub struct Raster {
 
 impl PartialEq for Raster {
     fn eq(&self, other: &Raster) -> bool {
+        // the same packed picture is the same picture, unpacked or not
+        if let (Some(a), Some(b)) = (&self.packed, &other.packed)
+            && Arc::ptr_eq(a, b)
+        {
+            return self.width == other.width && self.height == other.height;
+        }
         self.width == other.width
             && self.height == other.height
-            && self.tiles.iter().zip(other.tiles.iter()).all(|(a, b)| match (a, b) {
+            && self.tiles().iter().zip(other.tiles().iter()).all(|(a, b)| match (a, b) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.px == b.px,
                 (Some(t), None) | (None, Some(t)) => t.is_clear(),
@@ -80,9 +162,46 @@ impl Raster {
             cols,
             rows,
             tiles: Arc::new(vec![None; (cols * rows) as usize]),
+            packed: None,
             stamp: 0,
             clear: Arc::new(OnceLock::from(true)),
         }
+    }
+
+    /// A picture of `width` × `height` holding `source`'s pixels, left packed until they are first
+    /// wanted (then unpacked once for it and all its copies). A file's picture is cropped to what
+    /// is painted, so it counts as painted without being unpacked.
+    pub fn packed(width: u32, height: u32, source: PackedSource) -> Raster {
+        let mut r = Raster::new(width, height);
+        r.packed = Some(Arc::new(Packed { tiles: OnceLock::new(), source, size: (r.width, r.height) }));
+        r.stamp = next_version();
+        r.clear = Arc::new(OnceLock::from(false));
+        r
+    }
+
+    /// Its tiles (unpacked now when it was still packed).
+    fn tiles(&self) -> &Tiles {
+        match &self.packed {
+            Some(p) => p.tiles(),
+            None => &self.tiles,
+        }
+    }
+
+    /// About to change: unpacked first if it was still packed, and its own from then on.
+    fn own(&mut self) {
+        if let Some(p) = self.packed.take() {
+            self.tiles = Arc::clone(p.tiles());
+        }
+    }
+
+    /// Whether its pixels are there to read without unpacking it first.
+    pub fn is_unpacked(&self) -> bool {
+        self.packed.as_ref().is_none_or(|p| p.is_unpacked())
+    }
+
+    /// The packed picture it still is, to unpack ahead of need (none once it is its own).
+    pub fn packed_part(&self) -> Option<Arc<Packed>> {
+        self.packed.clone()
     }
 
     pub fn width(&self) -> u32 {
@@ -104,7 +223,7 @@ impl Raster {
 
     /// The tile at column `tx`, row `ty`, if it was ever painted.
     pub fn tile(&self, tx: u32, ty: u32) -> Option<&Arc<Tile>> {
-        self.slot(tx, ty).and_then(|i| self.tiles.get(i)).and_then(Option::as_ref)
+        self.slot(tx, ty).and_then(|i| self.tiles().get(i)).and_then(Option::as_ref)
     }
 
     /// Changes with every change of its pixels and is kept by copies (0 for a picture never
@@ -123,6 +242,7 @@ impl Raster {
     pub fn tile_mut(&mut self, tx: u32, ty: u32) -> Option<&mut Tile> {
         let i = self.slot(tx, ty)?;
         self.changing();
+        self.own();
         let slot = Arc::make_mut(&mut self.tiles).get_mut(i)?;
         let tile = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Tile::transparent())));
         tile.version = next_version();
@@ -132,6 +252,7 @@ impl Raster {
 
     /// Puts `tile` (or none) at `tx`, `ty`, as another picture of the same size had it.
     pub fn set_tile(&mut self, tx: u32, ty: u32, tile: Option<Arc<Tile>>) {
+        self.own();
         if let Some(i) = self.slot(tx, ty)
             && let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i)
         {
@@ -151,7 +272,11 @@ impl Raster {
 
     /// Whether `other` shares every tile with it as it is (a copy neither has changed since).
     pub fn shares_all(&self, other: &Raster) -> bool {
-        Arc::ptr_eq(&self.tiles, &other.tiles)
+        match (&self.packed, &other.packed) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => Arc::ptr_eq(&self.tiles, &other.tiles),
+            _ => false,
+        }
     }
 
     /// The bytes of the tiles it holds that `later` (a later state of the same picture) doesn't:
@@ -163,7 +288,7 @@ impl Raster {
         }
         let mut held = 0;
         if (self.cols, self.rows) == (later.cols, later.rows) {
-            for (mine, theirs) in self.tiles.iter().zip(later.tiles.iter()) {
+            for (mine, theirs) in self.tiles().iter().zip(later.tiles().iter()) {
                 if let Some(t) = mine
                     && !theirs.as_ref().is_some_and(|u| Arc::ptr_eq(t, u))
                 {
@@ -172,16 +297,20 @@ impl Raster {
             }
         } else {
             // a picture cropped or grown: its tiles may sit elsewhere in the later one
-            let kept: std::collections::HashSet<*const Tile> = later.tiles.iter().flatten().map(Arc::as_ptr).collect();
-            held = self.tiles.iter().flatten().filter(|t| !kept.contains(&Arc::as_ptr(t))).count() as u64
+            let kept: std::collections::HashSet<*const Tile> =
+                later.tiles().iter().flatten().map(Arc::as_ptr).collect();
+            held = self.tiles().iter().flatten().filter(|t| !kept.contains(&Arc::as_ptr(t))).count() as u64
                 * TILE_BYTES as u64;
         }
         held
     }
 
-    /// The bytes its painted tiles take.
+    /// The bytes its painted tiles take (none while it is still packed).
     pub fn painted_bytes(&self) -> u64 {
-        self.tiles.iter().flatten().count() as u64 * TILE_BYTES as u64
+        if !self.is_unpacked() {
+            return 0;
+        }
+        self.tiles().iter().flatten().count() as u64 * TILE_BYTES as u64
     }
 
     /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
@@ -196,7 +325,7 @@ impl Raster {
 
     /// Whether nothing is painted.
     pub fn is_clear(&self) -> bool {
-        *self.clear.get_or_init(|| self.tiles.iter().flatten().all(|t| t.is_clear()))
+        *self.clear.get_or_init(|| self.tiles().iter().flatten().all(|t| t.is_clear()))
     }
 
     /// Clears everything.
@@ -206,7 +335,8 @@ impl Raster {
 
     /// Lets go of tiles that are fully transparent.
     pub fn drop_clear_tiles(&mut self) {
-        if self.tiles.iter().flatten().any(|t| t.is_clear()) {
+        if self.tiles().iter().flatten().any(|t| t.is_clear()) {
+            self.own();
             for slot in Arc::make_mut(&mut self.tiles).iter_mut() {
                 if slot.as_ref().is_some_and(|t| t.is_clear()) {
                     *slot = None;
@@ -519,5 +649,44 @@ mod tests {
         r.drop_clear_tiles();
         assert!(r.tile(0, 0).is_none() && r.tile(1, 1).is_some());
         assert!(Raster::new(10, 10).painted_bounds().is_empty());
+    }
+
+    #[test]
+    fn a_packed_picture_unpacks_once_for_all_its_copies_and_holds_the_files_pixels() {
+        // a picture as a file packs it (blue, green, red), its top left 30 x 20 landing at (5, 7)
+        let (w, h) = (40u16, 30u16);
+        let rgba: Vec<u8> =
+            (0..usize::from(w) * usize::from(h)).flat_map(|i| [(i % 251) as u8, 10, 200, 255]).collect();
+        let bgr: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        let bytes = crate::texture::encode(&crate::texture::Texture { width: w, height: h, pixels: bgr }).unwrap();
+        let source = PackedSource { bytes: Arc::from(bytes.as_slice()), at: (5, 7), area: (30, 20) };
+        let packed = Raster::packed(100, 80, source);
+        let copy = packed.clone();
+        // counted as painted, the same as its copies, nothing taken: all without unpacking
+        assert!(!packed.is_unpacked() && !packed.is_clear());
+        assert!(packed == copy && packed.shares_all(&copy));
+        assert_eq!(packed.painted_bytes(), 0);
+        assert!(!packed.is_unpacked());
+        assert!(packed.stamp() != 0);
+        // read: unpacked once, for the copy too, the area where it belongs
+        let mut eager = Raster::new(100, 80);
+        let area: Vec<u8> =
+            rgba.chunks_exact(usize::from(w) * 4).take(20).flat_map(|r| r[..30 * 4].iter().copied()).collect();
+        eager.paste(5, 7, 30, 20, &area);
+        assert_eq!(packed.read_rect(packed.bounds()), eager.read_rect(eager.bounds()));
+        assert!(packed.is_unpacked() && copy.is_unpacked());
+        assert_eq!(packed.painted_bounds(), IRect::new(5, 7, 35, 27));
+        // changed, a copy is its own picture; the packed one stays as it was
+        let mut changed = copy.clone();
+        changed.paste(0, 0, 1, 1, &[1, 2, 3, 255]);
+        assert!(changed.packed_part().is_none() && packed.packed_part().is_some());
+        assert_ne!(changed, packed);
+        assert_ne!(changed.stamp(), packed.stamp());
+        assert_eq!(packed.pixel(0, 0), [0; 4]);
+        assert_eq!(changed.pixel(6, 8), packed.pixel(6, 8));
+        // damaged: it unpacks clear (its bytes stay with it, to be written back as they came)
+        let bad = Raster::packed(10, 10, PackedSource { bytes: Arc::from(&bytes[..12]), at: (0, 0), area: (5, 5) });
+        assert_eq!(bad.pixel(1, 1), [0; 4]);
+        assert!(bad.is_unpacked() && bad.packed_part().is_some());
     }
 }

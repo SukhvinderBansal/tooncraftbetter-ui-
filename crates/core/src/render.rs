@@ -110,6 +110,14 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         let size = {
             let mut st = shared.state.lock();
             while !st.stop && !st.reconfigure && !reconfigure && st.drawn == st.editor.revision() {
+                // pictures being unpacked: drawn again as they come (a clear one in each's place
+                // until then)
+                let unpacked = tooncraft_engine::raster::unpacked_count();
+                if tooncraft_engine::unpack::unpacking() || st.unpacked_seen != unpacked {
+                    st.unpacked_seen = unpacked;
+                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
+                    break;
+                }
                 if st.editor.has_selection() {
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;

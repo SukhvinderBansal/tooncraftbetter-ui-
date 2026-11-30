@@ -3869,3 +3869,59 @@ fn a_save_reusing_the_last_packs_packs_only_what_changed_and_writes_the_same_fil
     assert!(again_ms < whole_ms * 0.75, "reusing {again_ms:.0} ms against {whole_ms:.0} ms from scratch");
 }
 
+/// A file's pictures stay packed as it opens, and go back into a file written again without being
+/// unpacked; unpacked, each is as painted. Twelve drawings of 1920 × 1080 noise: the open's time
+/// against what unpacking them all (as every open did) adds.
+#[test]
+fn a_file_opens_with_its_pictures_packed_and_writes_them_back_without_unpacking() {
+    use std::time::Instant;
+    let (w, h) = (1920, 1080);
+    let mut p = Project::new("Big", w, h, 24);
+    let mut seed = 0x2545_f491_u32;
+    let mut drawings = Vec::new();
+    for k in 0..12 {
+        let mut d = p.new_drawing(1 + k * 2, 2);
+        let noise: Vec<u8> = (0..(w * h) as usize * 4)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
+            })
+            .collect();
+        d.layers[0].pixels.paste(0, 0, w, h, &noise);
+        drawings.push(d);
+    }
+    p.scenes[0].layers[0].drawings = drawings;
+    let bytes = write(&p, &EditState::default(), 1_700_000_000).unwrap();
+    let t = Instant::now();
+    let opened = read(&bytes).unwrap();
+    let open_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let pictures: Vec<Raster> =
+        opened.project.scenes[0].layers[0].drawings.iter().map(|d| d.layers[0].pixels.clone()).collect();
+    assert_eq!(pictures.len(), 12);
+    assert!(pictures.iter().all(|r| !r.is_unpacked()), "all still packed");
+    let held = |rs: &[Raster]| rs.iter().map(Raster::painted_bytes).sum::<u64>() >> 20;
+    assert_eq!(held(&pictures), 0, "no picture's pixels held yet");
+    // written again as they were: none unpacked, the same pictures in the file
+    let again = write(&opened.project, &opened.state, 1_700_000_100).unwrap();
+    assert!(pictures.iter().all(|r| !r.is_unpacked()));
+    // every one unpacked: what the open used to do on top, and the memory it held
+    let t = Instant::now();
+    for r in &pictures {
+        r.pixel(0, 0);
+    }
+    let unpack_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let unpacked = held(&pictures);
+    println!(
+        "12 drawings 1920 x 1080: opened in {open_ms:.0} ms holding no pixels; unpacking them all: {unpack_ms:.0} ms and {unpacked} MB more"
+    );
+    assert!(unpacked >= 90, "{unpacked} MB");
+    for (a, b) in p.scenes[0].layers[0].drawings.iter().zip(&pictures) {
+        assert_eq!(a.layers[0].pixels.read_rect(a.layers[0].pixels.bounds()), b.read_rect(b.bounds()));
+    }
+    let back = read(&again).unwrap();
+    for (a, b) in p.scenes[0].layers[0].drawings.iter().zip(&back.project.scenes[0].layers[0].drawings) {
+        assert_eq!(a.layers[0].pixels.cropped(), b.layers[0].pixels.cropped());
+    }
+}

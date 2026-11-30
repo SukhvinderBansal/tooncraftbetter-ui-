@@ -422,6 +422,10 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 /// The whole editor, over the canvas the renderer has drawn.
 pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     follow_theme(session);
+    // pictures being unpacked: drawn again as they come
+    if session.pictures_unpacking() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
     let ppp = ui.ctx().pixels_per_point();
     if state.pictures_ppp != ppp {
         state.pictures_ppp = ppp;

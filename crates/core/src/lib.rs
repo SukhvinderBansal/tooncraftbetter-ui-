@@ -826,6 +826,11 @@ pub(crate) struct State {
     /// The revision last drawn into the window.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) drawn: u64,
+    /// How many pictures had been unpacked when the screen was last drawn (one unpacked since: it
+    /// is drawn again, in place of the clear one shown meanwhile).
+    pub(crate) unpacked_seen: u64,
+    /// The memory pictures are unpacked into ahead as a project opens (none: the device's share).
+    pub(crate) unpack_budget: Option<u64>,
     /// How many projects have been opened (each open's frames tell which open they show).
     pub(crate) opens: u64,
     /// The project file the open project was opened from, and the project as it was last read or
@@ -1025,6 +1030,9 @@ impl Session {
         self.with(|st| {
             st.opens += 1;
             st.editor.open(opened.project, &opened.state);
+            // the pictures likeliest wanted unpacked ahead, on worker threads
+            let budget = st.unpack_budget.unwrap_or_else(|| editor::ahead::ahead_budget(editor::memory_total()));
+            tooncraft_engine::unpack::unpack_soon(st.editor.pictures_ahead(budget), false);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
             st.autosave = autosave::Autosave::default();
             if file.is_some() {
@@ -1464,6 +1472,8 @@ impl Session {
             reconfigure: true,
             stop: false,
             drawn: 0,
+            unpacked_seen: 0,
+            unpack_budget: None,
             opens: 0,
             file: None,
             saved: None,
@@ -1808,6 +1818,14 @@ impl Session {
             hold_seconds: chrome::NOTICE_HOLD,
             fade_seconds,
         })
+    }
+
+    /// Whether pictures the project's file left packed are being unpacked (the screen is drawn
+    /// again as they come), or one came since this was last asked.
+    pub fn pictures_unpacking(&self) -> bool {
+        let count = tooncraft_engine::raster::unpacked_count();
+        let came = self.with(|st| std::mem::replace(&mut st.unpacked_seen, count) != count);
+        came || tooncraft_engine::unpack::unpacking()
     }
 
     /// Layer `index`'s thumbnail, `width` x `height` pixels.

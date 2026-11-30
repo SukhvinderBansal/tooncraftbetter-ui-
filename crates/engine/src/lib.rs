@@ -52,6 +52,7 @@ pub mod texture;
 pub mod thumbnail;
 pub mod timeline;
 pub mod transform;
+pub mod unpack;
 pub mod vector;
 pub mod video;
 pub mod view;

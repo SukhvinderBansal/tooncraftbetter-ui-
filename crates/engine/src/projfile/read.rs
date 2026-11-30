@@ -1845,10 +1845,27 @@ impl Reader {
     }
 
     /// Paints a layer's picture where it belongs in the layer's own coordinates (its transform
-    /// places it on the canvas).
+    /// places it on the canvas). Into a layer of nothing yet, it is left packed as the file has it,
+    /// to be unpacked the first time it is wanted (see [`Raster::packed`]).
     fn paint(&mut self, pixels: &mut Raster, shared: &Shared) {
         if !is_plain(&shared.texture) {
             self.skip("picture with an unusable name");
+            return;
+        }
+        if pixels.stamp() == 0
+            && let Some(bytes) = self.textures.get(&shared.texture)
+            && let Some((w, h)) = texture::dimensions(bytes)
+            && usize::from(w) * usize::from(h) <= MOST_PIXELS
+        {
+            let (aw, ah) = (shared.w.min(u32::from(w)), shared.h.min(u32::from(h)));
+            if aw > 0 && ah > 0 {
+                let source = crate::raster::PackedSource {
+                    bytes: std::sync::Arc::from(bytes.as_slice()),
+                    at: (shared.x, shared.y),
+                    area: (aw, ah),
+                };
+                *pixels = Raster::packed(pixels.width(), pixels.height(), source);
+            }
             return;
         }
         let decoded = match self.textures.get(&shared.texture) {

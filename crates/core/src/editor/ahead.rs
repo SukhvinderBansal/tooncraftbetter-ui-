@@ -1,0 +1,144 @@
+//! Pictures a project's file left packed, unpacked ahead of need on worker threads as the project
+//! opens: the open clip's drawings nearest the current frame first, then the rest of it, then the
+//! other scenes' and the symbols', as many as a budget of memory holds. The rest are unpacked the
+//! first time they are wanted (a clear picture showing in a picture's place on the canvas
+//! meanwhile). Each stays packed beside its pixels, so nothing of it is lost.
+
+use std::sync::Arc;
+
+use tooncraft_engine::project::{Clip, Drawing};
+use tooncraft_engine::raster::Packed;
+
+use super::Editor;
+
+/// The most memory pictures are unpacked into ahead of need (bytes), and the share of the
+/// device's memory they take at most.
+pub const AHEAD_MOST: u64 = 1_000_000_000;
+pub const AHEAD_SHARE: u64 = 4;
+
+/// The budget of pictures unpacked ahead on a device of `total` bytes of memory (none known: the
+/// most): a quarter of it, no more than [`AHEAD_MOST`].
+pub fn ahead_budget(total: Option<u64>) -> u64 {
+    total.map_or(AHEAD_MOST, |t| (t / AHEAD_SHARE).min(AHEAD_MOST))
+}
+
+/// How many frames drawing `d` lies from `frame` (none inside it).
+fn distance(d: &Drawing, frame: u32) -> u32 {
+    let end = d.start.saturating_add(d.length.max(1) - 1);
+    if frame < d.start { d.start - frame } else { frame.saturating_sub(end) }
+}
+
+impl Editor {
+    /// The packed pictures to unpack ahead of need, the likeliest wanted first, as many as
+    /// `budget` bytes (unpacked) hold.
+    pub(crate) fn pictures_ahead(&self, budget: u64) -> Vec<Arc<Packed>> {
+        let open = self.clip();
+        let mut order: Vec<&Drawing> = Vec::new();
+        if let Some(clip) = open {
+            let mut near: Vec<&Drawing> = clip.layers.iter().flat_map(|r| &r.drawings).collect();
+            near.sort_by_key(|d| distance(d, self.frame));
+            order.extend(near);
+        }
+        let rest = self.project.scenes.iter().chain(self.project.symbols.iter().map(|s| &s.clip));
+        for clip in rest.filter(|c| open.is_none_or(|o: &Clip| o.id != c.id)) {
+            order.extend(clip.layers.iter().flat_map(|r| &r.drawings));
+        }
+        let mut out: Vec<Arc<Packed>> = Vec::new();
+        let mut used = 0u64;
+        for p in order.into_iter().flat_map(|d| &d.layers).filter_map(|l| l.pixels.packed_part()) {
+            if p.is_unpacked() || out.iter().any(|q| Arc::ptr_eq(q, &p)) {
+                continue;
+            }
+            if used + p.unpacked_bytes() > budget {
+                break;
+            }
+            used += p.unpacked_bytes();
+            out.push(p);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tooncraft_engine::project::Project;
+    use tooncraft_engine::projfile::{self, EditState};
+
+    #[test]
+    fn the_budget_is_a_quarter_of_the_memory_up_to_a_gigabyte() {
+        assert_eq!(ahead_budget(None), AHEAD_MOST);
+        assert_eq!(ahead_budget(Some(2 << 30)), (2 << 30) / 4);
+        assert_eq!(ahead_budget(Some(16 << 30)), AHEAD_MOST);
+    }
+
+    /// A project read from its file: one row of five one-frame drawings, each painted 10 × 10
+    /// with its own grey (frame k: grey 40·k), opened on frame 3.
+    fn opened() -> Editor {
+        let mut p = Project::new("t", 64, 64, 24);
+        let mut drawings = Vec::new();
+        for k in 1..=5u32 {
+            let mut d = p.new_drawing(k, 1);
+            let g = (40 * k) as u8;
+            d.layers[0].pixels.paste(20, 20, 10, 10, &[g, g, g, 255].repeat(100));
+            drawings.push(d);
+        }
+        p.scenes[0].layers[0].drawings = drawings;
+        let bytes = projfile::write(&p, &EditState { frame: 3, ..EditState::default() }, 1_700_000_000).unwrap();
+        let read = projfile::read(&bytes).unwrap();
+        let mut e = Editor::new(Project::new("x", 10, 10, 24));
+        e.open(read.project, &read.state);
+        e
+    }
+
+    fn grey_of(p: &Arc<Packed>, e: &Editor) -> u8 {
+        let d = e.clip().unwrap().layers[0]
+            .drawings
+            .iter()
+            .find(|d| d.layers[0].pixels.packed_part().is_some_and(|q| Arc::ptr_eq(&q, p)));
+        d.map_or(0, |d| (40 * d.start) as u8)
+    }
+
+    #[test]
+    fn the_pictures_nearest_the_current_frame_go_first_within_the_budget() {
+        let e = opened();
+        assert_eq!(e.frame(), 3);
+        // read, every picture is still packed
+        let layers: Vec<_> = e.clip().unwrap().layers[0].drawings.iter().map(|d| d.layers[0].pixels.clone()).collect();
+        assert!(layers.iter().all(|r| !r.is_unpacked()));
+        let all = e.pictures_ahead(u64::MAX);
+        let greys: Vec<u8> = all.iter().map(|p| grey_of(p, &e)).collect();
+        // frame 3 first, then 2 and 4, then 1 and 5
+        assert_eq!(greys[0], 120);
+        assert_eq!(greys[1..3].iter().copied().collect::<std::collections::BTreeSet<_>>(), [80, 160].into());
+        assert_eq!(greys[3..].iter().copied().collect::<std::collections::BTreeSet<_>>(), [40, 200].into());
+        // a budget of two pictures (10 × 10 × 4 bytes each): the two nearest
+        let two = e.pictures_ahead(800);
+        assert_eq!(two.len(), 2);
+        assert_eq!(grey_of(&two[0], &e), 120);
+        assert!(e.pictures_ahead(799).len() == 1 && e.pictures_ahead(0).is_empty());
+    }
+
+    #[test]
+    fn a_picture_still_packed_shows_clear_until_unpacked_then_as_painted() {
+        let e = opened();
+        let pixels = &e.current_drawing().unwrap().layers[0].pixels;
+        assert!(!pixels.is_unpacked());
+        // on the canvas: a clear picture in its place, and it asked for
+        {
+            let frame = e.frame_layers();
+            let leaves = frame.leaves();
+            assert!(leaves.iter().all(|l| !std::ptr::eq(l.pixels, pixels)));
+            assert!(leaves.iter().any(|l| l.pixels.is_clear() && l.pixels.width() == 64));
+        }
+        let t = std::time::Instant::now();
+        while !pixels.is_unpacked() && t.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(pixels.is_unpacked(), "unpacked on a worker");
+        let frame = e.frame_layers();
+        assert!(frame.leaves().iter().any(|l| std::ptr::eq(l.pixels, pixels)));
+        assert_eq!(pixels.pixel(25, 25), [120, 120, 120, 255]);
+    }
+}

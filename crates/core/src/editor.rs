@@ -30,6 +30,7 @@ use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
 pub use step_name::Step;
 
+pub mod ahead;
 mod alpha_lock;
 mod auto_fill;
 mod blend;
@@ -4896,7 +4897,10 @@ impl Editor {
                             };
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
                                 // a layer Liquify works on shows through its map
-                                let pixels = self.liquify_preview(l.id).unwrap_or(&l.pixels);
+                                // (a picture still packed: a clear one in its place until it is unpacked)
+                                let pixels = self
+                                    .liquify_preview(l.id)
+                                    .unwrap_or_else(|| tooncraft_engine::unpack::ready_or_placeholder(&l.pixels));
                                 let effected = self.effects.get(l.id);
                                 let shown = effected.unwrap_or(pixels);
                                 // a symbol whose clip's paper fills everything: that paper under it

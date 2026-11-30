@@ -131,7 +131,7 @@ mod native {
             // calls one (SA_SIGINFO), on the alternate stack where there is one (a stack overflow)
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
-                action.sa_sigaction = crashed as usize;
+                action.sa_sigaction = crashed as *const () as usize;
                 action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
                 libc::sigemptyset(&mut action.sa_mask);
                 let mut old: libc::sigaction = std::mem::zeroed();

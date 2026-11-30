@@ -239,7 +239,7 @@ mod system {
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         std::fs::write(&raw, bytes).map_err(|e| e.to_string())?;
         let status = Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i"])
+            .args(["-v", "error", "-y", "-f", "s16le", "-ar", &super::SOUND_RATE.to_string(), "-ac", "2", "-i"])
             .arg(&raw)
             .args(["-c:a", "aac", "-b:a", "128k"])
             .arg(out)
@@ -275,7 +275,7 @@ mod system {
                 .arg(fps.max(1).to_string())
                 .args(["-i", "-"]);
             if let Some(path) = &raw {
-                cmd.args(["-f", "s16le", "-ar", "44100", "-ac", "2", "-i"]).arg(path);
+                cmd.args(["-f", "s16le", "-ar", &super::SOUND_RATE.to_string(), "-ac", "2", "-i"]).arg(path);
                 cmd.args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "128k"]);
             }
             let child = cmd

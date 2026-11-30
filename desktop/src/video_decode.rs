@@ -274,7 +274,7 @@ mod system {
                 .output()
                 .ok()?;
             let (w, h) = (self.facts.width, self.facts.height);
-            (out.status.success() && out.stdout.len() == w as usize * h as usize * 4).then(|| VideoPicture {
+            (out.status.success() && out.stdout.len() == w as usize * h as usize * 4).then_some(VideoPicture {
                 width: w,
                 height: h,
                 pixels: out.stdout,

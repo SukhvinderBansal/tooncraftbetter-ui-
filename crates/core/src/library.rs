@@ -221,13 +221,15 @@ pub enum ProjectImport {
     },
     Brushes,
     Fonts,
+    /// A palette, made current.
+    Palette,
 }
 
-/// The file endings the projects screen's Import takes: projects, brushes, brush collections,
-/// `.abr` brushes, fonts and PSDs.
+/// The file endings the projects screen's Import takes (and files other apps open with the app or
+/// share to it): projects, brushes, brush collections, `.abr` brushes, palettes, fonts and PSDs.
 #[uniffi::export]
 pub fn projects_import_endings() -> Vec<String> {
-    [projfile::EXTENSION, "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc", "psd", "psb"]
+    [projfile::EXTENSION, "tsbrush", "tsbrushes", "abr", "palette", "otf", "ttf", "ttc", "psd", "psb"]
         .iter()
         .map(|e| (*e).to_owned())
         .collect()
@@ -1599,6 +1601,12 @@ impl ProjectLibrary {
                     .map(|()| ProjectImport::Brushes)
                     .map_err(|e| FileError::NotAProject { reason: e.to_string() });
             }
+            "palette" => {
+                return session
+                    .import_palette(bytes)
+                    .map(|_| ProjectImport::Palette)
+                    .map_err(|e| FileError::NotAProject { reason: e.to_string() });
+            }
             "otf" | "ttf" | "ttc" => {
                 let report = session.import_fonts(vec![crate::ImportFile { name: file_name, bytes }]);
                 return match report.failed.first() {
@@ -2441,6 +2449,15 @@ mod tests {
         ));
         assert!(l.import_file(Arc::clone(&session), "x.tsbrush".into(), b"nope".to_vec(), 1).is_err());
         assert!(l.import_file(Arc::clone(&session), "x.ttf".into(), b"nope".to_vec(), 1).is_err());
+        // a palette (opened with the app from another, or shared to it) becomes the current one
+        assert!(l.import_file(Arc::clone(&session), "x.palette".into(), b"nope".to_vec(), 1).is_err());
+        let palette = session.palette_file(0).unwrap();
+        let before = session.palette_file_name(0);
+        assert_eq!(
+            l.import_file(Arc::clone(&session), "Shared.palette".into(), palette, 1).unwrap(),
+            ProjectImport::Palette
+        );
+        assert_eq!(session.palette_file_name(0), before, "the copy on top, named as shared");
         assert!(l.import_file(Arc::clone(&session), "x.png".into(), vec![0x89, b'P', b'N', b'G'], 1).is_err());
         assert!(matches!(
             l.import_file(session, "x.psd".into(), b"8BPS".to_vec(), 1),
@@ -2448,7 +2465,7 @@ mod tests {
         ));
         assert_eq!(
             projects_import_endings(),
-            ["tsproj", "tsbrush", "tsbrushes", "abr", "otf", "ttf", "ttc", "psd", "psb"]
+            ["tsproj", "tsbrush", "tsbrushes", "abr", "palette", "otf", "ttf", "ttc", "psd", "psb"]
         );
         // damaged settings read as the defaults
         std::fs::write(dir.0.join(SETTINGS), b"{broken").unwrap();

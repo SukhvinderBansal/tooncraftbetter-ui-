@@ -432,9 +432,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * A file another app opened with this one or shared to it (a PSD): taken in as the projects
-     * screen's Import takes one picked file (under its progress sheet), the editor's project saved
-     * and let go of first, and the PSD's new project opened.
+     * A file another app opened with this one or shared to it (a project, PSD, brush, brush
+     * collection, palette, .abr or font): taken in as the projects screen's Import takes one picked
+     * file (under its progress sheet), the editor's project saved and let go of first, and a PSD's
+     * new project opened.
      */
     fun openShared(context: Context, uri: Uri) {
         val editing = !showingProjects

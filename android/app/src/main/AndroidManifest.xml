@@ -49,6 +49,52 @@
                 <data android:mimeType="application/photoshop" />
                 <data android:mimeType="application/psd" />
             </intent-filter>
+            <!-- projects, brushes, brush collections, palettes, .abr brushes and fonts opened with the
+                 app from another one or shared to it: the system has no type of its own for most of
+                 them, so they come as plain data (or as a zip, JSON or a font); what isn't one of
+                 them is told when it is taken in -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/x-tooncraft-project" />
+                <data android:mimeType="font/ttf" />
+                <data android:mimeType="font/otf" />
+                <data android:mimeType="font/collection" />
+                <data android:mimeType="font/sfnt" />
+                <data android:mimeType="application/x-font-ttf" />
+                <data android:mimeType="application/x-font-otf" />
+                <data android:mimeType="application/font-sfnt" />
+                <data android:mimeType="application/vnd.ms-opentype" />
+            </intent-filter>
+            <!-- the same files by their endings, where the system gives a file's path -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.tsproj" />
+                <data android:pathPattern=".*\\..*\\.tsproj" />
+                <data android:pathPattern=".*\\.tsbrush" />
+                <data android:pathPattern=".*\\..*\\.tsbrush" />
+                <data android:pathPattern=".*\\.tsbrushes" />
+                <data android:pathPattern=".*\\..*\\.tsbrushes" />
+                <data android:pathPattern=".*\\.palette" />
+                <data android:pathPattern=".*\\..*\\.palette" />
+                <data android:pathPattern=".*\\.abr" />
+                <data android:pathPattern=".*\\..*\\.abr" />
+                <data android:pathPattern=".*\\.ttf" />
+                <data android:pathPattern=".*\\.otf" />
+                <data android:pathPattern=".*\\.ttc" />
+            </intent-filter>
         </activity>
 
         <!-- hands exported project files to the share sheet -->

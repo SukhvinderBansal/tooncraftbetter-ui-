@@ -19,13 +19,21 @@
 //! input from the pointers ([`input`]), what the interface opens and closes and its slow frames
 //! ([`interface`]).
 
+pub mod device;
+pub(crate) mod gpu_memory;
 pub(crate) mod input;
 pub(crate) mod interface;
 pub mod notes;
 mod runs;
+pub(crate) mod settings_told;
 pub mod share;
+pub mod trail;
 pub(crate) mod work;
 
+pub use device::{
+    AxisRange, DisplayFacts, InputDeviceChange, InputDeviceFacts, display_changed, log_input_device,
+    log_input_device_removed, log_power_save, log_storage, log_thermal, set_free_space, tell_free_space,
+};
 pub use interface::slow_frame_ms;
 pub use notes::{Limit, RUN_MOST, log_note, note, note_warning, note_with, tell_left_out};
 pub use runs::{
@@ -33,6 +41,7 @@ pub use runs::{
     device_lines, gpu_start, log_app_closed, log_app_reopened, log_crash, log_device, run_end, tell_last_runs,
 };
 pub use share::{SHARED_LOG_FILE, share_log_failed, shared_log, shared_log_name, write_log_to_share, write_shared_log};
+pub use trail::{TRAIL_MOST, tell_trail, trail, trail_replacing};
 
 use std::fs::File;
 use std::io::Write;
@@ -179,17 +188,17 @@ pub fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
     let n = PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).saturating_add(1);
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("with no name");
-    let mut text = format!(
-        "panic: {info}
-on the thread {name:?} (panic {n} this run)"
-    );
+    let mut text = format!("panic: {info}\non the thread {name:?} (panic {n} this run)");
     if n <= PANICS_WITH_STACK {
-        text.push_str(&format!(
-            "
-the stack that led there:
-{}",
-            std::backtrace::Backtrace::force_capture()
-        ));
+        text.push_str(&format!("\nthe stack that led there:\n{}", std::backtrace::Backtrace::force_capture()));
+        let done = trail::trail_lines();
+        if !done.is_empty() {
+            text.push_str(&format!(
+                "\nthe last {} things done, the oldest first:\n  {}",
+                done.len(),
+                done.join("\n  ")
+            ));
+        }
     }
     text
 }
@@ -294,9 +303,11 @@ pub fn surface_said(got: &tooncraft_gpu::wgpu::CurrentSurfaceTexture) -> &'stati
 }
 
 /// How often the interface's thread is asked to answer, ms.
-pub const WATCH_LOOK_MS: u64 = 500;
+pub const WATCH_LOOK_MS: u64 = 50;
 /// How long it may keep the question waiting before that is told, ms.
-pub const WATCH_STALL_MS: u64 = 2000;
+pub const WATCH_STALL_MS: u64 = 250;
+/// Stalls in the log: the first thirty, then one a minute (five saved up).
+const STALLS: Limit = Limit { first: 30, every: std::time::Duration::from_secs(60), saved: 5 };
 
 /// What a look at the interface's thread found worth telling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -342,14 +353,11 @@ impl ThreadWatch {
     /// Writes what a look found to the log: a stall with `stack`, where the thread is (its frames,
     /// one a line), or how long it was gone.
     pub fn tell(&self, told: WatchTold, stack: String) {
-        match told {
-            WatchTold::Stalled { ms } => {
-                log::warn!(target: "interface", "the app's thread hasn't answered for {ms} ms; it is at:\n{stack}")
-            }
-            WatchTold::Answered { ms } => {
-                log::warn!(target: "interface", "the app's thread answered again after {ms} ms")
-            }
-        }
+        let line = match told {
+            WatchTold::Stalled { ms } => format!("the app's thread hasn't answered for {ms} ms; it is at:\n{stack}"),
+            WatchTold::Answered { ms } => format!("the app's thread answered again after {ms} ms"),
+        };
+        note_with(log::Level::Warn, "stall", STALLS, &line);
     }
 }
 
@@ -418,26 +426,9 @@ mod tests {
         assert!(joined.is_err());
         let text = TOLD.lock().take().unwrap();
         assert!(text.starts_with("panic: panicked at "), "{text}");
-        assert!(
-            text.contains(
-                ":
-the boom
-on the thread \"panic test\" (panic "
-            ),
-            "{text}"
-        );
-        assert!(
-            text.contains(
-                "
-the stack that led there:
-"
-            ),
-            "{text}"
-        );
-        let log = format!(
-            "14:03:07.250 ERROR tooncraft_core::applog: {text}
-"
-        );
+        assert!(text.contains(":\nthe boom\non the thread \"panic test\" (panic "), "{text}");
+        assert!(text.contains("\nthe stack that led there:\n"), "{text}");
+        let log = format!("14:03:07.250 ERROR tooncraft_core::applog: {text}\n");
         let end = run_end(Some(&log));
         assert!(end.starts_with("it crashed: panicked at ") && end.ends_with(": the boom"), "{end}");
     }
@@ -458,12 +449,12 @@ the stack that led there:
     fn a_stall_is_told_once_then_how_long_it_lasted() {
         let w = ThreadWatch::default();
         let answered = 10_000;
-        // looked at every half second while it doesn't answer: told once, at two seconds
+        // looked at each twentieth of a second while it doesn't answer: told once, at a quarter second
         let told: Vec<WatchTold> = (1..=12).filter_map(|i| w.look(answered + i * WATCH_LOOK_MS, answered)).collect();
         assert_eq!(told, [WatchTold::Stalled { ms: WATCH_STALL_MS }]);
         // it answers 6.2 s after its last answer: how long it was gone, then nothing
         assert_eq!(w.look(answered + 6_500, answered + 6_200), Some(WatchTold::Answered { ms: 6_200 }));
-        assert_eq!(w.look(answered + 7_000, answered + 6_600), None);
+        assert_eq!(w.look(answered + 6_700, answered + 6_600), None);
         // a second freeze is told again
         assert_eq!(w.look(answered + 8_700, answered + 6_600), Some(WatchTold::Stalled { ms: 2_100 }));
         // a hitch shorter than the bound isn't

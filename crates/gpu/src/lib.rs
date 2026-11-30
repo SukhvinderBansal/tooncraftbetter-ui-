@@ -1237,6 +1237,11 @@ impl Renderer {
         self.budget = bytes.max(1);
     }
 
+    /// The most bytes of layer textures it keeps.
+    pub fn layer_budget(&self) -> u64 {
+        self.budget
+    }
+
     /// The bytes of GPU memory its textures take now.
     pub fn texture_bytes(&self) -> TextureBytes {
         let layers = self.layers.values().map(|t| t.placement.bytes()).sum();

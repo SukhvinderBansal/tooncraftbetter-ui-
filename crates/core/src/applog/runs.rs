@@ -336,10 +336,16 @@ pub fn last_runs_lines(mut runs: Vec<RunExit>) -> Vec<String> {
         .collect()
 }
 
-/// A run's end in words: when, why, how much the app mattered then and the memory it held.
+/// A run's end in words: when, why (a signal that ended it named), how much the app mattered then
+/// and the memory it held.
 fn exit_words(run: &RunExit) -> String {
+    // a run a signal ended (reason 2) or that crashed in native code (5) has the signal as its status
+    let signal = match run.reason {
+        2 | 5 => signal_words(run.status).map_or_else(String::new, |s| format!(", {s}")),
+        _ => String::new(),
+    };
     let mut words = format!(
-        "{} {} UTC, {} (reason {}, status {}), {} (importance {}), holding {} MB ({} MB resident)",
+        "{} {} UTC, {} (reason {}, status {}{signal}), {} (importance {}), holding {} MB ({} MB resident)",
         date(run.at_ms),
         clock(run.at_ms),
         reason_words(run.reason),
@@ -356,6 +362,22 @@ fn exit_words(run: &RunExit) -> String {
         words.push_str(description);
     }
     words
+}
+
+/// A signal by its number, as Linux numbers them: its name and what it means.
+fn signal_words(signal: i32) -> Option<&'static str> {
+    Some(match signal {
+        3 => "SIGQUIT",
+        4 => "SIGILL, a bad instruction",
+        5 => "SIGTRAP, a trap (a check that failed)",
+        6 => "SIGABRT, aborted",
+        7 => "SIGBUS, a bad memory access",
+        8 => "SIGFPE, an arithmetic fault",
+        9 => "SIGKILL, killed",
+        11 => "SIGSEGV, a bad memory access",
+        15 => "SIGTERM, told to end",
+        _ => return None,
+    })
 }
 
 /// Android's reasons for a run's end (`ApplicationExitInfo.REASON_*`) in words.
@@ -574,6 +596,12 @@ mod tests {
             ]
         );
         assert_eq!(last_runs_lines(Vec::new()), ["the system knows of no run before"]);
+        // a native crash names the signal that ended it
+        let native = RunExit { reason: 5, status: 11, description: String::new(), trace: None, ..older.clone() };
+        let said = &last_runs_lines(vec![native])[0];
+        assert!(said.contains("(reason 5, status 11, SIGSEGV, a bad memory access)"), "{said}");
+        let killed = RunExit { reason: 2, status: 9, description: String::new(), trace: None, ..older.clone() };
+        assert!(last_runs_lines(vec![killed])[0].contains("(reason 2, status 9, SIGKILL, killed)"));
         // a long trace: its start, to a line's end, and how much more there was
         let long = RunExit { trace: Some("a line of a trace\n".repeat(10_000)), ..older };
         let line = &last_runs_lines(vec![long])[0];

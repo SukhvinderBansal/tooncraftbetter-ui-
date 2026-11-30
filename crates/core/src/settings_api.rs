@@ -938,6 +938,7 @@ impl Session {
     pub fn set_settings_folder(&self, path: String) {
         let dir = PathBuf::from(path);
         let kept = AppSettings::load(&dir);
+        crate::applog::settings_told::tell(&kept);
         self.with(|st| {
             st.editor.set_fill_settings(kept.fill);
             let x = kept.prefs.on(Pref::FlipCanvasX);

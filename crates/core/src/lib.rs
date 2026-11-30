@@ -875,6 +875,8 @@ pub(crate) struct Shared {
     drawn_opens: std::sync::atomic::AtomicU64,
     /// What the interface shows open, as last told (for the log).
     pub(crate) shown: Mutex<applog::interface::Shown>,
+    /// What the GPU holds, as last told (for the log).
+    pub(crate) gpu_memory: Mutex<applog::gpu_memory::GpuMemoryWatch>,
 }
 
 impl Shared {
@@ -885,6 +887,17 @@ impl Shared {
         let line = self.slow.lock().look(g.took, drawn, g);
         if let Some(line) = line {
             applog::note_with(log::Level::Warn, "slow frame", SLOW_FRAMES, &line);
+        }
+    }
+}
+
+impl Shared {
+    /// A frame drawn with `renderer` on `device`: what the GPU holds goes in the log at first and
+    /// as it changes (looked at once a second at most).
+    pub(crate) fn gpu_memory_look(&self, renderer: &Renderer, device: &wgpu::Device) {
+        let line = self.gpu_memory.lock().look(Instant::now(), || applog::gpu_memory::GpuMemory::of(renderer, device));
+        if let Some(line) = line {
+            applog::note_with(log::Level::Info, "gpu memory", applog::gpu_memory::GPU_MEMORY, &line);
         }
     }
 }
@@ -949,6 +962,7 @@ impl Session {
         let started = Instant::now();
         let commands = paint(&gathered, renderer, device, queue, target, size);
         self.shared.frame_took(&gathered, started.elapsed());
+        self.shared.gpu_memory_look(renderer, device);
         commands
     }
 }
@@ -1065,6 +1079,11 @@ impl Session {
                     None => why.clone(),
                 };
                 st.save_watch.failed(&why, &told);
+                let folder = st.file.as_ref().and_then(|f| f.parent()).map(std::path::Path::to_path_buf);
+                drop(st);
+                if let Some(folder) = folder {
+                    applog::tell_free_space(&folder, "as a save failed");
+                }
             }
         }
         saved
@@ -1441,6 +1460,7 @@ impl Session {
                 slow: Mutex::new(SlowFrames::default()),
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
                 shown: Mutex::new(applog::interface::Shown::default()),
+                gpu_memory: Mutex::new(applog::gpu_memory::GpuMemoryWatch::default()),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -2122,6 +2142,7 @@ impl Session {
     }
 
     pub fn go_to_frame(&self, frame: u32) {
+        applog::trail_replacing("frame", &format!("moved to frame {frame}"));
         self.edit(|e| e.go_to_frame(frame));
     }
 

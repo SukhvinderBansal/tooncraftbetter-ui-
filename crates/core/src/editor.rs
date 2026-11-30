@@ -1116,6 +1116,16 @@ impl Editor {
     /// pictures cost beside the project now counted, and the oldest steps let go of while the
     /// history holds more than its budget (the newest always kept).
     fn record_step(&mut self, mut before: Snapshot) {
+        crate::applog::trail(
+            "change",
+            &format!(
+                "at frame {}, row {}, with the {} (undo step {})",
+                self.frame,
+                self.layer + 1,
+                crate::applog::input::tool_name(self.tool),
+                self.history.len() + 1
+            ),
+        );
         // a step taken: the shape kept for Edit Shape is no longer the last stroke's
         self.shape_edit = None;
         before.held = before.project.pixel_bytes_beyond(&self.project);
@@ -1310,6 +1320,7 @@ impl Editor {
     // ---- undo ----
 
     pub fn undo(&mut self) -> bool {
+        crate::applog::trail("undo", &format!("asked for ({} steps to undo)", self.history.len()));
         self.cancel_stroke();
         self.shape_edit = None;
         // while cropping, the crop tool's steps first
@@ -1349,6 +1360,7 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> bool {
+        crate::applog::trail("redo", "asked for");
         self.cancel_stroke();
         self.shape_edit = None;
         if self.crop_redo() {
@@ -1442,6 +1454,7 @@ impl Editor {
             }
             self.tool_before = before;
             self.tool = tool;
+            crate::applog::trail("tool", &format!("the {} taken up", crate::applog::input::tool_name(tool)));
             // a Liquify session ends with the smudge tool (and one starts with it)
             self.liquify_settle();
             if tool == Tool::Path {
@@ -4541,6 +4554,11 @@ impl Editor {
     /// Plays from the current frame, or pauses, at time `now` (seconds).
     pub fn play_pause(&mut self, now: f64) {
         self.end_stroke();
+        let at = self.frame;
+        crate::applog::trail(
+            "playback",
+            &format!("{} at frame {at}", if self.player.is_playing() { "paused" } else { "played" }),
+        );
         if self.player.is_playing() {
             self.player.pause();
             self.clear_secondary();

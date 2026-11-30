@@ -183,6 +183,7 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);
         shared.frame_took(&gathered, started.elapsed());
+        shared.gpu_memory_look(r, &gpu.device);
         if !drew {
             drew = true;
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));

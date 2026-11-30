@@ -759,6 +759,63 @@ pub fn scroll_within(scroll: f32, content: f32, visible: f32) -> f32 {
     if scroll.is_finite() { scroll.clamp(0.0, most) } else { 0.0 }
 }
 
+/// A list let go while moving glides on (as every scrolling list does on the reference), its speed
+/// falling to this share of itself each millisecond (a scroll view's usual slowing), until it is
+/// slower than [`FLING_STOP`] units a second.
+pub const FLING_DECAY: f32 = 0.998;
+pub const FLING_STOP: f32 = 20.0;
+/// A drag's speed at its release is how far it went over its last stretch this long (seconds);
+/// none when it was held still that long before letting go.
+pub const FLING_WINDOW: f64 = 0.1;
+/// The fastest a glide starts (units a second).
+pub const FLING_MOST: f32 = 8000.0;
+
+/// How fast a drag was going as it was let go, from its `times` (seconds, by any clock) and the
+/// `offsets` it had scrolled by then (units, one for each time; the last the release), in units a
+/// second: 0 for a drag held still before letting go or too short to tell.
+#[uniffi::export]
+pub fn fling_velocity(times: Vec<f64>, offsets: Vec<f32>) -> f32 {
+    let samples: Vec<(f64, f32)> =
+        times.into_iter().zip(offsets).filter(|(t, x)| t.is_finite() && x.is_finite()).collect();
+    let Some(&(end, last)) = samples.last() else { return 0.0 };
+    // held still for the whole stretch before the release: no glide
+    let still_since = samples.iter().rev().take_while(|&&(_, x)| x == last).last().map_or(end, |&(t, _)| t);
+    if end - still_since >= FLING_WINDOW {
+        return 0.0;
+    }
+    // from the first sample of the last stretch (the one before it, where the stretch has one)
+    let from = samples.iter().position(|&(t, _)| end - t <= FLING_WINDOW).unwrap_or(0);
+    let from = if from + 1 >= samples.len() { from.saturating_sub(1) } else { from };
+    let Some(&(start, first)) = samples.get(from) else { return 0.0 };
+    let dt = end - start;
+    if dt < 0.005 {
+        return 0.0;
+    }
+    let v = ((last - first) as f64 / dt) as f32;
+    if v.is_finite() { v.clamp(-FLING_MOST, FLING_MOST) } else { 0.0 }
+}
+
+/// One step of a glide going `velocity` units a second, `dt` seconds on: how far it goes in that
+/// time, and its speed after (0 once it has stopped).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct FlingStep {
+    pub distance: f32,
+    pub velocity: f32,
+}
+
+#[uniffi::export]
+pub fn fling_step(velocity: f32, dt: f32) -> FlingStep {
+    if !(velocity.is_finite() && dt.is_finite()) || velocity.abs() < FLING_STOP {
+        return FlingStep { distance: 0.0, velocity: 0.0 };
+    }
+    let dt = dt.clamp(0.0, 0.1);
+    let ln = FLING_DECAY.ln() * 1000.0;
+    let kept = (ln * dt).exp();
+    let distance = velocity * (kept - 1.0) / ln;
+    let after = velocity * kept;
+    FlingStep { distance, velocity: if after.abs() < FLING_STOP { 0.0 } else { after } }
+}
+
 /// The timeline's rows scrolled up and down: `rows` rows (the paper's among them) and keyframe
 /// mode's `key_rows` property rows in a `visible` height (past the cap the rows' area scrolls).
 #[uniffi::export]
@@ -1447,6 +1504,60 @@ pub fn row_markers(locked: bool, alpha_lock: bool, fill_reference: bool, eye_x: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_let_go_while_moving_glides_on_and_slows_to_a_stop_as_a_scroll_view_does() {
+        use super::{FLING_MOST, FLING_STOP, fling_step, fling_velocity};
+        // a steady drag of 1500 units a second, sampled at 120 Hz: that speed at the release
+        let times: Vec<f64> = (0..30).map(|i| f64::from(i) / 120.0).collect();
+        let offsets: Vec<f32> = times.iter().map(|&t| 1500.0 * t as f32).collect();
+        let v = fling_velocity(times.clone(), offsets.clone());
+        assert!((v - 1500.0).abs() < 1.0, "{v}");
+        // the other way: negative
+        let back: Vec<f32> = offsets.iter().map(|x| -x).collect();
+        assert!((fling_velocity(times.clone(), back) + 1500.0).abs() < 1.0);
+        // held still for a tenth of a second before letting go: no glide
+        let mut held_t = times.clone();
+        let mut held_x = offsets.clone();
+        let (t_end, x_end) = (held_t[29], held_x[29]);
+        held_t.extend([t_end + 0.05, t_end + 0.12]);
+        held_x.extend([x_end, x_end]);
+        assert_eq!(fling_velocity(held_t, held_x), 0.0);
+        // too short to tell, nothing, bad numbers
+        assert_eq!(fling_velocity(vec![0.0], vec![3.0]), 0.0);
+        assert_eq!(fling_velocity(Vec::new(), Vec::new()), 0.0);
+        assert_eq!(fling_velocity(vec![0.0, 0.001], vec![0.0, 50.0]), 0.0);
+        assert_eq!(fling_velocity(vec![0.0, f64::NAN, 0.05], vec![0.0, 1.0, f32::INFINITY]), 0.0);
+        // a flick faster than the most starts at the most
+        assert_eq!(fling_velocity(vec![0.0, 0.01], vec![0.0, 1000.0]), FLING_MOST);
+
+        // gliding from 1500 at 60 frames a second: half a unit per unit a second all told (the
+        // speed falling to 0.998 of itself each millisecond), slower each frame, stopped within 3 s
+        let (mut v, mut went, mut frames, mut last_step) = (1500.0f32, 0.0f32, 0, f32::MAX);
+        while v != 0.0 {
+            let s = fling_step(v, 1.0 / 60.0);
+            assert!(s.distance > 0.0 && s.distance < last_step, "slows: {s:?}");
+            last_step = s.distance;
+            went += s.distance;
+            v = s.velocity;
+            frames += 1;
+            assert!(frames < 180, "still going after 3 s");
+        }
+        assert!((went - 1500.0 * 0.4995).abs() < 15.0, "{went}");
+        // the frame rate doesn't change how far it goes
+        let (mut v, mut far) = (1500.0f32, 0.0f32);
+        while v != 0.0 {
+            let s = fling_step(v, 1.0 / 120.0);
+            far += s.distance;
+            v = s.velocity;
+        }
+        assert!((far - went).abs() < 5.0, "{far} {went}");
+        // too slow to glide; bad numbers; a long pause between frames taken as a tenth of a second
+        assert_eq!(fling_step(FLING_STOP - 1.0, 0.016).velocity, 0.0);
+        assert_eq!(fling_step(f32::NAN, 0.016), super::FlingStep { distance: 0.0, velocity: 0.0 });
+        let long = fling_step(-1000.0, 5.0);
+        assert!(long.distance < 0.0 && long.distance > -100.0, "{long:?}");
+    }
+
     #[test]
     fn the_rulers_numbers_go_to_whole_seconds_on_narrow_frames_and_never_crowd() {
         use super::{DISCRETE_FRAME_WIDTH, MIN_FRAME_WIDTH, ruler_label_stride, ruler_marks};

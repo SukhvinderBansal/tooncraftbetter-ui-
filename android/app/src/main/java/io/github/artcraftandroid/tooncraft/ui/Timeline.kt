@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -186,6 +187,9 @@ fun Timeline(
     val rowsTop = rulerTop + rulerH
     val bottomTop = top + height - z.timelineBottom
     var scroll by remember { mutableFloatStateOf(0f) }
+    // the frames glide on sideways after a drag let go while moving (a press stops them)
+    val glideScope = rememberCoroutineScope()
+    val glide = remember { Glide() }
     // the rows' area scrolls up and down once they don't fit (past the cap)
     var vscroll by remember { mutableFloatStateOf(0f) }
     val thumbs = remember { Thumbs() }
@@ -322,6 +326,9 @@ fun Timeline(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val u = density
+                    glide.stop()
+                    val speed = DragSpeed()
+                    val glideOn = { glide.start(glideScope, speed.velocity()) { d -> scroll = (scroll + d).coerceAtLeast(0f) } }
                     if (down.position.y / u < latestRulerH) {
                         // the ruler: a tap reaches the play cursor (its menu), a marker (its info) or
                         // a frame (the core goes there); a drag scrolls
@@ -330,7 +337,9 @@ fun Timeline(
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                             val dx = change.position.x - change.previousPosition.x
                             change.consume()
+                            speed.moved(change.uptimeMillis, -dx / u)
                             if (!change.pressed) {
+                                if (moved >= 10f * u) glideOn()
                                 if (moved < 10f * u) {
                                     val x = down.position.x / u
                                     when (val tap = s.rulerTap(x, down.position.y / u, latestFrameWidth, scroll, latestCellsWidth, latestWidths)) {
@@ -404,10 +413,12 @@ fun Timeline(
                                 val dx = (change.position.x - change.previousPosition.x) / u
                                 scroll = (scroll - dx).coerceAtLeast(0f)
                                 scrollRows(-(change.position.y - change.previousPosition.y) / u)
+                                speed.moved(change.uptimeMillis, -dx)
                             }
                             gridClock = nowSeconds()
                             if (!change.pressed) {
                                 ended = true
+                                if (scrolling) glideOn()
                                 val menu = s.gridRelease(nowSeconds())
                                 gridPointer = null
                                 gridClock = nowSeconds()

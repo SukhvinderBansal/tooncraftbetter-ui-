@@ -6,7 +6,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
@@ -18,8 +21,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -31,6 +36,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -44,9 +50,14 @@ import io.github.artcraftandroid.tooncraft.core.ProjectsColours
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.Theme
 import io.github.artcraftandroid.tooncraft.core.chromeSizes
+import io.github.artcraftandroid.tooncraft.core.flingStep
+import io.github.artcraftandroid.tooncraft.core.flingVelocity
 import io.github.artcraftandroid.tooncraft.core.iconShapes
 import io.github.artcraftandroid.tooncraft.core.projectsColoursFor
 import io.github.artcraftandroid.tooncraft.core.themeFor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * The core's sizes, read once; the colours of the theme Settings picks, as Compose state, so what
@@ -149,6 +160,57 @@ fun At(x: Float, y: Float, w: Float, h: Float, content: @Composable () -> Unit) 
 }
 
 /**
+ * A drag's movement as it goes (units, positive up or left), to tell how fast it was going when let
+ * go: the core works that out from its last stretch.
+ */
+class DragSpeed {
+    private val times = ArrayList<Double>()
+    private val offsets = ArrayList<Float>()
+    private var total = 0f
+
+    fun moved(uptimeMillis: Long, by: Float) {
+        total += by
+        times += uptimeMillis / 1000.0
+        offsets += total
+        if (times.size > 64) {
+            times.removeAt(0)
+            offsets.removeAt(0)
+        }
+    }
+
+    /** Units a second as it was let go (0 if it was held still first). */
+    fun velocity(): Float = flingVelocity(times, offsets)
+}
+
+/** A list gliding on after a drag let go while moving, as the core's steps say; a press stops it. */
+class Glide {
+    private var job: Job? = null
+
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    /** Glides from [velocity] (units a second), each frame's distance handed to [onStep], until it stops. */
+    fun start(scope: CoroutineScope, velocity: Float, onStep: (Float) -> Unit) {
+        stop()
+        if (velocity == 0f) return
+        job = scope.launch {
+            var v = velocity
+            var last = withFrameNanos { it }
+            while (v != 0f) {
+                withFrameNanos { now ->
+                    val step = flingStep(v, (now - last) / 1e9f)
+                    last = now
+                    onStep(step.distance)
+                    v = step.velocity
+                }
+            }
+        }
+    }
+}
+
+/**
  * The scrolling window round a control: whether it has more than it shows, and how to scroll it by
  * a number of units (positive up). A slider hands it a drag that goes up or down.
  */
@@ -167,11 +229,30 @@ val LocalPanelScroll = staticCompositionLocalOf<PanelScroll?> { null }
 fun Window(x: Float, y: Float, w: Float, h: Float, onScroll: ((Float) -> Unit)? = null, canScroll: Boolean = true, content: @Composable () -> Unit) {
     var m = Modifier.offset(x.dp, y.dp).size(w.coerceAtLeast(0f).dp, h.coerceAtLeast(0f).dp).clipToBounds()
     val latest by rememberUpdatedState(onScroll)
+    val scope = rememberCoroutineScope()
+    val glide = remember { Glide() }
     if (onScroll != null) {
+        // a drag up or down scrolls, then glides on once let go while moving; a press stops a glide
         m = m.pointerInput(Unit) {
-            detectVerticalDragGestures { change, dy ->
-                change.consume()
-                latest?.invoke(-dy / density)
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                glide.stop()
+                val speed = DragSpeed()
+                val started = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                    change.consume()
+                    latest?.invoke(-over / density)
+                    speed.moved(change.uptimeMillis, -over / density)
+                } ?: return@awaitEachGesture
+                val ended = verticalDrag(started.id) { change ->
+                    val dy = change.positionChange().y
+                    change.consume()
+                    latest?.invoke(-dy / density)
+                    speed.moved(change.uptimeMillis, -dy / density)
+                }
+                if (ended) {
+                    currentEvent.changes.firstOrNull()?.let { speed.moved(it.uptimeMillis, 0f) }
+                    glide.start(scope, speed.velocity()) { d -> latest?.invoke(d) }
+                }
             }
         }
     }

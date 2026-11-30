@@ -26,6 +26,7 @@ import io.github.artcraftandroid.tooncraft.core.CollectionAction
 import io.github.artcraftandroid.tooncraft.core.LibraryAdd
 import io.github.artcraftandroid.tooncraft.core.SharedFile
 import io.github.artcraftandroid.tooncraft.core.brushActionIcon
+import io.github.artcraftandroid.tooncraft.core.brushListReveal
 import io.github.artcraftandroid.tooncraft.core.brushActionLabel
 import io.github.artcraftandroid.tooncraft.core.collectionActionIcon
 import io.github.artcraftandroid.tooncraft.core.collectionActionLabel
@@ -70,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -267,45 +269,65 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     }
     val editTop = bottom - Z.editButtonInset - Z.editButtonHeight
     val density = LocalDensity.current.density
-    view.brushes.forEachIndexed { i, b ->
-        val y = listTop + i * Z.brushCellHeight
-        if (y + Z.brushCellHeight > editTop - 7f) return@forEachIndexed
-        val x = left + Z.brushCellX
-        val on = view.selected == i.toUInt()
-        val key = view.shown to i.toUInt()
-        val kept = BrushPictures.previews[key]?.takeIf { it.first == b.version }?.second
-        val preview = kept ?: s.brushPreview(view.shown, i.toUInt(), (Z.brushCellWidth * density).toInt().toUInt(), (Z.brushCellHeight * density).toInt().toUInt())
-            ?.image()?.also { BrushPictures.previews[key] = b.version to it }
-        Box(
-            Modifier.offset(x.dp, y.dp).size(Z.brushCellWidth.dp, Z.brushCellHeight.dp)
-                .background(if (on) BrushColours.selectedCell else Color.Transparent, RoundedCornerShape(8.dp))
-                .combinedClickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+    // the brush column scrolls when the collection is longer than it; a collection shown anew opens
+    // on the brush the tool holds
+    val columnHeight = maxOf(editTop - 7f - listTop, 0f)
+    val listScroll = rememberScrollState()
+    var listFor by remember { mutableStateOf<UInt?>(null) }
+    LaunchedEffect(view.shown, view.selected, columnHeight) {
+        val from = if (listFor == view.shown) listScroll.value / density else 0f
+        val to = view.selected?.let { brushListReveal(view.brushes.size.toUInt(), columnHeight, from, it) } ?: from
+        listFor = view.shown
+        listScroll.scrollTo((to * density).toInt())
+    }
+    Box(
+        Modifier.offset((left + Z.brushCellX).dp, listTop.dp).size(Z.brushCellWidth.dp, columnHeight.dp).clipToBounds()
+            .verticalScroll(listScroll),
+    ) {
+        Box(Modifier.size(Z.brushCellWidth.dp, (view.brushes.size * Z.brushCellHeight).dp)) {
+            view.brushes.forEachIndexed { i, b ->
+                // the cell's place in the column
+                val y = i * Z.brushCellHeight
+                val x = 0f
+                val on = view.selected == i.toUInt()
+                val key = view.shown to i.toUInt()
+                val kept = BrushPictures.previews[key]?.takeIf { it.first == b.version }?.second
+                val preview = kept ?: s.brushPreview(view.shown, i.toUInt(), (Z.brushCellWidth * density).toInt().toUInt(), (Z.brushCellHeight * density).toInt().toUInt())
+                    ?.image()?.also { BrushPictures.previews[key] = b.version to it }
+                Box(
+                    Modifier.offset(x.dp, y.dp).size(Z.brushCellWidth.dp, Z.brushCellHeight.dp)
+                        .background(if (on) BrushColours.selectedCell else Color.Transparent, RoundedCornerShape(8.dp))
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            // a second tap on the chosen brush opens its menu
+                            if (s.pickBrush(i.toUInt())) {
+                                // its menu's arrow at the cell's place on the screen
+                                val screenY = listTop + y - listScroll.value / density
+                                brushMenu = Triple(view.shown, i.toUInt(), Offset(left + Z.brushCellX + Z.brushCellWidth - 4f, screenY + Z.brushCellHeight / 2f))
+                            }
+                            vm.changed()
+                        },
                 ) {
-                    // a second tap on the chosen brush opens its menu
-                    if (s.pickBrush(i.toUInt())) {
-                        brushMenu = Triple(view.shown, i.toUInt(), Offset(x + Z.brushCellWidth - 4f, y + Z.brushCellHeight / 2f))
+                    // drawn in white; in the theme's ink
+                    if (preview != null) {
+                        Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = ColorFilter.tint(rgb(t.ink), androidx.compose.ui.graphics.BlendMode.Modulate))
                     }
-                    vm.changed()
-                },
-        ) {
-            // drawn in white; in the theme's ink
-            if (preview != null) {
-                Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = ColorFilter.tint(rgb(t.ink), androidx.compose.ui.graphics.BlendMode.Modulate))
-            }
-        }
-        val renaming = renamingBrush?.takeIf { it.first == view.shown && it.second == i.toUInt() }
-        LeftAt(x + Z.brushNameX, y + Z.brushNameY - 10f, Z.brushCellWidth - 2 * Z.brushNameX, 20f) {
-            val colour = if (on) BrushColours.selectedName else BrushColours.libraryText
-            if (renaming != null) {
-                InPlaceName(renaming.third, Z.brushNameSize, colour, onChange = { renamingBrush = Triple(view.shown, i.toUInt(), it) }) {
-                    s.renameBrush(view.shown, i.toUInt(), renaming.third)
-                    renamingBrush = null
-                    vm.changed()
                 }
-            } else {
-                T(b.name, Z.brushNameSize, colour, FontWeight.Medium)
+                val renaming = renamingBrush?.takeIf { it.first == view.shown && it.second == i.toUInt() }
+                LeftAt(x + Z.brushNameX, y + Z.brushNameY - 10f, Z.brushCellWidth - 2 * Z.brushNameX, 20f) {
+                    val colour = if (on) BrushColours.selectedName else BrushColours.libraryText
+                    if (renaming != null) {
+                        InPlaceName(renaming.third, Z.brushNameSize, colour, onChange = { renamingBrush = Triple(view.shown, i.toUInt(), it) }) {
+                            s.renameBrush(view.shown, i.toUInt(), renaming.third)
+                            renamingBrush = null
+                            vm.changed()
+                        }
+                    } else {
+                        T(b.name, Z.brushNameSize, colour, FontWeight.Medium)
+                    }
+                }
             }
         }
     }

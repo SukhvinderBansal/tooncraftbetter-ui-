@@ -25,6 +25,10 @@ pub struct BrushUi {
     pictures: HashMap<(String, u32), TextureHandle>,
     scratch: Option<(u64, TextureHandle)>,
     scratch_down: bool,
+    /// The library's brush column's scroll, and the collection and brush it was opened on (a new
+    /// one scrolls to show the brush the tool holds).
+    list_scroll: f32,
+    list_for: Option<(u32, Option<u32>)>,
     /// The options column's and the textures sheet's scroll, and the tab they belong to.
     scroll: f32,
     scroll_tab: Option<EditorTab>,
@@ -274,11 +278,40 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
     );
     let cells_clip = Rect::from_min_max(pos2(left + s.brush_cell_x, list_top), pos2(card.right(), edit.top() - 7.0));
     let pc = p.with_clip_rect(cells_clip);
+    // the column scrolls (the wheel, or a drag on its cells) when the collection is longer than it;
+    // a collection shown anew opens on the brush the tool holds
+    let count = view.brushes.len() as u32;
+    let visible = cells_clip.height();
+    if st.list_for != Some((view.shown, view.selected)) {
+        if st.list_for.map(|(c, _)| c) != Some(view.shown) {
+            st.list_scroll = 0.0;
+        }
+        st.list_scroll = match view.selected {
+            Some(i) => tooncraft_core::brush_list_reveal(count, visible, st.list_scroll, i),
+            None => st.list_scroll,
+        };
+        st.list_for = Some((view.shown, view.selected));
+    }
+    if ui.rect_contains_pointer(cells_clip) {
+        st.list_scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    st.list_scroll = tooncraft_core::brush_list_scroll(count, visible, st.list_scroll);
+    let cell_area = |r: Rect, id: &str| -> egui::Response {
+        egui::Area::new(ui.scope_id().with(id))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click_and_drag()))
+            .inner
+    };
     for (i, b) in view.brushes.iter().enumerate() {
         let cell = Rect::from_min_size(
-            pos2(left + s.brush_cell_x, list_top + i as f32 * s.brush_cell_height),
+            pos2(left + s.brush_cell_x, list_top + i as f32 * s.brush_cell_height - st.list_scroll),
             vec2(s.brush_cell_width, s.brush_cell_height),
         );
+        if !cell.intersects(cells_clip) {
+            continue;
+        }
         let on = view.selected == Some(i as u32);
         if on {
             pc.rect_filled(cell.shrink2(vec2(0.0, 0.25)), 8, c(theme().chosen));
@@ -338,8 +371,12 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             let badge = Rect::from_min_size(pos2(cell.right() - 28.0, cell.top() + 4.0), vec2(24.0, 24.0));
             icons::draw_on(&pc, badge, Icon::CollectionVector, c(theme().foreground), fill);
         }
-        if cell.bottom() <= cells_clip.bottom() {
-            let response = area(cell, &format!("brush cell {i}"));
+        {
+            let response = cell_area(cell.intersect(cells_clip), &format!("brush cell {i}"));
+            if response.dragged() {
+                st.list_scroll =
+                    tooncraft_core::brush_list_scroll(count, visible, st.list_scroll - response.drag_delta().y);
+            }
             if response.secondary_clicked() || response.long_touched() {
                 st.brush_menu = Some((view.shown, i as u32, pos2(cell.right() - 4.0, cell.center().y)));
             } else if response.clicked() && session.pick_brush(i as u32) {

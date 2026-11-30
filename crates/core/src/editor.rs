@@ -2308,6 +2308,13 @@ impl Editor {
         self.reset_on_pause = on;
     }
 
+    /// Whether the open clip's paper `clip` shows on the canvas: when visible, and a symbol's clip
+    /// edited on its own only with Include in Symbols on (as it shows inside the symbol); a scene's
+    /// always.
+    pub(crate) fn paper_shown(&self, clip: &tooncraft_engine::project::Clip) -> bool {
+        clip.background_visible && (self.open_symbol().is_none() || clip.background_in_symbols)
+    }
+
     /// The colour the canvas view shows at screen point `at`: the paper and the visible rows'
     /// drawings (not the onion skin) on the page; off it the surround, with whatever of the layers
     /// reaches past the page over it; white on the page where nothing shows.
@@ -2319,7 +2326,7 @@ impl Editor {
         let under = if !on_page {
             let s = Rgba::from_rgb_hex(self.surround());
             [s.r, s.g, s.b, 1.0]
-        } else if clip.background_visible {
+        } else if self.paper_shown(clip) {
             let c = clip.paper_colour_at(self.frame);
             [c.r, c.g, c.b, 1.0]
         } else {
@@ -3101,8 +3108,7 @@ impl Editor {
                     out.push((how.under(row, d, l), (row.opacity * l.opacity).clamp(0.0, 1.0)));
                 }
             }
-            let paper =
-                if clip.background_visible { clip.paper_colour_at(frame).premultiplied_bytes() } else { [0; 4] };
+            let paper = if self.paper_shown(clip) { clip.paper_colour_at(frame).premultiplied_bytes() } else { [0; 4] };
             return (out, paper, false);
         }
         let own = current.and_then(|d| d.layers.iter().find(|l| l.id == target));
@@ -4822,7 +4828,7 @@ impl Editor {
             |g, op| effected(g.id, op, g.blend.mode()),
         );
         layers.extend(rows);
-        let paper = clip.background_visible.then(|| clip.paper_colour_at(frame)).map(|c| [c.r, c.g, c.b]);
+        let paper = self.paper_shown(clip).then(|| clip.paper_colour_at(frame)).map(|c| [c.r, c.g, c.b]);
         let selection = self.selection_shown().map(|(mask, strength)| FrameSelection {
             id: selection::MASK_ID,
             pixels: mask,
@@ -5331,6 +5337,28 @@ mod tests {
         e.project.symbols[0].clip.background_infinite = false;
         e.forget_symbol_pictures();
         assert!(!fills(&mut e));
+    }
+
+    #[test]
+    fn a_symbols_clip_edited_on_its_own_shows_its_paper_only_once_included() {
+        let mut e = editor();
+        scribble(&mut e);
+        let id = e.current_drawing_id().unwrap();
+        assert!(e.create_symbol_from_drawing(0, id));
+        // Edit Clip: its paper (white, infinite, visible) not drawn while not included
+        assert!(e.edit_clip(0));
+        assert!(e.open_symbol().is_some());
+        let clip = e.clip().unwrap();
+        assert!(clip.background_visible && clip.background_infinite && !clip.background_in_symbols);
+        assert_eq!(e.render_frame().paper, None);
+        // Include in Symbols: drawn, filling the view
+        e.clip_mut().unwrap().background_in_symbols = true;
+        let f = e.render_frame();
+        assert_eq!((f.paper, f.paper_infinite), (Some([1.0, 1.0, 1.0]), true));
+        // a scene's paper shows whatever its switch
+        let mut e = editor();
+        assert!(!e.clip().unwrap().background_in_symbols);
+        assert!(e.render_frame().paper.is_some());
     }
 
     #[test]

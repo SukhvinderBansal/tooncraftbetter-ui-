@@ -344,6 +344,27 @@ pub fn symbol_thumbnail_at(project: &Project, id: crate::project::Id, frame: u32
     Some((w, h, write::render_frame_on(&shown, &project.file, size, frame, w, h)))
 }
 
+/// Symbol clip `id`'s frame `frame` (from 1) as straight RGBA, at the least size of its own shape
+/// that covers `width` × `height` pixels (for a picture cut to those): a small picture costs what
+/// it shows, not what the file's thumbnail size would.
+pub fn symbol_thumbnail_covering(
+    project: &Project,
+    id: crate::project::Id,
+    frame: u32,
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let s = project.symbol(id)?;
+    let size = (s.width.max(1), s.height.max(1));
+    let (want_w, want_h) = (width.clamp(1, 4096), height.clamp(1, 4096));
+    let scale = (f64::from(want_w) / f64::from(size.0)).max(f64::from(want_h) / f64::from(size.1));
+    let w = ((f64::from(size.0) * scale).ceil() as u32).max(want_w).min(8192);
+    let h = ((f64::from(size.1) * scale).ceil() as u32).max(want_h).min(8192);
+    let frame = frame.max(1);
+    let shown = project.with_symbols_at(&s.clip, frame, size);
+    Some((w, h, write::render_frame_on(&shown, &project.file, size, frame, w, h)))
+}
+
 /// Frame `frame` of `clip` of `project` as straight RGBA, `w` × `h` pixels (for tests).
 #[cfg(test)]
 pub(crate) fn write_render(project: &Project, clip: &crate::project::Clip, frame: u32, w: u32, h: u32) -> Vec<u8> {

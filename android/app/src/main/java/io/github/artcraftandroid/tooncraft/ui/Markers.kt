@@ -286,6 +286,9 @@ fun MarkerPickerPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w
         }
     }
     val list = remember(vm.version, search) { s.markerPickerMatching(search) }
+    // the cells' pictures change with the symbol's clip alone: not with each frame played, a pick
+    // or an edit elsewhere (each picture draws the clip, so they're made again only then)
+    val pictures = remember(vm.version) { s.markerPickerVersion() }
     val gridTop = top + pj.gridTop - z.pickerInsetTop
     val cells = remember(list.size, width) { markerPickerCells(list.size.toUInt(), width) }
     val full = markerPickerHeight(list.size.toUInt(), width)
@@ -293,8 +296,8 @@ fun MarkerPickerPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w
         Box(Modifier.size(width.dp, full.dp)) {
             list.zip(cells).forEach { (m, cell) ->
                 val pic = cell.picture
-                val picture = remember(vm.version, m.index) {
-                    val px = (pic.width * 2f).toUInt()
+                val px = (pic.width * 2f).toUInt()
+                val picture = remember(pictures, m.index, px) {
                     s.markerThumbnail(m.index, px, px)?.let { th ->
                         val bmp = Bitmap.createBitmap(th.width.toInt(), th.height.toInt(), Bitmap.Config.ARGB_8888)
                         bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(th.pixels))

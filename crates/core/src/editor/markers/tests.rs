@@ -159,3 +159,167 @@ fn the_ruler_strip_follows_the_scenes_markers() {
     assert_eq!((strip[1].pill.x, strip[1].pill.right()), (401.0, 641.0));
     assert_eq!(strip[1].index, 1);
 }
+
+/// A `w` × `h` project whose one row holds a symbol of `n` one-frame drawings (the mouths a face's
+/// symbol swaps between: a block of its own on each), a marker on each, the symbol layer selected
+/// for 48 frames.
+fn mouths(w: u32, h: u32, n: u32) -> Editor {
+    let mut p = Project::new("m", w, h, 24);
+    p.scenes[0].layers[0].drawings[0].length = 48;
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 1200.0, height: 800.0, density: 1.0, insets: [0.0; 4] });
+    assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
+    let drawings: Vec<_> = (0..n)
+        .map(|k| {
+            let mut d = e.project.new_drawing(k + 1, 1);
+            paint(&mut d, k);
+            d
+        })
+        .collect();
+    let s = &mut e.project.symbols[0];
+    s.clip.layers[0].drawings = drawings;
+    s.clip.markers = (1..=n).map(|f| FrameMarker { comment: format!("mouth {f}"), ..FrameMarker::at(f) }).collect();
+    e
+}
+
+/// Paints mouth `k` on drawing `d`: a black block, lower and wider for each next one.
+fn paint(d: &mut tooncraft_engine::project::Drawing, k: u32) {
+    let px = &mut d.layers[0].pixels;
+    let (w, h) = (px.width(), px.height());
+    let (bw, bh) = (w / 4 + k * w / 40, h / 10 + k * h / 60);
+    let (x, y) = ((w - bw) / 2, h / 2 + k * h / 50);
+    px.paste(x as i32, y as i32, bw, bh, &[0, 0, 0, 255].repeat((bw * bh) as usize));
+}
+
+/// The picker as the interfaces keep it: each cell's picture by marker, with the version it was
+/// made at, and how many were made.
+#[derive(Default)]
+struct Cells {
+    made: usize,
+    pictures: std::collections::HashMap<u32, (u64, crate::Thumbnail)>,
+}
+
+impl Cells {
+    /// One frame of the picker showing: a cell's picture made again where the version moved on.
+    fn show(&mut self, e: &Editor) {
+        let v = e.marker_picker_version();
+        for m in e.marker_picker() {
+            if self.pictures.get(&m.index).is_none_or(|(at, _)| *at != v) {
+                self.pictures.insert(m.index, (v, e.marker_thumbnail(m.index, 151, 151).unwrap()));
+                self.made += 1;
+            }
+        }
+    }
+
+    fn pixels(&self, index: u32) -> Vec<u8> {
+        self.pictures[&index].1.pixels.clone()
+    }
+}
+
+#[test]
+fn the_pickers_pictures_are_made_again_only_when_the_symbols_clip_changes() {
+    let mut e = mouths(400, 300, 6);
+    assert_eq!(e.marker_picker().len(), 6);
+    let mut cells = Cells::default();
+    cells.show(&e);
+    assert_eq!(cells.made, 6);
+    // each frame played, as the interfaces draw while it plays: the scene's revision moves on each
+    // frame (what the pictures were keyed on), the symbol's clip doesn't
+    let revision = e.revision();
+    e.play_pause(0.0);
+    for f in 1..=48 {
+        e.tick(f64::from(f) / 24.0);
+        cells.show(&e);
+    }
+    e.play_pause(2.0);
+    assert_ne!(e.revision(), revision);
+    for f in [1, 30, 48, 12] {
+        e.go_to_frame(f);
+        cells.show(&e);
+    }
+    assert_eq!(cells.made, 6, "playback and frames gone to make no picture again");
+    // a pick keys the symbol layer's Time in the scene, and its undo takes it back: no picture
+    e.go_to_frame(1);
+    assert!(e.pick_marker(2));
+    cells.show(&e);
+    assert!(e.undo());
+    cells.show(&e);
+    assert_eq!(cells.made, 6, "picks and undos outside the clip make none");
+    // a mouth painted again inside the symbol: all made again, its own showing the change
+    let before = cells.pixels(3);
+    let d = &mut e.project.symbols[0].clip.layers[0].drawings[3];
+    d.layers[0].pixels.paste(0, 0, 400, 150, &[255, 0, 0, 255].repeat(400 * 150));
+    cells.show(&e);
+    assert_eq!(cells.made, 12);
+    assert_ne!(cells.pixels(3), before);
+    // a marker moved to another frame, the clip's row hidden, the symbol's size: each again
+    e.project.symbols[0].clip.markers[0].start = 2;
+    cells.show(&e);
+    assert_eq!(cells.made, 18);
+    assert_eq!(cells.pixels(0), cells.pixels(1), "marker 1 now shows mouth 2, as marker 2 does");
+    e.project.symbols[0].clip.layers[0].visible = false;
+    cells.show(&e);
+    assert_eq!(cells.made, 24);
+    e.project.symbols[0].width = 200;
+    cells.show(&e);
+    assert_eq!(cells.made, 30);
+    // no symbol layer selected: none, and no version
+    e.project.scenes[0].layers[0].drawings[0].layers[0].symbol = None;
+    assert!(e.marker_picker().is_empty());
+    assert_eq!(e.marker_picker_version(), 0);
+}
+
+#[test]
+fn a_cells_picture_drawn_at_its_size_matches_the_one_cut_from_the_large_picture() {
+    let e = mouths(400, 300, 3);
+    let clip = e.project.symbols[0].clip.id;
+    for (m, (w, h)) in [(0u32, (151u32, 151u32)), (2, (80, 100)), (1, (300, 60))] {
+        let new = e.marker_thumbnail(m, w, h).unwrap();
+        let (sw, sh, rgba) = tooncraft_engine::projfile::symbol_thumbnail_at(&e.project, clip, m + 1).unwrap();
+        let old = crate::library::cover(sw, sh, &rgba, w, h);
+        assert_eq!((new.width, new.height, new.pixels.len()), (w, h, old.len()));
+        let off: u64 = new.pixels.iter().zip(&old).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = off as f64 / old.len() as f64;
+        // the blocks' edges fall a little differently; nothing else
+        assert!(mean < 3.0, "marker {m} at {w} × {h}: {mean:.2} a channel apart");
+        assert!(new.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255), "the mouth shows");
+    }
+}
+
+/// Times the picker on a 1920 × 1080 face with eight mouths (as a tester's): what each frame cost
+/// while it played before (every cell's picture made again, at the file thumbnail's 600 pixels,
+/// then cut down), and what it costs now (the version alone), and a picture made at the cell's
+/// size against one cut from the large picture.
+#[test]
+fn while_the_picker_shows_a_played_frame_costs_its_version_not_its_pictures() {
+    let e = mouths(1920, 1080, 8);
+    let clip = e.project.symbols[0].clip.id;
+    let started = std::time::Instant::now();
+    for m in 0..8 {
+        let (sw, sh, rgba) = tooncraft_engine::projfile::symbol_thumbnail_at(&e.project, clip, m + 1).unwrap();
+        std::hint::black_box(crate::library::cover(sw, sh, &rgba, 151, 151));
+    }
+    let large = started.elapsed().as_secs_f64() * 1000.0 / 8.0;
+    let started = std::time::Instant::now();
+    for m in 0..8 {
+        std::hint::black_box(e.marker_thumbnail(m, 151, 151).unwrap());
+    }
+    let own = started.elapsed().as_secs_f64() * 1000.0 / 8.0;
+    let runs = 200;
+    let started = std::time::Instant::now();
+    for _ in 0..runs {
+        std::hint::black_box(e.marker_picker_version());
+    }
+    let version = started.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+    let (before, now) = (8.0 * large, version);
+    eprintln!(
+        "marker picker, 8 mouths of 1920 × 1080: a picture {large:.2} ms cut from 600 px, {own:.2} ms at 151 px; \
+         a played frame {before:.1} ms before, {now:.4} ms now (the version)"
+    );
+    // a played frame: the version only, at least a hundred times cheaper than remaking the cells
+    assert!(now * 100.0 < before, "{now:.4} ms against {before:.1} ms");
+    assert!(now < 2.0, "the version alone {now:.3} ms");
+    // a picture at its own size: under half the large one's cost (it draws about a fifth of the
+    // pixels)
+    assert!(own < large * 0.5, "{own:.2} ms at 151 px against {large:.2} ms");
+}

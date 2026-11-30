@@ -108,6 +108,12 @@ impl Session {
         self.edit(|e| e.marker_thumbnail(index, width, height))
     }
 
+    /// Changes whenever the picker's cell pictures would (the selected symbol layer's clip
+    /// changing, not the frame shown or playback): the interfaces make them again only then.
+    pub fn marker_picker_version(&self) -> u64 {
+        self.edit(|e| e.marker_picker_version())
+    }
+
     /// The picker's pick of marker `index`: the symbol's Time keyed to play it from the current
     /// frame (one undo step).
     pub fn pick_marker(&self, index: u32) -> bool {

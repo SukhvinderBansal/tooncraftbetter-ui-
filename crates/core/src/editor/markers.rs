@@ -292,8 +292,27 @@ impl Editor {
         let (_, u) = self.symbol_layer(self.selected_drawing_layer())?;
         let m = self.project.symbol(u.clip)?.clip.markers.get(index as usize)?;
         let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        let (sw, sh, rgba) = tooncraft_engine::projfile::symbol_thumbnail_at(&self.project, u.clip, m.start)?;
+        // drawn at the cell's own size (not the file thumbnail's, then scaled down)
+        let (sw, sh, rgba) =
+            tooncraft_engine::projfile::symbol_thumbnail_covering(&self.project, u.clip, m.start, w, h)?;
         Some(crate::Thumbnail { width: w, height: h, pixels: crate::library::cover(sw, sh, &rgba, w, h) })
+    }
+
+    /// Changes whenever the picker's cell pictures would: with what the selected symbol layer's
+    /// clip shows, its size and its markers' first frames; not with the frame shown, playback, a
+    /// pick, or edits outside the clip. The interfaces make the pictures again only when it does
+    /// (each one draws the clip).
+    pub fn marker_picker_version(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let Some((_, u)) = self.symbol_layer(self.selected_drawing_layer()) else { return 0 };
+        let Some(s) = self.project.symbol(u.clip) else { return 0 };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (s.width, s.height).hash(&mut h);
+        for m in &s.clip.markers {
+            m.start.hash(&mut h);
+        }
+        tooncraft_engine::thumbnail::clip_version(&self.project, &s.clip).hash(&mut h);
+        h.finish()
     }
 
     /// Select From Markers' pick of marker `index` of the selected symbol layer's clip: the

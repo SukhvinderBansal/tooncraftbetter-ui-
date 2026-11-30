@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use crate::geom::Affine;
 use crate::groups;
 use crate::layered::{Layered, colour_over, drawing_items};
-use crate::project::{Clip, Drawing, DrawingLayer};
+use crate::project::{Clip, Drawing, DrawingLayer, Id, Project};
 use crate::transform::{back_map, pixel_under};
 
 /// Where a layer shows on its drawing's first frame.
@@ -251,6 +251,79 @@ pub fn group_version(clip: &Clip, g: usize) -> u64 {
         }
     }
     h.finish()
+}
+
+/// Changes whenever what any frame of `clip` (of `project`) shows may change: its paper, its rows
+/// (their switches, transforms, keys, effects, masks, cameras and hierarchy), their drawings and
+/// the layers in them, and the clips its symbol layers show, in turn. Not with the frame shown, nor
+/// with anything outside the clip (the pictures the project gives its symbol layers as it plays
+/// are left out: the clips they show count instead).
+pub fn clip_version(project: &Project, clip: &Clip) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    hash_clip(project, clip, &mut h, &mut Vec::new());
+    h.finish()
+}
+
+fn hash_clip(project: &Project, clip: &Clip, h: &mut impl Hasher, seen: &mut Vec<Id>) {
+    // a clip shown more than once (or inside itself) counts once
+    if seen.contains(&clip.id) {
+        return;
+    }
+    seen.push(clip.id);
+    (clip.id, clip.fps, clip.background_visible, clip.background_infinite, clip.background_in_symbols).hash(h);
+    format!("{:?}{:?}{:?}", clip.background, clip.paper, clip.hierarchy).hash(h);
+    for r in &clip.layers {
+        (r.id, r.visible, r.opacity.to_bits(), r.depth, r.blend.raw(), r.drawings.len()).hash(h);
+        format!(
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            r.group,
+            r.transform,
+            r.keyframes,
+            r.masking,
+            r.effects,
+            r.groups,
+            r.camera,
+            r.video,
+            r.parallax,
+            r.transform_layer
+        )
+        .hash(h);
+        for d in &r.drawings {
+            (d.id, d.start, d.length).hash(h);
+            for l in &d.layers {
+                let Some(u) = &l.symbol else {
+                    layer_version(l).hash(h);
+                    format!("{:?}", l.effects).hash(h);
+                    // a path's or a text's own content (what each drew last, and for which frame,
+                    // is left out: its pixels count)
+                    if let Some(a) = &l.path {
+                        format!("{:?}{:?}{:?}", a.shape, a.corners, (a.start_trim, a.end_trim)).hash(h);
+                    }
+                    if let Some(t) = &l.text {
+                        format!("{:?}{:?}{:?}{:?}{:?}{:?}", t.text, t.colour, t.stroke_colour, t.align, t.font, t.wrap)
+                            .hash(h);
+                        [t.stroke_width, t.size, t.line_spacing, t.letter_spacing, t.end_trim, t.width]
+                            .map(f32::to_bits)
+                            .hash(h);
+                    }
+                    continue;
+                };
+                // a symbol layer: how it shows its clip, and that clip (its picture is the project's
+                // to give, frame by frame)
+                (l.id, l.visible, l.opacity.to_bits(), l.depth, l.blend.raw(), u.clip, u.time, u.own_rate, u.looping)
+                    .hash(h);
+                format!(
+                    "{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+                    u.mode, u.framed, l.keyframes, l.groups, l.masking, l.transform, l.effects
+                )
+                .hash(h);
+                if let Some(s) = project.symbol(u.clip) {
+                    (s.width, s.height).hash(h);
+                    hash_clip(project, &s.clip, h, seen);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

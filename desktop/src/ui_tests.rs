@@ -1547,3 +1547,69 @@ fn the_add_effect_pages_list_scrolls_to_its_last_effect_on_a_short_window() {
     assert_eq!(session.effects(true).iter().map(|e| e.kind).collect::<Vec<_>>(), [last.kind.unwrap()]);
     assert!(!state.effects_page);
 }
+
+fn face_folder() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("tooncraft-markers-ui-{}", std::process::id()))
+}
+
+/// A project file whose one row shows a symbol of four mouths (a block each, the one `changed`
+/// painted red), a marker on each, written where `name` says.
+fn face_file(name: &str, changed: Option<u32>) -> std::path::PathBuf {
+    use tooncraft_engine::markers::FrameMarker;
+    let mut p = tooncraft_engine::project::Project::new("Face", 320, 180, 24);
+    p.scenes[0].layers[0].drawings[0].length = 24;
+    let mut clip = p.scenes[0].clone();
+    p.symbol_from_drawing(&mut clip, (320, 180), 0, 0).unwrap();
+    p.scenes[0] = clip;
+    let mouths: Vec<_> = (0..4u32)
+        .map(|k| {
+            let mut d = p.new_drawing(k + 1, 1);
+            let colour = if changed == Some(k) { [255, 0, 0, 255] } else { [0, 0, 0, 255] };
+            let (w, h) = (80 + 20 * k, 20 + 5 * k);
+            d.layers[0].pixels.paste(160 - w as i32 / 2, 100, w, h, &colour.repeat((w * h) as usize));
+            d
+        })
+        .collect();
+    p.symbols[0].clip.layers[0].drawings = mouths;
+    p.symbols[0].clip.markers =
+        (1..=4).map(|f| FrameMarker { comment: format!("m{f}"), ..FrameMarker::at(f) }).collect();
+    let bytes = tooncraft_engine::projfile::write(&p, &tooncraft_engine::projfile::EditState::default(), 0).unwrap();
+    let dir = face_folder();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn the_marker_pickers_pictures_stay_while_the_scene_plays_and_come_again_when_its_symbol_changes() {
+    let session = Session::new();
+    session.open_project(face_file("Face.tsproj", None).to_string_lossy().into_owned()).unwrap();
+    assert!(session.symbol_card().is_some_and(|s| s.markers));
+    let ctx = context();
+    let mut state = UiState::default();
+    state.properties_open = true;
+    state.markers.picker_page = true;
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let first = state.markers.picture_textures();
+    assert_eq!(first.len(), 4, "a picture for each marker");
+    // each frame of the scene played and gone to (the scene's revision moving on each), then a pick
+    // keying the symbol layer's Time: the same pictures throughout
+    let revision = session.revision();
+    for f in (1..=24).chain([5, 1]) {
+        session.go_to_frame(f);
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    }
+    assert!(session.pick_marker(2));
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    assert_ne!(session.revision(), revision);
+    assert_eq!(state.markers.picture_textures(), first, "no picture made again");
+    // the symbol's mouths changed: each made again
+    session.open_project(face_file("Face 2.tsproj", Some(1)).to_string_lossy().into_owned()).unwrap();
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    let again = state.markers.picture_textures();
+    assert_eq!(again.len(), 4);
+    assert!(again.iter().all(|(m, t)| first.get(m) != Some(t)), "{first:?} then {again:?}");
+    let _ = std::fs::remove_dir_all(face_folder());
+}

@@ -3337,6 +3337,7 @@ dependencies = [
  "pollster",
  "rfd",
  "tooncraft-core",
+ "tooncraft-engine",
  "wgpu",
  "windows 0.62.2",
  "winit",

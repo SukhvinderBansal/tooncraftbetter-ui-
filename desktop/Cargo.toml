@@ -50,3 +50,7 @@ wgpu = { workspace = true, features = ["metal"] }
 
 [build-dependencies]
 winresource = "0.1"
+
+# projects made in tests (a symbol with markers, written and opened as a file would be)
+[dev-dependencies]
+tooncraft-engine = { workspace = true }

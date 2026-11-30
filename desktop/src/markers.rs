@@ -33,8 +33,17 @@ pub struct MarkerUi {
     pub picker_page: bool,
     pub picker_scroll: f32,
     pub search: String,
-    /// The picker's pictures: by marker and size, the scene version made, and the texture.
+    /// The picker's pictures: by marker and size, the picker's version made at (the symbol's
+    /// clip's, not the scene's: playing or editing elsewhere makes none again), and the texture.
     thumbs: HashMap<(u32, [u32; 2]), (u64, egui::TextureHandle)>,
+}
+
+impl MarkerUi {
+    /// The textures of the picker's cell pictures, by marker (a picture made again is a new one).
+    #[cfg(test)]
+    pub fn picture_textures(&self) -> std::collections::BTreeMap<u32, egui::TextureId> {
+        self.thumbs.iter().map(|((m, _), (_, t))| (*m, t.id())).collect()
+    }
 }
 
 /// The width of each marker's comment in the pill's font, in the timeline's order.
@@ -403,7 +412,7 @@ pub fn picker_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: R
     mu.picker_scroll = mu.picker_scroll.clamp(0.0, (height - grid.height()).max(0.0));
     let clip = p.with_clip_rect(grid.intersect(p.clip_rect()));
     let ppp = ui.ctx().pixels_per_point();
-    let version = session.revision();
+    let version = session.marker_picker_version();
     for (m, cell) in list.iter().zip(mk::marker_picker_cells(list.len() as u32, grid.width())) {
         let scroll = mu.picker_scroll;
         let at = |b: &tooncraft_core::alert::Bounds| {

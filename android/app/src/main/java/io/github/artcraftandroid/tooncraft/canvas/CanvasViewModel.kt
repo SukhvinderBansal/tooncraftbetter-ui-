@@ -17,11 +17,13 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ImportPath
+import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.ProjectsImportReport
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
+import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.core.projectsImportEndings
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.copyPicked
@@ -211,6 +213,14 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         moves++
     }
 
+    /** A project is being opened: the projects screen shows "Opening" over it until it is. */
+    var opening by mutableStateOf(false)
+        private set
+
+    /** The thread projects are opened on: reading a large one takes a while, and the screen never waits for it. */
+    private val openThread: ExecutorService = Executors.newSingleThreadExecutor { job -> Thread(job, "tooncraft-open") }
+    private val opener = Opener({ openThread.execute(it) }, { main.post(it) })
+
     init {
         // the brush library and the brushes each tool holds, kept in the app's files
         session.setBrushFolder(File(app.filesDir, "brushes").absolutePath)
@@ -234,21 +244,50 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }.start()
         // the interface's colours: the theme those settings pick
         Look.follow(session)
+        // the project open when the app last went away opens again (unless its open never showed:
+        // then the projects screen says why)
         val last = library.reopen()
-        showingProjects = last == null || !open(last)
+        library.reopenNotice()?.let { message = it }
+        showingProjects = true
+        if (last != null) open(last)
     }
 
-    /** Opens the project file at [path] in the editor; false (and why) if it can't be read. */
-    fun open(path: String): Boolean = try {
-        session.openProject(path)
-        showingProjects = false
-        changed()
-        true
-    } catch (e: FileException) {
-        Log.e(TAG, "opening $path", e)
-        message = "The project couldn't be opened: ${e.message}"
-        changed()
-        false
+    /**
+     * Opens the project file at [path] in the editor, read on a thread of its own (the projects screen shows
+     * "Opening" meanwhile): the editor comes on once it is open, or the projects screen says why it couldn't be.
+     */
+    fun open(path: String) {
+        val started = opener.open(path, { session.openProject(it) }) { e ->
+            opening = false
+            if (e == null) {
+                showingProjects = false
+                settleWhenShown()
+            } else {
+                // never the app taken down by a file: what went wrong is told and logged, and the
+                // project isn't one to open again next time
+                Log.e(TAG, "opening $path", e)
+                if (e !is FileException) logLine(LogLevel.ERROR, "open", "opening ${File(path).name} failed: $e")
+                library.closed()
+                message = "The project couldn't be opened: ${e.message ?: e.javaClass.simpleName}"
+                showingProjects = true
+            }
+            changed()
+        }
+        if (started) {
+            opening = true
+            changed()
+        }
+    }
+
+    /** Tells the library once the opened project's first frame has been drawn: the next run may open it again. */
+    private fun settleWhenShown() {
+        val look = object : Runnable {
+            override fun run() {
+                if (showingProjects || opening) return
+                if (session.projectShown()) library.settled() else main.postDelayed(this, 200)
+            }
+        }
+        main.postDelayed(look, 200)
     }
 
     /** Back to the projects screen, once the project is saved and let go of. */

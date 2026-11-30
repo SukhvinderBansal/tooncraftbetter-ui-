@@ -319,6 +319,9 @@ struct Settings {
     recent: Vec<ProjectConfig>,
     /// The project open in the editor when the app last closed, from the library's folder.
     last: Option<String>,
+    /// The project being opened whose first frame hasn't shown yet: if the app goes away before
+    /// it does (the open froze or crashed it), the next run doesn't open it again.
+    opening: Option<String>,
     /// When each project was last opened from the screen (milliseconds since 1970), by its id.
     /// Kept to the millisecond while the app runs, in whole seconds between runs (as a project
     /// file keeps its dates).
@@ -371,6 +374,7 @@ impl Settings {
             })
             .unwrap_or_default();
         let last = text("last").filter(|p| parts(p).is_some()).map(str::to_owned);
+        let opening = text("opening").filter(|p| parts(p).is_some()).map(str::to_owned);
         let opened = v
             .get("opened")
             .and_then(Value::as_object)
@@ -397,7 +401,7 @@ impl Settings {
                     .collect()
             })
             .unwrap_or_default();
-        Settings { sort, recent, last, opened, demo, demo_hidden, folders }
+        Settings { sort, recent, last, opening, opened, demo, demo_hidden, folders }
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -423,6 +427,7 @@ impl Settings {
             "sort": sort,
             "recent": recent,
             "last": self.last,
+            "opening": self.opening,
             "opened": opened,
             "demo": self.demo,
             "demoHidden": self.demo_hidden,
@@ -532,6 +537,8 @@ struct Inner {
     made: BTreeMap<String, i64>,
     /// Where the projects' backups are kept (see [`crate::backup`]).
     backups: PathBuf,
+    /// Why the project open last time wasn't opened again (see [`ProjectLibrary::reopen`]).
+    reopen_notice: Option<String>,
 }
 
 /// The projects in a folder, for the projects screen.
@@ -778,6 +785,7 @@ impl Inner {
     fn opened_at(&mut self, id: &str, now: i64) -> Option<String> {
         let path = self.path_of(id)?;
         self.settings.last = Some(id.to_owned());
+        self.settings.opening = Some(id.to_owned());
         self.settings.opened.insert(id.to_owned(), now);
         self.save_settings();
         Some(path.to_string_lossy().into_owned())
@@ -1192,6 +1200,7 @@ impl ProjectLibrary {
             clock: 0,
             made: BTreeMap::new(),
             backups: crate::backup::folder_beside(&root),
+            reopen_notice: None,
         };
         inner.take_in_former_project();
         inner.put_in_demo();
@@ -1670,17 +1679,53 @@ impl ProjectLibrary {
 #[uniffi::export]
 impl ProjectLibrary {
     /// The project open in the editor when the app last closed, if it is still there: the app
-    /// opens it again.
+    /// opens it again. Not one whose open never showed its first frame (the app went away while
+    /// opening it, frozen or crashed by it): the projects screen shows instead, and
+    /// [`ProjectLibrary::reopen_notice`] says why.
     pub fn reopen(&self) -> Option<String> {
-        let st = self.inner.lock();
-        let path = st.path_of(st.settings.last.as_deref()?)?;
-        path.is_file().then(|| path.to_string_lossy().into_owned())
+        let mut st = self.inner.lock();
+        let last = st.settings.last.clone()?;
+        if st.settings.opening.as_deref() == Some(last.as_str()) {
+            log::warn!("{last:?} isn't opened again: the app went away while it was opening");
+            st.settings.last = None;
+            st.settings.opening = None;
+            st.save_settings();
+            let name = Path::new(&last).file_stem().map_or_else(|| last.clone(), |s| s.to_string_lossy().into_owned());
+            st.reopen_notice = Some(format!(
+                "“{name}” wasn't opened again: the app closed while it was opening last time. If it happens again, \
+                 please share the log (Help › Share Log)."
+            ));
+            return None;
+        }
+        let path = st.path_of(&last)?;
+        if !path.is_file() {
+            return None;
+        }
+        // its open starts again, and isn't over until its first frame shows
+        st.settings.opening = Some(last);
+        st.save_settings();
+        Some(path.to_string_lossy().into_owned())
+    }
+
+    /// Why the project open when the app last closed wasn't opened again (told once).
+    pub fn reopen_notice(&self) -> Option<String> {
+        self.inner.lock().reopen_notice.take()
+    }
+
+    /// The project being opened has shown its first frame (`Session::project_shown`): the next
+    /// run may open it again.
+    pub fn settled(&self) {
+        let mut st = self.inner.lock();
+        if st.settings.opening.take().is_some() {
+            st.save_settings();
+        }
     }
 
     /// The editor has closed its project (back to the projects screen).
     pub fn closed(&self) {
         let mut st = self.inner.lock();
-        if st.settings.last.take().is_some() {
+        let opening = st.settings.opening.take().is_some();
+        if st.settings.last.take().is_some() || opening {
             st.save_settings();
         }
     }
@@ -1911,6 +1956,40 @@ mod tests {
     }
 
     #[test]
+    fn a_project_whose_open_never_showed_isnt_opened_again_and_the_screen_says_why() {
+        let dir = Scratch::new("opening");
+        let l = dir.library();
+        let path = l.create(config("Heavy", 64, 64, 24)).unwrap();
+        // the app went away before the project's first frame showed (its open froze or crashed
+        // it): the next run shows the projects screen, once, and says so
+        let next = dir.library();
+        assert_eq!(next.reopen(), None);
+        let told = next.reopen_notice().unwrap();
+        assert!(told.contains("“Heavy”") && told.contains("Share Log"), "{told}");
+        assert_eq!(next.reopen_notice(), None, "told once");
+        let after = dir.library();
+        assert_eq!((after.reopen(), after.reopen_notice()), (None, None), "and not again after");
+        // opened from the screen and shown: the run after opens it again, and so on while each
+        // reopen shows
+        let id = after.view().items[0].id.clone();
+        assert_eq!(after.tap(id), TapOutcome::OpenProject { path: path.clone() });
+        after.settled();
+        let again = dir.library();
+        assert_eq!(again.reopen(), Some(path.clone()));
+        again.settled();
+        assert_eq!(dir.library().reopen(), Some(path.clone()));
+        // a reopen that never showed: not again
+        assert_eq!(dir.library().reopen(), None);
+        // closing the editor while opening doesn't count against it
+        let id = dir.library().view().items[0].id.clone();
+        let l = dir.library();
+        assert_eq!(l.tap(id), TapOutcome::OpenProject { path });
+        l.closed();
+        let l = dir.library();
+        assert_eq!((l.reopen(), l.reopen_notice()), (None, None));
+    }
+
+    #[test]
     fn a_new_project_is_listed_with_its_size_and_opens_again_next_time() {
         let dir = Scratch::new("create");
         let l = dir.library();
@@ -1930,7 +2009,8 @@ mod tests {
         assert_eq!((t.width, t.height, &t.pixels[..4]), (48, 48, &[255u8, 255, 255, 255][..]));
         assert!(l.thumbnail("Nothing.tsproj".into(), 10, 10).is_none());
         assert!(l.thumbnail("../escape".into(), 10, 10).is_none());
-        // the next run opens it again, until the editor closes it
+        // the next run opens it again (once its first frame showed), until the editor closes it
+        l.settled();
         assert_eq!(dir.library().reopen(), Some(path.clone()));
         l.closed();
         assert_eq!(dir.library().reopen(), None);
@@ -1942,6 +2022,7 @@ mod tests {
         assert!(scene.layers[0].drawings.is_empty());
         // a tap opens it, and it is the one to reopen
         assert_eq!(l.tap(item.id), TapOutcome::OpenProject { path: path.clone() });
+        l.settled();
         assert_eq!(dir.library().reopen(), Some(path));
         // the keyframing workflow gives the scene its own: drawings five seconds long (300 frames at
         // 60 fps) from the first frame, the frames 960 / 510 wide; the timeline frame by frame
@@ -2125,6 +2206,7 @@ mod tests {
         assert_eq!(l.view().items[0].detail, "1 item");
         // renaming the folder takes the project to reopen along
         l.rename("Scenes".into(), "Shots".into()).unwrap();
+        l.settled();
         assert_eq!(dir.library().reopen(), Some(dir.0.join("Shots").join("Inside.tsproj").to_string_lossy().into()));
         // a second folder of the same name gets one of its own
         let other = l.add_folder().unwrap();
@@ -2421,6 +2503,7 @@ mod tests {
             }
         );
         assert!(l.view().items.is_empty(), "nothing went into the open folder");
+        l.settled();
         assert_eq!(l.reopen().as_deref(), Some(path.to_string_lossy().as_ref()));
         let opened = projfile::read(&std::fs::read(&path).unwrap()).unwrap();
         let p = &opened.project;
@@ -2565,6 +2648,7 @@ mod tests {
         // dropped on the ground inside: it moves in, and the project to reopen follows
         assert_eq!(l.drag_drop(DropTarget::Ground).unwrap(), DropOutcome::Moved);
         assert_eq!(names(&l), ["Walk"]);
+        l.settled();
         assert_eq!(dir.library().reopen(), Some(dir.0.join("Shots").join("Walk.tsproj").to_string_lossy().into()));
         assert!(!Path::new(&path).exists());
         // the title held 1.8 s leaves the folder; dropped there, it comes back out

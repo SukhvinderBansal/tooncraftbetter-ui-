@@ -285,3 +285,22 @@ fn a_frame_made_away_from_the_session_shows_what_one_made_holding_it_does() {
     let drawn = s.with(|st| (st.drawn, st.editor.revision()));
     assert_eq!(drawn.0, drawn.1);
 }
+
+/// The library opens the last project again at the next start only once a frame of it was drawn
+/// (an open that froze or crashed the app before isn't tried again): the session tells when.
+#[test]
+fn a_projects_first_frame_drawn_tells_that_its_open_is_over() {
+    let s = Session::new();
+    assert!(!s.project_shown(), "nothing opened yet");
+    let bytes = tooncraft_engine::projfile::write(&project(64, 1), &EditState::default(), 0).unwrap();
+    s.open_project_file(bytes.clone()).unwrap();
+    assert!(!s.project_shown(), "opened, not drawn");
+    // a frame gathered before the next open and drawn after it doesn't count for it
+    let before = gather(&mut s.shared.state.lock(), 0.0);
+    s.open_project_file(bytes).unwrap();
+    s.shared.frame_took(&before, Duration::ZERO);
+    assert!(!s.project_shown());
+    let g = gather(&mut s.shared.state.lock(), 0.0);
+    s.shared.frame_took(&g, Duration::ZERO);
+    assert!(s.project_shown());
+}

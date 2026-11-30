@@ -183,6 +183,15 @@ pub(crate) fn run(
     report
 }
 
+/// The progress sheet's title while a project opens (off the screen's thread, Android).
+pub const OPENING: &str = "Opening";
+
+/// [`OPENING`], for the interfaces.
+#[uniffi::export]
+pub fn opening_title() -> String {
+    OPENING.to_owned()
+}
+
 #[uniffi::export]
 impl ProjectLibrary {
     /// The projects screen's Import of `files` (picked, dropped on the screen, or one opened with

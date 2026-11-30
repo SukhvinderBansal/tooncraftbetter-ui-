@@ -271,6 +271,7 @@ mod tests {
         assert_eq!(projfile::peek(&std::fs::read(&d.file).unwrap()).unwrap().name, "Newer");
         let item = d.library.view().items[0].clone();
         assert_eq!((item.kind, item.name.as_str(), d.library.view().selecting), (ItemKind::Project, "Newer", false));
+        d.library.settled();
         assert_eq!(d.library.reopen(), Some(path));
         assert!(d.library.damaged_menu(id).is_none(), "no longer damaged");
     }

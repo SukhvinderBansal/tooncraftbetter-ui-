@@ -76,6 +76,7 @@ import io.github.artcraftandroid.tooncraft.core.helpCardHeight
 import io.github.artcraftandroid.tooncraft.core.helpRows
 import io.github.artcraftandroid.tooncraft.core.ItemKind
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
+import io.github.artcraftandroid.tooncraft.core.openingTitle
 import io.github.artcraftandroid.tooncraft.core.LibraryItem
 import io.github.artcraftandroid.tooncraft.core.LibraryView
 import io.github.artcraftandroid.tooncraft.core.ProjectsSizes
@@ -420,6 +421,8 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         if (sheet) NewProjectSheet(vm, w, h) { sheet = false }
         vm.message?.let { m -> Alert(w, h, "Something went wrong", m, listOf("OK" to false)) { vm.message = null } }
         ImportSheet(vm, lib, w, h)
+        // a project being read (a large one takes a while): over everything, until the editor comes on
+        if (vm.opening) ProgressOverlay(w, h, openingTitle(), null, null)
     }
 }
 

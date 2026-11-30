@@ -102,6 +102,7 @@ fn main() {
         projects: projects::ProjectsUi::default(),
         screen: None,
         ui: ui::UiState::default(),
+        settled: false,
     };
     match event_loop.run_app(&mut app) {
         // (the next run's log can tell the app closed as it should)
@@ -232,6 +233,8 @@ struct App {
     projects: projects::ProjectsUi,
     screen: Option<screen::Screen>,
     ui: ui::UiState,
+    /// The open project's first frame has been drawn and the library told.
+    settled: bool,
 }
 
 impl App {
@@ -243,6 +246,7 @@ impl App {
             Ok(opened) => {
                 log::info!("opened {} ({} scenes)", opened.name, opened.scenes);
                 self.showing_projects = false;
+                self.settled = false;
                 self.ui = ui::UiState::default();
                 // the editor comes on: its quick guide the first time
                 session.editor_shown();
@@ -346,6 +350,10 @@ impl ApplicationHandler for App {
             None
         });
         let first = if importing { None } else { named.or_else(|| library.reopen()) };
+        // the project open last time froze or crashed the app as it opened: said on the screen
+        if let Some(told) = library.reopen_notice() {
+            self.projects.message = Some(told);
+        }
         self.library = Some(library);
         self.showing_projects = !first.is_some_and(|path| self.open(&path));
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
@@ -456,6 +464,13 @@ impl ApplicationHandler for App {
                 self.ui.frame_begins(std::time::Instant::now());
                 screen.frame(&session, true, |ui| ui::editor(ui, &session, &mut self.ui));
                 self.ui.frame_ends();
+                // the project's first frame drawn: its open is over (the next run may open it again)
+                if !self.settled && session.project_shown() {
+                    self.settled = true;
+                    if let Some(library) = &self.library {
+                        library.settled();
+                    }
+                }
                 // releases are the canvas's to count in the frame they came before
                 self.ui.mouse_releases = 0;
                 // a frame asked for later: woken then

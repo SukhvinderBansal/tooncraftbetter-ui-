@@ -164,7 +164,7 @@ pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
     shape_popover_looks, shape_preset_picture, shape_presets,
 };
-pub use projects_import::ProjectsImportReport;
+pub use projects_import::{OPENING, ProjectsImportReport, opening_title};
 pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
 pub use reorder_api::{ListLooks, list_looks};
 pub use selection_api::{
@@ -790,6 +790,8 @@ pub(crate) struct State {
     /// The revision last drawn into the window.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) drawn: u64,
+    /// How many projects have been opened (each open's frames tell which open they show).
+    pub(crate) opens: u64,
     /// The project file the open project was opened from, and the project as it was last read or
     /// saved there (to save only what changed).
     file: Option<std::path::PathBuf>,
@@ -862,12 +864,15 @@ pub(crate) struct Shared {
     pub(crate) saving: Mutex<()>,
     /// The slow frames seen (for the log).
     pub(crate) slow: Mutex<SlowFrames>,
+    /// The open of a project whose frame was last drawn (see [`State::opens`]).
+    drawn_opens: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
     /// A frame gathered as `g` (the session held for it) and then sent and drawn in `drawn`: a
     /// slow one goes in the log (see [`SlowFrames`]).
     pub(crate) fn frame_took(&self, g: &Gathered, drawn: std::time::Duration) {
+        self.drawn_opens.store(g.opens, std::sync::atomic::Ordering::Release);
         if let Some(line) = self.slow.lock().look(g.took, drawn, g) {
             log::warn!("{line}");
         }
@@ -953,6 +958,7 @@ impl Session {
         log::info!("opened project {:?}: {} scenes, not shown {:?}", report.name, report.scenes, opened.skipped);
         let now = self.shared.now();
         self.with(|st| {
+            st.opens += 1;
             st.editor.open(opened.project, &opened.state);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
             st.autosave = autosave::Autosave::default();
@@ -1143,6 +1149,8 @@ pub(crate) struct Gathered {
     /// the session let go (see [`gather_away`]).
     pub(crate) took: std::time::Duration,
     pub(crate) worked: std::time::Duration,
+    /// Which open of a project it shows (see [`State::opens`]).
+    opens: u64,
 }
 
 impl Gathered {
@@ -1232,6 +1240,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         grid,
         took: started.elapsed(),
         worked: std::time::Duration::ZERO,
+        opens: st.opens,
     };
     (g, current)
 }
@@ -1363,6 +1372,7 @@ impl Session {
             reconfigure: true,
             stop: false,
             drawn: 0,
+            opens: 0,
             file: None,
             saved: None,
             brush_dir: None,
@@ -1396,6 +1406,7 @@ impl Session {
                 started: Instant::now(),
                 saving: Mutex::new(()),
                 slow: Mutex::new(SlowFrames::default()),
+                drawn_opens: std::sync::atomic::AtomicU64::new(0),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -2336,6 +2347,7 @@ impl Session {
     /// Opens the project file (or unpacked project folder) at `path`, as [`Session::open_project_file`].
     /// [`Session::save`] then saves it back to that file.
     pub fn open_project(&self, path: String) -> Result<OpenedProject, FileError> {
+        log::info!("opening {:?}", std::path::Path::new(&path).file_name().unwrap_or_default());
         let at = std::path::Path::new(&path);
         let (opened, file) = if at.is_dir() {
             (projfile::read_folder(at)?, None)
@@ -2344,6 +2356,13 @@ impl Session {
             (projfile::read(&bytes)?, Some(at.to_path_buf()))
         };
         Ok(self.open_read(opened, file))
+    }
+
+    /// Whether a frame of the project opened last has been drawn: until then an open isn't over
+    /// (see `ProjectLibrary::settled`).
+    pub fn project_shown(&self) -> bool {
+        let opens = self.shared.state.lock().opens;
+        opens > 0 && self.shared.drawn_opens.load(std::sync::atomic::Ordering::Acquire) == opens
     }
 
     /// Saves the open project back to the file it was opened from, if anything in it changed

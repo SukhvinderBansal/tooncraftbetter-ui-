@@ -716,6 +716,9 @@ pub struct Editor {
     stroke: Option<Stroke>,
     /// Settings' Shape Assist, and the stroke under way it watches.
     shape_settings: shape_assist::ShapeAssistSettings,
+    /// How long a key of the frames grid is held before it lifts to be dragged (Settings' Drag and
+    /// Drop Hold Delay), seconds.
+    keyframe_hold: f64,
     shaping: Option<shape_assist::Shaping>,
     /// The last stroke's shape kept for Shape Assist's Edit Shape.
     shape_edit: Option<shape_assist::ShapeEdit>,
@@ -982,6 +985,7 @@ impl Editor {
             refit_after_press: false,
             stroke: None,
             shape_settings: shape_assist::ShapeAssistSettings::default(),
+            keyframe_hold: grid::KEY_HOLD_SECONDS,
             shaping: None,
             shape_edit: None,
             pp: pipette::Pipette::default(),

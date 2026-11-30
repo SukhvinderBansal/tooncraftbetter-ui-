@@ -318,6 +318,34 @@ fn keys_in_another_rows_block_are_tapped_dragged_alone_and_never_boxed() {
     assert_eq!(frames(&row_keys(&e, 1), OPACITY), [0, 3, 6]);
 }
 
+/// A key held lifts after Settings' Drag and Drop Hold Delay (0.3 s unless set), not before.
+#[test]
+fn a_key_lifts_after_the_drag_and_drop_hold_delay() {
+    use crate::editor::grid::KEY_HOLD_SECONDS;
+    let lifted_after = |hold: Option<f64>, held: f64| {
+        let mut e = editor();
+        e.set_keyframes_for_all(true);
+        if let Some(h) = hold {
+            e.set_keyframe_hold(h);
+        }
+        let from = at(&e, 1, 3, 4);
+        e.grid_press(from, FW, WIN, 10.0);
+        // held without moving, then dragged two frames on
+        e.grid_move(from, 10.0 + held);
+        e.grid_move(at(&e, 1, 3, 6), 10.0 + held + 0.01);
+        e.grid_release(10.0 + held + 0.02);
+        frames(&row_keys(&e, 1), OPACITY) == [0, 5, 6]
+    };
+    assert_eq!(KEY_HOLD_SECONDS, 0.3);
+    assert!(!lifted_after(None, 0.25), "not before 0.3 s");
+    assert!(lifted_after(None, 0.31), "lifted at 0.3 s (it was 0.5)");
+    assert!(lifted_after(Some(0.0), 0.0), "at once with a delay of 0");
+    assert!(!lifted_after(Some(0.5), 0.45));
+    assert!(lifted_after(Some(0.5), 0.51));
+    // past the setting's range: held to its ends
+    assert!(!lifted_after(Some(3.0), 0.45));
+}
+
 #[test]
 fn groups_of_rows_show_their_own_rows_and_their_rows_theirs_while_open() {
     let mut e = editor();

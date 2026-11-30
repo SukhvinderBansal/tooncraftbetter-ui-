@@ -636,8 +636,14 @@ impl Editor {
         items
     }
 
+    /// Settings' Drag and Drop Hold Delay: how long a key is held before it lifts (0 to 0.5 s).
+    pub fn set_keyframe_hold(&mut self, seconds: f64) {
+        self.keyframe_hold = if seconds.is_finite() { seconds.clamp(0.0, 0.5) } else { KEY_HOLD_SECONDS };
+    }
+
     /// Lifts the held cell (or key) once the press has been held long enough.
     fn grid_advance(&mut self, now: f64) {
+        let hold = self.keyframe_hold;
         let key = self.grid.press.as_ref().and_then(|p| match (&p.phase, &p.key) {
             (Phase::Pressed { boxing: false }, Some(k)) if now >= p.pressed + hold => Some(k.clone()),
             _ => None,
@@ -1445,6 +1451,9 @@ impl Editor {
         done
     }
 }
+
+/// How long a key is held before it lifts, unless Settings say otherwise (seconds).
+pub const KEY_HOLD_SECONDS: f64 = 0.3;
 
 #[cfg(test)]
 mod tests {

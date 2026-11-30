@@ -545,6 +545,7 @@ impl State {
         self.editor.set_merge_vector_strokes(p.on(Pref::MergeVectorStrokes));
         self.editor.set_only_erase_paths(p.on(Pref::OnlyErasePaths));
         self.editor.set_shape_assist(p.on(Pref::ShapeAssist), f64::from(p.number(Pref::ShapeAssistDelay)));
+        self.editor.set_keyframe_hold(f64::from(p.number(Pref::KeyframeHold)));
         self.editor.set_vector_groups(p.index(Pref::VectorWorkflow) == 1);
         self.editor.set_create_vector_groups(p.on(Pref::CreateVectorGroups));
         self.editor.set_text_drag_selects(p.index(Pref::TextDrag) == 1);

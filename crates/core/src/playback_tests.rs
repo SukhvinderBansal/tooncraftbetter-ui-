@@ -83,7 +83,8 @@ fn interface_reads(s: &Session) {
     std::hint::black_box(s.has_selection());
 }
 
-/// What a frame costs, on average over the scene's 48.
+/// What a frame costs: the middle of the scene's 48 (a frame the machine set aside for other work,
+/// as while the other tests run, doesn't count).
 #[derive(Clone, Copy, Debug)]
 struct Costs {
     /// The interface's reads (on the app's thread), the timeline's among them.
@@ -101,7 +102,7 @@ impl Costs {
 
 /// Each of the 48 frames in turn, played (the clock stepping it) or scrubbed to.
 fn per_frame(s: &Session, playing: bool) -> Costs {
-    let (mut reads, mut timeline, mut gathered) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let (mut reads, mut timeline, mut gathered) = (Vec::new(), Vec::new(), Vec::new());
     // the first frame makes every picture: not counted
     let _ = gather_away(&s.shared, 0.0, |_| true);
     if playing {
@@ -115,15 +116,19 @@ fn per_frame(s: &Session, playing: bool) -> Costs {
         }
         let t = Instant::now();
         interface_reads(s);
-        reads += t.elapsed();
+        reads.push(t.elapsed());
         let t = Instant::now();
         std::hint::black_box(s.timeline());
-        timeline += t.elapsed();
+        timeline.push(t.elapsed());
         let t = Instant::now();
         std::hint::black_box(gather_away(&s.shared, 0.0, |_| true));
-        gathered += t.elapsed();
+        gathered.push(t.elapsed());
     }
-    Costs { reads: reads / 48, timeline: timeline / 48, gathered: gathered / 48 }
+    let middle = |mut v: Vec<Duration>| {
+        v.sort();
+        v.get(v.len() / 2).copied().unwrap_or_default()
+    };
+    Costs { reads: middle(reads), timeline: middle(timeline), gathered: middle(gathered) }
 }
 
 /// Playback and scrubbing on a phone-sized window over scenes of 12 and 24 rows (576 and 1,152

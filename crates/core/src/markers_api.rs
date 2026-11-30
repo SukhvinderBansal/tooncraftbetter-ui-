@@ -72,6 +72,14 @@ impl Session {
         })
     }
 
+    /// The ruler dragged: at each step playback stops and the playhead goes to the frame under `x`
+    /// (from the cells' left; frames `frame_width` wide, scrolled by `scroll`; see
+    /// [`crate::editor::Editor::ruler_scrub`]), heard as scrubbing is (one frame's sound while
+    /// Settings' Play Audio While Scrubbing is on). The timeline doesn't scroll.
+    pub fn ruler_scrub(&self, x: f32, frame_width: f32, scroll: f32) {
+        self.edit(|e| e.ruler_scrub(crate::chrome::frame_at(x, frame_width, scroll), frame_width));
+    }
+
     /// Opens marker `index`'s colour well: the colour picker edits its colour until it closes.
     pub fn edit_marker_colour(&self, index: u32) -> bool {
         self.edit(|e| e.edit_marker_colour(index))
@@ -118,5 +126,68 @@ impl Session {
     /// frame (one undo step).
     pub fn pick_marker(&self, index: u32) -> bool {
         self.edit(|e| e.pick_marker(index))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Session, SoundSamples};
+
+    #[test]
+    fn the_ruler_dragged_takes_the_playhead_to_the_frame_under_it_and_scrubs_its_sound() {
+        let s = Session::new();
+        // four seconds of a sound whose samples say their own time (seconds / 4)
+        let samples: Vec<u8> = (0..4 * 44_100)
+            .flat_map(|n| tooncraft_engine::audio::to_i16(n as f32 / (4.0 * 44_100.0)).to_le_bytes())
+            .collect();
+        assert!(s.import_sound(
+            "Clock.wav".into(),
+            Vec::new(),
+            Some(SoundSamples { rate: 44_100, channels: 1, samples })
+        ));
+        let out = s.sound_out();
+        let _ = out.render(44_100);
+        let fw = crate::chrome::FRAME_WIDTH;
+        let x_of = |frame: u32, scroll: f32| crate::chrome::frame_x(frame, fw, scroll) + fw / 2.0;
+        for (frame, scroll) in [(3, 0.0), (10, 0.0), (49, 400.0), (7, 400.0)] {
+            s.ruler_scrub(x_of(frame, scroll), fw, scroll);
+            assert_eq!(s.with(|st| st.editor.frame()), frame);
+            // one frame's sound from that frame's time, then nothing
+            let heard = out.render_f32(3000);
+            let first = heard.first().copied().unwrap_or(0.0) * 4.0;
+            let at = (frame - 1) as f32 / 24.0;
+            assert!((first - at).abs() < 0.001, "frame {frame}: heard {first} s, not {at}");
+            assert!(heard[2 * 1838..].iter().all(|v| *v == 0.0), "frame {frame}: past one frame");
+        }
+        // off its left end: frame 1
+        s.ruler_scrub(-50.0, fw, 0.0);
+        assert_eq!(s.with(|st| st.editor.frame()), 1);
+        // dragged while playing: playback stops, the playhead where the pointer is
+        s.with(|st| st.editor.play_pause(0.0));
+        s.ruler_scrub(x_of(12, 0.0), fw, 0.0);
+        assert_eq!(s.with(|st| (st.editor.playing(), st.editor.frame())), (false, 12));
+    }
+
+    #[test]
+    fn on_narrow_frames_the_magnetic_ruler_snaps_to_a_drawings_ends() {
+        let s = Session::new();
+        // the first row's drawing over frames 1 to 30
+        let mut p = tooncraft_engine::project::Project::new("t", 64, 48, 24);
+        p.scenes[0].layers[0].drawings[0].length = 30;
+        s.with(|st| st.editor.open(p, &tooncraft_engine::projfile::EditState::default()));
+        let at = |frame: u32, fw: f32| crate::chrome::frame_x(frame, fw, 0.0) + fw / 2.0;
+        let frame = |s: &Session| s.with(|st| st.editor.frame());
+        // 80 wide: no snapping (8 / 80 is no whole frame)
+        s.ruler_scrub(at(29, 80.0), 80.0, 0.0);
+        assert_eq!(frame(&s), 29);
+        // 4 wide: two frames either side of the drawing's last (30) or first (1) go there
+        for (under, to) in [(28, 30), (32, 30), (33, 33), (3, 1), (4, 4)] {
+            s.ruler_scrub(at(under, 4.0), 4.0, 0.0);
+            assert_eq!(frame(&s), to, "under {under}");
+        }
+        // the magnet off: where the pointer is
+        s.with(|st| st.editor.set_magnetic(false));
+        s.ruler_scrub(at(28, 4.0), 4.0, 0.0);
+        assert_eq!(frame(&s), 28);
     }
 }

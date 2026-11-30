@@ -331,16 +331,15 @@ fun Timeline(
                     val glideOn = { glide.start(glideScope, speed.velocity()) { d -> scroll = (scroll + d).coerceAtLeast(0f) } }
                     if (down.position.y / u < latestRulerH) {
                         // the ruler: a tap reaches the play cursor (its menu), a marker (its info) or
-                        // a frame (the core goes there); a drag scrolls
-                        var moved = 0f
+                        // a frame (the core goes there); a drag scrubs, the playhead following the
+                        // finger frame by frame (heard as scrubbing is), the timeline staying put; a
+                        // drag once it has gone ten units across, however long it was held before
+                        val press = RulerPress(down.position.x, u)
                         while (true) {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            val dx = change.position.x - change.previousPosition.x
                             change.consume()
-                            speed.moved(change.uptimeMillis, -dx / u)
                             if (!change.pressed) {
-                                if (moved >= 10f * u) glideOn()
-                                if (moved < 10f * u) {
+                                if (!press.scrubbing) {
                                     val x = down.position.x / u
                                     when (val tap = s.rulerTap(x, down.position.y / u, latestFrameWidth, scroll, latestCellsWidth, latestWidths)) {
                                         is RulerTap.Cursor -> {
@@ -357,8 +356,10 @@ fun Timeline(
                                 }
                                 break
                             }
-                            moved += kotlin.math.abs(dx)
-                            scroll = (scroll - dx / u).coerceAtLeast(0f)
+                            if (press.move(change.position.x)) {
+                                s.rulerScrub(change.position.x / u, latestFrameWidth, scroll)
+                                vm.changed()
+                            }
                         }
                         return@awaitEachGesture
                     }

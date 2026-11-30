@@ -1725,3 +1725,32 @@ fn a_pens_tap_that_slides_a_little_or_is_slow_still_taps_the_layers_panels_add_b
         assert_eq!(state.add_menu.is_some(), taps, "slid {slide:?} over {steps} frames");
     }
 }
+
+#[test]
+fn the_ruler_dragged_takes_the_playhead_along_frame_by_frame_without_scrolling() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let tl = session.timeline();
+    let h = chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, false, true, None, screen.1);
+    let mid = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(false) * 0.75;
+    let fw = tl.frame_width;
+    let x_of = |frame: u32| chrome::LAYER_COLUMN + chrome::frame_x(frame, fw, 0.0) + fw / 2.0;
+    // pressed on frame 3 and dragged to frame 9 in steps: the playhead follows to 9, each frame on
+    // the way shown, and the timeline doesn't scroll
+    let mut seen = Vec::new();
+    for e in drag_events(egui::pos2(x_of(3), mid), egui::pos2(x_of(9), mid)) {
+        feed_at(&ctx, screen, vec![e], |ui| ui::editor(ui, &session, &mut state));
+        seen.push(session.timeline().frame);
+    }
+    assert_eq!(session.timeline().frame, 9, "{seen:?}");
+    assert!(seen.iter().filter(|&&f| f > 3 && f < 9).count() >= 3, "frames on the way: {seen:?}");
+    assert_eq!(state.timeline_scroll, 0.0);
+    // a tap still goes to its frame
+    feed_at(&ctx, screen, click_at(egui::pos2(x_of(5), mid)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.timeline().frame, 5);
+}

@@ -101,7 +101,14 @@ pub fn ruler_input(
     widths: &[f32],
 ) {
     let reach = ruler.with_min_x(cells_left - mk::VIEW_SHIFT);
-    let response = ui.interact(reach, ui.scope_id().with("ruler"), Sense::click());
+    let response = ui.interact(reach, ui.scope_id().with("ruler"), Sense::click_and_drag());
+    // dragged, it scrubs: the playhead follows the pointer frame by frame (heard as scrubbing is)
+    if response.dragged()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        session.ruler_scrub(at.x - cells_left, fw, scroll);
+        return;
+    }
     let Some(at) = response.clicked().then(|| response.interact_pointer_pos()).flatten() else { return };
     let width = ruler.right() - cells_left;
     match session.ruler_tap(at.x - cells_left, at.y - ruler.top(), fw, scroll, width, widths.to_vec()) {

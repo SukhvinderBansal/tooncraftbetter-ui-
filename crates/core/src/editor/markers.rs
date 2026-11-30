@@ -82,7 +82,38 @@ pub enum MarkerEdit {
     Delete,
 }
 
+/// How near (in points) the ruler's drag snaps to a drawing's or a group's first or last frame,
+/// while the timeline is magnetic: this over the frame width, whole frames.
+pub const SCRUB_SNAP: f32 = 8.0;
+
 impl Editor {
+    /// The ruler dragged to frame `frame` (under the pointer), frames `frame_width` wide: playback
+    /// stopped (as its button stops it), then the playhead goes there. While the timeline is
+    /// magnetic, within [`SCRUB_SNAP`] over the frame width (whole frames, so only on frames 8
+    /// points wide or narrower) of a row's drawing's first or last frame, or a group of rows'
+    /// span's, it goes there instead: the first such in the rows' order, drawings in theirs.
+    pub fn ruler_scrub(&mut self, frame: u32, frame_width: f32) {
+        let reach = if frame_width.is_finite() && frame_width > 0.0 { (SCRUB_SNAP / frame_width).trunc() } else { 0.0 };
+        let mut to = frame;
+        if self.magnetic
+            && reach >= 1.0
+            && let Some(clip) = self.clip()
+        {
+            let reach = reach.min(f32::from(u16::MAX)) as u32;
+            let ends = clip.layers.iter().flat_map(|r| {
+                let drawings = (r.holds_drawings() && !r.sound).then_some(&r.drawings).into_iter().flatten();
+                let span = r.group.iter().flat_map(|g| g.start.into_iter().chain(g.end));
+                drawings.flat_map(|d| [d.start, d.end()]).chain(span)
+            });
+            if let Some(t) = ends.into_iter().find(|t| t.abs_diff(frame) <= reach) {
+                to = t.max(1);
+            }
+        }
+        if self.playing() {
+            self.play_pause(0.0);
+        }
+        self.go_to_frame(to);
+    }
     /// A marker's colour when it has none of its own: the theme's accent at full strength.
     fn marker_accent(&self) -> u32 {
         crate::chrome::theme_of(self.light).accent1

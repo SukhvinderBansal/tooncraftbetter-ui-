@@ -559,6 +559,7 @@ impl State {
         self.editor.set_follow_camera(p.on(Pref::FollowCamera));
         self.editor.set_pivot_editing(p.on(Pref::PivotEditing));
         self.editor.set_motion_path(p.on(Pref::MotionPath));
+        self.editor.set_pen_button(crate::editor::PenButtonAction::from_index(p.index(Pref::PenButton) as usize));
         self.editor.set_select_on_canvas(p.on(Pref::SelectOnCanvas));
         self.editor.set_quick_selection(p.on(Pref::QuickSelection));
         self.editor.set_manual_close(p.on(Pref::ManualClose));
@@ -774,6 +775,7 @@ impl State {
                     ]),
                 )]),
                 card(vec![titled("Text", rows(&[P::TextDrag]))]),
+                card(vec![titled("Pen", rows(&[P::PenButton]))]),
                 reset_card(),
             ],
             SettingsTab::Keyboard => keys::cards()
@@ -1415,6 +1417,29 @@ mod tests {
         assert_eq!(all(&s), [on(false), on(true), on(true)]);
         let b = s.edit(|e| e.stroke_brush());
         assert_eq!((b.show_gap, b.catch_up, b.adjust_with_speed), (false, true, true));
+    }
+
+    #[test]
+    fn the_pen_buttons_row_is_on_the_gestures_page_and_sets_what_the_button_does() {
+        use crate::editor::{PenButtonOutcome as O, Tool};
+        let s = Session::new();
+        let pen = SettingsControl::Pref { pref: Pref::PenButton };
+        let g = s.settings_page(SettingsTab::Gestures);
+        assert_eq!(row(&g, pen).label, "Pen Button");
+        let choices = s.settings_choices(pen);
+        assert_eq!(choices.items.len(), 4);
+        assert_eq!(choices.chosen, Some(0));
+        // the first: the eraser and back
+        assert_eq!(s.press_pen_button(), O::ToolChanged);
+        assert_eq!(s.edit(|e| e.tool()), Tool::Eraser);
+        // the colour picker: the interface shows it
+        s.settings_choose(pen, 2);
+        assert_eq!(s.press_pen_button(), O::ShowColourPicker);
+        // nothing; kept with the settings
+        s.settings_choose(pen, 3);
+        assert_eq!(s.press_pen_button(), O::Nothing);
+        let kept = crate::settings::AppSettings::from_json(&s.with(|st| st.app_settings()).to_json());
+        assert_eq!(kept.prefs.index(Pref::PenButton), 3);
     }
 
     #[test]

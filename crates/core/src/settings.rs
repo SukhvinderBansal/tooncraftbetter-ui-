@@ -99,6 +99,9 @@ const PSD_LIMIT: &[&str] = &["Downscale", "Clip"];
 const THEME: &[&str] = &["Dark", "Light"];
 const TEXT_DRAG: &[&str] = &["Move Text Layer", "Create Selection"];
 const DECODING_MEMORY: &[&str] = &["Low", "Medium", "High"];
+/// What the pen's side button does (in [`crate::editor::PenButtonAction`]'s order).
+const PEN_BUTTON: &[&str] =
+    &["Switch to the Eraser and Back", "Switch to the Tool Used Before", "Show the Color Picker", "Do Nothing"];
 
 /// The bones' colours (Tools and Appearance).
 pub const BONE_COLOUR: u32 = 0xE3BA29;
@@ -203,6 +206,9 @@ prefs! {
     PageFlipReset = "pageFlipReset", "Reset to Original Frame After Swipe", Kind::Toggle(true);
     PageFlipDrawings = "pageFlipDrawings", "Flip Through Drawings Instead Of Frames", Kind::Toggle(false);
     TextDrag = "textDrag", "Drag in Text Tool", Kind::Segments(TEXT_DRAG, 0);
+    /// The pen's side button, standing in for a double tap on the pen (the app's own setting: the
+    /// system has none for it).
+    PenButton = "penButton", "Pen Button", Kind::Choice(PEN_BUTTON, 0);
     // Backup
     BackupReminders = "backupReminders", "Backup Reminders Enabled", Kind::Toggle(true);
     BackupInterval = "backupInterval", "Reminder Interval in Minutes", Kind::Number { min: 1, max: 1440, default: 20 };

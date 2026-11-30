@@ -13,9 +13,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.inputmethod.EditorInfoCompat
+import io.github.artcraftandroid.tooncraft.core.PenButtonOutcome
 import io.github.artcraftandroid.tooncraft.core.Phase
 import io.github.artcraftandroid.tooncraft.core.PointerKind
 import io.github.artcraftandroid.tooncraft.core.SessionException
+import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.TextInputState
 import io.github.artcraftandroid.tooncraft.core.TextMenuItem
 import io.github.artcraftandroid.tooncraft.ui.clipboardText
@@ -162,6 +164,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (penButton(e)) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
@@ -203,8 +206,26 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         return true
     }
 
+    /**
+     * The pen's side button pressed, hovering or touching (it stands in for a double tap on the pen):
+     * what the core says Settings' Pen Button does; the colour picker shown when it says so.
+     */
+    private fun penButton(e: MotionEvent): Boolean {
+        if (e.actionMasked != MotionEvent.ACTION_BUTTON_PRESS) return false
+        if (e.actionButton != MotionEvent.BUTTON_STYLUS_PRIMARY && e.actionButton != MotionEvent.BUTTON_STYLUS_SECONDARY) return false
+        when (vm.session.pressPenButton()) {
+            PenButtonOutcome.SHOW_COLOUR_PICKER -> vm.panelKey(Shortcut.ColourPicker)
+            PenButtonOutcome.TOOL_CHANGED -> vm.changed()
+            PenButtonOutcome.NOTHING -> {}
+        }
+        return true
+    }
+
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean = penButton(e) || super.onGenericMotionEvent(e)
+
     /** A pen hovering over the canvas (not a mouse): the brush's outline may show under it. */
     override fun onHoverEvent(e: MotionEvent): Boolean {
+        if (penButton(e)) return true
         val tool = e.getToolType(0)
         if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return super.onHoverEvent(e)
         when (e.actionMasked) {

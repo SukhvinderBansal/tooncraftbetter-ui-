@@ -60,6 +60,8 @@ mod paper;
 mod path_tool;
 mod paths;
 mod pegs;
+mod pen_button;
+pub use pen_button::{PenButtonAction, PenButtonOutcome};
 pub mod perspective_effect;
 pub mod pipette;
 mod psd;
@@ -616,6 +618,10 @@ pub struct Editor {
     secondary_layers: Vec<Id>,
     secondary_drawings: Vec<Id>,
     tool: Tool,
+    /// The tool in hand before the last change of tool (the pen's button goes back to it).
+    tool_before: Tool,
+    /// Settings' Pen Button: what the pen's side button does.
+    pen_button: PenButtonAction,
     /// The brushes, and the one each brush tool holds.
     library: BrushLibrary,
     tool_brushes: [ToolBrush; 3],
@@ -906,6 +912,8 @@ impl Editor {
             secondary_layers: Vec::new(),
             secondary_drawings: Vec::new(),
             tool: Tool::Brush,
+            tool_before: Tool::Brush,
+            pen_button: PenButtonAction::EraserAndBack,
             library: BrushLibrary::defaults(),
             tool_brushes: DEFAULT_HELD.map(ToolBrush::new),
             shown_collection: 0,
@@ -1420,6 +1428,7 @@ impl Editor {
             {
                 self.set_effect_pick(None);
             }
+            self.tool_before = before;
             self.tool = tool;
             // a Liquify session ends with the smudge tool (and one starts with it)
             self.liquify_settle();

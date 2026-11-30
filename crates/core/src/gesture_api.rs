@@ -14,6 +14,13 @@ pub fn pipette_looks() -> PipetteLooks {
 
 #[uniffi::export]
 impl Session {
+    /// The pen's side button pressed (hovering or touching), standing in for a double tap on the
+    /// pen: what Settings' Pen Button says (the eraser and back, the tool used before, the colour
+    /// picker, nothing); what the interface does then.
+    pub fn press_pen_button(&self) -> crate::editor::PenButtonOutcome {
+        self.edit(|e| e.press_pen_button())
+    }
+
     /// Seconds until a pointer held on the canvas wants [`Session::touch_tick`] (to take the
     /// pipette up, or to turn a stroke into its shape), none while none waits.
     pub fn touch_due(&self) -> Option<f64> {

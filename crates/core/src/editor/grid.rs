@@ -1238,6 +1238,14 @@ impl Editor {
         d.map(|d| d.layers.iter().rev().filter(|l| !l.is_group()).map(|l| l.id).collect()).unwrap_or_default()
     }
 
+    /// Whether Select All Layers has something to do on drawing `id`: two layers or more, a group
+    /// counted as one, and a layer that isn't a group among them.
+    fn can_select_all_layers(&self, id: Id) -> bool {
+        let clip = self.clip();
+        let d = clip.into_iter().flat_map(|c| &c.layers).flat_map(|r| &r.drawings).find(|d| d.id == id);
+        d.is_some_and(|d| d.layers.len() > 1 && d.layers.iter().any(|l| !l.is_group()))
+    }
+
     /// What the drawing menu offers, in its groups, for the drawing it was opened on and what is
     /// selected with it; on an empty frame, the empty frame's menu.
     pub fn drawing_menu(&self) -> Vec<Vec<DrawingAction>> {
@@ -1275,7 +1283,7 @@ impl Editor {
         if self.can_paste() {
             first.push(A::Paste);
         }
-        if self.plain_layers(id).len() > 1 {
+        if self.can_select_all_layers(id) {
             first.push(A::SelectAllLayers);
         }
         first.push(A::SelectMultiple);
@@ -1341,12 +1349,12 @@ impl Editor {
 
     /// Select All Layers on drawing `id` of row `row`: the current frame moves into it when outside,
     /// its row is selected alone, its bottom layer (groups left out) becomes the selected one and all
-    /// its other layers are selected beside it.
+    /// its other layers are selected beside it (none beside when a group holds its only layer).
     pub fn select_all_layers_in(&mut self, row: usize, id: Id) -> bool {
-        let layers = self.plain_layers(id);
-        if layers.len() < 2 {
+        if !self.can_select_all_layers(id) {
             return false;
         }
+        let layers = self.plain_layers(id);
         let Some(d) = self.clip().and_then(|c| c.layers.get(row)).and_then(|r| r.drawings.get(r.drawing_index(id)?))
         else {
             return false;
@@ -1861,6 +1869,35 @@ mod tests {
             layers.iter().map(|l| (l.name.as_str(), l.selected, l.secondary)).collect::<Vec<_>>(),
             vec![("A", false, true), ("B", true, false)]
         );
+    }
+
+    #[test]
+    fn select_all_layers_counts_a_group_and_picks_the_layer_it_holds() {
+        let mut e = editor();
+        // the drawing at frame 1 of R2: a group holding one layer
+        let mut group = e.project.new_layer_group("G");
+        group.depth = 0;
+        let mut inner = e.project.new_drawing_layer("In");
+        inner.depth = 1;
+        let mut lone = e.project.new_layer_group("Empty");
+        lone.depth = 0;
+        if let Some(c) = e.project.scenes.first_mut() {
+            c.layers[1].drawings[0].layers = vec![group, inner];
+            c.layers[2].drawings[0].layers = vec![lone];
+        }
+        assert!(tap(&mut e, at(1, 1), 0.0).is_none());
+        assert!(tap(&mut e, at(1, 1), 1.0).is_some());
+        assert!(e.drawing_menu()[0].contains(&DrawingAction::SelectAllLayers), "a group and its layer");
+        assert!(e.drawing_action(DrawingAction::SelectAllLayers));
+        let layers = e.drawing_layers();
+        assert_eq!(
+            layers.iter().map(|l| (l.name.as_str(), l.selected, l.secondary)).collect::<Vec<_>>(),
+            vec![("G", false, false), ("In", true, false)]
+        );
+        // an empty group alone: not offered
+        assert!(tap(&mut e, at(2, 1), 2.0).is_none());
+        assert!(tap(&mut e, at(2, 1), 3.0).is_some());
+        assert!(!e.drawing_menu().iter().flatten().any(|a| *a == DrawingAction::SelectAllLayers));
     }
 
     #[test]

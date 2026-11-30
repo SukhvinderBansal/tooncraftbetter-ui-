@@ -189,10 +189,12 @@ impl Editor {
         }
         current &= frame == now && !self.liquify_stale() && !self.lift_stale() && !self.context_wanted();
         current &= self.project.show_kept_symbols(scene, open, frame, &mut self.symbol_pictures);
-        // effects as made (what nothing has effects in needs none)
+        // effects as made; hidden, their pictures put aside for when they show again (what nothing
+        // has effects in needs none)
         let fx = self.effects_shown();
         match self.clip().map(has_effects) {
             Some(true) if fx => current &= took_effects,
+            Some(true) => self.effects.set_aside(),
             _ => self.clear_effects(),
         }
         let this = &*self;

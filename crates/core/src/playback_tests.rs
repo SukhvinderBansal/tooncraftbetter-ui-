@@ -164,3 +164,127 @@ fn a_played_or_scrubbed_frame_reads_the_timeline_quickly_whatever_the_canvas() {
     // the canvas's size no longer counts (8 times the tiles were 8 times the cost)
     assert!(large.timeline < small.timeline * 3 + Duration::from_micros(100), "{large:?} against {small:?}");
 }
+
+/// `scene`'s rows of a quarter blurred by a blur on the row instead, its radius keyed from 4 on the
+/// first frame to 16 on the last: every frame played shows pictures of its own.
+fn keyed_blur(w: u32, h: u32) -> Project {
+    let mut p = scene(w, h, 12, false);
+    let ids: Vec<_> = (0..3).map(|_| p.new_id()).collect();
+    for (row, id) in p.scenes[0].layers.iter_mut().step_by(4).zip(ids) {
+        let mut fx = Effect::new(id, GAUSSIAN_BLUR);
+        fx.kind = EffectKind::GaussianBlur { radius: 4.0, clip_to_bounds: false };
+        let radius = fx.keyframes.channel_mut("ra", FLOAT).unwrap();
+        radius.set(0, KeyValue::Float(4.0), &Easing::default());
+        radius.set(47, KeyValue::Float(16.0), &Easing::default());
+        row.effects.push(fx);
+    }
+    p
+}
+
+/// What a loop of the scene cost a frame on the drawing thread (its mean and its most, ms), and the
+/// memory kept for frames out of sight after it.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    mean: f64,
+    most: f64,
+    kept: u64,
+}
+
+/// `rounds` loops of the 48 frames of `s` played from frame 1 (the clock stepping it from `start`
+/// seconds, one frame a step, round and round), each frame gathered as the drawing thread gathers
+/// it; the kept pictures within their budget after every frame.
+fn played_rounds(s: &Session, start: f64, rounds: u32) -> Vec<Round> {
+    s.go_to_frame(1);
+    s.with(|st| {
+        st.editor.looping.enabled = true;
+        st.editor.play_pause(start);
+    });
+    let mut out = Vec::new();
+    for round in 0..rounds {
+        let (mut sum, mut most) = (0.0, 0.0f64);
+        for k in 0..48u32 {
+            // the first step shows frame 1 (where play began), each next one the frame after
+            if round + k > 0 {
+                s.with(|st| st.editor.tick(start + f64::from(round * 48 + k) / 24.0 + 0.001));
+            }
+            assert_eq!(s.with(|st| st.editor.frame()), k + 1, "round {round}");
+            let t = Instant::now();
+            std::hint::black_box(gather_away(&s.shared, 0.0, |_| true));
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            (sum, most) = (sum + ms, most.max(ms));
+            let (kept, budget) = s.with(|st| st.editor.effects_kept());
+            assert!(kept <= budget, "round {round}, frame {}: {kept} kept of {budget}", k + 1);
+        }
+        out.push(Round { mean: sum / 48.0, most, kept: s.with(|st| st.editor.effects_kept().0) });
+    }
+    out
+}
+
+/// Plays the keyed blur at `w` × `h` round three times, stops with the brush in hand (effects
+/// hidden: the layers show as they are), shows a frame, and plays a loop again; then, on a device
+/// whose budget holds about a third of the loop's pictures, three loops more. The loops' costs.
+fn keyed_blur_loops(w: u32, h: u32) -> (Vec<Round>, Round, u64, Vec<Round>) {
+    let s = phone(keyed_blur(w, h));
+    let rounds = played_rounds(&s, 0.0, 3);
+    s.with(|st| st.editor.play_pause(10.0));
+    s.go_to_frame(20);
+    let _ = gather_away(&s.shared, 0.0, |_| true);
+    let (kept, budget) = s.with(|st| st.editor.effects_kept());
+    assert!(kept > 0 && kept <= budget, "{kept} of {budget}");
+    let again = played_rounds(&s, 20.0, 1)[0];
+    // room for about a third of the loop's pictures
+    let small = rounds[0].kept / 3;
+    let s = phone(keyed_blur(w, h));
+    s.with(|st| st.editor.set_effects_budget(small));
+    let within = played_rounds(&s, 0.0, 3);
+    for (i, r) in rounds.iter().enumerate() {
+        println!(
+            "{w} × {h}, loop {}: {:.2} ms a frame (most {:.2} ms), {} MB kept",
+            i + 1,
+            r.mean,
+            r.most,
+            r.kept >> 20
+        );
+    }
+    println!("stopped and played again: {:.2} ms a frame (most {:.2} ms)", again.mean, again.most);
+    for (i, r) in within.iter().enumerate() {
+        println!(
+            "within {} MB, loop {}: {:.2} ms a frame (most {:.2} ms), {} MB kept",
+            small >> 20,
+            i + 1,
+            r.mean,
+            r.most,
+            r.kept >> 20
+        );
+    }
+    (rounds, again, small, within)
+}
+
+/// A row whose blur changes by keys shows pictures of its own on every frame. Played round, the
+/// second loop shows each frame's pictures as kept (82 ms a frame made with a quarter of 12 rows
+/// blurred at 1920 × 1080 on the PC); stopping with the brush in hand let go of them all, so
+/// every play began by making them again: they are now put aside while effects are hidden.
+/// Past the budget (a smaller device's) the memory never passes it, the pictures of the frames
+/// the loop comes to first are kept, and each loop after the first makes only the rest again.
+#[test]
+fn a_keyed_blur_played_round_again_shows_each_frames_pictures_as_kept() {
+    let (rounds, again, small, within) = keyed_blur_loops(960, 540);
+    let [first, second, third] = rounds.as_slice() else { panic!() };
+    assert!(second.mean * 5.0 < first.mean, "{rounds:?}");
+    assert!(third.mean * 5.0 < first.mean, "{rounds:?}");
+    assert!(again.mean * 5.0 < first.mean, "{again:?} against {first:?}");
+    let [made, kept_some, kept_more] = within.as_slice() else { panic!() };
+    assert!(within.iter().all(|r| r.kept <= small), "{within:?} within {small}");
+    // a third or so kept: the later loops cost about two thirds of the first
+    assert!(kept_some.mean < made.mean * 0.85, "{within:?}");
+    assert!(kept_more.mean < made.mean * 0.85, "{within:?}");
+}
+
+/// The same at 1920 × 1080, measured by hand in release.
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn a_keyed_blur_at_1920_by_1080_played_round() {
+    let (rounds, again, _, within) = keyed_blur_loops(1920, 1080);
+    assert!(rounds[1].mean * 20.0 < rounds[0].mean && again.mean * 20.0 < rounds[0].mean, "{rounds:?} {again:?}");
+    assert!(within[1].mean < within[0].mean, "{within:?}");
+}

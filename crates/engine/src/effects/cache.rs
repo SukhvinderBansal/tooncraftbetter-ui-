@@ -289,6 +289,23 @@ impl EffectCache {
         self.kept_bytes
     }
 
+    /// Puts the pictures shown aside for while effects aren't shown: none is shown (the layers show
+    /// as they are), each kept as if out of sight (within the budget, as [`EffectCache::update`]
+    /// keeps them), so a scene played again once effects show finds what it made before.
+    pub fn set_aside(&mut self) {
+        let shown: Vec<Id> = self.entries.keys().copied().collect();
+        for id in shown {
+            let at = self.made_at.remove(&id).unwrap_or(self.frame);
+            if let Some((key, picture)) = self.entries.remove(&id) {
+                self.keep(id, key, picture, at);
+            }
+        }
+        self.made_at.clear();
+        self.placed.clear();
+        self.full.clear();
+        self.trim_kept();
+    }
+
     /// Whether `id`'s picture of `key` is at hand: made for this frame already, or kept from a
     /// frame before (taken back in). When it is to be made, a picture kept of it for this same
     /// frame is let go of (what it was made from has changed since); the one it shows now, made

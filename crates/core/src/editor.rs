@@ -4696,10 +4696,25 @@ impl Editor {
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
         match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
             Some(clip) if self.effects_shown() => self.effects.update(clip, self.frame, cap, &self.project.file),
-            _ => self.clear_effects(),
+            // hidden: their pictures put aside for when they show again
+            Some(_) => self.effects.set_aside(),
+            None => self.clear_effects(),
         }
         let this = &*self;
         this.frame_layers()
+    }
+
+    /// The memory the effects' pictures kept for frames out of sight hold, and their budget.
+    #[cfg(test)]
+    pub(crate) fn effects_kept(&self) -> (u64, u64) {
+        (self.effects.kept_bytes(), self.effects_budget)
+    }
+
+    /// Keeps the effects' pictures of frames out of sight within `bytes` (a smaller device's).
+    #[cfg(test)]
+    pub(crate) fn set_effects_budget(&mut self, bytes: u64) {
+        self.effects_budget = bytes;
+        self.effects.set_budget(bytes);
     }
 
     /// Lets go of the pictures kept only to draw quicker (the effects' and the symbols'): for when

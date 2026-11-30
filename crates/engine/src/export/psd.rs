@@ -23,7 +23,7 @@ use crate::vector::StrokeAlign;
 /// The resolution written, pixels an inch both ways.
 pub const DPI: u32 = 72;
 /// A folder's end record's name.
-pub const GROUP_END_NAME: &str = "</Group Layer>";
+pub const GROUP_END_NAME: &str = "</Layer group>";
 /// The most records a file holds (its count is a signed 16-bit number).
 pub const MAX_RECORDS: usize = 32_767;
 
@@ -197,6 +197,11 @@ pub fn psd_file(f: &PsdFile<'_>) -> Vec<u8> {
         put16(&mut resolution, 1);
     }
     resource(&mut resources, 1005, &resolution);
+    // the pixels' aspect ratio: version 2, square
+    let mut aspect = Vec::new();
+    put32(&mut aspect, 2);
+    aspect.extend_from_slice(&1.0f64.to_be_bytes());
+    resource(&mut resources, 1064, &aspect);
     match timeline {
         PsdTimeline::Still => {}
         PsdTimeline::Frames { count, fps } => resource(&mut resources, 4000, &frame_animation(count, fps)),
@@ -216,9 +221,8 @@ pub fn psd_file(f: &PsdFile<'_>) -> Vec<u8> {
     let mut id = 0u32;
     let mut texts = Vec::new();
     for layer in layers.iter().take(count).rev() {
-        if !matches!(layer.kind, PsdKind::GroupEnd) {
-            id += 1;
-        }
+        // every record its id, a folder's end too
+        id += 1;
         let text_index = u32::try_from(texts.len()).unwrap_or(u32::MAX);
         if let PsdKind::Text(_, t) = layer.kind {
             texts.push((id, t));
@@ -321,6 +325,8 @@ fn record(
                 (rect, channel_data(&unpremultiplied(&raster.read_rect(r)), rect))
             }
         }
+        // the paper hidden: no pixels
+        PsdKind::Solid(_) if !layer.visible => ([0; 4], channel_data(&[], [0; 4])),
         PsdKind::Solid([r, g, b]) => {
             let rect = [0, 0, width, height];
             let pixels = [*r, *g, *b, 255].repeat(width as usize * height as usize);
@@ -352,7 +358,9 @@ fn record(
     let opacity = if end { 1.0 } else { layer.opacity };
     records.push((opacity.clamp(0.0, 1.0) * 255.0) as u8);
     records.push(u8::from(layer.clipped && !end));
-    // bit 3 always; bit 0: transparency kept; bit 1: hidden; bit 4: a folder's record, no pixels
+    // bit 3 always; bit 0: transparency kept; bit 1: hidden; bit 4: a folder's or a shape's
+    // record, its pixels not what shows
+    let shape = matches!(layer.kind, PsdKind::Shape(_) | PsdKind::Shaped(..));
     let mut flags = 8;
     if layer.alpha_locked && !end {
         flags |= 1;
@@ -360,7 +368,7 @@ fn record(
     if !layer.visible {
         flags |= 2;
     }
-    if folder {
+    if folder || shape {
         flags |= 16;
     }
     records.push(flags);
@@ -382,18 +390,20 @@ fn record(
     while extra.len() % 4 != 0 {
         extra.push(0);
     }
+    // every record: its full name, its id and no sheet colour first
+    let mut luni = Vec::new();
+    unicode(&mut luni, name, false);
+    tagged(&mut extra, b"luni", &luni);
+    tagged(&mut extra, b"lyid", &id.to_be_bytes());
     if end {
         if let Some(t) = layer.timing {
             tagged(&mut extra, b"shmd", &metadata(t, id));
         }
-        tagged(&mut extra, b"lsct", &divider(3, blend, false));
+        tagged(&mut extra, b"lsct", &3u32.to_be_bytes());
+        tagged(&mut extra, b"lnsr", b"lset");
+        tagged(&mut extra, b"lclr", &[0; 8]);
     } else {
-        tagged(&mut extra, b"lyid", &id.to_be_bytes());
-        let mut luni = Vec::new();
-        unicode(&mut luni, name, false);
-        tagged(&mut extra, b"luni", &luni);
-        // the reference point: none
-        tagged(&mut extra, b"fxrp", &[0; 16]);
+        tagged(&mut extra, b"lclr", &[0; 8]);
         if let PsdKind::Text(_, t) = layer.kind {
             tagged(&mut extra, b"TySh", &type_tool::type_tool(t, text_index));
         }
@@ -402,7 +412,7 @@ fn record(
             tagged(&mut extra, b"PlLd", &placed::placed_layer(p));
         }
         if let PsdKind::Shape(shape) | PsdKind::Shaped(_, shape) = layer.kind {
-            tagged(&mut extra, b"vmsk", &vector_mask(shape, width, height));
+            // the fill, then the outline, then the stroke style
             match &shape.fill {
                 Some(PsdPaint::Gradient(g)) => {
                     tagged(&mut extra, b"GdFl", &versioned(&descriptor(&gradient_fill(g, shape.size))));
@@ -410,6 +420,7 @@ fn record(
                 Some(PsdPaint::Solid(c)) => tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb(*c))]))),
                 None => tagged(&mut extra, b"SoCo", &versioned(&descriptor(&[("Clr ", rgb([0.0; 3]))]))),
             }
+            tagged(&mut extra, b"vmsk", &vector_mask(shape, width, height));
             // the stroke style only for a stroke that shows (its fill switch then with it)
             if let Some(stroke) = &shape.stroke {
                 tagged(&mut extra, b"vstk", &versioned(&stroke_style(shape, stroke)));
@@ -418,10 +429,18 @@ fn record(
         if let Some(t) = layer.timing {
             tagged(&mut extra, b"shmd", &metadata(t, id));
         }
-        if let PsdKind::GroupStart { open, scene } = layer.kind {
-            tagged(&mut extra, b"lsct", &divider(if open { 1 } else { 2 }, blend, scene));
+        // what kind of record it is: a folder's start (open or closed), else a layer (its mode;
+        // the paper, which has none, the kind alone)
+        match layer.kind {
+            PsdKind::GroupStart { open, scene } => {
+                tagged(&mut extra, b"lsct", &divider(if open { 1 } else { 2 }, blend, scene));
+            }
+            PsdKind::Solid(_) => tagged(&mut extra, b"lsct", &0u32.to_be_bytes()),
+            _ => tagged(&mut extra, b"lsct", &divider(0, blend, false)),
         }
     }
+    // the reference point: none
+    tagged(&mut extra, b"fxrp", &[0; 16]);
     put32(records, len32(&extra));
     records.extend_from_slice(&extra);
     for (_, bytes) in data {
@@ -886,7 +905,7 @@ fn metadata(t: Timing, id: u32) -> Vec<u8> {
 /// A block of extra information: its key, its length and data, then one to four zero bytes (the
 /// length counting them).
 fn tagged(out: &mut Vec<u8>, key: &[u8; 4], data: &[u8]) {
-    let pad = 4 - data.len() % 4;
+    let pad = (4 - data.len() % 4) % 4;
     out.extend_from_slice(b"8BIM");
     out.extend_from_slice(key);
     put32(out, u32::try_from(data.len() + pad).unwrap_or(u32::MAX));

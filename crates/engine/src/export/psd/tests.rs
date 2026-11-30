@@ -519,15 +519,16 @@ fn a_psd_has_its_header_resources_layers_folders_and_picture() {
     let composite = [100, 50, 0, 200].repeat((w * h) as usize);
     let f = read(&psd(w, h, "Test", &layers, &composite, PsdTimeline::Still));
     assert_eq!((f.width, f.height), (w, h));
-    // what wrote it, 72 an inch, the next id after the records
-    assert_eq!(f.resources.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1057, 1005, 1044]);
+    // what wrote it, 72 an inch, square pixels, the next id after the records
+    assert_eq!(f.resources.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1057, 1005, 1064, 1044]);
     let version = &f.resources[0].1;
     assert_eq!((&version[..5], &version[5..9]), (&[0, 0, 0, 1, 1][..], &[0, 0, 0, 5][..]));
     assert_eq!(&f.resources[1].1[..8], &[0, 72, 0, 0, 0, 1, 0, 1]);
-    assert_eq!(f.resources[2].1, 6u32.to_be_bytes());
+    assert_eq!(f.resources[2].1, [0, 0, 0, 2, 0x3F, 0xF0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(f.resources[3].1, 6u32.to_be_bytes());
     // bottom first: the paper, Blue, the folder's end, Rouge, the folder's start
     let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["Background", "Blue", "</Group Layer>", "Rouge é", "Group"]);
+    assert_eq!(names, ["Background", "Blue", "</Layer group>", "Rouge é", "Group"]);
     let [paper, blue, end, red, start] = &f.records[..] else { panic!() };
     // the paper: the whole canvas, opaque white
     assert_eq!((paper.rect, paper.pixel(3, 2)), ([0, 0, 4, 3], [255, 255, 255, 255]));
@@ -535,15 +536,22 @@ fn a_psd_has_its_header_resources_layers_folders_and_picture() {
     assert_eq!(blue.channels.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [0, 1, 2, -1]);
     assert_eq!(blue.ranges, [0, 0, 255, 255, 0, 0, 255, 255].repeat(5));
     assert_eq!((&blue.blend, blue.opacity, blue.clipping, blue.flags), (b"norm", 255, 0, 8));
-    // ids from 1, bottom first, the folder's end taking none; each block padded with 1 to 4
+    // ids from 1, bottom first, every record one; each block padded to four bytes, no more
     let id = |r: &Rec| r.block(b"lyid").map(|d| u32::from_be_bytes(d[..4].try_into().unwrap()));
-    assert_eq!([id(paper), id(blue), id(end), id(red), id(start)], [Some(1), Some(2), None, Some(3), Some(4)]);
-    assert_eq!(blue.block(b"lyid").unwrap().len(), 8);
-    assert_eq!(blue.block(b"fxrp").unwrap(), [0; 20]);
-    // the folder's end: plain, its divider kind 3
+    assert_eq!([id(paper), id(blue), id(end), id(red), id(start)], [Some(1), Some(2), Some(3), Some(4), Some(5)]);
+    assert_eq!(blue.block(b"lyid").unwrap().len(), 4);
+    assert_eq!(blue.block(b"fxrp").unwrap(), [0; 16]);
+    let keys = |r: &Rec| r.blocks.iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>();
+    assert_eq!(keys(blue), ["luni", "lyid", "lclr", "lsct", "fxrp"]);
+    assert_eq!(blue.block(b"lclr").unwrap(), [0; 8]);
+    assert_eq!(blue.block(b"lsct").unwrap(), b"\0\0\0\08BIMnorm");
+    // the paper: a layer's kind alone (it has no mode)
+    assert_eq!(paper.block(b"lsct").unwrap(), [0; 4]);
+    // the folder's end: plain, its divider kind 3, a layer set's
     assert_eq!((&end.blend, end.opacity, end.channels.len(), end.rect), (b"norm", 255, 0, [0; 4]));
-    assert_eq!(end.blocks.len(), 1);
-    assert_eq!(&end.block(b"lsct").unwrap()[..12], b"\0\0\0\x038BIMnorm");
+    assert_eq!(keys(end), ["luni", "lyid", "lsct", "lnsr", "lclr", "fxrp"]);
+    assert_eq!(end.block(b"lsct").unwrap(), [0, 0, 0, 3]);
+    assert_eq!(end.block(b"lnsr").unwrap(), b"lset");
     // the red layer: its one pixel, straight, multiply, opacity cut to 127, clipped, hidden, locked
     assert_eq!(red.rect, [1, 0, 2, 1]);
     assert_eq!(red.pixel(1, 0), [255, 0, 0, 128]);
@@ -621,7 +629,7 @@ fn a_text_layer_carries_its_type_tool_data_beside_its_pixels() {
     // its pixels as any layer's
     assert_eq!((r.rect, r.pixel(6, 13)), ([5, 12, 8, 14], [255, 0, 0, 255]));
     let keys: Vec<&[u8; 4]> = r.blocks.iter().map(|(k, _)| k).collect();
-    assert_eq!(keys, [b"lyid", b"luni", b"fxrp", b"TySh"]);
+    assert_eq!(keys, [b"luni", b"lyid", b"lclr", b"TySh", b"lsct", b"fxrp"]);
     let data = r.block(b"TySh").unwrap();
     let mut c = Cursor::new(data);
     assert_eq!(c.u16(), 1);
@@ -740,7 +748,7 @@ fn a_smart_object_names_its_file_and_corners_and_the_file_is_kept_once_inside() 
     let r = &f.records[0];
     assert_eq!((r.rect, r.pixel(24, 12)), ([5, 3, 25, 13], [255, 0, 0, 255]));
     let keys: Vec<&[u8; 4]> = r.blocks.iter().map(|(k, _)| k).collect();
-    assert_eq!(keys, [b"lyid", b"luni", b"fxrp", b"SoLd", b"PlLd"]);
+    assert_eq!(keys, [b"luni", b"lyid", b"lclr", b"SoLd", b"PlLd", b"lsct", b"fxrp"]);
 
     let so = r.block(b"SoLd").unwrap();
     let mut c = Cursor::new(so);

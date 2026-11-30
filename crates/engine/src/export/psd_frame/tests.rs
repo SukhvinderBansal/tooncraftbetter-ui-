@@ -58,14 +58,14 @@ fn rows_are_folders_only_when_they_must_be_and_a_lone_layer_takes_the_rows_name(
         names(&f),
         [
             "Background",
-            "</Group Layer>",
+            "</Layer group>",
             "Layer 1",
             "C",
-            "</Group Layer>",
+            "</Layer group>",
             "Paint",
             "Ink",
             "B",
-            "</Group Layer>",
+            "</Layer group>",
             "A",
             "G",
         ]
@@ -86,7 +86,7 @@ fn rows_are_folders_only_when_they_must_be_and_a_lone_layer_takes_the_rows_name(
 fn every_row_a_folder_when_asked_its_layers_keeping_their_names() {
     let f = export(&scene(), PsdSettings { rows_as_folders: true, ..PsdSettings::default() });
     let n = names(&f);
-    assert_eq!(&n[n.len() - 5..], ["</Group Layer>", "</Group Layer>", "Layer 1", "A", "G"]);
+    assert_eq!(&n[n.len() - 5..], ["</Layer group>", "</Layer group>", "Layer 1", "A", "G"]);
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn a_drawings_groups_are_folders_open_unless_folded() {
     d.settle_groups();
     let f = export(&clip, PsdSettings::default());
     // the drawing has two top-level layers: each keeps its own name
-    assert_eq!(names(&f), ["Background", "Layer 1", "</Group Layer>", "Inside", "Shapes"]);
+    assert_eq!(names(&f), ["Background", "Layer 1", "</Layer group>", "Inside", "Shapes"]);
     let shapes = f.records.last().unwrap();
     assert_eq!(&shapes.block(b"lsct").unwrap()[..4], &[0, 0, 0, 2]);
 }
@@ -173,7 +173,7 @@ fn a_frame_animation_has_a_closed_folder_a_frame_the_last_on_top_and_shown() {
     assert_eq!(&anim[delay + 8..delay + 16], b"long\0\0\0\x04");
     // bottom first: frame 1's records (hidden), then frame 2's, then frame 3's on top (shown)
     let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
-    let per_frame = ["</Group Layer>", "Background", "Layer 1"];
+    let per_frame = ["</Layer group>", "Background", "Layer 1"];
     assert_eq!(names.len(), 3 * (per_frame.len() + 1));
     for (k, frame) in names.chunks(per_frame.len() + 1).enumerate() {
         assert_eq!(&frame[..3], per_frame);
@@ -212,8 +212,8 @@ fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
         video_psd(&[(clip, 0)], src(), 5, 24, (20, 10), PsdSettings::default(), &[0; 800], "Test", 2048).unwrap();
     let f = read(&bytes);
     let ids: Vec<u16> = f.resources.iter().map(|(id, _)| *id).collect();
-    assert_eq!(ids, [1057, 1005, 1075, 1078, 1044]);
-    let timeline = &f.resources[2].1;
+    assert_eq!(ids, [1057, 1005, 1064, 1075, 1078, 1044]);
+    let timeline = &f.resources[3].1;
     assert_eq!(&timeline[..4], &16u32.to_be_bytes());
     for k in ["frameStep", "frameRate", "duration", "workOutTime", "globalTrackList", "hasMotion"] {
         assert!(has_key(timeline, k), "{k}");
@@ -221,7 +221,7 @@ fn a_video_timeline_has_a_row_of_clips_a_row_each_drawing_lasting_its_frames() {
     // bottom first: the paper, the row's end, the first drawing, the second (laid together,
     // unnamed), the row's start: a row of clips (sub-kind 1), open
     let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["Background", "</Group Layer>", "Layer 1", "", "Walk"]);
+    assert_eq!(names, ["Background", "</Layer group>", "Layer 1", "", "Walk"]);
     let row = &f.records[4];
     assert_eq!(&row.block(b"lsct").unwrap()[..16], b"\0\0\0\x018BIMpass\0\0\0\x01");
     // the second drawing: both its layers in one picture
@@ -261,7 +261,7 @@ fn a_vector_layer_is_kept_as_a_closed_folder_of_its_shapes_unless_rasterized() {
     // bottom first: the paper, the folder's end, the filled shape, the outlined one, the folder (named
     // after the row: the drawing's one layer)
     let names: Vec<&str> = f.records.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["Background", "</Group Layer>", "Layer 1", "Layer 1", "Layer 1"]);
+    assert_eq!(names, ["Background", "</Layer group>", "Layer 1", "Layer 1", "Layer 1"]);
     let folder = &f.records[4];
     assert_eq!(&folder.block(b"lsct").unwrap()[..4], &[0, 0, 0, 2]);
     let [filled, outlined] = [&f.records[2], &f.records[3]];

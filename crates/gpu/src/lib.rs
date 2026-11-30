@@ -105,21 +105,38 @@ impl Gpu {
     }
 
     fn create(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu, String> {
+        let started = std::time::Instant::now();
+        if surface.is_some() {
+            tell_adapters(&instance);
+        }
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: surface,
             apply_limit_buckets: false,
         }))
-        .map_err(|e| format!("no GPU: {e}"))?;
+        .map_err(|e| format!("no GPU ({} ms): {e}", started.elapsed().as_millis()))?;
+        let found = started.elapsed();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tooncraft"),
             required_limits: adapter.limits(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
-        .map_err(|e| format!("the GPU's device: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "the GPU's device ({:?} backend, {} ms): {e}",
+                adapter.get_info().backend,
+                started.elapsed().as_millis()
+            )
+        })?;
         log::info!("{}", device_summary(&adapter.get_info(), &device.limits()));
+        log::info!(
+            "the GPU picked in {} ms (the most powerful{}), its device made in {} ms",
+            found.as_millis(),
+            if surface.is_some() { " that draws in the window" } else { ", no window" },
+            started.elapsed().saturating_sub(found).as_millis()
+        );
         let watch = DeviceWatch::on(&device);
         Ok(Gpu { instance, adapter, device, queue, watch })
     }
@@ -147,7 +164,7 @@ impl DeviceWatch {
         device.on_uncaptured_error(Arc::new(move |e| {
             let n = errors.fetch_add(1, Ordering::Relaxed) + 1;
             if error_told(n) {
-                log::error!("GPU error ({n} so far): {e}");
+                log::error!("{}", error_line(&e, n));
             }
         }));
         let lost = Arc::clone(&watch.lost);
@@ -167,6 +184,37 @@ impl DeviceWatch {
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
+}
+
+/// A device's `n`-th error (from 1) as the log says it: running out of memory said as such.
+pub fn error_line(e: &wgpu::Error, n: u64) -> String {
+    match e {
+        wgpu::Error::OutOfMemory { .. } => format!("the GPU is out of memory (GPU error {n} so far): {e}"),
+        wgpu::Error::Validation { .. } => format!("GPU error ({n} so far), work it refused: {e}"),
+        wgpu::Error::Internal { .. } => format!("GPU error ({n} so far), inside its driver: {e}"),
+    }
+}
+
+/// The GPUs the system offers, each with its backend and kind, into the log; once a run (the
+/// first window's device), so that a log says what was there to choose from.
+fn tell_adapters(instance: &wgpu::Instance) {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| {
+        let started = std::time::Instant::now();
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        let listed: Vec<String> = adapters
+            .iter()
+            .map(|a| {
+                let info = a.get_info();
+                format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type)
+            })
+            .collect();
+        log::info!(
+            "GPUs to choose from ({} ms): {}",
+            started.elapsed().as_millis(),
+            if listed.is_empty() { "none".to_owned() } else { listed.join("; ") }
+        );
+    });
 }
 
 /// Whether a device's `n`-th error (from 1) is written to the log (see [`ERRORS_TOLD`]).
@@ -2169,6 +2217,22 @@ pub fn wait_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device's error says what kind it is: out of memory said as such.
+    #[test]
+    fn a_device_s_error_says_its_kind() {
+        let oom = wgpu::Error::OutOfMemory { source: Box::new(std::io::Error::other("no room")) };
+        assert!(
+            error_line(&oom, 3).starts_with("the GPU is out of memory (GPU error 3 so far): "),
+            "{}",
+            error_line(&oom, 3)
+        );
+        let refused = wgpu::Error::Validation {
+            source: Box::new(std::io::Error::other("bad")),
+            description: "a bind group that doesn't match".to_owned(),
+        };
+        assert_eq!(error_line(&refused, 1), "GPU error (1 so far), work it refused: a bind group that doesn't match");
+    }
 
     fn painted(w: u32, h: u32, x: u32, y: u32) -> Raster {
         let mut r = Raster::new(w, h);

@@ -382,11 +382,21 @@ impl Session {
     /// Takes in a palette file's `bytes` as a new palette at the top, made current. Returns its
     /// place.
     pub fn import_palette(&self, bytes: Vec<u8>) -> Result<u32, PaletteError> {
-        self.with(|st| {
+        let kb = bytes.len() / 1024;
+        let done = self.with(|st| {
             let i = st.picker.palettes.import(&bytes)?;
             keep_palette(st, i);
             Ok(u32::try_from(i).unwrap_or(0))
-        })
+        });
+        match &done {
+            Ok(_) => crate::applog::work::told("import", false, &format!("a palette file ({kb} KB) taken in")),
+            Err(e) => crate::applog::work::told(
+                "import",
+                true,
+                &format!("a palette file ({kb} KB) couldn't be taken in: {e:?}"),
+            ),
+        }
+        done
     }
 }
 

@@ -141,6 +141,7 @@ pub fn log_crash(text: String) {
 /// The app closes as it should: the log's last line says so, so that the next run can tell.
 #[uniffi::export]
 pub fn log_app_closed() {
+    super::tell_left_out("this run");
     log::info!(target: "runs", "{CLOSED}");
     log::logger().flush();
 }

@@ -873,6 +873,8 @@ pub(crate) struct Shared {
     pub(crate) slow: Mutex<SlowFrames>,
     /// The open of a project whose frame was last drawn (see [`State::opens`]).
     drawn_opens: std::sync::atomic::AtomicU64,
+    /// What the interface shows open, as last told (for the log).
+    pub(crate) shown: Mutex<applog::interface::Shown>,
 }
 
 impl Shared {
@@ -880,8 +882,9 @@ impl Shared {
     /// slow one goes in the log (see [`SlowFrames`]).
     pub(crate) fn frame_took(&self, g: &Gathered, drawn: std::time::Duration) {
         self.drawn_opens.store(g.opens, std::sync::atomic::Ordering::Release);
-        if let Some(line) = self.slow.lock().look(g.took, drawn, g) {
-            log::warn!("{line}");
+        let line = self.slow.lock().look(g.took, drawn, g);
+        if let Some(line) = line {
+            applog::note_with(log::Level::Warn, "slow frame", SLOW_FRAMES, &line);
         }
     }
 }
@@ -962,7 +965,17 @@ impl Session {
                 .map(|(what, n)| SkippedPart { what: what.clone(), count: u32::try_from(*n).unwrap_or(u32::MAX) })
                 .collect(),
         };
-        log::info!("opened project {:?}: {} scenes, not shown {:?}", report.name, report.scenes, opened.skipped);
+        applog::work::told(
+            "open",
+            false,
+            &format!(
+                "a project opened: {}\u{d7}{}, {} scenes{}",
+                opened.project.width,
+                opened.project.height,
+                report.scenes,
+                if opened.skipped.is_empty() { String::new() } else { format!(", not shown {:?}", opened.skipped) }
+            ),
+        );
         let now = self.shared.now();
         self.with(|st| {
             st.opens += 1;
@@ -1006,10 +1019,10 @@ pub(crate) struct SaveWatch {
 }
 
 impl SaveWatch {
-    /// A save failed for `why`.
-    pub(crate) fn failed(&mut self, why: &str) {
+    /// A save failed for `why` (`told` in the log: the file said by its kind alone).
+    pub(crate) fn failed(&mut self, why: &str, told: &str) {
         if self.failing.is_none() {
-            log::error!("the project couldn't be saved: {why} (told once; it is tried again with each save)");
+            log::error!("the project couldn't be saved: {told} (told once; it is tried again with each save)");
         }
         self.failing = Some(why.to_owned());
     }
@@ -1044,7 +1057,15 @@ impl Session {
         match &saved {
             Ok(Some(_)) => self.shared.state.lock().save_watch.saved(),
             Ok(None) => {}
-            Err(e) => self.shared.state.lock().save_watch.failed(&e.to_string()),
+            Err(e) => {
+                let mut st = self.shared.state.lock();
+                let why = e.to_string();
+                let told = match st.file.as_ref() {
+                    Some(f) => applog::work::hidden(&why, &f.to_string_lossy()),
+                    None => why.clone(),
+                };
+                st.save_watch.failed(&why, &told);
+            }
         }
         saved
     }
@@ -1073,12 +1094,15 @@ impl Session {
             }
         });
         let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len() };
-        log::info!(
-            "saved {:?}: {} KB in {} ms (the session held {} ms)",
-            path.file_name().unwrap_or_default(),
-            times.bytes / 1024,
-            times.whole.as_millis(),
-            times.held.as_millis()
+        applog::work::told(
+            "save",
+            false,
+            &format!(
+                "the project saved: {} KB in {} ms (the session held {} ms)",
+                times.bytes / 1024,
+                times.whole.as_millis(),
+                times.held.as_millis()
+            ),
         );
         Ok(Some(times))
     }
@@ -1115,7 +1139,7 @@ impl Session {
             }
         });
         let after = settings_api::on_disk(&path);
-        log::info!("cleaned up {:?}: {} files left out", path.file_name().unwrap_or_default(), dropped.len());
+        applog::work::told("save", false, &format!("the project cleaned up: {} files left out", dropped.len()));
         Ok(before.saturating_sub(after))
     }
 }
@@ -1158,6 +1182,8 @@ pub(crate) struct Gathered {
     pub(crate) worked: std::time::Duration,
     /// Which open of a project it shows (see [`State::opens`]).
     opens: u64,
+    /// What it shows, for a slow frame's line in the log.
+    about: applog::interface::CanvasAbout,
 }
 
 impl Gathered {
@@ -1248,6 +1274,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         took: started.elapsed(),
         worked: std::time::Duration::ZERO,
         opens: st.opens,
+        about: applog::interface::CanvasAbout::of(&st.editor),
     };
     (g, current)
 }
@@ -1299,8 +1326,9 @@ pub(crate) fn paint(
 /// A frame slower than this (gathered and drawn) goes in the log, with what it held.
 pub(crate) const SLOW_FRAME: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// How many slow frames go in the log one by one; after them each 50th.
-const SLOW_FRAMES_TOLD: u64 = 20;
+/// The canvas's slow frames in the log: the first twenty, then one each half minute (three saved
+/// up), each saying how many there were so far.
+const SLOW_FRAMES: applog::Limit = applog::Limit { first: 20, every: std::time::Duration::from_secs(30), saved: 3 };
 
 /// The slow frames seen, to tell the log of them without filling it.
 #[derive(Debug, Default)]
@@ -1311,7 +1339,7 @@ pub(crate) struct SlowFrames {
 impl SlowFrames {
     /// A frame that held the session `held` to be gathered, took `g.worked` making its pictures
     /// with the session let go and `drawn` more to be sent and drawn: the line for the log when it
-    /// is slow and its turn to be told (see [`SLOW_FRAMES_TOLD`]).
+    /// is slow (bounded as [`SLOW_FRAMES`] says), with what it showed.
     pub(crate) fn look(
         &mut self,
         held: std::time::Duration,
@@ -1323,12 +1351,9 @@ impl SlowFrames {
             return None;
         }
         self.seen += 1;
-        if self.seen > SLOW_FRAMES_TOLD && !self.seen.is_multiple_of(50) {
-            return None;
-        }
         Some(format!(
             "slow frame ({} so far): {} ms, {} ms of it holding the session to gather it, {} ms making its pictures \
-             away from it, {} ms sending and drawing; {} pictures on a {}×{} canvas",
+             away from it, {} ms sending and drawing; {} pictures on a {}×{} canvas; {}",
             self.seen,
             (held + worked + drawn).as_millis(),
             held.as_millis(),
@@ -1336,7 +1361,8 @@ impl SlowFrames {
             drawn.as_millis(),
             g.pictures(),
             g.canvas.0,
-            g.canvas.1
+            g.canvas.1,
+            g.about
         ))
     }
 }
@@ -1414,6 +1440,7 @@ impl Session {
                 saving: Mutex::new(()),
                 slow: Mutex::new(SlowFrames::default()),
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
+                shown: Mutex::new(applog::interface::Shown::default()),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -2001,7 +2028,11 @@ impl Session {
 
     /// Pastes the copied layers into the current drawing (a new one on an empty frame).
     pub fn paste_layers(&self) -> bool {
-        self.edit(|e| e.paste_layers())
+        let done = self.edit(|e| e.paste_layers());
+        if !done {
+            applog::work::told("clipboard", true, "paste layers: nothing put in (none copied, or the row takes none)");
+        }
+        done
     }
 
     pub fn rename_layer(&self, index: u32, name: String) {
@@ -2354,15 +2385,35 @@ impl Session {
     /// Opens the project file (or unpacked project folder) at `path`, as [`Session::open_project_file`].
     /// [`Session::save`] then saves it back to that file.
     pub fn open_project(&self, path: String) -> Result<OpenedProject, FileError> {
-        log::info!("opening {:?}", std::path::Path::new(&path).file_name().unwrap_or_default());
+        let started = Instant::now();
         let at = std::path::Path::new(&path);
-        let (opened, file) = if at.is_dir() {
-            (projfile::read_folder(at)?, None)
+        let folder = at.is_dir();
+        let what =
+            if folder { "a project folder".to_owned() } else { format!("a {} file", applog::work::kind_of(&path)) };
+        applog::work::told("open", false, &format!("opening {what}"));
+        let read = if folder {
+            projfile::read_folder(at).map_err(FileError::from).map(|opened| (opened, None, 0))
         } else {
-            let bytes = std::fs::read(at).map_err(|e| FileError::Io { reason: format!("{path}: {e}") })?;
-            (projfile::read(&bytes)?, Some(at.to_path_buf()))
+            std::fs::read(at).map_err(|e| FileError::Io { reason: format!("{path}: {e}") }).and_then(|bytes| {
+                let opened = projfile::read(&bytes)?;
+                Ok((opened, Some(at.to_path_buf()), bytes.len()))
+            })
         };
-        Ok(self.open_read(opened, file))
+        let (opened, file, bytes) = read.inspect_err(|e| {
+            let why = applog::work::hidden(&e.to_string(), &path);
+            applog::work::told(
+                "open",
+                true,
+                &format!("{what} couldn't be opened ({} ms): {why}", started.elapsed().as_millis()),
+            );
+        })?;
+        let report = self.open_read(opened, file);
+        applog::work::told(
+            "open",
+            false,
+            &format!("{what} read in {} ms ({} KB)", started.elapsed().as_millis(), bytes / 1024),
+        );
+        Ok(report)
     }
 
     /// Whether a frame of the project opened last has been drawn: until then an open isn't over

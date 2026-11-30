@@ -153,14 +153,21 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
                 f
             }
             // (an unconfigured surface says Validation: configured again, never waited on for good)
-            wgpu::CurrentSurfaceTexture::Outdated
+            got @ (wgpu::CurrentSurfaceTexture::Outdated
             | wgpu::CurrentSurfaceTexture::Lost
-            | wgpu::CurrentSurfaceTexture::Validation => {
+            | wgpu::CurrentSurfaceTexture::Validation) => {
+                let said = crate::applog::surface_said(&got);
+                crate::applog::surface_trouble(&format!("{said} at {}\u{d7}{}: set up again", c.width, c.height));
                 reconfigure = true;
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            got @ wgpu::CurrentSurfaceTexture::Timeout => {
+                crate::applog::surface_trouble(&format!("{}: tried again", crate::applog::surface_said(&got)));
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
@@ -187,8 +194,15 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
 /// sent as they are), or none while the GPU refuses it.
 fn configure(gpu: &Gpu, surface: &wgpu::Surface<'_>, size: (u32, u32)) -> Option<wgpu::SurfaceConfiguration> {
     let caps = surface.get_capabilities(&gpu.adapter);
-    let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied())?;
-    let mut config = surface.get_default_config(&gpu.adapter, size.0.max(1), size.1.max(1))?;
+    let Some(format) = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied())
+    else {
+        crate::applog::surface_trouble("the GPU offers no format to draw it in");
+        return None;
+    };
+    let Some(mut config) = surface.get_default_config(&gpu.adapter, size.0.max(1), size.1.max(1)) else {
+        crate::applog::surface_trouble(&format!("no setup the GPU takes for {}\u{d7}{}", size.0, size.1));
+        return None;
+    };
     config.format = format;
     config.view_formats = Vec::new();
     config.present_mode = wgpu::PresentMode::Fifo;

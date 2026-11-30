@@ -9,6 +9,7 @@
 
 use tooncraft_engine::geom::Vec2;
 
+use crate::applog::input::{InputLog, StrokeEnd};
 use crate::editor::pipette::{LONG_PRESS, LONG_PRESS_SLOP};
 use crate::editor::{Editor, Tool};
 use crate::page_flip::{Flip, PageFlipSettings, PageFlipWheel};
@@ -178,11 +179,14 @@ pub struct Touches {
     flip: Option<Flip>,
     /// The events' clock less the session's (the interfaces stamp events by their own clocks).
     pub(crate) time_offset: f64,
+    /// What the log is told of the pointers and their strokes.
+    log: InputLog,
 }
 
 impl Touches {
     /// Takes one event; returns what it did beyond drawing and moving the canvas.
     pub fn handle(&mut self, e: &mut Editor, ev: PointerEvent) -> Option<TouchOutcome> {
+        self.log.event(&ev);
         let at = Vec2::new(ev.x, ev.y);
         if !at.is_finite() {
             return None;
@@ -241,7 +245,7 @@ impl Touches {
         // what the press began is called off (a waiting finger had begun nothing); it moves the
         // loupe from now on
         if self.drawing.is_some() {
-            e.cancel_stroke();
+            self.cancel_stroke(e, StrokeEnd::Pipette, now);
         }
         self.waiting = None;
         e.long_press_pipette(h.at, h.due);
@@ -284,19 +288,20 @@ impl Touches {
             Phase::Down => {
                 // the pen takes over from a finger drawing
                 if self.drawing.is_some() {
-                    e.stroke_end();
+                    let how = self.log.ended_by_press(&ev);
+                    self.stroke_end(e, how, ev.time);
                 }
                 self.waiting = None;
-                self.drawing = e.stroke_begin(at, pressure).then_some((ev.id, ev.time));
+                self.drawing = self.stroke_begin(e, &ev, at, pressure).then_some((ev.id, ev.time));
             }
-            Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => e.stroke_to(at, pressure),
+            Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => self.stroke_to(e, &ev, at, pressure),
             Phase::Up if self.drawing.is_some_and(|(id, _)| id == ev.id) => {
-                e.stroke_to(at, pressure);
-                e.stroke_end();
+                self.stroke_to(e, &ev, at, pressure);
+                self.stroke_end(e, StrokeEnd::Lifted, ev.time);
                 self.drawing = None;
             }
             Phase::Cancel if self.drawing.is_some_and(|(id, _)| id == ev.id) => {
-                e.cancel_stroke();
+                self.cancel_stroke(e, StrokeEnd::Cancelled, ev.time);
                 self.drawing = None;
             }
             _ => {}
@@ -347,8 +352,10 @@ impl Touches {
                         if self.marks(e, at) {
                             self.waiting = Some((ev.id, ev.time));
                         } else {
-                            self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));
+                            self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((ev.id, ev.time));
                         }
+                    } else if !takes {
+                        self.log.finger_not_drawing("Settings › Gestures has finger drawing off");
                     }
                 } else if n == 2 {
                     self.waiting = None;
@@ -362,9 +369,9 @@ impl Touches {
                         // called off as a second finger's gesture calls it off
                         if let Some((_, began)) = self.drawing.take() {
                             if !e.ruler_pressing() && ev.time - began < STROKE_GRACE {
-                                e.cancel_stroke();
+                                self.cancel_stroke(e, StrokeEnd::Ruler { kept: false }, ev.time);
                             } else {
-                                e.stroke_end();
+                                self.stroke_end(e, StrokeEnd::Ruler { kept: true }, ev.time);
                             }
                         }
                         e.ruler_pinch_begin(first, at);
@@ -377,9 +384,9 @@ impl Touches {
                         && self.fingers.iter().any(|f| f.id == id)
                     {
                         if ev.time - began < STROKE_GRACE {
-                            e.cancel_stroke();
+                            self.cancel_stroke(e, StrokeEnd::SecondFinger { kept: false }, ev.time);
                         } else {
-                            e.stroke_end();
+                            self.stroke_end(e, StrokeEnd::SecondFinger { kept: true }, ev.time);
                         }
                         self.drawing = None;
                     }
@@ -400,13 +407,13 @@ impl Touches {
                 }
                 if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id) {
                     // the stroke begins where the finger first moved
-                    self.drawing = e.stroke_begin(at, 1.0).then_some((id, down));
+                    self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((id, down));
                 } else if e.ruler_pinching() {
                     if let [a, b, ..] = self.fingers[..] {
                         e.ruler_pinch_to(a.at, b.at);
                     }
                 } else if self.drawing.is_some_and(|(id, _)| id == ev.id) {
-                    e.stroke_to(at, 1.0);
+                    self.stroke_to(e, &ev, at, 1.0);
                 } else if self.gesture.is_some() {
                     self.move_gesture(e, ev.time);
                 } else if self.flip.as_ref().is_some_and(|f| f.ids.contains(&ev.id)) {
@@ -435,14 +442,14 @@ impl Touches {
                 if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id)
                     && ev.phase == Phase::Up
                 {
-                    self.drawing = e.stroke_begin(at, 1.0).then_some((id, down));
+                    self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((id, down));
                 }
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     if ev.phase == Phase::Up {
-                        e.stroke_to(at, 1.0);
-                        e.stroke_end();
+                        self.stroke_to(e, &ev, at, 1.0);
+                        self.stroke_end(e, StrokeEnd::Lifted, ev.time);
                     } else {
-                        e.cancel_stroke();
+                        self.cancel_stroke(e, StrokeEnd::Cancelled, ev.time);
                     }
                     self.drawing = None;
                 }
@@ -495,6 +502,37 @@ impl Touches {
                 outcome
             }
         }
+    }
+
+    /// The editor's stroke begun for `ev` at `at` (screen units), told to the log; whether it
+    /// began.
+    fn stroke_begin(&mut self, e: &mut Editor, ev: &PointerEvent, at: Vec2, pressure: f32) -> bool {
+        let tool = e.tool();
+        let begun = e.stroke_begin(at, pressure);
+        if begun {
+            self.log.began(ev, tool, e.view().screen_to_canvas(at), e.viewport().density);
+        } else {
+            self.log.not_taken(ev, tool);
+        }
+        begun
+    }
+
+    /// The editor's stroke on to `at` for `ev`, told to the log.
+    fn stroke_to(&mut self, e: &mut Editor, ev: &PointerEvent, at: Vec2, pressure: f32) {
+        e.stroke_to(at, pressure);
+        self.log.sample(ev, e.view().screen_to_canvas(at));
+    }
+
+    /// The editor's stroke ended (kept) `how` at `time`, told to the log.
+    fn stroke_end(&mut self, e: &mut Editor, how: StrokeEnd, time: f64) {
+        e.stroke_end();
+        self.log.ended(how, time);
+    }
+
+    /// The editor's stroke called off `how` at `time`, told to the log.
+    fn cancel_stroke(&mut self, e: &mut Editor, how: StrokeEnd, time: f64) {
+        e.cancel_stroke();
+        self.log.ended(how, time);
     }
 
     /// Whether a finger going down at `at` would lay a mark there at once: the brush, the eraser

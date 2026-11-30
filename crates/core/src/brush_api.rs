@@ -782,6 +782,23 @@ impl Session {
     /// pictures it carries taken in beside them; or the common image editors' brush file, its
     /// brushes a collection at the top.
     pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<(), BrushImportError> {
+        let started = std::time::Instant::now();
+        let what = format!("a {} brush file ({} KB)", crate::applog::work::kind_of(&file_name), bytes.len() / 1024);
+        let done = self.import_brushes_from(bytes, &file_name);
+        let ms = started.elapsed().as_millis();
+        match &done {
+            Ok(()) => crate::applog::work::told("import", false, &format!("{what} taken in in {ms} ms")),
+            Err(e) => {
+                crate::applog::work::told("import", true, &format!("{what} couldn't be taken in ({ms} ms): {e:?}"))
+            }
+        }
+        done
+    }
+}
+
+impl Session {
+    /// [`Session::import_brushes`]'s work.
+    fn import_brushes_from(&self, bytes: Vec<u8>, file_name: &str) -> Result<(), BrushImportError> {
         let stem =
             std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let (held, at_top) = match pack::read(&bytes) {
@@ -796,7 +813,10 @@ impl Session {
             if done { Ok(()) } else { Err(BrushImportError::NoBrushes) }
         })
     }
+}
 
+#[uniffi::export]
+impl Session {
     /// The menu of brush `index` of collection `collection`: Delete only for brushes of the
     /// user's own.
     pub fn brush_actions(&self, collection: u32, index: u32) -> Vec<BrushAction> {

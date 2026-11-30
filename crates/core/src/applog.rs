@@ -14,10 +14,20 @@
 //! ([`run_end`]; on Android also as the system says, [`tell_last_runs`]); the window's GPU keeps a
 //! record of how far its start got ([`GPU_START_RECORD`]). Help's Share Log hands both runs' logs
 //! on as one text file (see [`share`]).
+//!
+//! What happens often goes in as notes, each kind bounded (see [`notes`]): each stroke and odd
+//! input from the pointers ([`input`]), what the interface opens and closes and its slow frames
+//! ([`interface`]).
 
+pub(crate) mod input;
+pub(crate) mod interface;
+pub mod notes;
 mod runs;
 pub mod share;
+pub(crate) mod work;
 
+pub use interface::slow_frame_ms;
+pub use notes::{Limit, RUN_MOST, log_note, note, note_warning, note_with, tell_left_out};
 pub use runs::{
     CLOSED, CRASHED, DeviceFacts, GPU_START_RECORD, GpuStart, RECORD_LEFT, REOPENED, RUN_BEFORE, RunExit, SYSTEM_SAYS,
     device_lines, gpu_start, log_app_closed, log_app_reopened, log_crash, log_device, run_end, tell_last_runs,
@@ -150,11 +160,38 @@ pub(crate) fn install(system: Option<Box<dyn log::Log>>) {
         }
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            log::error!("panic: {info}");
+            log::error!("{}", panic_text(info));
             log::logger().flush();
             before(info);
         }));
     });
+}
+
+/// How many of a run's panics are written with the stack that led to them (after those, where
+/// and what alone).
+const PANICS_WITH_STACK: u32 = 5;
+
+/// A panic's lines for the log, as both apps' hooks write them: where and what (`panic: panicked
+/// at x.rs:3:9:` and the message), the thread it was on and how many this run, and the stack that
+/// led there (for the run's first few).
+pub fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
+    static PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).saturating_add(1);
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("with no name");
+    let mut text = format!(
+        "panic: {info}
+on the thread {name:?} (panic {n} this run)"
+    );
+    if n <= PANICS_WITH_STACK {
+        text.push_str(&format!(
+            "
+the stack that led there:
+{}",
+            std::backtrace::Backtrace::force_capture()
+        ));
+    }
+    text
 }
 
 /// The time of day (UTC) of `unix_ms`, to the millisecond: `14:03:07.250`.
@@ -233,6 +270,26 @@ pub fn log_line(level: LogLevel, what: String, text: String) {
         LogLevel::Info => log::info!(target: "interface", "{what}: {text}"),
         LogLevel::Warning => log::warn!(target: "interface", "{what}: {text}"),
         LogLevel::Error => log::error!(target: "interface", "{what}: {text}"),
+    }
+}
+
+/// The window's surface gave no picture to draw into, or couldn't be set up (`said`: what it said,
+/// and what was done): a note, bounded.
+pub fn surface_trouble(said: &str) {
+    note_with(log::Level::Warn, "surface", Limit::DEFAULT, &format!("the window's surface: {said}"));
+}
+
+/// What the window's surface said, asked for a picture to draw into, in the log's words.
+pub fn surface_said(got: &tooncraft_gpu::wgpu::CurrentSurfaceTexture) -> &'static str {
+    use tooncraft_gpu::wgpu::CurrentSurfaceTexture as T;
+    match got {
+        T::Success(_) => "a picture",
+        T::Suboptimal(_) => "a picture, its setup no longer the best",
+        T::Timeout => "no picture in time (the GPU busy)",
+        T::Occluded => "no picture: the window is hidden",
+        T::Outdated => "no picture: its setup is out of date",
+        T::Lost => "no picture: it was lost",
+        T::Validation => "no picture: it isn't set up",
     }
 }
 
@@ -343,6 +400,46 @@ mod tests {
         assert_eq!(date(0), "1970-01-01");
         assert_eq!(date(951_782_400_000), "2000-02-29");
         assert_eq!(clock(-1), "23:59:59.999");
+    }
+
+    /// A panic's lines say where and what, the thread it was on and the stack that led there; the
+    /// run's end read from them says where and what.
+    #[test]
+    fn a_panic_is_told_with_its_thread_and_stack() {
+        static TOLD: Mutex<Option<String>> = Mutex::new(None);
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|info| {
+            if std::thread::current().name() == Some("panic test") {
+                *TOLD.lock() = Some(panic_text(info));
+            }
+        }));
+        let joined = std::thread::Builder::new().name("panic test".into()).spawn(|| panic!("the boom")).unwrap().join();
+        std::panic::set_hook(before);
+        assert!(joined.is_err());
+        let text = TOLD.lock().take().unwrap();
+        assert!(text.starts_with("panic: panicked at "), "{text}");
+        assert!(
+            text.contains(
+                ":
+the boom
+on the thread \"panic test\" (panic "
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "
+the stack that led there:
+"
+            ),
+            "{text}"
+        );
+        let log = format!(
+            "14:03:07.250 ERROR tooncraft_core::applog: {text}
+"
+        );
+        let end = run_end(Some(&log));
+        assert!(end.starts_with("it crashed: panicked at ") && end.ends_with(": the boom"), "{end}");
     }
 
     #[test]

@@ -127,6 +127,8 @@ pub(crate) fn run(
             break;
         }
         let (base, share) = (i as f32 / n, 1.0 / n);
+        let started = std::time::Instant::now();
+        let kind = crate::applog::work::kind_of(&f.name);
         let name = f.name.rsplit(['/', '\\']).next().unwrap_or(&f.name).to_owned();
         let title = title_of(&name);
         let named_psd = title == IMPORTING_PSD;
@@ -136,10 +138,13 @@ pub(crate) fn run(
             Ok(Some(b)) => b,
             Ok(None) => break,
             Err(why) => {
+                let told = crate::applog::work::hidden(&why.to_string(), &f.path);
+                crate::applog::work::told("import", true, &format!("a {kind} file couldn't be read: {told}"));
                 report.message.get_or_insert(format!("{name} couldn't be imported: {why}"));
                 continue;
             }
         };
+        let kb = bytes.len() / 1024;
         let psd = is_psd(&name, &bytes);
         if psd {
             *job.title.lock() = IMPORTING_PSD;
@@ -154,6 +159,11 @@ pub(crate) fn run(
         let progress: Option<Progress<'_>> = if psd { Some(&layers) } else { None };
         match library.import_told(session, &name, bytes, picked, progress) {
             Ok(made) => {
+                crate::applog::work::told(
+                    "import",
+                    false,
+                    &format!("a {kind} file ({kb} KB) taken in as a project in {} ms", started.elapsed().as_millis()),
+                );
                 report.taken += 1;
                 match made {
                     ProjectImport::Psd { path, note: told, .. } => {
@@ -172,6 +182,15 @@ pub(crate) fn run(
                     FileError::NotAProject { reason } => reason,
                     e => e.to_string(),
                 };
+                let told = crate::applog::work::hidden(&crate::applog::work::hidden(&why, &f.path), &name);
+                crate::applog::work::told(
+                    "import",
+                    true,
+                    &format!(
+                        "a {kind} file ({kb} KB) couldn't be taken in ({} ms): {told}",
+                        started.elapsed().as_millis()
+                    ),
+                );
                 report.message.get_or_insert(format!("{name} couldn't be imported: {why}"));
             }
         }

@@ -515,6 +515,20 @@ impl Session {
         if fonts::generation() != before {
             self.edit(|e| e.redraw_texts());
         }
+        crate::applog::work::told(
+            "import",
+            !report.failed.is_empty(),
+            &format!(
+                "{} font files: {} families taken in, {} refused{}",
+                files.len(),
+                report.families.len(),
+                report.failed.len(),
+                report
+                    .failed
+                    .first()
+                    .map_or_else(String::new, |f| format!(" (the first: {})", crate::applog::work::why_only(f)))
+            ),
+        );
         report
     }
 

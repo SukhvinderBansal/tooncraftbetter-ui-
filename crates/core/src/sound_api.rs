@@ -157,12 +157,25 @@ impl Session {
     /// must for MP3, AAC and FLAC): kept as a 44.1 kHz WAV file, on a new sound row at the top
     /// holding all of it from the current frame. False when it isn't a sound that could be read.
     pub fn import_sound(&self, name: String, bytes: Vec<u8>, decoded: Option<SoundSamples>) -> bool {
+        let what = format!("a {} sound ({} KB)", crate::applog::work::kind_of(&name), bytes.len() / 1024);
+        let refused = |why: &str| {
+            crate::applog::work::told("import", true, &format!("{what} not taken in: {why}"));
+            false
+        };
         if kind_of(&name, &bytes).is_none() && decoded.is_none() {
-            return false;
+            return refused("not a sound the app reads, and the system decoded none");
         }
         let stem = std::path::Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-        let Some(pcm) = decoded.map(|d| d.pcm()).or_else(|| audio::decode(&bytes)) else { return false };
-        self.edit(|e| e.import_sound(&stem, &pcm, false))
+        let Some(pcm) = decoded.map(|d| d.pcm()).or_else(|| audio::decode(&bytes)) else {
+            return refused("it couldn't be decoded");
+        };
+        let done = self.edit(|e| e.import_sound(&stem, &pcm, false));
+        if done {
+            crate::applog::work::told("import", false, &format!("{what} taken in"));
+        } else {
+            refused("the open clip took no sound row");
+        }
+        done
     }
 
     /// Whether the open clip has a sound row (the output need only run then).

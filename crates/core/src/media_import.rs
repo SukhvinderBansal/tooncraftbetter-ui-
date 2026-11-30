@@ -109,6 +109,8 @@ pub(crate) struct Job {
     cancelled: AtomicBool,
     /// What its files gave, once they all are read.
     gathered: Mutex<Option<Gathered>>,
+    /// When it started (for the log).
+    started: std::time::Instant,
 }
 
 /// What the files of an import gave: what was taken, and the first that couldn't be (none when
@@ -128,6 +130,7 @@ impl Job {
             progress: Mutex::new(0.0),
             cancelled: AtomicBool::new(false),
             gathered: Mutex::new(None),
+            started: std::time::Instant::now(),
         }
     }
 
@@ -441,7 +444,16 @@ impl Session {
             st.import = Some(job.clone());
             Some(st.media.deck.decoder())
         });
-        let Some(decoder) = decoder else { return false };
+        let Some(decoder) = decoder else {
+            crate::applog::work::told("import", true, "an import asked for while another ran: refused");
+            return false;
+        };
+        let kinds: Vec<String> = files.iter().map(|f| crate::applog::work::kind_of(&f.name)).collect();
+        crate::applog::work::told(
+            "import",
+            false,
+            &format!("import started for {target:?}: {} files ({})", files.len(), kinds.join(", ")),
+        );
         let (worker, shared) = (job.clone(), Arc::downgrade(&self.shared));
         let spawned = std::thread::Builder::new().name("import".into()).spawn(move || {
             let gathered = gather(&worker, decoder.as_ref(), target, &files);
@@ -450,7 +462,8 @@ impl Session {
                 s.wake.notify_all();
             }
         });
-        if spawned.is_err() {
+        if let Err(e) = spawned {
+            crate::applog::work::told("import", true, &format!("the import's thread couldn't start: {e}"));
             *job.gathered.lock() =
                 Some(Gathered { taken: Vec::new(), failed: Some("The import couldn't start.".to_owned()) });
         }
@@ -489,6 +502,29 @@ impl Session {
         let projects = self.put_in(job.target, job.files, gathered.taken, &mut report);
         // one alert: the first file that wasn't taken (none when that was Cancel's)
         let stopped = job.cancelled() && gathered.failed.is_none();
+        crate::applog::work::told(
+            "import",
+            gathered.failed.is_some() || !report.failed.is_empty(),
+            &format!(
+                "import for {:?} {} in {} ms: {} clips, {} videos, {} sounds, {} others taken; {} refused{}{}",
+                job.target,
+                if job.cancelled() { "cancelled" } else { "done" },
+                job.started.elapsed().as_millis(),
+                report.clips,
+                report.videos,
+                report.sounds,
+                report.others,
+                report.failed.len(),
+                gathered
+                    .failed
+                    .as_deref()
+                    .map_or_else(String::new, |f| format!("; stopped: {}", crate::applog::work::why_only(f))),
+                report
+                    .failed
+                    .first()
+                    .map_or_else(String::new, |f| format!("; the first refused: {}", crate::applog::work::why_only(f)))
+            ),
+        );
         let first = if stopped { None } else { gathered.failed.or_else(|| report.failed.first().cloned()) };
         report.failed = first.into_iter().collect();
         report.close_library = job.target == ImportFor::Library

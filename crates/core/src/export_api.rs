@@ -352,6 +352,8 @@ pub(crate) struct ExportState {
     pub(crate) cancelled: bool,
     /// The codecs keeping transparency to be had.
     pub(crate) codecs: AlphaCodecs,
+    /// When the job under way started (for the log).
+    pub(crate) started: Option<std::time::Instant>,
 }
 
 impl State {
@@ -1173,7 +1175,10 @@ impl Session {
                 let state = self.with(|st| st.editor.edit_state());
                 tooncraft_engine::projfile::write(&project, &state, crate::unix_now())
             };
-            written.map_err(|e| ExportError::Write { reason: e.to_string() })?
+            written.map_err(|e| {
+                crate::applog::work::told("export", true, &format!("the project to export couldn't be written: {e}"));
+                ExportError::Write { reason: e.to_string() }
+            })?
         } else {
             Vec::new()
         };
@@ -1186,8 +1191,26 @@ impl Session {
             project_file,
             codecs,
         };
-        let (job, info) = ExportJob::start(settings, Path::new(&folder))?;
-        self.with(|st| st.export.job = Some(job));
+        let (job, info) = ExportJob::start(settings, Path::new(&folder))
+            .inspect_err(|e| crate::applog::work::told("export", true, &format!("the export couldn't start: {e}")))?;
+        self.with(|st| {
+            st.export.job = Some(job);
+            st.export.started = Some(std::time::Instant::now());
+        });
+        crate::applog::work::told(
+            "export",
+            false,
+            &format!(
+                "export started from the {:?} tab: {:?}, {}\u{d7}{} at {} fps, {} steps{}",
+                prefs.tab,
+                info.kind,
+                info.width,
+                info.height,
+                info.fps,
+                info.steps,
+                if info.audio { ", with sound" } else { "" }
+            ),
+        );
         Ok(info)
     }
 
@@ -1195,7 +1218,7 @@ impl Session {
     pub fn export_step(&self) -> Result<ExportProgress, ExportError> {
         let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
         let step = job.step();
-        self.with(|st| {
+        let done = self.with(|st| {
             if st.export.cancelled {
                 job.cancel();
                 return Err(ExportError::Cancelled);
@@ -1203,7 +1226,8 @@ impl Session {
             let progress = step?;
             st.export.job = Some(job);
             Ok(progress)
-        })
+        });
+        self.export_failed("a step", done)
     }
 
     /// A movie's frame `index` for the encoder: I420 planes, or NV12 with `interleaved`.
@@ -1231,11 +1255,12 @@ impl Session {
 
     /// An encoded picture (a byte stream) the encoder gave out, shown at `pts_us` microseconds.
     pub fn export_video_sample(&self, data: Vec<u8>, pts_us: i64, key: bool) -> Result<ExportProgress, ExportError> {
-        self.with(|st| {
+        let done = self.with(|st| {
             let job = st.export.job.as_mut().ok_or(ExportError::Nothing)?;
             job.video_sample(&data, pts_us, key)?;
             Ok(job.progress())
-        })
+        });
+        self.export_failed("an encoded picture", done)
     }
 
     /// Takes the pictures of the movie at `path` (the system's writer's) into the export.
@@ -1243,7 +1268,7 @@ impl Session {
         let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
         let done = job.rewrap(&PathBuf::from(path));
         self.with(|st| st.export.job = Some(job));
-        done
+        self.export_failed("the system's movie taken in", done)
     }
 
     /// Takes the sound of the movie at `path` (the system's writer's, sound alone) into the export:
@@ -1252,7 +1277,7 @@ impl Session {
         let Some(mut job) = self.with(|st| st.export.job.take()) else { return Err(ExportError::Nothing) };
         let done = job.rewrap_sound(&PathBuf::from(path));
         self.with(|st| st.export.job = Some(job));
-        done
+        self.export_failed("the system's sound taken in", done)
     }
 
     /// The movie's sound for the system's AAC encoder (none for a movie without sound): 44.1 kHz
@@ -1284,23 +1309,63 @@ impl Session {
 
     /// The sound encoder's next access unit (1024 frames of AAC).
     pub fn export_audio_unit(&self, data: Vec<u8>) -> Result<(), ExportError> {
-        self.with(|st| st.export.job.as_mut().ok_or(ExportError::Nothing)?.audio_unit(&data))
+        let done = self.with(|st| st.export.job.as_mut().ok_or(ExportError::Nothing)?.audio_unit(&data));
+        self.export_failed("the encoded sound", done)
     }
 
     /// Finishes the job; what it made.
     pub fn export_finish(&self) -> Result<ExportResult, ExportError> {
         let job = self.with(|st| st.export.job.take()).ok_or(ExportError::Nothing)?;
-        job.finish()
+        let made = self.export_failed("its end", job.finish());
+        if let Ok(made) = &made {
+            let took = self.export_took();
+            let size = if made.folder {
+                "a folder".to_owned()
+            } else {
+                format!("{} KB", crate::applog::work::size_kb(&made.path))
+            };
+            crate::applog::work::told("export", false, &format!("export made {took}: {}, {size}", made.mime));
+            self.with(|st| st.export.started = None);
+        }
+        made
     }
 
     /// Calls the job off; what it wrote goes.
     pub fn export_cancel(&self) {
-        self.with(|st| {
+        let took = self.export_took();
+        let started = self.with(|st| {
             st.export.cancelled = true;
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }
+            st.export.started.take().is_some()
         });
+        if started {
+            crate::applog::work::told("export", false, &format!("export cancelled {took}"));
+        }
+    }
+}
+
+impl Session {
+    /// How long the export under way has run, for the log: `after 3.2 s`.
+    fn export_took(&self) -> String {
+        let started = self.with(|st| st.export.started);
+        started.map_or_else(String::new, |t| format!("after {:.1} s", t.elapsed().as_secs_f64()))
+    }
+
+    /// The export failed at `at` (its step, the encoder's sample) with `e`: told in the log (a
+    /// Cancel is told by itself).
+    fn export_failed<T>(&self, at: &str, done: Result<T, ExportError>) -> Result<T, ExportError> {
+        if let Err(e) = &done
+            && *e != ExportError::Cancelled
+        {
+            let took = self.export_took();
+            let progress = self.with(|st| st.export.job.as_ref().map(|j| j.progress()));
+            let progress = progress.map_or_else(String::new, |p| format!(" ({} of {} steps done)", p.done, p.steps));
+            crate::applog::work::told("export", true, &format!("the export failed at {at} {took}{progress}: {e}"));
+            self.with(|st| st.export.started = None);
+        }
+        done
     }
 }
 

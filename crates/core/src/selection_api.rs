@@ -152,11 +152,24 @@ impl Session {
 
     /// Copies what is selected (the whole layer without a selection); `cut` takes it off too.
     pub fn copy_selection(&self, cut: bool) -> bool {
-        self.edit(|e| e.copy_selection(cut))
+        let done = self.edit(|e| e.copy_selection(cut));
+        if !done {
+            let what = if cut { "cut" } else { "copy" };
+            crate::applog::work::told("clipboard", true, &format!("{what}: nothing taken (no layer it can take from)"));
+        }
+        done
     }
 
     pub fn paste(&self) -> bool {
-        self.edit(|e| e.paste())
+        let done = self.edit(|e| e.paste());
+        if !done {
+            crate::applog::work::told(
+                "clipboard",
+                true,
+                "paste: nothing put in (nothing copied, or no layer takes it)",
+            );
+        }
+        done
     }
 }
 

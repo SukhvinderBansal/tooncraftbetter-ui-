@@ -124,6 +124,22 @@ impl Session {
     /// Add Layer › Video: the movie at `path` (named `name`) taken in, as the system reads it,
     /// and put into the open clip. None when done, else why not.
     pub fn import_video(&self, name: String, path: String) -> Option<VideoRefusal> {
+        let started = std::time::Instant::now();
+        let what = format!("a {} movie", crate::applog::work::kind_of(&name));
+        let refused = self.import_video_at(&name, &path);
+        let ms = started.elapsed().as_millis();
+        match refused {
+            None => crate::applog::work::told("import", false, &format!("{what} taken in in {ms} ms")),
+            Some(why) => crate::applog::work::told("import", true, &format!("{what} refused ({ms} ms): {why:?}")),
+        }
+        refused
+    }
+}
+
+impl Session {
+    /// [`Session::import_video`]'s work.
+    fn import_video_at(&self, name: &str, path: &str) -> Option<VideoRefusal> {
+        let path = path.to_owned();
         let decoder = self.with(|st| st.media.deck.decoder());
         let Some(facts) = decoder.and_then(|d| d.probe(path.clone())) else { return Some(VideoRefusal::Unreadable) };
         if facts.width > tooncraft_engine::video::MAX_SIDE || facts.height > tooncraft_engine::video::MAX_SIDE {
@@ -136,21 +152,37 @@ impl Session {
             duration: facts.duration,
             sound: facts.has_sound,
         };
-        self.edit(|e| e.import_video(&name, bytes, movie)).err()
+        self.edit(|e| e.import_video(name, bytes, movie)).err()
     }
+}
 
+#[uniffi::export]
+impl Session {
     /// Add Layer › Image: picture `bytes` (named `name`) put into the open clip, as Settings'
     /// Import Images as Symbols says; an SVG file's shapes as path layers in the selected row's
     /// drawing (see `editor::svg_import`). False when it isn't a picture or an SVG read.
     pub fn import_image(&self, name: String, bytes: Vec<u8>) -> bool {
-        if crate::editor::svg_import::is_svg(&name, &bytes) {
-            return self.edit(|e| e.import_svg(&name, &bytes).is_ok());
-        }
-        let Ok(picture) = decode_picture(&bytes) else { return false };
-        self.with(|st| {
-            let as_symbol = st.prefs.on(Pref::ImagesAsSymbols);
-            st.editor.import_image(&name, &picture, as_symbol)
-        })
+        let what = format!("a {} picture ({} KB)", crate::applog::work::kind_of(&name), bytes.len() / 1024);
+        let done = if crate::editor::svg_import::is_svg(&name, &bytes) {
+            self.edit(|e| e.import_svg(&name, &bytes).is_ok())
+        } else {
+            match decode_picture(&bytes) {
+                Ok(picture) => self.with(|st| {
+                    let as_symbol = st.prefs.on(Pref::ImagesAsSymbols);
+                    st.editor.import_image(&name, &picture, as_symbol)
+                }),
+                Err(e) => {
+                    crate::applog::work::told("import", true, &format!("{what} couldn't be read: {e}"));
+                    return false;
+                }
+            }
+        };
+        crate::applog::work::told(
+            "import",
+            !done,
+            &format!("{what} {}", if done { "taken in" } else { "not taken in" }),
+        );
+        done
     }
 
     /// Add Layer › Image Sequence: the pictures and SVG files among `files` on a new row, one a
@@ -166,7 +198,14 @@ impl Session {
                 decode_picture(&f.bytes).ok().map(|p| (f.name, SequenceFile::Picture(p)))
             })
             .collect();
-        self.edit(|e| e.import_image_sequence(&mut items))
+        let read = items.len();
+        let put = self.edit(|e| e.import_image_sequence(&mut items));
+        crate::applog::work::told(
+            "import",
+            put == 0,
+            &format!("an image sequence: {read} pictures read, {put} put in"),
+        );
+        put
     }
 
     /// Waits up to `ms` milliseconds for the pictures of videos the current frame shows to be

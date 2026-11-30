@@ -2475,6 +2475,8 @@ pub fn core_version() -> String {
 
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod playback_tests;
 
 #[cfg(test)]
 mod tests {

@@ -18,7 +18,7 @@ fn first_frame_map(layer: &DrawingLayer) -> crate::geom::Affine {
 }
 
 /// Changes whenever what the drawing's thumbnail shows changes: its layers, their visibility and
-/// opacity, and every tile's version.
+/// opacity, and their pixels.
 pub fn version(drawing: &Drawing) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for layer in &drawing.layers {
@@ -40,12 +40,10 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
     if !layer.keyframes.is_empty() || layer.groups.iter().any(|g| !g.keyframes.is_empty()) {
         format!("{:?}{:?}", layer.keyframes, layer.groups).hash(&mut h);
     }
-    let (cols, rows) = layer.pixels.grid();
-    for ty in 0..rows {
-        for tx in 0..cols {
-            layer.pixels.tile_version(tx, ty).hash(&mut h);
-        }
-    }
+    // its pixels by their stamp: one number, however many tiles (the timeline asks for every
+    // drawing's on each frame played)
+    let p = &layer.pixels;
+    (p.width(), p.height(), p.stamp()).hash(&mut h);
     h.finish()
 }
 

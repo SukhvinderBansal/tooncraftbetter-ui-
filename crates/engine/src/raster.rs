@@ -4,8 +4,8 @@
 //! change. Each change stamps the tile with a new version, unique across the process, so the
 //! renderer can tell which tiles to send to the GPU again without keeping them itself.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::geom::IRect;
 
@@ -48,6 +48,13 @@ pub struct Raster {
     cols: u32,
     rows: u32,
     tiles: Arc<Vec<Option<Arc<Tile>>>>,
+    /// Stamped on every change of its tiles (see [`next_version`]; 0 while it was never painted),
+    /// and kept by copies: two pictures with one stamp hold the same pixels.
+    stamp: u64,
+    /// Whether nothing is painted, once looked at: shared by copies until one changes (the
+    /// timeline asks it of every drawing on each frame played, and a tile is looked at pixel by
+    /// pixel).
+    clear: Arc<OnceLock<bool>>,
 }
 
 impl PartialEq for Raster {
@@ -67,7 +74,15 @@ impl Raster {
     pub fn new(width: u32, height: u32) -> Raster {
         let (width, height) = (width.max(1), height.max(1));
         let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
-        Raster { width, height, cols, rows, tiles: Arc::new(vec![None; (cols * rows) as usize]) }
+        Raster {
+            width,
+            height,
+            cols,
+            rows,
+            tiles: Arc::new(vec![None; (cols * rows) as usize]),
+            stamp: 0,
+            clear: Arc::new(OnceLock::from(true)),
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -92,6 +107,12 @@ impl Raster {
         self.slot(tx, ty).and_then(|i| self.tiles.get(i)).and_then(Option::as_ref)
     }
 
+    /// Changes with every change of its pixels and is kept by copies (0 for a picture never
+    /// painted): what tells whether a picture changed without looking at each of its tiles.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// The tile's version, 0 for none.
     pub fn tile_version(&self, tx: u32, ty: u32) -> u64 {
         self.tile(tx, ty).map_or(0, |t| t.version)
@@ -101,9 +122,11 @@ impl Raster {
     /// stamped with a new version. None outside the picture.
     pub fn tile_mut(&mut self, tx: u32, ty: u32) -> Option<&mut Tile> {
         let i = self.slot(tx, ty)?;
+        self.changing();
         let slot = Arc::make_mut(&mut self.tiles).get_mut(i)?;
         let tile = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Tile::transparent())));
         tile.version = next_version();
+        self.stamp = tile.version;
         Some(tile)
     }
 
@@ -113,6 +136,16 @@ impl Raster {
             && let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i)
         {
             *slot = tile;
+            self.stamp = next_version();
+            self.changing();
+        }
+    }
+
+    /// Its pixels are changing: whether it is clear is to be looked at again (by it alone, if
+    /// copies shared the answer so far).
+    fn changing(&mut self) {
+        if self.clear.get().is_some() || Arc::strong_count(&self.clear) > 1 {
+            self.clear = Arc::new(OnceLock::new());
         }
     }
 
@@ -163,7 +196,7 @@ impl Raster {
 
     /// Whether nothing is painted.
     pub fn is_clear(&self) -> bool {
-        self.tiles.iter().flatten().all(|t| t.is_clear())
+        *self.clear.get_or_init(|| self.tiles.iter().flatten().all(|t| t.is_clear()))
     }
 
     /// Clears everything.
@@ -386,6 +419,51 @@ mod tests {
         assert!(b.tile_version(1, 1) > v);
         assert_eq!(a.tile_version(0, 0), 0);
         assert!(a.tile_mut(2, 0).is_none());
+    }
+
+    #[test]
+    fn a_pictures_stamp_moves_with_each_change_and_stays_with_its_copies() {
+        let mut a = Raster::new(200, 100);
+        assert_eq!(a.stamp(), 0);
+        // painting stamps it anew, and a copy keeps the stamp until it changes on its own
+        a.paste(10, 10, 4, 4, &[1, 2, 3, 255].repeat(16));
+        let painted = a.stamp();
+        assert_ne!(painted, 0);
+        let mut b = a.clone();
+        assert_eq!(b.stamp(), painted);
+        b.tile_mut(1, 1).unwrap().px[0] = 7;
+        assert!(b.stamp() != painted && a.stamp() == painted);
+        // a tile put in, a merge, a clear: each a change; letting go of clear tiles isn't one
+        let before = b.stamp();
+        b.set_tile(0, 0, a.tile(0, 0).cloned());
+        assert_ne!(b.stamp(), before);
+        let before = b.stamp();
+        b.composite_over(&a, 0.5);
+        assert_ne!(b.stamp(), before);
+        b.tile_mut(2, 1).unwrap();
+        let before = b.stamp();
+        b.drop_clear_tiles();
+        assert_eq!(b.stamp(), before);
+        b.clear();
+        assert_eq!(b.stamp(), 0);
+        // whether it is clear, told once and kept until it changes, by each copy for itself
+        let mut d = Raster::new(200, 100);
+        assert!(d.is_clear());
+        d.tile_mut(0, 0).unwrap();
+        assert!(d.is_clear(), "a clear tile made is still clear");
+        let e = d.clone();
+        d.tile_mut(0, 0).unwrap().px[3] = 255;
+        assert!(!d.is_clear() && e.is_clear());
+        let f = d.clone();
+        d.tile_mut(0, 0).unwrap().px[3] = 0;
+        assert!(d.is_clear() && !f.is_clear());
+        d.set_tile(0, 0, f.tile(0, 0).cloned());
+        assert!(!d.is_clear());
+        // an earlier copy put back (an undo) brings its stamp back
+        let mut c = a.clone();
+        c.paste(0, 0, 1, 1, &[9, 9, 9, 255]);
+        c = a.clone();
+        assert_eq!(c.stamp(), painted);
     }
 
     #[test]

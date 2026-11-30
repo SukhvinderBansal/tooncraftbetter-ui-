@@ -1613,3 +1613,59 @@ fn the_marker_pickers_pictures_stay_while_the_scene_plays_and_come_again_when_it
     assert!(again.iter().all(|(m, t)| first.get(m) != Some(t)), "{first:?} then {again:?}");
     let _ = std::fs::remove_dir_all(face_folder());
 }
+
+/// A 1920 × 1080 project file of `rows` rows, each a drawing every two frames over 48 frames (a
+/// third of the canvas painted on each), written where `name` says.
+fn busy_file(name: &str, rows: usize) -> std::path::PathBuf {
+    let (w, h) = (1920, 1080);
+    let mut p = tooncraft_engine::project::Project::new("Busy", w, h, 24);
+    let mut part = tooncraft_engine::raster::Raster::new(w, h);
+    part.paste(640, 180, 640, 720, &[60, 30, 20, 255].repeat(640 * 720));
+    p.scenes[0].layers = (0..rows)
+        .map(|i| {
+            let mut row = p.new_animation_layer(&format!("Part {i}"));
+            row.drawings = (0..24u32)
+                .map(|k| {
+                    let mut d = p.new_drawing(2 * k + 1, 2);
+                    d.layers[0].pixels = part.clone();
+                    d
+                })
+                .collect();
+            row
+        })
+        .collect();
+    let bytes = tooncraft_engine::projfile::write(&p, &tooncraft_engine::projfile::EditState::default(), 0).unwrap();
+    let dir = std::env::temp_dir().join(format!("tooncraft-busy-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Each frame of a busy scene gone to in turn (as playback and scrubbing step), the editor drawn
+/// with its timeline open: what a frame costs the interface. The timeline asked for every
+/// drawing's version and whether it is clear (each drawing's tiles looked at, pixel by pixel)
+/// on every frame: 2.89 ms a frame on the PC; 0.15 ms now.
+#[test]
+fn a_played_frame_draws_the_editor_and_its_timeline_in_time() {
+    let path = busy_file("Busy.tsproj", 12);
+    let session = Session::new();
+    session.open_project(path.to_string_lossy().into_owned()).unwrap();
+    session.set_timeline_expanded(true);
+    let ctx = context();
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    // the cells' pictures made first
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let mut took = std::time::Duration::ZERO;
+    for f in 1..=48 {
+        session.go_to_frame(f);
+        let started = std::time::Instant::now();
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+        took += started.elapsed();
+    }
+    let per_frame = took.as_secs_f64() * 1000.0 / 48.0;
+    println!("12 rows of 24 drawings at 1920 × 1080, the timeline open: the editor drawn in {per_frame:.2} ms a frame");
+    assert!(per_frame < 1.5, "{per_frame:.2} ms a frame");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

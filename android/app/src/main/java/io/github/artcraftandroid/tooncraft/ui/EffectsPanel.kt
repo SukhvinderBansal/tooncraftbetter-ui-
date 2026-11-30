@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,9 +46,11 @@ import io.github.artcraftandroid.tooncraft.core.EffectRow
 import io.github.artcraftandroid.tooncraft.core.EffectRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.effectListTop
 import io.github.artcraftandroid.tooncraft.core.fieldLeft
 import io.github.artcraftandroid.tooncraft.core.fieldWidth
 import io.github.artcraftandroid.tooncraft.core.nextCardTop
+import io.github.artcraftandroid.tooncraft.core.scrollWithin
 
 /** The Effects card's header and its rows' height. */
 private val HEADER get() = cardMetrics.header
@@ -500,33 +503,37 @@ fun AddEffectPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w: F
             )
         }
     }
-    val groups = remember(vm.version, row) { s.effectGroups(row) }
-    val wanted = search.trim().lowercase()
-    var y = top + 148f
-    for (group in groups) {
-        val items = group.items.filter { wanted.isEmpty() || it.name.lowercase().contains(wanted) }
-        if (items.isEmpty()) continue
-        if (y + 30f > top + h) return
-        Box(Modifier.offset(left.dp, y.dp).size(w.dp, 30.dp).background(rgb(t.row)))
-        At(left + 12f, y + 5f, 20f, 20f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.FOLDER_FRONT, rgb(t.accent1), rgb(t.row)) } }
-        At(left + 40f, y, w - 50f, 30f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(group.title, 15f, rgb(t.foreground), semibold = true) } }
-        y += 30f
-        for (item in items) {
-            if (y + 40f > top + h) return
-            val itemY = y
+    val page = remember(vm.version, row, search) { s.effectPage(row, search) }
+    // the list under the search field, scrolled (with a fling) once it doesn't fit
+    val listTop = top + effectListTop()
+    val visible = (top + h - listTop).coerceAtLeast(0f)
+    var scroll by remember { mutableFloatStateOf(0f) }
+    val shown = scrollWithin(scroll, page.content, visible)
+    val latestShown by rememberUpdatedState(shown)
+    val latestSpan by rememberUpdatedState(page.content to visible)
+    Window(left, listTop, w, visible, onScroll = { d -> scroll = scrollWithin(latestShown + d, latestSpan.first, latestSpan.second) }, canScroll = page.content > visible) {
+        for (r in page.rows) {
+            val y = listTop + r.y - shown
+            if (y >= listTop + visible || y + r.height <= listTop) continue
+            val kind = r.kind
+            if (kind == null) {
+                Box(Modifier.offset(left.dp, y.dp).size(w.dp, r.height.dp).background(rgb(t.row)))
+                At(left + 12f, y + 5f, 20f, 20f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.FOLDER_FRONT, rgb(t.accent1), rgb(t.row)) } }
+                At(left + 40f, y, w - 50f, r.height) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.title, 15f, rgb(t.foreground), semibold = true) } }
+                continue
+            }
             Box(
-                Modifier.offset(left.dp, itemY.dp).size(w.dp, 40.dp).clickable(enabled = item.available) {
-                    if (s.addEffect(row, item.kind)) onClose()
+                Modifier.offset(left.dp, y.dp).size(w.dp, r.height.dp).clickable(enabled = r.available) {
+                    if (s.addEffect(row, kind)) onClose()
                     vm.changed()
                 },
             )
-            Badge(left + 26f, itemY + 20f, item.kind)
-            At(left + 48f, itemY, w - 60f, 40f) {
+            Badge(left + 26f, y + r.height / 2f, kind)
+            At(left + 48f, y, w - 60f, r.height) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                    Label(item.name, 17.5f, if (item.available) rgb(t.foreground) else rgb(t.foreground).copy(alpha = 0.35f))
+                    Label(r.title, 17.5f, if (r.available) rgb(t.foreground) else rgb(t.foreground).copy(alpha = 0.35f))
                 }
             }
-            y += 40f
         }
     }
 }

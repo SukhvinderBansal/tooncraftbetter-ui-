@@ -200,3 +200,128 @@ impl Session {
         self.edit(|e| e.set_effects_enabled(on));
     }
 }
+
+/// The Add Effect page's list: from this far below the page's top (under its title and search
+/// field), its groups' header rows and their effects' rows, scrolling once they don't fit.
+pub const EFFECT_LIST_TOP: f32 = 148.0;
+pub const EFFECT_GROUP_ROW: f32 = 30.0;
+pub const EFFECT_ROW: f32 = 40.0;
+
+/// A row of the Add Effect page's list: a group's header (no kind) or an effect.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectPageRow {
+    /// Its top from the list's top, unscrolled, and its height.
+    pub y: f32,
+    pub height: f32,
+    /// A group's title or an effect's name.
+    pub title: String,
+    /// The effect's record kind; none for a group's header.
+    pub kind: Option<i64>,
+    pub available: bool,
+}
+
+/// The Add Effect page's list.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EffectPage {
+    pub rows: Vec<EffectPageRow>,
+    /// How tall the rows are together (more than the list shows: it scrolls).
+    pub content: f32,
+}
+
+/// The list of `groups` with only the effects whose names hold `search` (any case; all for an
+/// empty one), a group left out when none of its effects is.
+pub fn effect_page_of(groups: &[EffectGroup], search: &str) -> EffectPage {
+    let wanted = search.trim().to_lowercase();
+    let mut rows = Vec::new();
+    let mut y = 0.0;
+    for g in groups {
+        let items: Vec<_> =
+            g.items.iter().filter(|i| wanted.is_empty() || i.name.to_lowercase().contains(&wanted)).collect();
+        if items.is_empty() {
+            continue;
+        }
+        rows.push(EffectPageRow { y, height: EFFECT_GROUP_ROW, title: g.title.clone(), kind: None, available: true });
+        y += EFFECT_GROUP_ROW;
+        for i in items {
+            rows.push(EffectPageRow {
+                y,
+                height: EFFECT_ROW,
+                title: i.name.clone(),
+                kind: Some(i.kind),
+                available: i.available,
+            });
+            y += EFFECT_ROW;
+        }
+    }
+    EffectPage { rows, content: y }
+}
+
+#[uniffi::export]
+impl Session {
+    /// The Add Effect page's list for the tab shown (`row`), filtered by `search`.
+    pub fn effect_page(&self, row: bool, search: String) -> EffectPage {
+        effect_page_of(&self.effect_groups(row), &search)
+    }
+}
+
+/// [`EFFECT_LIST_TOP`], for the interfaces.
+#[uniffi::export]
+pub fn effect_list_top() -> f32 {
+    EFFECT_LIST_TOP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chrome::scroll_within;
+
+    #[test]
+    fn the_add_effect_pages_list_is_taller_than_a_phone_shows_and_scrolls_to_its_last_row() {
+        let s = Session::new();
+        s.edit(|e| e.open(tooncraft_engine::project::Project::new("fx", 64, 64, 24), &Default::default()));
+        let page = s.effect_page(true, String::new());
+        // every group's header and its effects, one under another
+        let groups = s.effect_groups(true);
+        let effects: usize = groups.iter().map(|g| g.items.len()).sum();
+        assert_eq!(page.rows.len(), groups.len() + effects);
+        assert!(page.rows.windows(2).all(|w| (w[1].y - (w[0].y + w[0].height)).abs() < 1e-4));
+        let last = page.rows.last().unwrap();
+        assert_eq!(page.content, last.y + last.height);
+        // a phone's panel (as the tester's, 424 units of screen) shows a part of it: scrolled to its
+        // end, the last effect (Spin, under Property Modifiers) comes into view whole
+        let visible = 424.0 - 50.0 - EFFECT_LIST_TOP;
+        assert!(page.content > visible, "{} fits in {visible}", page.content);
+        let end = scroll_within(f32::MAX, page.content, visible);
+        assert_eq!(end, page.content - visible);
+        assert!(last.y - end >= 0.0 && last.y + last.height - end <= visible + 1e-3);
+        assert_eq!(scroll_within(-30.0, page.content, visible), 0.0);
+    }
+
+    #[test]
+    fn the_search_keeps_the_effects_named_so_and_their_groups_alone() {
+        let groups = vec![
+            EffectGroup {
+                title: "A".into(),
+                items: vec![
+                    crate::editor::EffectChoice { kind: 1, name: "Gaussian Blur".into(), available: true },
+                    crate::editor::EffectChoice { kind: 2, name: "Pixelate".into(), available: false },
+                ],
+            },
+            EffectGroup {
+                title: "B".into(),
+                items: vec![crate::editor::EffectChoice { kind: 3, name: "Noise".into(), available: true }],
+            },
+        ];
+        let page = effect_page_of(&groups, "  BLUR ");
+        assert_eq!(
+            page.rows.iter().map(|r| (r.title.as_str(), r.kind)).collect::<Vec<_>>(),
+            [("A", None), ("Gaussian Blur", Some(1))]
+        );
+        assert_eq!(page.content, EFFECT_GROUP_ROW + EFFECT_ROW);
+        let all = effect_page_of(&groups, "");
+        assert_eq!(all.rows.len(), 5);
+        assert!(!all.rows[2].available);
+        assert_eq!(all.rows[3].y, EFFECT_GROUP_ROW + 2.0 * EFFECT_ROW);
+        assert!(effect_page_of(&groups, "zzz").rows.is_empty());
+    }
+}

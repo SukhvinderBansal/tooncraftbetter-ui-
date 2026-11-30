@@ -5,6 +5,7 @@
 use crate::ui::theme;
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::Session;
+use tooncraft_core::chrome;
 use tooncraft_core::chrome::cards as k;
 use tooncraft_core::editor::effect_menu::EffectAction;
 use tooncraft_core::editor::{EffectControl, EffectRowKind};
@@ -58,6 +59,7 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
     if ui.interact(plus, ui.scope_id().with(("effects add", row)), Sense::click()).clicked() {
         state.effects_page = true;
         state.effect_search.clear();
+        state.effect_scroll = 0.0;
     } else {
         // a tap on the header (beside the "+"): its menu, pointing at the title
         let header = Rect::from_min_max(card.min, pos2(plus.left(), card.top() + HEADER));
@@ -505,53 +507,57 @@ pub fn add_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect
         search.shrink2(vec2(34.0, 6.0)).translate(vec2(14.0, 0.0)),
         egui::TextEdit::singleline(&mut state.effect_search).font(FontId::proportional(16.0)).frame(egui::Frame::NONE),
     );
-    let wanted = state.effect_search.trim().to_lowercase();
-    let mut y = search.bottom() + 14.0;
-    for group in session.effect_groups(row) {
-        let items: Vec<_> =
-            group.items.iter().filter(|i| wanted.is_empty() || i.name.to_lowercase().contains(&wanted)).collect();
-        if items.is_empty() {
+    // the list under the search field, scrolled by the wheel or a drag once it doesn't fit
+    let page = session.effect_page(row, state.effect_search.clone());
+    let list = Rect::from_min_max(pos2(panel.left(), panel.top() + tooncraft_core::effect_list_top()), panel.max);
+    let dragged = ui.interact(list, ui.scope_id().with("effects list"), Sense::drag());
+    let mut scroll = state.effect_scroll - dragged.drag_delta().y;
+    if ui.rect_contains_pointer(list) {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    state.effect_scroll = chrome::scroll_within(scroll, page.content, list.height());
+    let p = p.with_clip_rect(list);
+    for r in &page.rows {
+        let line = Rect::from_min_size(
+            pos2(panel.left(), list.top() + r.y - state.effect_scroll),
+            vec2(panel.width(), r.height),
+        );
+        if line.bottom() <= list.top() || line.top() >= list.bottom() {
             continue;
         }
-        let header = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), 30.0));
-        p.rect_filled(header, 0, c(theme().row));
-        crate::icons::draw_on(
-            &p,
-            Rect::from_center_size(pos2(header.left() + 22.0, header.center().y), vec2(20.0, 20.0)),
-            Icon::FolderFront,
-            c(theme().accent1),
-            c(theme().row),
-        );
-        p.text(
-            pos2(header.left() + 40.0, header.center().y),
-            Align2::LEFT_CENTER,
-            &group.title,
-            semibold(15.0),
-            c(theme().foreground),
-        );
-        y = header.bottom();
-        for item in items {
-            let line = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), 40.0));
-            badge(&p, pos2(line.left() + 26.0, line.center().y), item.kind);
-            let colour =
-                if item.available { c(theme().foreground) } else { c(theme().foreground).gamma_multiply(0.35) };
-            p.text(
-                pos2(line.left() + 48.0, line.center().y),
-                Align2::LEFT_CENTER,
-                &item.name,
-                FontId::proportional(17.5),
-                colour,
+        let Some(kind) = r.kind else {
+            p.rect_filled(line, 0, c(theme().row));
+            crate::icons::draw_on(
+                &p,
+                Rect::from_center_size(pos2(line.left() + 22.0, line.center().y), vec2(20.0, 20.0)),
+                Icon::FolderFront,
+                c(theme().accent1),
+                c(theme().row),
             );
-            if item.available
-                && ui.interact(line, ui.scope_id().with(("add effect", item.kind)), Sense::click()).clicked()
-                && session.add_effect(row, item.kind)
-            {
-                state.effects_page = false;
-            }
-            y += 40.0;
-            if y > panel.bottom() {
-                return;
-            }
+            p.text(
+                pos2(line.left() + 40.0, line.center().y),
+                Align2::LEFT_CENTER,
+                &r.title,
+                semibold(15.0),
+                c(theme().foreground),
+            );
+            continue;
+        };
+        badge(&p, pos2(line.left() + 26.0, line.center().y), kind);
+        let colour = if r.available { c(theme().foreground) } else { c(theme().foreground).gamma_multiply(0.35) };
+        p.text(
+            pos2(line.left() + 48.0, line.center().y),
+            Align2::LEFT_CENTER,
+            &r.title,
+            FontId::proportional(17.5),
+            colour,
+        );
+        let hit = line.intersect(list);
+        if r.available
+            && ui.interact(hit, ui.scope_id().with(("add effect", kind)), Sense::click()).clicked()
+            && session.add_effect(row, kind)
+        {
+            state.effects_page = false;
         }
     }
 }

@@ -133,6 +133,7 @@ pub use editor::{
 };
 pub use editor::{CropGizmo, CropHandle, CropLabel};
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
+pub use effects_api::{EFFECT_GROUP_ROW, EFFECT_LIST_TOP, EFFECT_ROW, EffectPage, EffectPageRow, effect_list_top};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,

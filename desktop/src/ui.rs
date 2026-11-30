@@ -199,6 +199,8 @@ pub struct UiState {
     /// How far its list is scrolled (none: not yet, so it opens on the current mode).
     pub blend_scroll: Option<f32>,
     pub effect_search: String,
+    /// How far the Add Effect page's list is scrolled.
+    pub effect_scroll: f32,
     pub choice_page: Option<(bool, u64, tooncraft_core::editor::EffectControl)>,
     pub effect_number: Option<(tooncraft_core::editor::EffectControl, String)>,
     /// The text row being typed into (a bone's name), with what is typed.

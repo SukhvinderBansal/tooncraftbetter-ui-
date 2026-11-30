@@ -1500,3 +1500,50 @@ fn the_rulers_numbers_never_run_into_each_other_however_narrow_the_frames() {
         }
     }
 }
+
+#[test]
+fn the_add_effect_pages_list_scrolls_to_its_last_effect_on_a_short_window() {
+    let ctx = context();
+    let session = Session::new();
+    session.add_drawing();
+    session.set_timeline_expanded(false);
+    let mut state = UiState::default();
+    state.properties_open = true;
+    state.properties_tab = 1;
+    state.effects_page = true;
+    // a short window (as a phone's 424 units): the list under the search field doesn't fit
+    let screen = (1024.0, 424.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let h = tooncraft_core::chrome::timeline_height_dragged(2, 0, false, false, None, screen.1);
+    let panel =
+        crate::layers::panel_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen.0, screen.1)), h, 0.0);
+    let page = session.effect_page(true, String::new());
+    let list_top = panel.top() + tooncraft_core::effect_list_top();
+    let visible = panel.bottom() - list_top;
+    assert!(page.content > visible + 100.0, "{} in {visible}", page.content);
+    let last = page.rows.iter().rev().find(|r| r.kind.is_some() && r.available).unwrap().clone();
+    assert!(list_top + last.y > panel.bottom(), "the last effect starts out of sight");
+    // the wheel over the list takes it to its end (egui spreads a wheel's turn over a few frames)
+    let middle = egui::pos2(panel.center().x, list_top + visible / 2.0);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -4000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    feed_at(&ctx, screen, vec![egui::Event::PointerMoved(middle), wheel], |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 40, |ui| ui::editor(ui, &session, &mut state));
+    assert!(
+        (state.effect_scroll - (page.content - visible)).abs() < 0.5,
+        "{} of {}",
+        state.effect_scroll,
+        page.content - visible
+    );
+    // the last effect in sight now, and a click on it adds it
+    let y = list_top + last.y - state.effect_scroll + last.height / 2.0;
+    assert!(y < panel.bottom());
+    feed_at(&ctx, screen, click_at(egui::pos2(panel.center().x, y)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.effects(true).iter().map(|e| e.kind).collect::<Vec<_>>(), [last.kind.unwrap()]);
+    assert!(!state.effects_page);
+}

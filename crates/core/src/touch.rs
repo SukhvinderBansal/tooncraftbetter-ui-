@@ -203,6 +203,10 @@ impl Touches {
         self.hold_moved(e, ev);
         self.tick(e, ev.time);
         self.follow_hold(ev);
+        // a finger's strokes read their speed in coarser time steps
+        if ev.phase == Phase::Down {
+            e.set_pointer_finger(ev.kind == PointerKind::Touch);
+        }
         // only a pen leans
         if ev.kind == PointerKind::Pen {
             e.set_pen_angles(ev.tilt, ev.orientation);

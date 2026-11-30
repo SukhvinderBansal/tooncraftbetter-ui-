@@ -731,6 +731,8 @@ pub struct Editor {
     merging: Option<(&'static str, Id)>,
     /// The canvas is shown mirrored across (x) or up and down (y).
     flip: (bool, bool),
+    /// The pointer drawing is a finger (its speed read in coarser time steps).
+    finger: bool,
     /// A picture another app copied, on the system's clipboard: its stamp, and whether it was
     /// copied after anything here (Paste takes it then).
     system_picture: Option<(u64, bool)>,
@@ -989,6 +991,7 @@ impl Editor {
             retime: None,
             merging: None,
             flip: (false, false),
+            finger: false,
             system_picture: None,
             system_paste_wanted: false,
             merge_vector_strokes: true,
@@ -1921,6 +1924,27 @@ impl Editor {
         self.pen_time = time.is_finite().then_some(time);
     }
 
+    /// Whether the pointer that draws next is a finger (else a pen or the mouse).
+    pub fn set_pointer_finger(&mut self, finger: bool) {
+        self.finger = finger;
+    }
+
+    /// The view's turn as the canvas would show unmirrored, and whether exactly one of its flips is
+    /// on: what a brush's base rotation, measured on the screen, is turned into the canvas by.
+    fn view_turn(&self) -> (f32, bool) {
+        let unflip = |x: bool, y: bool| tooncraft_engine::geom::Affine {
+            a: if x { -1.0 } else { 1.0 },
+            b: 0.0,
+            c: 0.0,
+            d: if y { -1.0 } else { 1.0 },
+            e: 0.0,
+            f: 0.0,
+        };
+        let (x, y) = self.flip;
+        let plain = self.view.to_screen().then(unflip(x, y));
+        (plain.rotation(), x != y)
+    }
+
     /// The pen's tilt from upright (radians, a quarter turn when flat) and the way it leans on
     /// the screen (radians, 0 toward the top, clockwise) for the next samples; 0 and 0 for a
     /// finger or a pen that doesn't say.
@@ -2669,6 +2693,12 @@ impl Editor {
         self.ge.assist = self.stroke_assist(back);
         let colours = Colours { primary: self.colour, secondary: self.secondary };
         let left = self.loads_left.iter().find(|(id, _)| *id == brush.id).map(|(_, l)| *l);
+        let (view_turn, flipped) = self.view_turn();
+        let builder = StrokeBuilder::new(&brush, size, colours, self.strokes).by_finger(self.finger).on_view(
+            view_turn,
+            flipped,
+            world.rotation(),
+        );
         self.stroke = Some(Stroke {
             builder: if self.tool == Tool::Smudge {
                 builder.smudging(self.brush_strength())

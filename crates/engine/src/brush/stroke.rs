@@ -23,8 +23,10 @@ use crate::geom::Vec2;
 /// [`MOST_SPEED`].
 pub const SPEED_UNIT: f32 = 10.0;
 pub const MOST_SPEED: f32 = 3.0;
-/// Pen times are counted in steps of this many milliseconds.
+/// Pen times are counted in steps of this many milliseconds (a finger's in steps of
+/// [`FINGER_TIME_STEP_MS`]).
 pub const TIME_STEP_MS: f64 = 4.0;
+pub const FINGER_TIME_STEP_MS: f64 = 8.0;
 /// The least distance between stamps, pixels.
 pub const LEAST_STEP: f32 = 1.0;
 
@@ -288,6 +290,8 @@ pub struct StrokeBuilder {
     smudge: Option<f32>,
     /// Where the pen is expected next (see [`StrokeBuilder::predict`]), until the next sample.
     predicted: Vec<Sample>,
+    /// Drawn with a finger: its times counted in coarser steps.
+    finger: bool,
 }
 
 impl StrokeBuilder {
@@ -328,7 +332,30 @@ impl StrokeBuilder {
             second,
             smudge: None,
             predicted: Vec::new(),
+            finger: false,
         }
+    }
+
+    /// The same stroke drawn with a finger (`finger`): its speed read from times counted in steps
+    /// of [`FINGER_TIME_STEP_MS`] rather than [`TIME_STEP_MS`] (the second brush's too).
+    pub fn by_finger(mut self, finger: bool) -> StrokeBuilder {
+        self.finger = finger;
+        self.second = self.second.take().map(|s| Box::new(s.by_finger(finger)));
+        self
+    }
+
+    /// The same stroke on a canvas shown turned by `view_turn` (radians, from the canvas to the
+    /// screen; with exactly one of the view's flips on, `flipped`) and into a layer turned by
+    /// `layer_turn`: the brush's base rotation is measured on the screen, so its stamps keep their
+    /// way on the screen as the canvas turns (the second brush's too). A random base is left as
+    /// it is.
+    pub fn on_view(mut self, view_turn: f32, flipped: bool, layer_turn: f32) -> StrokeBuilder {
+        if !self.brush.random_base_rotation && view_turn.is_finite() && layer_turn.is_finite() {
+            let half = if flipped { std::f32::consts::PI } else { 0.0 };
+            self.base = wrap_angle(self.brush.base_rotation - view_turn + half - layer_turn);
+        }
+        self.second = self.second.take().map(|s| Box::new(s.on_view(view_turn, flipped, layer_turn)));
+        self
     }
 
     /// The same stroke going on with the load the brush's last stroke left (`left`; none: a full
@@ -395,7 +422,8 @@ impl StrokeBuilder {
             && let Some(then) = last.time
         {
             // milliseconds counted in whole steps; none: the speed stays as it was
-            let ms = ((now - then) * 1000.0 / TIME_STEP_MS).round() * TIME_STEP_MS;
+            let step = if self.finger { FINGER_TIME_STEP_MS } else { TIME_STEP_MS };
+            let ms = ((now - then) * 1000.0 / step).round() * step;
             if ms > 0.0 && ms.is_finite() {
                 let raw = (last.at().distance(s.at()) / ms as f32 / SPEED_UNIT).clamp(0.0, MOST_SPEED);
                 self.speed = 0.8 * self.speed + 0.2 * raw;
@@ -1008,6 +1036,53 @@ mod tests {
         s.add(Sample::new(0.0, 0.0, 1.0));
         s.add(Sample::new(100.0, 0.0, 1.0));
         assert!(s.finish().is_empty());
+    }
+
+    #[test]
+    fn the_base_rotation_is_measured_on_the_screen_as_the_canvas_turns() {
+        let b = brush(|b| {
+            b.base_rotation = 1.0;
+            b.rotation_behaviour = 0.0;
+            b.rotation_jitter = 0.0;
+        });
+        let angle = |s: StrokeBuilder| {
+            let mut s = s;
+            s.add(Sample::new(0.0, 0.0, 1.0))[0].angle
+        };
+        let close = |a: f32, b: f32| (wrap_angle(a - b)).abs() < 1e-4;
+        assert!(close(angle(StrokeBuilder::new(&b, 10.0, INK, 1)), 1.0));
+        // the canvas shown turned 0.4 one way: stamps turned 0.4 the other way on it, upright on the screen
+        assert!(close(angle(StrokeBuilder::new(&b, 10.0, INK, 1).on_view(0.4, false, 0.0)), 0.6));
+        // exactly one flip: a half turn more
+        assert!(close(angle(StrokeBuilder::new(&b, 10.0, INK, 1).on_view(0.4, true, 0.0)), 0.6 + std::f32::consts::PI));
+        // into a layer turned 0.25: less by that on the layer
+        assert!(close(angle(StrokeBuilder::new(&b, 10.0, INK, 1).on_view(0.4, false, 0.25)), 0.35));
+        // a random base stays random
+        let r = brush(|b| {
+            b.random_base_rotation = true;
+            b.rotation_behaviour = 0.0;
+            b.rotation_jitter = 0.0;
+        });
+        assert!(close(
+            angle(StrokeBuilder::new(&r, 10.0, INK, 1).on_view(0.4, false, 0.0)),
+            angle(StrokeBuilder::new(&r, 10.0, INK, 1))
+        ));
+    }
+
+    #[test]
+    fn a_fingers_speed_is_read_in_8_ms_steps() {
+        let timed = |x: f32, t: f64| Sample { time: Some(t), ..Sample::new(x, 0.0, 1.0) };
+        let speed = |finger: bool| {
+            let mut s = StrokeBuilder::new(&brush(|_| {}), 10.0, INK, 1).by_finger(finger);
+            s.add(timed(0.0, 0.0));
+            // 10 ms later: a pen's 12 ms (three steps of 4), a finger's 8 (one of 8)
+            s.add(timed(40.0, 0.010));
+            s.speed
+        };
+        let (pen, finger) = (speed(false), speed(true));
+        let raw = |ms: f32| 0.2 * (40.0 / ms / SPEED_UNIT).min(MOST_SPEED);
+        assert!((pen - raw(12.0)).abs() < 1e-5, "{pen}");
+        assert!((finger - raw(8.0)).abs() < 1e-5, "{finger}");
     }
 
     #[test]

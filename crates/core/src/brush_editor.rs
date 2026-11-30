@@ -188,6 +188,8 @@ pub const ROW: f32 = 47.0;
 pub const BUTTON_ROW: f32 = 50.0;
 pub const TEXTURE_ROW: f32 = 324.0;
 pub const CARD_TITLE: f32 = 30.0;
+/// What the Wet Mix tab says while the dual brush is on (a dual brush paints dry).
+pub const WET_MIX_OFF_FOR_DUAL: &str = "Turn the dual brush off to set the wet mix";
 /// Above the first row and below the last, inside a card.
 pub const CARD_PAD: f32 = 3.5;
 pub const CARD_GAP: f32 = 13.0;
@@ -405,6 +407,10 @@ pub fn cards(primary: &BrushSettings, b: &BrushSettings, tab: EditorTab, seconda
                 spec.push((Some("Selected Dual Brush"), vec![Seg(Control::DualSelect, ["Primary", "Secondary"])]));
                 spec.push((None, vec![C(Control::DualBlendMode, "Combine Blend Mode")]));
             }
+        }
+        // a dual brush paints dry: its tab says so in place of its settings
+        EditorTab::WetMix if primary.dual.is_some() => {
+            spec.push((Some(WET_MIX_OFF_FOR_DUAL), Vec::new()));
         }
         EditorTab::WetMix => {
             spec.push((
@@ -962,6 +968,18 @@ mod tests {
         assert_eq!(e.tabs().len(), 5);
         e.select_tab(EditorTab::WetMix);
         assert_eq!(e.tab, EditorTab::Stroke);
+    }
+
+    #[test]
+    fn the_wet_mix_tab_says_a_dual_brush_paints_dry() {
+        let mut b = BrushSettings::new_brush();
+        let wet = cards(&b, &b, EditorTab::WetMix, false);
+        assert!(wet.len() > 1 && wet.iter().all(|c| c.title.as_deref() != Some(WET_MIX_OFF_FOR_DUAL)));
+        b.dual = Some(Box::new(BrushSettings::new_brush()));
+        let dry = cards(&b, &b, EditorTab::WetMix, false);
+        assert_eq!(dry.len(), 1);
+        assert_eq!(dry[0].title.as_deref(), Some(WET_MIX_OFF_FOR_DUAL));
+        assert!(dry[0].rows.is_empty());
     }
 
     #[test]

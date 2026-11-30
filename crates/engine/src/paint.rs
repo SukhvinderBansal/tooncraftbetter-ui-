@@ -222,7 +222,9 @@ impl StrokePaint {
             || brush.saturation_jitter > 0.0
             || brush.brightness_jitter > 0.0;
         let erasing = brush.blend_mode == BlendMode::Erase || mode == PaintMode::Erase;
-        let wet = (brush.wetness > 0.0 && !erasing).then(|| Box::new((before.clone(), WetMix::brush(colour))));
+        // (a dual brush paints dry: its wet mix is off while the second brush is on)
+        let wet = (brush.wetness > 0.0 && !erasing && brush.dual.is_none())
+            .then(|| Box::new((before.clone(), WetMix::brush(colour))));
         StrokePaint {
             before: before.clone(),
             mask: vec![None; tiles],
@@ -1258,6 +1260,15 @@ mod tests {
         println!("worst ratios now / before: flicker {:.2}, error {:.2}", worst.0, worst.1);
         assert!(worst.0 < 0.5, "flicker at least halved at every size: {worst:?}");
         assert!(worst.1 < 0.7, "each pixel nearer the picture's average: {worst:?}");
+    }
+
+    #[test]
+    fn a_dual_brush_paints_dry_whatever_its_wetness() {
+        let layer = Raster::new(50, 50);
+        let wet = BrushSettings { wetness: 1.0, ..BrushSettings::new_brush() };
+        assert!(StrokePaint::new(&layer, Rgba::BLACK, 1.0, &wet, PaintMode::Paint).is_wet());
+        let dual = BrushSettings { dual: Some(Box::new(BrushSettings::new_brush())), ..wet };
+        assert!(!StrokePaint::new(&layer, Rgba::BLACK, 1.0, &dual, PaintMode::Paint).is_wet());
     }
 
     /// A pixel brush's 14 px disc stamped without anti-aliasing at a whole-pixel place lays the

@@ -12,6 +12,10 @@ use tooncraft_core::{Phase, PointerEvent, PointerKind, Session, Tool};
 use crate::icons::{self, Icon};
 use crate::timeline;
 
+/// What the editor shows open, told to the log.
+#[path = "ui_log.rs"]
+pub mod ui_log;
+
 pub fn c(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
@@ -426,8 +430,11 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         state.group_thumbs.clear();
         state.brushes.forget_previews();
     }
+    // what shows open, told to the log
+    let brush_editor = session.brush_editor();
+    ui_log::tell(ui, session, state, brush_editor.is_some());
     // the brush editor takes the whole screen while it is open
-    if let Some(view) = session.brush_editor() {
+    if let Some(view) = brush_editor {
         state.popover = None;
         crate::brushes::editor(ui, session, &mut state.brushes, &view);
         return;

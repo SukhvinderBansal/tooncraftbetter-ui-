@@ -50,6 +50,9 @@ impl Screen {
         let canvas = Renderer::new(&gpu.device, format);
         let ctx = egui::Context::default();
         crate::ui::prepare(&ctx);
+        // the window's thread watched for a frame it doesn't finish
+        watch_frames();
+        tell_display(&window);
         let egui = egui_winit::State::new(
             ctx,
             egui::ViewportId::ROOT,
@@ -75,6 +78,7 @@ impl Screen {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
+        tell_display(&self.window);
         self.config = configure(&self.gpu, &self.surface, width, height);
         if let Some(format) = self.config.as_ref().map(|c| c.format).filter(|f| *f != self.format) {
             self.format = format;
@@ -115,6 +119,8 @@ impl Screen {
     /// Runs the interface (`run`) and shows it: over the canvas of `session` when `canvas`, else
     /// over the projects screen's colour.
     pub fn frame(&mut self, session: &Session, canvas: bool, run: impl FnMut(&mut egui::Ui)) {
+        let started = std::time::Instant::now();
+        let _in_frame = InFrame::begin();
         crate::ui::follow_theme(session);
         // the interface's size for the window as it is now (before its input is taken in points)
         let size = self.window.inner_size();
@@ -130,8 +136,21 @@ impl Screen {
         // faces read since for characters the interface font lacks draw from this frame
         self.fallbacks.take_in(&ctx);
         let output = ctx.run_ui(raw, |ui| run(ui));
+        let ran = started.elapsed();
         self.fallbacks.look(&output.shapes);
         self.draw(output, session, canvas);
+        // a slow frame goes in the log with where its time went (the canvas's own part says more)
+        let took = started.elapsed();
+        let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        if ms >= applog::slow_frame_ms() {
+            let parts = format!(
+                "laid out in {} ms, drawn in {} ms ({})",
+                ran.as_millis(),
+                took.saturating_sub(ran).as_millis(),
+                if canvas { "the editor, with the canvas" } else { "the projects screen" }
+            );
+            session.note_interface_frame(ms, parts);
+        }
         // another size picked (its row or its keys): drawn at it at once
         if session.interface_size_index() != picked {
             self.window.request_redraw();
@@ -169,14 +188,20 @@ impl Screen {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             // (an unconfigured surface says Validation: configured again, never left blank)
-            wgpu::CurrentSurfaceTexture::Outdated
+            got @ (wgpu::CurrentSurfaceTexture::Outdated
             | wgpu::CurrentSurfaceTexture::Lost
-            | wgpu::CurrentSurfaceTexture::Validation => {
+            | wgpu::CurrentSurfaceTexture::Validation) => {
+                let said = applog::surface_said(&got);
+                applog::surface_trouble(&format!("{said} at {}\u{d7}{}: set up again", size.0, size.1));
                 self.resize(size.0, size.1);
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
+            got @ wgpu::CurrentSurfaceTexture::Timeout => {
+                applog::surface_trouble(&format!("{}: the frame left out", applog::surface_said(&got)));
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => return,
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let canvas = canvas.then(|| session.render(&mut self.canvas, &self.gpu.device, &self.gpu.queue, &view, size));
@@ -225,6 +250,77 @@ impl Screen {
     }
 }
 
+/// The window and its monitor, told to the log when they change (its size, scale, refresh rate,
+/// full screen).
+fn tell_display(window: &Window) {
+    let size = window.inner_size();
+    let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
+    applog::display_changed(applog::DisplayFacts {
+        width: size.width,
+        height: size.height,
+        density: window.scale_factor() as f32,
+        rotation: 0,
+        refresh_hz: refresh,
+        multi_window: false,
+        full_screen: window.fullscreen().is_some(),
+    });
+}
+
+/// When the frame the window's thread is in began (ms since [`watch_frames`] began), 0 between
+/// frames.
+static FRAME_BEGAN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WATCH_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The time on the watch's clock, ms (from 1: 0 says no frame).
+fn watch_ms() -> u64 {
+    let start = WATCH_STARTED.get_or_init(std::time::Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1)
+}
+
+/// A frame under way, for the watch: begun as it is made, over as it goes.
+struct InFrame;
+
+impl InFrame {
+    fn begin() -> InFrame {
+        FRAME_BEGAN.store(watch_ms(), std::sync::atomic::Ordering::Release);
+        InFrame
+    }
+}
+
+impl Drop for InFrame {
+    fn drop(&mut self) {
+        FRAME_BEGAN.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Watches the window's thread on a thread of its own (once): a frame it hasn't finished in the
+/// core's stall time is told while it lasts, and how long it took once it ends (the core's
+/// ThreadWatch: the same bounds as the tablet's). A file dialog a frame waits on counts too.
+fn watch_frames() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = watch_ms();
+        let spawned = std::thread::Builder::new().name("window watch".into()).spawn(|| {
+            let watch = applog::ThreadWatch::default();
+            let look = std::time::Duration::from_millis(applog::WATCH_LOOK_MS);
+            loop {
+                std::thread::sleep(look);
+                let now = watch_ms();
+                let began = FRAME_BEGAN.load(std::sync::atomic::Ordering::Acquire);
+                // between frames the thread is free: as good as an answer now
+                let answered = if began == 0 { now } else { began };
+                if let Some(told) = watch.look(now, answered) {
+                    watch
+                        .tell(told, "    in a frame of the window's (a file dialog it waits on counts too)".to_owned());
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("the window's thread isn't watched: {e}");
+        }
+    });
+}
+
 /// Sets the surface up for a window of `width` by `height` pixels: none while it has no size or
 /// the GPU refuses it (the next resize or frame tries again).
 fn configure(gpu: &Gpu, surface: &wgpu::Surface<'_>, width: u32, height: u32) -> Option<wgpu::SurfaceConfiguration> {
@@ -233,8 +329,15 @@ fn configure(gpu: &Gpu, surface: &wgpu::Surface<'_>, width: u32, height: u32) ->
     }
     let caps = surface.get_capabilities(&gpu.adapter);
     // egui draws in gamma space: a format that isn't sRGB shows its colours as given
-    let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied())?;
-    let mut config = surface.get_default_config(&gpu.adapter, width, height)?;
+    let Some(format) = caps.formats.iter().copied().find(|f| !f.is_srgb()).or_else(|| caps.formats.first().copied())
+    else {
+        applog::surface_trouble("the GPU offers no format to draw it in");
+        return None;
+    };
+    let Some(mut config) = surface.get_default_config(&gpu.adapter, width, height) else {
+        applog::surface_trouble(&format!("no setup the GPU takes for {width}\u{d7}{height}"));
+        return None;
+    };
     config.format = format;
     config.view_formats = Vec::new();
     config.present_mode = wgpu::PresentMode::Fifo;

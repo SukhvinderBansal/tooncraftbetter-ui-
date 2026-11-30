@@ -67,12 +67,61 @@ pub fn start(path: &Path) {
     if !made {
         log::warn!("the log file {} couldn't be made", path.display());
     }
+    // the free space where the log (and the projects) are, at the start and as a save fails
+    applog::set_free_space(free_space);
+    if let Some(dir) = path.parent() {
+        applog::tell_free_space(dir, "at the start");
+    }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error!("panic: {info}");
+        log::error!("{}", applog::panic_text(info));
         log::logger().flush();
         before(info);
     }));
+}
+
+/// The bytes free (to this user) and in all on the disk holding `dir`; none if the system doesn't
+/// say.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn free_space(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: a path ending in a nul, and two numbers to fill
+    unsafe {
+        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            Some(&mut free),
+            Some(&mut total),
+            None,
+        )
+    }
+    .ok()?;
+    Some((free, total))
+}
+
+/// The bytes free (to this user) and in all on the disk holding `dir`; none if the system doesn't
+/// say.
+#[cfg(unix)]
+#[allow(unsafe_code, clippy::unnecessary_cast)]
+pub fn free_space(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a zeroed statvfs is a valid one to fill; the path ends in a nul
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    // (the fields' widths differ from system to system)
+    let block = (stat.f_frsize as u64).max(1);
+    Some(((stat.f_bavail as u64).saturating_mul(block), (stat.f_blocks as u64).saturating_mul(block)))
+}
+
+/// The free space where no way to find it is known.
+#[cfg(not(any(windows, unix)))]
+pub fn free_space(_dir: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 /// Help's Share Log: the log to share (see the core's `applog::share`) saved where the person picks

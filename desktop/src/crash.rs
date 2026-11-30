@@ -2,7 +2,10 @@
 //! panic catches) written to the log before the app goes, as the core's "the app crashed: " line,
 //! so the next run's log (and Help's Share Log) says how the run before ended. On Windows the
 //! process's filter for exceptions nothing handled writes the exception's code and the file of the
-//! code it happened in; elsewhere handlers of the crash signals write the signal's name. Either
+//! code it happened in, and the stack's frames (each as its file and the place in it); an exception
+//! that would end the app is written as it happens too, before anything handles it (a driver that
+//! ends the app its own way then still leaves where it went wrong); elsewhere handlers of the crash
+//! signals write the signal's name. Either
 //! writes straight to the log file (no lock, no memory taken: the crash may have happened holding
 //! either) and then lets the crash go on as it would have (Windows' own report, the signal's own
 //! end).
@@ -16,6 +19,9 @@ static LOG: OnceLock<File> = OnceLock::new();
 
 /// A crash's line in the log, in the desktop log's own form (`[when LEVEL target] message`).
 const PREFIX: &str = "[native ERROR crash] ";
+/// An exception's line as it happens, before anything handles it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SEEN_PREFIX: &str = "[native WARN crash] ";
 
 /// Writes a crash's line from `parts` into `buf` (cut short to fit), without taking memory: the log
 /// line's prefix, the core's crash words, the parts, a line's end. How long it is.
@@ -32,13 +38,30 @@ fn line_into(buf: &mut [u8], parts: &[&str]) -> usize {
 
 /// Writes `parts` as a crash's line to the log file, if there is one.
 fn write_crash(parts: &[&str]) {
-    let Some(mut file) = LOG.get() else { return };
     let mut buf = [0u8; 768];
     let n = line_into(&mut buf, parts);
-    if let Some(line) = buf.get(..n) {
-        let _ = file.write_all(line);
-        let _ = file.flush();
+    write_bytes(buf.get(..n).unwrap_or_default());
+}
+
+/// Writes `parts` after `prefix` as a line of the log file (cut short to fit), without taking
+/// memory.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn write_line(prefix: &str, parts: &[&str]) {
+    let mut buf = [0u8; 768];
+    let mut at = std::io::Cursor::new(buf.as_mut_slice());
+    let _ = at.write_all(prefix.as_bytes());
+    for p in parts {
+        let _ = at.write_all(p.as_bytes());
     }
+    let _ = at.write_all(b"\n");
+    let n = usize::try_from(at.position()).unwrap_or(0);
+    write_bytes(buf.get(..n).unwrap_or_default());
+}
+
+fn write_bytes(line: &[u8]) {
+    let Some(mut file) = LOG.get() else { return };
+    let _ = file.write_all(line);
+    let _ = file.flush();
 }
 
 /// From now on a native crash is written to `log` (this run's log file) before the app goes.
@@ -52,10 +75,13 @@ pub fn watch(log: &File) {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod native {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    use windows::Win32::System::Diagnostics::Debug::{
+        AddVectoredExceptionHandler, EXCEPTION_POINTERS, RtlCaptureStackBackTrace, SetUnhandledExceptionFilter,
+    };
     use windows::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
         GetModuleHandleExW,
@@ -68,9 +94,44 @@ mod native {
     /// A crash is being written (one crashing as it is written goes straight on).
     static CRASHED: AtomicBool = AtomicBool::new(false);
 
+    /// The exceptions that end the app when nothing handles them.
+    const FATAL: [u32; 7] =
+        [0xC000_0005, 0xC000_0006, 0xC000_001D, 0xC000_0096, STACK_OVERFLOW, 0xC000_0374, 0xC000_0409];
+    const STACK_OVERFLOW: u32 = 0xC000_00FD;
+    /// How many such exceptions are written as they happen (a driver may handle its own again and
+    /// again).
+    const MOST_SEEN: u32 = 8;
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    /// The most frames of a crash's stack written.
+    const FRAMES: usize = 32;
+
     pub fn watch() {
-        // SAFETY: `crashed` is a filter as the system calls one, for the whole process
-        unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
+        // SAFETY: `crashed` is a filter as the system calls one, for the whole process; `seen` a
+        // handler as it calls one, first in line
+        unsafe {
+            SetUnhandledExceptionFilter(Some(crashed));
+            AddVectoredExceptionHandler(1, Some(seen));
+        }
+    }
+
+    /// An exception that ends the app if nothing handles it, written as it happens (its code and
+    /// the file of the code it happened in); it goes on to be handled, or not, as before.
+    unsafe extern "system" fn seen(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the system gives the exception's pointers, valid while the handler runs
+        let record = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) };
+        let Some(record) = record else { return EXCEPTION_CONTINUE_SEARCH };
+        let code = record.ExceptionCode.0.cast_unsigned();
+        if FATAL.contains(&code) && code != STACK_OVERFLOW && SEEN.fetch_add(1, Ordering::Relaxed) < MOST_SEEN {
+            let mut name = [0u8; 256];
+            let file = module_of(record.ExceptionAddress, &mut name).map_or("the app's own code", |(n, _)| n);
+            let mut numbers = [0u8; 64];
+            let what = super::exception_words(code, record.ExceptionAddress as usize, &mut numbers);
+            super::write_line(
+                super::SEEN_PREFIX,
+                &["an exception in ", file, " (", what, "): it ends the app if nothing handles it"],
+            );
+        }
+        EXCEPTION_CONTINUE_SEARCH
     }
 
     /// An exception nothing handled: its code, where it happened and the file of the code there,
@@ -84,15 +145,41 @@ mod native {
         let (code, address) =
             record.map_or((0, std::ptr::null_mut()), |r| (r.ExceptionCode.0.cast_unsigned(), r.ExceptionAddress));
         let mut name = [0u8; 256];
-        let file = module_of(address, &mut name).unwrap_or("the app's own code");
+        let file = module_of(address, &mut name).map_or("the app's own code", |(n, _)| n);
         let mut numbers = [0u8; 64];
         let what = super::exception_words(code, address as usize, &mut numbers);
         super::write_crash(&["a native crash in ", file, " (", what, ")"]);
+        // the stack's frames from here (the filter's own and the system's that called it first),
+        // but after a stack overflow, with next to no stack left to read them with
+        if code != STACK_OVERFLOW {
+            let mut frames = [std::ptr::null_mut::<core::ffi::c_void>(); FRAMES];
+            // SAFETY: fills at most `frames`'s length with this thread's return addresses
+            let count = usize::from(unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) }).min(FRAMES);
+            for (i, &pc) in frames.iter().take(count).enumerate() {
+                let mut name = [0u8; 256];
+                let mut words = [0u8; 96];
+                let mut at = std::io::Cursor::new(words.as_mut_slice());
+                let file = match module_of(pc, &mut name) {
+                    Some((file, base)) => {
+                        let _ = write!(at, "frame {i}: +{:#x} in ", (pc as usize).saturating_sub(base));
+                        file
+                    }
+                    None => {
+                        let _ = write!(at, "frame {i}: {:#x} in ", pc as usize);
+                        "no file's code"
+                    }
+                };
+                let n = usize::try_from(at.position()).unwrap_or(0);
+                let head = words.get(..n).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("frame: ");
+                super::write_line(super::PREFIX, &[head, file]);
+            }
+        }
         EXCEPTION_CONTINUE_SEARCH
     }
 
-    /// The name of the file (a DLL, the app) whose code is at `address`, written into `out`.
-    fn module_of(address: *mut core::ffi::c_void, out: &mut [u8]) -> Option<&str> {
+    /// The name of the file (a DLL, the app) whose code is at `address`, written into `out`, and
+    /// where that file is loaded.
+    fn module_of(address: *mut core::ffi::c_void, out: &mut [u8]) -> Option<(&str, usize)> {
         let mut module = HMODULE::default();
         let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         // SAFETY: with FROM_ADDRESS the name is read as an address in a module, not as text
@@ -100,7 +187,7 @@ mod native {
         let mut wide = [0u16; 512];
         // SAFETY: `wide` is a buffer to fill, its length given
         let len = unsafe { GetModuleFileNameW(Some(module), &mut wide) } as usize;
-        super::file_name_into(wide.get(..len)?, out)
+        Some((super::file_name_into(wide.get(..len)?, out)?, module.0 as usize))
     }
 }
 
@@ -276,6 +363,12 @@ mod tests {
         assert!(end.starts_with("it crashed: a native crash"), "{end}");
         if cfg!(windows) {
             assert!(end.contains("exception 0xC0000005"), "{end}");
+            // written as it happened, then as the crash, with the stack's frames
+            assert!(log.contains("[native WARN crash] an exception in "), "{log}");
+            assert!(log.contains("): it ends the app if nothing handles it"), "{log}");
+            let frames = log.lines().filter(|l| l.starts_with("[native ERROR crash] frame ")).count();
+            assert!(frames >= 2, "{log}");
+            assert!(log.lines().any(|l| l.starts_with("[native ERROR crash] frame ") && l.ends_with(".exe")), "{log}");
         } else {
             assert!(end.contains("SIGSEGV") || end.contains("SIGBUS"), "{end}");
         }

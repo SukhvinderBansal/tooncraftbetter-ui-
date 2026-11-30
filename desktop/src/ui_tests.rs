@@ -984,7 +984,7 @@ fn a_damaged_cell_opens_its_popover_whose_restore_opens_the_newest_backup() {
         });
     };
     show(&ctx, &mut st, vec![egui::Event::PointerGone]);
-    // the first cell's picture: its popover under it
+    // the first cell's picture: its card in the screen's middle
     let g = tooncraft_core::projects::grid_layout(screen.0);
     let picture = tooncraft_core::alert::Bounds {
         x: tooncraft_core::projects::INSET,
@@ -994,8 +994,8 @@ fn a_damaged_cell_opens_its_popover_whose_restore_opens_the_newest_backup() {
     };
     show(&ctx, &mut st, click_at(egui::pos2(picture.x + picture.width / 2.0, picture.y + picture.height / 2.0)));
     assert_eq!(st.popover, Some(crate::projects::Pop::Damaged));
-    let place = tooncraft_core::library::damaged_popover_place(screen.0, screen.1, picture);
-    assert!(place.arrow_up);
+    let place = tooncraft_core::library::damaged_popover_place(screen.0, screen.1);
+    assert_eq!(place.card.x + place.card.width / 2.0, screen.0 / 2.0);
     let restore = egui::pos2(
         place.card.x + place.card.width / 2.0,
         place.card.y + tooncraft_core::projects::HELP_HEADER + 1.0 + tooncraft_core::projects::HELP_ROW / 2.0,

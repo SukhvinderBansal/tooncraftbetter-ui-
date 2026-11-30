@@ -61,6 +61,7 @@ mod reorder_api;
 mod selection_api;
 pub mod settings;
 mod settings_api;
+mod shape_edit_api;
 mod slider_preview;
 pub mod sound;
 mod sound_api;
@@ -180,6 +181,7 @@ pub use settings_api::{
     SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
     settings_sizes, settings_tabs,
 };
+pub use shape_edit_api::{EditShapeButton, ShapeHandle, ShapeHandleLooks, shape_handle_looks};
 pub use slider_preview::{SliderPreview, SliderPreviewLook, slider_preview_look, slider_preview_place};
 pub use sound::{RecordingStage, RecordingView, SoundOut, meter_colour};
 pub use sound_api::{

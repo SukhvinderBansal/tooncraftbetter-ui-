@@ -8,6 +8,7 @@
 
 use tooncraft_engine::brush::stroke::Sample;
 use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::paint::PaintMode;
 use tooncraft_engine::shape_assist::{Shape, ShapeInput, ShapeKind, recognise, rested};
 
 use super::{Editor, Tool};
@@ -33,6 +34,13 @@ pub(crate) struct Shaping {
     shape: Option<Shape>,
     dirty: bool,
     round: bool,
+}
+
+impl Shaping {
+    /// The shape the stroke became, if it did.
+    pub(super) fn into_shape(self) -> Option<Shape> {
+        self.shape
+    }
 }
 
 impl Editor {
@@ -167,6 +175,128 @@ impl Editor {
     pub fn shape(&self) -> Option<&Shape> {
         self.shaping.as_ref()?.shape.as_ref()
     }
+
+    // ---- Edit Shape ----
+
+    /// The stroke just laid was a shape (`shape`): Edit Shape shows for it (lit when `editing`).
+    pub(super) fn keep_shape(&mut self, shape: Shape, editing: bool) {
+        self.shape_edit = Some(ShapeEdit {
+            shape,
+            tool: self.tool,
+            at: (self.scene, self.open_symbol(), self.layer, self.frame),
+            editing,
+            grab: None,
+        });
+        self.changed();
+    }
+
+    /// The shape kept for Edit Shape, while nothing has changed since it was laid: the same tool
+    /// in hand, on the same row and frame of the same clip.
+    fn kept_shape(&self) -> Option<&ShapeEdit> {
+        self.shape_edit
+            .as_ref()
+            .filter(|k| k.tool == self.tool && k.at == (self.scene, self.open_symbol(), self.layer, self.frame))
+    }
+
+    /// The brush's (or eraser's) top bar's Edit Shape button: shown after a stroke Shape Assist
+    /// made a shape of, until anything else is done (`Some`, lit while its shape is being edited).
+    pub fn edit_shape_button(&self) -> Option<bool> {
+        self.kept_shape().map(|k| k.editing)
+    }
+
+    /// A tap on Edit Shape: the editing begins (the shape's points get handles), or, while it
+    /// edits, ends, and the button leaves the bar. False when the button doesn't show.
+    pub fn tap_edit_shape(&mut self) -> bool {
+        let Some(editing) = self.edit_shape_button() else { return false };
+        if editing {
+            self.shape_edit = None;
+        } else if let Some(k) = self.shape_edit.as_mut() {
+            k.editing = true;
+        }
+        self.changed();
+        true
+    }
+
+    /// While Edit Shape edits: the handles on the points that place the shape, in screen units.
+    pub fn edit_shape_handles(&self) -> Vec<Vec2> {
+        let Some(k) = self.kept_shape().filter(|k| k.editing) else { return Vec::new() };
+        let to_screen = self.view.to_screen();
+        k.shape.controls.iter().map(|p| to_screen.apply(*p)).collect()
+    }
+
+    /// A press at screen point `at` while Edit Shape edits: on a handle (within
+    /// [`SHAPE_HANDLE_REACH`]) the stroke is taken back and the handle grabbed, the stroke laid
+    /// again as it moves (true); anywhere else the editing ends and the button goes (false: the
+    /// press is the tool's as any).
+    pub(super) fn shape_edit_press(&mut self, at: Vec2) -> bool {
+        let Some(editing) = self.edit_shape_button() else {
+            self.shape_edit = None;
+            return false;
+        };
+        let handles = self.edit_shape_handles();
+        let near = handles
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (i, h.distance(at)))
+            .filter(|(_, d)| *d <= SHAPE_HANDLE_REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        let (Some(k), true) = (near, editing) else {
+            self.shape_edit = None;
+            return false;
+        };
+        let Some(mut kept) = self.shape_edit.take() else { return false };
+        // the stroke laid taken back (its undo step), and laid again from its shape
+        if !self.undo() {
+            return false;
+        }
+        let mode = if self.tool == Tool::Eraser { PaintMode::Erase } else { PaintMode::Paint };
+        if !self.begin_paint_stroke(mode) {
+            return false;
+        }
+        kept.grab = Some(k);
+        self.shaping = Some(Shaping { inputs: Vec::new(), shape: Some(kept.shape.clone()), dirty: true, round: false });
+        self.shape_edit = Some(kept);
+        self.shape_flush();
+        true
+    }
+
+    /// The grabbed handle moved to screen point `at`: its point goes there and the stroke is laid
+    /// again (as the canvas next shows). False when no handle is grabbed.
+    pub(super) fn shape_edit_drag(&mut self, at: Vec2) -> bool {
+        let Some(k) = self.shape_edit.as_ref().and_then(|e| e.grab) else { return false };
+        let Some(p) = self.view.screen_to_canvas(at) else { return true };
+        if let Some(sh) = self.shaping.as_mut()
+            && let Some(shape) = sh.shape.as_mut()
+            && shape.move_control(k, p)
+        {
+            sh.dirty = true;
+            if let Some(e) = self.shape_edit.as_mut() {
+                e.shape = shape.clone();
+            }
+            self.changed();
+        }
+        true
+    }
+
+    /// Whether a handle of Edit Shape is held (the stroke under way is its).
+    pub(super) fn shape_edit_grabbing(&self) -> bool {
+        self.shape_edit.as_ref().is_some_and(|e| e.grab.is_some())
+    }
+}
+
+/// How near a handle of Edit Shape a press takes it (interface units).
+pub const SHAPE_HANDLE_REACH: f32 = 22.0;
+
+/// A shape kept for Edit Shape: the shape, the tool that laid it, where (the scene, the symbol
+/// clip open, the row, the frame), whether it is being edited and the handle held.
+#[derive(Clone, Debug)]
+pub(crate) struct ShapeEdit {
+    shape: Shape,
+    tool: Tool,
+    at: (usize, Option<tooncraft_engine::project::Id>, usize, u32),
+    editing: bool,
+    grab: Option<usize>,
 }
 
 #[cfg(test)]
@@ -264,6 +394,55 @@ mod tests {
         assert_eq!(e.history.len(), steps + 1);
         e.undo();
         assert!(!inked(&e, 100, 20));
+    }
+
+    #[test]
+    fn edit_shape_moves_a_lines_end_and_lays_it_again_in_the_strokes_own_undo_step() {
+        let mut e = editor();
+        let mut touches = Touches::default();
+        let steps = e.history.len();
+        let last = drag(&mut e, &mut touches, &wobbly(80), 0.0);
+        assert_eq!(e.edit_shape_button(), None);
+        assert!(e.shape_assist_tick(e.shape_assist_due().unwrap()));
+        send(&mut e, &mut touches, 1, Phase::Up, 180.0, 20.0, last + 0.7);
+        // lifted: the button shows, unlit, no handles yet
+        assert_eq!(e.edit_shape_button(), Some(false));
+        assert!(e.edit_shape_handles().is_empty());
+        // a tap lights it: a handle on each end of the line
+        assert!(e.tap_edit_shape());
+        assert_eq!(e.edit_shape_button(), Some(true));
+        let handles = e.edit_shape_handles();
+        let screen = |e: &Editor, x: f32, y: f32| e.view().to_screen().apply(Vec2::new(x, y));
+        assert_eq!(handles.len(), 2);
+        assert!(
+            handles[0].distance(screen(&e, 20.0, 20.0)) < 1.0 && handles[1].distance(screen(&e, 180.0, 20.0)) < 1.0
+        );
+        // the end's handle dragged down: the line laid again to there, the old end bare
+        send(&mut e, &mut touches, 2, Phase::Down, 181.0, 21.0, 2.0);
+        send(&mut e, &mut touches, 2, Phase::Move, 180.0, 60.0, 2.05);
+        send(&mut e, &mut touches, 2, Phase::Move, 180.0, 90.0, 2.1);
+        send(&mut e, &mut touches, 2, Phase::Up, 180.0, 90.0, 2.15);
+        assert!(inked(&e, 179, 88) && inked(&e, 100, 55) && !inked(&e, 178, 20));
+        // still one undo step for the stroke, and the editing goes on (the handle where it went)
+        assert_eq!(e.history.len(), steps + 1);
+        assert_eq!(e.edit_shape_button(), Some(true));
+        assert!(e.edit_shape_handles()[1].distance(screen(&e, 180.0, 90.0)) < 1.0);
+        // a second tap ends it: the button leaves the bar
+        assert!(e.tap_edit_shape());
+        assert_eq!(e.edit_shape_button(), None);
+        assert!(!e.tap_edit_shape());
+        e.undo();
+        assert!(!inked(&e, 179, 88) && !inked(&e, 100, 20));
+        // another stroke, or anything else done, sends the button away too
+        let mut e = editor();
+        let last = drag(&mut e, &mut touches, &wobbly(80), 0.0);
+        assert!(e.shape_assist_tick(e.shape_assist_due().unwrap()));
+        send(&mut e, &mut touches, 1, Phase::Up, 180.0, 20.0, last + 0.7);
+        assert!(e.tap_edit_shape());
+        send(&mut e, &mut touches, 3, Phase::Down, 100.0, 80.0, 3.0);
+        send(&mut e, &mut touches, 3, Phase::Up, 120.0, 80.0, 3.1);
+        assert_eq!(e.edit_shape_button(), None);
+        assert!(inked(&e, 178, 20), "the shape stays as it was");
     }
 
     #[test]

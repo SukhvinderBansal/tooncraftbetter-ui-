@@ -594,6 +594,73 @@ impl Shape {
         out
     }
 
+    /// Point `k` of those that place it ([`Shape::controls`]) moved to canvas point `to`, the rest
+    /// staying: a line's end or a run's corner goes there (a closed run's first corner its last
+    /// too); a curve's end turns and scales the curve about its other end, its middle moves the
+    /// middle and the handles round it along; an ellipse's end of an axis sets that axis's length
+    /// (its direction kept). False when there is no such point.
+    pub fn move_control(&mut self, k: usize, to: Vec2) -> bool {
+        if !to.is_finite() || k >= self.controls.len() {
+            return false;
+        }
+        match self.kind {
+            ShapeKind::Line | ShapeKind::Polyline => {
+                let last = self.corners.len().saturating_sub(1);
+                // a closed run's first corner is its last too
+                let both = self.closed && (k == 0 || k == last);
+                for (j, c) in self.corners.iter_mut().enumerate() {
+                    if j == k || (both && (j == 0 || j == last)) {
+                        c.at = to;
+                    }
+                }
+                if k == last && !self.closed {
+                    self.unclosed_end = to;
+                }
+                self.controls = self.corners.iter().map(|c| c.at).collect();
+            }
+            ShapeKind::Curve => {
+                let (start, middle, end) = (self.halves[0][0], self.halves[1][0], self.halves[1][3]);
+                match k {
+                    1 => {
+                        let d = to - middle;
+                        // the first half's end and its handle in, the second's start and its handle out
+                        for (half, from) in [(0, 2), (1, 0)] {
+                            if let Some(h) = self.halves.get_mut(half) {
+                                for p in h.iter_mut().skip(from).take(2) {
+                                    *p = *p + d;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let (pivot, from) = if k == 0 { (end, start) } else { (start, end) };
+                        for h in &mut self.halves {
+                            for p in h.iter_mut() {
+                                *p = follow_point(*p, pivot, from, to);
+                            }
+                        }
+                    }
+                }
+                self.controls = vec![self.halves[0][0], self.halves[1][0], self.halves[1][3]];
+            }
+            ShapeKind::Ellipse => {
+                let Some(e) = self.ellipse.as_mut() else { return false };
+                let (u, v) = e.frame();
+                let d = to - e.centre;
+                let reach = if k < 2 { d.dot(u).abs() } else { d.dot(v).abs() };
+                if reach.is_finite() && reach > 0.0 {
+                    if k < 2 {
+                        e.a = reach;
+                    } else {
+                        e.b = reach;
+                    }
+                }
+                self.controls = e.ends().to_vec();
+            }
+        }
+        true
+    }
+
     /// Where the pen was when the shape last followed it (or when it was found).
     pub fn pen(&self) -> ShapeInput {
         self.pen
@@ -752,6 +819,31 @@ mod tests {
         // 25 px off (an eighth) is no longer a line
         pts[50].y += 10.0;
         assert_ne!(recognise(&inputs(&pts), 1.0).unwrap().kind, ShapeKind::Line);
+    }
+
+    #[test]
+    fn a_shapes_points_moved_one_at_a_time_lay_it_again_through_them() {
+        // a line's end moved: laid from its start to there
+        let mut s = recognise(&inputs(&run(Vec2::new(10.0, 10.0), Vec2::new(210.0, 10.0), 100)), 1.0).unwrap();
+        assert!(s.move_control(1, Vec2::new(150.0, 90.0)));
+        assert_eq!(s.controls, vec![Vec2::new(10.0, 10.0), Vec2::new(150.0, 90.0)]);
+        let laid = s.inputs(Affine::IDENTITY);
+        assert_eq!((laid[0].at, laid.last().unwrap().at), (Vec2::new(10.0, 10.0), Vec2::new(150.0, 90.0)));
+        // and its start
+        assert!(s.move_control(0, Vec2::new(0.0, 0.0)));
+        assert_eq!(s.inputs(Affine::IDENTITY)[0].at, Vec2::new(0.0, 0.0));
+        assert!(!s.move_control(2, Vec2::ZERO) && !s.move_control(0, Vec2::new(f32::NAN, 0.0)));
+        // a curve's middle moved: it passes through the new middle, its ends kept
+        let mut c = recognise(&inputs(&bow()), 1.0).unwrap();
+        let ends = (c.controls[0], c.controls[2]);
+        assert!(c.move_control(1, c.controls[1] + Vec2::new(0.0, 20.0)));
+        let laid = c.inputs(Affine::IDENTITY);
+        assert!(near(laid[1000].at, c.controls[1], 1e-3));
+        assert_eq!((c.controls[0], c.controls[2]), ends);
+        // its end moved: the curve turned and scaled about the other end, through the new end
+        assert!(c.move_control(2, Vec2::new(100.0, -100.0)));
+        assert!(near(c.inputs(Affine::IDENTITY).last().unwrap().at, Vec2::new(100.0, -100.0), 1e-2));
+        assert!(near(c.controls[0], ends.0, 1e-3));
     }
 
     #[test]

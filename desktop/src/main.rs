@@ -41,6 +41,7 @@ mod reorder;
 mod screen;
 mod selection;
 mod settings;
+mod shape_edit;
 mod slider_preview;
 mod snapshot;
 mod sound;

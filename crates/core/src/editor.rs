@@ -712,6 +712,8 @@ pub struct Editor {
     /// Settings' Shape Assist, and the stroke under way it watches.
     shape_settings: shape_assist::ShapeAssistSettings,
     shaping: Option<shape_assist::Shaping>,
+    /// The last stroke's shape kept for Shape Assist's Edit Shape.
+    shape_edit: Option<shape_assist::ShapeEdit>,
     /// The pipette's loupe and the pointer moving it.
     pp: pipette::Pipette,
     /// The fill tool's settings, and whether they changed since they were last kept.
@@ -967,6 +969,7 @@ impl Editor {
             stroke: None,
             shape_settings: shape_assist::ShapeAssistSettings::default(),
             shaping: None,
+            shape_edit: None,
             pp: pipette::Pipette::default(),
             fill: FillSettings::default(),
             settings_changed: false,
@@ -1113,6 +1116,8 @@ impl Editor {
     /// pictures cost beside the project now counted, and the oldest steps let go of while the
     /// history holds more than its budget (the newest always kept).
     fn record_step(&mut self, mut before: Snapshot) {
+        // a step taken: the shape kept for Edit Shape is no longer the last stroke's
+        self.shape_edit = None;
         before.held = before.project.pixel_bytes_beyond(&self.project);
         self.history.record(before);
         self.bound_history();
@@ -1306,6 +1311,7 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         self.cancel_stroke();
+        self.shape_edit = None;
         // while cropping, the crop tool's steps first
         if self.crop_undo() {
             return true;
@@ -1344,6 +1350,7 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         self.cancel_stroke();
+        self.shape_edit = None;
         if self.crop_redo() {
             return true;
         }
@@ -2428,6 +2435,10 @@ impl Editor {
     /// or the layer can't be painted (hidden or locked).
     pub fn stroke_begin(&mut self, at: Vec2, pressure: f32) -> bool {
         self.end_stroke();
+        // while Edit Shape shows, a press on one of its handles is its; any other ends it
+        if self.shape_edit.is_some() && self.shape_edit_press(at) {
+            return true;
+        }
         // while cropping, a press is the crop tool's or nothing
         if self.crop.is_some() {
             return self.crop_press_begin(at);
@@ -2699,6 +2710,11 @@ impl Editor {
             self.text_to(at);
             return;
         }
+        // a handle of Edit Shape held: its point follows the pen
+        if self.stroke.is_some() && self.shape_edit_grabbing() {
+            self.shape_edit_drag(at);
+            return;
+        }
         let Some(p) = self.view.screen_to_canvas(at) else { return };
         let Some(turn) = self.stroke.as_ref().map(|s| s.turn) else { return };
         let sample = Sample {
@@ -2894,9 +2910,10 @@ impl Editor {
             self.forget_symbol_pictures();
             self.changed();
         }
-        // a shape that followed the pen is laid as it is now
+        // a shape that followed the pen is laid as it is now, and kept for Edit Shape
         self.shape_flush();
-        self.shaping = None;
+        let shaped = self.shaping.take().and_then(shape_assist::Shaping::into_shape);
+        let edited = self.shape_edit_grabbing();
         // samples still waiting for a guide's line go on the line their way gives
         if let Some(mut held) = self.ge.assist.take() {
             let waiting = held.flush();
@@ -2957,6 +2974,9 @@ impl Editor {
         // and so do the groups holding it
         self.recentre_holders(layer);
         self.record_step(before);
+        if let Some(shape) = shaped {
+            self.keep_shape(shape, edited);
+        }
         self.forget_symbol_pictures();
         self.changed();
     }
@@ -2999,6 +3019,9 @@ impl Editor {
         self.pipette_cancel();
         self.ge.assist = None;
         self.shaping = None;
+        if self.shape_edit_grabbing() {
+            self.shape_edit = None;
+        }
         self.guide_press_cancel();
         self.liquify_cancel();
         self.transform_cancel();

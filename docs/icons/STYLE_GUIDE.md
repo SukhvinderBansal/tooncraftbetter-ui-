@@ -215,6 +215,7 @@ are alike, and that Redo is Undo mirrored.
 | LiquifyPinch | Four chevrons pointing in at a dot |
 | LiquifyExpand | Four chevrons pointing out from a dot |
 | LiquifyReconstruct | A wavy line set straight: the wave, an arrow down, the straight line |
+| EditShape | A line with a ring to grab at each end |
 
 ## The path tool
 

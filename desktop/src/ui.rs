@@ -534,6 +534,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     crate::paths::gizmo(ui, session, canvas);
     crate::bones::gizmo(ui, session, canvas);
     crate::mesh::gizmo(ui, session, canvas);
+    crate::shape_edit::handles(ui, session, canvas);
     crate::crop::gizmo(ui, session, canvas);
     crate::text::keyboard(ui, session, state, canvas);
     crate::text::gizmo(ui, session, canvas, state.clipboard.is_some());
@@ -846,7 +847,13 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     let names = if fill { ["Threshold", "More"] } else { ["Size", "Strength"] };
     // the smudge tool's Liquify button before them, on a pixel layer
     let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, bar) } else { None };
-    let first_left = liquify.map_or(size.left(), |r| r.left());
+    // the brush's or eraser's Edit Shape button there, after a stroke Shape Assist made a shape of
+    let edit_shape = if matches!(tools.tool, Tool::Brush | Tool::Eraser) {
+        crate::shape_edit::button_rect(session, bar)
+    } else {
+        None
+    };
+    let first_left = liquify.or(edit_shape).map_or(size.left(), |r| r.left());
     // with their labels, the options drop into a tab under the bar
     let (size, strength) = if state.labels {
         let tab = labels_tab(bar, first_left);
@@ -896,6 +903,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
                 (r, None)
             };
             crate::liquify::button(ui, session, state, r, label);
+        }
+        if let Some(r) = edit_shape {
+            let r = if state.labels { r.translate(vec2(0.0, chrome::LABELS_SLIDER_DROP)) } else { r };
+            crate::shape_edit::button(ui, session, r);
         }
     }
     let arrow = Rect::from_center_size(pos2(first_left - 21.0, bar.center().y), vec2(25.0, 38.0));

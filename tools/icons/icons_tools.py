@@ -282,3 +282,15 @@ def burst(w, name):
 def liquify_reconstruct(w):
     wave = line([(3 + 18 * t, 4.5 + 2.0 * math.sin(2 * math.pi * 1.5 * t)) for t in [i / 40 for i in range(41)]], w)
     return U(wave, arrow((12, 9.2), (12, 16.4), w, 4.2, 3.2), capsule((3, 20.4), (21, 20.4), w))
+
+
+@icon('EditShape', idea='a line with a ring to grab at each end')
+def edit_shape(w):
+    a, b = (4.5, 19.5), (19.5, 4.5)
+    rings = [ring(*a, 3.0, w), ring(*b, 3.0, w)]
+    # the line runs between the rings, stopping short of them
+    d = 3.0 + w / 2 + 1.2
+    k = d / math.hypot(b[0] - a[0], b[1] - a[1])
+    start = (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k)
+    end = (b[0] - (b[0] - a[0]) * k, b[1] - (b[1] - a[1]) * k)
+    return U(*rings, capsule(start, end, w))

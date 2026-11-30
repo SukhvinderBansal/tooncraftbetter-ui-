@@ -268,6 +268,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         BoneGizmoOverlay(s, vm)
         // the mesh tool's mesh over its layer
         MeshGizmoOverlay(s, vm)
+        ShapeHandlesOverlay(s, vm)
         CropGizmoOverlay(s, vm)
         // the text tool's box over the text being edited
         TextGizmoOverlay(s, vm)
@@ -761,7 +762,11 @@ private fun TopBar(
     // the smudge tool's Liquify button before the sliders, on a pixel layer
     val liquifyButton = remember(vm.version) { s.liquifyButton() }
     val liquifyShown = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && liquifyButton.shown
-    val firstLeft = if (liquifyShown) liquifyOptionLeft(w, w) else sizeLeft
+    // the brush's or eraser's Edit Shape button there, after a stroke Shape Assist made a shape of
+    val editShape = remember(vm.version) { s.editShapeButton() }
+    val editShapeShown = editShape.shown &&
+        (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.BRUSH || tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.ERASER)
+    val firstLeft = if (liquifyShown || editShapeShown) liquifyOptionLeft(w, w) else sizeLeft
     if (labels) {
         val tabLeft = firstLeft - 30f
         Canvas(Modifier.offset((tabLeft - 10f).dp, 0.dp).size((w - z.sideBar - tabLeft + 10f).dp, (z.topBar + z.labelsTab).dp).blockTouches()) {
@@ -822,6 +827,7 @@ private fun TopBar(
             }
         }
         if (liquifyShown) LiquifyButton(s, vm, w, drop, labels) {}
+        if (editShapeShown) EditShapeButton(s, vm, w, drop)
     }
     At(firstLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onLabels)) {

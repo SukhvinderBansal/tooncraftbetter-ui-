@@ -197,6 +197,8 @@ pub enum Icon {
     LiquifyPinch,
     LiquifyExpand,
     LiquifyReconstruct,
+    /// Shape Assist's Edit Shape: a line with a ring to grab at each end.
+    EditShape,
     /// A sound row's speaker, in place of the eye: on, and muted.
     SoundOn,
     SoundOff,

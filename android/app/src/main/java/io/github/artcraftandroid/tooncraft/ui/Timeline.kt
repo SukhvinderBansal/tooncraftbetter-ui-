@@ -1047,6 +1047,11 @@ private fun DrawScope.checker(x: Float, y: Float, w: Float, h: Float, alpha: Flo
     val t = Look.theme
     val sq = 5 * density
     val r = minOf(Look.sizes.cellRadius * density, w / 2, h / 2)
+    // Settings' Checker Pattern in Thumbnails off: the plain paper
+    if (!Look.checkerThumbnails) {
+        drawRoundRect(rgb(t.thumbnailPaper), Offset(x, y), Size(w, h), CornerRadius(r), alpha = alpha)
+        return
+    }
     val rounded = Path().apply { addRoundRect(RoundRect(x, y, x + w, y + h, CornerRadius(r))) }
     drawRoundRect(rgb(t.checkerLight), Offset(x, y), Size(w, h), CornerRadius(r), alpha = alpha)
     clipPath(rounded) {

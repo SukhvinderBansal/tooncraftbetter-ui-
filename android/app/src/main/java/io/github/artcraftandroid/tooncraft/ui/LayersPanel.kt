@@ -356,6 +356,11 @@ fun ClipArrow(left: Float, top: Float, rowH: Float) {
 fun androidx.compose.ui.graphics.drawscope.DrawScope.checkerIn(x: Float, y: Float, w: Float, h: Float) {
     val t = Look.theme
     val sq = 5 * density
+    // Settings' Checker Pattern in Thumbnails off: the plain paper
+    if (!Look.checkerThumbnails) {
+        drawRect(rgb(t.thumbnailPaper), Offset(x, y), androidx.compose.ui.geometry.Size(w, h))
+        return
+    }
     drawRect(rgb(t.checkerLight), Offset(x, y), androidx.compose.ui.geometry.Size(w, h))
     var j = 0
     while (j * sq < h) {

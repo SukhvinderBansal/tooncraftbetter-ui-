@@ -24,6 +24,9 @@ pub struct Theme {
     /// Cards.
     pub background4: u32,
     pub foreground: u32,
+    /// Behind a thumbnail when Settings' Checker Pattern in Thumbnails is off: the dark theme's
+    /// foreground, in either theme.
+    pub thumbnail_paper: u32,
     /// An icon or label on the accent: a chosen tool's, a chosen tab's, the FX switch on.
     pub selected_foreground: u32,
     /// Icons and labels at rest (the foreground at 70 % over the bars), and an icon on a selected
@@ -174,6 +177,7 @@ pub const DARK: Theme = Theme {
     background2: 0x1E1E1E,
     background3: 0x232323,
     background4: 0x282828,
+    thumbnail_paper: 0xEEEEEE,
     foreground: 0xEEEEEE,
     selected_foreground: 0xEEEEEE,
     icon: 0xB0B0B0,
@@ -272,6 +276,7 @@ pub const LIGHT: Theme = Theme {
     background2: 0xC8C8C8,
     background3: 0xD2D2D2,
     background4: 0xE7E7E7,
+    thumbnail_paper: 0xEEEEEE,
     foreground: 0x202020,
     selected_foreground: 0xFFFFFF,
     icon: 0x525252,

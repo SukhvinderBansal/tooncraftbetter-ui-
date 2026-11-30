@@ -77,8 +77,13 @@ object Look {
     var light = false
         private set
 
+    /** Settings' Checker Pattern in Thumbnails, as the session last said (off: the plain paper behind them). */
+    var checkerThumbnails by mutableStateOf(true)
+        private set
+
     /** Takes Settings' Theme from [session]: every colour read from now on is that theme's. */
     fun follow(session: Session) {
+        checkerThumbnails = session.appearance().checkerThumbnails
         val now = session.lightTheme()
         if (now != light) {
             light = now

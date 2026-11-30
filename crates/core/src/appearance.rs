@@ -194,6 +194,9 @@ impl State {
 pub struct AppearanceState {
     pub left_handed: bool,
     pub background_grid: bool,
+    /// Settings' Checker Pattern in Thumbnails: the checker behind the layers' and drawings'
+    /// pictures (off: the plain paper, `Theme::thumbnail_paper`).
+    pub checker_thumbnails: bool,
 }
 
 #[uniffi::export]
@@ -203,6 +206,7 @@ impl Session {
         self.with(|st| AppearanceState {
             left_handed: st.prefs.on(Pref::LeftHanded),
             background_grid: st.prefs.on(Pref::BackgroundGrid),
+            checker_thumbnails: st.prefs.on(Pref::CheckerThumbnails),
         })
     }
 

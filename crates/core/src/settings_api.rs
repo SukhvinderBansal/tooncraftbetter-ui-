@@ -471,7 +471,8 @@ fn pref_row(prefs: &Prefs, p: Pref) -> SettingsItem {
             SettingsKind::Segments { labels: labels.iter().map(|s| (*s).to_owned()).collect(), chosen: prefs.index(p) }
         }
         Kind::Choice(labels, _) => {
-            SettingsKind::Choice { value: labels.get(prefs.index(p) as usize).copied().unwrap_or_default().to_owned() }
+            let (labels, chosen) = crate::settings::choice_items(p, labels, prefs.index(p));
+            SettingsKind::Choice { value: labels.get(chosen as usize).copied().unwrap_or_default().to_owned() }
         }
         Kind::Slider { min, max, format, .. } => {
             let position = if max > min { ((v as f32 - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
@@ -566,7 +567,10 @@ impl State {
         self.editor.set_manual_close(p.on(Pref::ManualClose));
         self.editor.set_temporary_pivot(p.on(Pref::TemporaryPivots));
         self.editor.set_selection_visibility(p.number(Pref::SelectionMask));
-        self.editor.set_effect_quality(p.index(Pref::EffectQuality) as usize);
+        if let Kind::Choice(items, _) = Pref::EffectQuality.kind() {
+            let (_, quality) = crate::settings::choice_items(Pref::EffectQuality, items, p.index(Pref::EffectQuality));
+            self.editor.set_effect_quality(quality as usize);
+        }
         self.media.deck.set_memory(crate::video::decoding_memory(p.index(Pref::VideoMemory)));
         self.editor.set_symbol_context(p.on(Pref::SymbolContext), p.number(Pref::SymbolContextOpacity));
         self.editor.set_light_theme(p.index(Pref::Theme) == 1);
@@ -1041,7 +1045,8 @@ impl Session {
             let (items, chosen) = match control {
                 SettingsControl::Pref { pref } => match pref.kind() {
                     Kind::Choice(items, _) => {
-                        (items.iter().map(|s| (*s).to_owned()).collect(), Some(st.prefs.index(pref)))
+                        let (items, chosen) = crate::settings::choice_items(pref, items, st.prefs.index(pref));
+                        (items.iter().map(|s| (*s).to_owned()).collect(), Some(chosen))
                     }
                     _ => (Vec::new(), None),
                 },

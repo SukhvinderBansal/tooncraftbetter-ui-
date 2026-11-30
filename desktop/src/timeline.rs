@@ -958,6 +958,12 @@ fn cell_paper(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect) {
 /// The checker of 5-unit squares (the light one first) over `rect`, its corners `radius` round (at
 /// most half its sides): under a drawing's first picture and under a layer's thumbnail.
 pub fn checker(ui: &Ui, state: &mut UiState, p: &egui::Painter, rect: Rect, radius: f32) {
+    // Settings' Checker Pattern in Thumbnails off: the plain paper
+    if !state.checker_thumbnails {
+        let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+        p.rect_filled(rect, radius, c(theme().thumbnail_paper));
+        return;
+    }
     let tile = state.checker_tile.get_or_insert_with(|| {
         let [l, d] = [theme().checker_light, theme().checker_dark].map(c);
         let image = egui::ColorImage::new([2, 2], vec![l, d, d, l]);

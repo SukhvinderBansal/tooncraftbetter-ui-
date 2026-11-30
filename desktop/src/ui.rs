@@ -129,6 +129,8 @@ pub struct UiState {
     pub thumbs: crate::timeline::Pictures,
     /// The paper under a drawing's first picture: two by two squares, repeated.
     pub checker_tile: Option<egui::TextureHandle>,
+    /// Settings' Checker Pattern in Thumbnails, as the session last said.
+    pub checker_thumbnails: bool,
     /// The pixels per point the pictures above were made at (another interface size makes them
     /// again, sharp at its pixels).
     pub pictures_ppp: f32,
@@ -419,6 +421,7 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 /// The whole editor, over the canvas the renderer has drawn.
 pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     follow_theme(session);
+    state.checker_thumbnails = session.appearance().checker_thumbnails;
     // pictures being unpacked: drawn again as they come
     if session.pictures_unpacking() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));

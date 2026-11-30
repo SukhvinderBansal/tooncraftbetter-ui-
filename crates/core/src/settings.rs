@@ -94,6 +94,22 @@ const KEYFRAMES_FOR: &[&str] = &["The Selected Layer", "All Layers"];
 const UMBRELLA: &[&str] = &["Automatic", "Always Visible"];
 const MERGE: &[&str] = &["Separate", "Separate if Animated", "Always Rasterize"];
 const QUALITY: &[&str] = &["Low", "Medium", "High", "Ultra"];
+
+/// Ultra effect quality is offered only on a device with more memory than this (bytes).
+pub const ULTRA_MEMORY: u64 = 3_500_000_000;
+
+/// The effect qualities a device of `total` bytes of memory offers (none known: all of them):
+/// Low, Medium and High always, Ultra only past [`ULTRA_MEMORY`].
+pub fn effect_qualities(total: Option<u64>) -> &'static [&'static str] {
+    if total.is_none_or(|t| t > ULTRA_MEMORY) { QUALITY } else { QUALITY.get(..3).unwrap_or(QUALITY) }
+}
+
+/// The items choice `p` offers here (Effect Render Quality's as [`effect_qualities`] says for this
+/// device's memory), and the one chosen among them (one past the end held to the last).
+pub fn choice_items(p: Pref, items: &'static [&'static str], chosen: u32) -> (&'static [&'static str], u32) {
+    let items = if p == Pref::EffectQuality { effect_qualities(crate::editor::memory_total()) } else { items };
+    (items, chosen.min(items.len().saturating_sub(1) as u32))
+}
 const PSD_MODE: &[&str] = &["Separate Layers", "Single Image"];
 const PSD_LIMIT: &[&str] = &["Downscale", "Clip"];
 const THEME: &[&str] = &["Dark", "Light"];
@@ -972,5 +988,19 @@ mod tests {
         assert_eq!(c.point_at(0.98, 0.97, 0.05), Some(1));
         assert_eq!(c.point_at(0.5, 0.5, 0.05), None);
         assert!(Curve::from_points(vec![(0.3, f32::NAN), (1.0, 1.0)]).is_none());
+    }
+
+    #[test]
+    fn ultra_effect_quality_is_offered_only_past_three_and_a_half_gigabytes() {
+        let names = |t: Option<u64>| effect_qualities(t).to_vec();
+        assert_eq!(names(Some(3_000_000_000)), ["Low", "Medium", "High"]);
+        assert_eq!(names(Some(ULTRA_MEMORY)), ["Low", "Medium", "High"]);
+        assert_eq!(names(Some(ULTRA_MEMORY + 1)), ["Low", "Medium", "High", "Ultra"]);
+        assert_eq!(names(Some(8 << 30)), ["Low", "Medium", "High", "Ultra"]);
+        // the memory not known (a desktop): every quality
+        assert_eq!(names(None).len(), 4);
+        // other choices are left as they are
+        assert_eq!(choice_items(Pref::Theme, THEME, 1), (THEME, 1));
+        assert_eq!(choice_items(Pref::Theme, THEME, 9), (THEME, 1));
     }
 }

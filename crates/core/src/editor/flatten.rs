@@ -11,6 +11,7 @@
 //! groups into one group, and Merge All Visible's path layers in groups that can't become a vector
 //! layer into a new group of path layers.
 
+use crate::editor::Step;
 use tooncraft_engine::flatten::{
     layers_picture, loose_paths, merged_path, merged_shapes, plain_path, plain_shapes, plain_vector_entry,
     plain_vector_group, rows_picture, same_path_style,
@@ -184,7 +185,7 @@ impl Editor {
             return false;
         }
         let (local, fps, size, cap) = (self.frame_in_drawing(), self.fps(), self.canvas_size(), self.shown_cap());
-        self.step(|e| {
+        self.step(Step::Rasterized, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let end = block_end(&d.layers, index);
             let Some(mut run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
@@ -224,7 +225,7 @@ impl Editor {
             return false;
         }
         let (local, fps, size, cap) = (self.frame_in_drawing(), self.fps(), self.canvas_size(), self.shown_cap());
-        self.step(|e| {
+        self.step(Step::VisibleMerged, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let Some(like) = d.layers.get(index).cloned() else { return false };
             // each visible entry at the top: a plain vector or path layer, a vector group (one that
@@ -299,7 +300,7 @@ impl Editor {
             return false;
         }
         let (local, fps, size, cap) = (self.frame_in_drawing(), self.fps(), self.canvas_size(), self.shown_cap());
-        self.step(|e| {
+        self.step(Step::MergedDown, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let lower_at = block_end(&d.layers, index);
             let end = block_end(&d.layers, lower_at);
@@ -359,7 +360,7 @@ impl Editor {
         let first = first.max(1);
         let last = last.max(first).min(first.saturating_add(MOST_FRAMES - 1));
         let (fps, size, cap) = (self.fps(), self.canvas_size(), self.shown_cap());
-        self.step(|e| {
+        self.step(Step::Rasterized, |e| {
             let Some(clip) = e.clip() else { return false };
             let Some(&top) = tops.iter().min() else { return false };
             let Some(above) = clip.layers.get(top) else { return false };

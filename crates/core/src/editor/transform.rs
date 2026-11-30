@@ -28,6 +28,7 @@
 //! With two position keys or more the motion path shows: a dot per frame and the keys on it,
 //! which are picked, dragged and given handles (see `path_keys`).
 
+use crate::editor::Step;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
@@ -1688,7 +1689,7 @@ impl Editor {
                     self.keep_multi(t);
                 }
             }
-            self.record_step(drag.before);
+            self.record_step(Step::Transform, drag.before);
             self.merging = None;
         }
         self.changed();
@@ -2103,7 +2104,7 @@ impl Editor {
         if new == was {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::Transform, |e| {
             let before = e.project.clone();
             e.set_target_transform(target, &was, &new);
             e.recentre_after(Some(target));
@@ -2126,7 +2127,7 @@ impl Editor {
         if new == was {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::Transform, |e| {
             let before = e.project.clone();
             e.set_target_transform(target, &was, &new);
             e.recentre_after(Some(target));
@@ -2172,7 +2173,7 @@ impl Editor {
         let Some((_, now)) = self.target_now(target) else { return false };
         let was = Transform { pivot: Some(pivot), ..now };
         let new = flipped(was, parent, horizontally);
-        self.step(|e| {
+        self.step(Step::Flip, |e| {
             if !had_pivot {
                 // the pivot the flip turns about stays
                 match target {
@@ -2448,7 +2449,7 @@ impl Editor {
     /// gone, its pivot following its content again. One undo step.
     pub fn reset_transform(&mut self) -> bool {
         let i = self.selected_drawing_layer();
-        self.edit_drawing_layer(i, |l| {
+        self.edit_drawing_layer(Step::TransformReset, i, |l| {
             let before = (l.transform, l.keyframes.clone());
             l.transform = Transform::default();
             l.keyframes.channels.retain(|c| !CHANNELS.contains(&c.id.as_str()));

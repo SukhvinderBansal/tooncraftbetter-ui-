@@ -14,6 +14,7 @@
 //! into pieces and laid, with the symmetry guide's copies, held to the ruler or a guide's line;
 //! while the pen rests the twirls, Pinch and Expand keep working, sixty times a second.
 
+use crate::editor::Step;
 use tooncraft_engine::brush::Sample;
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::liquify::{
@@ -302,7 +303,7 @@ impl Editor {
             s.map.clear();
             s.stale = true;
         }
-        self.record_step(before);
+        self.record_step(Step::LiquifyReset, before);
         self.merging = None;
         self.changed();
         true
@@ -507,7 +508,7 @@ impl Editor {
         if s.target.scene == self.scene && s.target.symbol == self.open_symbol() {
             self.recentre_holders(s.target.layer);
         }
-        self.record_step(before);
+        self.record_step(Step::Liquify, before);
         self.forget_symbol_pictures();
         self.merging = None;
         self.changed();
@@ -735,7 +736,7 @@ impl Editor {
         }
         let mut before = press.before;
         before.liquify_step = true;
-        self.record_step(before);
+        self.record_step(Step::Liquify, before);
         self.merging = None;
         self.changed();
     }

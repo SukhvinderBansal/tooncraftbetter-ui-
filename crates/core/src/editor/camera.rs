@@ -3,6 +3,7 @@
 //! shows round it with the outside darkened while playing (or always), and the view that follows it
 //! while playing.
 
+use crate::editor::Step;
 use tooncraft_engine::camera::{self, Camera};
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::project::AnimationLayer;
@@ -94,7 +95,7 @@ impl Editor {
             return false;
         }
         let canvas = self.canvas_size();
-        self.step(|e| {
+        self.step(Step::NewCamera, |e| {
             let row = e.project.new_camera_row(canvas);
             let Some(clip) = e.clip_mut() else { return false };
             clip.layers.insert(0, row);
@@ -216,7 +217,7 @@ impl Editor {
         if !origin.is_finite() {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::Camera, |e| {
             let Some(cam) = e.clip_mut().and_then(|c| c.layers.get_mut(i)).and_then(|r| r.camera.as_mut()) else {
                 return false;
             };
@@ -254,9 +255,9 @@ impl Editor {
             true
         };
         if control == EffectControl::CameraDarkening {
-            self.step_merging(("camera darkening", id), change)
+            self.step_merging(Step::Camera, ("camera darkening", id), change)
         } else {
-            self.step(change)
+            self.step(Step::Camera, change)
         }
     }
 
@@ -266,7 +267,7 @@ impl Editor {
             return false;
         }
         let i = self.layer;
-        self.step(|e| {
+        self.step(Step::Camera, |e| {
             let Some(r) = e.clip_mut().and_then(|c| c.layers.get_mut(i)) else { return false };
             let Some(cam) = r.camera.as_mut() else { return false };
             let changed = cam.always_darken != on;

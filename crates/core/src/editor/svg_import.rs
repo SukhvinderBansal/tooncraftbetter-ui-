@@ -5,6 +5,7 @@
 //! locked), fitted to the canvas or what the camera frames (see [`tooncraft_engine::svg`]). The
 //! group is selected after. One undo step.
 
+use crate::editor::Step;
 use tooncraft_engine::clips::insert_target;
 use tooncraft_engine::project::{Drawing, DrawingLayer, Project};
 use tooncraft_engine::svg;
@@ -48,7 +49,7 @@ impl Editor {
         // read first: a file that can't be read changes nothing
         let layers = svg::import(&mut self.project, bytes, &super::video::stem(name), target)
             .map_err(|svg::SvgError::Unreadable| UNREADABLE_SVG.to_owned())?;
-        let done = self.step(|e| {
+        let done = self.step(Step::SvgImport, |e| {
             // the row: the selected one when it takes drawings, else a new one above it
             let usable = e
                 .clip()

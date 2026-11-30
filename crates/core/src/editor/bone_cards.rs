@@ -12,6 +12,7 @@
 //! one held and dragged (the lists' drag, `reorder`) goes under another bone or beside one with
 //! the bones under it, staying where it rests (one undo step).
 
+use crate::editor::Step;
 use tooncraft_engine::bones::hierarchy::{self, Place};
 use tooncraft_engine::bones::{Bone, Bones, DEFAULT_LIMIT, MAX_STRENGTH, MAX_STRETCHING, NONE, VectorSkinning, ik};
 use tooncraft_engine::groups::Group;
@@ -192,8 +193,8 @@ impl Editor {
         let Some((host, i)) = self.card_bone() else { return false };
         let change = move |e: &mut Editor| e.edit_rig(host, |rig, _| rig.bones.get_mut(i).is_some_and(f));
         match merge {
-            Some(key) => self.step_merging((key, host.effect), change),
-            None => self.step(change),
+            Some(key) => self.step_merging(Step::Bone, (key, host.effect), change),
+            None => self.step(Step::Bone, change),
         }
     }
 
@@ -261,7 +262,9 @@ impl Editor {
             C::BoneVectorSkinning => {
                 let Some(host) = self.rig_host().filter(|_| self.tool == Tool::Bone) else { return false };
                 let Some(&(_, mode)) = SKINNING.get(index) else { return false };
-                self.step(|e| e.edit_rig(host, |rig, _| std::mem::replace(&mut rig.vector_skinning, mode) != mode))
+                self.step(Step::Bone, |e| {
+                    e.edit_rig(host, |rig, _| std::mem::replace(&mut rig.vector_skinning, mode) != mode)
+                })
             }
             _ => false,
         }
@@ -340,7 +343,7 @@ impl Editor {
         let host = self.rig_host()?;
         let selected = self.selected_bone();
         let mut map = None;
-        self.step(|e| {
+        self.step(Step::BoneHierarchy, |e| {
             e.edit_rig(host, |rig, keys| {
                 map = rig.move_bone(keys, bone, to);
                 map.is_some()

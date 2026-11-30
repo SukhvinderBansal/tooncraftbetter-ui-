@@ -16,6 +16,7 @@
 //! project's canvas, an open symbol clip that clip alone (see `tooncraft_engine::crop`); one undo
 //! step; the content stays where it was on the screen; the brush is taken up again.
 
+use crate::editor::Step;
 use tooncraft_engine::crop::{self, MOST_SIDE, Window};
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::view::View;
@@ -551,7 +552,7 @@ impl Editor {
         self.cancel_stroke();
         self.set_selection(None);
         let symbol = self.open_symbol();
-        let done = self.step(|e| {
+        let done = self.step(Step::Crop, |e| {
             match symbol {
                 Some(id) => {
                     let Some(s) = e.project.symbols.iter_mut().find(|s| s.clip.id == id) else { return false };

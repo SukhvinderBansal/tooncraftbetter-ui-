@@ -3,6 +3,7 @@
 //! their sound and split, the Properties panel's Audio card, the waveforms their cells show, and
 //! what playback's sound needs of the editor.
 
+use crate::editor::Step;
 use std::sync::Arc;
 
 use tooncraft_engine::audio::mix::Piece;
@@ -114,7 +115,7 @@ impl Editor {
         }
         let name = if name.trim().is_empty() { UNNAMED.to_owned() } else { name.trim().to_owned() };
         let seconds = pcm.seconds();
-        self.step(|e| {
+        self.step(Step::SoundAdded, |e| {
             let Some(id) = e.add_sound(&name, pcm) else { return false };
             let (start, length) = (e.frame.max(1), frames_of(seconds, e.fps()));
             let end = start.saturating_add(length - 1);
@@ -178,7 +179,7 @@ impl Editor {
 
     /// A sound row's mute (its speaker in the row's header).
     pub fn set_row_muted(&mut self, index: usize, muted: bool) -> bool {
-        self.edit_row(index, |r| r.sound && std::mem::replace(&mut r.muted, muted) != muted)
+        self.edit_row(Step::Mute, index, |r| r.sound && std::mem::replace(&mut r.muted, muted) != muted)
     }
 
     /// The selected sound row's piece on the current frame: its row and drawing indices.
@@ -206,7 +207,7 @@ impl Editor {
         if self.piece((r, i)).is_none_or(|d| d.start >= frame) {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::SoundSplit, |e| {
             let Some(first) = e.piece((r, i)).cloned() else { return false };
             let mut second = e.project.copy_drawing(&first);
             let moved = frame - first.start;
@@ -252,7 +253,7 @@ impl Editor {
         let db = db.clamp(audio::QUIETEST, audio::LOUDEST);
         let frame = self.frame;
         let key = ("sound volume", self.piece((r, i)).map_or(0, |d| d.id));
-        self.step_merging(key, |e| {
+        self.step_merging(Step::Volume, key, |e| {
             let Some(d) = e.clip_mut().and_then(|c| c.layers.get_mut(r)).and_then(|row| row.drawings.get_mut(i)) else {
                 return false;
             };
@@ -281,7 +282,7 @@ impl Editor {
         }
         let offset = frames.max(0.0).trunc().min(u32::MAX as f32) as u32;
         let key = ("sound offset", self.piece((r, i)).map_or(0, |d| d.id));
-        self.step_merging(key, |e| {
+        self.step_merging(Step::SoundOffset, key, |e| {
             e.clip_mut().and_then(|c| c.layers.get_mut(r)).and_then(|row| row.drawings.get_mut(i)).is_some_and(|d| {
                 let mut changed = false;
                 for a in d.layers.iter_mut().filter_map(|l| l.audio.as_mut()) {

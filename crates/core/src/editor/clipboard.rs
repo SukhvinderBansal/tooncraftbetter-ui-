@@ -30,6 +30,7 @@
 //! after the last of them, in the same way, leaving the clipboard as it was; a locked row asks to be
 //! unlocked first. The current frame goes to the selected row's first copy.
 
+use crate::editor::Step;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -320,7 +321,72 @@ impl Editor {
 
     /// Paste would do something with what was copied.
     pub fn can_paste(&self) -> bool {
-        self.can_paste_drawings() || self.can_paste_layers() || self.can_paste_rows()
+        self.system_picture_first() || self.can_paste_drawings() || self.can_paste_layers() || self.can_paste_rows()
+    }
+
+    /// The system's clipboard holds a picture another app copied, `stamp` telling one copy from the
+    /// next (none: no picture there). A copy not seen before is newer than what was copied here.
+    pub fn note_system_picture(&mut self, stamp: Option<u64>) {
+        match stamp {
+            None => self.system_picture = None,
+            Some(s) if self.system_picture.map(|p| p.0) != Some(s) => self.system_picture = Some((s, true)),
+            Some(_) => {}
+        }
+    }
+
+    /// Paste takes the picture on the system's clipboard: it was copied after anything here, and
+    /// the selected row takes layers.
+    pub fn system_picture_first(&self) -> bool {
+        self.system_picture.is_some_and(|p| p.1) && self.row_takes_paste()
+    }
+
+    /// A Paste asked for the system's picture since last asked: the interface reads it and hands it
+    /// to [`Editor::paste_picture`].
+    pub fn take_system_paste(&mut self) -> bool {
+        std::mem::take(&mut self.system_paste_wanted)
+    }
+
+    /// A picture from the system's clipboard as a new pixel layer right above the selected one
+    /// (on an empty frame, in a new drawing made there), centred and shrunk to fit the canvas,
+    /// selected, with the transform tool picked. One undo step.
+    pub(crate) fn paste_picture(&mut self, picture: &crate::library_import::Picture) -> bool {
+        let canvas = self.canvas_size();
+        let Some(pixels) = super::video::placed_picture(picture, canvas) else { return false };
+        if !self.row_takes_paste() {
+            return false;
+        }
+        let done = self.step(Step::LayersPasted, |e| {
+            if e.current_drawing_index().is_none() {
+                let (k, frame) = (e.layer, e.frame);
+                let drawing = e.project.new_drawing(frame, e.drawing_length.max(1));
+                if !e.add_on_row(k, drawing) {
+                    return false;
+                }
+                e.frame = frame;
+                e.drawing_layer = 0;
+                // the new drawing's own empty layer takes the picture
+                let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.first_mut()) else { return false };
+                PASTED_PICTURE.clone_into(&mut l.name);
+                l.pixels = pixels;
+                return e.clear_secondary_in_step();
+            }
+            let Some(d) = e.current_drawing() else { return false };
+            let at = e.selected_drawing_layer().min(d.layers.len());
+            let depth = d.layers.get(at).map_or(0, |l| l.depth);
+            let name = Project::free_name(PASTED_PICTURE, d.layers.iter().map(|l| l.name.as_str()));
+            let mut l = e.project.new_drawing_layer(&name);
+            l.pixels = pixels;
+            l.depth = depth;
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.insert(at, l);
+            d.settle_groups();
+            e.drawing_layer = at;
+            e.clear_secondary_in_step()
+        });
+        if done {
+            self.pick_tool(Tool::Pointer);
+        }
+        done
     }
 
     /// The keyboard's Paste: keys into the selected property rows on their own frames, rows above the
@@ -359,7 +425,7 @@ impl Editor {
         };
         let (w, h) = self.canvas_size();
         let mut pasted = None;
-        let done = self.step(|e| {
+        let done = self.step(Step::LayersPasted, |e| {
             if e.current_drawing_index().is_none() {
                 let (k, frame) = (e.layer, e.frame);
                 let drawing = e.project.new_drawing(frame, e.drawing_length.max(1));
@@ -421,7 +487,7 @@ impl Editor {
         let Some(Copied::Rows(rows)) = self.clipboard.clone().filter(|_| self.can_paste_rows()) else { return false };
         let links = self.clipboard_links.clone();
         let (w, h) = self.canvas_size();
-        self.step(|e| {
+        self.step(Step::RowsPasted, |e| {
             let (at, frame) = (e.layer, e.frame);
             let Some(clip) = e.clip() else { return false };
             // above the selected row, or the paper's (at the top level)
@@ -507,7 +573,7 @@ impl Editor {
         }
         let Some(Copied::Drawings { rows, drawings }) = self.clipboard.clone() else { return false };
         let Some((first, span)) = span_of(drawings.iter().map(|(_, d)| d)) else { return false };
-        self.step(|e| {
+        self.step(Step::DrawingsPasted, |e| {
             let at = e.current_drawing().map_or(e.frame, |d| d.end().saturating_add(1));
             let Some(clip) = e.clip() else { return false };
             // copied row k goes to the row k places under the selected one as the timeline shows them
@@ -569,7 +635,7 @@ impl Editor {
             self.changed();
             return false;
         }
-        self.step(|e| {
+        self.step(Step::DrawingDuplicated, |e| {
             let primary = e.layer;
             let mut frame = None;
             let mut done = false;

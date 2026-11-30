@@ -4,6 +4,7 @@
 //! card with what each control changes. A setting with keys is keyed at the current frame, as
 //! other properties are.
 
+use crate::editor::Step;
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::effects::{self, Effect, EffectKind, Operation, StrokeAlign};
 use tooncraft_engine::keyframes::{self, FLOAT, INT, KeyValue, RGB, RGBA};
@@ -653,7 +654,7 @@ impl Editor {
             return false;
         }
         let id = self.project.new_id();
-        let done = self.step(|e| match e.effect_list_mut(row) {
+        let done = self.step(Step::NewEffect, |e| match e.effect_list_mut(row) {
             Some(list) => {
                 list.push(Effect::new(id, kind));
                 true
@@ -705,7 +706,7 @@ impl Editor {
         f: impl FnOnce(&mut Effect, i64) -> bool,
     ) -> bool {
         let local = self.effect_frame(row);
-        self.step_merging((key, id), |e| {
+        self.step_merging(Step::EffectSetting, (key, id), |e| {
             let Some(list) = e.effect_list_mut(row) else { return false };
             let Some(effect) = list.iter_mut().find(|x| x.id == id) else { return false };
             f(effect, local)
@@ -723,7 +724,7 @@ impl Editor {
 
     /// Moves the effect at `from` to `to` in the layer's list: one undo step.
     pub fn move_effect(&mut self, row: bool, from: usize, to: usize) -> bool {
-        self.step(|e| {
+        self.step(Step::EffectOrder, |e| {
             let Some(list) = e.effect_list_mut(row) else { return false };
             if from == to || from >= list.len() || to >= list.len() {
                 return false;
@@ -736,7 +737,7 @@ impl Editor {
 
     /// Deletes effect `id`: one undo step.
     pub fn delete_effect(&mut self, row: bool, id: Id) -> bool {
-        let done = self.step(|e| {
+        let done = self.step(Step::EffectDeleted, |e| {
             let Some(list) = e.effect_list_mut(row) else { return false };
             let before = list.len();
             list.retain(|x| x.id != id);
@@ -1095,7 +1096,7 @@ impl Editor {
     /// Every layer of the current drawing deleted, a fresh empty layer in their place (nothing done
     /// when it holds only such a layer already). One undo step.
     fn empty_current_drawing(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::DrawingCleared, |e| {
             let bare = |l: &tooncraft_engine::project::DrawingLayer| {
                 l.pixels.is_clear()
                     && l.vector.is_none()

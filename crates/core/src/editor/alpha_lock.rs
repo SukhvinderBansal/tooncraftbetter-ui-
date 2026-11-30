@@ -3,6 +3,7 @@
 //! kept.
 
 use super::Editor;
+use crate::editor::Step;
 
 impl Editor {
     /// Whether layer `k` of the current drawing keeps its transparency when painted: a pixel layer
@@ -18,7 +19,7 @@ impl Editor {
 
     /// Lock Transparency (or Unlock) on row `index`: a plain row's, not a group's.
     pub fn toggle_row_alpha_lock(&mut self, index: usize) -> bool {
-        self.edit_row(index, |r| {
+        self.edit_row(Step::TransparencyLock, index, |r| {
             if !r.holds_drawings() {
                 return false;
             }
@@ -30,7 +31,7 @@ impl Editor {
     /// Lock Transparency (or Unlock) on layer `index` of the current drawing: a pixel layer's, not
     /// a vector layer's or a group's.
     pub fn toggle_layer_alpha_lock(&mut self, index: usize) -> bool {
-        self.edit_drawing_layer(index, |l| {
+        self.edit_drawing_layer(Step::TransparencyLock, index, |l| {
             if !l.is_pixel() {
                 return false;
             }

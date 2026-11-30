@@ -25,6 +25,7 @@ use tooncraft_engine::projfile::Kind;
 
 use super::{Editor, open_clip};
 use crate::Thumbnail;
+use crate::editor::Step;
 use crate::library::{ProjectConfig, SortOrder, UNNAMED, ViewMode, folder_detail};
 
 /// How long a dragged cell rests on a folder (or the back button) before it opens it (goes back);
@@ -315,7 +316,7 @@ impl Editor {
             .map_err(|_| crate::library_import::UNREADABLE_PROJECT.to_owned())?;
         let (into, now) = (self.open_folder(), crate::unix_now_ms());
         let mut merged = tooncraft_engine::merge::Merged::default();
-        self.step(|e| {
+        self.step(Step::Import, |e| {
             merged = e.project.merge(opened.project, into, now);
             true
         });
@@ -578,7 +579,7 @@ impl Editor {
     pub fn add_library_folder(&mut self) -> Option<Id> {
         let (open, now) = (self.open_folder(), crate::unix_now_ms());
         let mut made = None;
-        self.step(|e| {
+        self.step(Step::NewFolder, |e| {
             made = Some(e.project.new_folder(NEW_FOLDER_NAME, open, now));
             true
         });
@@ -668,19 +669,23 @@ impl Editor {
         let mut made = None;
         let moved = match target {
             LibraryDropTarget::Item { id } if self.drop_accepted(&drag, id) => match self.library_item(id) {
-                Some(FolderItem::Folder(f)) => self.step(|e| e.project.move_to_folder(&items, Some(f), now)),
+                Some(FolderItem::Folder(f)) => {
+                    self.step(Step::LibraryMoved, |e| e.project.move_to_folder(&items, Some(f), now))
+                }
                 Some(FolderItem::Clip(c)) => {
-                    self.step(|e| {
+                    self.step(Step::NewFolder, |e| {
                         made = Some(e.project.new_folder(NEW_FOLDER_NAME, open, now));
                         true
                     });
                     let mut all = items.clone();
                     all.push(FolderItem::Clip(c));
-                    made.is_some_and(|f| self.step(|e| e.project.move_to_folder(&all, Some(f), now)))
+                    made.is_some_and(|f| {
+                        self.step(Step::LibraryMoved, |e| e.project.move_to_folder(&all, Some(f), now))
+                    })
                 }
                 _ => false,
             },
-            LibraryDropTarget::Grid => self.step(|e| e.project.move_to_folder(&items, open, now)),
+            LibraryDropTarget::Grid => self.step(Step::LibraryMoved, |e| e.project.move_to_folder(&items, open, now)),
             _ => false,
         };
         if moved {
@@ -766,7 +771,7 @@ impl Editor {
         if n <= 1 && self.clip_library.into_drawing {
             return self.insert_clip_into_drawing(id);
         }
-        self.step(|e| {
+        self.step(Step::SymbolInserted, |e| {
             let canvas = e.canvas_size();
             let (scene, open, frame) = (e.scene, e.open_symbol(), e.frame);
             let Some(mut clip) = e.clip().cloned() else { return false };
@@ -790,7 +795,7 @@ impl Editor {
     /// Clip `id` on top of the current drawing's layers (a new row first when the selected one
     /// can't take it, a new drawing on an empty frame), chosen.
     fn insert_clip_into_drawing(&mut self, id: Id) -> bool {
-        self.step(|e| {
+        self.step(Step::SymbolInserted, |e| {
             let canvas = e.canvas_size();
             let usable = e.clip().and_then(|c| c.layers.get(e.layer)).is_some_and(|r| r.holds_drawings() && !r.locked);
             if !usable {
@@ -870,7 +875,7 @@ impl Editor {
         let config = crate::library::checked_project_config(config.clone());
         let (open, now) = (self.open_folder(), crate::unix_now_ms());
         let mut made = None;
-        let done = self.step(|e| {
+        let done = self.step(Step::NewClip, |e| {
             let id = e.project.new_clip(&config.name, (config.width, config.height), config.fps);
             e.project.move_to_folder(&[FolderItem::Clip(id)], open, now);
             // its own as the form's workflow makes a clip's
@@ -887,7 +892,7 @@ impl Editor {
     /// as typed (empty too), one undo step.
     pub fn rename_clip(&mut self, id: Id, name: &str) -> bool {
         if self.project.folder(id).is_some() {
-            return self.step(|e| e.project.rename_folder(id, name));
+            return self.step(Step::ClipRenamed, |e| e.project.rename_folder(id, name));
         }
         if self.project.video(id).is_some() {
             return self.rename_video(id, name);
@@ -911,7 +916,7 @@ impl Editor {
     fn duplicate_items(&mut self, ids: &[Id]) -> bool {
         let now = crate::unix_now_ms();
         let mut skipped = false;
-        let done = self.step(|e| {
+        let done = self.step(Step::LibraryDuplicated, |e| {
             let mut any = false;
             for &id in ids {
                 match e.library_item(id) {
@@ -971,7 +976,7 @@ impl Editor {
             }
         }
         let open_one = self.entered.iter().any(|e| clips.contains(&e.clip));
-        self.step(|e| {
+        self.step(Step::LibraryDeleted, |e| {
             let mut any = false;
             for &f in &folders {
                 any |= e.project.folder(f).is_some();

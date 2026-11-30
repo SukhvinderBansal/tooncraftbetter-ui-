@@ -497,11 +497,45 @@ pub const FULLSCREEN_INSET: f32 = 4.0;
 pub const PANEL_WIDTH: f32 = 300.0;
 pub const PANEL_HEADER: f32 = 50.0;
 pub const PANEL_ROW: f32 = 50.0;
-/// How long a notice over the canvas shows, fading out (seconds), how far below the top bar its
-/// middle sits, and its height.
+/// A notice over the canvas (a fill's open area, the step an undo took back): shown whole for
+/// `NOTICE_HOLD`, then faded out, easing in and out, over `NOTICE_SECONDS` (an undo's or a redo's
+/// over `STEP_NOTICE_FADE`); its middle `NOTICE_Y` below the top bar, `NOTICE_HEIGHT` high with
+/// corners of `NOTICE_RADIUS`, its words (`NOTICE_TEXT`, the foreground on the canvas's ground)
+/// `NOTICE_PADDING` in from its sides.
+pub const NOTICE_HOLD: f32 = 0.5;
 pub const NOTICE_SECONDS: f32 = 2.0;
-pub const NOTICE_Y: f32 = 40.0;
-pub const NOTICE_HEIGHT: f32 = 36.0;
+pub const STEP_NOTICE_FADE: f32 = 0.5;
+pub const NOTICE_Y: f32 = 25.0;
+pub const NOTICE_HEIGHT: f32 = 30.0;
+pub const NOTICE_RADIUS: f32 = 10.0;
+pub const NOTICE_PADDING: f32 = 10.0;
+pub const NOTICE_TEXT: f32 = 16.0;
+
+/// How opaque a notice is `elapsed` seconds after it showed, fading over `fade` seconds after
+/// [`NOTICE_HOLD`]: 1 while held, then down to 0 along the system's ease-in-out curve.
+pub fn notice_alpha(elapsed: f32, fade: f32) -> f32 {
+    if !elapsed.is_finite() || elapsed <= NOTICE_HOLD {
+        return 1.0;
+    }
+    if fade <= 0.0 || elapsed >= NOTICE_HOLD + fade {
+        return 0.0;
+    }
+    let curve = tooncraft_engine::easing::Easing {
+        controls: NOTICE_EASE,
+        ..tooncraft_engine::easing::Easing::new(tooncraft_engine::easing::EaseKind::Custom)
+    };
+    (1.0 - curve.ease((elapsed - NOTICE_HOLD) / fade)).clamp(0.0, 1.0)
+}
+
+/// The fade's curve: the system's ease in and out, as a cubic's two control points.
+pub const NOTICE_EASE: [[f32; 2]; 2] = [[0.42, 0.0], [0.58, 1.0]];
+
+/// [`NOTICE_EASE`] for an interface's own animation: x1, y1, x2, y2.
+#[uniffi::export]
+pub fn notice_ease() -> Vec<f32> {
+    let [[x1, y1], [x2, y2]] = NOTICE_EASE;
+    vec![x1, y1, x2, y2]
+}
 pub const LAYER_THUMB: f32 = 40.0;
 pub const LAYER_THUMB_X: f32 = 14.0;
 pub const LAYER_THUMB_Y: f32 = 5.0;
@@ -1436,10 +1470,15 @@ pub struct ChromeSizes {
     pub curves_x: f32,
     pub add_key_width: f32,
     pub delete_key_width: f32,
-    /// A notice over the canvas: how long it shows, its middle below the top bar, its height.
+    /// A notice over the canvas (see [`NOTICE_HOLD`]): how long it shows whole and fades, its
+    /// middle below the top bar, its height, corners, side padding and words' size.
+    pub notice_hold: f32,
     pub notice_seconds: f32,
     pub notice_y: f32,
     pub notice_height: f32,
+    pub notice_radius: f32,
+    pub notice_padding: f32,
+    pub notice_text: f32,
     pub layer_name_x: f32,
     pub layer_eye_x: f32,
     /// A timeline row's eye, and a row marker's side.
@@ -1573,9 +1612,13 @@ pub fn chrome_sizes() -> ChromeSizes {
         curves_x: CURVES_X,
         add_key_width: ADD_KEY_WIDTH,
         delete_key_width: DELETE_KEY_WIDTH,
+        notice_hold: NOTICE_HOLD,
         notice_seconds: NOTICE_SECONDS,
         notice_y: NOTICE_Y,
         notice_height: NOTICE_HEIGHT,
+        notice_radius: NOTICE_RADIUS,
+        notice_padding: NOTICE_PADDING,
+        notice_text: NOTICE_TEXT,
         layer_name_x: LAYER_NAME_X,
         layer_eye_x: LAYER_EYE_X,
         row_eye_x: ROW_EYE_X,
@@ -2286,5 +2329,31 @@ mod tests {
         assert_eq!(badge_colours(true, LIGHT.row).disc, LIGHT.badge);
         let ls = badge_colours(true, LIGHT.row_selected);
         assert_eq!(ls.glyph, over(LIGHT.selected_foreground, 0.8, ls.disc));
+    }
+
+    #[test]
+    fn a_notice_shows_whole_then_fades_easing_in_and_out() {
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        // whole while held (an undo's and the others' alike)
+        for t in [0.0, 0.25, NOTICE_HOLD] {
+            assert!(close(notice_alpha(t, STEP_NOTICE_FADE), 1.0));
+            assert!(close(notice_alpha(t, NOTICE_SECONDS), 1.0));
+        }
+        // halfway through its fade, half there; slow at both ends
+        assert!(close(notice_alpha(NOTICE_HOLD + 0.25, STEP_NOTICE_FADE), 0.5));
+        assert!(close(notice_alpha(NOTICE_HOLD + 1.0, NOTICE_SECONDS), 0.5));
+        assert!(notice_alpha(NOTICE_HOLD + 0.05, STEP_NOTICE_FADE) > 0.97);
+        assert!(notice_alpha(NOTICE_HOLD + 0.45, STEP_NOTICE_FADE) < 0.03);
+        // gone after hold and fade: an undo's at 1 s, the others' at 2.5 s
+        assert_eq!(notice_alpha(1.0, STEP_NOTICE_FADE), 0.0);
+        assert!(notice_alpha(1.0, NOTICE_SECONDS) > 0.85);
+        assert_eq!(notice_alpha(2.5, NOTICE_SECONDS), 0.0);
+        assert_eq!(notice_alpha(f32::NAN, NOTICE_SECONDS), 1.0);
+        assert_eq!(notice_ease(), vec![0.42, 0.0, 0.58, 1.0]);
+        // the words' line (20 high) 15 below the top bar, the box 5 round it: 10 below, 30 high
+        let (line_top, line) = (15.0, 20.0);
+        assert_eq!(NOTICE_Y, line_top + line / 2.0);
+        assert_eq!(NOTICE_HEIGHT, line + 2.0 * 5.0);
+        assert_eq!(NOTICE_Y - NOTICE_HEIGHT / 2.0, 10.0);
     }
 }

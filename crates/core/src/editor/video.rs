@@ -16,6 +16,7 @@ use tooncraft_engine::raster::Raster;
 use tooncraft_engine::video::{self, Video};
 
 use super::Editor;
+use crate::editor::Step;
 use crate::library_import::Picture;
 
 /// Why a movie wasn't taken in.
@@ -158,7 +159,7 @@ impl Editor {
         let Some(s) = self.project.sounds.iter().find(|s| s.id == id && s.video.is_none()) else { return false };
         let (name, seconds) = (s.name.clone(), s.duration);
         let (start, length) = (self.frame.max(1), super::sound::frames_of(seconds, self.fps()));
-        self.step(|e| {
+        self.step(Step::SoundAdded, |e| {
             let mut row = e.project.new_sound_row(&name, id, start, length);
             if let Some(l) = row.drawings.first_mut().and_then(|d| d.layers.first_mut()) {
                 l.name = String::new();
@@ -181,7 +182,7 @@ impl Editor {
             let Some(id) = self.image_clip(name, picture) else { return false };
             return self.insert_clip(id);
         }
-        self.step(|e| e.place_picture(name, picture))
+        self.step(Step::Import, |e| e.place_picture(name, picture))
     }
 
     /// A clip of picture `picture` (from a file named `name`, after which it is named): its
@@ -229,7 +230,7 @@ impl Editor {
         files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
         let canvas = self.canvas_size();
         let mut count = 0;
-        self.step(|e| {
+        self.step(Step::Import, |e| {
             let mut drawings = Vec::new();
             for (name, file) in files.iter() {
                 let frame = drawings.len() as u32 + 1;
@@ -295,7 +296,7 @@ impl Editor {
     /// Videos and sounds `ids` taken out of the project (the Library's Delete): the clips, rows
     /// and symbols using them stay, showing and playing nothing of them. One undo step.
     pub(crate) fn delete_media(&mut self, ids: &[Id]) -> bool {
-        self.step(|e| {
+        self.step(Step::MediaDeleted, |e| {
             let mut any = false;
             for &id in ids {
                 any |= e.project.delete_video(id);
@@ -389,7 +390,7 @@ impl Editor {
         if pictures.is_empty() && movies.is_empty() && sounds.is_empty() {
             return out;
         }
-        self.step(|e| {
+        self.step(Step::Import, |e| {
             for (name, picture) in pictures {
                 if as_symbols || picture.frames.len() > 1 {
                     if e.library_add_picture(name, picture).is_some() {

@@ -1,6 +1,7 @@
 //! Layer masks in the editor: the layer and row menus' Toggle Mask, Hide Mask (Show Mask) and
 //! Invert Mask, and the selection's Create Mask. Each is one undo step.
 
+use crate::editor::Step;
 use tooncraft_engine::keyframes::Keyframes;
 use tooncraft_engine::mask::Masking;
 use tooncraft_engine::project::DrawingLayer;
@@ -15,7 +16,7 @@ pub const MASK_NAME: &str = "Mask";
 impl Editor {
     /// Changes the masking switches of layer `index` of the current drawing by `f`.
     fn edit_layer_masking(&mut self, index: usize, f: impl FnOnce(&mut Masking)) -> bool {
-        self.edit_drawing_layer(index, |l| {
+        self.edit_drawing_layer(Step::Mask, index, |l| {
             let was = l.masking;
             f(&mut l.masking);
             l.masking != was
@@ -24,7 +25,7 @@ impl Editor {
 
     /// Changes the masking switches of row `index` by `f`.
     fn edit_row_masking(&mut self, index: usize, f: impl FnOnce(&mut Masking)) -> bool {
-        self.edit_row(index, |r| {
+        self.edit_row(Step::Mask, index, |r| {
             let was = r.masking;
             f(&mut r.masking);
             r.masking != was
@@ -99,7 +100,7 @@ impl Editor {
         let Some(back) = world.and_then(|m| m.inverse()) else { return false };
         let mut coverage = area.mask(back, w, h);
         blacken(&mut coverage);
-        self.step(|e| {
+        self.step(Step::MaskCreated, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let groups = d.layers.get(i).map(|l| l.groups.clone()).unwrap_or_default();
             let mut mask = e.project.new_drawing_layer(MASK_NAME);

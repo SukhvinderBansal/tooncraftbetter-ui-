@@ -12,6 +12,7 @@
 //! the frame (unless playing), playback stopping, a tap on another row, and adding, duplicating or
 //! deleting rows, layers or drawings drop every set; a tap on another layer drops the layers'.
 
+use crate::editor::Step;
 use tooncraft_engine::groups::{self, Drop};
 use tooncraft_engine::project::Id;
 
@@ -190,7 +191,7 @@ impl Editor {
     /// selected beside it. One undo step.
     pub fn lock_chosen(&mut self, list: LayerList, index: usize, locked: bool) -> bool {
         let targets = self.acting_on(list, index);
-        self.step(|e| {
+        self.step(Step::Lock, |e| {
             let mut changed = false;
             for i in targets {
                 let slot = match list {
@@ -230,7 +231,7 @@ impl Editor {
         let nest = self.nest_of(list);
         let blocks = tops(&nest, &targets);
         let primary = nest.get(self.primary_of(list)).map(|e| e.id);
-        self.step(|e| {
+        self.step(Step::Duplicated, |e| {
             let mut chosen = None;
             let mut pairs: Vec<(Id, Id)> = Vec::new();
             // from the bottom up, so the places above stay where they are
@@ -306,7 +307,7 @@ impl Editor {
         }
         let primary = self.primary_of(list);
         let above = (0..primary).filter(|i| !gone.contains(i)).count();
-        let done = self.step(|e| {
+        let done = self.step(Step::Deleted, |e| {
             // rows leave the transform hierarchy with what followed them
             if list == LayerList::Rows
                 && let Some(c) = e.clip_mut()
@@ -343,7 +344,7 @@ impl Editor {
     /// beside it (groups of rows are left). One undo step.
     pub fn clear_chosen_rows(&mut self, index: usize) -> bool {
         let targets = self.acting_on(LayerList::Rows, index);
-        self.step(|e| {
+        self.step(Step::RowCleared, |e| {
             let mut had = false;
             for i in targets {
                 let Some(r) = e.clip_mut().and_then(|c| c.layers.get_mut(i)).filter(|r| r.holds_drawings()) else {
@@ -455,7 +456,7 @@ impl Editor {
             DropOn::Above(_) | DropOn::End => ids.to_vec(),
             DropOn::Below(_) | DropOn::Into(_) => ids.iter().rev().copied().collect(),
         };
-        Ok(self.step(|e| {
+        Ok(self.step(Step::OrderChanged, |e| {
             let mut moved = false;
             for id in &order {
                 let nest = e.nest_of(list);

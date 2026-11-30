@@ -31,6 +31,7 @@
 //! into Position X and Position Y (Expand X and Y, an undo step), and closes again while both keep
 //! keys on the same frames with the same easings (Collapse X and Y).
 
+use crate::editor::Step;
 use std::collections::BTreeSet;
 
 use tooncraft_engine::easing::Easing;
@@ -700,7 +701,7 @@ impl Editor {
         boxes: &[KeysBox],
         mut f: impl FnMut(KeysBox, &mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
     ) -> bool {
-        self.step(|e| {
+        self.step(Step::Keyframes, |e| {
             let mut changed = false;
             for &b in boxes {
                 changed |= e.change_keys_of(b, &mut |k, v| f(b, k, v));
@@ -1076,7 +1077,7 @@ impl Editor {
         if !go {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::KeysConverted, |e| {
             let Some(l) = e.home_layer_mut(home) else { return false };
             let Some(art) = l.path.clone() else { return false };
             if !path_layer::migrate_legacy(&mut l.keyframes, &art) {
@@ -1463,7 +1464,7 @@ impl Editor {
             .collect();
         let boxes = boxes_in(plan.iter().map(|p| p.0));
         let Some(id) = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id) else { return false };
-        self.step_merging(("easing", id), |e| {
+        self.step_merging(Step::Easing, ("easing", id), |e| {
             let mut changed = false;
             for &b in &boxes {
                 changed |= e.change_keys_of(b, &mut |keys, _| {

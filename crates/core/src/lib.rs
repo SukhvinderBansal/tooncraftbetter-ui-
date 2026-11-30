@@ -201,6 +201,14 @@ pub use transform_api::{
 pub use video::{VideoDecoder, VideoFacts, VideoPicture};
 pub use video_api::{image_add_text, video_import_endings, video_import_types, video_refusal_text};
 
+/// A notice over the canvas: its words, how long it shows whole, then how long it fades.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Notice {
+    pub text: String,
+    pub hold_seconds: f32,
+    pub fade_seconds: f32,
+}
+
 /// A canvas's size in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct CanvasSize {
@@ -1752,10 +1760,15 @@ impl Session {
         self.edit(|e| e.properties_blank())
     }
 
-    /// A notice to show over the canvas for [`chrome::NOTICE_SECONDS`] (each given once), such as
-    /// a fill that found no closed area.
-    pub fn take_notice(&self) -> Option<String> {
-        self.edit(|e| e.take_notice().map(std::borrow::Cow::into_owned))
+    /// A notice to show over the canvas (each given once), such as a fill that found no closed
+    /// area or the step an undo took back: shown whole for [`chrome::NOTICE_HOLD`], then faded
+    /// out over its own time (see [`chrome::notice_alpha`]).
+    pub fn take_notice(&self) -> Option<Notice> {
+        self.edit(|e| e.take_timed_notice()).map(|(text, fade_seconds)| Notice {
+            text: text.into_owned(),
+            hold_seconds: chrome::NOTICE_HOLD,
+            fade_seconds,
+        })
     }
 
     /// Layer `index`'s thumbnail, `width` x `height` pixels.

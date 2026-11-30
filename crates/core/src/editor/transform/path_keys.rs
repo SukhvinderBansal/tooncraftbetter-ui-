@@ -8,6 +8,7 @@
 //! began (mirrored, kept on one line, or not at all; not at all while a second finger is down).
 //! Nothing is keyed but the key itself, and the last key can't be taken while the frame is past it.
 
+use crate::editor::Step;
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
 
@@ -325,10 +326,10 @@ impl Editor {
                 Some(false) => (Vec2::ZERO, o),
                 None => return false,
             },
-            TransformAction::PathDelete => return self.step(|e| e.delete_path_key(t, k, key.frame)),
+            TransformAction::PathDelete => return self.step(Step::PathEdit, |e| e.delete_path_key(t, k, key.frame)),
             _ => return false,
         };
-        self.step(|e| e.set_path_key(t, k, |a, _, _| (a, handles.0, handles.1)))
+        self.step(Step::PathEdit, |e| e.set_path_key(t, k, |a, _, _| (a, handles.0, handles.1)))
     }
 
     /// Takes away position key `k` of target `t` (at `frame`), and its turn and scale keys there.

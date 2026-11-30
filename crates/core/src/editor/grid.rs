@@ -39,6 +39,7 @@ use super::reorder::{
     ANIMATION_SECONDS, CANCEL_DRIFT, HOLD_SECONDS, HOLD_SLOP, LIFT_SCALE, LayerList, START_DISTANCE, ease_in,
     ease_in_out, ease_out, jitter, progress, spring,
 };
+use crate::editor::Step;
 use crate::{DrawingAction, chrome};
 
 /// How near the tap the second press of a double tap and drag must land, and how soon after it.
@@ -638,7 +639,7 @@ impl Editor {
     /// Lifts the held cell (or key) once the press has been held long enough.
     fn grid_advance(&mut self, now: f64) {
         let key = self.grid.press.as_ref().and_then(|p| match (&p.phase, &p.key) {
-            (Phase::Pressed { boxing: false }, Some(k)) if now >= p.pressed + HOLD_SECONDS => Some(k.clone()),
+            (Phase::Pressed { boxing: false }, Some(k)) if now >= p.pressed + hold => Some(k.clone()),
             _ => None,
         });
         if let Some(k) = key {
@@ -876,7 +877,7 @@ impl Editor {
                     (Some((_, frame)), Some(plan)) => {
                         self.grid.press = None;
                         if !plan.identity {
-                            self.step(|e| e.clip_mut().is_some_and(|c| c.apply_move(&plan)));
+                            self.step(Step::DrawingsMoved, |e| e.clip_mut().is_some_and(|c| c.apply_move(&plan)));
                         }
                         self.go_to_frame(u32::try_from(frame).unwrap_or(1));
                     }
@@ -1382,7 +1383,7 @@ impl Editor {
     /// selected.
     pub fn reverse_drawings(&mut self) -> bool {
         let chosen = self.chosen_drawings();
-        self.step(|e| {
+        self.step(Step::DrawingsReversed, |e| {
             let done = e.clip_mut().is_some_and(|c| c.reverse_drawings(&chosen));
             if done {
                 e.secondary_drawings = chosen.clone();
@@ -1396,7 +1397,7 @@ impl Editor {
     pub fn clear_chosen_drawings(&mut self) -> bool {
         let mut chosen = self.chosen_drawings();
         chosen.extend(self.drawings_in_chosen_groups());
-        self.step(|e| {
+        self.step(Step::DrawingCleared, |e| {
             let mut had = false;
             let Some(clip) = e.clip_mut() else { return false };
             for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()).filter(|d| chosen.contains(&d.id)) {
@@ -1414,7 +1415,7 @@ impl Editor {
     /// selection beside drops.
     pub fn delete_chosen_drawings(&mut self) -> bool {
         let chosen = self.chosen_drawings();
-        let done = self.step(|e| {
+        let done = self.step(Step::DrawingDeleted, |e| {
             let magnet = e.magnetic;
             let primary = e.clip().and_then(|c| c.layers.get(e.layer)).map(|r| r.id);
             let groups: Vec<Id> = primary.into_iter().chain(e.secondary_rows.iter().copied()).collect();

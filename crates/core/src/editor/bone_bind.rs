@@ -13,6 +13,7 @@
 //! layer again opens a menu binding it (or, for a rig on a row or group of rows, its row) to the
 //! bone or letting it go, or calling it off; either ends it.
 
+use crate::editor::Step;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -300,7 +301,7 @@ impl Editor {
     pub fn toggle_bone_binding(&mut self, id: Id) -> bool {
         let Some((host, i)) = self.binding_bone() else { return false };
         let uuid = self.project.file.uuid(Kind::Object, id);
-        self.step(|e| {
+        self.step(Step::BoneBinding, |e| {
             e.edit_rig(host, |rig, _| {
                 let Some(b) = rig.bones.get_mut(i) else { return false };
                 match b.bound_layers.iter().position(|u| *u == uuid) {
@@ -319,7 +320,7 @@ impl Editor {
     pub fn reset_bone_bindings(&mut self) -> bool {
         let Some((host, i)) = self.binding_bone() else { return false };
         self.bb.canvas = None;
-        let done = self.step(|e| {
+        let done = self.step(Step::BoneBinding, |e| {
             e.edit_rig(host, |rig, _| {
                 rig.bones.get_mut(i).is_some_and(|b| !std::mem::take(&mut b.bound_layers).is_empty())
             })

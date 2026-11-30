@@ -18,6 +18,7 @@ use tooncraft_engine::project::{Id, PAPER_COLOUR};
 use super::Editor;
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Well, colour, row};
 use crate::RowAction;
+use crate::editor::Step;
 
 /// The paper's colour `c` as its keys keep it (`{"r", "g", "b"}`).
 pub(super) fn colour_value(c: Rgba) -> KeyValue {
@@ -82,12 +83,16 @@ impl Editor {
         if name.is_empty() {
             return false;
         }
-        self.step(|e| e.clip_mut().is_some_and(|c| std::mem::replace(&mut c.paper.name, name.clone()) != name))
+        self.step(Step::Paper, |e| {
+            e.clip_mut().is_some_and(|c| std::mem::replace(&mut c.paper.name, name.clone()) != name)
+        })
     }
 
     /// Locks or unlocks the paper's row: one undo step.
     pub fn set_paper_locked(&mut self, locked: bool) -> bool {
-        self.step(|e| e.clip_mut().is_some_and(|c| std::mem::replace(&mut c.paper.locked, locked) != locked))
+        self.step(Step::Paper, |e| {
+            e.clip_mut().is_some_and(|c| std::mem::replace(&mut c.paper.locked, locked) != locked)
+        })
     }
 
     /// The paper's row selected (a tap on its header or its cells): the rows and drawings selected
@@ -137,7 +142,7 @@ impl Editor {
 
     /// A switch of the paper's cards: Infinite Background or Include in Symbols. One undo step.
     pub(super) fn set_paper_flag(&mut self, control: EffectControl, on: bool) -> bool {
-        self.step(|e| {
+        self.step(Step::Paper, |e| {
             let Some(clip) = e.clip_mut() else { return false };
             let flag = match control {
                 EffectControl::PaperInfinite => &mut clip.background_infinite,
@@ -183,7 +188,7 @@ impl Editor {
         let adds = self.auto_keys && self.keyframe_mode;
         let first = self.first_frame_key;
         let easing = self.default_easing.clone();
-        self.step_merging(("paper colour", id), |e| {
+        self.step_merging(Step::Paper, ("paper colour", id), |e| {
             let Some(clip) = e.clip_mut() else { return false };
             if adds || clip.paper.keyframes.channel(PAPER_COLOUR).is_some() {
                 let before = clip.paper.keyframes.clone();

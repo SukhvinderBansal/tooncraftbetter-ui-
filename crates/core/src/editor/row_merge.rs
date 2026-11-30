@@ -11,6 +11,7 @@
 //! opacity or with a mode, either row follows another in the transform hierarchy, or an animated
 //! drawing was cut at its start: then a picture a frame).
 
+use crate::editor::Step;
 use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Id};
 use tooncraft_engine::raster::Raster;
 
@@ -181,7 +182,7 @@ impl Editor {
             })
             .collect();
         let (upper_id, lower_id): (Id, Id) = (upper.id, lower.id);
-        self.step(|e| {
+        self.step(Step::RowsMerged, |e| {
             let mut row = e.project.new_animation_layer(&name);
             row.depth = depth;
             row.drawings = Vec::new();

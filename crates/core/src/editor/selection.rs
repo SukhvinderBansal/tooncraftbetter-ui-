@@ -8,6 +8,7 @@
 //! selection: when the tool, the layer or the frame changes, on a tap outside the box, when the
 //! selection is cleared, or before any other change. Perspective and Warp bend them too.
 
+use crate::editor::Step;
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::lift::{Lift, ResizingFilter};
 use tooncraft_engine::raster::Raster;
@@ -172,7 +173,7 @@ impl Editor {
         };
         let m = QUICK_MARGIN;
         let area = Selection::of(Shape::Rect([x0 - m, y0 - m, x1 + m, y1 + m]));
-        let done = self.step(|e| {
+        let done = self.step(Step::Selection, |e| {
             e.set_selection(Some(area));
             true
         });
@@ -197,7 +198,7 @@ impl Editor {
         if self.drop_lift() {
             return true;
         }
-        self.step(|e| {
+        self.step(Step::Selection, |e| {
             e.set_selection(None);
             true
         })
@@ -228,7 +229,7 @@ impl Editor {
             return false;
         }
         area.soft_edge = v;
-        self.step_merging(("soft edge", 0), |e| {
+        self.step_merging(Step::SoftEdge, ("soft edge", 0), |e| {
             e.set_selection(Some(area));
             true
         })
@@ -258,7 +259,7 @@ impl Editor {
             return false;
         };
         let Some(cut) = Lift::take(l.id, &l.pixels, Some(&mask)) else { return false };
-        self.step(|e| {
+        self.step(Step::PixelsCleared, |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             l.pixels = cut.rest;
             l.settle_pivot();
@@ -330,7 +331,7 @@ impl Editor {
         if found {
             self.set_selection(None);
             self.recentre_holders(lift.layer);
-            self.record_step(before);
+            self.record_step(Step::Transform, before);
             self.merging = None;
         }
         self.changed();

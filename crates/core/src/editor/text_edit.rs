@@ -10,6 +10,7 @@ use tooncraft_engine::text::layout::{TextLayout, characters};
 
 use super::transform::GizmoPoint;
 use super::{Editor, Snapshot, Tool};
+use crate::editor::Step;
 use crate::icons::Icon;
 
 /// The width handles' discs (interface units) and how far round their middles a touch takes them.
@@ -426,7 +427,7 @@ impl Editor {
                 let i = self.selected_drawing_layer();
                 self.edit_text_layer(i, |l| l.settle_pivot());
                 self.settle_groups();
-                self.record_step(before);
+                self.record_step(Step::TextEdit, before);
                 self.forget_symbol_pictures();
                 self.merging = None;
             }
@@ -566,7 +567,7 @@ impl Editor {
             return false;
         }
         let id = edit.layer;
-        self.step_merging(("text edit", id), |e| {
+        self.step_merging(Step::TextEdit, ("text edit", id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             let Some(t) = l.text.as_mut() else { return false };
             let width = t.laid.width;

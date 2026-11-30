@@ -34,6 +34,7 @@ use super::transform::{
     GizmoLine, GizmoPoint, SNAP_DISTANCE, Targets, TransformAction, TransformMenu, TransformMenuItem, guide_x, guide_y,
 };
 use super::{Editor, Snapshot, Tool};
+use crate::editor::Step;
 use crate::settings::PathToolPrefs;
 
 /// How the path tool draws.
@@ -949,7 +950,7 @@ impl Editor {
             self.edit_layer(i, |l| l.settle_pivot());
             self.settle_groups();
             self.tidy_secondary();
-            self.record_step(press.before);
+            self.record_step(Step::PathEdit, press.before);
             self.forget_symbol_pictures();
             self.merging = None;
         }
@@ -1038,14 +1039,19 @@ impl Editor {
                 None => return false,
             },
             TransformAction::PathOpen => {
-                return self.step(|e| e.edit_layer(i, |l| open_run_at(l, m.s, m.p))) && self.reselect(i, m.s, 0);
+                return self.step(Step::PathEdit, |e| e.edit_layer(i, |l| open_run_at(l, m.s, m.p)))
+                    && self.reselect(i, m.s, 0);
             }
-            TransformAction::PathClose => return self.step(|e| e.edit_layer(i, |l| close_run(l, m.s, true))),
+            TransformAction::PathClose => {
+                return self.step(Step::PathEdit, |e| e.edit_layer(i, |l| close_run(l, m.s, true)));
+            }
             TransformAction::PathDelete => return self.delete_point(i, m.s, m.p),
             _ => return false,
         };
         let keying = self.opacity_keying();
-        self.step(|e| e.edit_layer(i, |l| set_point(&keying, l, m.s, m.p, point_with(q.at, handles.0, handles.1))))
+        self.step(Step::PathEdit, |e| {
+            e.edit_layer(i, |l| set_point(&keying, l, m.s, m.p, point_with(q.at, handles.0, handles.1)))
+        })
     }
 
     /// Selects point `(s, p)` of layer `i` alone; true.
@@ -1057,7 +1063,7 @@ impl Editor {
     /// Takes point `(s, p)` of path layer `i` away (its keys too, the later points' moving down):
     /// a closed run left with fewer than two points opens, an empty run goes. One undo step.
     fn delete_point(&mut self, i: usize, s: usize, p: usize) -> bool {
-        let done = self.step(|e| {
+        let done = self.step(Step::PointDeleted, |e| {
             e.edit_layer(i, |l| {
                 let Some(art) = l.path.as_mut() else { return false };
                 let Some(sub) = art.shape.subpaths.get_mut(s) else { return false };

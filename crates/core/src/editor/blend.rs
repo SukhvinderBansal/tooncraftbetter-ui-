@@ -1,6 +1,7 @@
 //! Blend modes in the editor: the Blending card's Blend Mode row for the selected drawing layer or
 //! row, and the list its picker shows. Each pick is one undo step.
 
+use crate::editor::Step;
 use tooncraft_engine::blending::Blend;
 
 use super::Editor;
@@ -21,7 +22,7 @@ impl Editor {
     /// Sets the selected drawing layer's blend mode (Pass Through only on a vector layer or a group).
     pub fn set_drawing_layer_blend(&mut self, blend: Blend) -> bool {
         let i = self.selected_drawing_layer();
-        self.edit_drawing_layer(i, |l| {
+        self.edit_drawing_layer(Step::BlendMode, i, |l| {
             (l.is_vector() || l.is_group() || l.is_symbol() || !blend.is_pass_through())
                 && std::mem::replace(&mut l.blend, blend) != blend
         })
@@ -30,7 +31,7 @@ impl Editor {
     /// Sets the selected row's blend mode.
     pub fn set_row_blend(&mut self, blend: Blend) -> bool {
         let i = self.layer;
-        self.edit_row(i, |r| std::mem::replace(&mut r.blend, blend) != blend)
+        self.edit_row(Step::BlendMode, i, |r| std::mem::replace(&mut r.blend, blend) != blend)
     }
 }
 

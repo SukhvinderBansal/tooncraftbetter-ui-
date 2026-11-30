@@ -4,6 +4,7 @@
 //! symbol's clip's markers as a picker, a pick keying the symbol's Time to play the marker from
 //! the current frame.
 
+use crate::editor::Step;
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::markers::{self, FrameMarker};
 
@@ -204,7 +205,7 @@ impl Editor {
                 }
                 None => {
                     let n = self.markers_of_scene().len();
-                    let added = self.step(|e| match e.clip_mut() {
+                    let added = self.step(Step::Markers, |e| match e.clip_mut() {
                         Some(c) => {
                             c.markers.push(FrameMarker::at(f));
                             true
@@ -254,8 +255,8 @@ impl Editor {
         };
         match edit {
             // the colour picker's changes to one marker make one undo step
-            MarkerEdit::Colour { .. } => self.step_merging(("marker colour", u64::from(index)), apply),
-            _ => self.step(apply),
+            MarkerEdit::Colour { .. } => self.step_merging(Step::Markers, ("marker colour", u64::from(index)), apply),
+            _ => self.step(Step::Markers, apply),
         }
     }
 
@@ -356,7 +357,7 @@ impl Editor {
             return false;
         };
         let Some(at) = self.local_frame() else { return false };
-        self.step(|e| {
+        self.step(Step::Symbol, |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             let before = l.keyframes.clone();
             markers::pick(&mut l.keyframes, at, &m);

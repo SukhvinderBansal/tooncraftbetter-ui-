@@ -8,6 +8,7 @@
 //! the whole layer, without a selection) for Paste, which adds it as a new layer and picks the
 //! transform tool; it also inverts the selection and softens its edge.
 
+use crate::editor::Step;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::lift::Lift;
 use tooncraft_engine::project::Project;
@@ -293,7 +294,7 @@ impl Editor {
         let mut area = self.sel.area.clone().unwrap_or_default();
         area.areas.push(Area { shape: open.shape, additive: open.additive });
         self.set_selection(Some(area));
-        self.record_step(before);
+        self.record_step(Step::Selection, before);
         self.merging = None;
         true
     }
@@ -422,7 +423,7 @@ impl Editor {
         copy.transform = l.transform;
         self.put_on_clipboard(Copied::Layers(vec![copy]));
         let rest = part.rest;
-        self.step(|e| {
+        self.step(if cut { Step::SelectionCut } else { Step::SelectionCopied }, |e| {
             if cut && let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
                 l.pixels = rest;
                 l.settle_pivot();

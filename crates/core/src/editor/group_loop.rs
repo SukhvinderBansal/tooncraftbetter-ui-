@@ -1,6 +1,7 @@
 //! Groups of rows in time: their cell in the timeline (selected, retimed by its grips, its menu),
 //! the loop that repeats what is in them, and Loop Drawings, which makes one.
 
+use crate::editor::Step;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::groups::{self, Group};
 use tooncraft_engine::moves::{group_span, retime_group_start};
@@ -45,7 +46,7 @@ impl Editor {
         if self.group_loop_mode().is_none_or(|m| m == mode) {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::LoopMode, |e| {
             let at = e.layer;
             let Some(g) = e.clip_mut().and_then(|c| c.layers.get_mut(at)).and_then(|r| r.group.as_mut()) else {
                 return false;
@@ -126,7 +127,7 @@ impl Editor {
         if !self.can_extend_to_end(g) {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::ExtendedToEnd, |e| {
             let Some(group) = e.clip_mut().and_then(|c| c.layers.get_mut(g)).and_then(|r| r.group.as_mut()) else {
                 return false;
             };
@@ -223,7 +224,7 @@ impl Editor {
     /// One undo step.
     pub fn loop_drawings(&mut self) -> bool {
         let Some(plan) = self.loop_plan() else { return false };
-        self.step(|e| e.loop_in_step(&plan))
+        self.step(Step::DrawingsLooped, |e| e.loop_in_step(&plan))
     }
 
     fn loop_in_step(&mut self, plan: &LoopPlan) -> bool {

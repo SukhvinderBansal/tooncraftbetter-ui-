@@ -14,6 +14,7 @@
 //! Picking Warp mode on a layer without a selection selects its Warp effect, or asks whether to add
 //! one (or, on a pixel layer, to bend its pixels once instead).
 
+use crate::editor::Step;
 use tooncraft_engine::bones::bind::InScene;
 use tooncraft_engine::distort::{WARP_SIDE, Warp, surface_weights};
 use tooncraft_engine::effects::{self, EffectKind, warp};
@@ -362,7 +363,7 @@ impl Editor {
             return;
         }
         if self.project != drag.before.project {
-            self.record_step(drag.before);
+            self.record_step(Step::Warp, drag.before);
             self.merging = None;
         }
         self.changed();
@@ -473,7 +474,7 @@ impl Editor {
         }
         let changed = self.project != before.project;
         if changed {
-            self.record_step(before);
+            self.record_step(Step::Warp, before);
             self.merging = None;
         }
         self.changed();

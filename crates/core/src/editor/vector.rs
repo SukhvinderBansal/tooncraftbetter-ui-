@@ -168,7 +168,13 @@ impl Editor {
 
     /// A notice to show for a moment (once), such as a fill that found no closed area.
     pub fn take_notice(&mut self) -> Option<std::borrow::Cow<'static, str>> {
-        self.notice.take()
+        self.take_timed_notice().map(|(text, _)| text)
+    }
+
+    /// As [`Editor::take_notice`], with how long the notice takes to fade (seconds).
+    pub fn take_timed_notice(&mut self) -> Option<(std::borrow::Cow<'static, str>, f32)> {
+        let fade = self.notice_fade.take().unwrap_or(crate::chrome::NOTICE_SECONDS);
+        self.notice.take().map(|text| (text, fade))
     }
 
     /// The fill tool's tap on the vector layer `target` (canvas point `at`): recolours the shape

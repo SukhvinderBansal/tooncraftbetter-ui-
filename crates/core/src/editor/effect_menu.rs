@@ -6,6 +6,7 @@
 //! a drawing layer with its shown effects at the current frame into a new pixel layer in its place
 //! (its name and switches; 100 %, Normal, unmoved, no keys, no effects).
 
+use crate::editor::Step;
 use tooncraft_engine::effects::Effect;
 use tooncraft_engine::groups::block_end;
 use tooncraft_engine::project::Id;
@@ -151,7 +152,7 @@ impl Editor {
         if name.is_empty() {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::EffectRenamed, |e| {
             let Some(fx) = e.effect_list_mut(row).and_then(|l| l.iter_mut().find(|x| x.id == id)) else {
                 return false;
             };
@@ -191,7 +192,7 @@ impl Editor {
         let mut copies: Vec<Effect> = list;
         self.project.renew_effects(&mut copies);
         let first = copies.first().map(|fx| fx.id);
-        let done = self.step(|e| {
+        let done = self.step(Step::EffectsPasted, |e| {
             let Some(l) = e.effect_list_mut(row) else { return false };
             let at = pick.and_then(|id| l.iter().position(|x| x.id == id)).map_or(l.len(), |i| i + 1);
             for (k, fx) in copies.into_iter().enumerate() {
@@ -226,7 +227,7 @@ impl Editor {
         let index = self.selected_drawing_layer();
         let (local, fps, size) = (self.frame_in_drawing(), self.fps(), self.canvas_size());
         let cap = Some(tooncraft_engine::effects::render::cap(self.effect_quality));
-        let done = self.step(|e| {
+        let done = self.step(Step::EffectsRasterized, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let end = block_end(&d.layers, index);
             let Some(run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };

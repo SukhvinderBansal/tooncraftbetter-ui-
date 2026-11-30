@@ -9,6 +9,7 @@
 //! current frame (its transform made over in its new parent's space, keyed where it is keyed), one
 //! undo step.
 
+use crate::editor::Step;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::hierarchy::{self, Hierarchy};
 use tooncraft_engine::project::{Clip, Id};
@@ -108,7 +109,7 @@ impl Editor {
     /// it is an open group), selected; not put in the hierarchy. One undo step.
     pub fn add_transform_layer(&mut self) -> bool {
         let canvas = self.canvas_size();
-        self.step(|e| {
+        self.step(Step::NewTransformLayer, |e| {
             let row = e.project.new_transform_row(canvas);
             let at = e.layer;
             let Some(clip) = e.clip_mut() else { return false };
@@ -187,7 +188,7 @@ impl Editor {
         let edits = kept_places(clip, &after, &moved, self.frame);
         let (auto, first, easing) =
             (self.auto_keys && self.keyframe_mode, self.first_frame_key, self.default_easing.clone());
-        self.step(|e| {
+        self.step(Step::Hierarchy, |e| {
             let Some(clip) = e.clip_mut() else { return false };
             clip.hierarchy = hierarchy;
             for edit in &edits {

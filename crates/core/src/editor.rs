@@ -28,6 +28,7 @@ use tooncraft_gpu::{Frame, FrameItem, FrameLayer, FrameSelection, UNMOVED};
 
 use crate::brush_editor::BrushEdit;
 use crate::brushes::{self, BrushLibrary};
+pub use step_name::Step;
 
 mod alpha_lock;
 mod auto_fill;
@@ -73,6 +74,7 @@ mod separate;
 mod shape_assist;
 mod shapes;
 pub(crate) mod sound;
+pub mod step_name;
 pub(crate) mod svg_import;
 mod symbols;
 pub(crate) mod text;
@@ -332,6 +334,8 @@ struct Snapshot {
     /// The bytes of pictures it holds beyond the state on the step's other side (see
     /// [`Project::pixel_bytes_beyond`]).
     held: u64,
+    /// What the step from here to its other side did (none: a state not yet a step).
+    name: Option<Step>,
 }
 
 /// Keyframe mode's rows and keys selected at a moment (by what each is).
@@ -745,6 +749,8 @@ pub struct Editor {
     merge_pasted: Option<Id>,
     /// A notice for the interface to show once.
     notice: Option<std::borrow::Cow<'static, str>>,
+    /// How long the notice takes to fade when it isn't the usual time (an undo's).
+    notice_fade: Option<f32>,
     /// Keyframe mode's picked property row and key; Settings' keyframe options and the easing new
     /// keys take.
     key_pick: keys::KeyPick,
@@ -985,6 +991,7 @@ impl Editor {
             merge_behaviour: 1,
             merge_pasted: None,
             notice: None,
+            notice_fade: None,
             key_pick: keys::KeyPick::default(),
             key_label: None,
             key_groups_open: std::collections::HashSet::new(),
@@ -1109,13 +1116,14 @@ impl Editor {
             keys_other: None,
             boxes: (self.xf.cut.clone(), self.xf.points.clone()),
             held: 0,
+            name: None,
         }
     }
 
     /// Keeps `before` (how things were before the change just made) as an undo step: what its
     /// pictures cost beside the project now counted, and the oldest steps let go of while the
     /// history holds more than its budget (the newest always kept).
-    fn record_step(&mut self, mut before: Snapshot) {
+    fn record_step(&mut self, name: Step, mut before: Snapshot) {
         crate::applog::trail(
             "change",
             &format!(
@@ -1128,6 +1136,7 @@ impl Editor {
         );
         // a step taken: the shape kept for Edit Shape is no longer the last stroke's
         self.shape_edit = None;
+        before.name = Some(name);
         before.held = before.project.pixel_bytes_beyond(&self.project);
         self.history.record(before);
         self.bound_history();
@@ -1263,7 +1272,7 @@ impl Editor {
 
     /// Takes a step that can be undone: `f` changes the editor; if it reports a change, the editor
     /// as it was becomes an undo step.
-    fn step(&mut self, f: impl FnOnce(&mut Editor) -> bool) -> bool {
+    fn step(&mut self, name: Step, f: impl FnOnce(&mut Editor) -> bool) -> bool {
         self.end_stroke();
         // lifted pixels land before anything else changes
         self.drop_lift();
@@ -1275,7 +1284,7 @@ impl Editor {
             self.tidy_secondary();
             // redone, the step brings back the rows and keys selected after it
             before.keys_other = Some(self.keys_now());
-            self.record_step(before);
+            self.record_step(name, before);
             self.forget_symbol_pictures();
             self.merging = None;
             self.changed();
@@ -1294,9 +1303,9 @@ impl Editor {
 
     /// As [`Editor::step`], but changes of the same `key` in a row (a slider dragged) make one
     /// undo step.
-    fn step_merging(&mut self, key: (&'static str, Id), f: impl FnOnce(&mut Editor) -> bool) -> bool {
+    fn step_merging(&mut self, name: Step, key: (&'static str, Id), f: impl FnOnce(&mut Editor) -> bool) -> bool {
         if self.merging != Some(key) || !self.history.can_undo() {
-            let done = self.step(f);
+            let done = self.step(name, f);
             if done {
                 self.merging = Some(key);
             }
@@ -1338,6 +1347,12 @@ impl Editor {
         }
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
+            // the step undone keeps its name to be redone by, and says so
+            let name = current.name;
+            if let Some(after) = self.history.last_redo_mut() {
+                after.name = name;
+            }
+            self.step_notice(false, name);
             // a Liquify stroke undone is one to redo
             if current.liquify_step
                 && let Some(after) = self.history.last_redo_mut()
@@ -1368,6 +1383,11 @@ impl Editor {
         }
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
+            let name = current.name;
+            if let Some(before) = self.history.last_undo_mut() {
+                before.name = name;
+            }
+            self.step_notice(true, name);
             if current.liquify_step
                 && let Some(before) = self.history.last_undo_mut()
             {
@@ -1385,6 +1405,13 @@ impl Editor {
         } else {
             false
         }
+    }
+
+    /// The notice an undo (or a redo) of the step `name` shows, for a moment shorter than other
+    /// notices'.
+    fn step_notice(&mut self, redo: bool, name: Option<Step>) {
+        self.notice = Some(Cow::Owned(step_name::notice(redo, name)));
+        self.notice_fade = Some(crate::chrome::STEP_NOTICE_FADE);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -2205,7 +2232,7 @@ impl Editor {
         if self.clip().is_none_or(|c| c.thumbnail_frame == frame) {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::ThumbnailFrame, |e| {
             let Some(c) = open_clip(&mut e.project, scene, e.entered.last().map(|x| x.clip)) else { return false };
             c.thumbnail_frame = frame;
             true
@@ -2636,9 +2663,9 @@ impl Editor {
         let left = self.loads_left.iter().find(|(id, _)| *id == brush.id).map(|(_, l)| *l);
         self.stroke = Some(Stroke {
             builder: if self.tool == Tool::Smudge {
-                StrokeBuilder::new(&brush, size, colours, self.strokes).smudging(self.brush_strength())
+                builder.smudging(self.brush_strength())
             } else {
-                StrokeBuilder::new(&brush, size, colours, self.strokes).carrying(left)
+                builder.carrying(left)
             },
             paint,
             scene: self.scene,
@@ -2919,7 +2946,7 @@ impl Editor {
                 let id = l.id;
                 self.recentre_holders(id);
             }
-            self.record_step(before);
+            self.record_step(Step::Fill, before);
             self.forget_symbol_pictures();
             self.changed();
         }
@@ -2947,6 +2974,13 @@ impl Editor {
         let before = stroke.before.clone();
         let target = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
         let symbol = stroke.symbol;
+        let name = match (&stroke.paint, stroke.vector.as_ref().map(|v| v.kind)) {
+            (_, Some(vector::VectorKind::Erase)) => Step::VectorEraserStroke,
+            (_, Some(_)) => Step::VectorStroke,
+            (Painter::Smudge(_), None) => Step::SmudgeStroke,
+            _ if self.tool == Tool::Eraser => Step::EraserStroke,
+            _ => Step::Stroke,
+        };
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
         self.auto_fill_stroke();
@@ -2986,7 +3020,7 @@ impl Editor {
         }
         // and so do the groups holding it
         self.recentre_holders(layer);
-        self.record_step(before);
+        self.record_step(name, before);
         if let Some(shape) = shaped {
             self.keep_shape(shape, edited);
         }
@@ -3308,7 +3342,7 @@ impl Editor {
     /// Makes row `index` the scene's fill reference, or no longer one if it is (one at most: the
     /// others stop being one). One undo step.
     pub fn toggle_row_fill_reference(&mut self, index: usize) -> bool {
-        self.step(|e| {
+        self.step(Step::FillReference, |e| {
             let Some(clip) = e.clip_mut() else { return false };
             let Some(on) = clip.layers.get(index).map(|r| !r.fill_reference) else { return false };
             for (i, r) in clip.layers.iter_mut().enumerate() {
@@ -3321,7 +3355,7 @@ impl Editor {
     /// Makes layer `index` of the current drawing its fill reference, or no longer one if it is
     /// (one at most in the drawing). One undo step.
     pub fn toggle_layer_fill_reference(&mut self, index: usize) -> bool {
-        self.step(|e| {
+        self.step(Step::FillReference, |e| {
             let Some(d) = e.current_drawing_mut() else { return false };
             let Some(on) = d.layers.get(index).map(|l| !l.fill_reference) else { return false };
             for (i, l) in d.layers.iter_mut().enumerate() {
@@ -3461,7 +3495,7 @@ impl Editor {
         if let Some(r) = self.retime.take()
             && r.frames != 0
         {
-            self.record_step(r.before);
+            self.record_step(Step::Timing, r.before);
             self.forget_symbol_pictures();
             self.changed();
         }
@@ -3532,7 +3566,7 @@ impl Editor {
     /// there or following it, as Settings' split option says; on an empty frame, there); the
     /// current frame moves to the selected row's. One undo step.
     pub fn add_drawing(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::NewDrawing, |e| {
             let mut done = false;
             for row in e.drawing_rows() {
                 let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
@@ -3550,7 +3584,7 @@ impl Editor {
         if self.chosen_drawings().len() >= 2 {
             return self.duplicate_chosen_drawings();
         }
-        self.step(|e| {
+        self.step(Step::DrawingDuplicated, |e| {
             let mut done = false;
             for k in e.drawing_rows() {
                 let row = e.clip().and_then(|c| c.layers.get(k));
@@ -3568,7 +3602,7 @@ impl Editor {
     /// the selected row alone, placed as Add Drawing places one; the current frame stays. One undo
     /// step.
     pub fn add_drawing_here(&mut self, copy: bool) -> bool {
-        self.step(|e| {
+        self.step(Step::NewDrawing, |e| {
             let (k, frame) = (e.layer, e.frame);
             let drawing = if copy {
                 let row = e.clip().and_then(|c| c.layers.get(k));
@@ -3589,7 +3623,7 @@ impl Editor {
     pub fn split_drawing(&mut self) -> bool {
         let split = self.split_drawings;
         self.split_drawings = true;
-        let done = self.step(|e| {
+        let done = self.step(Step::DrawingSplit, |e| {
             let k = e.layer;
             let row = e.clip().and_then(|c| c.layers.get(k));
             let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
@@ -3650,7 +3684,7 @@ impl Editor {
 
     /// Lengthens the drawing on the current frame of each selected row by a frame. One undo step.
     pub fn extend_drawing(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::DrawingExtended, |e| {
             let (rows, frame) = (e.drawing_rows(), e.frame);
             let Some(clip) = e.clip_mut() else { return false };
             let mut done = false;
@@ -3667,7 +3701,7 @@ impl Editor {
     /// Deletes the drawing on the current frame of the selected row; with the magnet on, the
     /// later drawings close the gap.
     pub fn delete_drawing(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::DrawingDeleted, |e| {
             let Some(i) = e.current_drawing_index() else { return false };
             let (layer, magnet) = (e.layer, e.magnetic);
             e.clip_mut().and_then(|c| c.layers.get_mut(layer)).and_then(|r| r.delete_drawing(i, magnet)).is_some()
@@ -3678,7 +3712,7 @@ impl Editor {
     /// Adds an animation layer above the selected one (at the top of it when it is an open group)
     /// and selects it.
     pub fn add_layer(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::NewRow, |e| {
             let name = {
                 let Some(clip) = e.clip() else { return false };
                 Project::free_name("Layer", clip.layers.iter().map(|l| l.name.as_str()))
@@ -3843,16 +3877,17 @@ impl Editor {
     /// Changes layer `index` of the current drawing by `f` as an undo step; `f` reports a change.
     fn edit_drawing_layer(
         &mut self,
+        name: Step,
         index: usize,
         f: impl FnOnce(&mut tooncraft_engine::project::DrawingLayer) -> bool,
     ) -> bool {
-        self.step(|e| e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)).is_some_and(f))
+        self.step(name, |e| e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)).is_some_and(f))
     }
 
     /// Adds a pixel layer above the selected one in the current drawing (at the top of it when it
     /// is an open group), and selects it.
     pub fn add_drawing_layer(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::NewLayer, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
             let at = e.selected_drawing_layer();
@@ -3867,7 +3902,7 @@ impl Editor {
     }
 
     pub fn set_drawing_layer_visible(&mut self, index: usize, visible: bool) -> bool {
-        self.edit_drawing_layer(index, |l| std::mem::replace(&mut l.visible, visible) != visible)
+        self.edit_drawing_layer(Step::Visibility, index, |l| std::mem::replace(&mut l.visible, visible) != visible)
     }
 
     /// The selected drawing layer's opacity, 0..1 (none on an empty frame).
@@ -3882,7 +3917,7 @@ impl Editor {
         let i = self.selected_drawing_layer();
         let Some(id) = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.id) else { return false };
         let keying = self.opacity_keying();
-        self.step_merging(("drawing layer opacity", id), |e| {
+        self.step_merging(Step::Opacity, ("drawing layer opacity", id), |e| {
             e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)).is_some_and(|l| keying.apply(l, v))
         })
     }
@@ -3896,23 +3931,25 @@ impl Editor {
         let v = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return false };
         let i = self.layer;
         let Some(id) = self.clip().and_then(|c| c.layers.get(i)).map(|r| r.id) else { return false };
-        self.step_merging(("layer opacity", id), |e| {
+        self.step_merging(Step::Opacity, ("layer opacity", id), |e| {
             e.clip_mut().and_then(|c| c.layers.get_mut(i)).is_some_and(|r| std::mem::replace(&mut r.opacity, v) != v)
         })
     }
 
     pub fn set_drawing_layer_locked(&mut self, index: usize, locked: bool) -> bool {
-        self.edit_drawing_layer(index, |l| std::mem::replace(&mut l.locked, locked) != locked)
+        self.edit_drawing_layer(Step::Lock, index, |l| std::mem::replace(&mut l.locked, locked) != locked)
     }
 
     pub fn rename_drawing_layer(&mut self, index: usize, name: &str) -> bool {
         let name = name.trim().to_owned();
-        self.edit_drawing_layer(index, |l| !name.is_empty() && std::mem::replace(&mut l.name, name.clone()) != name)
+        self.edit_drawing_layer(Step::LayerRenamed, index, |l| {
+            !name.is_empty() && std::mem::replace(&mut l.name, name.clone()) != name
+        })
     }
 
     /// Clears layer `index`'s picture; a group loses what is in it.
     pub fn clear_drawing_layer(&mut self, index: usize) -> bool {
-        let done = self.step(|e| {
+        let done = self.step(Step::LayerCleared, |e| {
             let Some(d) = e.current_drawing_mut() else { return false };
             // a symbol's picture is its clip's
             if d.layers.get(index).is_some_and(|l| l.is_symbol()) {
@@ -3954,7 +3991,7 @@ impl Editor {
     /// selection stays where it was (on the layer under, when it was among those deleted).
     pub fn delete_drawing_layer(&mut self, index: usize) -> bool {
         let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
-        self.step(|e| match e.current_drawing_mut() {
+        self.step(Step::LayerDeleted, |e| match e.current_drawing_mut() {
             Some(d) if index < d.layers.len() => {
                 let end = tooncraft_engine::groups::block_end(&d.layers, index);
                 if end - index >= d.layers.len() {
@@ -3972,7 +4009,7 @@ impl Editor {
     /// Copies layer `index` (a group with what is in it, all with new ids) above it, beside it, and
     /// selects the copy.
     pub fn duplicate_drawing_layer(&mut self, index: usize) -> bool {
-        self.step(|e| {
+        self.step(Step::LayerDuplicated, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let end = tooncraft_engine::groups::block_end(&d.layers, index);
             let Some(block) = d.layers.get(index..end).map(<[_]>::to_vec).filter(|b| !b.is_empty()) else {
@@ -3988,8 +4025,8 @@ impl Editor {
 
     // ---- a timeline row's menu, the drawing menu, scenes ----
 
-    fn edit_row(&mut self, index: usize, f: impl FnOnce(&mut AnimationLayer) -> bool) -> bool {
-        self.step(|e| e.clip_mut().and_then(|c| c.layers.get_mut(index)).is_some_and(f))
+    fn edit_row(&mut self, name: Step, index: usize, f: impl FnOnce(&mut AnimationLayer) -> bool) -> bool {
+        self.step(name, |e| e.clip_mut().and_then(|c| c.layers.get_mut(index)).is_some_and(f))
     }
 
     /// Renames row `index` (the paper's row at the place after the last).
@@ -3998,21 +4035,23 @@ impl Editor {
             return self.rename_paper(name);
         }
         let name = name.trim().to_owned();
-        self.edit_row(index, |r| !name.is_empty() && std::mem::replace(&mut r.name, name.clone()) != name)
+        self.edit_row(Step::RowRenamed, index, |r| {
+            !name.is_empty() && std::mem::replace(&mut r.name, name.clone()) != name
+        })
     }
 
     pub fn set_layer_locked(&mut self, index: usize, locked: bool) -> bool {
-        self.edit_row(index, |r| std::mem::replace(&mut r.locked, locked) != locked)
+        self.edit_row(Step::Lock, index, |r| std::mem::replace(&mut r.locked, locked) != locked)
     }
 
     /// The row's own onion skin: it shows its neighbours even while another row is selected.
     pub fn set_layer_onion_skin(&mut self, index: usize, on: bool) -> bool {
-        self.edit_row(index, |r| std::mem::replace(&mut r.onion_skin, on) != on)
+        self.edit_row(Step::OnionSkin, index, |r| std::mem::replace(&mut r.onion_skin, on) != on)
     }
 
     /// Clears every drawing on the row (the drawings stay, empty).
     pub fn clear_layer(&mut self, index: usize) -> bool {
-        self.edit_row(index, |r| {
+        self.edit_row(Step::RowCleared, index, |r| {
             if r.is_group() {
                 return false;
             }
@@ -4027,7 +4066,7 @@ impl Editor {
 
     /// Copies the row (its drawings with new ids) above it, and selects the copy.
     pub fn duplicate_layer(&mut self, index: usize) -> bool {
-        self.step(|e| {
+        self.step(Step::RowDuplicated, |e| {
             let Some(c) = e.clip() else { return false };
             let end = tooncraft_engine::groups::block_end(&c.layers, index);
             // the camera is never copied (a scene has one)
@@ -4052,7 +4091,7 @@ impl Editor {
     /// Deletes the row (a group with what is in it); a scene keeps at least one. In the transform
     /// hierarchy what followed it follows nothing now.
     pub fn delete_layer(&mut self, index: usize) -> bool {
-        let done = self.step(|e| match e.clip_mut() {
+        let done = self.step(Step::RowDeleted, |e| match e.clip_mut() {
             Some(c) if index < c.layers.len() => {
                 let end = tooncraft_engine::groups::block_end(&c.layers, index);
                 if end - index >= c.layers.len() {
@@ -4073,7 +4112,7 @@ impl Editor {
 
     /// Clears the drawing on the current frame of the selected row.
     pub fn clear_drawing(&mut self) -> bool {
-        self.step(|e| {
+        self.step(Step::DrawingCleared, |e| {
             let Some(d) = e.current_drawing_mut() else { return false };
             let mut had = false;
             for l in &mut d.layers {
@@ -4094,7 +4133,7 @@ impl Editor {
     /// opens on it as on a scene picked (the timeline collapsed, the panels closed) but stays on
     /// the frame it was on.
     pub fn add_scene(&mut self) -> bool {
-        let done = self.step(|e| {
+        let done = self.step(Step::NewScene, |e| {
             let name = Project::free_name("Scene", e.project.scenes.iter().map(|c| c.name.as_str()));
             let fps = e.fps();
             let scene = e.project.new_empty_scene(&name, fps);
@@ -4158,7 +4197,7 @@ impl Editor {
         if name.is_empty() {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::SceneRenamed, |e| {
             e.project.scenes.get_mut(index).is_some_and(|c| std::mem::replace(&mut c.name, name.clone()) != name)
         })
     }
@@ -4167,7 +4206,7 @@ impl Editor {
     /// it new) right after it, the open scene staying open. One undo step.
     pub fn duplicate_scene(&mut self, index: usize) -> bool {
         let open = self.scene;
-        self.step(|e| {
+        self.step(Step::SceneDuplicated, |e| {
             let Some(at) = e.project.duplicate_scene(index) else { return false };
             if open >= at {
                 e.scene = open + 1;
@@ -4189,7 +4228,7 @@ impl Editor {
             self.end_stroke();
             self.player.pause();
         }
-        let done = self.step(|e| {
+        let done = self.step(Step::SceneDeleted, |e| {
             e.project.scenes.remove(index);
             if e.project.scenes.is_empty() {
                 let name = Project::free_name("Scene", std::iter::empty());
@@ -4225,7 +4264,7 @@ impl Editor {
             return false;
         }
         let open = self.project.scenes.get(self.scene).map(|c| c.id);
-        self.step(|e| {
+        self.step(Step::SceneMoved, |e| {
             let moved = e.project.scenes.remove(from);
             e.project.scenes.insert(to, moved);
             if let Some(i) = open.and_then(|id| e.project.scenes.iter().position(|c| c.id == id)) {
@@ -4442,7 +4481,7 @@ impl Editor {
     }
 
     pub fn set_layer_visible(&mut self, index: usize, visible: bool) -> bool {
-        self.step(|e| match e.clip_mut().and_then(|c| c.layers.get_mut(index)) {
+        self.step(Step::Visibility, |e| match e.clip_mut().and_then(|c| c.layers.get_mut(index)) {
             Some(row) if row.visible != visible => {
                 row.visible = visible;
                 true
@@ -4452,7 +4491,7 @@ impl Editor {
     }
 
     pub fn set_background_visible(&mut self, visible: bool) -> bool {
-        self.step(|e| match e.clip_mut() {
+        self.step(Step::Visibility, |e| match e.clip_mut() {
             Some(c) if c.background_visible != visible => {
                 c.background_visible = visible;
                 true
@@ -4463,7 +4502,7 @@ impl Editor {
 
     pub fn set_fps(&mut self, fps: u32) -> bool {
         let fps = fps.clamp(MIN_FPS, MAX_FPS);
-        self.step(|e| match e.clip_mut() {
+        self.step(Step::FrameRate, |e| match e.clip_mut() {
             Some(c) if c.fps != fps => {
                 c.fps = fps;
                 true
@@ -5011,7 +5050,7 @@ mod tests {
 
     /// The current drawing's layer painted all over in `shade`, as one undo step.
     fn fill_all(e: &mut Editor, shade: u8) {
-        assert!(e.step(|e| {
+        assert!(e.step(Step::Fill, |e| {
             let Some(d) = e.current_drawing_mut() else { return false };
             let px = &mut d.layers[0].pixels;
             let (cols, rows) = px.grid();
@@ -5059,7 +5098,7 @@ mod tests {
         assert_eq!(e.undo_bytes(), 10 * step);
         // a step that changes nothing of the pictures costs nothing, and a budget smaller than one
         // step still keeps the newest
-        assert!(e.step(|e| {
+        assert!(e.step(Step::SceneRenamed, |e| {
             e.project.name = "renamed".into();
             true
         }));
@@ -6042,5 +6081,48 @@ mod tests {
         // on an empty frame there is nothing to smudge
         e.go_to_frame(5);
         assert!(!e.stroke_begin(v.apply(Vec2::new(55.0, 50.0)), 1.0));
+    }
+
+    #[test]
+    fn undo_and_redo_name_the_step_they_took_back_or_took_again() {
+        let mut e = editor();
+        let named = |e: &mut Editor| e.take_timed_notice().map(|(t, fade)| (t.into_owned(), fade));
+        let step = |t: &str| Some((t.to_owned(), crate::chrome::STEP_NOTICE_FADE));
+        scribble(&mut e);
+        assert!(e.add_drawing_layer());
+        e.pick_tool(Tool::Eraser);
+        scribble(&mut e);
+        assert_eq!(named(&mut e), None, "steps taken show nothing");
+        assert!(e.undo());
+        assert_eq!(named(&mut e), step("Undone: Erasing"));
+        assert!(e.undo());
+        assert_eq!(named(&mut e), step("Undone: New Layer"));
+        assert!(e.undo());
+        assert_eq!(named(&mut e), step("Undone: Stroke"));
+        // nothing left: no notice
+        assert!(!e.undo());
+        assert_eq!(named(&mut e), None);
+        assert!(e.redo());
+        assert_eq!(named(&mut e), step("Redone: Stroke"));
+        assert!(e.redo());
+        assert_eq!(named(&mut e), step("Redone: New Layer"));
+        // undone again after a redo, the step keeps its name
+        assert!(e.undo());
+        assert_eq!(named(&mut e), step("Undone: New Layer"));
+        assert!(e.redo() && e.redo());
+        assert_eq!(named(&mut e), step("Redone: Erasing"));
+        assert!(!e.redo());
+        assert_eq!(named(&mut e), None);
+        // a slider dragged makes one step under the slider's name
+        for o in [0.9, 0.7, 0.5] {
+            assert!(e.set_drawing_layer_opacity(o));
+        }
+        assert!(e.undo());
+        assert_eq!(named(&mut e), step("Undone: Opacity"));
+        assert!(e.undo());
+        assert_eq!(named(&mut e), step("Undone: Erasing"));
+        // other notices keep their own, longer fade
+        e.notice = Some(Cow::Borrowed(vector::OPEN_AREA));
+        assert_eq!(named(&mut e), Some((vector::OPEN_AREA.to_owned(), crate::chrome::NOTICE_SECONDS)));
     }
 }

@@ -6,6 +6,7 @@
 //! at the frame the symbol showed, and the breadcrumb leads back to where the editor was. Undo
 //! steps are the project's: undoing one taken in another clip opens that clip alone.
 
+use crate::editor::Step;
 use tooncraft_engine::export::render::{self, Resampling};
 use tooncraft_engine::geom::Affine;
 use tooncraft_engine::keyframes::KeyValue;
@@ -355,7 +356,7 @@ impl Editor {
     /// symbol clip and a drawing holding one symbol layer showing it takes its place, which is
     /// chosen. One undo step.
     pub(crate) fn create_symbol_from_drawing(&mut self, row: usize, id: Id) -> bool {
-        self.step(|e| {
+        self.step(Step::SymbolCreated, |e| {
             let size = e.canvas_size();
             let (scene, open) = (e.scene, e.open_symbol());
             let Some(mut clip) = e.clip().cloned() else { return false };
@@ -385,7 +386,7 @@ impl Editor {
         if tops.is_empty() {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::SymbolCreated, |e| {
             let size = e.canvas_size();
             let (scene, open, frame) = (e.scene, e.open_symbol(), e.frame);
             let Some(mut clip) = e.clip().cloned() else { return false };
@@ -451,7 +452,7 @@ impl Editor {
         let bounds =
             |e: &Editor, c: Id| e.project.symbol_picture(c, 1).map(|r| r.painted_bounds()).filter(|b| !b.is_empty());
         let (old, new) = (bounds(self, was), bounds(self, id));
-        self.edit_drawing_layer(self.selected_drawing_layer(), |l| {
+        self.edit_drawing_layer(Step::Symbol, self.selected_drawing_layer(), |l| {
             let Some(u) = l.symbol.as_mut() else { return false };
             u.clip = id;
             if let (Some(o), Some(n), Some(pv)) = (old, new, l.transform.pivot) {
@@ -471,7 +472,7 @@ impl Editor {
         if !self.is_symbol_layer(i) {
             return false;
         }
-        self.edit_drawing_layer(i, |l| l.symbol.as_mut().is_some_and(f))
+        self.edit_drawing_layer(Step::Symbol, i, |l| l.symbol.as_mut().is_some_and(f))
     }
 
     /// The Symbol card's Use own Frame Rate.
@@ -510,7 +511,7 @@ impl Editor {
         let Some(id) = self.symbol_layer(i).map(|(l, _)| l.id) else { return false };
         let time = time.max(1);
         let keying = self.opacity_keying();
-        self.step_merging(("symbol time", id), |e| {
+        self.step_merging(Step::Symbol, ("symbol time", id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             keying.apply_key(l, TIME, time, |l| l.symbol.as_mut().map(|u| &mut u.time))
         })

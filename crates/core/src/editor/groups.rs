@@ -2,6 +2,7 @@
 //! the lists show of them, moving entries in and out of them, and a locked group asking to be
 //! unlocked first.
 
+use crate::editor::Step;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::groups::{Group, Nested};
 use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id, Project};
@@ -135,7 +136,7 @@ impl Editor {
     pub fn add_layer_group(&mut self) -> bool {
         let gathered = self.chosen_siblings(LayerList::DrawingLayers);
         let gathering = gathered.len() >= 2;
-        self.step(|e| {
+        self.step(Step::NewGroup, |e| {
             let at = e.selected_drawing_layer();
             let mut group = e.project.new_layer_group(GROUP_NAME);
             let id = group.id;
@@ -161,7 +162,7 @@ impl Editor {
     pub fn add_row_group(&mut self) -> bool {
         let gathered = self.chosen_siblings(LayerList::Rows);
         let gathering = gathered.len() >= 2;
-        self.step(|e| {
+        self.step(Step::NewGroup, |e| {
             let (w, h) = e.canvas_size();
             let mut group = e.project.new_row_group(GROUP_NAME);
             group.transform = Transform::still_at(Vec2::new(w as f32 / 2.0, h as f32 / 2.0));

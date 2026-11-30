@@ -10,6 +10,7 @@
 //! (always, keyframe mode or not); with effects hidden it moves where the point rests, and the
 //! triangles are laid again when it ends. Each press is one undo step.
 
+use crate::editor::Step;
 use tooncraft_engine::effects::EffectKind;
 use tooncraft_engine::effects::mesh::{self, Mesh};
 use tooncraft_engine::geom::{Affine, Vec2};
@@ -426,7 +427,7 @@ impl Editor {
             }
         }
         if changed {
-            self.record_step(press.before);
+            self.record_step(Step::Mesh, press.before);
             self.merging = None;
         }
         self.changed();

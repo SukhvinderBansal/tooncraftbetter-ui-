@@ -1,6 +1,7 @@
 //! The drawing menu's Separate Layers: each selected drawing's layers made rows of their own (see
 //! `tooncraft_engine::separate`).
 
+use crate::editor::Step;
 use tooncraft_engine::project::{Drawing, Id};
 
 use super::groups::{LockedGroup, Refused};
@@ -47,7 +48,7 @@ impl Editor {
         if ids.is_empty() {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::LayersSeparated, |e| {
             let (scene, open) = (e.scene, e.open_symbol());
             let Some(mut clip) = e.clip().cloned() else { return false };
             let mut at = None;

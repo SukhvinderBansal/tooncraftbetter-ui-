@@ -34,6 +34,7 @@ use tooncraft_engine::vector::{Paint, VectorArt, VectorShape};
 
 use super::{Framed, Target, middle};
 use crate::editor::Editor;
+use crate::editor::Step;
 
 /// What a cut keeps of one layer: the parts inside and outside, in the layer's own space.
 #[derive(Clone, Debug, PartialEq)]
@@ -461,7 +462,7 @@ impl Editor {
         let Some(Some(f)) = self.cut_framed() else { return false };
         let boxed = super::flipped(f.was, f.parent, across);
         let dist = self.xf.cut.as_ref().map(|c| c.distortion).unwrap_or_default();
-        self.step(|e| e.apply_cut(boxed, dist))
+        self.step(Step::Flip, |e| e.apply_cut(boxed, dist))
     }
 
     /// The transform tool put down, or another layer selected: when the cut moved anything, the

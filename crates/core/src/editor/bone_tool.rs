@@ -25,6 +25,7 @@ use tooncraft_engine::project::Id;
 
 use super::transform::{GizmoLine, GizmoPoint, GizmoPolyline, TransformAction, TransformMenu, TransformMenuItem};
 use super::{Editor, Snapshot, Tool};
+use crate::editor::Step;
 use crate::settings::{BONE_COLOUR, BoneToolPrefs, SELECTED_BONE_COLOUR};
 
 /// What a drag of the bone tool does.
@@ -755,7 +756,7 @@ impl Editor {
             }
         }
         if press.changed {
-            self.record_step(press.before);
+            self.record_step(Step::Bone, press.before);
             self.forget_symbol_pictures();
             self.merging = None;
         }
@@ -838,7 +839,7 @@ impl Editor {
                 self.reset_bone_bindings()
             }
             TransformAction::BoneDelete => {
-                let done = self.step(|e| {
+                let done = self.step(Step::Bone, |e| {
                     e.edit_rig(host, |rig, keys| {
                         if i >= rig.bones.len() {
                             return false;

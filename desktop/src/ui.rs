@@ -177,7 +177,7 @@ pub struct UiState {
     /// The Export page's own state.
     pub export: crate::export::ExportUi,
     /// A notice over the canvas, and when it came (the interface's clock, seconds).
-    pub notice: Option<(String, f64)>,
+    pub notice: Option<(tooncraft_core::Notice, f64)>,
     /// The title-only alert a backup ended in, when it came and how long it stays.
     pub backup_notice: Option<(String, f64, f32)>,
     /// The open project couldn't be saved: the alert the core gave, once a run of failures.
@@ -553,8 +553,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     crate::selection::overlay(ui, session, canvas, t);
     keyboard(ui, session, state);
     let now = ui.input(|i| i.time);
-    if let Some(text) = session.take_notice() {
-        state.notice = Some((text, now));
+    if let Some(n) = session.take_notice() {
+        state.notice = Some((n, now));
     }
 
     if !state.fullscreen {
@@ -767,23 +767,23 @@ fn brush_cursor(ui: &Ui, session: &Session) {
 }
 
 fn notice(ui: &Ui, state: &mut UiState, canvas: Rect, now: f64) {
-    let Some((text, since)) = &state.notice else { return };
-    let gone = ((now - since) as f32 / chrome::NOTICE_SECONDS).clamp(0.0, 1.0);
-    if gone >= 1.0 {
+    let Some((n, since)) = &state.notice else { return };
+    let elapsed = (now - since) as f32;
+    if elapsed >= n.hold_seconds + n.fade_seconds {
         state.notice = None;
         return;
     }
     ui.ctx().request_repaint();
-    let fade = 1.0 - gone;
+    let fade = chrome::notice_alpha(elapsed, n.fade_seconds);
     let p = ui.painter();
-    let font = FontId::proportional(15.0);
-    let width = p.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x + 32.0;
+    let font = FontId::proportional(chrome::NOTICE_TEXT);
+    let width = p.layout_no_wrap(n.text.clone(), font.clone(), Color32::WHITE).size().x + 2.0 * chrome::NOTICE_PADDING;
     let r = Rect::from_center_size(
         pos2(canvas.center().x, canvas.top() + chrome::NOTICE_Y),
         vec2(width, chrome::NOTICE_HEIGHT),
     );
-    p.rect_filled(r, chrome::NOTICE_HEIGHT / 2.0, c(theme().background4).gamma_multiply(fade));
-    p.text(r.center(), Align2::CENTER_CENTER, text, font, c(theme().foreground).gamma_multiply(fade));
+    p.rect_filled(r, chrome::NOTICE_RADIUS, c(theme().background0).gamma_multiply(fade));
+    p.text(r.center(), Align2::CENTER_CENTER, &n.text, font, c(theme().foreground).gamma_multiply(fade));
 }
 
 fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools: &tooncraft_core::ToolState) {

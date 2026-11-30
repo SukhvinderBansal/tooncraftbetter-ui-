@@ -2,6 +2,7 @@
 //! and menus do with them, and the Properties panel's cards for a path layer (Corner Radius, Path
 //! Style, Trim), keyed in keyframe mode.
 
+use crate::editor::Step;
 use tooncraft_engine::brush::{LineCap, LineJoin};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::keyframes::{KeyValue, Keyframes};
@@ -349,7 +350,7 @@ impl Editor {
         if !self.can_create_vector_group(index) || self.refuse_layer_edit(index) || self.refuse_row_edit() {
             return false;
         }
-        self.step(|e| {
+        self.step(Step::NewVectorGroup, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let Some(v) = d.layers.get(index).cloned() else { return false };
             let mut names: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
@@ -396,7 +397,7 @@ impl Editor {
             return false;
         }
         let (local, fps) = (self.local_frame().unwrap_or(0), self.fps());
-        self.step(|e| {
+        self.step(Step::NewVectorLayer, |e| {
             let Some(d) = e.current_drawing() else { return false };
             let end = groups::block_end(&d.layers, index);
             let layers = d.layers.clone();
@@ -428,7 +429,7 @@ impl Editor {
     /// each drawing's first frame, inner ones first. One undo step. How many were.
     pub fn convert_vector_groups(&mut self) -> usize {
         let mut made = 0;
-        self.step(|e| {
+        self.step(Step::VectorGroupsConverted, |e| {
             let p = &mut e.project;
             let mut clips: Vec<tooncraft_engine::project::Clip> = std::mem::take(&mut p.scenes);
             let symbols: Vec<tooncraft_engine::project::Clip> = p.symbols.iter().map(|s| s.clip.clone()).collect();
@@ -575,7 +576,7 @@ impl Editor {
         if control == EffectControl::PathCornerRadius {
             let r = value.clamp(0.0, most);
             let picked = self.selected_on(i).to_vec();
-            return self.step_merging(("path corner radius", id), |e| {
+            return self.step_merging(Step::PathStyle, ("path corner radius", id), |e| {
                 let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
                 let all = l.path.as_ref().map(PathArt::points).unwrap_or_default();
                 let points = if picked.is_empty() { all } else { picked };
@@ -596,7 +597,7 @@ impl Editor {
         if control == EffectControl::PathStrokeWidth {
             self.set_path_style(PathStyle { width: v, ..self.path_style() });
         }
-        self.step_merging((merge, id), |e| {
+        self.step_merging(Step::PathStyle, (merge, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             set_value(&keying, l, channel, KeyValue::Float(v))
         })
@@ -606,7 +607,7 @@ impl Editor {
     /// step.
     pub(super) fn choose_path_option(&mut self, control: EffectControl, index: usize) -> bool {
         let Some(i) = self.path_index() else { return false };
-        let done = self.edit_drawing_layer(i, |l| {
+        let done = self.edit_drawing_layer(Step::PathStyle, i, |l| {
             let Some(art) = l.path.as_mut() else { return false };
             let before = art.shape.clone();
             let s = &mut art.shape;
@@ -708,7 +709,7 @@ impl Editor {
         } else {
             PathStyle { filled: shown, ..style }
         });
-        self.step_merging((if stroke { "path stroke" } else { "path fill" }, id), |e| {
+        self.step_merging(Step::PathColour, (if stroke { "path stroke" } else { "path fill" }, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             set_value(&keying, l, channel, value)
         })

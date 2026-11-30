@@ -1,6 +1,7 @@
 //! Text layers in the editor: the text tool's tap putting a new one in, and the Properties panel's
 //! cards for a text layer (Font, Style, Layout, Trim), keyed in keyframe mode.
 
+use crate::editor::Step;
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::keyframes::{KeyValue, Keyframes};
@@ -197,7 +198,7 @@ impl Editor {
         }
         let (w, h) = self.canvas_size();
         let size = (NEW_SIZE_SHARE * w.min(h) as f32).clamp(text::layout::SMALLEST_SIZE, NEW_SIZE_MOST);
-        self.step(|e| {
+        self.step(Step::NewTextLayer, |e| {
             if e.current_drawing_index().is_none() {
                 // made as Add Drawing makes one on an empty frame
                 let drawing = e.project.new_drawing(e.frame, e.drawing_length.max(1));
@@ -309,7 +310,7 @@ impl Editor {
         }
         let v = value.clamp(low, high);
         let keying = self.opacity_keying();
-        self.step_merging((merge, id), |e| {
+        self.step_merging(Step::TextStyle, (merge, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             set_value(&keying, l, channel, KeyValue::Float(v))
         })
@@ -329,7 +330,7 @@ impl Editor {
             EffectControl::TextStyle => styles(&font).into_iter().nth(index).map(|(_, f)| f),
             _ => None,
         };
-        self.edit_drawing_layer(i, |l| {
+        self.edit_drawing_layer(Step::TextStyle, i, |l| {
             let Some(art) = l.text.as_mut() else { return false };
             let before = art.clone();
             match (control, index) {
@@ -393,7 +394,7 @@ impl Editor {
         let keying = self.opacity_keying();
         let (channel, merge) =
             if stroke { (text::STROKE_COLOUR, "stroke color change") } else { (text::COLOUR, "fill color change") };
-        self.step_merging((merge, id), |e| {
+        self.step_merging(Step::TextColour, (merge, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             set_value(&keying, l, channel, value)
         })

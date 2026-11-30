@@ -6,6 +6,7 @@
 //! do: into a selected group at its top, else right above the selected layer, with Settings' Create
 //! Vector Groups in a new open group of their own when there is no group round them.
 
+use crate::editor::Step;
 use std::collections::BTreeMap;
 
 use tooncraft_engine::colour::Rgba;
@@ -206,7 +207,7 @@ impl Editor {
         }
         let density = self.viewport.density.max(1e-3);
         let (colour, view) = (self.colour, self.view);
-        let put = self.step(|e| {
+        let put = self.step(Step::Shape, |e| {
             let Some(at) = e.place_tool_path(PathArt::default()) else { return false };
             // the visible area's middle and a diagonal of the side's length from it, in the space
             // the layer is placed in: the shape's size there and where its middle goes

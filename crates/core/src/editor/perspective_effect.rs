@@ -13,6 +13,7 @@
 //! Picking Perspective mode on a layer without a selection selects its Perspective effect, or asks
 //! whether to add one (or, on a pixel layer, to bend its pixels once instead).
 
+use crate::editor::Step;
 use tooncraft_engine::distort::{CORNERS, Perspective};
 use tooncraft_engine::effects::{EffectKind, perspective};
 use tooncraft_engine::geom::Vec2;
@@ -255,7 +256,7 @@ impl Editor {
         let Some(drag) = self.pf.drag.take() else { return };
         self.xf.guides.clear();
         if drag.moved && self.project != drag.before.project {
-            self.record_step(drag.before);
+            self.record_step(Step::Perspective, drag.before);
             self.merging = None;
         }
         self.changed();

@@ -3,7 +3,7 @@ package io.github.artcraftandroid.tooncraft.ui
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -65,6 +65,8 @@ import io.github.artcraftandroid.tooncraft.core.barSliderGrip
 import io.github.artcraftandroid.tooncraft.core.barSliderKnobX
 import io.github.artcraftandroid.tooncraft.core.barSliderLift
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.Notice
+import io.github.artcraftandroid.tooncraft.core.noticeEase
 import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.editorMenu
@@ -178,8 +180,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         colourWasOpen = popover == Popover.COLOUR
     }
 
-    // a notice from the core (an open area the fill tool found), shown for a moment
-    var notice by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    // a notice from the core (an open area the fill tool found, the step an undo took back),
+    // shown for a moment
+    var notice by remember { mutableStateOf<Pair<Notice, Int>?>(null) }
     // the Help card (the menu's Help), as the projects screen shows it
     var helpOpen by remember { mutableStateOf(false) }
 
@@ -493,7 +496,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         QuickGuideCard(s, vm, w, h)
 
-        notice?.let { (text, count) -> Notice(text, count) { notice = null } }
+        notice?.let { (n, count) -> NoticeBox(n, count) { notice = null } }
 
         when (popover) {
             Popover.MENU -> MenuPopover(s.guideMenu(), w, onPick = { item ->
@@ -1142,23 +1145,31 @@ private fun Crumb(s: Session, vm: CanvasViewModel, path: SymbolPath) {
     }
 }
 
-/** A notice over the top of the canvas, fading out over the core's notice time; [count] tells
- *  one notice from the next of the same words. */
+/** A notice over the top of the canvas: whole for the core's hold time, then fading over its own
+ *  time on the system's ease in and out; [count] tells one notice from the next of the same words. */
 @Composable
-private fun Notice(text: String, count: Int, onGone: () -> Unit) {
+private fun NoticeBox(n: Notice, count: Int, onGone: () -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     val fade = remember(count) { Animatable(1f) }
     LaunchedEffect(count) {
-        fade.animateTo(0f, tween((z.noticeSeconds * 1000f).toInt(), easing = LinearEasing))
+        val c = noticeEase()
+        fade.animateTo(
+            0f,
+            tween(
+                (n.fadeSeconds * 1000f).toInt(),
+                delayMillis = (n.holdSeconds * 1000f).toInt(),
+                easing = CubicBezierEasing(c[0], c[1], c[2], c[3]),
+            ),
+        )
         onGone()
     }
     Box(Modifier.fillMaxWidth().offset(0.dp, (z.topBar + z.noticeY - z.noticeHeight / 2f).dp), contentAlignment = Alignment.TopCenter) {
         Box(
             Modifier.height(z.noticeHeight.dp)
-                .background(rgb(t.background4).copy(alpha = fade.value), RoundedCornerShape((z.noticeHeight / 2f).dp))
-                .padding(horizontal = 16.dp),
+                .background(rgb(t.background0).copy(alpha = fade.value), RoundedCornerShape(z.noticeRadius.dp))
+                .padding(horizontal = z.noticePadding.dp),
             contentAlignment = Alignment.Center,
-        ) { Label(text, 15f, rgb(t.foreground).copy(alpha = fade.value)) }
+        ) { Label(n.text, z.noticeText, rgb(t.foreground).copy(alpha = fade.value)) }
     }
 }

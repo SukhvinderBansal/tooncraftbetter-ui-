@@ -21,6 +21,7 @@ use tooncraft_engine::vector::path::{PathPoint, Subpath};
 
 use super::{Framed, Target, aabb, distorted, flipped, middle};
 use crate::editor::Editor;
+use crate::editor::Step;
 
 /// The fewest selected points the transform tool frames by themselves (fewer: the layer).
 pub const FEWEST_POINTS: usize = 2;
@@ -238,7 +239,7 @@ impl Editor {
         };
         let d = f.parent.then(mirror).then(back);
         let boxed = Transform { position: d.apply(f.was.position), ..flipped(f.was, f.parent, across) };
-        self.step(|e| {
+        self.step(Step::Flip, |e| {
             let changed = e.place_points(&b, boxed, b.distortion);
             e.points_settled(b.layer);
             e.keep_points(boxed);

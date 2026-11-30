@@ -17,6 +17,7 @@ use tooncraft_engine::transform::Transform;
 
 use super::{Framed, Rule, aabb, content_bounds, flipped, middle};
 use crate::editor::Editor;
+use crate::editor::Step;
 
 /// One of the things the box moves: a layer of a row's drawing on the frame, or a group of rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,7 +309,7 @@ impl Editor {
         let d = screen.then(mirror).then(back);
         let boxed = Transform { position: d.apply(f.was.position), ..flipped(f.was, screen, across) };
         let parts = self.xf.multi.as_ref().map(|m| m.parts.clone()).unwrap_or_default();
-        self.step(|e| {
+        self.step(Step::Flip, |e| {
             for p in &parts {
                 e.move_part(*p, d, 0.0, Some(across));
             }

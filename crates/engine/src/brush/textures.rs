@@ -4,6 +4,46 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::{OnceLock, RwLock};
 
+mod stock;
+
+pub use super::{PLAIN_GRAIN, ROUND_SHAPE};
+
+/// The pictures the stock brushes are drawn with (see `stock`), by id.
+pub const SOFT_ROUND: &str = "tooncraft.texture.shape.soft_round";
+pub const FIRM_ROUND: &str = "tooncraft.texture.shape.firm_round";
+pub const FULL: &str = "tooncraft.texture.shape.full";
+pub const PIXEL: &str = "tooncraft.texture.shape.pixel";
+pub const PIXEL_DISC: &str = "tooncraft.texture.shape.pixel_disc";
+pub const CHALK_SCRUB: &str = "tooncraft.texture.shape.chalk_scrub";
+pub const CHALK_HAZE: &str = "tooncraft.texture.shape.chalk_haze";
+pub const DABBED_STICK: &str = "tooncraft.texture.shape.dabbed_stick";
+pub const WAX_STICK: &str = "tooncraft.texture.shape.wax_stick";
+pub const WAX_BLOB: &str = "tooncraft.texture.shape.wax_blob";
+pub const DRY_SCRUB: &str = "tooncraft.texture.shape.dry_scrub";
+pub const BRISTLE_ROWS: &str = "tooncraft.texture.shape.bristle_rows";
+pub const SWIRL: &str = "tooncraft.texture.shape.swirl";
+pub const PEBBLE: &str = "tooncraft.texture.shape.pebble";
+pub const WIDE_WASH: &str = "tooncraft.texture.shape.wide_wash";
+pub const WASH_BLOB: &str = "tooncraft.texture.shape.wash_blob";
+pub const WASH_PATCH: &str = "tooncraft.texture.shape.wash_patch";
+pub const SCRIBBLE_BALL: &str = "tooncraft.texture.shape.scribble_ball";
+pub const FINE_NOISE: &str = "tooncraft.texture.grain.fine_noise";
+pub const DARK_SPECKLE: &str = "tooncraft.texture.grain.dark_speckle";
+pub const SKETCH_PAPER: &str = "tooncraft.texture.grain.sketch_paper";
+pub const FIBRE_MAT: &str = "tooncraft.texture.grain.fibre_mat";
+pub const FLAKES: &str = "tooncraft.texture.grain.flakes";
+pub const COLD_PRESS: &str = "tooncraft.texture.grain.cold_press";
+pub const RAG_PAPER: &str = "tooncraft.texture.grain.rag_paper";
+pub const MOTTLED_PAPER: &str = "tooncraft.texture.grain.mottled_paper";
+pub const FINE_WEAVE: &str = "tooncraft.texture.grain.fine_weave";
+pub const BASKET_WEAVE: &str = "tooncraft.texture.grain.basket_weave";
+pub const GAUZE: &str = "tooncraft.texture.grain.gauze";
+pub const CHECKER: &str = "tooncraft.texture.grain.checker";
+pub const PLUS: &str = "tooncraft.texture.grain.plus";
+pub const DOT_GRID: &str = "tooncraft.texture.grain.dot_grid";
+pub const COLUMNS: &str = "tooncraft.texture.grain.columns";
+pub const ROWS: &str = "tooncraft.texture.grain.rows";
+
 /// What a picture is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureKind {
@@ -11,7 +51,8 @@ pub enum TextureKind {
     Grain,
 }
 
-/// Every picture's side, pixels (the plain grain is a single white pixel).
+/// Our first pictures' side, pixels (the plain grain is a single white pixel; the stock brushes'
+/// pictures have sides of their own).
 pub const SIDE: usize = 256;
 
 /// A shape or grain picture.
@@ -71,15 +112,19 @@ impl BrushTexture {
     pub fn sample(&self, u: f32, v: f32) -> f32 {
         let px = self.pixels();
         let n = self.side().max(1);
-        if n == 1 {
+        let wrap = self.kind == TextureKind::Grain;
+        if n == 1 && wrap {
             return px.first().map_or(1.0, |p| f32::from(*p) / 255.0);
         }
         if !(u.is_finite() && v.is_finite()) {
             return 0.0;
         }
-        let wrap = self.kind == TextureKind::Grain;
         if !wrap && (!(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v)) {
             return 0.0;
+        }
+        if n == 1 {
+            // a one-pixel shape paints its square, and nothing past it
+            return px.first().map_or(1.0, |p| f32::from(*p) / 255.0);
         }
         let (x, y) = (u * n as f32 - 0.5, v * n as f32 - 0.5);
         let (x0, y0) = (x.floor(), y.floor());
@@ -97,9 +142,9 @@ impl BrushTexture {
     }
 }
 
-static TEXTURES: [BrushTexture; 21] = [
+static TEXTURES: [BrushTexture; 54] = [
     BrushTexture::new(super::ROUND_SHAPE, "Hard Round", TextureKind::Shape, hard_round),
-    BrushTexture::new("tooncraft.texture.shape.soft_round", "Soft Round", TextureKind::Shape, soft_round),
+    BrushTexture::new(SOFT_ROUND, "Soft Round", TextureKind::Shape, soft_round),
     BrushTexture::new("tooncraft.texture.shape.mist", "Mist", TextureKind::Shape, mist),
     BrushTexture::new("tooncraft.texture.shape.chalk", "Chalk", TextureKind::Shape, chalk),
     BrushTexture::new("tooncraft.texture.shape.charcoal", "Charcoal Block", TextureKind::Shape, charcoal),
@@ -110,6 +155,23 @@ static TEXTURES: [BrushTexture; 21] = [
     BrushTexture::new("tooncraft.texture.shape.square", "Square", TextureKind::Shape, square),
     BrushTexture::new("tooncraft.texture.shape.leaf", "Leaf", TextureKind::Shape, leaf),
     BrushTexture::new("tooncraft.texture.shape.star", "Star", TextureKind::Shape, star),
+    BrushTexture::new(FIRM_ROUND, "Firm Round", TextureKind::Shape, stock::firm_round),
+    BrushTexture::new(FULL, "Full", TextureKind::Shape, stock::full),
+    BrushTexture::new(PIXEL, "Single Pixel", TextureKind::Shape, stock::pixel),
+    BrushTexture::new(PIXEL_DISC, "Pixel Disc", TextureKind::Shape, stock::pixel_disc),
+    BrushTexture::new(CHALK_SCRUB, "Chalk Scrub", TextureKind::Shape, stock::chalk_scrub),
+    BrushTexture::new(CHALK_HAZE, "Chalk Haze", TextureKind::Shape, stock::chalk_haze),
+    BrushTexture::new(DABBED_STICK, "Dabbed Stick", TextureKind::Shape, stock::dabbed_stick),
+    BrushTexture::new(WAX_STICK, "Wax Stick", TextureKind::Shape, stock::wax_stick),
+    BrushTexture::new(WAX_BLOB, "Wax Blob", TextureKind::Shape, stock::wax_blob),
+    BrushTexture::new(DRY_SCRUB, "Dry Scrub", TextureKind::Shape, stock::dry_scrub),
+    BrushTexture::new(BRISTLE_ROWS, "Bristle Rows", TextureKind::Shape, stock::bristle_rows),
+    BrushTexture::new(SWIRL, "Swirl", TextureKind::Shape, stock::swirl),
+    BrushTexture::new(PEBBLE, "Pebbles", TextureKind::Shape, stock::pebble),
+    BrushTexture::new(WIDE_WASH, "Wide Wash", TextureKind::Shape, stock::wide_wash),
+    BrushTexture::new(WASH_BLOB, "Wash Blob", TextureKind::Shape, stock::wash_blob),
+    BrushTexture::new(WASH_PATCH, "Wash Patch", TextureKind::Shape, stock::wash_patch),
+    BrushTexture::new(SCRIBBLE_BALL, "Scribble Ball", TextureKind::Shape, stock::scribble_ball),
     BrushTexture::new(super::PLAIN_GRAIN, "Plain", TextureKind::Grain, plain),
     BrushTexture::new("tooncraft.texture.grain.paper", "Paper", TextureKind::Grain, paper),
     BrushTexture::new("tooncraft.texture.grain.canvas", "Woven", TextureKind::Grain, woven),
@@ -119,6 +181,22 @@ static TEXTURES: [BrushTexture; 21] = [
     BrushTexture::new("tooncraft.texture.grain.hatching", "Hatching", TextureKind::Grain, hatching),
     BrushTexture::new("tooncraft.texture.grain.stipple", "Stipple", TextureKind::Grain, stipple),
     BrushTexture::new("tooncraft.texture.grain.clouds", "Clouds", TextureKind::Grain, clouds),
+    BrushTexture::new(FINE_NOISE, "Fine Noise", TextureKind::Grain, stock::fine_noise),
+    BrushTexture::new(DARK_SPECKLE, "Dark Speckle", TextureKind::Grain, stock::dark_speckle),
+    BrushTexture::new(SKETCH_PAPER, "Sketch Paper", TextureKind::Grain, stock::sketch_paper),
+    BrushTexture::new(FIBRE_MAT, "Fibre Mat", TextureKind::Grain, stock::fibre_mat),
+    BrushTexture::new(FLAKES, "Flakes", TextureKind::Grain, stock::flakes),
+    BrushTexture::new(COLD_PRESS, "Cold Press", TextureKind::Grain, stock::cold_press),
+    BrushTexture::new(RAG_PAPER, "Rag Paper", TextureKind::Grain, stock::rag_paper),
+    BrushTexture::new(MOTTLED_PAPER, "Mottled Paper", TextureKind::Grain, stock::mottled_paper),
+    BrushTexture::new(FINE_WEAVE, "Fine Weave", TextureKind::Grain, stock::fine_weave),
+    BrushTexture::new(BASKET_WEAVE, "Basket Weave", TextureKind::Grain, stock::basket_weave),
+    BrushTexture::new(GAUZE, "Gauze", TextureKind::Grain, stock::gauze),
+    BrushTexture::new(CHECKER, "Checker", TextureKind::Grain, stock::checker),
+    BrushTexture::new(PLUS, "Plus", TextureKind::Grain, stock::plus),
+    BrushTexture::new(DOT_GRID, "Dot Grid", TextureKind::Grain, stock::dot_grid),
+    BrushTexture::new(COLUMNS, "Columns", TextureKind::Grain, stock::columns),
+    BrushTexture::new(ROWS, "Rows", TextureKind::Grain, stock::rows),
 ];
 
 /// The pictures taken in from other files (an imported brush's shape), added while the app runs
@@ -694,15 +772,174 @@ mod tests {
         for t in all() {
             assert!(ids.insert(t.id), "{} twice", t.id);
             let n = t.side();
-            assert!(n == 1 || n == SIDE, "{}", t.id);
+            assert!([1, 2, 4, 14, SIDE, 512, 1024].contains(&n), "{}: {n}", t.id);
             assert_eq!(t.pixels().len(), n * n);
-            // something to paint, and (for shapes) clear at the corners
+            // something to paint, and (for shapes but the whole square's) clear at the corners
             assert!(t.pixels().iter().any(|p| *p > 128), "{}", t.id);
-            if t.kind == TextureKind::Shape {
+            if t.kind == TextureKind::Shape && ![FULL, PIXEL].contains(&t.id) {
                 assert!(t.sample(0.01, 0.01) < 0.05, "{}", t.id);
             }
         }
-        assert_eq!(all().iter().filter(|t| t.kind == TextureKind::Shape).count(), 12);
+        assert_eq!(all().iter().filter(|t| t.kind == TextureKind::Shape).count(), 29);
+        assert_eq!(all().iter().filter(|t| t.kind == TextureKind::Grain).count(), 25);
+    }
+
+    /// The share of `t`'s pixels over half way, and its mean and spread (0..255).
+    fn tone(t: &BrushTexture) -> (f32, f32, f32) {
+        let px = t.pixels();
+        let n = px.len() as f32;
+        let over = px.iter().filter(|p| **p > 128).count() as f32 / n;
+        let mean = px.iter().map(|p| f32::from(*p)).sum::<f32>() / n;
+        let spread = (px.iter().map(|p| (f32::from(*p) - mean).powi(2)).sum::<f32>() / n).sqrt();
+        (over, mean, spread)
+    }
+
+    #[test]
+    fn the_stock_grains_have_their_size_tone_and_spread_and_repeat_seamlessly() {
+        // (id, side, mean, spread)
+        let grains = [
+            (FINE_NOISE, 512, 127.5, 31.65),
+            (DARK_SPECKLE, 512, 38.1, 20.2),
+            (SKETCH_PAPER, 1024, 98.7, 15.3),
+            (FIBRE_MAT, 1024, 116.9, 17.5),
+            (FLAKES, 1024, 107.0, 26.7),
+            (COLD_PRESS, 1024, 159.9, 4.74),
+            (RAG_PAPER, 1024, 156.0, 6.44),
+            (MOTTLED_PAPER, 1024, 156.9, 9.76),
+            (FINE_WEAVE, 1024, 125.4, 13.8),
+            (BASKET_WEAVE, 1024, 113.6, 44.9),
+            (GAUZE, 1024, 113.0, 18.7),
+        ];
+        for (id, side, mean, spread) in grains {
+            let t = find(id).unwrap();
+            assert_eq!((t.kind, t.side(), t.tile()), (TextureKind::Grain, side, side), "{id}");
+            let (_, m, s) = tone(t);
+            assert!((m - mean).abs() < 2.0 && (s - spread).abs() < spread * 0.12 + 1.0, "{id}: {m} {s}");
+            // across the seam (last column to first, last row to first) no more change than between
+            // any neighbours inside (a weave's threads meet at the seam as they do inside)
+            let px = t.pixels();
+            let at = |i: usize, j: usize| f32::from(px[(j % side) * side + i % side]);
+            let step = |a: usize, b: usize, across: bool| -> f32 {
+                (0..side)
+                    .map(|k| if across { (at(a, k) - at(b, k)).abs() } else { (at(k, a) - at(k, b)).abs() })
+                    .sum::<f32>()
+                    / side as f32
+            };
+            for across in [true, false] {
+                let inside = (0..side - 1).map(|k| step(k, k + 1, across)).fold(0.0f32, f32::max);
+                let seam = step(side - 1, 0, across);
+                assert!(seam <= inside * 1.02 + 0.5, "{id}: seam {seam} against {inside}");
+            }
+        }
+        // the dither patterns: one picture pixel a canvas pixel, all or nothing
+        for (id, side, on) in [(CHECKER, 2, 2), (PLUS, 4, 5), (DOT_GRID, 2, 1), (COLUMNS, 2, 2), (ROWS, 2, 2)] {
+            let t = find(id).unwrap();
+            assert_eq!(t.side(), side, "{id}");
+            assert_eq!(t.pixels().iter().filter(|p| **p == 255).count(), on, "{id}");
+            assert!(t.pixels().iter().all(|p| *p == 0 || *p == 255), "{id}");
+            for j in 0..side * 3 {
+                for i in 0..side * 3 {
+                    let v = t.sample((i as f32 + 0.5) / side as f32, (j as f32 + 0.5) / side as f32);
+                    assert!(v == 0.0 || v == 1.0, "{id} at {i}, {j}: {v}");
+                    assert_eq!(v, f32::from(t.pixels()[(j % side) * side + i % side]) / 255.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stock_shapes_cover_their_share_in_their_proportions() {
+        // (id, the stamp's width and height as shares of the square, share painted of that box,
+        // mean grey there)
+        let shapes = [
+            (CHALK_SCRUB, (0.893, 1.0), 0.3233, 79.3),
+            (CHALK_HAZE, (1.0, 0.941), 0.1724, 44.7),
+            (DABBED_STICK, (1.0, 1.0), 0.2348, 58.7),
+            (WAX_STICK, (0.479, 1.0), 0.4466, 104.5),
+            (WAX_BLOB, (0.897, 1.0), 0.4669, 116.2),
+            (DRY_SCRUB, (1.0, 1.0), 0.0974, 24.9),
+            (BRISTLE_ROWS, (1.0, 0.882), 0.4167, 84.6),
+            (SWIRL, (1.0, 1.0), 0.393, 92.0),
+            (PEBBLE, (0.9, 1.0), 0.1936, 45.6),
+            (WIDE_WASH, (1.0, 0.658), 0.6835, 147.5),
+            (WASH_BLOB, (1.0, 0.633), 0.6151, 121.4),
+            (WASH_PATCH, (1.0, 0.711), 0.6738, 148.0),
+            (SCRIBBLE_BALL, (1.0, 0.977), 0.4367, 99.0),
+        ];
+        for (id, (w, h), share, mean) in shapes {
+            let t = find(id).unwrap();
+            assert_eq!((t.kind, t.side()), (TextureKind::Shape, 512), "{id}");
+            let (over, m, _) = tone(t);
+            assert!((over - share * w * h).abs() < 0.02, "{id}: {over} against {}", share * w * h);
+            assert!((m - mean * w * h).abs() < 3.0, "{id}: {m} against {}", mean * w * h);
+            // nothing past its box
+            let px = t.pixels();
+            for (j, row) in px.chunks(512).enumerate() {
+                for (i, p) in row.iter().enumerate() {
+                    let (x, y) = ((i as f32 + 0.5) / 512.0, (j as f32 + 0.5) / 512.0);
+                    if (x - 0.5).abs() > w / 2.0 + 0.01 || (y - 0.5).abs() > h / 2.0 + 0.06 {
+                        assert_eq!(*p, 0, "{id} at {i}, {j}");
+                    }
+                }
+            }
+        }
+        // the rounds: the firm one solid to 40 % of its radius, then fading out to its edge
+        let firm = find(FIRM_ROUND).unwrap();
+        assert!(firm.sample(0.5, 0.5) > 0.99 && firm.sample(0.5 + 0.19, 0.5) > 0.98);
+        assert!((firm.sample(0.5 + 0.35, 0.5) - 0.5).abs() < 0.03);
+        assert!(firm.sample(0.999, 0.5) < 0.01);
+        // the whole square's, and the pixel disc inscribed in 14 pixels
+        assert!(find(FULL).unwrap().pixels().iter().all(|p| *p == 255));
+        let disc = find(PIXEL_DISC).unwrap();
+        assert_eq!(disc.pixels().iter().filter(|p| **p == 255).count(), 156);
+        assert!(disc.pixels().iter().all(|p| *p == 0 || *p == 255));
+    }
+
+    /// Writes each of our pictures as a grey PGM file into the folder `TEXTURES_OUT` names, to look
+    /// at them: `TEXTURES_OUT=dir cargo test -p tooncraft-engine --lib write_pictures -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_pictures() {
+        let Ok(dir) = std::env::var("TEXTURES_OUT") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for t in all() {
+            let n = t.side();
+            let mut out = format!("P5 {n} {n} 255 ").into_bytes();
+            out.extend_from_slice(t.pixels());
+            std::fs::write(std::path::Path::new(&dir).join(format!("{}.pgm", t.id)), out).unwrap();
+        }
+    }
+
+    /// Each stock picture is drawn the first time a brush needs it (a stroke, a preview): how long
+    /// that takes, each and all, in this build (`--nocapture` prints them).
+    #[test]
+    fn the_stock_pictures_draw_in_good_time() {
+        let mut total = 0.0;
+        let mut slowest = (0.0, "");
+        for t in all() {
+            let started = std::time::Instant::now();
+            let px = (t.make)();
+            let took = started.elapsed().as_secs_f64();
+            assert_eq!(px.len(), t.pixels().len(), "{}", t.id);
+            total += took;
+            if took > slowest.0 {
+                slowest = (took, t.id);
+            }
+            println!("{:>8.1} ms  {}", took * 1000.0, t.id);
+        }
+        println!("all {:.2} s, the slowest {} ({:.0} ms)", total, slowest.1, slowest.0 * 1000.0);
+        // generous for a loaded machine: none a second and a half, all ten seconds
+        assert!(slowest.0 < 1.5 && total < 10.0, "{total} s, {slowest:?}");
+    }
+
+    #[test]
+    fn a_one_pixel_shape_paints_its_square_and_nothing_past_it() {
+        let px = find(PIXEL).unwrap();
+        assert_eq!((px.kind, px.side()), (TextureKind::Shape, 1));
+        assert_eq!((px.sample(0.5, 0.5), px.sample(0.0, 1.0), px.sample(0.99, 0.01)), (1.0, 1.0, 1.0));
+        assert_eq!((px.sample(1.01, 0.5), px.sample(0.5, -0.01), px.sample(f32::NAN, 0.5)), (0.0, 0.0, 0.0));
+        // a one-pixel grain still covers everything
+        assert_eq!(find_or_default(PLAIN_GRAIN, TextureKind::Grain).sample(7.5, -3.0), 1.0);
     }
 
     #[test]

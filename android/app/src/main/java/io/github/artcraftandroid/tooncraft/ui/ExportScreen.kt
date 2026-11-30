@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.os.Build
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -185,6 +184,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     }
 
     BackHandler {
+        s.noteBack("Back")
         when {
             job != null -> cancel()
             saving -> Unit
@@ -246,7 +246,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                     if (failed == null) {
                         made = null
                     } else {
-                        Log.e(k.TAG, "saving the export", failed)
+                        io.github.artcraftandroid.tooncraft.RunLog.failed("saving the export", failed)
                         alert = Triple("Export", failed.message ?: failed.toString(), listOf("OK" to false))
                     }
                 }
@@ -323,7 +323,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                 }.onFailure { e ->
                     s.exportCancel()
                     if (e !is ExportException.Cancelled) {
-                        Log.e(k.TAG, "exporting", e)
+                        io.github.artcraftandroid.tooncraft.RunLog.failed("exporting", e)
                         val text = if (e is ExportException) exportErrorText(e) else (e.message ?: e.toString())
                         io.github.artcraftandroid.tooncraft.core.logLine(io.github.artcraftandroid.tooncraft.core.LogLevel.ERROR, "export", "failed: $text")
                         alert = Triple("Export", text, listOf("OK" to false))

@@ -205,6 +205,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         }
     }
     BackHandler(enabled = view.inFolder && !sheet) {
+        vm.session.noteBack("Back")
         lib.back()
         vm.changed()
     }

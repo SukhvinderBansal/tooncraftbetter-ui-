@@ -204,7 +204,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
             s.importBrushes(bytes, displayName(context, uri))
         } catch (e: Exception) {
-            android.util.Log.e("ToonCraft", "importing brushes", e)
+            io.github.artcraftandroid.tooncraft.RunLog.failed("importing brushes", e)
             message = "The brushes couldn't be imported: ${e.message}"
         }
         vm.changed()
@@ -498,7 +498,7 @@ private fun shareFile(file: SharedFile?, context: android.content.Context) {
         send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(android.content.Intent.createChooser(send, null))
     } catch (e: Exception) {
-        android.util.Log.e("ToonCraft", "sharing brushes", e)
+        io.github.artcraftandroid.tooncraft.RunLog.failed("sharing brushes", e)
     }
 }
 
@@ -847,7 +847,7 @@ private fun shareBrush(s: Session, context: android.content.Context) {
         send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(android.content.Intent.createChooser(send, null))
     } catch (e: Exception) {
-        android.util.Log.e("ToonCraft", "sharing the brush", e)
+        io.github.artcraftandroid.tooncraft.RunLog.failed("sharing the brush", e)
     }
 }
 

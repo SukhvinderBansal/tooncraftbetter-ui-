@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -155,6 +156,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     // the system's Back: an open popover closes, else the editor goes back to the projects (the
     // project saved) rather than leaving the app (the sheets over the editor take it first)
     BackHandler {
+        s.noteBack("Back")
         if (popover != null) popover = null else vm.toProjects()
         vm.changed()
     }
@@ -180,6 +182,24 @@ fun EditorScreen(vm: CanvasViewModel) {
     var notice by remember { mutableStateOf<Pair<String, Int>?>(null) }
     // the Help card (the menu's Help), as the projects screen shows it
     var helpOpen by remember { mutableStateOf(false) }
+
+    // what shows open, told to the log (the core tells what changed); nothing once the editor goes
+    LaunchedEffect(popover, layersOpen, propertiesOpen, helpOpen, vm.settingsTab, vm.exporting, vm.clipLibrary, vm.helpPage, vm.helpAsking, vm.saveTrouble, fullscreen) {
+        s.interfaceShown(listOfNotNull(
+            popover?.name,
+            "layers panel".takeIf { layersOpen },
+            "properties panel".takeIf { propertiesOpen },
+            "help card".takeIf { helpOpen },
+            vm.settingsTab?.let { "settings ${it.name}" },
+            "export page".takeIf { vm.exporting },
+            "library".takeIf { vm.clipLibrary },
+            vm.helpPage?.let { "help page $it" },
+            "review question".takeIf { vm.helpAsking },
+            "save trouble alert".takeIf { vm.saveTrouble != null },
+            "full screen".takeIf { fullscreen },
+        ))
+    }
+    DisposableEffect(s) { onDispose { s.interfaceShown(emptyList()) } }
     LaunchedEffect(version) {
         s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
     }

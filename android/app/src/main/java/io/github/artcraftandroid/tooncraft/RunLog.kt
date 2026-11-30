@@ -15,6 +15,7 @@ import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.RunExit
 import io.github.artcraftandroid.tooncraft.core.logCrash
 import io.github.artcraftandroid.tooncraft.core.logLine
+import io.github.artcraftandroid.tooncraft.core.logNote
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -25,6 +26,16 @@ import java.io.InputStream
  * system says the last runs ended, with the trace it kept of one that stopped answering.
  */
 object RunLog {
+    /**
+     * A failure for the log's file as well as the system's log, bounded for each [what] (the core's
+     * notes): what was being done (never a file's name), the exception's kind and message, and the
+     * first frames of where it was thrown.
+     */
+    fun failed(what: String, e: Throwable, level: LogLevel = LogLevel.ERROR) {
+        val frames = e.stackTrace.take(4).joinToString("") { "\n    at $it" }
+        runCatching { logNote(level, what, "${e.javaClass.simpleName}: ${e.message}$frames") }
+    }
+
     /** How many of the last runs' ends are told. */
     private const val RUNS = 5
 

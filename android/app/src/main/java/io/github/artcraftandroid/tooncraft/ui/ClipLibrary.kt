@@ -139,7 +139,7 @@ internal fun readPicked(context: Context, uris: List<Uri>): Pair<List<ImportFile
             val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
             files.add(ImportFile(name, bytes))
         } catch (e: Exception) {
-            android.util.Log.e("ToonCraft", "reading $name", e)
+            io.github.artcraftandroid.tooncraft.RunLog.failed("reading a picked file", e)
             failed.add("$name: ${e.message}")
         }
     }
@@ -205,6 +205,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
         }
     }
     BackHandler {
+        s.noteBack("Back")
         when {
             form != null -> form = null
             popover != null -> popover = null

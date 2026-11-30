@@ -17,13 +17,11 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ImportPath
-import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.ProjectsImportReport
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
-import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.core.projectsImportEndings
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.copyPicked
@@ -265,8 +263,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 // never the app taken down by a file: what went wrong is told and logged, and the
                 // project isn't one to open again next time
-                Log.e(TAG, "opening $path", e)
-                if (e !is FileException) logLine(LogLevel.ERROR, "open", "opening ${File(path).name} failed: $e")
+                // (the core logs a file's failure itself, the file said by its kind alone)
+                if (e !is FileException) io.github.artcraftandroid.tooncraft.RunLog.failed("opening a project", e)
                 library.closed()
                 message = "The project couldn't be opened: ${e.message ?: e.javaClass.simpleName}"
                 showingProjects = true
@@ -313,6 +311,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A save of the open project failed (on the saver's thread): the alert, if the core says to tell it. */
     private fun saveFailed() {
+        io.github.artcraftandroid.tooncraft.DeviceWatch.storage(getApplication<android.app.Application>(), "as a save failed")
         val told = session.saveTrouble() ?: return
         main.post {
             saveTrouble = told
@@ -486,7 +485,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 File(f.path).copyTo(copy, overwrite = true)
                 uris.add(FileProvider.getUriForFile(context, context.packageName + ".files", copy))
             } catch (e: Exception) {
-                Log.e(TAG, "exporting ${f.path}", e)
+                io.github.artcraftandroid.tooncraft.RunLog.failed("exporting a file", e)
                 message = "${f.fileName} couldn't be exported: ${e.message}"
             }
         }

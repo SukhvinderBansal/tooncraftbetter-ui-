@@ -45,7 +45,7 @@ class VideoServices : VideoDecoder {
             r.release()
         }
     } catch (e: Exception) {
-        android.util.Log.w("ToonCraft", "reading a movie", e)
+        io.github.artcraftandroid.tooncraft.RunLog.failed("reading a movie", e, io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING)
         null
     }
 
@@ -75,7 +75,7 @@ class VideoServices : VideoDecoder {
         val frame = r.getFrameAtTime((seconds.coerceAtLeast(0.0) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
         frame?.let { pixelsOf(it) }
     } catch (e: Exception) {
-        android.util.Log.w("ToonCraft", "decoding a movie's picture", e)
+        io.github.artcraftandroid.tooncraft.RunLog.failed("decoding a movie's picture", e, io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING)
         null
     }
 

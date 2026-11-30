@@ -154,7 +154,7 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
                 s.importPalette(bytes)
             } catch (e: Exception) {
-                android.util.Log.e("ToonCraft", "importing a palette", e)
+                io.github.artcraftandroid.tooncraft.RunLog.failed("importing a palette", e)
                 message = "The palette couldn't be imported: ${e.message}"
             }
         }
@@ -777,6 +777,6 @@ private fun sharePalette(s: Session, palette: UInt, context: Context) {
         send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(android.content.Intent.createChooser(send, null))
     } catch (e: Exception) {
-        android.util.Log.e("ToonCraft", "sharing the palette", e)
+        io.github.artcraftandroid.tooncraft.RunLog.failed("sharing the palette", e)
     }
 }

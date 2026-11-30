@@ -187,6 +187,7 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
         }
     }
     BackHandler {
+        s.noteBack("Back")
         when {
             s.settingsRecording() != null -> {
                 s.settingsStopRecording()

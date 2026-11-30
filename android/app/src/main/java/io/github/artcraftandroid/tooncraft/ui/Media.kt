@@ -104,7 +104,7 @@ fun copyPicked(context: android.content.Context, uris: List<android.net.Uri>): L
                 ?: return@mapIndexedNotNull null
             ImportPath(name, copy.absolutePath)
         } catch (e: Exception) {
-            android.util.Log.e("ToonCraft", "copying a picked file", e)
+            io.github.artcraftandroid.tooncraft.RunLog.failed("copying a picked file", e)
             null
         }
     }

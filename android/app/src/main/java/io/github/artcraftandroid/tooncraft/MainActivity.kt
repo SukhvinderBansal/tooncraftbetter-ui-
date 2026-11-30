@@ -156,6 +156,10 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) openShared(intent)
         // laid out left to right in every language: a right-to-left one would mirror the bars; at
         // the interface's size (Settings › Appearance › Interface Size)
+        // a frame of the interface that took long goes in the log with where its time went; the
+        // tablet's heat, battery saver, input devices, display and free space as they change
+        FrameWatch.watch(window) { ms, parts -> model.session.noteInterfaceFrame(ms, parts) }
+        DeviceWatch.start(this)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 InterfaceSized(model) {
@@ -185,6 +189,8 @@ class MainActivity : ComponentActivity() {
 
     /** The app closes (not the screen made again for a change): the log's last line says so. */
     override fun onDestroy() {
+        FrameWatch.stop(window)
+        DeviceWatch.stop(this)
         if (isFinishing && logStarted) {
             logAppClosed()
             logClosed = true
@@ -199,6 +205,17 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Opened again with a file (the app was already running): it is taken in as at a start. */
+    /** Turned, resized or moved between windows: the log is told of the display as it is now. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.decorView.post { DeviceWatch.display(this) }
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        window.decorView.post { DeviceWatch.display(this) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

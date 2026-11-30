@@ -124,14 +124,11 @@ pub struct UiState {
     pub renaming: Option<(usize, String)>,
     /// The layers' thumbnails: by layer, the version made, and the texture.
     pub layer_thumbs: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
-    /// The pictures along drawings' cells: by drawing and its frame, the version made and the
-    /// texture (none: nothing shows there).
-    pub thumbs: std::collections::HashMap<(u64, u32), (u64, Option<egui::TextureHandle>)>,
+    /// The pictures along drawings' and groups of rows' cells, made away from this thread (see
+    /// [`crate::timeline::Pictures`]).
+    pub thumbs: crate::timeline::Pictures,
     /// The paper under a drawing's first picture: two by two squares, repeated.
     pub checker_tile: Option<egui::TextureHandle>,
-    /// The pictures along groups of rows' cells: by group and frame, the version made and the
-    /// texture (none: nothing shows there).
-    pub group_thumbs: std::collections::HashMap<(u64, u32), (u64, Option<egui::TextureHandle>)>,
     /// The pixels per point the pictures above were made at (another interface size makes them
     /// again, sharp at its pixels).
     pub pictures_ppp: f32,
@@ -431,7 +428,6 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         state.pictures_ppp = ppp;
         state.layer_thumbs.clear();
         state.thumbs.clear();
-        state.group_thumbs.clear();
         state.brushes.forget_previews();
     }
     // what shows open, told to the log

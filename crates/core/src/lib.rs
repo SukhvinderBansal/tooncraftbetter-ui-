@@ -53,6 +53,7 @@ mod movie_encoder;
 pub mod page_flip;
 pub mod palettes;
 mod path_api;
+pub mod pictures;
 pub mod projects;
 mod projects_import;
 pub mod psd_import;
@@ -905,6 +906,9 @@ pub(crate) struct Shared {
     /// the last save packed, and the file they went to (the next save of it packs again only what
     /// was painted since).
     pub(crate) saving: Mutex<Option<(std::path::PathBuf, projfile::Packs)>>,
+    /// The timeline's pictures asked for and made (see [`pictures`]), and the worker's wake-up.
+    pub(crate) pictures: Mutex<pictures::Pictures>,
+    pub(crate) pictures_wake: Condvar,
     /// The slow frames seen (for the log).
     pub(crate) slow: Mutex<SlowFrames>,
     /// The open of a project whose frame was last drawn (see [`State::opens`]).
@@ -1507,6 +1511,8 @@ impl Session {
                 wake: Condvar::new(),
                 started: Instant::now(),
                 saving: Mutex::new(None),
+                pictures: Mutex::new(pictures::Pictures::default()),
+                pictures_wake: Condvar::new(),
                 slow: Mutex::new(SlowFrames::default()),
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
                 shown: Mutex::new(applog::interface::Shown::default()),

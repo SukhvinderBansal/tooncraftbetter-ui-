@@ -5,6 +5,7 @@
 use crate::ui::theme;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome;
+use tooncraft_core::pictures::PictureKey;
 use tooncraft_core::{LayerList, Session, TimelineInfo};
 
 use crate::icons::Icon;
@@ -826,17 +827,67 @@ fn group_pictures(
     let version = row.group_version;
     let strip = session.group_strip(row.index, fw);
     strip_pictures(p, cell, &strip, |frame| {
-        let key = (row.id, frame);
-        match state.group_thumbs.get(&key) {
-            Some((made, t)) if *made == version => t.clone(),
-            _ => {
-                let name = format!("group {} {frame}", row.id);
-                let t = session.group_picture(row.index, frame).map(|t| picture_texture(ui, name, &t));
-                state.group_thumbs.insert(key, (version, t.clone()));
-                t
+        state.thumbs.picture(ui, session, PictureKey::Group { row: row.index, frame }, version)
+    });
+}
+
+/// The timeline's pictures: the core makes them away from this thread (asked for as a cell lacks
+/// its picture, the one it had shown meanwhile); kept by what they show, the least recently drawn
+/// let go past the core's bound.
+#[derive(Default)]
+pub struct Pictures {
+    kept: std::collections::HashMap<PictureKey, (u64, Option<egui::TextureHandle>, u64)>,
+    /// Counts the pictures looked up (when each was last drawn).
+    clock: u64,
+}
+
+impl Pictures {
+    /// Picture `key` at `version` if it has it; else it is asked for, and the one it had (an older
+    /// version) shows meanwhile.
+    fn picture(&mut self, ui: &Ui, session: &Session, key: PictureKey, version: u64) -> Option<egui::TextureHandle> {
+        self.take(ui, session);
+        self.clock += 1;
+        let clock = self.clock;
+        match self.kept.get_mut(&key) {
+            Some((made, t, used)) => {
+                *used = clock;
+                if *made != version {
+                    session.want_picture(key, version);
+                }
+                t.clone()
+            }
+            None => {
+                session.want_picture(key, version);
+                None
             }
         }
-    });
+    }
+
+    /// Keeps the pictures the core made since last time; draws again while more are coming.
+    fn take(&mut self, ui: &Ui, session: &Session) {
+        for m in session.take_pictures() {
+            let name = format!("{:?} {}", m.key, m.version);
+            let t = m.picture.as_ref().map(|t| picture_texture(ui, name, t));
+            self.clock += 1;
+            self.kept.insert(m.key, (m.version, t, self.clock));
+        }
+        let most = tooncraft_core::pictures::KEPT_PICTURES as usize;
+        if self.kept.len() > most {
+            // the least recently drawn quarter goes
+            let mut used: Vec<u64> = self.kept.values().map(|(_, _, u)| *u).collect();
+            used.sort_unstable();
+            let cut = used.get(self.kept.len() - most + most / 4).copied().unwrap_or(0);
+            self.kept.retain(|_, (_, _, u)| *u > cut);
+        }
+        if session.pictures_pending() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// Lets every picture go (the screen's scale changed).
+    pub fn clear(&mut self) {
+        self.kept.clear();
+    }
 }
 
 /// A picture from the core as a texture.
@@ -894,16 +945,7 @@ fn drawing_cell(
     let first = strip.first().map_or(fw - 1.0, |s| s.width).min(whole.width());
     cell_paper(ui, state, p, Rect::from_min_size(at, vec2(first, whole.height())));
     strip_pictures(p, whole, &strip, |frame| {
-        let key = (cell.id, frame);
-        match state.thumbs.get(&key) {
-            Some((made, t)) if *made == cell.version => t.clone(),
-            _ => {
-                let name = format!("drawing {} {frame}", cell.id);
-                let t = session.drawing_picture(row, cell.id, frame).map(|t| picture_texture(ui, name, &t));
-                state.thumbs.insert(key, (cell.version, t.clone()));
-                t
-            }
-        }
+        state.thumbs.picture(ui, session, PictureKey::Drawing { row, drawing: cell.id, frame }, cell.version)
     });
 }
 

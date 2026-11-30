@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.remember
@@ -66,6 +67,9 @@ import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.CellInfo
+import io.github.artcraftandroid.tooncraft.core.MadePicture
+import io.github.artcraftandroid.tooncraft.core.PictureKey
+import io.github.artcraftandroid.tooncraft.core.keptPictures
 import io.github.artcraftandroid.tooncraft.core.GridCell
 import io.github.artcraftandroid.tooncraft.core.GridView
 import io.github.artcraftandroid.tooncraft.core.GridWindow
@@ -100,6 +104,7 @@ import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.rowsScroll
 import java.nio.ByteBuffer
+import kotlinx.coroutines.delay
 
 /** The drawings' thumbnails as bitmaps, made again only when a drawing (or the size) changes. */
 /** A selected cell with grips: a drawing's (or a group of rows' cell's, [group]: grips alone, no ring) [id], first frame and length. */
@@ -116,27 +121,40 @@ private fun gripCells(tl: TimelineInfo): List<Pair<Int, Grip>> = tl.rows.flatMap
     }
 }
 
+/**
+ * The pictures along drawings' and groups of rows' cells. The core makes them away from this
+ * thread: a cell lacking its picture (or showing an older one) asks for it and shows what it had
+ * meanwhile; [keep] takes those made. Kept by what they show, the least recently drawn let go past
+ * the core's bound.
+ */
 private class Thumbs {
-    /** The pictures along drawings' cells: by drawing and its frame, the version made and the picture (none: nothing shows there). */
-    private val drawings = HashMap<Pair<ULong, UInt>, Pair<ULong, ImageBitmap?>>()
+    /** Moves on as pictures come: the timeline's drawing reads it, so it draws again. */
+    var arrived by mutableIntStateOf(0)
 
-    fun drawing(s: Session, row: Int, cell: CellInfo, frame: UInt): ImageBitmap? {
-        val key = cell.id to frame
-        drawings[key]?.let { (version, image) -> if (version == cell.version) return image }
-        val image = s.drawingPicture(row.toUInt(), cell.id, frame)?.let(::bitmap)
-        drawings[key] = cell.version to image
-        return image
+    private val kept = object : LinkedHashMap<PictureKey, Pair<ULong, ImageBitmap?>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PictureKey, Pair<ULong, ImageBitmap?>>) =
+            size > keptPictures().toInt()
     }
 
-    /** The pictures along groups of rows' cells: by group and frame, the version made and the picture (none: nothing shows there). */
-    private val groups = HashMap<Pair<ULong, UInt>, Pair<ULong, ImageBitmap?>>()
+    fun drawing(s: Session, row: Int, cell: CellInfo, frame: UInt): ImageBitmap? =
+        picture(s, PictureKey.Drawing(row.toUInt(), cell.id, frame), cell.version)
 
-    fun group(s: Session, row: RowInfo, frame: UInt): ImageBitmap? {
-        val key = row.id to frame
-        groups[key]?.let { (version, image) -> if (version == row.groupVersion) return image }
-        val image = s.groupPicture(row.index, frame)?.let(::bitmap)
-        groups[key] = row.groupVersion to image
-        return image
+    fun group(s: Session, row: RowInfo, frame: UInt): ImageBitmap? =
+        picture(s, PictureKey.Group(row.index, frame), row.groupVersion)
+
+    private fun picture(s: Session, key: PictureKey, version: ULong): ImageBitmap? {
+        // (read while drawing: the timeline draws again as pictures come)
+        if (arrived < 0) return null
+        val had = kept[key]
+        if (had?.first != version) s.wantPicture(key, version)
+        return had?.second
+    }
+
+    /** Keeps the pictures the core made. */
+    fun keep(made: List<MadePicture>) {
+        if (made.isEmpty()) return
+        for (m in made) kept[m.key] = m.version to m.picture?.let(::bitmap)
+        arrived++
     }
 
     /** A picture from the core as a bitmap: its pixels are premultiplied RGBA, as a bitmap keeps them. */
@@ -193,6 +211,13 @@ fun Timeline(
     // the rows' area scrolls up and down once they don't fit (past the cap)
     var vscroll by remember { mutableFloatStateOf(0f) }
     val thumbs = remember { Thumbs() }
+    // the pictures the core makes, taken as they come
+    LaunchedEffect(s) {
+        while (true) {
+            thumbs.keep(s.takePictures())
+            delay(if (s.picturesPending()) 16L else 100L)
+        }
+    }
     val measurer = rememberTextMeasurer()
     // the open clip's own frame width (the gestures read it as it is now: a pinch changes it)
     val frameWidth = tl.frameWidth

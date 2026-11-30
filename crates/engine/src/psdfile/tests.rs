@@ -55,15 +55,15 @@ fn our_own_psd_reads_back_record_by_record() {
     assert_eq!(psd.resource(1005).map(<[u8]>::len), Some(16));
     // bottom first
     let names: Vec<&str> = psd.records.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["Paper", "</Group Layer>", "Blue", "Group", "Rot ä"]);
+    assert_eq!(names, ["Paper", "</Layer group>", "Blue", "Group", "Rot ä"]);
     let [paper, end, blue_r, group, red_r] = psd.records.as_slice() else { panic!() };
     assert_eq!(end.divider(), Some(Divider::End));
     assert_eq!(group.divider(), Some(Divider::Start { open: false, blend: Some(*b"norm"), sub: 0 }));
     assert!(blue_r.hidden() && blue_r.flags & 1 == 1 && !red_r.hidden());
     assert_eq!((red_r.opacity, red_r.clipping, &red_r.blend), (127, true, b"mul "));
     assert_eq!(red_r.rect, [1, 2, 2, 3]);
-    // folder ends take no id
-    assert_eq!(red_r.layer_id(), Some(4));
+    // every record takes an id, folder ends too
+    assert_eq!(red_r.layer_id(), Some(5));
     // straight colour back
     assert_eq!(psd.layer_pixels(red_r).unwrap().unwrap(), [255, 0, 0, 128]);
     let p = psd.layer_pixels(paper).unwrap().unwrap();

@@ -658,7 +658,7 @@ fn a_text_layer_carries_its_type_tool_data_beside_its_pixels() {
     assert_eq!(warp.class, "warp");
     assert_eq!(warp.keys(), ["warpStyle", "warpValue", "warpPerspective", "warpPerspectiveOther", "warpRotate"]);
     assert_eq!(c.take(16), [0; 16]);
-    assert!((1..=4).contains(&c.left()) && data[c.at..].iter().all(|b| *b == 0));
+    assert!(c.left() < 4 && data[c.at..].iter().all(|b| *b == 0));
     // the other one is text layer 0
     let mut c = Cursor::new(f.records[0].block(b"TySh").unwrap());
     c.take(2 + 48 + 6);
@@ -754,7 +754,7 @@ fn a_smart_object_names_its_file_and_corners_and_the_file_is_kept_once_inside() 
     let mut c = Cursor::new(so);
     assert_eq!((&c.key(), c.u32(), c.u32()), (b"soLD", 4, 16));
     let d = c.descriptor();
-    assert!((1..=4).contains(&c.left()));
+    assert!(c.left() < 4);
     assert_eq!(
         d.keys(),
         [
@@ -816,7 +816,7 @@ fn a_smart_object_names_its_file_and_corners_and_the_file_is_kept_once_inside() 
     assert_eq!(corners, [5.0, 3.0, 25.0, 3.0, 25.0, 13.0, 5.0, 13.0]);
     assert_eq!((c.u32(), c.u32()), (0, 16));
     assert_eq!(&c.descriptor(), warp);
-    assert!((1..=4).contains(&c.left()));
+    assert!(c.left() < 4);
 
     // the file, kept once after the layers
     let lnk = f.global(b"lnk2").unwrap();
@@ -857,9 +857,9 @@ fn the_files_text_engine_data_has_every_font_once_and_an_entry_a_text_layer() {
         [layer("a", PsdKind::Text(&ink, &a)), layer("b", PsdKind::Text(&ink, &b)), layer("c", PsdKind::Text(&ink, &c))];
     let f = read(&psd(8, 8, "Test", &layers, &[0; 256], PsdTimeline::Still));
     let data = f.global(b"Txt2").unwrap();
-    // one line, no brackets, a space at each end, then one to four zeros
+    // one line, no brackets, a space at each end, then up to three zeros
     let end = data.len() - data.iter().rev().take_while(|b| **b == 0).count();
-    assert!((1..=4).contains(&(data.len() - end)) && data.len().is_multiple_of(4));
+    assert!(data.len() - end < 4 && data.len().is_multiple_of(4));
     let text = &data[..end];
     assert!(text.starts_with(b" /98 << /0 7 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 (\xFE\xFF\0H\0e"));
     assert!(text.ends_with(b" ") && !text.windows(2).any(|w| w == b"\n\t" || w == b">\n"));

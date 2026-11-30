@@ -37,6 +37,7 @@ mod gesture_api;
 mod gradient_api;
 mod grid_api;
 mod guides_api;
+pub mod help;
 mod hierarchy_api;
 pub mod icons;
 mod keyframe_api;

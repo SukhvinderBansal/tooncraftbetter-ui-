@@ -178,6 +178,8 @@ pub struct UiState {
     /// say when it couldn't.
     pub share_log: bool,
     pub log_trouble: Option<String>,
+    /// A Help page (or Leave a Review's question) over the editor.
+    pub help: crate::help_pages::HelpPages,
     /// The Add Effect page shows over the Properties panel, with its search so far; the page a
     /// settings card's list row pushed (the card's row flag and id, the row), and the number being
     /// typed.
@@ -609,6 +611,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         state.log_trouble = None;
     }
     crate::guides_card::show(ui, session, screen);
+    crate::help_pages::show(ui, screen, &mut state.help);
     state.transform_menu = crate::transform::menu(ui, session);
     state.text_menu = crate::text::menu(ui, session, state.clipboard.as_deref());
     // Perspective or Warp picked on a layer without a selection: edit its whole content?
@@ -1399,6 +1402,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 crate::projects::HelpPick::ShareLog => {
                     state.popover = None;
                     state.share_log = true;
+                }
+                crate::projects::HelpPick::Page { row, ask } => {
+                    state.popover = None;
+                    state.help.open(row, ask);
                 }
             }
             return;

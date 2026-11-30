@@ -455,8 +455,12 @@ fun EditorScreen(vm: CanvasViewModel) {
             HelpCard(w, h, onClose = { helpOpen = false }, onShareLog = {
                 helpOpen = false
                 io.github.artcraftandroid.tooncraft.LogShare.share(context) { vm.logTrouble = it }
+            }, onPage = { row, ask ->
+                helpOpen = false
+                vm.openHelp(row, ask)
             })
         }
+        HelpPages(vm, w, h)
         // a save that failed, told once
         vm.saveTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.saveTrouble = null } }
         // Share Log (the Help card's) couldn't make the log ready

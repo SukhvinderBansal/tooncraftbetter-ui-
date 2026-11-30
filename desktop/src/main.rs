@@ -24,6 +24,7 @@ mod gestures;
 mod gradient;
 mod guides;
 mod guides_card;
+mod help_pages;
 mod hierarchy;
 mod icons;
 mod layers;

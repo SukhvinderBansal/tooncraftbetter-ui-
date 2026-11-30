@@ -386,9 +386,13 @@ fun ProjectsScreen(vm: CanvasViewModel) {
             ProjectsPopover.HELP -> HelpCard(w, h, onClose = { popover = null }, onShareLog = {
                 popover = null
                 LogShare.share(context) { vm.message = it }
+            }, onPage = { row, ask ->
+                popover = null
+                vm.openHelp(row, ask)
             })
             null -> {}
         }
+        HelpPages(vm, w, h)
         vm.damaged?.let { at ->
             DamagedCard(vm, lib, at, w, h, areaTop - scroll.value / density,
                 onExport = { exportDamaged = it }, onDelete = { confirmDelete = it })
@@ -802,10 +806,11 @@ private fun ViewPopover(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryV
 
 /**
  * The Help card in the middle of the screen (the projects screen's Help, and the editor menu's): the
- * core's rows, of which Share Log ([onShareLog]) takes a tap; a tap outside closes it.
+ * core's rows, each taking a tap: a page's ([onPage], its place and whether it asks first) or Share
+ * Log ([onShareLog]); a tap outside closes it.
  */
 @Composable
-internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () -> Unit) {
+internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () -> Unit, onPage: (Int, Boolean) -> Unit) {
     val k = Look.projects
     val z = Projects.sizes
     Outside(onClose)
@@ -826,10 +831,15 @@ internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () ->
     Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpBorder)))
     y += 1f
     rows.forEachIndexed { i, row ->
-        // (the other rows' pages aren't made yet)
-        if (row.action == HelpAction.SHARE_LOG) {
-            Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, z.helpRow.dp).clickable(onClick = onShareLog))
-        }
+        Box(
+            Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, z.helpRow.dp).clickable {
+                when (row.action) {
+                    HelpAction.SHARE_LOG -> onShareLog()
+                    HelpAction.ASK_FIRST -> onPage(i, true)
+                    HelpAction.PAGE -> onPage(i, false)
+                }
+            },
+        )
         TextAt(cx, y + z.helpRow / 2f, row.label, 18.5f, rgb(k.helpRow), align = Alignment.Center, width = z.helpWidth)
         y += z.helpRow
         if (i + 1 < rows.size) {

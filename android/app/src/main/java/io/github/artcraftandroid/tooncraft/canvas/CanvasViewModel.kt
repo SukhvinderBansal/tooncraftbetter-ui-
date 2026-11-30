@@ -132,6 +132,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The Settings sheet shows, on this tab (at the Fill card when [settingsToFill]). */
     var settingsTab by mutableStateOf<SettingsTab?>(null)
+
+    /** A Help page shows over the screen (its row's place in the Help card), or Leave a Review's question. */
+    var helpPage by mutableStateOf<UInt?>(null)
+    var helpAsking by mutableStateOf(false)
     var settingsToFill by mutableStateOf(false)
 
     /** Opens Settings: on the tab last shown, or (the fill tool's More) Tools at the Fill card. */

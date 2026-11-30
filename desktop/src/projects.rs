@@ -35,6 +35,8 @@ pub struct ProjectsUi {
     pub message: Option<String>,
     /// The Help card's Share Log was tapped: the app saves the log to send (`main`).
     pub share_log: bool,
+    /// A Help page (or Leave a Review's question) over the screen.
+    pub help: crate::help_pages::HelpPages,
     search: String,
     scroll: f32,
     /// A project an Import made, to scroll into sight on the next frame.
@@ -337,6 +339,7 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
         }
         None => {}
     }
+    crate::help_pages::show(ui, screen, &mut st.help);
     if st.popover != Some(Pop::Damaged) {
         st.damaged = None;
     }
@@ -1111,6 +1114,9 @@ pub enum HelpPick {
     Closed,
     /// Share Log was tapped: the card closes and the log is saved to send.
     ShareLog,
+    /// A page's row was tapped (its place): the card closes and its page shows, or (`ask`) its
+    /// question first.
+    Page { row: u32, ask: bool },
 }
 
 /// The projects screen's Help card: Share Log asks for the log to be saved (see `main`'s
@@ -1126,11 +1132,16 @@ fn projects_help(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
             st.popover = None;
             st.share_log = true;
         }
+        HelpPick::Page { row, ask } => {
+            st.popover = None;
+            st.help.open(row, ask);
+        }
     }
 }
 
 /// The Help card in the middle of `screen` (the projects screen's Help, and the editor menu's):
-/// the core's rows, of which Share Log takes a tap; a tap outside closes it.
+/// the core's rows, each taking a tap (its page, Leave a Review's question, Share Log); a tap
+/// outside closes it.
 pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
     let rows = pj::help_rows();
     let card = Rect::from_center_size(screen.center(), vec2(pj::HELP_WIDTH, pj::help_card_height()));
@@ -1169,16 +1180,17 @@ pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
             regular(18.5),
             c(looks().help_row),
         );
-        // (the other rows' pages aren't made yet)
-        if row.action == pj::HelpAction::ShareLog {
-            let line = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::HELP_ROW));
-            let area = egui::Area::new(ui.scope_id().with(("help row", i)))
-                .constrain(false)
-                .order(egui::Order::Foreground)
-                .fixed_pos(line.min);
-            if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
-                pick = HelpPick::ShareLog;
-            }
+        let line = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::HELP_ROW));
+        let area = egui::Area::new(ui.scope_id().with(("help row", i)))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .fixed_pos(line.min);
+        if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
+            pick = match row.action {
+                pj::HelpAction::ShareLog => HelpPick::ShareLog,
+                pj::HelpAction::AskFirst => HelpPick::Page { row: i as u32, ask: true },
+                pj::HelpAction::Page => HelpPick::Page { row: i as u32, ask: false },
+            };
         }
         y += pj::HELP_ROW;
         if i + 1 < rows.len() {

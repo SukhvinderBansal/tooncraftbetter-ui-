@@ -108,8 +108,11 @@ pub const HELP_ROWS: [&str; 9] = [
 /// What a tap on a Help card's row does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum HelpAction {
-    /// Nothing yet (its page isn't made).
-    Nothing,
+    /// The card closes and the row's page shows (`help::help_page` of the row's place).
+    Page,
+    /// The card closes and a question comes first (`help::review_question`): Report an Issue or
+    /// Leave a Review then shows that row's page.
+    AskFirst,
     /// The card closes and the app's log is handed on (Android's share sheet, the desktop's save
     /// dialog).
     ShareLog,
@@ -129,7 +132,11 @@ pub fn help_rows() -> Vec<HelpRow> {
         .iter()
         .map(|&label| HelpRow {
             label: label.to_owned(),
-            action: if label == SHARE_LOG { HelpAction::ShareLog } else { HelpAction::Nothing },
+            action: match label {
+                SHARE_LOG => HelpAction::ShareLog,
+                "Leave a Review" => HelpAction::AskFirst,
+                _ => HelpAction::Page,
+            },
         })
         .collect()
 }
@@ -802,10 +809,12 @@ mod tests {
         assert_eq!(labels[..2], ["Handbook", "Support"]);
         assert_eq!(labels[7], "Imprint");
         assert_eq!(labels[8], "Share Log");
-        // Share Log alone does something yet
-        let acting: Vec<&str> =
-            rows.iter().filter(|r| r.action != HelpAction::Nothing).map(|r| r.label.as_str()).collect();
-        assert_eq!(acting, ["Share Log"]);
+        // each row its page, Leave a Review asking first, Share Log handing on the log
+        let actions: Vec<HelpAction> = rows.iter().map(|r| r.action).collect();
+        let mut want = vec![HelpAction::Page; 9];
+        want[3] = HelpAction::AskFirst;
+        want[8] = HelpAction::ShareLog;
+        assert_eq!(actions, want);
         assert_eq!(rows[8].action, HelpAction::ShareLog);
         // 75 + 1 + 9 × 58 + 8 + 4 (the eight rows alone: 551)
         assert_eq!(help_card_height(), 610.0);

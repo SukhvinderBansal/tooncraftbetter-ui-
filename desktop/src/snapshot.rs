@@ -65,9 +65,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if scene == "menu" {
         state.popover = Some(crate::ui::Popover::Menu);
     }
-    // `help`: the menu's Help, its card over a new project
+    // `help`: the menu's Help, its card over a new project; `help-handbook`, `help-licenses`: a row's
+    // page over it; `help-review`: Leave a Review's question
     if scene == "help" {
         state.popover = Some(crate::ui::Popover::Help);
+    }
+    match scene {
+        "help-handbook" => state.help.page = Some(0),
+        "help-licenses" => state.help.page = Some(6),
+        "help-review" => state.help.asking = true,
+        _ => {}
     }
     // `pipette`: the pipette picked over a new project, the colour white before (as the
     // capture's): its loupe in the middle of the screen

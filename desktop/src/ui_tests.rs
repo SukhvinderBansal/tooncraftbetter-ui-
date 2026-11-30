@@ -238,12 +238,29 @@ fn the_projects_help_card_asks_for_the_log_on_share_log_and_closes_on_a_tap_outs
         crate::projects::show(ui, &library, &mut st);
     });
     assert_eq!(st.popover, Some(crate::projects::Pop::Help));
-    // a row whose page isn't made yet: the card stays, nothing asked
+    // Imprint (the row above): the card closes and its page shows; the page's Close takes it away
     feed(&ctx, click_at(share_log_row(1440.0, 900.0) - egui::vec2(0.0, 59.0)), |ui| {
         crate::projects::show(ui, &library, &mut st);
     });
-    assert_eq!((st.popover, st.share_log), (Some(crate::projects::Pop::Help), false));
+    assert_eq!((st.popover, st.share_log, st.help.page), (None, false, Some(7)));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    let f = tooncraft_core::help::help_page_frame(1440.0, 900.0);
+    let close = egui::pos2(f.x + f.width - 30.0, f.y + tooncraft_core::help::PAGE_BAR / 2.0);
+    feed(&ctx, click_at(close), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(st.help.page, None);
+    // Leave a Review (the fourth row): its question first
+    st.popover = Some(crate::projects::Pop::Help);
+    feed(&ctx, click_at(share_log_row(1440.0, 900.0) - egui::vec2(0.0, 5.0 * 59.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert!(st.help.asking && st.popover.is_none());
+    st.help = Default::default();
     // Share Log: the card closes and the app is asked to save the log
+    st.popover = Some(crate::projects::Pop::Help);
     feed(&ctx, click_at(share_log_row(1440.0, 900.0)), |ui| {
         crate::projects::show(ui, &library, &mut st);
     });
